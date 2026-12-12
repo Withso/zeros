@@ -353,7 +353,7 @@ private struct AgentSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Agent") {
+                Section {
                     ForEach(options.offeredAgents, id: \.id) { agent in
                         row(agent.name, selected: agent.id == choice.agent, id: "agent-\(agent.id)") {
                             choose(AgentChoice(agent: agent.id, model: "", permissionMode: choice.permissionMode))
@@ -366,19 +366,19 @@ private struct AgentSheet: View {
                             Text("Not set up")
                         }
                     }
-                }
+                } header: { sectionTitle("Agent") }
                 if let agent = options.agent(choice.agent) {
-                    Section("Model") {
+                    Section {
                         ForEach(agent.models, id: \.id) { model in
                             row(model.label, selected: model.id == choice.model, id: "model-\(model.id)") {
                                 choose(AgentChoice(agent: choice.agent, model: model.id, effort: choice.effort,
                                                    permissionMode: choice.permissionMode))
                             }
                         }
-                    }
+                    } header: { sectionTitle("Model") }
                 }
                 if let model = options.model(choice), !model.effortLevels.isEmpty {
-                    Section("Effort") {
+                    Section {
                         ForEach(model.effortLevels, id: \.self) { level in
                             row(Self.effortLabel(level), selected: level == choice.effort, id: "effort-\(level)") {
                                 var next = choice
@@ -386,10 +386,10 @@ private struct AgentSheet: View {
                                 choose(next)
                             }
                         }
-                    }
+                    } header: { sectionTitle("Effort") }
                 }
                 if options.permissionModes.count > 1 {
-                    Section("Mode") {
+                    Section {
                         ForEach(options.permissionModes, id: \.id) { mode in
                             row(mode.label, selected: mode.id == choice.permissionMode, id: "mode-\(mode.id)") {
                                 var next = choice
@@ -397,16 +397,22 @@ private struct AgentSheet: View {
                                 choose(next)
                             }
                         }
-                    }
+                    } header: { sectionTitle("Mode") }
                 }
             }
+            .accessibilityIdentifier("agent-sheet")
             .navigationTitle("Agent")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
+    }
+
+    /// The default grey section header fails the accessibility audit's contrast check.
+    private func sectionTitle(_ title: LocalizedStringKey) -> some View {
+        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil)
     }
 
     private func choose(_ preferred: AgentChoice) {
