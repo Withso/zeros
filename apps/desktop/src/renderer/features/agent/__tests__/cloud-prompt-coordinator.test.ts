@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudPromptCoordinator } from "../cloud-prompt-coordinator";
+import { withCloudTurnPresentation } from "../cloud-turn-presentation";
 import { emptyPromptJournal, promptOwnerKey, type CloudPromptApi, type CloudPromptJournal, type CloudPromptOwner, type PromptJournalRecord } from "../cloud-prompt-channel";
 
 const owner: CloudPromptOwner = { backend: "https://api.example.test", accountId: "account", organizationId: "org", workspaceId: "workspace", chatId: "chat" };
@@ -264,13 +265,17 @@ it("owes a reopened conversation's cause read from its journal however many clos
   coordinator.stop();
 });
 
-it("owes no cause read for a cancellation this Mac's own Stop made when reopening a conversation", async () => {
+// This Mac's Stop first saves an optimistic ending; once its cancellation is confirmed, the receipt's ending replaces it
+// and keeps the Stop's operation id (withCloudTurnPresentation), which is what a relaunch reads back.
+const ownStop = { source: "stop" as const, status: "cancelled" as const, stopReason: "cancelled" as const, operationId: "stop", startedAt: 0, endedAt: 1 };
+const confirmedStop = withCloudTurnPresentation({ one: ownStop }, "one",
+  { source: "receipt", status: "cancelled", stopReason: "cancelled", startedAt: 0, endedAt: 2 }).one!;
+it.each([["optimistic", ownStop], ["confirmed", confirmedStop]] as const)("owes no cause read for a cancellation this Mac's own Stop made when reopening a conversation (%s)", async (_, presentation) => {
   vi.useFakeTimers();
   const f = fixture(), value = api();
   await seedAccepted(f, owner);
   await f.journal.change(owner, record => ({ ...record, entries: record.entries.map(entry => ({ ...entry, state: "cancelled" as const,
-    cancelRequested: true, presentation: { source: "stop" as const, status: "cancelled" as const, stopReason: "cancelled" as const,
-      operationId: "stop", startedAt: 0, endedAt: 1 } })) }));
+    cancelRequested: true, presentation })) }));
   vi.mocked(value.list).mockRejectedValue(new TypeError("Failed to fetch"));
   const chat = f.coordinator.channel(owner, value, () => true, vi.fn());
   f.coordinator.wake(chat, true, "focus"); await vi.advanceTimersByTimeAsync(0);

@@ -223,6 +223,38 @@ describe("durable cloud prompt channel", () => {
     expect(f.api.list.mock.calls[0]).toEqual(["1", false]);
     expect(next.snapshot.entries.find(entry => entry.payload.userMessageId === "two")).toMatchObject({ startFailed: true });
   });
+  // A full recovery read already returns every cancelled row with its cause, if any: one that saw the row needs no
+  // payload-free walk of the same history after it. A stale page, or a read that never reached the row, still does.
+  const settledByPush = async () => {
+    const f = fixture(); await f.channel.enqueue(async () => prompt("one")); await f.channel.enqueue(async () => prompt("two"));
+    await f.channel.flush(); await f.channel.refresh(true);
+    Object.assign(f.rows.get("one")!, { state: "cancelled", cancelRequested: false });
+    await f.channel.applyReceipt({ type: "CLOUD_PROMPT_RECEIPT", chatId: owner.chatId, revision: 1, epoch: "0", userMessageId: "one",
+      sequence: "1", state: "cancelled", cancelRequested: false });
+    expect(f.channel.causeUnread).toBe(true); f.api.list.mockClear();
+    return f;
+  };
+  it("counts a complete payload read that saw a cancelled row as having looked for its cause", async () => {
+    const f = await settledByPush();
+    await f.channel.refresh(true);
+    expect(f.channel.causeUnread).toBe(false);
+    f.api.list.mockClear(); await f.channel.refresh();
+    expect(f.api.list.mock.calls).toEqual([["1", false]]);
+  });
+  it("still looks for a cause after a stale payload read, or one that did not reach the row", async () => {
+    const stale = await settledByPush();
+    // A page served from before this Mac's Stop still shows the row, but cannot settle anything.
+    const held = { epoch: "0", nextAfter: null, items: [...stale.rows.values()].map(row => structuredClone(row)) };
+    await stale.channel.stop(); await stale.channel.flush(); stale.api.list.mockClear();
+    stale.api.list.mockResolvedValueOnce(held);
+    await stale.channel.refresh(true);
+    expect(stale.api.list).toHaveBeenCalledTimes(1);
+    expect(stale.channel.snapshot.epoch).toBe("1"); expect(stale.channel.causeUnread).toBe(true);
+    const missed = await settledByPush();
+    // Another device's payload is fetched from the cursor, past this cancellation.
+    await missed.channel.refresh("cursor");
+    expect(missed.api.list.mock.calls).toEqual([["1", true]]); expect(missed.channel.causeUnread).toBe(true);
+  });
   it("re-reads only to name a cause: a settled row this journal no longer holds is not imported or fetched", async () => {
     const f = fixture(); for (const id of ["one", "two", "three"]) await f.api.enqueue(prompt(id));
     await f.channel.refresh(true);

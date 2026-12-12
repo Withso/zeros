@@ -78,6 +78,9 @@ const refusalCopy = (value: NonNullable<PromptJournalEntry["refusal"]>): string 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const causeOf = (row: CloudV2PromptStatus): Pick<PromptJournalEntry, "startFailed" | "cancelCause"> =>
   ({ ...(row.startFailed ? { startFailed: true as const } : {}), ...(row.cancelCause ? { cancelCause: row.cancelCause } : {}) });
+/** This Mac's own Stop made it, so its cause is known. The Stop's optimistic ending, once its cancellation is confirmed,
+ * becomes the receipt's ending but keeps the Stop's operation id; only a Stop sets one. */
+const ownStop = (entry: PromptJournalEntry) => entry.presentation?.source === "stop" || entry.presentation?.operationId !== undefined;
 /** A read names the cause of a cancellation this Mac settled without one (a pushed receipt carries none). */
 const lateCause = (entry: PromptJournalEntry, row: CloudV2PromptStatus) =>
   !!(row.startFailed || row.cancelCause) && entry.state === "cancelled" && !entry.startFailed && !entry.cancelCause;
@@ -270,7 +273,7 @@ export class CloudPromptChannel {
   get unreadCauses(): number { return this.snapshot.entries.filter(entry => this.uncaused(entry)).length; }
   /** Such a cancellation that this Mac's own Stop did not make (that one's cause is known): a channel opened on the
    * journal owes a read for it, as the pushed receipt that settled it did. */
-  get causeOwed(): boolean { return this.snapshot.entries.some(entry => this.uncaused(entry) && entry.presentation?.source !== "stop"); }
+  get causeOwed(): boolean { return this.snapshot.entries.some(entry => this.uncaused(entry) && !ownStop(entry)); }
   private uncaused(entry: PromptJournalEntry): boolean {
     return !!entry.receipt && entry.state === "cancelled" && !entry.startFailed && !entry.cancelCause && !this.causeReread.has(entry.payload.userMessageId);
   }
@@ -303,7 +306,7 @@ export class CloudPromptChannel {
           if (!moves(entry) || !("state" in frame)) return entry;
           applied = true;
           // A frame names no cause, and this Mac's own Stop is its known cause: any other cancellation owes one read.
-          uncaused ||= frame.state === "cancelled" && !entry.startFailed && !entry.cancelCause && entry.presentation?.source !== "stop";
+          uncaused ||= frame.state === "cancelled" && !entry.startFailed && !entry.cancelCause && !ownStop(entry);
           return { ...entry, state: frame.state, cancelRequested: frame.cancelRequested, updatedAt: Date.now() };
         });
         return { ...record, epoch: frame.epoch, entries };
@@ -323,7 +326,10 @@ export class CloudPromptChannel {
     // an entry's cause. A payload read never reaches back: it would fetch historical payloads.
     const uncaused = includePayload === false ? this.snapshot.entries.filter(entry => this.uncaused(entry)) : [];
     // stale: a page predated this Mac's epoch. partial: the reach-back was cut short to fetch another device's payload.
+    // looked: cancelled rows a page returned, with whatever cause the control plane holds. A payload read (a recovery
+    // read, or another device's bytes) that saw one has looked for its cause; a routine read still reaches back once.
     let stale = false, partial = false; const looked = new Set<string>();
+    const saw = (row: CloudV2PromptStatus) => { this.ownsReceipt(row.receipt); if (row.state === "cancelled") looked.add(row.receipt.userMessageId); };
     // A cause never changes once recorded, so any page, even a stale one, may name it.
     const nameCauses = (page: { epoch: string; items: CloudV2PromptStatus[] }) => this.edit(record => {
       if (BigInt(page.epoch) < BigInt(record.epoch)) stale = true;
@@ -343,14 +349,14 @@ export class CloudPromptChannel {
       if (!includePayload && page.items.some(row => row.state !== "completed" && !rereadOnly(row) && !this.snapshot.entries.some(entry => entry.payload.userMessageId === row.receipt.userMessageId))) {
         if (BigInt(after) < floor) {
           // A reach-back for causes: this page names them, and the bytes come from the cursor, never from history.
-          for (const row of page.items) { this.ownsReceipt(row.receipt); looked.add(row.receipt.userMessageId); }
+          for (const row of page.items) saw(row);
           await nameCauses(page); partial = true; after = floor.toString(); continue;
         }
         this.metrics?.read("foreignPayload");
         page = await this.api.list(after, true); this.assertOwner();
       }
       if (page.queueRevision !== undefined) covered = Math.min(covered ?? page.queueRevision, page.queueRevision);
-      for (const row of page.items) { this.ownsReceipt(row.receipt); looked.add(row.receipt.userMessageId); }
+      for (const row of page.items) saw(row);
       await this.edit(record => {
         // A status read may predate a concurrently committed Stop. Epochs and
         // terminal receipts only move forward; delayed pages cannot revive it.
@@ -385,8 +391,13 @@ export class CloudPromptChannel {
       });
       if (!page.nextAfter) {
         if (covered !== undefined) this.covered = Math.max(this.covered ?? 0, covered);
-        // Looked for only if every page applied, and only the rows a shortened reach-back saw: the rest wait for the next read.
-        if (!stale) for (const entry of uncaused) if (!partial || looked.has(entry.payload.userMessageId)) this.causeReread.add(entry.payload.userMessageId);
+        // Looked for only if every page applied: a whole reach-back covers its cancellations, otherwise only the rows a
+        // page returned. The rest wait for the next read.
+        if (!stale) {
+          for (const entry of uncaused) if (!partial || looked.has(entry.payload.userMessageId)) this.causeReread.add(entry.payload.userMessageId);
+          if (includePayload !== false)
+            for (const entry of this.snapshot.entries) if (looked.has(entry.payload.userMessageId)) this.causeReread.add(entry.payload.userMessageId);
+        }
         return;
       }
       if (BigInt(page.nextAfter) <= BigInt(after)) throw new Error("Invalid cloud receipt cursor.");
