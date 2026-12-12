@@ -78,6 +78,31 @@ it("counts live canvas contexts by kind, the renderer of each terminal view and 
   });
 });
 
+it("keeps getContext's arguments, result, exceptions and arity, and wraps a prototype once", () => {
+  const context = { isContextLost: () => false };
+  const original = vi.fn(function getContext(this: unknown, kind: string, _options?: unknown) {
+    if (kind === "throw") throw new TypeError("native failure");
+    return kind === "none" ? null : context;
+  });
+  const prototype = { getContext: original };
+  trackCanvasContexts(prototype);
+  const wrapped = prototype.getContext;
+  trackCanvasContexts(prototype);
+  expect(prototype.getContext).toBe(wrapped);
+  expect(wrapped).not.toBe(original);
+  expect(wrapped.length).toBe(original.length);
+  expect(wrapped.name).toBe("getContext");
+
+  const canvas = {}, options = { alpha: false };
+  expect(wrapped.call(canvas, "webgl2", options)).toBe(context);
+  expect(original).toHaveBeenCalledTimes(1);
+  expect(original.mock.contexts[0]).toBe(canvas);
+  expect(original.mock.calls[0]).toEqual(["webgl2", options]);
+  expect(wrapped.call({}, "none")).toBeNull();
+  expect(() => wrapped.call({}, "throw")).toThrow(new TypeError("native failure"));
+  expect(original).toHaveBeenCalledTimes(3);
+});
+
 it("adds the renderer's process memory split and script cache when supplied, zero otherwise", () => {
   expect(collectRendererMemoryCounts()).toMatchObject({ processPrivateBytes: 0, processSharedBytes: 0, processResidentBytes: 0, scriptCacheBytes: 0 });
   (window as { __ZEROS_NATIVE__?: unknown }).__ZEROS_NATIVE__ = { invoke: async () => true, on: () => () => {},

@@ -26,7 +26,7 @@ export function trackCanvasContexts(prototype: object): void {
   const original = target.getContext;
   if (typeof original !== "function" || trackedPrototypes.has(prototype)) return;
   trackedPrototypes.add(prototype);
-  target.getContext = function getContext(this: object, ...args: unknown[]) {
+  const wrapper = function getContext(this: object, ...args: unknown[]) {
     const context = original.apply(this, args);
     if (context && !canvasContexts.has(this)) {
       const kind = contextKind(args[0]);
@@ -35,6 +35,8 @@ export function trackCanvasContexts(prototype: object): void {
     }
     return context;
   };
+  Object.defineProperty(wrapper, "length", { value: original.length });
+  target.getContext = wrapper;
 }
 
 function isLost(context: unknown): boolean {

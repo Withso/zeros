@@ -34,7 +34,7 @@ import { buildDiagnosticsReport } from "../../process-diagnostics";
 import { processResourceHistory } from "../../process-resource-history";
 import { rendererProcessOwners } from "../../renderer-process-owners";
 import { RendererMemorySteps } from "../../renderer-memory-steps";
-import { procmemLine, startMemorySeries, type ProcmemExtra } from "../../memory-series";
+import { procmemLine, settleWithin, startMemorySeries, type ProcmemExtra } from "../../memory-series";
 import { RENDERER_MEMORY_COUNTS_REQUEST_EVENT } from "../../../shared/renderer-memory";
 import { emitEvent, getMainWindow } from "../events";
 import { scrubbedRecentTail } from "./logs";
@@ -54,6 +54,8 @@ const REPORT_CPU_WINDOW_MS = 1_000;
 const METRICS_LOG_INTERVAL_MS = 10 * 60_000;
 /** Memory lines reuse a footprint read this recent instead of running `top` again. */
 const FOOTPRINT_REUSE_MS = 30_000;
+/** A stuck `process.getProcessMemoryInfo()` costs one line its main split, never the series. */
+const OWN_MEMORY_WAIT_MS = 5_000;
 
 const tracker = new ProcessMetricsTracker();
 // A lightweight caller cannot advance a detailed scan's CPU baseline, evict
@@ -79,7 +81,7 @@ function parseRequest(args: Record<string, unknown>): MetricsRequest {
 const rendererMemory = new RendererMemorySteps({
   request: request => emitEvent(RENDERER_MEMORY_COUNTS_REQUEST_EVENT, request),
   log: line => { try { console.log(line); } catch { /* Closed log sink. */ } },
-  footprint: async pid => { await recentFootprint(); return footprint?.bytesByPid.get(pid); },
+  footprint: async pid => { await recentFootprint(); return recentFootprintRead()?.bytesByPid.get(pid); },
 });
 
 type AppMetrics = ReturnType<typeof app.getAppMetrics>;
@@ -140,26 +142,29 @@ function recentFootprint(): Promise<void> {
   return recentFootprintRead() ? Promise.resolve() : refreshFootprint();
 }
 
-async function memorySeriesTick(): Promise<void> {
+/** One footprint read per tick, shared by both lines; a failed read leaves the measurement out of both. */
+async function memorySeriesTick(active: () => boolean): Promise<void> {
   await recentFootprint();
+  if (!active()) return;
+  const read = recentFootprintRead();
+  // Kilobytes. Electron offers this split only for the calling process.
+  const own = await settleWithin(Promise.resolve().then(() => process.getProcessMemoryInfo()), OWN_MEMORY_WAIT_MS);
+  if (!active()) return;
   const metrics = app.getAppMetrics();
-  const extra: ProcmemExtra = { footprintByPid: recentFootprintRead()?.bytesByPid, reason: "periodic" };
-  try {
-    // Kilobytes. Electron offers this split only for the calling process.
-    const own = await process.getProcessMemoryInfo();
-    extra.mainPrivateBytes = own.private * 1024;
-    extra.mainSharedBytes = own.shared * 1024;
-  } catch {
-    // Omit the split.
-  }
-  logProcmem(metrics, extra);
-  await rendererMemory.sample(...mainRendererMemory(metrics));
+  logProcmem(metrics, {
+    footprintByPid: read?.bytesByPid,
+    ...(own ? { mainPrivateBytes: own.private * 1024, mainSharedBytes: own.shared * 1024 } : {}),
+    reason: "periodic",
+  });
+  const [pid, workingSetBytes, peakBytes] = mainRendererMemory(metrics);
+  await rendererMemory.sample(pid, workingSetBytes, peakBytes, pid === null ? undefined : read?.bytesByPid.get(pid));
 }
 
 /** Start after app ready: `[Zeros procmem]` and `[Zeros rendermem]` every five minutes whether or not the window is
  * shown, alongside the step trigger. The renderer only answers with counts and keeps no timer. */
 export function startMemorySeriesLogging(): () => void {
-  return startMemorySeries(memorySeriesTick);
+  const stop = startMemorySeries(memorySeriesTick);
+  return () => { stop(); rendererMemory.cancel(); };
 }
 
 function scheduleMetricsLog(delay = METRICS_LOG_INTERVAL_MS): void {

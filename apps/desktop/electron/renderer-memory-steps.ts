@@ -5,13 +5,17 @@ import {
 
 const REPLY_TIMEOUT_MS = 10_000;
 
-interface Pending {
-  id: number;
+interface Sample {
   pid: number;
   step: number;
-  reason: RendererMemoryReason;
   workingSetBytes: number;
   peakWorkingSetBytes?: number;
+  /** The periodic sample's own footprint measurement, undefined when unavailable. Absent: read one when logging. */
+  measured?: { footprintBytes?: number };
+}
+interface Pending extends Sample {
+  id: number;
+  reason: RendererMemoryReason;
   timer: ReturnType<typeof setTimeout>;
   settle(): void;
 }
@@ -24,6 +28,7 @@ export class RendererMemorySteps {
   private reported = 0;
   private pending: Pending | null = null;
   private nextId = 1;
+  private generation = 0;
 
   constructor(private readonly deps: {
     request(request: RendererMemoryRequest): void;
@@ -35,38 +40,46 @@ export class RendererMemorySteps {
 
   /** Wherever main already reads app metrics: asks only when a new step is reached. */
   observe(pid: number | null, workingSetBytes: number | undefined, peakWorkingSetBytes?: number): void {
-    void this.check(pid, workingSetBytes, peakWorkingSetBytes, false);
+    void this.check(pid, workingSetBytes, peakWorkingSetBytes, undefined);
   }
 
-  /** The periodic series: one line per call, as a step when it reached a new one. Settles once the line is logged, the
-   * reply times out or a step supersedes it; skipped while another request is outstanding. */
-  sample(pid: number | null, workingSetBytes: number | undefined, peakWorkingSetBytes?: number): Promise<void> {
-    return this.check(pid, workingSetBytes, peakWorkingSetBytes, true);
+  /** The periodic series: one line per call, as a step when it reached a new one, carrying the caller's footprint
+   * measurement (omitted when undefined). Settles once the line is logged, the reply times out, a step supersedes it or
+   * `cancel` runs; skipped while another request is outstanding. */
+  sample(pid: number | null, workingSetBytes: number | undefined, peakWorkingSetBytes?: number,
+    footprintBytes?: number): Promise<void> {
+    return this.check(pid, workingSetBytes, peakWorkingSetBytes, { footprintBytes });
+  }
+
+  /** Drops the outstanding request and any line still being written; later answers are ignored. */
+  cancel(): void {
+    this.generation += 1;
+    this.clear();
   }
 
   private check(pid: number | null, workingSetBytes: number | undefined, peakWorkingSetBytes: number | undefined,
-    periodic: boolean): Promise<void> {
+    measured: Sample["measured"]): Promise<void> {
     if (pid === null || workingSetBytes === undefined || !Number.isFinite(workingSetBytes)) return Promise.resolve();
     if (pid !== this.pid) { this.pid = pid; this.reported = 0; this.clear(); }
     const step = Math.floor(workingSetBytes / RENDERER_MEMORY_STEP_BYTES);
     const peak = peakWorkingSetBytes !== undefined && Number.isFinite(peakWorkingSetBytes) ? peakWorkingSetBytes : undefined;
+    const sample: Sample = { pid, step, workingSetBytes, peakWorkingSetBytes: peak, measured };
     if (step > this.reported) {
       this.reported = step;
-      return this.begin("step", pid, step, workingSetBytes, peak);
+      return this.begin("step", sample);
     }
-    if (!periodic || this.pending) return Promise.resolve();
-    return this.begin("periodic", pid, step, workingSetBytes, peak);
+    if (!measured || this.pending) return Promise.resolve();
+    return this.begin("periodic", sample);
   }
 
-  private begin(reason: RendererMemoryReason, pid: number, step: number, workingSetBytes: number,
-    peakWorkingSetBytes: number | undefined): Promise<void> {
+  private begin(reason: RendererMemoryReason, sample: Sample): Promise<void> {
     this.clear();
     return new Promise(settle => {
       const id = this.nextId++;
       const timer = setTimeout(() => this.expire(id), this.deps.replyTimeoutMs ?? REPLY_TIMEOUT_MS);
       timer.unref?.();
-      this.pending = { id, pid, step, reason, workingSetBytes, peakWorkingSetBytes, timer, settle };
-      try { this.deps.request({ id, step, reason }); } catch { this.clear(); }
+      this.pending = { ...sample, id, reason, timer, settle };
+      try { this.deps.request({ id, step: sample.step, reason }); } catch { this.clear(); }
     });
   }
 
@@ -86,8 +99,12 @@ export class RendererMemorySteps {
   }
 
   private async write(pending: Pending, line: (footprint: number | undefined) => string): Promise<void> {
-    const footprint = this.deps.footprint ? await this.deps.footprint(pending.pid).catch(() => undefined) : undefined;
-    try { this.deps.log(line(footprint)); } catch { /* Closed log sink. */ } finally { pending.settle(); }
+    const generation = this.generation;
+    const footprint = pending.measured ? pending.measured.footprintBytes
+      : this.deps.footprint ? await this.deps.footprint(pending.pid).catch(() => undefined) : undefined;
+    try {
+      if (generation === this.generation) this.deps.log(line(footprint));
+    } catch { /* Closed log sink. */ } finally { pending.settle(); }
   }
 
   /** The renderer's answer to the outstanding request; anything else is ignored. */

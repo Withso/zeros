@@ -166,6 +166,38 @@ describe("renderer periodic samples", () => {
     await sample;
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("logs the sample's own footprint measurement, omits it when unavailable, and never reads another", async () => {
+    const lines: string[] = [], requests: RendererMemoryRequest[] = [];
+    const footprint = vi.fn(async () => 999 * MB);
+    const steps = new RendererMemorySteps({ request: request => requests.push(request), log: line => lines.push(line), footprint });
+    const measured = steps.sample(10, 300 * MB, undefined, 120 * MB);
+    steps.report(1, counts(), requests[0].id);
+    await measured;
+    const unavailable = steps.sample(10, 300 * MB, undefined, undefined);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await unavailable;
+    expect(footprint).not.toHaveBeenCalled();
+    expect(lines[0]).toMatch(/^\[Zeros rendermem\] step=256MB workingSet=300MB footprint=120MB jsHeapBytes=/);
+    expect(lines[1]).toBe("[Zeros rendermem] step=256MB workingSet=300MB reason=periodic reply=timeout");
+  });
+
+  it("cancels the outstanding request and any line still being written", async () => {
+    let finishFootprint!: (bytes: number) => void;
+    const lines: string[] = [], requests: RendererMemoryRequest[] = [];
+    const steps = new RendererMemorySteps({ request: request => requests.push(request), log: line => lines.push(line),
+      footprint: () => new Promise<number>(resolve => { finishFootprint = resolve; }) });
+    steps.observe(10, 300 * MB);
+    expect(steps.report(1, counts(), requests[0].id)).toBe(true);
+    const sample = steps.sample(10, 300 * MB, undefined, 100 * MB);
+    steps.cancel();
+    await sample;
+    expect(vi.getTimerCount()).toBe(0);
+    finishFootprint(100 * MB);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(steps.report(1, counts(), requests[1].id)).toBe(false);
+    expect(lines).toEqual([]);
+  });
 });
 
 describe("rendermem line", () => {
