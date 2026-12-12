@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getSetting, removeSetting, setSetting } from "../../../platform/settings";
 import {
@@ -9,6 +9,7 @@ import {
   MCP_LOGO_REFRESH_MS,
   MCP_LOGO_RETRY_MS,
   McpLogoStore,
+  compactMcpLogo,
   type McpLogoDeps,
 } from "../customize/mcp-logo-cache";
 
@@ -28,6 +29,19 @@ beforeEach(() => {
   removeSetting(KEY);
   now = 1_000_000;
 });
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/** An `Image` whose decode fails for the given sources, as a browser's does for bytes that aren't an image. */
+function stubImage(broken: readonly string[]) {
+  vi.stubGlobal("Image", class {
+    src = "";
+    naturalWidth = 16;
+    naturalHeight = 16;
+    decode = async () => { if (broken.includes(this.src)) throw new Error("EncodingError"); };
+  });
+}
 
 describe("McpLogoStore", () => {
   it("keeps the first candidate that loads and reads it back synchronously after a restart", async () => {
@@ -151,6 +165,15 @@ describe("McpLogoStore", () => {
     expect(store.get("d")).toBe(A);
     await store.resolve({ key: "e", candidates: [FAVICON] }, deps({}, { load: async () => { throw new Error("offline"); } }));
     expect(store.get("e")).toBeNull();
+  });
+
+  it("decodes every image before keeping it and falls through to the next candidate", async () => {
+    stubImage([A]);
+    expect(await compactMcpLogo(A)).toBeNull();
+    expect(await compactMcpLogo(B)).toBe(B);
+    const store = new McpLogoStore(KEY);
+    await store.resolve({ key: "catalog:linear", candidates: [A, FAVICON] }, deps({ [FAVICON]: B }, { compact: compactMcpLogo }));
+    expect(store.get("catalog:linear")).toBe(B);
   });
 
   it("drops malformed or remote stored entries and bounds what it keeps", async () => {

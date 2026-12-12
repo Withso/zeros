@@ -230,14 +230,15 @@ export class McpLogoStore {
 
 export const mcpLogoStore = new McpLogoStore();
 
-/** Scales an image larger than the stored limit down to 64 px PNG. */
+/** The image to store, or null when it doesn't decode: an image within the
+ * stored limit as it is, a larger one scaled down to a 64 px PNG. */
 export async function compactMcpLogo(src: string): Promise<string | null> {
-  if (src.length <= MCP_LOGO_MAX_SOURCE) return src;
   if (typeof document === "undefined" || typeof Image === "undefined") return null;
   try {
     const image = new Image();
     image.src = src;
     await image.decode();
+    if (src.length <= MCP_LOGO_MAX_SOURCE) return src;
     const size = 64;
     const width = image.naturalWidth || size, height = image.naturalHeight || size;
     const scale = Math.min(size / width, size / height, 1);
