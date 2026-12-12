@@ -33,7 +33,8 @@ export function advisoryLockPurpose(value: unknown): AdvisoryLockPurpose | null 
 export type DatabaseTimingSpan = Readonly<{
   kind: "pool-wait" | "transaction" | "advisory-lock";
   offsetMs: number; durationMs: number; purpose: AdvisoryLockPurpose | null;
-  /** A transaction's existing timing hook does not distinguish commit from rollback. */
+  /** A transaction: true when it rolled back (including a COMMIT answered as ROLLBACK), false when it committed, null when
+   * its connection was lost and the outcome is unknown. */
   failed: boolean | null;
 }>;
 /** A request's coarse client: the verified session's kind, else the `X-Zeros-Client` family, else other. */
