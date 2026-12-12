@@ -2,7 +2,8 @@ import type { Tx } from "../db.js";
 
 /** A member's and an owner scope's choices about a server, as the list shows them. */
 export interface McpChoices {
-  /** False when the caller turned this organization-shared server off for themselves (D5). */
+  /** False when the caller turned this organization-shared server off for
+   * themselves (D5); a personal server is always true. */
   use: boolean;
   /** Repositories this server is not used in, for everyone it reaches (D45). */
   usedIn: { excluded: string[] };
@@ -29,7 +30,10 @@ export async function mcpChoices(tx: Tx, userId: string, extensionIds: readonly 
   const result = new Map<string, McpChoices>(extensionIds.map(id => [id, { use: true, usedIn: { excluded: [] }, accountRepositories: [] }]));
   if (!extensionIds.length) return result;
   const rows = (await tx.query<{ kind: "off" | "excluded" | "account"; extension_id: string; repository: string | null; account_id: string | null }>(
-    `SELECT 'off' AS kind,extension_id,NULL AS repository,NULL::uuid AS account_id FROM organization_mcp_member_off WHERE user_id=$1 AND extension_id=ANY($2::uuid[])
+    // A turn-off applies only while the server is organization-shared, as in
+    // resolve: a server saved as personal since then lists as used.
+    `SELECT 'off' AS kind,o.extension_id,NULL AS repository,NULL::uuid AS account_id FROM organization_mcp_member_off o
+       JOIN organization_extensions e ON e.id=o.extension_id AND e.owner_user_id IS NULL WHERE o.user_id=$1 AND o.extension_id=ANY($2::uuid[])
      UNION ALL SELECT 'excluded',extension_id,repository,NULL FROM organization_mcp_repository_exclusions WHERE extension_id=ANY($2::uuid[])
      UNION ALL SELECT 'account',extension_id,repository,account_id FROM organization_mcp_account_repositories WHERE owner_user_id=$1 AND extension_id=ANY($2::uuid[])
      ORDER BY 2,1,3`, [userId, extensionIds])).rows;

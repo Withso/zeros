@@ -108,6 +108,17 @@ d("organization MCP member choices", () => {
       expect(await ids(member, "org/b")).toEqual([id]);
     });
 
+    it("lists a turn-off only while the server is shared, as resolve applies it", async () => {
+      const id = await shared();
+      await store.setUse(org, admin, id, { use: false });
+      expect((await listed(admin, id)).use).toBe(false);
+      // The admin saves the server as their own: resolve no longer applies the turn-off.
+      const saved = await store.put(org, admin, id, { kind: "mcp", owner: "user", repository: null, expectedRevision: 1, config: tools });
+      expect(await ids(admin, "org/a")).toEqual([id]);
+      expect(saved.use).toBe(true);
+      expect((await listed(admin, id)).use).toBe(true);
+    });
+
     it("forgets the choice when the member leaves the organization", async () => {
       const id = await shared();
       await store.setUse(org, member, id, { use: false });
