@@ -55,6 +55,22 @@ describe("MCP logos", () => {
     expect(mcpLogoTargets([{ server: { name: "local", transport: "stdio", command: "./run.sh" }, iconsSettled: true, fetchHost: true }])).toEqual([]);
   });
 
+  it("tries the other candidates after the icon read fails, keeping a cached logo", async () => {
+    const failed = { server: { ...linear, url: "https://mcp.linear.app/sse" }, iconsSettled: true, iconsFailed: true, fetchHost: true };
+    expect(mcpLogoTargets([failed, { server: linear, iconsSettled: true, fetchHost: true }]))
+      .toEqual([{ key: "catalog:linear", candidates: ["https://linear.app/favicon.ico"], keepCached: true }]);
+    expect(mcpLogoTargets([failed, { server: linear, iconsSettled: false, fetchHost: true }])).toEqual([]);
+
+    await render({ sources: [failed] });
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    expect(load).toHaveBeenCalledWith("https://linear.app/favicon.ico");
+    expect(host.querySelector("img")?.getAttribute("src")).toBe(PNG);
+
+    const [target] = mcpLogoTargets([failed]);
+    expect(store.needsCheck(target!, 1_000 + 365 * 24 * 60 * 60 * 1000)).toBe(false);
+    expect(store.needsCheck({ ...target!, keepCached: false }, 1_000 + 365 * 24 * 60 * 60 * 1000)).toBe(true);
+  });
+
   it("fetches nothing while hidden, offline or waiting for the gateway, then swaps the tile for the logo", async () => {
     const settled = { server: linear, iconsSettled: true, fetchHost: true };
     await render({ sources: [settled], active: false });

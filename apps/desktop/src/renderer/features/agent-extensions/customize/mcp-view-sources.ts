@@ -230,6 +230,8 @@ export interface LocalSource {
   gatewayUpdatedAt: number;
   /** The gateway status of this layer has been read at least once. */
   gatewayLoaded: boolean;
+  /** The gateway status of this layer couldn't be read and none is known. */
+  gatewayFailed: boolean;
   refreshGateway: () => void;
 }
 
@@ -265,7 +267,8 @@ export function useLocalMcpSource(input: {
   return {
     bridge, execution, statusKey, servers, rows,
     loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true,
-    gatewayUpdatedAt: gatewayRead.updatedAt, gatewayLoaded: gatewayRead.data !== undefined, refreshGateway,
+    gatewayUpdatedAt: gatewayRead.updatedAt, gatewayLoaded: gatewayRead.data !== undefined,
+    gatewayFailed: gatewayRead.data === undefined && gatewayRead.error !== null, refreshGateway,
   };
 }
 

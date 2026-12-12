@@ -39,6 +39,8 @@ export interface McpLogoTarget {
   key: string;
   /** Image sources in lookup order: https URLs or image data URLs. */
   candidates: readonly string[];
+  /** Some candidates are unknown now: a stored logo stays until they are. */
+  keepCached?: boolean;
 }
 
 export interface McpLogoDeps {
@@ -132,10 +134,11 @@ export class McpLogoStore {
   };
 
   /** Whether `target` should be resolved now: never checked, due again, or
-   * a candidate ranked above the current logo hasn't been tried. */
+   * a candidate ranked above the current logo hasn't been tried. A stored
+   * logo under `keepCached` is never checked. */
   needsCheck(target: McpLogoTarget, now: number): boolean {
     const entry = this.read().get(target.key);
-    if (!target.candidates.length) return false;
+    if (!target.candidates.length || (target.keepCached && entry?.src)) return false;
     if (!entry || now - entry.at >= (entry.src ? MCP_LOGO_REFRESH_MS : MCP_LOGO_RETRY_MS)) return true;
     const hashes = target.candidates.map(candidateHash);
     const current = entry.from ? hashes.indexOf(entry.from) : -1;

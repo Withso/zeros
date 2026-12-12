@@ -541,20 +541,25 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   // gateway connects wait for its status so their reported icons are tried
   // after a catalog favicon and before the host's own favicon.
   const openIcons = openRow && lastCheck?.icons?.length ? lastCheck.icons : undefined;
+  const { gatewayLoaded: userGatewayLoaded, gatewayFailed: userGatewayFailed } = local;
+  const { gatewayLoaded: repoGatewayLoaded, gatewayFailed: repoGatewayFailed } = repoLocal;
   const logoSources = useMemo((): McpLogoSource[] => {
     const sources = allRows.map((row): McpLogoSource => {
       const reports = (row.storage === "local" || row.storage === "repo-local") && transportOf(row.server) !== "stdio"
         && (row.server.auth === "oauth" || row.server.auth === "header");
+      const loaded = row.repoRoot ? repoGatewayLoaded : userGatewayLoaded;
+      const failed = reports && !loaded && (row.repoRoot ? repoGatewayFailed : userGatewayFailed);
       return {
         server: row.server,
         ...(row.icons ? { icons: row.icons } : {}),
-        iconsSettled: !reports || (row.repoRoot ? repoLocal.gatewayLoaded : local.gatewayLoaded),
+        iconsSettled: !reports || loaded || failed,
+        ...(failed ? { iconsFailed: true } : {}),
         fetchHost: row.storage !== "found",
       };
     });
     if (openRow && openIcons) sources.push({ server: openRow.server, icons: openIcons, iconsSettled: true, fetchHost: openRow.storage !== "found" });
     return sources;
-  }, [allRows, repoLocal.gatewayLoaded, local.gatewayLoaded, openRow, openIcons]);
+  }, [allRows, repoGatewayLoaded, repoGatewayFailed, userGatewayLoaded, userGatewayFailed, openRow, openIcons]);
   useMcpLogoRefresh(logoSources, { active: mcpActive, online });
 
   // ── Cloud failure recovery: open that server's drawer ──

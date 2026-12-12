@@ -35,8 +35,10 @@ export interface McpLogoSource {
   server: RawServer;
   /** Icons the server reported when it connected, if known. */
   icons?: readonly McpServerIconWire[];
-  /** Whether reported icons, if this server can report any, have been read. */
+  /** Whether reading reported icons, if this server can report any, has finished. */
   iconsSettled: boolean;
+  /** That read failed: the other candidates are tried and a cached logo stays. */
+  iconsFailed?: boolean;
   /** Whether the server's own host may be contacted for its favicon. */
   fetchHost: boolean;
 }
@@ -44,20 +46,21 @@ export interface McpLogoSource {
 /** One target per identity. Icons any of its servers reported are tried
  * after the catalog and before the host's favicon. */
 export function mcpLogoTargets(sources: readonly McpLogoSource[]): McpLogoTarget[] {
-  const byKey = new Map<string, { identity: McpLogoIdentity; icons: McpServerIconWire[]; fetchHost: boolean; settled: boolean }>();
+  const byKey = new Map<string, { identity: McpLogoIdentity; icons: McpServerIconWire[]; fetchHost: boolean; settled: boolean; failed: boolean }>();
   for (const source of sources) {
     const identity = mcpLogoIdentity(source.server);
     if (!identity.key) continue;
-    const current = byKey.get(identity.key) ?? { identity, icons: [], fetchHost: false, settled: true };
+    const current = byKey.get(identity.key) ?? { identity, icons: [], fetchHost: false, settled: true, failed: false };
     current.icons.push(...(source.icons ?? []));
     current.fetchHost ||= source.fetchHost;
     current.settled &&= source.iconsSettled;
+    current.failed ||= source.iconsFailed === true;
     byKey.set(identity.key, current);
   }
   return [...byKey].flatMap(([key, value]) => {
     if (!value.settled) return [];
     const candidates = mcpLogoCandidates(value.identity, value);
-    return candidates.length ? [{ key, candidates }] : [];
+    return candidates.length ? [{ key, candidates, ...(value.failed ? { keepCached: true } : {}) }] : [];
   });
 }
 
