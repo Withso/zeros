@@ -115,6 +115,7 @@ import { resolveCursorHostExecutable } from "./adapters/cursor-sdk/host/host-cli
 import { LocalLaunchPathRecovery, missingExecutableError } from "./local-launch-path";
 import { cachedLoginShellPath, getLoginShellPath } from "./adapters/shared/login-shell-path";
 import { sanitizeProbedPath } from "../env/launcher-env";
+import { applyDirenvChanges, loadDirenv } from "../env/direnv";
 import {
   buildCodeAgentDesignTerritoryNotice,
   buildDesignAgentNotice,
@@ -191,7 +192,8 @@ import {
 import { AcpModelInventory } from "./adapters/acp/inventory";
 import { inspectAcpRuntime, resolveAcpRuntime } from "./adapters/acp/runtime";
 import { acpCredentialSnapshot, acpCredentialUnavailable, providerAccountProfile } from "./provider-credentials";
-import { completeAgentSpawnEnv } from "./adapters/shared/config-isolation";
+import { completeAgentSpawnEnv, preserveAmbientConfigRoots } from "./adapters/shared/config-isolation";
+import { withoutAgentGitCredentialBroker } from "../git/credential-broker";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
 import { designSkillPackage } from "../design/design-skill";
 import {
@@ -5215,11 +5217,25 @@ export class AgentGateway {
     });
   }
 
-  private async completeSessionSpawnEnv(overrides?: Record<string, string>): Promise<Record<string, string>> {
+  private async completeSessionSpawnEnv(
+    cwd: string,
+    overrides?: Record<string, string>,
+  ): Promise<Record<string, string>> {
     const env = completeAgentSpawnEnv(overrides);
-    if (this.isNativeCodeActor("agent-code") && overrides?.PATH === undefined)
+    if (!this.isNativeCodeActor("agent-code")) return env;
+    if (overrides?.PATH === undefined)
       env.PATH = sanitizeProbedPath(await getLoginShellPath());
-    return env;
+    // Load the workspace .envrc as a terminal there would; caller values were chosen explicitly and win.
+    const direnv = await loadDirenv(cwd, env);
+    if (direnv.kind === "blocked")
+      console.warn(`[agents] ${cwd}: .envrc is blocked by direnv; its values were not loaded`);
+    if (direnv.kind !== "loaded") return env;
+    // Re-apply the gateway's own guards; completeAgentSpawnEnv would restore names the .envrc unset.
+    return withoutAgentGitCredentialBroker(
+      preserveAmbientConfigRoots(
+        applyDirenvChanges(env, direnv.changes, new Set(Object.keys(overrides ?? {}))),
+      ),
+    );
   }
 
   /** Retire scoped product authority while the native Code process stays live. */
@@ -5275,7 +5291,7 @@ export class AgentGateway {
     const canonicalWorkspaceRoot = managedWorkspace?.path;
     const merged = await withTargetBranchEnv(
       withWorktreeEnv(
-        mergeSpawnEnv(cwd, await this.completeSessionSpawnEnv(opts.env), mainRepoRoot),
+        mergeSpawnEnv(cwd, await this.completeSessionSpawnEnv(cwd, opts.env), mainRepoRoot),
         cwd,
       ),
       opts.workspaceId,
@@ -5616,7 +5632,7 @@ export class AgentGateway {
     const canonicalWorkspaceRoot = managedWorkspace?.path;
     const merged = await withTargetBranchEnv(
       withWorktreeEnv(
-        mergeSpawnEnv(cwd, await this.completeSessionSpawnEnv(opts.env), mainRepoRoot),
+        mergeSpawnEnv(cwd, await this.completeSessionSpawnEnv(cwd, opts.env), mainRepoRoot),
         cwd,
       ),
       opts.workspaceId,
@@ -5964,7 +5980,7 @@ export class AgentGateway {
     const canonicalWorkspaceRoot = managedWorkspace?.path;
     const merged = await withTargetBranchEnv(
       withWorktreeEnv(
-        mergeSpawnEnv(cwd, await this.completeSessionSpawnEnv(opts.env), mainRepoRoot),
+        mergeSpawnEnv(cwd, await this.completeSessionSpawnEnv(cwd, opts.env), mainRepoRoot),
         cwd,
       ),
       opts.workspaceId,
