@@ -3,7 +3,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { Hono } from "hono";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { withUserTx } from "../db.js";
@@ -11,6 +11,7 @@ import { HttpError } from "../authz.js";
 import { McpStore } from "./store.js";
 import { McpOAuth } from "./oauth.js";
 import { createMcpRoutes, MCP_RESOLVE_FEATURES_HEADER } from "./routes.js";
+import { probeMcp } from "./probe.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const tools = { name: "tools", transport: "stdio" as const, command: "server" };
@@ -163,6 +164,16 @@ d("organization MCP member choices", () => {
       await store.setUsedIn(org, admin, id, { repository: "org/a", used: true });
       expect((await listed(admin, id)).usedIn).toEqual({ excluded: [] });
     });
+    it("includes a renamed repository again by its new name once it is no longer available", async () => {
+      const id = await shared(), scoped = await shared({ ...tools, name: "scoped" }, "org/a");
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+      catalog = [{ repository: "org/renamed", repositoryId: "42" }];
+      // A save under the new name records the same repository's ID.
+      await store.put(org, admin, scoped, { kind: "mcp", owner: "organization", repository: "org/renamed", expectedRevision: 1, config: { ...tools, name: "scoped" } });
+      catalog = [];
+      await store.setUsedIn(org, admin, id, { repository: "org/renamed", used: true });
+      expect((await listed(admin, id)).usedIn).toEqual({ excluded: [] });
+    });
   });
 
   describe("account per repository (D21, D22)", () => {
@@ -205,6 +216,73 @@ d("organization MCP member choices", () => {
       catalog = [{ repository: "org/renamed", repositoryId: "42" }, { repository: "org/a", repositoryId: "99" }];
       expect((await authorize("org/renamed", id)).headers.Authorization).toBe("Bearer fixture-access");
       await expect(authorize("org/a", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
+    });
+
+    it("never claims a renewal on, or deletes, a grant that moved to another account meanwhile", async () => {
+      const { id, second } = await twoAccounts();
+      const grant = async () => (await pool.query("SELECT account_id,refresh_claim FROM organization_mcp_oauth WHERE extension_id=$1", [id])).rows[0];
+      // The grant moves to the second account after the Default's grant was read, before the renewal is claimed.
+      const read = store.read.bind(store);
+      let reads = 0;
+      const spy = vi.spyOn(store, "read").mockImplementation(async (...args) => {
+        // The first read loads the server; the second runs after the grant was read.
+        if (++reads === 2) await pool.query("UPDATE organization_mcp_oauth SET account_id=$2 WHERE extension_id=$1", [id, second]);
+        return read(...args);
+      });
+      await expect(oauth.authorization(org, admin, id, true)).rejects.toMatchObject({ code: "mcp_auth_busy" });
+      spy.mockRestore();
+      expect(await grant()).toEqual({ account_id: second, refresh_claim: null });
+
+      // The renewal was claimed for the second account; it moves back to the Default during provider I/O and fails.
+      let moved = false;
+      const failing = new McpOAuth(store, "https://api.example.test", async (input, init) => {
+        if (new Request(input, init).url === "https://auth.example.test/token") {
+          moved = true;
+          const fallback = (await pool.query("SELECT id FROM organization_mcp_accounts WHERE extension_id=$1 AND is_default", [id])).rows[0].id;
+          await pool.query("UPDATE organization_mcp_oauth SET account_id=$2 WHERE extension_id=$1", [id, fallback]);
+          throw new Error("fixture provider unavailable");
+        }
+        return fetcher(input, init);
+      });
+      await expect(failing.authorization(org, admin, id, true, second)).rejects.toMatchObject({ code: "mcp_auth_required" });
+      expect(moved).toBe(true);
+      expect((await grant())?.account_id).toEqual(expect.any(String));
+    });
+
+    it("checks a repository server's connection with the account its repository uses", async () => {
+      const id = await shared(service, "org/a");
+      await signedIn(admin, id);
+      const second = randomUUID();
+      await pool.query("INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default,label) VALUES($1,$2,$3,$4,false,'Work')",
+        [second, id, org, admin]);
+      await pool.query("UPDATE organization_mcp_oauth SET account_id=$2 WHERE extension_id=$1", [id, second]);
+      const sent: (string | null)[] = [];
+      const probe = () => probeMcp(store, oauth, org, admin, { config: service, extensionId: id, expectedRevision: 1 }, undefined, async (input, init) => {
+        sent.push(new Request(input, init).headers.get("authorization"));
+        return new Response(null, { status: 401 });
+      });
+      // The Default account has no sign-in: nothing is sent.
+      expect(await probe()).toMatchObject({ status: "needs-auth" });
+      expect(sent).toEqual([]);
+      await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+      expect(await probe()).toMatchObject({ status: "needs-auth" });
+      expect(sent[0]).toBe("Bearer fixture-access");
+    });
+
+    it("returns a renamed repository to the Default by its new name once it is no longer available", async () => {
+      const { id, second } = await twoAccounts();
+      await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+      catalog = [{ repository: "org/renamed", repositoryId: "42" }];
+      await store.setUsedIn(org, admin, id, { repository: "org/renamed", used: false });
+      catalog = [];
+      await store.setAccountRepository(org, admin, id, { repository: "org/renamed", accountId: null });
+      expect((await listed(admin, id)).accountRepositories).toEqual([]);
+      // By its former name, as the list shows it, too.
+      catalog = [{ repository: "org/a", repositoryId: "42" }];
+      await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+      catalog = [];
+      await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: null });
+      expect((await listed(admin, id)).accountRepositories).toEqual([]);
     });
 
     it("chooses only the caller's own account on that server, and removes the choice with the account", async () => {

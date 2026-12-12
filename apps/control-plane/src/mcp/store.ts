@@ -138,6 +138,18 @@ export class McpStore {
     if (!result.rows[0]) throw mcpNotFound();
     return result.rows[0];
   }
+  /** The caller's account a repository server's repository chose for it; null
+   * is the Default account, as for a server used in every repository. */
+  async repositoryAccount(organizationId: string, userId: string, row: McpRow): Promise<string | null> {
+    const repository = row.repository?.toLowerCase();
+    if (!repository) return null;
+    return withSystemTx(this.pool, async tx => {
+      await this.member(tx, organizationId, userId);
+      return (await tx.query<{ account_id: string }>(`SELECT m.account_id FROM organization_mcp_account_repositories m
+        WHERE m.extension_id=$1 AND m.owner_user_id=$2 AND ${mcpAccountRepository("m", "$3", "$4")}
+        ORDER BY m.repository=$3 DESC,m.created_at DESC LIMIT 1`, [row.id, uuid(userId), repository, row.repository_id])).rows[0]?.account_id ?? null;
+    });
+  }
   async get(organizationId: string, userId: string, id: string): Promise<McpRow> {
     return withSystemTx(this.pool, async tx => { await this.member(tx, organizationId, userId); return this.read(tx, organizationId, userId, id); });
   }
@@ -284,8 +296,8 @@ export class McpStore {
       // Including again removes every row for this repository, by name and by
       // ID, so a repository excluded under a former name is included too.
       await tx.query(`DELETE FROM organization_mcp_repository_exclusions x WHERE x.extension_id=$1 AND (${mcpExcluded("x", "$2", "$3")}
-        OR x.repository_id IN (SELECT repository_id FROM organization_mcp_repository_exclusions WHERE extension_id=$1 AND repository=$2))`,
-      [row.id, repository, admitted.repositoryId]);
+        OR x.repository_id = ANY($4::bigint[]))`,
+      [row.id, repository, admitted.repositoryId, await this.recordedRepositoryIds(tx, row, uuid(userId), repository)]);
       if (!used) await tx.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository,repository_id) VALUES($1,$2,$3)",
         [row.id, repository, admitted.repositoryId]);
       return (await mcpChoices(tx, uuid(userId), [row.id])).get(row.id)!;
@@ -307,11 +319,24 @@ export class McpStore {
         [accountId, row.id, userId])).rowCount) throw new HttpError(404, "mcp_account_not_found", "MCP account not found");
       const admitted = await target(tx);
       await tx.query(`DELETE FROM organization_mcp_account_repositories m WHERE m.extension_id=$1 AND m.owner_user_id=$2
-        AND (m.repository=$3 OR (m.repository_id IS NOT NULL AND m.repository_id=$4::bigint))`, [row.id, userId, repository, admitted.repositoryId]);
+        AND (m.repository=$3 OR (m.repository_id IS NOT NULL AND m.repository_id=$4::bigint) OR m.repository_id = ANY($5::bigint[]))`,
+      [row.id, userId, repository, admitted.repositoryId, await this.recordedRepositoryIds(tx, row, userId, repository)]);
       if (accountId) await tx.query(`INSERT INTO organization_mcp_account_repositories(extension_id,owner_user_id,repository,repository_id,account_id)
         VALUES($1,$2,$3,$4,$5)`, [row.id, userId, repository, admitted.repositoryId, accountId]);
       return (await mcpChoices(tx, userId, [row.id])).get(row.id)!;
     });
+  }
+  /** GitHub IDs this organization's saved MCP rows recorded for `repository`
+   * when it was admitted: this server's choices and the organization's
+   * repository servers. A choice saved under a former name carries the same ID,
+   * so changing or clearing it by the current name reaches that row even when
+   * the repository can no longer be admitted. */
+  private async recordedRepositoryIds(tx: Tx, row: McpRow, userId: string, repository: string): Promise<string[]> {
+    return (await tx.query<{ repository_id: string }>(
+      `SELECT repository_id FROM organization_mcp_repository_exclusions WHERE extension_id=$1 AND repository=$3 AND repository_id IS NOT NULL
+       UNION SELECT repository_id FROM organization_mcp_account_repositories WHERE extension_id=$1 AND owner_user_id=$4 AND repository=$3 AND repository_id IS NOT NULL
+       UNION SELECT repository_id FROM organization_extensions WHERE org_id=$2 AND kind='mcp' AND lower(repository)=$3 AND repository_id IS NOT NULL
+         AND (owner_user_id IS NULL OR owner_user_id=$4)`, [row.id, row.org_id, repository, userId])).rows.map(result => String(result.repository_id));
   }
   /** A repository a choice names, admitted as `put` admits one so its
    * immutable ID is recorded. Provider I/O finishes before the mutation

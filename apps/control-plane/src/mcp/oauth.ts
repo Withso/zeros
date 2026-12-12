@@ -297,8 +297,10 @@ export class McpOAuth {
       await this.store.mutation(tx, org, user);
       const current = await this.store.read(tx, org, user, id);
       if (current.revision !== row.revision || current.oauth_binding !== row.oauth_binding) throw mcpConflict();
+      // Only the grant just read: never another account's grant of the same member and server.
       const claimed = await tx.query(`UPDATE organization_mcp_oauth SET refresh_claim=$3,refresh_started_at=clock_timestamp()
-        WHERE extension_id=$1 AND owner_user_id=$2 AND revision=$4 AND binding=$5 AND refresh_claim IS NULL`, [id, user, claim, grant.revision, row.oauth_binding]);
+        WHERE extension_id=$1 AND owner_user_id=$2 AND revision=$4 AND binding=$5 AND refresh_claim IS NULL
+        AND account_id IS NOT DISTINCT FROM $6::uuid`, [id, user, claim, grant.revision, row.oauth_binding, grant.account_id]);
       if (!claimed.rowCount) throw authBusy();
       return { grant, material, refresh: true };
     });
@@ -329,7 +331,8 @@ export class McpOAuth {
       } catch {
         await withSystemTx(this.store.pool, async tx => {
           await this.store.mutation(tx, org, user);
-          await tx.query("DELETE FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND refresh_claim=$3", [id, user, claim]);
+          await tx.query(`DELETE FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND refresh_claim=$3
+            AND account_id IS NOT DISTINCT FROM $4::uuid`, [id, user, claim, state.grant.account_id]);
         }).catch(() => {});
         throw authRequired();
       }
