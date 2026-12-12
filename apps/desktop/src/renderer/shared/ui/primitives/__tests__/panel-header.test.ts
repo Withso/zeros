@@ -93,4 +93,16 @@ describe("PanelHeader markup equivalence", () => {
     );
     expect(markup).toContain('data-design-style-panel-header=""');
   });
+
+describe("PanelHeader tones", () => {
+  it("turns the whole row accent or muted for a mode", () => {
+    const accent = renderToStaticMarkup(createElement(PanelHeader, { size: "window", tone: "accent" }));
+    expect(accent).toContain("bg-accent-bg");
+    expect(accent).toContain("border-accent/40");
+    expect(accent).not.toContain("bg-bg1");
+    const muted = renderToStaticMarkup(createElement(PanelHeader, { size: "window", tone: "muted" }));
+    expect(muted).toContain("bg-bg2");
+    expect(muted).not.toContain("border-border1");
+  });
+});
 });
