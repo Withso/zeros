@@ -2,12 +2,14 @@ import { EventEmitter } from "node:events";
 import type { BrowserWindow } from "electron";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { buildFromTemplate, popup, downloadWindowFileMedia } = vi.hoisted(() => ({
+const { buildFromTemplate, popup, downloadWindowFileMedia, writeText, openExternal } = vi.hoisted(() => ({
   buildFromTemplate: vi.fn(),
   popup: vi.fn(),
   downloadWindowFileMedia: vi.fn(async () => true),
+  writeText: vi.fn(),
+  openExternal: vi.fn(async () => {}),
 }));
-vi.mock("electron", () => ({ Menu: { buildFromTemplate } }));
+vi.mock("electron", () => ({ Menu: { buildFromTemplate }, clipboard: { writeText }, shell: { openExternal } }));
 vi.mock("../edit-history", () => ({ editHistoryItem: vi.fn() }));
 vi.mock("../file-media-protocol", () => ({ downloadWindowFileMedia }));
 
@@ -122,5 +124,67 @@ describe("native context menu over images", () => {
     save.click();
     expect(downloadWindowFileMedia).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ webContents }), url, "shots/sample.png");
     expect(webContents.downloadURL).not.toHaveBeenCalled();
+  });
+});
+
+function openLinkMenu(params: Record<string, unknown>, isAppUrl = (url: string) => url.startsWith("file:///app/index.html")) {
+  buildFromTemplate.mockReset().mockReturnValue({ popup });
+  const webContents = Object.assign(new EventEmitter(), {
+    session: new EventEmitter(),
+    mainFrame: {},
+    isDevToolsOpened: () => false,
+    copyImageAt: vi.fn(),
+  });
+  const win = { webContents, isDestroyed: () => false } as unknown as BrowserWindow;
+  setupContextMenu(win, { isAppUrl });
+  webContents.emit("context-menu", {}, { frame: webContents.mainFrame, linkURL: "", selectionText: "", mediaType: "none", x: 4, y: 8, ...params });
+  return (buildFromTemplate.mock.calls[0]?.[0] ?? []) as { label?: string; role?: string; type?: string; click?: () => void }[];
+}
+
+describe("native context menu over links", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("opens and copies a web link", () => {
+    const items = openLinkMenu({ linkURL: "https://example.test/pull/1?tab=files#top" });
+    expect(items.map(item => item.label)).toEqual(["Open link", "Copy link"]);
+    items[0]!.click!();
+    items[1]!.click!();
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith("https://example.test/pull/1?tab=files#top");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("https://example.test/pull/1?tab=files#top");
+  });
+
+  it("keeps Copy for selected text inside a link", () => {
+    const items = openLinkMenu({ linkURL: "https://example.test/", selectionText: "example" });
+    expect(items.map(item => item.role ?? item.type ?? item.label)).toEqual(["copy", "separator", "Open link", "Copy link"]);
+  });
+
+  it("copies an email link without offering to open it", () => {
+    const items = openLinkMenu({ linkURL: "mailto:team@example.test" });
+    expect(items.map(item => item.label)).toEqual(["Copy link"]);
+    items[0]!.click!();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("mailto:team@example.test");
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it("keeps image actions on a linked image", () => {
+    const items = openLinkMenu({
+      linkURL: "https://example.test/full.png",
+      mediaType: "image", hasImageContents: true, srcURL: "https://example.test/thumb.png",
+    });
+    expect(items.map(item => item.type ?? item.label)).toEqual(["Open link", "Copy link", "separator", "Copy image", "Save image…"]);
+  });
+
+  it.each([
+    "file:///app/index.html#heading",
+    "file:///app/docs/guide.md",
+    "javascript:alert(1)",
+    "zeros-media://file/fixture",
+  ])("offers no link actions for an in-app or unsupported link (%s)", (linkURL) => {
+    expect(openLinkMenu({ linkURL })).toEqual([]);
+    expect(buildFromTemplate).not.toHaveBeenCalled();
+  });
+
+  it("treats a link resolved against the app's dev origin as in-app", () => {
+    expect(openLinkMenu({ linkURL: "http://localhost:5193/docs/guide.md" }, url => url.startsWith("http://localhost:5193/"))).toEqual([]);
   });
 });

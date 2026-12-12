@@ -41,6 +41,11 @@ import {
   openWorkbenchTerminal,
   closeWorkbenchTerminal,
 } from "../open-terminal";
+import {
+  clearFirstTerminalLanding,
+  hasFirstTerminalLanding,
+  resolveFirstTerminalLanding,
+} from "../first-panel";
 import { TerminalPanelResizer } from "../../terminal/terminal-panel-resizer";
 import { RetainedTerminalSurface } from "../../terminal/retained-terminal-surface";
 import { CloudTerminalIndicator } from "../../terminal/cloud-terminal-indicator";
@@ -593,6 +598,30 @@ export function TerminalPanel({
     setupStatus,
     isVisible(folderKey, SETUP_SUBTAB),
   );
+  // A new workspace whose owner last chose a terminal lands on Setup; move it
+  // to the seeded plain shell unless setup is running or failed.
+  useEffect(() => {
+    if (!surfaceActive || !nativeReady || !engineSynced) return;
+    if (!hasFirstTerminalLanding(scope)) return;
+    const landing = resolveFirstTerminalLanding({
+      plainTerminal: plainTerminals[0],
+      activeTerminalId: mainTab?.terminalId,
+      setupStates: [activeWs?.setupState, setupStatus],
+    });
+    if (landing === "wait") return;
+    clearFirstTerminalLanding(scope);
+    if (landing !== "stay") openWorkbenchTerminal(folderKey, landing, scope);
+  }, [
+    surfaceActive,
+    nativeReady,
+    engineSynced,
+    scope,
+    folderKey,
+    plainTerminals,
+    mainTab?.terminalId,
+    activeWs?.setupState,
+    setupStatus,
+  ]);
   const setupRunDisabled =
     !activeWs ||
     setupStatus === "running" ||

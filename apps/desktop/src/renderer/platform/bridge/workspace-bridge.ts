@@ -1397,11 +1397,20 @@ export async function bridgeGitPush(
   )) as { remoteRef: string; ahead: number; behind: number };
 }
 
+/** Local only: answer the engine's offer to use HTTPS for a repository whose
+ * GitHub SSH connection was blocked. */
+export async function bridgeGitGithubHttps(
+  bridge: RuntimeClient,
+  args: { workspaceId: string; offerId: string; choice: "https" | "not-now" },
+): Promise<void> {
+  await workspaceOp(bridge, "git.githubHttps", { ...args });
+}
+
 export async function bridgeGitPull(
   bridge: RuntimeClient,
   args: {
     workspaceId: string;
-    strategy: "rebase" | "merge";
+    strategy?: "rebase" | "merge";
     autoStash?: boolean;
     remote?: string;
   },

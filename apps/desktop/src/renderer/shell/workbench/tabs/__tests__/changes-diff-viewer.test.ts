@@ -6,6 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const doubles = vi.hoisted(() => ({
   loadChangesDiffData: vi.fn<() => Promise<{ message: string }>>(),
   result: { message: "" },
+  setFileViewed: vi.fn(),
+  prefetchRead: vi.fn<(cwd: string | undefined, path: string | undefined) => void>(),
+}));
+
+vi.mock("../../../workspace-file-data-cache", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../workspace-file-data-cache")>()),
+  prefetchWorkspaceFileRead: doubles.prefetchRead,
 }));
 
 vi.mock("@pierre/diffs/react", async () => {
@@ -127,7 +134,7 @@ vi.mock("../diff-style-store", () => ({
 vi.mock("../use-viewed-files", () => ({
   hashString: (value: string) => String(value.length),
   isFileViewed: () => false,
-  setFileViewed: () => {},
+  setFileViewed: doubles.setFileViewed,
   useViewedVersion: () => 0,
 }));
 vi.mock("../changes-diff-options", () => ({
@@ -147,6 +154,9 @@ vi.mock("@/renderer/features/code-review/review-comment-reveal", () => ({
 
 import { ChangesDiffViewer } from "../changes-diff-viewer";
 import type { ChangedFile } from "../changes-parse";
+import { getFileEditorPreferences } from "../code-editor/editor-preferences";
+import { useWorkspaceStore } from "@/renderer/state/store";
+import { selectWorkbench } from "@/renderer/state/workspace-store";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -154,11 +164,14 @@ const roots: Array<{ unmount(): void }> = [];
 const containers: HTMLElement[] = [];
 
 beforeEach(() => {
+  doubles.prefetchRead.mockReset();
   doubles.loadChangesDiffData.mockReset();
+  doubles.setFileViewed.mockReset();
   doubles.loadChangesDiffData.mockImplementation(async () => doubles.result);
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   containers.splice(0).forEach((container) => container.remove());
 });
@@ -217,5 +230,164 @@ describe("ChangesDiffViewer cold output-limit placeholder", () => {
     expect(container.textContent).toContain(message);
     expect(container.textContent).not.toContain("Loading diff…");
     expect(container.querySelector('[aria-label="Retry rewrite.txt"]')).toBeNull();
+  });
+});
+
+describe("ChangesDiffViewer Edit file", () => {
+  const change = (path: string, status: ChangedFile["status"], extra: Partial<ChangedFile> = {}) =>
+    ({ path, status, additions: 1, deletions: 0, patch: "", binary: false, ...extra }) as ChangedFile;
+  const files = [
+    change("src/modified.ts", "modified"),
+    change("src/added.ts", "added"),
+    change("notes/untracked.md", "untracked"),
+    change("src/new-name.ts", "renamed", { oldPath: "src/old-name.ts" }),
+    change("src/conflicted.ts", "conflicted"),
+    change("src/deleted.ts", "deleted"),
+    change("assets/data.bin", "modified", { binary: true }),
+    change("assets/logo.png", "added"),
+    change("assets/icon.svg", "modified"),
+  ];
+
+  async function mount(cwd: string) {
+    const container = document.createElement("div");
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => {
+      root.render(
+        createElement(ChangesDiffViewer, {
+          active: true,
+          files,
+          selected: null,
+          selectionRequest: 0,
+          workspaceId: cwd,
+          cwd,
+          ownerKey: cwd,
+          refreshKey: 0,
+          queryForFile: () => ({}) as never,
+          toolbarContainer: null,
+        }),
+      );
+    });
+    return container;
+  }
+
+  const editButton = (container: HTMLElement, path: string) =>
+    container.querySelector<HTMLButtonElement>(`[aria-label="Edit ${path}"]`);
+
+  it.each([
+    ["Local", "/tmp/zeros"],
+    ["cloud", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
+  ])("offers it on %s cards the File tab can edit, never on a deletion", async (_placement, cwd) => {
+    const container = await mount(cwd);
+    const editable = files.filter((file) => editButton(container, file.path)).map((file) => file.path);
+    expect(editable).toEqual([
+      "src/modified.ts",
+      "src/added.ts",
+      "notes/untracked.md",
+      "src/new-name.ts",
+      "src/conflicted.ts",
+    ]);
+    expect(editButton(container, "src/old-name.ts")).toBeNull();
+  });
+
+  it.each([
+    ["Local", "/tmp/zeros"],
+    ["cloud", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
+  ])("opens the %s file in the File tab with Diff view on, leaving the preference", async (_placement, cwd) => {
+    const container = await mount(cwd);
+    const button = editButton(container, "src/new-name.ts")!;
+    act(() => button.focus());
+    expect(doubles.prefetchRead).toHaveBeenCalledWith(cwd, "src/new-name.ts");
+    const preferenceBefore = getFileEditorPreferences().diffView;
+
+    act(() => button.click());
+
+    const workbench = selectWorkbench(useWorkspaceStore.getState());
+    const opened = workbench.tabs.find((tab) => tab.id === workbench.activeId);
+    expect(opened).toMatchObject({ type: "files", filePath: "src/new-name.ts", diffView: true });
+    expect(getFileEditorPreferences().diffView).toBe(preferenceBefore);
+    expect(preferenceBefore).toBe(false);
+  });
+});
+
+describe("ChangesDiffViewer Viewed shortcut", () => {
+  const files = ["a.ts", "b.ts", "c.ts"].map((path) => ({
+    path,
+    status: "modified",
+    additions: 1,
+    deletions: 1,
+    patch: `patch ${path}`,
+    binary: false,
+  })) as ChangedFile[];
+
+  function renderStream(workspaceId: string, active: boolean) {
+    const container = document.createElement("div");
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+    act(() => {
+      root.render(
+        createElement(ChangesDiffViewer, {
+          active,
+          files,
+          selected: null,
+          selectionRequest: 0,
+          workspaceId,
+          cwd: "/tmp/zeros",
+          ownerKey: workspaceId,
+          refreshKey: 0,
+          queryForFile: () => ({}) as never,
+          toolbarContainer: null,
+        }),
+      );
+    });
+    // a.ts scrolled past, b.ts's sticky header at the top, c.ts below.
+    const tops: Record<string, number> = { "a.ts": -400, "b.ts": 0, "c.ts": 300 };
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        const top = tops[this.dataset.filePath ?? ""] ?? 0;
+        const height = this.dataset.filePath ? 28 : 500;
+        return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON() {} } as DOMRect;
+      },
+    );
+  }
+
+  function press(target: EventTarget, init: KeyboardEventInit) {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, code: "KeyV", key: "v", ...init });
+    act(() => {
+      target.dispatchEvent(event);
+    });
+    return event;
+  }
+
+  it.each([
+    ["Local", "/tmp/zeros"],
+    [
+      "Cloud",
+      "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",
+    ],
+  ])("toggles the %s file on screen from a focused text field", (_placement, workspaceId) => {
+    renderStream(workspaceId, true);
+    const composer = document.createElement("textarea");
+    document.body.append(composer);
+    composer.focus();
+    const event = press(composer, { metaKey: true, altKey: true });
+    composer.remove();
+    expect(event.defaultPrevented).toBe(true);
+    expect(doubles.setFileViewed).toHaveBeenCalledTimes(1);
+    expect(doubles.setFileViewed).toHaveBeenCalledWith(workspaceId, "b.ts", true, "10");
+  });
+
+  it("leaves paste and inactive viewers alone", () => {
+    renderStream("/tmp/zeros", false);
+    expect(press(window, { metaKey: true, altKey: true }).defaultPrevented).toBe(false);
+    act(() => roots.splice(0).forEach((root) => root.unmount()));
+    renderStream("/tmp/zeros", true);
+    expect(press(window, { metaKey: true }).defaultPrevented).toBe(false);
+    expect(press(window, { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(doubles.setFileViewed).not.toHaveBeenCalled();
   });
 });

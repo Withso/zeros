@@ -352,6 +352,12 @@ function TabPill({
         onActivate();
       }}
       onClick={onActivate}
+      // Middle click closes only where the ✕ is offered (not on fixed tabs, or
+      // while Stop replaces it on an agent-driven browser).
+      onAuxClick={(e) => {
+        if (e.button !== 1 || !canClose || browserWorking) return;
+        onClose(e, browserActivity?.browserSessionId);
+      }}
       onKeyDown={(e) => {
         if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();

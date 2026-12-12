@@ -1211,6 +1211,21 @@ describe("cloud v2 relay", () => {
     else expect(frames.find(frame => frame.t === "config")).not.toHaveProperty("mcpServers");
   });
 
+  it.each(["mcp-v1", "mcp-v1,mcp-keep-running-v1"])("delivers the servers a running turn may keep only to a worker that supports it (%s, D87)", async features => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+    const mcpServers = [{ id: workspaceId, name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpKeepRunning = ["6f1c2a4e-3b5d-4c7e-9a1b-2d3e4f5a6b7c"];
+    const original = deps.config;
+    deps.config = async ws => ({ ...await original(ws), mcpServers, mcpKeepRunning });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "config")).toBe(true));
+    const config = frames.find(frame => frame.t === "config");
+    expect(config.mcpServers).toEqual(mcpServers);
+    if (features.includes("mcp-keep-running-v1")) expect(config.mcpKeepRunning).toEqual(mcpKeepRunning);
+    else expect(config).not.toHaveProperty("mcpKeepRunning");
+  });
+
   it.each([false, true])("negotiates Creator availability on active config and replaces it after a refresh (supported=%s)", async supported => {
     workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: acting-user-v1${supported ? ",creator-agent-logins-v1" : ""}`); });
     const original = deps.config;

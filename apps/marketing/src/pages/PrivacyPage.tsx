@@ -21,7 +21,7 @@ import { GITHUB_URL } from '../lib/site'
 
 export function PrivacyPage() {
   return (
-    <LegalLayout title="Privacy" updated="2026-09-04">
+    <LegalLayout title="Privacy" updated="2026-12-12">
       <p>
         Zeros is a local-first Mac app. Agents run on your machine, against
         your checkout, using your own model credentials. This page describes
@@ -100,7 +100,7 @@ export function PrivacyPage() {
         the form. When you do, we receive your message, the feedback type, the
         area of the app it came from, the app version, your anonymous analytics
         id, the verified email address on your signed-in account so we can
-        reply, and — only if you tick &ldquo;Include recent app logs&rdquo; — a
+        reply, and — unless you untick &ldquo;Include logs&rdquo; — a
         secret-scrubbed tail of the app log, which you can read in full before
         sending. It is handled by our support tooling so we can respond and
         track the issue.

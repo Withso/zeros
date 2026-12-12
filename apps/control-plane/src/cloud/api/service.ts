@@ -208,13 +208,16 @@ export class CloudApiService {
     await this.authorizePrompt(credential, workspace.id);
     const createdBySessionId = await this.deps.store.api.attribution(credential, sourceSessionId);
     const userMessageId = input.messageId ?? randomUUID();
+    // A steer joins a running turn when the worker can still add to it; otherwise the worker queues it as the next turn.
+    const { running } = await this.deps.store.api.status(credential, workspace.id, id);
     const result = await this.deps.store.prompts.enqueueApi(workspace.id, credential.userId, { chatId: id, userMessageId,
-      agentId: agent.data, message: input.message, createdBySessionId,
+      agentId: agent.data, message: input.message, createdBySessionId, ...(running ? { mode: "steer" as const } : {}),
       senderCredential: { credentialId: credential.credentialId, kind: credential.kind, contextId: credential.contextId },
       ...(typeof saved.row.model === "string" && saved.row.model ? { model: saved.row.model } : {}),
       ...(typeof saved.row.effort === "string" && saved.row.effort ? { effort: saved.row.effort } : {}) }, undefined,
     tx => this.deps.credentials.assertCurrent(credential, tx));
-    return { replay: result.replay, message: { id: userMessageId, createdBySessionId: result.createdBySessionId } };
+    return { replay: result.replay, message: { id: userMessageId, createdBySessionId: result.createdBySessionId,
+      delivery: result.steer ? "steering" as const : "queued" as const } };
   }
   async messages(credential: CloudApiCredential, id: string, query: unknown = {}) {
     const { workspace } = await this.session(credential, id);

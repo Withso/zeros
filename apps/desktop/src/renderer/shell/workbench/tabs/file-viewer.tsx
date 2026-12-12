@@ -89,7 +89,7 @@ import {
   useOpenLinkedFileInWorkbench,
   type OpenFileOpts,
 } from "../use-open-file";
-import type { ViewerMode } from "../tab-model";
+import type { FileReveal, ViewerMode } from "../tab-model";
 import {
   WORKBENCH_TITLE_CHIP_CLS,
   WORKBENCH_TITLE_ACTION_CLS,
@@ -102,6 +102,7 @@ import {
   setFileViewed,
   useViewedVersion,
 } from "./use-viewed-files";
+import { useViewedHotkey, VIEWED_SHORTCUT } from "./use-viewed-hotkey";
 import { DiscardDialog, discardPath } from "./discard-file";
 import { resolveMissingFileDisposition } from "./file-lifecycle";
 import { changeAdvanceIntent } from "./changes-open-intent";
@@ -178,6 +179,14 @@ interface FileViewerProps {
   contentRevision?: number;
   /** Owning tab's explicit mode selection; undefined follows open intent. */
   viewerMode?: ViewerMode;
+  /** Files editor: this tab shows the editable Diff view even while the shared
+   *  Diff view preference is off. */
+  diffView?: boolean;
+  /** The Diff view switch was used; the owning tab drops `diffView` so the
+   *  shared preference decides again. */
+  onDiffViewChange?: () => void;
+  /** A cited line for this path; the source editor scrolls to it once. */
+  fileReveal?: FileReveal;
   /** Persist an explicit mode choice on the owning workspace tab. */
   onViewerModeChange?: (mode: ViewerMode) => void;
   /** Hide the Diff/Preview/Edit choice while retaining the selected surface.
@@ -290,6 +299,9 @@ export function FileViewer({
   isNewFile,
   contentRevision,
   viewerMode,
+  diffView: diffViewIntent = false,
+  onDiffViewChange,
+  fileReveal,
   onViewerModeChange,
   showModeToggle = true,
   refreshKey,
@@ -309,6 +321,7 @@ export function FileViewer({
   const [bodyElement, setBodyElement] = useState<HTMLDivElement | null>(null);
   const [mediaActionsContainer, setMediaActionsContainer] = useState<HTMLSpanElement | null>(null);
   const editorPreferences = useFileEditorPreferences();
+  const editorDiffView = fileEditor && (diffViewIntent || editorPreferences.diffView);
   const [editorControls, setEditorControls] = useState<{ key: string; value: FileEditorControls | null } | null>(null);
   const editorKey = JSON.stringify([cwd, path, contentRevision ?? 0]);
   const onEditorControls = useCallback((value: FileEditorControls | null) => setEditorControls({ key: editorKey, value }), [editorKey]);
@@ -370,7 +383,7 @@ export function FileViewer({
     () => ({
       workspaceId: workspaceId ?? "",
       path: gitPath,
-      ...(fileEditor ? { oldPath, diffScope: "all" as const, fullContext: editorPreferences.diffView } : { diffScope, diffSha, diffHistory, turnChatId, turnId }),
+      ...(fileEditor ? { oldPath, diffScope: "all" as const, fullContext: editorDiffView } : { diffScope, diffSha, diffHistory, turnChatId, turnId }),
       ...(diffBaseBranch !== undefined ? { baseBranch: diffBaseBranch } : {}),
     }),
     [
@@ -378,7 +391,7 @@ export function FileViewer({
       gitPath,
       oldPath,
       fileEditor,
-      editorPreferences.diffView,
+      editorDiffView,
       diffScope,
       diffSha,
       diffHistory,
@@ -564,7 +577,7 @@ export function FileViewer({
   const diffAvailable = hasDiff || notInCommit;
   const missingDisposition = resolveMissingFileDisposition({
     fileMissing,
-    diffIntent: diff === true || (fileEditor && editorPreferences.diffView),
+    diffIntent: diff === true || editorDiffView,
     diffPendingOrAvailable: diffLoading || diffAvailable,
   });
 
@@ -648,6 +661,8 @@ export function FileViewer({
       if (onOpenPath) advance();
     }
   }, [workspaceId, path, advance, onOpenPath]);
+  const viewedShown = !!hasDiff && (diffShown || !!editorDiffView);
+  useViewedHotkey(active && viewedShown, toggleViewed);
   const onDiscardConfirm = useCallback(() => {
     // A retained Changes viewer can switch paths while a dialog is open. The
     // dialog is rendered only for its captured path, and a late confirm can
@@ -778,13 +793,20 @@ export function FileViewer({
         {/* Viewed — only while a diff is on screen, the one place a file is
           reviewed. Dims its Changes-list row; the Changes host then moves on
           to the next change, a File tab stays on the file. */}
-        {hasDiff && (diffShown || (fileEditor && editorPreferences.diffView)) && (
-          <Checkbox
-            checked={viewed}
-            onChange={toggleViewed}
-            label="Viewed"
-            className="text-fg2 hover:text-fg1 h-7 shrink-0 items-center rounded-md px-1.5 [&>span[aria-hidden]]:mt-0"
-          />
+        {viewedShown && (
+          <Tooltip
+            label={viewed ? "Mark unviewed" : "Mark viewed"}
+            shortcut={VIEWED_SHORTCUT}
+          >
+            <span className="flex shrink-0">
+              <Checkbox
+                checked={viewed}
+                onChange={toggleViewed}
+                label="Viewed"
+                className="text-fg2 hover:text-fg1 h-7 shrink-0 items-center rounded-md px-1.5 [&>span[aria-hidden]]:mt-0"
+              />
+            </span>
+          </Tooltip>
         )}
         {/* Discard — ONLY when opened from the All-changes filter on a file
           with uncommitted work (discardable) and a writable target. */}
@@ -858,8 +880,12 @@ export function FileViewer({
           <FileEditorOptions key={editorKey} active={active}
             controls={currentEditorControls}
             canDiff={!!workspaceId}
+            diffView={editorDiffView}
             diffWaiting={isGitConflict}
-            onDiffViewChange={() => onViewerModeChange?.("edit")} />
+            onDiffViewChange={() => {
+              onDiffViewChange?.();
+              onViewerModeChange?.("edit");
+            }} />
         )}
         {headerTrailing}
       </div>
@@ -1005,12 +1031,13 @@ export function FileViewer({
                   wordWrap={!fileEditor || editorPreferences.wordWrap}
                   keybindings={fileEditor ? editorPreferences.keybindings : "default"}
                   gitBlameQuery={blameQuery}
-                  editableDiffQuery={fileEditor && editorPreferences.diffView && workspaceId ? diffQuery : undefined}
+                  editableDiffQuery={editorDiffView && workspaceId ? diffQuery : undefined}
                   isNewFile={liveNewFile}
                   refreshKey={refreshKey}
                   onControlsChange={fileEditor ? onEditorControls : undefined}
                   review={review}
                   isGitConflict={isGitConflict}
+                  reveal={fileReveal?.path === path ? fileReveal : undefined}
                 />
               </div>
             )}

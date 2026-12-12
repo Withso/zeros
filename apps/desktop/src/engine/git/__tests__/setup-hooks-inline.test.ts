@@ -1,8 +1,10 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 
 import type {
   BoundaryProcess,
+  BoundarySpawnRequest,
   PreparedBoundary,
   RepoTaskBoundaryFactory,
 } from "../../agents/containment/types";
@@ -90,5 +92,55 @@ describe("stopping a contained repository script", () => {
     await expect(running).rejects.toThrow(/repository script was stopped/);
     expect(stopped).toBe(1);
     expect(proved).toBe(1);
+  });
+});
+
+describe("repository script input", () => {
+  it("gives an archive script end-of-file, so a prompt ends at once", async () => {
+    let child: ChildProcess | null = null;
+    const boundary = {
+      spawn: async (request: BoundarySpawnRequest) => {
+        const spawned = spawn(request.command, [...request.args], {
+          cwd: request.cwd,
+          env: { ...process.env, ...request.env },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        child = spawned;
+        const exited = new Promise<{ code: number | null; signal: string | null }>(
+          (resolve) => spawned.once("close", (code, signal) => resolve({ code, signal })),
+        );
+        return {
+          pid: spawned.pid!,
+          stdin: spawned.stdin,
+          stdout: spawned.stdout,
+          stderr: spawned.stderr,
+          wait: () => exited,
+          stopAndProve: async () => {
+            spawned.kill();
+          },
+        } as unknown as BoundaryProcess;
+      },
+      stopAndProve: async () => {
+        child?.kill();
+      },
+    } as unknown as PreparedBoundary;
+    let output = "";
+    await runContainedInlineScript(
+      {
+        kind: "archive",
+        command: "ignored",
+        workspaceId: "ws_inline2-elm",
+        worktreePath: "/tmp",
+        repoRoot: "/tmp",
+        baseBranch: "main",
+        boundaryFactory: async () => boundary,
+      },
+      "/bin/sh",
+      "-c",
+      'printf "Continue? [y/N] "; if read answer; then echo "got:$answer"; else echo done; fi',
+      {},
+      { timeoutMs: 2_000, onOutput: (text) => (output += text) },
+    );
+    expect(output).toBe("Continue? [y/N] done\n");
   });
 });

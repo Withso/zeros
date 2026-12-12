@@ -17,7 +17,7 @@ import {
   resetAnnotateNotesForTesting,
   setAnnotateMultiEdit,
 } from "../annotate-notes-store";
-import { ANNOTATE_NOTE_TEXT_MAX } from "../annotate-model";
+import { ANNOTATE_NOTE_ITEMS_MAX, ANNOTATE_NOTE_TEXT_MAX } from "../annotate-model";
 import { AnnotateFrameLayer, useAnnotateCardNotice } from "../annotate-ui";
 import { BrowserNoticeHostContext } from "../browser-frame-notices";
 import {
@@ -220,6 +220,18 @@ describe("Annotate session", () => {
     expect(hasPendingFileDelivery("chat-1")).toBe(true);
     expect(session.card?.title).toBe("Added to the chat");
     expect(clear).toHaveBeenCalled();
+  });
+
+  it("says the chat is gone when it was deleted before Open chat", () => {
+    useWorkspaceStore.setState({ chats: [] } as never);
+    picksNow([pick("#h2", 0)], "click");
+    type("Make this bigger ");
+    act(() => session.submitNote());
+    draw();
+    const card = annotateCards()[0]!;
+    act(() => runBrowserNoticeAction(TAB_HOST, card.id, 0));
+    draw();
+    expect(session.card?.title).toBe("This chat isn’t available");
   });
 
   it("keeps the note and says so when no chat is open", () => {
@@ -633,6 +645,45 @@ describe("Annotate session regions", () => {
     const [first, second] = session.regions.map((region) => region.id);
     expect(regionMedia(first)?.snapshot).toBe(SHOT);
     expect(regionMedia(second)?.snapshot).toBe(SHOT);
+  });
+
+  it("keeps the picture of every region a full note holds, and refuses one more", async () => {
+    for (let index = 0; index < ANNOTATE_NOTE_ITEMS_MAX; index += 1) {
+      await dragRegion({ x: index, y: 30, width: 40, height: 40 });
+    }
+    const ids = regionItemIds();
+    expect(ids).toHaveLength(ANNOTATE_NOTE_ITEMS_MAX);
+    expect(ids.every((id) => regionMedia(id)?.snapshot === SHOT)).toBe(true);
+    await dragRegion({ x: 500, y: 30, width: 40, height: 40 });
+    expect(regionItemIds()).toEqual(ids);
+    expect(session.regions).toHaveLength(ANNOTATE_NOTE_ITEMS_MAX);
+    expect(ids.every((id) => regionMedia(id)?.snapshot === SHOT)).toBe(true);
+  });
+
+  it("brings the page back and opens the note when main gives up on a screenshot", async () => {
+    capture = async () => ({ screenshot: undefined, box: undefined, elements: [] });
+    await dragRegion();
+    const [id] = regionItemIds();
+    expect(regionMedia(id)).toMatchObject({ capturing: false });
+    expect(regionMedia(id)?.snapshot).toBeUndefined();
+    expect(session.capturing).toBe(false);
+    expect(session.note?.open).toBe(true);
+    capture = async () => ({ screenshot: SHOT, box: BOX, elements: [] });
+    await dragRegion({ x: 200, y: 30, width: 40, height: 40 });
+    expect(regionMedia(regionItemIds()[1])?.snapshot).toBe(SHOT);
+  });
+
+  it("drops a screenshot that lands after Annotate turned off", async () => {
+    const release = deferredCapture();
+    act(() => session.onRegionDrag({ phase: "end", rect: BOX, scroll: { x: 0, y: 0 } }));
+    draw();
+    const [id] = session.regions.map((region) => region.id);
+    annotating = false;
+    picksNow([], "reset");
+    release();
+    await settle();
+    expect(session.capturing).toBe(false);
+    expect(regionMedia(id)?.capturing ?? false).toBe(false);
   });
 
   it("settles a queued screenshot whose region left the page", async () => {

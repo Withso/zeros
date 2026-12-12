@@ -196,6 +196,8 @@ export class CloudWorker {
   private store?: SessionStore;
   private agents?: Agents;
   private mcp?: McpGateway;
+  /** D87: the agent sessions that were running when a configuration left out a server they may still call. */
+  private mcpKeepers?: ReadonlySet<object>;
   private readonly workspaceMcp = new WorkspaceToolsMcp(async () => this.runtimeGate.admit());
   private reviews?: WorkerCodeReview;
   private chats?: ChatService;
@@ -848,7 +850,9 @@ export class CloudWorker {
             await entry?.service?.configure(scope.forRepository(repository).workspace);
           }
         }, timing);
-      await measureStartup("worker_reconfigure_mcp", () => this.mcp!.configure(config.mcpServers ?? [], config.loginRevision), timing);
+      // D87: a server left out by its person's choice stays for the turns already running, so the change applies from the
+      // next turn; a turn that starts meanwhile never gets it. Anything else left out goes at once.
+      await measureStartup("worker_reconfigure_mcp", () => this.reconfigureMcp(config), timing);
       if (!this.stopping) await (config.actingUser === 1 ? this.reviews!.configurePerRequester() : this.reviews!.configure(config.codeReview));
       if (!this.reviews!.enabled) this.workspaceMcp.revokeReview();
       this.agents!.configure(config);
@@ -1064,7 +1068,13 @@ export class CloudWorker {
         claude: () => new ClaudeDriver({ gitEnvironment: currentGitEnvironment(), checkNativeSessions: true }),
         cursor: () => new CursorDriver({ gitEnvironment: currentGitEnvironment() }),
       }, config,
-        (frame) => this.broadcast(frame), () => { this.runtimeGate.activity(); void this.reportIdle(); }, this.options.onTiming, this.options.modelDiscovery,
+        (frame) => this.broadcast(frame), () => {
+          this.runtimeGate.activity(); void this.reportIdle();
+          if (agents && mcp?.retaining && !(this.mcpKeepers && agents.mcpSessionsRunning(this.mcpKeepers))) {
+            this.mcpKeepers = undefined;
+            void mcp.settle().catch(() => {});
+          }
+        }, this.options.onTiming, this.options.modelDiscovery,
         (executionId, context) => context ? this.contextGateway(context, rootScope.root, agents!).then(gateway => gateway.providers(executionId)) : mcp!.providers(executionId),
         async input => this.workspaceMcp.admit(input.executionId, new WorkspaceAgentTools({ assertCurrent: () => input.assertExecutionCurrent(),
           terminalOutput: async ({ source, ...request }) => {
@@ -1620,6 +1630,14 @@ export class CloudWorker {
       tools: this.mcp ? this.mcp.runtimeBusy || this.workspaceMcp.runtimeBusy || (this.options.transport.localCommandsPending ?? 0) > 0 : null,
     };
   }
+  private async reconfigureMcp(config: WorkerConfig): Promise<void> {
+    const agents = this.agents!, mcp = this.mcp!;
+    const keepers = new Set([...this.mcpKeepers && agents.mcpSessionsRunning(this.mcpKeepers) ? this.mcpKeepers : [], ...agents.mcpSessions()]);
+    const keep = keepers.size && config.mcpKeepRunning?.length ? new Set(config.mcpKeepRunning) : undefined;
+    await mcp.configure(config.mcpServers ?? [], config.loginRevision, keep ? { keep } : {});
+    this.mcpKeepers = mcp.retaining ? keepers : undefined;
+  }
+
   private async reportIdle(force = false): Promise<void> {
     if (!this.online || !this.agents) return;
     const idle = !this.busy;

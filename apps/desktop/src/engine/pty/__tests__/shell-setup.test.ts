@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { describe, it, expect, afterEach } from "vitest";
 import { buildOneShotArgs, buildPtyEnv } from "../shell-setup";
 
@@ -284,5 +286,27 @@ describe("buildOneShotArgs — terminal parity without leaking processes", () =>
         ).toMatch(/pnpm build$/);
       }
     }
+  });
+});
+
+describe("buildOneShotArgs — setup input", () => {
+  const prompt = 'printf "Continue? [y/N] "; if read answer; then echo "got:$answer"; else echo no-input; fi';
+
+  it.each(["/bin/sh", "/bin/bash", "/bin/zsh"].filter((shell) => existsSync(shell)))(
+    "%s: a prompt reads end-of-file even when input stays open",
+    (shell) => {
+      const args = buildOneShotArgs(shell, prompt, false, true);
+      // Typed input would answer the prompt if the script could read it.
+      const result = spawnSync(shell, ["-c", args.at(-1)!], { input: "y\n", encoding: "utf8", timeout: 5_000 });
+      expect(result.stdout).toBe("Continue? [y/N] no-input\n");
+      expect(spawnSync(shell, ["-c", prompt], { input: "y\n", encoding: "utf8", timeout: 5_000 }).stdout)
+        .toBe("Continue? [y/N] got:y\n");
+    },
+  );
+
+  it("keeps input by default and leaves non-POSIX shells unchanged", () => {
+    expect(buildOneShotArgs("/bin/zsh", "pnpm dev", true).at(-1)).not.toContain("exec </dev/null");
+    expect(buildOneShotArgs("/bin/bash", "pnpm install").at(-1)).toBe("pnpm install");
+    expect(buildOneShotArgs("/opt/homebrew/bin/fish", "pnpm install", false, true).at(-1)).toBe("pnpm install");
   });
 });

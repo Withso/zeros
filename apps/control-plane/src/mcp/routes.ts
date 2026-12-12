@@ -67,6 +67,8 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     c.json({ account: await store.addAccount(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null)) }, 201));
   app.put(`${base}/:id/mcp/use`, async c =>
     c.json(await store.setUse(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
+  app.put(`${base}/:id/mcp/required`, async c =>
+    c.json(await store.setRequired(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
   app.put(`${base}/:id/mcp/used-in`, async c => {
     const placement = githubPlacement(c);
     return c.json(await store.setUsedIn(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null), placement));

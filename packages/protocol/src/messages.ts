@@ -1178,7 +1178,10 @@ export interface WorkspaceErrorMessage extends BaseMessage {
   message: string;
   remediation?: string;
   /** Local archive feedback. Older engines omit this. */
-  context?: { archiveInUse: true } | { unpushedHead: string };
+  context?: { archiveInUse: true } | { unpushedHead: string } | {
+    /** Local only: GitHub over SSH was blocked and HTTPS can be offered. Answer with `git.githubHttps`. */
+    githubHttpsOffer: string;
+  };
   /** Cloud worker, activated workspace only: which step of a person's operation refused (closed, diagnostic). */
   failure?: ClientOperationFailure;
   /** Cloud worker: why a Git command failed (closed: credential_missing, auth_rejected, permission_denied, repository_not_found,

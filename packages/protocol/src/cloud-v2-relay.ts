@@ -388,6 +388,10 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       token: z.string().regex(/^zw2a_[A-Za-z0-9_-]{43}$/),
     }).strict().optional(),
     mcpServers: z.array(RuntimeMcpServerSchema).max(128).optional(),
+    /** mcp-keep-running-v1 (D87): servers this configuration leaves out only because of a member's choice (turn-off, Used
+     * in). A turn already running may keep calling one it started with until it ends; a turn that starts later never gets
+     * it. Any other server the configuration leaves out (admin off, delete, scope) goes at once. */
+    mcpKeepRunning: z.array(z.uuid()).max(128).optional(),
     workspace: z.object({
       id: z.uuid(),
       organizationId: z.uuid(),
@@ -471,6 +475,8 @@ export const TURN_EVENTS_FEATURE = "turn-events-v1";
 /** live-waiting-v1 (config.liveWaiting): an activity report may carry `waiting`, the complete set of chats whose running
  * turn waits for a person. Absent means no information; an empty set clears. */
 export const LIVE_WAITING_FEATURE = "live-waiting-v1";
+/** mcp-keep-running-v1: the worker parses config.mcpKeepRunning and keeps those servers only for turns already running. */
+export const MCP_KEEP_RUNNING_FEATURE = "mcp-keep-running-v1";
 export const CloudV2TurnEventSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("outcome"), outcome: CloudV2PromptOutcomeSchema }).strict(),
   z.object({ t: z.literal("retired"), contextId: z.uuid(), retired: z.lazy(() => CloudV2RetiredRequestSchema) }).strict(),

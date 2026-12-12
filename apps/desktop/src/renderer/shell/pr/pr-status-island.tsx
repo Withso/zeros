@@ -571,16 +571,16 @@ export function PrStatusIsland({
             break;
           }
           case "pull": {
-            // Behind and diverged states pull with rebase + autostash, keeping
-            // a racing local commit/edit safe rather than failing.
+            // Behind and diverged states pull with the branch's Git pull
+            // setting + autostash, keeping a racing local commit/edit safe
+            // rather than failing.
             const res = await gitPull({
               workspaceId: workspace.id,
-              strategy: "rebase",
               autoStash: true,
             });
-            // A conflicted rebase RESOLVES (with the conflict list) rather
+            // A conflicted pull RESOLVES (with the conflict list) rather
             // than throwing — treating it as success would paint "up to date"
-            // over a mid-rebase tree. Skip the optimistic patch; the op's
+            // over a mid-pull tree. Skip the optimistic patch; the op's
             // refresh generation re-derives the Merge-conflicts state, whose
             // Resolve button hands the cleanup to the agent.
             if (res.conflicts.length > 0) {
