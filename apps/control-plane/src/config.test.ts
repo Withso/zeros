@@ -144,6 +144,13 @@ describe("database authority configuration", () => {
     expect(() => loadConfig({ ...baseEnv(), SECURITY_EVENT_SCOPED_WAKES: "true" })).toThrow();
   });
 
+  it("keeps MCP both-run off unless MCP_BOTH_RUN is on, and refuses other values", () => {
+    expect(loadConfig(baseEnv()).mcpBothRun).toBe(false);
+    expect(loadConfig({ ...baseEnv(), MCP_BOTH_RUN: " On " }).mcpBothRun).toBe(true);
+    expect(loadConfig({ ...baseEnv(), MCP_BOTH_RUN: "off" }).mcpBothRun).toBe(false);
+    expect(() => loadConfig({ ...baseEnv(), MCP_BOTH_RUN: "true" })).toThrow();
+  });
+
   it.each(["49", "60001", "2.5", "bad"])("rejects an unbounded slow-request threshold %s", (value) => {
     expect(() => loadConfig({ ...baseEnv(), SLOW_REQUEST_LOG_MS: value })).toThrow();
   });

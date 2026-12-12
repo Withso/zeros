@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { RuntimeMcpServerSchema } from "@zeros/protocol/cloud-v2-relay";
 import { previewControlPlaneBase } from "./dev-workos-auth-policy";
+import type { Channel } from "../src/engine/runtime";
 
 export const MCP_CONTROL_MAX_BYTES = 1024 * 1024;
 
@@ -31,6 +32,18 @@ export function persistMcpVaultControl(raw: unknown, deps: {
 }
 
 const FAILURE = "MCP request could not complete.";
+/** The control plane's opt-in for both-run resolution (its routes.ts): the
+ * own server and an organization server of the same name both run, the
+ * organization's renamed. Resolve and authorization carry it alike, so a
+ * server resolve delivered can also sign in. */
+export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
+export const MCP_BOTH_RUN_FEATURE = "both-run-v1";
+/** Both run ships with the Customize redesign: the same channels as the
+ * renderer's `customize-redesign` flag (release-channel.ts), kept in step. */
+const BOTH_RUN_CHANNELS: readonly Channel[] = ["dev"];
+export function mcpResolveFeatures(channel: Channel): string[] {
+  return BOTH_RUN_CHANNELS.includes(channel) ? [MCP_BOTH_RUN_FEATURE] : [];
+}
 const account = z.string().min(1).max(256).refine(value => [...value].every(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127));
 const common = { type: z.literal("mcp.request"), requestId: z.string().uuid(), organizationId: z.string().uuid(),
   repository: z.string().max(255).regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/).refine(value => !value.split("/").some(part => part === "." || part === "..")),
@@ -65,6 +78,8 @@ interface Dependencies {
   /** Existing native GitHub user/App intersection; no provider token enters
    * this client's response, the renderer, or an engine environment. */
   admitRepository?(input: { organizationId: string; repository: string }): Promise<void>;
+  /** Resolve features this build takes; none keeps the released behaviour. */
+  resolveFeatures?(): readonly string[];
 }
 const identity = (session: Session) => JSON.stringify([session.provider, session.sub, session.accountId, session.sessionId]);
 const accountId = (session: Session) => account.parse(session.accountId ?? session.sub);
@@ -168,10 +183,12 @@ export class McpControlClient {
       await assertCurrent();
     }
     const base = `${preview ?? url.origin}/v1/organizations/${request.organizationId}/extensions`;
+    const features = this.deps.resolveFeatures?.() ?? [];
     const endpoint = request.action === "resolve" ? `${base}/mcp/resolve` : `${base}/${request.serverId}/mcp/authorization`;
     const response = await bounded(this.deps.fetch(endpoint, {
       method: "POST", redirect: "error", signal,
-      headers: { authorization: `Bearer ${session.accessToken}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${session.accessToken}`, "content-type": "application/json",
+        ...(features.length ? { [MCP_RESOLVE_FEATURES_HEADER]: features.join(",") } : {}) },
       body: JSON.stringify({ repository: request.repository, runtime: { kind: "local", id: request.runtimeId, admitted: true },
         ...(request.action === "authorization" && request.force !== undefined ? { force: request.force } : {}) }),
     }), signal);

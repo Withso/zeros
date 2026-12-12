@@ -73,7 +73,7 @@ import { registerAllCommands } from "./ipc/commands";
 import { stopAntigravitySignIn } from "./ipc/commands/antigravity";
 import { stopProviderSubscriptions } from "./ipc/commands/provider-subscription";
 import { stopCloudProviderAuth } from "./ipc/commands/cloud-provider-auth";
-import { startProcessMetricsLogging } from "./ipc/commands/process-metrics";
+import { startMemorySeriesLogging, startProcessMetricsLogging } from "./ipc/commands/process-metrics";
 import {
   readPersistedAppearanceMode,
   readPersistedWindowBackground,
@@ -1178,6 +1178,7 @@ function setupDockBrand(): void {
 
 app.whenReady().then(async () => {
   app.once("will-quit", startProcessMetricsLogging());
+  app.once("will-quit", startMemorySeriesLogging());
   if (IS_LOCAL_DEVELOPMENT && process.env.ZEROS_SHARED_SECRETS_DIR) {
     try {
       migrateLocalProviderSecrets(app.getPath("userData"));

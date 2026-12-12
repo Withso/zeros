@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { McpControlClient, MCP_CONTROL_MAX_BYTES } from "../mcp-control-client";
+import { McpControlClient, MCP_CONTROL_MAX_BYTES, mcpResolveFeatures } from "../mcp-control-client";
 
 const organizationId = "11111111-1111-4111-8111-111111111111";
 const runtimeId = "22222222-2222-4222-8222-222222222222";
@@ -10,7 +10,8 @@ const session = { provider: "workos" as const, sub: "fixture-sub", accountId: "f
 const server = { id: serverId, name: "fixture", transport: "stdio", command: "tool", env: { MCP_KEY: "fixture-mcp-secret" } };
 const clients: McpControlClient[] = [];
 afterEach(() => { for (const client of clients.splice(0)) client.dispose(); vi.useRealTimers(); });
-function fixture(admitRepository?: (input: { organizationId: string; repository: string }) => Promise<void>, baseUrl = "https://api.example.test") {
+function fixture(admitRepository?: (input: { organizationId: string; repository: string }) => Promise<void>, baseUrl = "https://api.example.test",
+  resolveFeatures?: () => readonly string[]) {
   let current = true, identity: typeof session | null = session, changed: (() => void) | undefined;
   const output: Array<Record<string, any>> = [];
   const fetcher = vi.fn<typeof fetch>(async () => Response.json({ servers: [server] }));
@@ -18,6 +19,7 @@ function fixture(admitRepository?: (input: { organizationId: string; repository:
     current: () => current, write: line => { output.push(JSON.parse(line)); return true; },
     onSessionChanged: listener => { changed = listener; return () => { changed = undefined; }; },
     ...(admitRepository ? { admitRepository } : {}),
+    ...(resolveFeatures ? { resolveFeatures } : {}),
   });
   clients.push(client);
   return { client, output, fetcher, replaceChild: () => { current = false; }, account: (next: typeof session | null) => { identity = next; changed?.(); } };
@@ -34,6 +36,21 @@ describe("main private MCP control courier", () => {
     }));
     expect(f.output).toEqual([{ type: "host.mcp.response", requestId: value.requestId, data: { accountId: session.accountId, servers: [server] } }]);
     expect(JSON.stringify(f.output)).not.toContain(session.accessToken);
+  });
+
+  it("asks for both run on resolve and authorization only in the channels that ship it", async () => {
+    expect(mcpResolveFeatures("dev")).toEqual(["both-run-v1"]);
+    expect(mcpResolveFeatures("alpha")).toEqual([]);
+    expect(mcpResolveFeatures("stable")).toEqual([]);
+    const released = fixture();
+    await released.client.receive(request());
+    expect(Object.keys(released.fetcher.mock.calls[0]![1]!.headers as object)).toEqual(["authorization", "content-type"]);
+    const f = fixture(undefined, undefined, () => mcpResolveFeatures("dev"));
+    await f.client.receive(request());
+    f.fetcher.mockImplementation(async () => Response.json({ headers: {} }));
+    await f.client.receive({ ...request(), action: "authorization", serverId, accountId: session.accountId });
+    expect(f.fetcher.mock.calls.map(call => (call[1]!.headers as Record<string, string>)["x-zeros-mcp-features"])).toEqual(["both-run-v1", "both-run-v1"]);
+    expect(f.output.map(message => message.error)).toEqual([undefined, undefined]);
   });
 
   it("requires the expected account for authorization and fences A to B to A during I/O", async () => {

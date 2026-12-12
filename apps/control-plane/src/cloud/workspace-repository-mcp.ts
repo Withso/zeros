@@ -5,6 +5,8 @@
 // repositories keeps the first repository's (in the workspace's order) and says
 // so in the log, by name only. Sign-in for a server uses the repository that
 // delivered it, so a server only a later repository has still signs in.
+// With both run, one server can be renamed in one repository and not in
+// another, so a server already delivered under another name is not repeated.
 import { withSystemTx, type Tx } from "../db.js";
 import type { McpAuthorization, McpOAuth } from "../mcp/oauth.js";
 import { mcpNotFound, uuid, type CloudMcpRepositoryTarget, type McpStore } from "../mcp/store.js";
@@ -13,14 +15,20 @@ import type { CloudV2Workspace } from "./store.js";
 import { otherRepositories } from "./workspace-repositories.js";
 
 const LIMIT = 128;
+/** The worker keys each server by its name and ID and names no features, so
+ * MCP_BOTH_RUN alone decides both-run for cloud turns and their sign-ins. */
+const CLOUD_DELIVERY = { bothRun: true } as const;
 
 type RepositoryServers = { repository: string; admitted: CloudMcpRepositoryTarget | undefined; servers: readonly RuntimeMcpServer[] };
 
 function merged<T extends Pick<RepositoryServers, "repository" | "servers">>(perRepository: readonly T[], log: (line: string) => void) {
-  const byName = new Map<string, { server: RuntimeMcpServer; source: T }>();
+  const byName = new Map<string, { server: RuntimeMcpServer; source: T }>(), ids = new Set<string>();
   for (const source of perRepository) for (const server of source.servers) {
     const kept = byName.get(server.name);
-    if (!kept) { byName.set(server.name, { server, source }); continue; }
+    if (!kept) {
+      if (!ids.has(server.id)) { byName.set(server.name, { server, source }); ids.add(server.id); }
+      continue;
+    }
     if (kept.server.id !== server.id)
       log(`[cloud-v2] mcp server "${server.name}" is configured differently for ${source.repository}; ${kept.source.repository}'s is used`);
   }
@@ -38,10 +46,10 @@ export function mergeRepositoryMcpServers(perRepository: readonly { repository: 
 async function repositoryServers(store: Pick<McpStore, "resolve">, tx: Tx, workspace: CloudV2Workspace, userId: string,
   first: CloudMcpRepositoryTarget | undefined): Promise<RepositoryServers[]> {
   const servers: RepositoryServers[] = [{ repository: workspace.repository, admitted: first,
-    servers: await store.resolve(workspace.organizationId, userId, workspace.repository, first, tx) }];
+    servers: await store.resolve(workspace.organizationId, userId, workspace.repository, first, tx, CLOUD_DELIVERY) }];
   for (const other of await otherRepositories(tx, workspace)) {
     const admitted = { repositoryId: other.repositoryId };
-    servers.push({ repository: other.repository, admitted, servers: await store.resolve(workspace.organizationId, userId, other.repository, admitted, tx) });
+    servers.push({ repository: other.repository, admitted, servers: await store.resolve(workspace.organizationId, userId, other.repository, admitted, tx, CLOUD_DELIVERY) });
   }
   return servers;
 }
@@ -68,5 +76,5 @@ export async function authorizeWorkspaceMcpServer(mcp: { store: Pick<McpStore, "
   const source = await withSystemTx(mcp.store.pool, tx => workspaceMcpServerSource(mcp.store, tx, workspace, userId, first, id));
   if (!source) throw mcpNotFound();
   // authorizationForRepository checks the server is still that repository's before and after sign-in.
-  return mcp.oauth.authorizationForRepository(workspace.organizationId, userId, source.repository, id, force, source.admitted);
+  return mcp.oauth.authorizationForRepository(workspace.organizationId, userId, source.repository, id, force, source.admitted, CLOUD_DELIVERY);
 }
