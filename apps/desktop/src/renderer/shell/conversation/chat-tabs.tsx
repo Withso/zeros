@@ -899,6 +899,10 @@ function TabRow({
             if (renaming) return;
             onSelect(chat.id);
           }}
+          onAuxClick={(e) => {
+            if (e.button !== 1 || readOnly || renaming) return;
+            onClose(chat, e);
+          }}
           onKeyDown={(e) => {
             if (renaming) return;
             if (e.key === "Enter" || e.key === " ") {
