@@ -156,12 +156,12 @@ export function thisComputerOnly(
 }
 
 /** The inline confirm for a move. Sign-ins can't move between this Mac and
- * Zeros, so a sign-in server needs a fresh one either way; stored keys never
+ * Zeros, so a sign-in server needs a fresh one either way; stored values never
  * come back from Zeros, so they are entered again (D76). */
 export function moveConfirmText(server: RawServer, toThisComputer: boolean, secrets = false): { title: string; body: string } {
   const signIn = transportOf(server) !== "stdio" && server.auth === "oauth" ? " You’ll need to sign in again." : "";
   return toThisComputer
-    ? { title: "Keep on this computer only?", body: secrets ? `Enter its API keys again; Zeros never sends stored keys back.${signIn}`
+    ? { title: "Keep on this computer only?", body: secrets ? `Enter its keys and values again; Zeros never sends them back.${signIn}`
       : `It moves out of Zeros and stops running in cloud chats.${signIn}` }
     : { title: "Store in Zeros?", body: `Its API keys are uploaded to Zeros, and it runs here and in cloud chats.${signIn}` };
 }

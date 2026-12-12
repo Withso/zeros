@@ -393,6 +393,14 @@ export function localServerFromCloud(row: McpRow, typed: McpSecretChanges = {}):
   }
   // Zeros' published identity names the control plane's client document; this Mac names its own.
   if (server.oauth_client_mode === "metadata") delete server.oauth_client_id;
+  // Zeros seals every header, so a server without its own sign-in comes back with only sealed headers. Here the
+  // registry drops those from a directly run server; it sends them through the gateway, as an import sets it up.
+  const headers = secrets.headers ? Object.keys(secrets.headers) : [];
+  if (transportOf(server) !== "stdio" && server.auth !== "oauth" && server.auth !== "header" && headers.length) {
+    delete server.header_name;
+    server.auth = "header";
+    server.header_names = headers;
+  }
   return { server: { ...server, credential_id: crypto.randomUUID() }, ...(fields.length ? { secrets } : {}) };
 }
 

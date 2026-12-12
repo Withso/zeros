@@ -106,7 +106,7 @@ describe("This computer only", () => {
     expect(cloudSecretChanges(fields, values)).toBeNull();
     expect(cloudSecretChanges(fields, { ...values, [cloudSecretFieldId(fields[2]!)]: " " })).toBeNull();
     expect(cloudSecretChanges(fields, { ...values, [cloudSecretFieldId(fields[2]!)]: "s" })).toEqual({ env: { TOKEN: "t" }, headers: { "X-Key": "k" }, oauthClientSecret: "s" });
-    expect(moveConfirmText(docs, true, true)).toEqual({ title: "Keep on this computer only?", body: "Enter its API keys again; Zeros never sends stored keys back." });
+    expect(moveConfirmText(docs, true, true)).toEqual({ title: "Keep on this computer only?", body: "Enter its keys and values again; Zeros never sends them back." });
   });
 
   it("says keys are uploaded when unticking, and that sign-in servers need a fresh sign-in", () => {

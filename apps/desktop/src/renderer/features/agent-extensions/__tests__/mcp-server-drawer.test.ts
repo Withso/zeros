@@ -225,7 +225,7 @@ describe("the server drawer", () => {
     await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
     const confirm = storage().querySelector<HTMLElement>('[role="group"]')!;
     expect(confirm.getAttribute("aria-label")).toBe("Keep on this computer only?");
-    expect(confirm.textContent).toContain("Enter its API keys again; Zeros never sends stored keys back.");
+    expect(confirm.textContent).toContain("Enter its keys and values again; Zeros never sends them back.");
     const fields = [...confirm.querySelectorAll<HTMLInputElement>("input[type=password]")];
     expect(fields.map((field) => host.querySelector(`label[for="${field.id}"]`)!.textContent)).toEqual(["TENANT", "X-Key"]);
     expect(fields.every((field) => field.value === "")).toBe(true);
