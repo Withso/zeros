@@ -30,7 +30,7 @@ vi.mock("../../../../engine/settings/files", async importOriginal => ({
 const source = readFileSync(new URL("../mcp-import-dialog.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile("mcp-import-dialog.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const declarations = ast.statements.filter(node => ts.isFunctionDeclaration(node) &&
-  ["looksSecretHeaderValue", "isSecretHeader", "importToSettings", "importNameErrors", "selectedImports", "sameImportEntry"].includes(node.name?.text ?? ""))
+  ["looksSecretHeaderValue", "isSecretHeader", "importToSettings", "importNameErrors", "selectedImports", "sameImportEntry", "savedServersUnreadable"].includes(node.name?.text ?? ""))
   .map(node => node.getText(ast).replace(/^export /, "")).join("\n");
 let handler = "";
 (function visit(node: ts.Node) {

@@ -20,6 +20,7 @@ import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
 import { DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { createDesignWebDocumentState } from "@zeros/design-web";
 import { WorkspaceService, LOCAL_MAIN_WORKSPACE_ID } from "../service";
+import { readSettingsLayer, writeSettingsLayer } from "../../settings/store";
 import * as mcpRegistry from "../../agents/mcp-registry";
 import * as git from "../../git";
 import * as gitCommands from "../../git/git-exec";
@@ -1138,20 +1139,18 @@ describe("WorkspaceService", () => {
         target: { directory: string; exists: boolean } | null;
       };
       expect(initialized.target).toEqual({ directory, exists: true });
-      const settingsFile = path.join(created.path, ".zeros", "settings.toml");
-      const original = fs.readFileSync(settingsFile, "utf8");
+      // A stored pointer whose folder is gone (written by another build) resolves to no target.
+      const layer = { layer: "workspace-local" as const, checkout: created.path };
+      const original = readSettingsLayer(layer).doc;
       try {
-        fs.writeFileSync(
-          settingsFile,
-          '[design]\ndirectory_id="design_missing"\n',
-        );
+        writeSettingsLayer(layer, { design: { directory_id: "design_missing" } });
         await expect(
           svc.handle("design.listDirectories", {
             workspaceId: created.workspaceId,
           }),
         ).resolves.toMatchObject({ target: null });
       } finally {
-        fs.writeFileSync(settingsFile, original);
+        writeSettingsLayer(layer, original);
       }
     } finally {
       await svc.handle("workspace.delete", {

@@ -2,7 +2,7 @@ import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontex
 import { SSEClientTransport, SseError } from "@modelcontextprotocol/sdk/client/sse.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { mcpServerSchema } from "../../settings/schema";
-import { mcpResourceHeaders } from "./resource-headers";
+import { mcpResourceHeaders, resolveMcpUrl } from "./resource-headers";
 import { CatalogClient } from "./list-tools";
 import { safeAuthFetch } from "./safe-fetch";
 import { isLoopbackHost } from "./oauth-url";
@@ -27,8 +27,11 @@ export async function probeMcpServer(raw: unknown, changes: McpGatewaySecretChan
   const stages: McpProbeResult["stages"] = [{ stage: "validation", status: "passed" }];
   const key = mcpCredentialKey(config.credential_id, config.url, repoRoot);
   let headers: Headers;
-  try { headers = new Headers(mcpResourceHeaders(config, vault.readEntry(key), changes)); }
-  catch { return { status: "failed", stages: [{ stage: "validation", status: "failed" }] }; }
+  let endpoint: URL;
+  try {
+    headers = new Headers(mcpResourceHeaders(config, vault.readEntry(key), changes));
+    endpoint = new URL(resolveMcpUrl(config.url, vault.readEntry(key)));
+  } catch { return { status: "failed", stages: [{ stage: "validation", status: "failed" }] }; }
   if (config.auth === "oauth") {
     const token = vault.getTokens(key)?.access_token;
     if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -38,7 +41,6 @@ export async function probeMcpServer(raw: unknown, changes: McpGatewaySecretChan
   const combined = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
   const client = new CatalogClient({ name: "Zeros connection check", version: "1.0.0" });
   let reached = false;
-  const endpoint = new URL(config.url);
   const transportOptions = {
     fetch: async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);

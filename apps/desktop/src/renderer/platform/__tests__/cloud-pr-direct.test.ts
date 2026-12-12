@@ -10,7 +10,8 @@ vi.mock("../cloud-github-pr", () => ({ cloudGithubPrRoute: f.route,
   cloudPrRefVersion: () => f.refs }));
 vi.mock("../cloud-github-pr-writes", () => ({ cloudGithubPrWriteVersion: () => f.writes }));
 vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin, cloudGithubPrHead: () => f.head }));
-import { discoverCloudPr, readCloudPr, readCloudPrDirect, readCloudPrReviewDiff, resetCloudPrDirect } from "../cloud-pr-direct";
+import { discoverCloudPr, readCloudPr, readCloudPrDirect, readCloudPrReviewDiff, resetCloudPrDirect, retryCloudPrReviewDiff }
+  from "../cloud-pr-direct";
 import { cloudRequestCensus } from "../cloud-request-census";
 import { cloudScopedId, cloudTargetForValue, parseCloudScopedId } from "../bridge/cloud-workspace-key";
 import { CloudPrDiscoverRequestSchema, CloudPrStatusRequestSchema } from "../../../../electron/cloud-pr-reader";
@@ -536,5 +537,99 @@ describe("a GitHub error on this Mac's read", () => {
     await expect(readCloudPrReviewDiff(id, 8, server)).rejects.toMatchObject({ code: "GITHUB_RATE_LIMITED" });
     expect(server).toHaveBeenCalledOnce();
     expect(counted()).toEqual(["diff.github_error"]);
+  });
+});
+
+describe("a Review diff GitHub cannot produce", () => {
+  const H = "a".repeat(40), B = "b".repeat(40);
+  const unproducible = (category = "too_large", headSha = H, baseSha = B) => ({ unavailable: category, headSha, baseSha });
+  const counted = () => vi.mocked(cloudRequestCensus.prRead).mock.calls.map(([part, reason]) => `${part}.${reason}`);
+  beforeEach(() => { vi.spyOn(cloudRequestCensus, "prRead").mockImplementation(() => {}).mockClear(); });
+
+  it("fails with its category, reads nothing through Zeros, and is not read again for the same revision", async () => {
+    f.invoke.mockResolvedValue(unproducible());
+    const server = vi.fn(async () => ({ headSha: H, baseSha: B, patch: "" }));
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE", category: "too_large",
+      message: "GitHub could not be reached. Try again." });
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE", category: "too_large" });
+    expect(f.invoke).toHaveBeenCalledOnce();
+    expect(server).not.toHaveBeenCalled();
+    expect(counted()).toEqual(["diff.permanent", "diff.permanent"]);
+    f.invoke.mockResolvedValue(unproducible("anything else"));
+    await expect(readCloudPrReviewDiff(id, 8, server)).rejects.toMatchObject({ category: "diff_unavailable" });
+  });
+
+  it("reads again for a new head, and once the PR's base moves", async () => {
+    f.invoke.mockResolvedValue(unproducible());
+    const server = vi.fn(async () => ({ headSha: H, baseSha: B, patch: "" }));
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE" });
+    f.checkout = "2";
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE" });
+    expect(f.invoke).toHaveBeenCalledTimes(2);
+    // The same revision as the PR's status reports it keeps the failure; a new base reads the diff again.
+    f.invoke.mockResolvedValueOnce({ pr: { number: 7, headSha: H, baseSha: B }, checks });
+    await readCloudPr(id, "pr", 7, () => null);
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE" });
+    expect(f.invoke).toHaveBeenCalledTimes(3);
+    f.invoke.mockResolvedValueOnce({ pr: { number: 7, headSha: H, baseSha: "c".repeat(40) }, checks });
+    await readCloudPr(id, "pr", 7, () => null);
+    f.invoke.mockResolvedValueOnce(unproducible("too_large", H, "c".repeat(40)));
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE" });
+    expect(f.invoke).toHaveBeenCalledTimes(5);
+    expect(server).not.toHaveBeenCalled();
+  });
+
+  it("reads again once the inline review reports a new base before the PR's status does", async () => {
+    f.invoke.mockResolvedValue(unproducible());
+    const server = vi.fn(async () => ({ headSha: H, baseSha: B, patch: "" }));
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE" });
+    const C = "c".repeat(40);
+    f.invoke.mockResolvedValueOnce({ inline: { headSha: H, baseSha: C, threads: [] } });
+    await readCloudPr(id, "inline", 7, () => null);
+    f.invoke.mockResolvedValueOnce({ headSha: H, baseSha: C, patch: "diff" });
+    await expect(readCloudPrReviewDiff(id, 7, server)).resolves.toMatchObject({ baseSha: C, patch: "diff" });
+    expect(f.invoke).toHaveBeenCalledTimes(3);
+    // The PR's status reporting the same base afterwards keeps the diff that was read.
+    f.invoke.mockResolvedValueOnce({ pr: { number: 7, headSha: H, baseSha: C }, checks });
+    await readCloudPr(id, "pr", 7, () => null);
+    expect(server).not.toHaveBeenCalled();
+  });
+
+  it("reads once more on an explicit retry, asking main to read past its own memory of it", async () => {
+    f.invoke.mockResolvedValue(unproducible());
+    const server = vi.fn(async () => ({ headSha: H, baseSha: B, patch: "" }));
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE" });
+    retryCloudPrReviewDiff(id, 7);
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE" });
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE" });
+    expect(f.invoke).toHaveBeenCalledTimes(2);
+    expect(f.invoke.mock.calls[0]![1]).not.toHaveProperty("retry");
+    expect(f.invoke.mock.calls[1]![1]).toMatchObject({ retry: true });
+    expect(CloudPrStatusRequestSchema.safeParse(f.invoke.mock.calls[1]![1]).success).toBe(true);
+    expect(server).not.toHaveBeenCalled();
+    f.invoke.mockResolvedValue({ headSha: H, baseSha: B, patch: "diff" });
+    retryCloudPrReviewDiff(id, 7);
+    await expect(readCloudPrReviewDiff(id, 7, server)).resolves.toMatchObject({ patch: "diff" });
+  });
+
+  it("remembers the control plane's github_diff_unavailable, and stops asking it within the minute after a decline", async () => {
+    f.invoke.mockResolvedValue({ declined: true });
+    const refusal = () => Object.assign(new Error("GitHub cannot show this pull request's diff."), { status: 422,
+      code: "github_diff_unavailable", details: { reason: "too_large" } });
+    const server = vi.fn(async () => { throw refusal(); });
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE", category: "too_large",
+      message: "GitHub could not be reached. Try again." });
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE", category: "too_large" });
+    expect(server).toHaveBeenCalledOnce();
+    expect(counted()).toEqual(["diff.declined", "diff.permanent"]);
+  });
+
+  it("keeps a transient GitHub error on its one read through Zeros", async () => {
+    f.invoke.mockRejectedValue(Object.assign(new Error("GitHub could not be reached. Try again."), { code: "GITHUB_API_ERROR" }));
+    const server = vi.fn(async () => { throw Object.assign(new Error("unavailable"), { status: 503, code: "cloud_workspace_unavailable" }); });
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "cloud_workspace_unavailable" });
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "cloud_workspace_unavailable" });
+    expect(server).toHaveBeenCalledTimes(2);
+    expect(counted()).toEqual(["diff.github_error", "diff.declined_recently"]);
   });
 });

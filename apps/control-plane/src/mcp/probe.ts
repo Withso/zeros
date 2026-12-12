@@ -37,7 +37,9 @@ export async function probeMcp(store: McpStore, oauth: McpOAuth, org: string, us
       else if (draft.input.extensionId) {
         const current = await withMcpSignal(store.get(org, user, draft.input.extensionId), controller.signal);
         if (current.oauth_binding !== draft.binding) throw new HttpError(409, "mcp_auth_required", "Sign in to this MCP server");
-        headers = { ...headers, ...(await withMcpSignal(oauth.authorization(org, user, current.id), controller.signal)).headers };
+        // A repository server signs in with the account its repository uses, as it does when it runs.
+        const account = await withMcpSignal(store.repositoryAccount(org, user, current), controller.signal);
+        headers = { ...headers, ...(await withMcpSignal(oauth.authorization(org, user, current.id, false, account), controller.signal)).headers };
       } else throw new HttpError(409, "mcp_auth_required", "Sign in to this MCP server");
     }
     const fetchFn: FetchLike = async (input, init) => {

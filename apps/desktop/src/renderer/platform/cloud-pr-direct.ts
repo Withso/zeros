@@ -71,6 +71,42 @@ export function cloudPrDocumentRevision(workspaceId: string): number {
 /** Sign-out or account switch: forget what main declined and the reads in flight. */
 export function resetCloudPrDirect(): void {
   declined.clear(); batches.clear(); discoveries.clear(); settledReads.clear(); observedHeads.clear();
+  unproducible.clear(); prRevisions.clear(); retries.clear();
+}
+
+/** Why GitHub cannot produce a PR's Review diff (406): `too_large` only when GitHub's own error says so. */
+export type CloudPrDiffUnavailable = "too_large" | "diff_unavailable";
+/** A Review diff GitHub cannot produce for this revision. It keeps the GitHub error's copy until the Review names this
+ * condition itself; `category` is for that view. */
+const diffUnavailable = (category: CloudPrDiffUnavailable) =>
+  Object.assign(new Error("GitHub could not be reached. Try again."), { code: "GITHUB_DIFF_UNAVAILABLE", category });
+const sha = (value: unknown): string | null => typeof value === "string" && /^[a-f0-9]{40}$/.test(value) ? value : null;
+/** Review diffs GitHub could not produce, by read key (account, connection, pin, checkout lifetime, PR), with the head
+ * and base they were read at and when that read started. Not read again, on this Mac or through Zeros, until the head
+ * or base moves or the person retries: a 406 is GitHub's answer for that revision, not an outage. */
+const unproducible = new Map<string, { workspaceId: string; prNumber: number; seq: number; category: CloudPrDiffUnavailable;
+  headSha: string | null; baseSha: string | null }>();
+/** The head and base each PR's latest status or inline review read reported, by when that read started. */
+const prRevisions = new Map<string, { seq: number; headSha: string; baseSha: string }>();
+/** Workspace PRs whose next Review diff read is an explicit Retry. */
+const retries = new Set<string>();
+let revisionSeq = 0;
+function notePrRevision(workspaceId: string, prNumber: number, seq: number, value: unknown): void {
+  const pr = value && typeof value === "object" ? value as { headSha?: unknown; baseSha?: unknown } : {};
+  const headSha = sha(pr.headSha), baseSha = sha(pr.baseSha), key = JSON.stringify([workspaceId, prNumber]);
+  if (!headSha || !baseSha || (prRevisions.get(key)?.seq ?? 0) > seq) return;
+  prRevisions.delete(key);
+  prRevisions.set(key, { seq, headSha, baseSha });
+  while (prRevisions.size > 128) prRevisions.delete(prRevisions.keys().next().value!);
+}
+
+/** An explicit Retry of a PR's Review diff: one GitHub could not produce is read once more, past main's memory of it. */
+export function retryCloudPrReviewDiff(workspaceId: string, prNumber: number): void {
+  for (const [key, entry] of unproducible)
+    if (entry.workspaceId === workspaceId && entry.prNumber === prNumber) unproducible.delete(key);
+  if (!lifetimeOf(workspaceId, prNumber)) return;
+  retries.add(JSON.stringify([workspaceId, prNumber]));
+  while (retries.size > 64) retries.delete(retries.values().next().value!);
 }
 
 // One refresh per push. A push reaches this Mac as several signals seconds apart (the worker's ref notice, the
@@ -220,7 +256,11 @@ export function readCloudPrDirect<P extends Part>(workspaceId: string, part: P, 
  * the fallback starts. */
 export function readCloudPr<T>(workspaceId: string, part: Part, prNumber: number,
   server: () => Promise<T> | null): Promise<T> | null {
-  return reused(workspaceId, prNumber, part, () => readCloudPrOnce(workspaceId, part, prNumber, server));
+  const seq = ++revisionSeq;
+  const read = reused(workspaceId, prNumber, part, () => readCloudPrOnce(workspaceId, part, prNumber, server));
+  // The PR's head and base, as either its status or its inline review reports them first, so a Review diff GitHub
+  // could not produce is read again once either moves.
+  return (part === "pr" || part === "inline") && read ? read.then(value => { notePrRevision(workspaceId, prNumber, seq, value); return value; }) : read;
 }
 
 function readCloudPrOnce<T>(workspaceId: string, part: Part, prNumber: number,
@@ -245,7 +285,8 @@ function readCloudPrOnce<T>(workspaceId: string, part: Part, prNumber: number,
 
 /** A cloud PR's published Review diff, read on this Mac as the control plane's `gh.prReviewDiff` would (Conductor's
  * model); through `server` when this Mac cannot read it or main declines. Null only where `server` is null, so the
- * caller's own route applies. Bound to the lifetime it started in, as a PR read is. */
+ * caller's own route applies. Bound to the lifetime it started in, as a PR read is. A diff GitHub cannot produce fails
+ * with GITHUB_DIFF_UNAVAILABLE and its `category`, and is not read again for that revision (`unproducible`). */
 export function readCloudPrReviewDiff<T>(workspaceId: string, prNumber: number, server: () => Promise<T> | null): Promise<T> | null {
   return reused(workspaceId, prNumber, "diff", () => readCloudPrReviewDiffOnce(workspaceId, prNumber, server));
 }
@@ -263,11 +304,32 @@ function readCloudPrReviewDiffOnce<T>(workspaceId: string, prNumber: number, ser
   if (!body || !lifetime) return unreadable();
   const key = JSON.stringify([lifetime.key, workspaceId, body, "diff"]);
   const current = () => lifetimeOf(workspaceId, prNumber)?.key === lifetime.key;
+  const seq = ++revisionSeq, retry = retries.delete(JSON.stringify([workspaceId, prNumber]));
+  const known = unproducible.get(key), revision = prRevisions.get(JSON.stringify([workspaceId, prNumber]));
+  if (known && known.headSha && revision && revision.seq > known.seq &&
+      (revision.headSha !== known.headSha || revision.baseSha !== known.baseSha)) unproducible.delete(key);
+  else if (known) {
+    cloudRequestCensus.prRead("diff", "permanent");
+    return Promise.reject(diffUnavailable(known.category));
+  }
+  const remember = (category: unknown, headSha: unknown, baseSha: unknown) => {
+    const why: CloudPrDiffUnavailable = category === "too_large" ? "too_large" : "diff_unavailable";
+    if (!current()) return diffUnavailable(why);
+    unproducible.delete(key);
+    unproducible.set(key, { workspaceId, prNumber, seq, category: why, headSha: sha(headSha), baseSha: sha(baseSha) });
+    while (unproducible.size > 128) unproducible.delete(unproducible.keys().next().value!);
+    return diffUnavailable(why);
+  };
   const throughZeros = (why: "declined" | "declined_recently" | "github_error") => {
     if (!current()) return Promise.reject(changed());
     const read = server();
     if (read) cloudRequestCensus.prRead("diff", why);
-    return read ?? Promise.reject(declinedReply());
+    // The control plane's answer for a diff GitHub cannot produce (`gh.prReviewDiff`, 422) holds for this revision too.
+    return read?.catch((error: unknown) => {
+      const refused = error as { code?: unknown; details?: { reason?: unknown; headSha?: unknown; baseSha?: unknown } } | null;
+      if (refused?.code !== "github_diff_unavailable") throw error;
+      throw remember(refused.details?.reason, refused.details?.headSha, refused.details?.baseSha);
+    }) ?? Promise.reject(declinedReply());
   };
   if ((declined.get(key) ?? 0) > Date.now()) return throughZeros("declined_recently");
   const fallBack = (why: "declined" | "github_error") => {
@@ -275,8 +337,14 @@ function readCloudPrReviewDiffOnce<T>(workspaceId: string, prNumber: number, ser
     while (declined.size > 256) declined.delete(declined.keys().next().value!);
     return throughZeros(why);
   };
-  return nativeInvoke<T | { declined: true }>("cloud_pr_review_diff", { ...body, hint: lifetime.markers }).then(reply => {
+  type Unproducible = { unavailable: unknown; headSha?: unknown; baseSha?: unknown };
+  return nativeInvoke<T | { declined: true } | Unproducible>("cloud_pr_review_diff",
+    { ...body, hint: lifetime.markers, ...(retry ? { retry: true } : {}) }).then(reply => {
     if (!current()) throw changed();
+    if (reply && typeof reply === "object" && "unavailable" in reply) {
+      cloudRequestCensus.prRead("diff", "permanent");
+      throw remember(reply.unavailable, reply.headSha, reply.baseSha);
+    }
     return reply && typeof reply === "object" && "declined" in reply ? fallBack("declined") : reply as T;
   }, (error: unknown) => {
     if (!current()) throw changed();

@@ -133,7 +133,8 @@ async function main(): Promise<void> {
     server = await startControlPlane({ databaseUrl, allowedHosts: remoteHost, harnessUrl: `http://127.0.0.1:${fakes.port}`, routePort: fakes.routePort,
       jwksUrl: fakes.jwksUrl, port, flags: options.poolMax ? { DATABASE_POOL_MAX: String(options.poolMax) } : {}, onLine: line => {
         if (process.env.LOAD_DEBUG && !line.includes("[database] timing")) process.stdout.write(`[cp] ${line.slice(0, 400)}\n`);
-        if (/\b(ERROR|error|FATAL|unhandled)\b/.test(line) && !line.includes("[database] timing")) recorder.event("server:error-line"); } });
+        if (/\b(ERROR|error|FATAL|unhandled)\b/.test(line) && !line.includes("[database] timing") && !line.includes("[http] requests"))
+          recorder.event("server:error-line"); } });
     cleanups.unshift(() => server!.stop());
     log(`control plane up on loopback (pid ${server.child.pid})`);
 

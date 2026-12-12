@@ -111,14 +111,13 @@ import { opSettingsResolve } from "../settings/ops";
 import { validateWorkspacesPath } from "../settings/workspaces-path";
 import { resolveRepoGit } from "../settings/repo-git";
 import {
-  initializeWorkspaceSettings,
   personalWorkspaceRoot,
   workspaceSettingsPath,
 } from "../settings/personal-repo";
 import {
   backupWorkspaceSettings,
   restoreWorkspaceSettings,
-  removeWorkspaceSettingsBackup,
+  deleteWorkspaceWithSettings,
 } from "../settings/workspace-settings-backup";
 import { isKnownRepoRoot, listKnownRepoRoots, listRemovedRepoRoots } from "../db/projects";
 import { deleteChat, getChat, rebindChatsFolder } from "../db/chats";
@@ -1958,7 +1957,6 @@ async function createWorkspaceInner(
       seedPaths,
       symlinkPaths: input.symlinkPaths,
     });
-    initializeWorkspaceSettings(workspacePath);
     // Durably record what we seeded, so archive force-adds these even if the
     // patterns that chose them are edited away before the workspace is
     // archived. Cross-tool safe: a path the hooks skipped (already present from
@@ -2160,7 +2158,6 @@ export async function reconcileInterruptedWorkspaceLifecycles(
               worktreePath: targetPath,
             });
           }
-          initializeWorkspaceSettings(targetPath);
           writeWorktreeSeed(row);
           finishWorkspaceLifecycle(row.id, {});
           await clearWorkspaceBranchOwnershipMarker(row.repoRoot, row.id);
@@ -4856,8 +4853,7 @@ async function deleteMissingWorkspaceRecord(workspaceId: string): Promise<void> 
   ) throw changed();
   // An external volume can reconnect after this check. Retire only Zeros state
   // so the checkout and Git branch survive.
-  deleteWorkspaceRow(workspaceId);
-  removeWorkspaceSettingsBackup(workspaceId);
+  deleteWorkspaceWithSettings(workspaceId, () => deleteWorkspaceRow(workspaceId));
   removeWorktreeSeed(current.path);
 }
 
@@ -4973,8 +4969,7 @@ async function deleteWorkspaceInner(
       });
     }
     await deleteArchiveSnapshotRef(repoRoot, ws.id);
-    deleteWorkspaceRow(ws.id);
-    removeWorkspaceSettingsBackup(ws.id);
+    deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
     removeWorktreeSeed(ws.path);
     return;
   }
@@ -4996,8 +4991,7 @@ async function deleteWorkspaceInner(
       });
     }
     await deleteArchiveSnapshotRef(repoRoot, ws.id);
-    deleteWorkspaceRow(ws.id);
-    removeWorkspaceSettingsBackup(ws.id);
+    deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
     removeWorktreeSeed(ws.path);
     return;
   }
@@ -5026,8 +5020,7 @@ async function deleteWorkspaceInner(
     // Explicit removal can retire a row whose checkout AND source repo are
     // gone. There is no filesystem/branch cleanup to attempt; preserving the
     // stale row here resurrected it when the same repository was added again.
-    deleteWorkspaceRow(ws.id);
-    removeWorkspaceSettingsBackup(ws.id);
+    deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
     removeWorktreeSeed(ws.path);
     return;
   }
@@ -5083,8 +5076,7 @@ async function deleteWorkspaceInner(
   // Drop the durable archive snapshot ref (if any) so its commit becomes
   // gc-able — best-effort, and a no-op for a workspace that was never archived.
   await deleteArchiveSnapshotRef(repoRoot, opts.workspaceId);
-  deleteWorkspaceRow(opts.workspaceId);
-  removeWorkspaceSettingsBackup(opts.workspaceId);
+  deleteWorkspaceWithSettings(opts.workspaceId, () => deleteWorkspaceRow(opts.workspaceId));
   stagedWorktree?.commit();
   removeWorktreeSeed(ws.path); // drop the app-data crash-recovery seed
 }

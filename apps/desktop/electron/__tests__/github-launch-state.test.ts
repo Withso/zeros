@@ -23,7 +23,7 @@ vi.mock("../secret-store", () => {
     readSecretValues: (accounts: readonly string[]) => Object.fromEntries(accounts.map(account => [account, read(account)])),
   };
 });
-vi.mock("../../src/engine/settings", () => ({ opSettingsResolve: () => ({ effective: { github: mocks.settings } }), opSettingsWrite: vi.fn() }));
+vi.mock("../github-settings-store", () => ({ readGithubSettings: () => mocks.settings, writeGithubSettings: vi.fn() }));
 vi.mock("../ipc/commands/auth-session", () => ({
   getProductAccountIdForMain: () => mocks.account,
   getValidSessionForMain: vi.fn(async () => null),

@@ -210,9 +210,11 @@ export function reconcileToolPermissions(config: McpConfig, previous?: McpConfig
   return { ...remote, ...(hasAsk ? { tool_permissions: permissions } : {}), ...(disabled.length ? { disabled_tools: disabled } : {}) };
 }
 
-export function selectMcpEntries<T extends { id: string; ownerUserId: string | null; repository: string | null; config: McpConfig }>(
-  entries: readonly T[], userId: string, repository: string,
-): T[] {
+type McpSelectable = { id: string; ownerUserId: string | null; repository: string | null; config: McpConfig };
+
+/** The entry that claims each name: the caller's own over the organization's,
+ * a repository's over every repository's. A disabled entry claims its name too. */
+function claimMcpNames<T extends McpSelectable>(entries: readonly T[], userId: string, repository: string): T[] {
   const rank = (entry: T) => (entry.ownerUserId === userId ? 2 : 0) + (entry.repository === repository ? 1 : 0);
   const ordered = entries.filter(entry => (entry.ownerUserId === null || entry.ownerUserId === userId) && (entry.repository === null || entry.repository === repository))
     .sort((a, b) => rank(b) - rank(a) || a.id.localeCompare(b.id));
@@ -220,7 +222,62 @@ export function selectMcpEntries<T extends { id: string; ownerUserId: string | n
   for (const entry of ordered) {
     if (seen.has(entry.config.name)) continue;
     seen.add(entry.config.name);
-    if (entry.config.enabled !== false) result.push(entry);
+    result.push(entry);
+  }
+  return result;
+}
+
+/** One entry runs per name: the caller's own server hides the organization's. */
+export function selectMcpEntries<T extends McpSelectable>(entries: readonly T[], userId: string, repository: string): T[] {
+  return claimMcpNames(entries, userId, repository).filter(entry => entry.config.enabled !== false);
+}
+
+/** Both run (D2): names are claimed within each owner, so the caller's own
+ * server and the organization's of the same name both run. D57: an own copy
+ * that is switched off kept the organization's server off before both run, so
+ * it still does; `offByCopy` names those organization servers. */
+export function selectMcpEntriesByOwner<T extends McpSelectable>(entries: readonly T[], userId: string, repository: string): { entries: T[]; offByCopy: Set<string> } {
+  const own = claimMcpNames(entries.filter(entry => entry.ownerUserId === userId), userId, repository);
+  const shared = claimMcpNames(entries.filter(entry => entry.ownerUserId === null), userId, repository);
+  const offCopies = new Set(own.filter(entry => entry.config.enabled === false).map(entry => entry.config.name));
+  const running = [...own, ...shared].filter(entry => entry.config.enabled !== false);
+  return { entries: running, offByCopy: new Set(running.filter(entry => entry.ownerUserId === null && offCopies.has(entry.config.name)).map(entry => entry.id)) };
+}
+
+/** Appended to an organization server's name when the caller's own server of
+ * the same name also runs. Agents and their permission rules address servers
+ * by name, so the caller's own server keeps its name and only the newly
+ * running one changes. */
+export const MCP_ORGANIZATION_NAME_SUFFIX = "-org";
+const MCP_NAME_MAX = 128;
+/** The tool namespace a name becomes: the Mac gateway's sanitizing, without case. */
+const mcpNamespace = (name: string) => name.replace(/[^A-Za-z0-9-]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase();
+
+/** Both run: the names to deliver, by server ID, for organization servers whose
+ * name a running own server also has. `<name>-org`, then `<name>-org-<8 hex of
+ * its ID>`, then the whole ID, whichever is first free of every other
+ * delivered name's tool namespace; each cut to 128 characters. */
+export function mcpBothRunNames(servers: readonly { id: string; name: string; owner: "user" | "organization" }[]): Map<string, string> {
+  const own = new Set(servers.filter(server => server.owner === "user").map(server => server.name));
+  const renamed = servers.filter(server => server.owner === "organization" && own.has(server.name)).sort((a, b) => a.id.localeCompare(b.id));
+  const taken = new Set(servers.filter(server => !renamed.includes(server)).map(server => mcpNamespace(server.name)));
+  const result = new Map<string, string>();
+  for (const server of renamed) {
+    const hex = server.id.replaceAll("-", "").toLowerCase();
+    const withSuffix = (suffix: string) => {
+      let base = server.name.slice(0, MCP_NAME_MAX - suffix.length);
+      if (/[\uD800-\uDBFF]$/.test(base)) base = base.slice(0, -1);
+      return `${base}${suffix}`;
+    };
+    const names = [MCP_ORGANIZATION_NAME_SUFFIX, `${MCP_ORGANIZATION_NAME_SUFFIX}-${hex.slice(0, 8)}`, `${MCP_ORGANIZATION_NAME_SUFFIX}-${hex}`].map(withSuffix);
+    let name = names.find(candidate => !taken.has(mcpNamespace(candidate)));
+    // Every candidate taken by other delivered names: count up after the whole ID.
+    for (let n = 2; !name; n++) {
+      const candidate = withSuffix(`${MCP_ORGANIZATION_NAME_SUFFIX}-${hex}-${n}`);
+      if (!taken.has(mcpNamespace(candidate))) name = candidate;
+    }
+    taken.add(mcpNamespace(name));
+    result.set(server.id, name);
   }
   return result;
 }

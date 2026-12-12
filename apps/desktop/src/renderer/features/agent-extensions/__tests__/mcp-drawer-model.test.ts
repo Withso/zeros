@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { mcpRowIds, mcpServerMetadata } from "../customize/mcp-drawer-model";
+import { macOnlyUrl, mcpRowIds, mcpServerMetadata, moveConfirmText, thisComputerOnly, type ThisComputerOnlyContext } from "../customize/mcp-drawer-model";
 
 describe("the MCP drawer's metadata", () => {
   it("ends with source, transport, address, availability and identifier", () => {
@@ -24,5 +24,54 @@ describe("MCP row ids", () => {
   it("are names, disambiguated by occurrence, so removal above keeps an open row", () => {
     expect(mcpRowIds([{ name: "a" }, { name: "b" }, { name: "a" }], "user")).toEqual(["user:a", "user:b", "user:a~1"]);
     expect(mcpRowIds([{ name: "b" }, { name: "a" }], "user")).toEqual(["user:b", "user:a"]);
+  });
+});
+
+describe("This computer only", () => {
+  const ready: ThisComputerOnlyContext = { localStore: true, signedIn: true, cloud: true, online: true, localEngine: true };
+  const local = (server: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ storage: "local" as const, canEdit: true, server, ...extra });
+  const mine = (server: Record<string, unknown>, secrets = { env: [] as string[], headers: [] as string[], oauthClientSecret: false }, extra: Record<string, unknown> = {}) =>
+    ({ storage: "cloud" as const, owner: "user" as const, repository: null, canEdit: true, server, cloud: { secrets }, ...extra });
+  const docs = { name: "docs", transport: "http", url: "https://docs.example/mcp" };
+
+  it("is ticked for This computer servers and unticked for Myself, once the local store holds This computer", () => {
+    expect(thisComputerOnly(local(docs), ready)).toEqual({ checked: true, lock: null });
+    expect(thisComputerOnly(mine(docs), ready)).toEqual({ checked: false, lock: null });
+    expect(thisComputerOnly(local(docs), { ...ready, localStore: false })).toBeNull();
+    expect(thisComputerOnly(mine(docs), { ...ready, localStore: false })).toBeNull();
+  });
+
+  it("doesn't apply to organization, repository, read-only or other-tool servers", () => {
+    expect(thisComputerOnly({ ...mine(docs), owner: "organization" }, ready)).toBeNull();
+    expect(thisComputerOnly(mine(docs, undefined, { repository: "acme/app" }), ready)).toBeNull();
+    expect(thisComputerOnly(local(docs, { repoRoot: "/Users/me/app", storage: "repo-local" }), ready)).toBeNull();
+    expect(thisComputerOnly(local(docs, { repoRoot: "/Users/me/app" }), ready)).toBeNull();
+    expect(thisComputerOnly(local(docs, { canEdit: false }), ready)).toBeNull();
+    expect(thisComputerOnly({ ...local(docs), storage: "found" }, ready)).toBeNull();
+  });
+
+  it("keeps a server only this Mac can reach ticked, with the reason (D19)", () => {
+    for (const url of ["http://localhost:3000/mcp", "http://127.0.0.1:8080", "https://192.168.1.4/mcp", "https://10.0.0.2", "https://printer.local/mcp", "http://[::1]:9/mcp", "https://172.20.0.1"])
+      expect(thisComputerOnly(local({ ...docs, url }), ready)).toEqual({ checked: true, lock: "Its address only works on this Mac." });
+    expect(thisComputerOnly(local({ ...docs, url: "http://docs.example/mcp", auth: "oauth" }), ready)?.lock).toBe("Sign-in in Zeros needs an HTTPS address.");
+    expect(thisComputerOnly(local({ ...docs, url: "http://docs.example/mcp" }), ready)?.lock).toBeNull();
+    expect(thisComputerOnly(local({ name: "fs", transport: "stdio", command: "npx" }), ready)?.lock).toBeNull();
+    expect(macOnlyUrl("https://172.32.0.1")).toBe(false);
+    expect(macOnlyUrl("https://100.64.0.1")).toBe(true);
+    expect(macOnlyUrl("not a url")).toBe(true);
+  });
+
+  it("locks with one reason when Zeros or this Mac can't take it now", () => {
+    expect(thisComputerOnly(local(docs), { ...ready, signedIn: false })?.lock).toBe("Sign in to Zeros to store it there.");
+    expect(thisComputerOnly(local(docs), { ...ready, cloud: false })?.lock).toBe("This organization has no cloud.");
+    expect(thisComputerOnly(local(docs), { ...ready, online: false })?.lock).toBe("Offline");
+    expect(thisComputerOnly(mine(docs, { env: ["TOKEN"], headers: [], oauthClientSecret: false }), ready)?.lock).toBe("Its API keys can’t be copied to this Mac yet.");
+    expect(thisComputerOnly(mine({ ...docs, tool_permissions: { v: 1, tools: { write: "ask" } } }), ready)?.lock).toBe("Its tool permissions can’t move yet.");
+    expect(thisComputerOnly(mine(docs), { ...ready, localEngine: false })?.lock).toBe("Connect to the local engine to move it.");
+  });
+
+  it("says keys are uploaded when unticking, and that sign-in servers need a fresh sign-in", () => {
+    expect(moveConfirmText(docs, false)).toEqual({ title: "Store in Zeros?", body: "Its API keys are uploaded to Zeros, and it runs here and in cloud chats." });
+    expect(moveConfirmText({ ...docs, auth: "oauth" }, true).body).toBe("It moves out of Zeros and stops running in cloud chats. You’ll need to sign in again.");
   });
 });

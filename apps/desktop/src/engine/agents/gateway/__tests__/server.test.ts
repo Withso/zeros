@@ -50,6 +50,8 @@ function rawPost(
 interface FakeBackend {
   url: string;
   authHeaders: (string | undefined)[];
+  /** Request targets as received, query included. */
+  requestUrls: string[];
   close: () => Promise<void>;
 }
 
@@ -57,6 +59,7 @@ interface FakeBackend {
  *  agent-facing server) that records the Authorization header it received. */
 async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, unknown> = { type: "object" }): Promise<FakeBackend> {
   const authHeaders: (string | undefined)[] = [];
+  const requestUrls: string[] = [];
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   const mkServer = () => {
     const s = new Server({ name: "fake-backend", version: "1.0.0" }, { capabilities: { tools: {} } });
@@ -71,6 +74,7 @@ async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, 
   const server = http.createServer((req, res) => {
     void (async () => {
       authHeaders.push(req.headers["authorization"] as string | undefined);
+      requestUrls.push(req.url ?? "");
       const sid = req.headers["mcp-session-id"];
       let transport = typeof sid === "string" ? sessions.get(sid) : undefined;
       if (!transport) {
@@ -91,6 +95,7 @@ async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, 
   return {
     url: `http://127.0.0.1:${port}/mcp`,
     authHeaders,
+    requestUrls,
     close: () => new Promise<void>((r) => server.close(() => r())),
   };
 }
@@ -158,6 +163,35 @@ describe("McpGateway (networking)", () => {
       content: { text: string }[];
     };
     expect(result.content[0]!.text).toBe("called search"); // routed back to the original name
+  });
+
+  it("adds a query parameter kept in the vault only on the way to the backend", async () => {
+    const backend = await makeFakeBackend(["search"]);
+    cleanups.push(backend.close);
+    const vault = new OAuthVault();
+    const credentialKey = '["mcp-account","00000000-0000-4000-8000-000000000001"]';
+    vault.replaceEntry(credentialKey, { query: { api_key: "fake-value-9" } });
+    const gw = new McpGateway({ port: 0, callbackPort: 0, vault, allowLoopback: true });
+    cleanups.push(() => gw.stop());
+    const sealedUrl = `${backend.url}?api_key=\${zeros.secret}&mode=fast`;
+    await gw.start([{ name: "search", url: sealedUrl, auth: "header", headerNames: [], credentialKey, source: "user" }]);
+    const status = gw.getStatuses().find((s) => s.name === "search")!;
+    expect(status).toMatchObject({ state: "connected", url: sealedUrl });
+    expect(backend.requestUrls.length).toBeGreaterThan(0);
+    expect(backend.requestUrls.every((url) => url === "/mcp?api_key=fake-value-9&mode=fast")).toBe(true);
+    const agent = await connectAgentClient(gw);
+    cleanups.push(() => agent.close());
+    expect((await agent.listTools()).tools.map((t) => t.name)).toEqual(["search__search"]);
+  });
+
+  it("does not connect a backend whose vault lacks a query value", async () => {
+    const backend = await makeFakeBackend(["search"]);
+    cleanups.push(backend.close);
+    const gw = new McpGateway({ port: 0, callbackPort: 0, vault: new OAuthVault(), allowLoopback: true });
+    cleanups.push(() => gw.stop());
+    await gw.start([{ name: "search", url: `${backend.url}?api_key=\${zeros.secret}`, auth: "header", headerNames: [], credentialKey: "missing", source: "user" }]);
+    expect(gw.getStatuses().find((s) => s.name === "search")?.state).toBe("error");
+    expect(backend.requestUrls).toEqual([]);
   });
 
   it("serves RE2 clients widened schema patterns and every other client the backend's schema", async () => {
