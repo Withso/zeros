@@ -452,7 +452,7 @@ export class Agents {
           const joined = !this.acting || await this.leaseSteer(route, entry, assigned);
           if (route.closed || stopping !== route.stopping) outcome = "interrupted";
           else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveMode() || route.interactions?.blocking) outcome = "queued";
-          else outcome = await route.driver!.steer(content);
+          else outcome = await route.driver!.steer(expandVisualize(content));
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
         if (outcome === "delivered") await this.update(route, { sessionId: route.id,
