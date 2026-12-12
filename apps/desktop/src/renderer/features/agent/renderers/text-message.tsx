@@ -75,6 +75,7 @@ import { MessageHoverActions } from "../message-hover-actions";
 import { canOpenPathLocally, getLocalHomeDirectory, revealInFinder } from "@/renderer/platform/app";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { chatMarkdownPathTarget } from "../chat-markdown-path";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 
 type ChatRole = "user" | "assistant" | "system";
 
@@ -154,6 +155,14 @@ export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererCon
   const href = anchor?.getAttribute("href") ?? "";
   if (href && ctx.attachmentImagesActive !== false && (ctx.openPreviewUrl?.(href) || ctx.openPrUrl?.(href))) {
     e.preventDefault();
+    return;
+  }
+  // A bare remote image opens like a link; the window-open handler sends it to the browser.
+  const image = !anchor && e.target instanceof HTMLImageElement
+    ? normalizeExternalHttpUrl(e.target.getAttribute("src") ?? "") : null;
+  if (image && ctx.attachmentImagesActive !== false) {
+    e.preventDefault();
+    if (!ctx.openPreviewUrl?.(image)) globalThis.open?.(image, "_blank", "noopener,noreferrer");
   }
 }
 
@@ -344,6 +353,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                   <div
                     ref={proseRef}
                     className="zeros-agent-md"
+                    data-opens-images=""
                     onPointerOver={(event) => warmMarkdownTarget(event, ctx)}
                     onFocus={(event) => warmMarkdownTarget(event, ctx)}
                     onClick={(e) => handleMarkdownActivate(e, ctx)}
@@ -366,6 +376,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                           html={seg.html}
                           workspaceCwd={ctx.attachmentCwd ?? null}
                           workspaceActive={ctx.attachmentImagesActive !== false}
+                          openImages
                         />
                       ),
                     )}
