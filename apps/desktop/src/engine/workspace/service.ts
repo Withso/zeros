@@ -322,6 +322,7 @@ import { withDesignWorkspaceMutation } from "../design/document-write-lock";
 import { initializeWorkspaceDesign } from "../git/design-mode";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { reconcileGithubRepository } from "../git/github-repository";
+import { answerGithubHttpsOffer } from "../git/github-https-fallback";
 import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
 import { unfenceDesignDirectory } from "../design/workspace-lock";
 
@@ -4879,6 +4880,19 @@ export class WorkspaceService {
           ontoBranch: reqStr(params, "ontoBranch"),
           autoStash: optBool(params, "autoStash") ?? false,
         });
+      case "git.githubHttps": {
+        // Local only: deliberately absent from every remote allowlist.
+        const choice = reqStr(params, "choice");
+        if (choice !== "https" && choice !== "not-now") {
+          throw new GitError({ code: "VALIDATION_FAILED", message: "choice must be https or not-now" });
+        }
+        answerGithubHttpsOffer(
+          reqStr(params, "offerId"),
+          choice,
+          this.resolveReadCwd(reqStr(params, "workspaceId"), false),
+        );
+        return { ok: true };
+      }
       case "git.fetch":
         return fetch({
           workspaceId: reqStr(params, "workspaceId"),
