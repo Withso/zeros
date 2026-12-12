@@ -141,6 +141,7 @@ export function createWorkspaceMediaReader(cwd: string): (input: FileMediaRange)
   let workspace: Promise<string> | undefined;
   return async input => {
     const range = fileMediaRangeSchema.parse(input);
+    refuseRemoteFile(cwd, range.path);
     assertCurrent();
     let result: FileMediaRangeResult;
     if (isNativeRuntime() && !isCloudWorkspace(cwd) && !isKnownProjectRoot(cwd)) {

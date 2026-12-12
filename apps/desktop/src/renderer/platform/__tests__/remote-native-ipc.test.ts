@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
-const mocks = vi.hoisted(() => ({ bridge: { request: vi.fn(), send: vi.fn() } }));
+const mocks = vi.hoisted(() => ({ bridge: { request: vi.fn(), send: vi.fn(), executionIdentity: { kind: "local" } } }));
 vi.mock("../bridge/active-bridge", () => ({ getActiveBridge: () => mocks.bridge }));
 vi.mock("../../state/projects-store", async original => ({
   ...await original<typeof import("../../state/projects-store")>(), isKnownProjectRoot: () => false,
@@ -59,7 +59,6 @@ describe("native file, Git, skill and Finder calls refuse remote values", () => 
     await refused(() => createWorkspaceMediaReader(value));
     await refused(() => listWorkspaceFiles(value));
     await refused(() => listIgnoredEntries(value));
-    await refused(() => listIgnoredEntries("/Users/me/web", value));
     await refused(() => workspaceInitRepo({ name: "n", parentFolder: value }));
     await refused(() => workspaceClone({ url: "https://github.com/a/b", parentFolder: value }));
     await refused(() => workspaceInspectFolder(value));
@@ -79,6 +78,22 @@ describe("native file, Git, skill and Finder calls refuse remote values", () => 
       await refused(() => writeWorkspaceFile(cwd, value, "x"));
     }
     untouched();
+  });
+
+  it.each(REMOTE_FILE_NAMES)("refuses the media range and ignored-directory name %s", async value => {
+    const range = { path: value, version: "1:2:3", offset: 0, length: 1 };
+    await refused(() => createWorkspaceMediaReader("/Users/me/web")(range));
+    await refused(() => listIgnoredEntries("/Users/me/web", value));
+    untouched();
+  });
+
+  it("reads a media range and expands an ignored directory named remote:logs in a Local workspace", async () => {
+    invoke.mockResolvedValue([]);
+    await createWorkspaceMediaReader("/Users/me/web")({ path: "remote:clip.mp4", version: "1:2:3", offset: 0, length: 1 });
+    expect(invoke).toHaveBeenCalledWith("read_file_range", expect.objectContaining({ path: "remote:clip.mp4" }));
+    mocks.bridge.request.mockResolvedValue({ type: "WORKSPACE_RESPONSE", ok: true, result: { entries: [] } });
+    await listIgnoredEntries("/Users/me/web", "remote:logs").catch(() => {});
+    expect(JSON.stringify(mocks.bridge.request.mock.calls)).toContain("remote:logs");
   });
 
   it.each(["remote:notes.md", "REMOTE:x", "docs/remote:plan.md"])(

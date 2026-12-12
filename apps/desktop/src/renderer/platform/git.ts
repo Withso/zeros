@@ -9,7 +9,7 @@ import type {
 import { refreshDetectedOpenApps } from "./open-apps";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
-import { refuseRemoteValues } from "./bridge/cloud-runtime-wire";
+import { refuseRemoteFile, refuseRemoteValues } from "./bridge/cloud-runtime-wire";
 import { requestCloudGithubPrFor } from "./cloud-github-pr";
 import { readCloudPr } from "./cloud-pr-direct";
 import { cloudGithubPrScope } from "./cloud-github-pr-scope";
@@ -1558,7 +1558,7 @@ export async function listIgnoredEntries(
   dir?: string,
 ): Promise<string[]> {
   if (!cwd || !isNativeRuntime()) return [];
-  refuseRemoteValues(cwd, dir);
+  refuseRemoteFile(cwd, dir);
   const bridge = requireBridge("list ignored files");
   if (isCloudWorkspace(cwd)) return bridgeIgnoredEntries(bridge, cwd, dir, true);
   let workspaceId = cwd;
