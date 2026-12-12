@@ -28,6 +28,8 @@ import { localCliSkillFile } from "./skill";
 declare const __VERSION__: string | undefined;
 
 export const LOCAL_CLI_REQUEST_TIMEOUT_MS = 30_000;
+/** Archive snapshots and removes a worktree; the sidebar allows it 60 s. */
+export const LOCAL_CLI_ARCHIVE_TIMEOUT_MS = 90_000;
 export const LOCAL_CLI_WAIT_MARGIN_MS = 3_000;
 const KEEPALIVE_MS = 15_000;
 
@@ -310,7 +312,9 @@ export async function runLocalCli(argv: readonly string[], injected: Partial<Loc
     const body = JSON.stringify(request);
     if (Buffer.byteLength(body, "utf8") > LOCAL_MAX_REQUEST_BYTES) return output(localFail("USAGE", "Request exceeds the Local protocol byte limit."));
 
-    const timeoutMs = command === "chat.wait" ? Number(parsed.args.timeoutMs) + LOCAL_CLI_WAIT_MARGIN_MS : LOCAL_CLI_REQUEST_TIMEOUT_MS;
+    const timeoutMs = command === "chat.wait"
+      ? Number(parsed.args.timeoutMs) + LOCAL_CLI_WAIT_MARGIN_MS
+      : command === "workspace.archive" ? LOCAL_CLI_ARCHIVE_TIMEOUT_MS : LOCAL_CLI_REQUEST_TIMEOUT_MS;
     const controller = new AbortController();
     let timedOut = false;
     let deadline: ReturnType<typeof setTimeout> | undefined;
