@@ -155,6 +155,13 @@ describe("Codex driver with an offline app-server process", () => {
     await driver.prompt(content("machine-instructions"));
     const native = JSON.parse(prose(events));
     expect(native.developerInstructions).toMatch(/Linux.*apt-get/);
+    expect(native.developerInstructions).toContain("read-only mirror of this checkout");
+  });
+  it.each([undefined, "native-chat"])("adds the workspace instructions on start and resume (%s)", async (nativeSessionId) => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, nativeSessionId, instructions: "The target branch for this workspace is origin/dev." });
+    await driver.prompt(content("machine-instructions"));
+    expect(JSON.parse(prose(events)).developerInstructions).toMatch(/apt-get[^\n]*\n\nThe target branch for this workspace is origin\/dev\.$/);
   });
 
   it("keeps a lost settings reply from closing the process or failing the active turn", async () => {

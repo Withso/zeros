@@ -48,6 +48,24 @@ it.each(["text", "execution"])("redacts short app value %s without changing nati
   });
 });
 
+it("carries the workspace instructions in-band on a new session's first prompt only", async () => {
+  const open = async (nativeSessionId?: string) => {
+    const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: directory } }); drivers.push(driver);
+    let rows: AgentMessage[] = [];
+    driver.onEvent(event => { rows = applyUpdate(rows, event); });
+    await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor", instructions: "The target branch for this workspace is origin/dev.", nativeSessionId });
+    return { driver, last: () => JSON.parse(rows.filter(row => row.kind === "text").at(-1)!.text) as { instruction?: string } };
+  };
+  const fresh = await open();
+  await fresh.driver.prompt(prompt({ inspect: true }));
+  expect(fresh.last().instruction).toMatch(/^<system_instruction>\nThis Zeros Cloud workspace runs Linux\.[\s\S]*\n\nThe target branch for this workspace is origin\/dev\.\n<\/system_instruction>/);
+  await fresh.driver.prompt(prompt({ inspect: true }));
+  expect(fresh.last()).not.toHaveProperty("instruction");
+  const resumed = await open("native-agent");
+  await resumed.driver.prompt(prompt({ inspect: true }));
+  expect(resumed.last()).not.toHaveProperty("instruction");
+});
+
 it("runs the isolated host with only its own login, explicit models and image input", async () => {
   const f = await setup({}, "native-agent");
   expect(f.opened.nativeSessionId).toBe("native-agent");

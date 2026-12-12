@@ -9,6 +9,8 @@ export {
   SYSTEM_INSTRUCTION_CLOSE,
   SYSTEM_INSTRUCTION_OPEN,
   WORKSPACE_PREAMBLE,
+  WORKSPACE_REPOSITORIES_TARGET_LINE,
+  WORKSPACE_TARGET_BRANCH_LINE,
 } from "./templates";
 
 export {
@@ -23,4 +25,4 @@ export {
   prependSystemInstruction,
   wrapSystemInstruction,
 } from "./build";
-export type { FirstTurnInstructionInput } from "./build";
+export type { FirstTurnInstructionInput, WorkspaceRepositoryTarget } from "./build";
