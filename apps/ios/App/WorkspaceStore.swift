@@ -7,6 +7,13 @@ nonisolated struct ListFilter: Hashable {
     var mine = false
 }
 
+nonisolated enum WorkspaceGrouping: Hashable { case repository, status, none }
+
+struct RepositoryGroup {
+    let repository: String
+    let rows: [CloudWorkspaceDocument]
+}
+
 nonisolated struct WorkspacePage: Sendable {
     let ids: [String]
     let nextCursor: String?
@@ -36,10 +43,26 @@ final class WorkspaceStore {
     private var valid = true
     private var backgroundSince: Date?
     var filter = ListFilter()
-    var readFilter: ListFilter { isPersonal ? ListFilter() : filter }
+    /// live-v1 turn states of followed workspaces' chats that are not idle, by workspace then chat.
+    private(set) var live: [String: [String: AccountStreamLiveState]] = [:]
+    private var revoked: Set<String> = []
+    private var unread = WorkspaceUnread()
+    private var onScreen: String?
+    var readFilter: ListFilter { readFilter(filter) }
     var page: Resource<WorkspacePage>? { pages[readFilter] }
-    var documents: [CloudWorkspaceDocument] {
-        let rows = (page?.value?.ids ?? []).compactMap { confirmed[$0] }.filter {
+    var documents: [CloudWorkspaceDocument] { documents(filter) }
+    var activeFilter: ListFilter { ListFilter(archived: .exclude, mine: filter.mine) }
+    var archivedFilter: ListFilter { ListFilter(archived: .only, mine: filter.mine) }
+    var grouping = WorkspaceGrouping.none
+    /// Known once the archived list (or a personal organization's single list) has loaded.
+    var archivedCount: Int? { page(archivedFilter)?.value == nil ? nil : documents(archivedFilter).count }
+
+    /// Personal organizations read one list of the latest 200, archived included, and filter it here.
+    func readFilter(_ filter: ListFilter) -> ListFilter { isPersonal ? ListFilter() : filter }
+    func page(_ filter: ListFilter) -> Resource<WorkspacePage>? { pages[readFilter(filter)] }
+
+    func documents(_ filter: ListFilter) -> [CloudWorkspaceDocument] {
+        let rows = (pages[readFilter(filter)]?.value?.ids ?? []).filter { !revoked.contains($0.lowercased()) }.compactMap { confirmed[$0] }.filter {
             !isPersonal || filter.archived == .include || ($0.document.archivedAt != nil) == (filter.archived == .only)
         }
         let time: KeyPath<Record, Date> = sort == .activity ? \.activity : \.creation
@@ -56,9 +79,9 @@ final class WorkspaceStore {
         self.now = now
     }
 
-    func load(next: Bool = false) async {
+    func load(next: Bool = false, filter requested: ListFilter? = nil) async {
         guard valid, !Task.isCancelled else { return }
-        let filter = readFilter
+        let filter = readFilter(requested ?? self.filter)
         var current = pages[filter] ?? Resource()
         if !next && appending.contains(filter) {
             let previous = current
@@ -101,17 +124,81 @@ final class WorkspaceStore {
 
     func backgrounded() { if backgroundSince == nil { backgroundSince = now() } }
 
-    func resumedAfterLongBackground() -> Bool {
+    /// Consumes the background mark: whether the app left the foreground, and whether long enough to reread Home.
+    func resumed() -> (long: Bool, any: Bool) {
         defer { backgroundSince = nil }
-        return backgroundSince.map { now().timeIntervalSince($0) >= 60 } ?? false
+        guard let since = backgroundSince else { return (false, false) }
+        return (now().timeIntervalSince(since) >= 60, true)
     }
 
     func openHome(refresh: Bool = false) async {
         if refresh || page?.value == nil { await load() }
     }
 
+    /// Workspaces whose changes the account stream should announce: what Home shows, plus the one open.
+    func followTargets(open: ChatCacheKey.Workspace?) -> [AccountStreamTarget] {
+        var ids = documents.filter { $0.archivedAt == nil }.map(\.id)
+        if let open, open.organizationID == owner.organizationID, !ids.contains(open.workspaceID) { ids.insert(open.workspaceID, at: 0) }
+        return ids.map { AccountStreamTarget(organizationId: owner.organizationID, workspaceId: $0) }
+    }
+
+    func setLive(_ snapshot: [String: [String: AccountStreamLiveState]]) {
+        guard valid, live != snapshot else { return }
+        let ids = Set(live.keys).union(snapshot.keys)
+        live = snapshot
+        for id in ids {
+            unread.observe(workspace: id, working: snapshot[id]?.values.contains(.working) == true, onScreen: onScreen == id)
+        }
+    }
+
+    /// The Mac sidebar's status for a row: failures and questions, then work, then a finish nobody has seen.
+    func status(of row: CloudWorkspaceDocument) -> WorkspaceAgentStatus {
+        let id = row.id.lowercased()
+        return .of(machineFailed: row.machineFailed, setupFailed: row.setupFailed,
+                   live: live[id].map { Array($0.values) } ?? [], unread: unread.contains(id))
+    }
+
+    /// Opening a workspace reads its finished turns, as bringing a chat on screen does on the Mac.
+    func showing(_ workspaceID: String?) {
+        onScreen = workspaceID?.lowercased()
+        if let onScreen { unread.read(onScreen) }
+    }
+
+    /// Active rows by repository, in the order their newest row appears.
+    func repositoryGroups() -> [RepositoryGroup] {
+        var order: [String] = [], groups: [String: [CloudWorkspaceDocument]] = [:]
+        for row in documents(activeFilter) {
+            if groups[row.repository] == nil { order.append(row.repository) }
+            groups[row.repository, default: []].append(row)
+        }
+        return order.map { RepositoryGroup(repository: $0, rows: groups[$0] ?? []) }
+    }
+
+    func openList(_ list: HomeList) async {
+        if case .archived = list, page(archivedFilter)?.value == nil { await load(filter: archivedFilter) }
+    }
+
+    /// The stream names workspaces in lowercase; reads keep the server's spelling.
+    func workspaceID(matching id: String) -> String? {
+        let lower = id.lowercased()
+        return confirmed.keys.first { $0.lowercased() == lower } ?? details.keys.first { $0.workspaceID.lowercased() == lower }?.workspaceID
+    }
+
+    func isRevoked(_ workspaceID: String) -> Bool { revoked.contains(workspaceID.lowercased()) }
+
+    /// Access to this workspace ended: forget everything read for it, before any later read can show it again.
+    func revoke(_ workspaceID: String) {
+        let id = workspaceID.lowercased()
+        revoked.insert(id)
+        live[id] = nil
+        for key in details.keys where key.workspaceID.lowercased() == id { details.removeValue(forKey: key)?.invalidate() }
+        for key in sessionLists.keys where key.workspaceID.lowercased() == id { sessionLists.removeValue(forKey: key)?.invalidate() }
+        for key in confirmed.keys where key.lowercased() == id { confirmed[key] = nil }
+        unread.forget(id)
+    }
+
     func document(_ key: ChatCacheKey.Workspace) -> CloudWorkspaceDocument? {
-        guard valid, owner.workspace(key.workspaceID) == key else { return nil }
+        guard valid, owner.workspace(key.workspaceID) == key, !isRevoked(key.workspaceID) else { return nil }
         switch details[key]?.value {
         case .available(let row): return row
         case .unavailableInThisVersion: return nil
@@ -122,7 +209,7 @@ final class WorkspaceStore {
     func detail(_ key: ChatCacheKey.Workspace) -> Resource<WorkspaceDetail>? { details[key] }
 
     func openWorkspace(_ key: ChatCacheKey.Workspace) async {
-        guard valid, owner.workspace(key.workspaceID) == key else { return }
+        guard valid, owner.workspace(key.workspaceID) == key, !isRevoked(key.workspaceID) else { return }
         let resource = details[key] ?? Resource()
         details[key] = resource
         if resource.value == nil {
@@ -175,7 +262,8 @@ final class WorkspaceStore {
     }
 
     func session(_ key: ChatCacheKey) -> CloudChatSummary? {
-        guard details[key.workspace]?.value != nil || document(key.workspace) != nil else { return nil }
+        guard !isRevoked(key.workspace.workspaceID),
+              details[key.workspace]?.value != nil || document(key.workspace) != nil else { return nil }
         return sessionLists[key.workspace]?.value?.chats.first { $0.id == key.chatID }
     }
 
@@ -189,5 +277,7 @@ final class WorkspaceStore {
         pages.removeAll()
         confirmed.removeAll()
         sessionLists.removeAll()
+        live.removeAll()
+        unread = WorkspaceUnread()
     }
 }

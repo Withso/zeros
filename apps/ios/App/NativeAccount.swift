@@ -12,6 +12,9 @@ final class NativeAccount {
     private(set) var live: LiveTransport?
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var backgroundClose: Task<Void, Never>?
+    @ObservationIgnored private(set) var stream: AccountStreamConnection?
+    /// Where account-stream notices go: the organization on screen.
+    @ObservationIgnored var streamEffects: (@MainActor (AccountStreamEffect) -> Void)?
     private var active = false
     let config: NativeAuthConfig?
     #if DEBUG
@@ -24,6 +27,7 @@ final class NativeAccount {
         auth = make { [weak self] in await self?.clear() }
         if liveReads, let config, let auth {
             live = LiveTransport(config: config, auth: auth) { [weak self] failure in await self?.stop(failure) }
+            stream = AccountStreamConnection(auth: auth, config: config) { [weak self] effect in self?.streamEffects?(effect) }
         }
     }
 
@@ -43,6 +47,7 @@ final class NativeAccount {
     }
 
     private func stopEvents() {
+        stream?.stop()
         backgroundClose?.cancel()
         eventTask?.cancel()
         eventTask = nil
@@ -52,6 +57,8 @@ final class NativeAccount {
         guard phase == .signedIn, let auth else { stopEvents(); return }
         if scene == .background {
             active = false
+            // The account socket closes at once; only the security stream keeps its short grace.
+            stream?.visible(false)
             backgroundClose?.cancel()
             backgroundClose = Task {
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
@@ -60,10 +67,12 @@ final class NativeAccount {
         } else if scene == .active {
             active = true
             backgroundClose?.cancel()
+            stream?.visible(true)
             guard eventTask == nil else { return }
             eventTask = Task {
                 await auth.monitorForeground(onFailure: { [weak self] error in await self?.stop(error) },
-                                             onGap: onGap, canConnect: { [weak self] in await self?.active == true })
+                                             onGap: onGap, onOffer: { [weak self] url in await self?.stream?.offer(url) },
+                                             canConnect: { [weak self] in await self?.active == true })
                 if !Task.isCancelled { eventTask = nil }
             }
         }
@@ -171,6 +180,68 @@ struct NativeAccountView: View {
                 Button("Sign out everywhere", role: .destructive) { Task { await account.logout(.all) } }
             }
         }
+        .background(AuthPresentationAnchor(browser: browser).accessibilityHidden(true))
+        .task { await account.restore() }
+    }
+}
+
+/// The first screen: the app's name, one line on what it is, and one way in.
+struct SignInScreen: View {
+    let account: NativeAccount
+    @State private var browser = NativeAuthBrowser()
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Spacer()
+            Text(AppChannel(rawValue: Bundle.main.bundleIdentifier ?? "")?.displayName ?? "Zeros")
+                .font(.largeTitle.weight(.bold))
+            Text("Your agents, on your phone.")
+                .font(.title3)
+            Spacer()
+            VStack(spacing: 12) {
+                switch account.phase {
+                case .unavailable:
+                    Text("Sign-in isn't available in this build")
+                case .serverDisabled:
+                    Text("Sign-in isn't available yet")
+                case .restoring, .signedIn, .upgradeRequired:
+                    ProgressView()
+                case .retry:
+                    Text("Couldn’t check your account.")
+                    Button { Task { await account.restore() } } label: {
+                        Text("Try again").foregroundStyle(.black).frame(maxWidth: .infinity)
+                    }
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.large)
+                    Button("Sign out") { Task { await account.logout(.current) } }
+                case .signedOut:
+                    Button { Task { await account.login(using: browser) } } label: {
+                        Text(account.working ? "Signing in…" : "Continue")
+                            .foregroundStyle(.black)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.large)
+                    .accessibilityIdentifier("continue")
+                }
+                if let notice = account.notice { Text(notice).font(.subheadline) }
+                HStack(spacing: 8) {
+                    Link(destination: URL(string: "https://zeros.build/terms")!) {
+                        Text("Terms").padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                    }
+                    Link(destination: URL(string: "https://zeros.build/privacy")!) {
+                        Text("Privacy").padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                    }
+                }
+                .font(.footnote)
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+        }
+        .frame(maxWidth: .infinity)
+        .disabled(account.working)
+        .tint(Color(uiColor: .label))
         .background(AuthPresentationAnchor(browser: browser).accessibilityHidden(true))
         .task { await account.restore() }
     }

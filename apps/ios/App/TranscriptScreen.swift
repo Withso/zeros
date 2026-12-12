@@ -24,8 +24,6 @@ struct TranscriptScreen: View {
             header
             if case .unavailableInThisVersion = workspaces.detail(key)?.value {
                 Label("Not available in this version", systemImage: "lock")
-            } else if workspaces.document(key)?.archivedAt != nil {
-                Label("This workspace is archived", systemImage: "archivebox")
             }
             if store.transcript.failed {
                 Button("Couldn’t load chat. Try again") { Task { await store.open(older: store.requestedOlder) } }
@@ -41,6 +39,15 @@ struct TranscriptScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .safeAreaInset(edge: .bottom) {
+            if let row = workspaces.document(key) {
+                if row.archivedAt != nil {
+                    QuietBar(text: "Archived", systemImage: "archivebox")
+                } else if !row.access(for: key.account.accountID).allowsExecution {
+                    QuietBar(text: "View only", systemImage: "eye")
+                }
+            }
+        }
         .toolbarVisibility(.hidden, for: .navigationBar)
         .sheet(isPresented: $switching) {
             NavigationStack {
