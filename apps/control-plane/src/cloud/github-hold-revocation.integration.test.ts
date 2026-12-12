@@ -1,0 +1,159 @@
+import { createHash, randomUUID } from "node:crypto";
+import pg from "pg";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { ingestWorkOSManagementEvent } from "../workos-sync-events.js";
+import { CLOUD_V2_GITHUB_TOKEN_LONG_HOLD_MS } from "./worker-routes.js";
+import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+
+// A github-token-hold-v2 worker keeps a creator's GitHub credential for up to two hours. It drops it on a login revision
+// change (pushed, else read by its next activity report), a refused session, or a stop. Every way the person can lose
+// that credential must produce one of those signals at once, and the broker must re-decide the next request.
+const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+suite("a held GitHub credential after its person loses it", () => {
+  let pool: pg.Pool, f: ExecutionFixture, listener: pg.PoolClient, pushed: string[];
+  const features = () => `${f.features.split(",").filter(value => value !== "acting-user-v1").join(",")},github-token-hold-v1,github-token-hold-v2`;
+  const token = (body: Record<string, unknown> = {}) => f.worker("github-token", { purpose: "git", ...body }, { features: features() });
+  const activity = () => f.worker("activity", { idle: true }, { features: features() });
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
+  afterAll(async () => pool.end());
+  let held: { token: string; expiresAt: number }, revision: string;
+  beforeEach(async () => {
+    f = await executionFixture(pool, { teamOwnership: true });
+    expect((await f.hello(features())).status).toBe(200);
+    const granted = await token();
+    expect(granted.status).toBe(200);
+    held = await granted.json() as typeof held;
+    expect(held.expiresAt).toBeGreaterThan(Date.now() + CLOUD_V2_GITHUB_TOKEN_LONG_HOLD_MS - 60_000);
+    const reply = await activity();
+    expect(reply.status).toBe(200);
+    revision = (await reply.json() as { loginRevision: string }).loginRevision;
+    listener = await pool.connect();
+    pushed = [];
+    listener.on("notification", notice => { pushed.push(notice.payload ?? ""); });
+    await listener.query("LISTEN zeros_cloud_v2_logins; LISTEN zeros_cloud_github_access");
+  });
+  afterEach(async () => {
+    await listener?.query("UNLISTEN *").catch(() => {});
+    listener?.release();
+    await f?.close();
+  });
+
+  /** What the worker sees at its next activity report, and whether that makes it drop the held credential. */
+  async function workerSignal(): Promise<"refused" | "stopped" | "revision" | "none"> {
+    const reply = await activity();
+    if (reply.status === 401) return "refused";
+    expect(reply.status).toBe(200);
+    const body = await reply.json() as { loginRevision: string; state: string };
+    if (["stopped", "failed", "deleting", "deleted"].includes(body.state)) return "stopped";
+    return BigInt(body.loginRevision) > BigInt(revision) ? "revision" : "none";
+  }
+  /** The creator's change was announced to this instance's relay, which re-reads its connected worker's configuration. */
+  async function announced() {
+    await expect.poll(() => pushed.some(payload => JSON.parse(payload).ownerUserId === f.creator.id), { timeout: 3_000 }).toBe(true);
+  }
+  async function refusedNext(body: Record<string, unknown> = {}) {
+    const response = await token(body);
+    expect([401, 409], await response.clone().text()).toContain(response.status);
+    expect(await response.text()).not.toContain("synthetic-");
+  }
+
+  const workosLink = async () => {
+    const workosOrganization = `org_${randomUUID().replaceAll("-", "")}`;
+    await pool.query(`INSERT INTO workos_organization_links(organization_id,workos_organization_id,external_id,state)
+      VALUES($1::uuid,$2,$1::text,'active')`, [f.organizationId, workosOrganization]);
+    return workosOrganization;
+  };
+  const event = (name: string, data: Record<string, unknown>) =>
+    ({ id: `event_${randomUUID().replaceAll("-", "")}`, event: name, createdAt: new Date().toISOString(), data });
+
+  // (a) Sign-out and session revocation. The workspace stays the person's (the worker is not bound to a device session),
+  // so the broker grants again after re-checking that access; the held credential must still go at once.
+  it("drops the hold when the creator's session is revoked through WorkOS", async () => {
+    const result = await ingestWorkOSManagementEvent(pool, event("session.revoked",
+      { id: f.creator.authentication.sessionId, userId: f.creator.identity.subject, updatedAt: new Date().toISOString() }), "webhook");
+    expect(result).toEqual({ status: "applied" });
+    expect(await workerSignal()).toBe("revision");
+    await announced();
+    expect((await token()).status).toBe(200);
+  });
+
+  it("drops the hold when the creator signs a session out", async () => {
+    await pool.query(`WITH ended AS (UPDATE auth_sessions SET status='revoked',revoked_at=now(),revocation_reason='user_requested_signout'
+        WHERE provider_session_id=$1 RETURNING user_id,provider_session_id)
+      INSERT INTO security_events(kind,user_id,provider_session_id,payload)
+        SELECT 'session.revoked',user_id,provider_session_id,'{"reason":"user_requested_signout"}'::jsonb FROM ended`,
+    [f.creator.authentication.sessionId]);
+    expect(await workerSignal()).toBe("revision");
+    await announced();
+    expect((await token()).status).toBe(200);
+  });
+
+  it("leaves another person's workspace alone when they sign out", async () => {
+    await pool.query(`INSERT INTO security_events(kind,user_id,provider_session_id,payload)
+      VALUES('session.revoked',$1,$2,'{"reason":"user_requested_signout"}'::jsonb)`, [f.viewer.id, f.viewer.authentication.sessionId]);
+    expect(await workerSignal()).toBe("none");
+    expect((await token()).status).toBe(200);
+  });
+
+  // (b) The organization membership removed through WorkOS.
+  it("refuses the worker when WorkOS removes the creator from the organization", async () => {
+    const workosOrganization = await workosLink();
+    const result = await ingestWorkOSManagementEvent(pool, event("organization_membership.deleted", {
+      id: `om_${randomUUID().replaceAll("-", "")}`, organizationId: workosOrganization, userId: f.creator.identity.subject,
+      status: "inactive", directoryManaged: false, role: { slug: "owner" }, updatedAt: new Date().toISOString() }), "webhook");
+    expect(result).toEqual({ status: "applied" });
+    await refusedNext();
+    expect(await workerSignal()).toBe("refused");
+  });
+
+  // (c) The legacy creator rules: an active account in an organization with cloud workspaces on.
+  it.each([
+    ["the creator is removed in Zeros", async () => pool.query(`WITH gone AS (DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2 RETURNING org_id)
+      INSERT INTO security_events(kind,user_id,org_id,payload) SELECT 'organization.access_revoked',$2,org_id,'{"reason":"zeros_member_removed"}'::jsonb FROM gone`,
+    [f.organizationId, f.creator.id])],
+    ["the creator's account is revoked", async () => pool.query(`WITH revoked AS (UPDATE users SET auth_status='suspended' WHERE id=$1 RETURNING id)
+      INSERT INTO security_events(kind,user_id,payload) SELECT 'account.revoked',id,'{}'::jsonb FROM revoked`, [f.creator.id])],
+    ["the organization turns cloud workspaces off", async () => pool.query("UPDATE organizations SET cloud_workspaces_allowed=false WHERE id=$1", [f.organizationId])],
+  ])("refuses the worker when %s", async (_name, change) => {
+    await change();
+    await refusedNext();
+    expect(await workerSignal()).toBe("refused");
+  });
+
+  // (d) Member and payer changes: a seat Hold from the organization's membership, and the payer's entitlement change.
+  it.each([
+    ["a seat Hold", async () => pool.query(`INSERT INTO organization_member_seat_periods(org_id,user_id,pro_periods,hold_periods)
+      VALUES($1,$2,'{}',tstzmultirange(tstzrange(now()-interval '1 minute',NULL)))
+      ON CONFLICT (org_id,user_id) DO UPDATE SET pro_periods='{}',hold_periods=EXCLUDED.hold_periods`, [f.organizationId, f.creator.id])],
+    ["a payer entitlement change", async () => pool.query(`INSERT INTO security_events(kind,user_id,payload)
+      VALUES('account.authorization_changed',$1,'{"reason":"pro_entitlement_changed"}'::jsonb)`, [f.creator.id])],
+  ])("refuses the worker after %s", async (_name, change) => {
+    await change();
+    await refusedNext();
+    expect(await workerSignal()).toBe("refused");
+  });
+
+  // (e) GitHub: the connection disconnected, or the repository no longer reachable through it.
+  it("drops the hold and grants nothing once the creator disconnects GitHub", async () => {
+    const scope = { organizationId: f.organizationId, userId: f.creator.id }, store = f.github.connections.store;
+    await store.disconnect(scope, await store.fingerprint(scope), "pat");
+    await announced();
+    expect(await workerSignal()).toBe("revision");
+    await refusedNext();
+  });
+
+  it("drops the hold and grants nothing once the repository is no longer reachable through the connection", async () => {
+    f.denied.add(`${f.creator.id}:42`);
+    await pool.query("UPDATE cloud_github_source_verifications SET verified_at=verified_at-interval '11 minutes' WHERE owner_user_id=$1", [f.creator.id]);
+    await refusedNext();
+    await announced();
+    expect(await workerSignal()).toBe("revision");
+    await refusedNext();
+  });
+
+  // The worker's own GitHub refusal: it drops the credential itself and reports it, which ends the credential for all.
+  it("grants nothing after the worker reports the held credential refused", async () => {
+    await refusedNext({ failedTokenSha256: createHash("sha256").update(held.token).digest("hex") });
+    await refusedNext();
+  });
+});
