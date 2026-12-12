@@ -157,3 +157,24 @@ it("never binds a pinned checkout to a reused old name", async () => {
     "https://api.github.com/repositories/42",
   );
 });
+
+it("answers a diff GitHub cannot produce as a permanent 422, too_large only when GitHub's body says so", async () => {
+  const read = (body: BodyInit | null) => new CloudGithubHttp({ apiBaseUrl: "https://api.github.com", token: "synthetic-diff",
+    assertCurrent: async () => {}, fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status: 406 })) })
+    .request("/repos/example/project/pulls/7", { text: true });
+  const tooLarge = JSON.stringify({ message: "Sorry, the diff exceeded the maximum number of files (300).",
+    errors: [{ resource: "PullRequest", field: "diff", code: "too_large" }] });
+  await expect(read(tooLarge)).rejects.toMatchObject({ status: 422, code: "github_diff_unavailable", details: { reason: "too_large" } });
+  for (const other of [null, "", "not json", JSON.stringify({ errors: [{ code: "custom" }] }),
+    JSON.stringify({ padding: "x".repeat(8 * 1024), errors: [{ code: "too_large" }] })])
+    await expect(read(other)).rejects.toMatchObject({ status: 422, code: "github_diff_unavailable", details: { reason: "diff_unavailable" } });
+  const error = await read(tooLarge).catch((caught: unknown) => caught as Error);
+  expect(JSON.stringify({ message: error.message, details: (error as { details?: unknown }).details })).not.toMatch(/exceeded|300|example/);
+  // Only a diff read is permanent: a JSON read's 406, and a diff read's 5xx, stay temporary.
+  const json = new CloudGithubHttp({ apiBaseUrl: "https://api.github.com", token: "synthetic-diff", assertCurrent: async () => {},
+    fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(tooLarge, { status: 406 })) });
+  await expect(json.request("/repos/example/project/pulls/7")).rejects.toMatchObject({ status: 503, code: "github_unavailable" });
+  const outage = new CloudGithubHttp({ apiBaseUrl: "https://api.github.com", token: "synthetic-diff", assertCurrent: async () => {},
+    fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status: 502 })) });
+  await expect(outage.request("/repos/example/project/pulls/7", { text: true })).rejects.toMatchObject({ status: 503, code: "github_unavailable" });
+});

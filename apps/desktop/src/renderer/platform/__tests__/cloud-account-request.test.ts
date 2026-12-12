@@ -68,6 +68,18 @@ describe("cloud request account boundaries", () => {
     } finally { vi.restoreAllMocks(); }
   });
 
+  it("keeps the server's recovery details on its error, and nothing that is not an object", async () => {
+    state.session.mockResolvedValue(session);
+    const refusal = (details: unknown) => Response.json({ error: { code: "github_diff_unavailable", message: "No diff.", details } }, { status: 422 });
+    vi.stubGlobal("fetch", vi.fn(async () => refusal({ reason: "too_large" })));
+    await expect(cloudAccountRequest("/v1/test", z.unknown())).rejects.toMatchObject({ status: 422, code: "github_diff_unavailable",
+      details: { reason: "too_large" } });
+    vi.stubGlobal("fetch", vi.fn(async () => refusal("too_large")));
+    const error = await cloudAccountRequest("/v1/test", z.unknown()).catch((error: unknown) => error);
+    expect(error).toMatchObject({ code: "github_diff_unavailable" });
+    expect(error).not.toHaveProperty("details");
+  });
+
   it("negotiates and decodes titles of 200 code points in the catalog", async () => {
     state.session.mockResolvedValue(session);
     const id = "11111111-1111-4111-8111-111111111111";

@@ -429,7 +429,9 @@ export interface WorkbenchSource {
   pending: boolean;
   primary?: boolean;
   hasContent?: boolean;
-  retry?: () => void | Promise<unknown>;
+  /** `explicit`: the person pressed Retry, rather than the single silent retry after a first failure. A read that
+   * remembers a permanent failure retries it only then. */
+  retry?: (request?: { explicit: boolean }) => void | Promise<unknown>;
   /** Equivalent mounted consumers identify the same exact read, even when
    * their retry closures or failure publication times differ. */
   retryKey?: string;
@@ -705,7 +707,7 @@ export class WorkbenchStatusSources {
         if (reconnect) await reconnect();
         if (ended) return;
         await Promise.allSettled(
-          callbacks.map((callback) => Promise.resolve().then(callback)),
+          callbacks.map((callback) => Promise.resolve().then(() => callback({ explicit: !silent }))),
         );
         completed = true;
         settled();

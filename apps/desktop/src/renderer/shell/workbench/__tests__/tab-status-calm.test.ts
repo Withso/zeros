@@ -182,6 +182,14 @@ describe("calm workbench status", () => {
     });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(retry).toHaveBeenCalledTimes(1);
+    // A read that remembers a permanent failure tells the silent retry from the person's.
+    expect(retry).toHaveBeenLastCalledWith({ explicit: false });
+    const explicit = sources.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    settle();
+    await explicit;
+    expect(retry).toHaveBeenCalledTimes(2);
+    expect(retry).toHaveBeenLastCalledWith({ explicit: true });
   });
 
   it("lets the next automatic revalidation recover before the silent retry", async () => {

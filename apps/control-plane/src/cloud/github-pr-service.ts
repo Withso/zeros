@@ -7,7 +7,7 @@ import {
   type CloudGithubPrAuthority,
   type CloudGithubPrRequest,
 } from "./github-pr-contract.js";
-import type { CloudGithubRepositoryIdentity } from "./github-http.js";
+import { GITHUB_DIFF_UNAVAILABLE, type CloudGithubRepositoryIdentity } from "./github-http.js";
 import type { Tx } from "../db.js";
 
 export interface CloudGithubPrContext {
@@ -231,7 +231,11 @@ export class CloudGithubPrService {
         result = await review.get(canonical, request.params.prNumber);
         break;
       case "gh.prReviewDiff":
-        result = await api.diff(canonical, request.params.prNumber);
+        result = await api.diff(canonical, request.params.prNumber).catch(async (error: unknown) => {
+          // A permanent refusal names the PR's revision: it is answered only under authority that is still current.
+          if (error instanceof HttpError && error.code === GITHUB_DIFF_UNAVAILABLE) await assertCurrent();
+          throw error;
+        });
         break;
       case "gh.prCreate": {
         if (!context.headSha)
