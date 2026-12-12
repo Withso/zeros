@@ -62,6 +62,7 @@ import { pickCssFile, readCssFile, writeCssFile } from "./css-files";
 import { readFile, readFileRange, readImageThumbnail, writeFile } from "./files";
 import { openFileMediaSource, closeFileMediaSource, replyFileMediaRange, downloadFileMediaSource } from "../../file-media-protocol";
 import { skillsList } from "./skills";
+import { agentCommandsList } from "./agent-commands";
 import { discoverLocalhostServices } from "./localhost";
 import { notifySend } from "./notifications";
 import {
@@ -233,6 +234,7 @@ export function registerAllCommands(): void {
   setCommand("read_image_thumbnail", readImageThumbnail);
   setCommand("write_file", writeFile);
   setCommand("skills_list", skillsList);
+  setCommand("agent_commands_list", agentCommandsList);
   setCommand("discover_localhost_services", discoverLocalhostServices);
 
   // Notifications, updater, and process

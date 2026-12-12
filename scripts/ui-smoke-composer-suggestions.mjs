@@ -75,6 +75,10 @@ export async function runCreateReferenceSafetySmoke({ page, check, harnessBase }
   await expect(card.locator("[data-mention-pill]")).toBeVisible();
   check("Create mention clicks are inert without submission, navigation or source reads; removal stays undoable", true);
 
+  await editor.fill("/hel");
+  await expect(page.getByRole("option").filter({ hasText: /Say hello/ })).toBeVisible();
+  check("Create lists the chosen repository's custom commands in /", true);
+
   await editor.fill("Please use /review-agent");
   const commands = page.locator('[data-composer-suggestions="/"]');
   await expect(commands).toHaveAttribute("data-side", "bottom");

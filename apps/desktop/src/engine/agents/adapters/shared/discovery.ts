@@ -33,6 +33,7 @@
 //
 // ──────────────────────────────────────────────────────────
 
+import { constants as fsConstants } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -83,6 +84,7 @@ export async function scanCommandDir(dir: string): Promise<AvailableCommand[]> {
     if (!file.endsWith(".md")) continue;
     const full = path.join(dir, file);
     const meta = await readFrontmatter(full);
+    if (meta.skip) continue;
     const name = meta.frontmatter.name ?? file.slice(0, -3);
     const description = meta.frontmatter.description ?? meta.firstLine ?? "";
     const input = meta.frontmatter.input as { hint?: unknown } | undefined;
@@ -131,9 +133,12 @@ async function readDirSafe(dir: string): Promise<string[]> {
   }
 }
 
+const MAX_COMMAND_BYTES = 256 * 1024;
+
 interface ParsedMeta {
   frontmatter: Record<string, unknown>;
   firstLine: string | null;
+  skip?: boolean;
 }
 
 /** Lightweight YAML frontmatter reader. Only handles flat key:value
@@ -143,10 +148,19 @@ interface ParsedMeta {
  *  callers tolerate undefined keys. */
 async function readFrontmatter(filePath: string): Promise<ParsedMeta> {
   let raw: string;
+  let handle: fsp.FileHandle | undefined;
   try {
-    raw = await fsp.readFile(filePath, "utf-8");
+    // Electron main also scans a chosen repository before any session exists.
+    // A FIFO or huge file named *.md must not hold a pool thread or memory.
+    handle = await fsp.open(filePath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > MAX_COMMAND_BYTES)
+      return { frontmatter: {}, firstLine: null, skip: true };
+    raw = await handle.readFile("utf-8");
   } catch {
     return { frontmatter: {}, firstLine: null };
+  } finally {
+    await handle?.close().catch(() => {});
   }
   const out: Record<string, unknown> = {};
   let body = raw;
