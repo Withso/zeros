@@ -3622,6 +3622,11 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
   await motionResizeHandle.press("ArrowDown");
   await motionResizeHandle.press("Shift+ArrowDown");
+  // The tools ease to their new height just above the handle; press it once
+  // they have arrived.
+  await page
+    .locator("[data-design-canvas-tools-rail]")
+    .evaluate((rail) => Promise.all(rail.getAnimations().map((animation) => animation.finished)));
   const motionResizeBounds = await motionResizeHandle.boundingBox();
   await page.mouse.move(
     motionResizeBounds.x + motionResizeBounds.width / 2,
