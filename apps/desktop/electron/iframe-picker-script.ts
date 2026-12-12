@@ -24,7 +24,8 @@
 //                                   itself (coalesced); each pick carries
 //                                   colorIndex (0-7), text and missing
 //   space-held {held}               Space pauses / resumes picking
-//   pin-hover {id|null}, pin-click {id}
+//   pin-hover {id|null, rect?}, pin-click {id, rect?}  rect: the pin's
+//                                   viewport box
 //   pins-status {pins: [{id, found}]} when a pin's element appears or goes
 // Parent → picker:
 //   activate, deactivate, clear-selections, remove-selection-at {index},
@@ -64,7 +65,7 @@ export const PICKER_SCRIPT = `
   var MSG_PREFIX = ${JSON.stringify(MSG_PREFIX)};
   var PICK_COLORS = ${JSON.stringify(ANNOTATE_PICK_COLORS)};
   var SENTINEL = "__zerosPickerInstalled__";
-  var PICKER_VERSION = 12;
+  var PICKER_VERSION = 13;
   // Upgrade path: tear down older picker installs so fork handlers
   // stay in sync after hot reload / electron restart without
   // requiring a full page navigation. The page can define or replace the
@@ -1177,7 +1178,7 @@ export const PICKER_SCRIPT = `
     if (!n) return null;
     n.textContent = String(pin.number);
     n.addEventListener("mouseenter", function() {
-      if (active && !spaceHeld) postToParent("pin-hover", { id: pin.id });
+      if (active && !spaceHeld) postToParent("pin-hover", { id: pin.id, rect: pinRect(n) });
     });
     n.addEventListener("mouseleave", function() {
       if (active) postToParent("pin-hover", { id: null });
@@ -1185,10 +1186,21 @@ export const PICKER_SCRIPT = `
     n.addEventListener("click", function(e) {
       e.preventDefault();
       e.stopPropagation();
-      if (active && !spaceHeld) postToParent("pin-click", { id: pin.id });
+      if (active && !spaceHeld) postToParent("pin-click", { id: pin.id, rect: pinRect(n) });
     });
     pin.node = n;
     return n;
+  }
+
+  // Where the pin sits in the viewport, so the parent can place the note
+  // next to it.
+  function pinRect(node) {
+    try {
+      var r = node.getBoundingClientRect();
+      return { x: r.left, y: r.top, width: r.width, height: r.height };
+    } catch (e) {
+      return null;
+    }
   }
 
   var pinHighlights = [];
@@ -1513,6 +1525,10 @@ export const PICKER_SCRIPT = `
   function onToggleRequestKey(e) {
     if (!e.shiftKey || e.altKey) return;
     if (!(e.metaKey || e.ctrlKey)) return;
+    // A page field and an input method keep the chord (D13), as the app's
+    // own text fields do.
+    if (e.isComposing || e.keyCode === 229) return;
+    if (pageOwnsTyping(deepActiveElement())) return;
     var matches = /^[a-z]$/i.test(e.key)
       ? e.key.toLowerCase() === "d"
       : /^\\p{L}$/u.test(e.key) && e.code === "KeyD";

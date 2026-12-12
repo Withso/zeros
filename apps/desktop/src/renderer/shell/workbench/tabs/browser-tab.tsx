@@ -28,7 +28,6 @@ import {
   Cookie,
   Database,
   MoreHorizontal,
-  MousePointer2,
   Palette,
   PictureInPicture2,
   RotateCw,
@@ -109,6 +108,14 @@ import {
   browserShortcutAllowed,
 } from "../../../features/browser/browser-shortcuts";
 import { publishBrowserTabLoading } from "../../../features/browser/browser-tab-loading-store";
+import {
+  AnnotateFrameLayer,
+  AnnotateToggleButton,
+  AnnotateToolbar,
+  useAnnotateCardNotice,
+} from "../../../features/browser/annotate-ui";
+import { useAnnotateSession } from "../../../features/browser/use-annotate-session";
+import type { AnnotatePinEvent } from "../../../features/browser/use-iframe-webview";
 import { EmptyState } from "../../../shared/ui/layout/empty-state";
 import {
   useWorkspaceStore,
@@ -1080,11 +1087,19 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   )?.viewport;
   const live = active || floating;
   const frameName = `zeros-browser-${tab.id}`;
+  // Annotate (features/browser/use-annotate-session.ts) is set up below, once
+  // Canvas mode is known; these refs hand it the page's pin messages.
+  const annotateLiveRef = useRef(false);
+  const annotatePinRef = useRef<(event: AnnotatePinEvent) => void>(() => {});
+  const annotatePinsStatusRef = useRef<(pins: Array<{ id: string; found: boolean }>) => void>(() => {});
   const webview = useIframeWebview({
     initialUrl: initialFrameUrl,
     active: live,
     frameName,
     trustedPreviewOrigin: previewRuntime?.origin,
+    livePicks: annotateLiveRef.current,
+    onPinEvent: (event) => annotatePinRef.current(event),
+    onPinsStatus: (pins) => annotatePinsStatusRef.current(pins),
     onNavigation: (url) => {
       if (!cloudBrowser) return;
       const current = logicalHistory.current.entries[logicalHistory.current.index];
@@ -1379,7 +1394,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
 
   // ⌥+click lands in a one-shot slot (`altClickedElement`), never the chip.
   // Format it as one compact block and append it to the active chat's composer
-  // via pendingComposerAppend. No active chat → toast; never spawn one.
+  // via pendingComposerAppend. No active chat → a card; never spawn one.
   useEffect(() => {
     if (!active) return;
     const el = webview.altClickedElement;
@@ -1390,9 +1405,10 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     }
     const activeChatId = useWorkspaceStore.getState().activeChatId;
     if (!activeChatId) {
-      toast.error("No active chat to append this element to.", {
-        description: "Open or create a chat first.",
-      });
+      feedback.error(
+        "No active chat to append this element to",
+        "Open or create a chat first",
+      );
       webview.clearAltClickedElement();
       return;
     }
@@ -1482,6 +1498,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     return () => window.removeEventListener("keydown", handler);
   }, [active, designModeEnabled, webview]);
 
+  const annotateEscapeRef = useRef<() => void>(() => {});
   // The first Escape dismisses the chip (ElementChip stops propagation); the next
   // exits Design Mode. The picker handles Escape inside the iframe; this covers
   // focus left in the React shell, but only on this tab: Esc in a text field,
@@ -1495,7 +1512,9 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
         // ElementChip stops propagation on its own Escape, so if
         // this fires the chip is already gone (or was never up).
         e.preventDefault();
-        webview.setDesignMode(false);
+        // Annotate steps back one layer at a time: note, picks, mode.
+        if (annotateLiveRef.current) annotateEscapeRef.current();
+        else webview.setDesignMode(false);
       }
     };
     window.addEventListener("keydown", handler);
@@ -2191,6 +2210,36 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     height: BROWSER_DEFAULT_HEIGHT,
   };
 
+  // Annotate is Design mode outside Canvas: the page keeps its picks live and
+  // notes go to the chat. Canvas keeps today's chip and Fork (D8).
+  const annotating = designModeEnabled && webview.designModeActive && !canvasMode;
+  annotateLiveRef.current = !canvasMode;
+  const annotate = useAnnotateSession({
+    scope: scope ?? "",
+    active,
+    annotating,
+    pageUrl: effectiveUrl,
+    webview,
+    tabFrame: () => {
+      const root = tabRootRef.current;
+      return root?.closest("[data-workbench-frame]") ?? root;
+    },
+    dispatch,
+    onNavigate: navigateAddress,
+  });
+  annotatePinRef.current = annotate.onPinEvent;
+  annotatePinsStatusRef.current = annotate.onPinsStatus;
+  annotateEscapeRef.current = annotate.escape;
+  useAnnotateCardNotice(annotate);
+  // Turning Canvas on or off leaves picking; Annotate's notes stay.
+  const wasCanvasRef = useRef(canvasMode);
+  useEffect(() => {
+    if (wasCanvasRef.current === canvasMode) return;
+    wasCanvasRef.current = canvasMode;
+    if (webview.designModeActive) webview.setDesignMode(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canvasMode]);
+
   return (
     <div ref={tabRootRef} className="bg-bg1 flex h-full min-h-0 flex-col">
       <BrowserClearDataDialog
@@ -2203,6 +2252,28 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
         }
       />
       <WorkbenchTabToolbar>
+        {annotating ? (
+          <AnnotateToolbar
+            session={annotate}
+            pageUrl={effectiveUrl}
+            electron={electron}
+            onLeave={() => webview.setDesignMode(false)}
+            canvasUnavailable={localToolsEnabled ? null : "Canvas works on local pages"}
+            onCanvas={() => setCanvasMode(true)}
+            canFloat={electron && hasUrl}
+            floating={floatRequested}
+            onFloat={toggleFloat}
+            onReload={webview.reload}
+            deviceToolbar={tab.deviceToolbar === true}
+            deviceToolbarUnavailable={browserDeviceToolbarUnavailableReason({
+              hasPage: hasUrl,
+              floating: floatRequested,
+            })}
+            onToggleDeviceToolbar={setDeviceToolbar}
+            appearance={tab.appearance}
+            onAppearanceChange={(appearance) => updateTab({ appearance })}
+          />
+        ) : (
         <BrowserChrome
           webview={chromeWebview}
           displayUrl={effectiveUrl}
@@ -2215,6 +2286,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
           }}
           electron={electron}
           designModeAvailable={designModeAvailable}
+          annotateNoteCount={annotate.notes.length}
           localToolsEnabled={localToolsEnabled}
           canvasMode={canvasMode}
           onToggleCanvasMode={() => setCanvasMode(!canvasMode)}
@@ -2235,6 +2307,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
           onAppearanceChange={(appearance) => updateTab({ appearance })}
           onRequestClear={setClearRequest}
         />
+        )}
         {deviceMode && (
           <BrowserDeviceToolbar
             presetId={browserDevicePresetForSize(
@@ -2374,7 +2447,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   // colorScheme is the page's live prefers-color-scheme; unset, it follows Zeros.
                   style={{
                     pointerEvents:
-                      isResizing || chipVisible || spaceHeld ? "none" : "auto",
+                      isResizing || (chipVisible && canvasMode) || spaceHeld ? "none" : "auto",
                     colorScheme: tab.appearance,
                   }}
                   sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock allow-presentation allow-storage-access-by-user-activation allow-downloads"
@@ -2393,7 +2466,8 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
                     onRetry={webview.reload}
                   />
                 )}
-                {chipVisible && (
+                {annotating && <AnnotateFrameLayer session={annotate} />}
+                {chipVisible && canvasMode && (
                   <ElementChip
                     elements={webview.selectedElements}
                     onDismiss={webview.clearSelectedElements}
@@ -2564,8 +2638,10 @@ interface BrowserChromeProps {
   displayUrl: string;
   onNavigate: (url: string) => void;
   electron: boolean;
-  /** Any http(s) page can host Design Mode. */
+  /** Any http(s) page can host Annotate (Design) mode. */
   designModeAvailable: boolean;
+  /** Saved Annotate notes in this workspace; the button shows the count. */
+  annotateNoteCount: number;
   /** Loopback pages also get Canvas. */
   localToolsEnabled: boolean;
   canvasMode: boolean;
@@ -2597,6 +2673,7 @@ function BrowserChrome({
   onNavigate,
   electron,
   designModeAvailable,
+  annotateNoteCount,
   localToolsEnabled,
   canvasMode,
   onToggleCanvasMode,
@@ -2742,23 +2819,15 @@ function BrowserChrome({
 
       {/* Both toggles stay in place (disabled) while the page floats, so the float
           button does not shift. */}
-      {designModeAvailable && (
-        <Tooltip label="Design mode" shortcut="⇧⌘D">
-          <IconButton
-            size="standard"
-            // Design/Canvas are plain toggles over the live iframe (pressed is
-            // the shared toggle look). Avoid a focus-visible carry-over when
-            // focus bounces through the page.
-            className="focus-visible:border-transparent focus-visible:ring-0"
-            onClick={() => setDesignMode(!designModeActive)}
-            disabled={!electron || floating}
-            aria-pressed={designModeActive}
-            label="Toggle Design Mode"
-          >
-            <MousePointer2 size={14} />
-          </IconButton>
-        </Tooltip>
-      )}
+      {/* Annotate (Design mode outside Canvas): unavailable without a web page,
+          with the reason as its tooltip. */}
+      <AnnotateToggleButton
+        active={designModeActive}
+        available={designModeAvailable}
+        disabled={!electron || floating}
+        noteCount={annotateNoteCount}
+        onToggle={() => setDesignMode(!designModeActive)}
+      />
       {localToolsEnabled && (
         <Tooltip label="Canvas mode" shortcut={"⌘\\"}>
           <IconButton

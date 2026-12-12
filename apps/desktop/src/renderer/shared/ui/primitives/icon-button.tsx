@@ -28,6 +28,9 @@ export interface IconButtonProps extends Omit<
    * the active tool of a toolbar in the selection blue, or quiet: the
    * emphasised glyph alone, for a toggle whose open panel already shows it. */
   pressedTone?: "toggle" | "tool" | "quiet";
+  /** `accent` for buttons on an accent-bg row (Annotate mode's toolbar):
+   * accent-on-bg glyphs, the accent hover fill. */
+  tone?: "default" | "accent";
   pressFeedback?: boolean;
   asChild?: boolean;
 }
@@ -56,6 +59,12 @@ const PRESSED_CLASSES = {
   quiet: "aria-pressed:text-fg1",
 } as const;
 
+const TONE_CLASSES = {
+  default: "",
+  accent:
+    "text-accent-on-bg hover:bg-accent-bg-hover hover:text-accent-on-bg data-[state=open]:bg-accent-bg-hover data-[state=open]:text-accent-on-bg",
+} as const;
+
 /** Icon-only action with a required accessible name. asChild preserves link
  * semantics. */
 const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
@@ -64,6 +73,7 @@ const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
       label,
       size,
       pressedTone = "toggle",
+      tone = "default",
       pressFeedback = false,
       asChild = false,
       type,
@@ -85,6 +95,7 @@ const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
           BASE,
           SIZE_CLASSES[resolvedSize],
           PRESSED_CLASSES[pressedTone],
+          TONE_CLASSES[tone],
           pressFeedback && PRESS_FEEDBACK_CLASSES,
           className,
         )}
