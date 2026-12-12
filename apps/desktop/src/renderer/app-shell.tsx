@@ -982,6 +982,7 @@ function MainShellBody({
                     onToggleWorkbench={toggleWorkbench}
                     surfaceActive={!isHome && !workbenchCollapsed}
                     collapsed={workbenchCollapsed}
+                    workspaceActive={!isHome}
                   />}
                 </div>}
               </div>

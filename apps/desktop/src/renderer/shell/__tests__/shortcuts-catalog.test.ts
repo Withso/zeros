@@ -78,6 +78,19 @@ describe("SHORTCUT_CATEGORIES", () => {
     expect(owners("⇧⌘]")).toEqual(["cycle-chat-tabs"]);
   });
 
+  it("documents the terminal keys", () => {
+    const shortcuts = new Map(SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts).map(shortcut => [shortcut.id, shortcut]));
+    for (const [id, keys] of [
+      ["focus-terminal", ["⌃`"]],
+      ["toggle-terminal-panel", ["⌘J"]],
+      ["terminal-tab-by-number", ["⇧⌘1–9"]],
+      ["close-terminal", ["⌘W"]],
+      ["new-terminal", ["⌘T"]],
+    ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
+    expect(shortcuts.get("close-terminal")?.label).toBe("Close terminal (in a terminal)");
+    expect(shortcuts.get("new-terminal")?.label).toBe("New terminal (in a terminal)");
+  });
+
   it("gives every shortcut a label and non-empty key chords", () => {
     for (const category of SHORTCUT_CATEGORIES) {
       expect(category.shortcuts.length).toBeGreaterThan(0);

@@ -103,6 +103,14 @@ import { useInstantViewSwitch } from "../../../shared/ui/use-instant-view-switch
 import { RUN_ADD_SUBTAB } from "../../terminal/terminal-tab-selection";
 import { selectTerminalPanelLayout, useTerminalPanelLayoutStore } from "../../terminal/terminal-panel-layout";
 import {
+  focusTerminalSurface,
+  resolveTerminalHotkey,
+  terminalPanelStripIds,
+  workbenchTerminalTarget,
+} from "../../terminal/terminal-hotkeys";
+import { requestWorkbenchReveal } from "../workbench-visibility-controller";
+import { focusLiveChatComposer } from "../../../features/agent/composer-file-attachment-delivery";
+import {
   publishTerminalTabIndicators,
   peekTerminalTabIndicators,
   terminalTabIconName,
@@ -195,6 +203,9 @@ interface TerminalPanelProps {
   chatCwd: string | undefined;
   /** False while the persistent workspace route is hidden behind Home. */
   surfaceActive?: boolean;
+  /** The terminal keys stay live while only the Workbench column is collapsed;
+   *  they reveal it. Defaults to `surfaceActive`. */
+  hotkeysActive?: boolean;
 }
 
 /** Preserve the common workspace round-trip without attaching every terminal
@@ -209,6 +220,7 @@ export function TerminalPanel({
   folderKey,
   chatCwd,
   surfaceActive = true,
+  hotkeysActive = surfaceActive,
   workbenchHost,
   containerRef,
 }: TerminalPanelProps) {
@@ -544,6 +556,100 @@ export function TerminalPanel({
       openWorkbenchTerminal(folderKey, { terminalId: id, title }, scope),
     [folderKey, scope],
   );
+  const mainBodyRef = useRef(mainBody);
+  mainBodyRef.current = mainBody;
+  const hotkeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  hotkeyRef.current = (event) => {
+    if (event.defaultPrevented) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return;
+    const terminalId = workbenchTerminalTarget(target);
+    const hotkey = resolveTerminalHotkey(event, terminalId !== null);
+    if (!hotkey) return;
+    const placement =
+      terminalId === null
+        ? null
+        : mainTab?.terminalId === terminalId
+          ? "tab"
+          : dockedIds.has(terminalId)
+            ? "panel"
+            : null;
+    const stripIds = terminalPanelStripIds({
+      setupId: SETUP_SUBTAB,
+      runIds: actions.map((action) => runIdFor(action.id)),
+      runAddId: showRunAdd ? RUN_ADD_SUBTAB : null,
+      shellIds: plainTerminals.map((session) => session.id),
+      docked: dockedIds,
+    });
+    if (hotkey.kind === "toggle-panel" && !hasPanel) return;
+    if (hotkey.kind === "select" && !stripIds[hotkey.index]) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    const focusMain = () => focusTerminalSurface(() => mainBodyRef.current);
+    const focusPanel = () =>
+      focusTerminalSurface(
+        () => panelRef.current,
+        () => panelRef.current,
+      );
+    const focusComposer = () => {
+      const chatId = useWorkspaceStore.getState().activeChatId;
+      if (chatId) focusLiveChatComposer(chatId);
+    };
+    const openPanel = () => {
+      if (!surfaceActive) requestWorkbenchReveal();
+      setExpanded(true, scope);
+      focusPanel();
+    };
+    switch (hotkey.kind) {
+      case "focus": {
+        if (terminalId !== null) return focusComposer();
+        if (hasPanel) return openPanel();
+        if (!surfaceActive) requestWorkbenchReveal();
+        if (mainTab) return focusMain();
+        const tab = workbench.tabs.find((t) => t.type === "terminal" && t.terminalId);
+        if (tab?.terminalId) {
+          handleActivate(tab.terminalId);
+          focusMain();
+        }
+        return;
+      }
+      case "toggle-panel": {
+        if (!surfaceActive || !expanded) return openPanel();
+        const hadFocus = panelRef.current?.contains(document.activeElement) ?? false;
+        setExpanded(false, scope);
+        if (hadFocus) focusComposer();
+        return;
+      }
+      case "select":
+        handleActivate(stripIds[hotkey.index]!);
+        return openPanel();
+      case "close":
+        if (placement === "tab" && mainTab && terminalId)
+          return closeWorkbenchTerminal(folderKey, mainTab.id, terminalId, scope);
+        // The panel keeps its last shell, as its tab strip does.
+        if (
+          placement === "panel" &&
+          plainTerminals.length > 1 &&
+          plainTerminals.some((session) => session.id === terminalId)
+        ) {
+          handleClose(terminalId!);
+          focusPanel();
+        }
+        return;
+      case "new":
+        if (!placement) return;
+        addWorkbenchTerminal(folderKey, placement, scope);
+        return placement === "tab" ? focusMain() : focusPanel();
+    }
+  };
+  useEffect(() => {
+    if (!hotkeysActive) return;
+    const handler = (event: KeyboardEvent) => hotkeyRef.current(event);
+    // Capture, so the keys reach the panel before xterm turns them into input.
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [hotkeysActive]);
   useRunShortcut({
     control: runControl,
     runStatuses,
@@ -1598,6 +1704,7 @@ function TerminalSubTabStrip({
               {showSetup && (
                 <SubTab
                   folderKey={folderKey}
+                  terminalId={SETUP_SUBTAB}
                   label="Setup"
                   active={showSelection && setupActive}
                   dot={setupDot}
@@ -1610,6 +1717,7 @@ function TerminalSubTabStrip({
                 return (
                   <SubTab
                     folderKey={folderKey}
+                    terminalId={runIdFor(action.id)}
                     key={action.id}
                     label={action.name}
                     // Selected before its terminal exists too: the body is its
@@ -1629,6 +1737,7 @@ function TerminalSubTabStrip({
               {showRunAdd && (
                 <SubTab
                   folderKey={folderKey}
+                  terminalId={RUN_ADD_SUBTAB}
                   label="Run"
                   active={showSelection && activeSubTab === RUN_ADD_SUBTAB}
                   onActivate={onActivateRunAdd}
@@ -1640,6 +1749,7 @@ function TerminalSubTabStrip({
               {terminals.map((terminal) => (
                 <SubTab
                   folderKey={folderKey}
+                  terminalId={terminal.id}
                   key={terminal.id}
                   label={terminal.title}
                   active={showSelection && activeTerminalId === terminal.id}
@@ -1679,6 +1789,7 @@ function TerminalSubTabStrip({
  *  preserving terminal-only status, exited, and close behaviors. */
 function SubTab({
   folderKey,
+  terminalId,
   label,
   active,
   exited,
@@ -1689,6 +1800,7 @@ function SubTab({
   registerRef,
 }: {
   folderKey: string;
+  terminalId: string;
   label: string;
   active: boolean;
   exited?: boolean;
@@ -1714,6 +1826,7 @@ function SubTab({
       }}
       data-active={active}
       data-terminal-tab="true"
+      data-terminal-id={terminalId}
       className={cn(
         // The workbench pill: 8px sides and gap, the label capped at 180px.
         "group/subtab max-w-[180px] gap-2 px-2",
