@@ -14,6 +14,7 @@ import type { RendererContext } from "../renderers/types";
 const controls = vi.hoisted(() => ({
   getLocalHomeDirectory: vi.fn(async () => "/Users/fixture"),
   revealInFinder: vi.fn(async () => {}),
+  shellOpenUrl: vi.fn(async () => {}),
 }));
 vi.mock("@/renderer/platform/files", async (original) => ({
   ...await original<typeof import("@/renderer/platform/files")>(),
@@ -207,8 +208,8 @@ describe("reply image activation", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-    const open = vi.fn();
-    vi.stubGlobal("open", open);
+    const open = controls.shellOpenUrl;
+    open.mockClear();
     await act(() => root.render(h(TooltipProvider, null, h(TextMessage, {
       message: { id: "reply", kind: "text", role: "agent", createdAt: 1, text: markdown },
       ctx,
@@ -249,7 +250,7 @@ describe("reply image activation", () => {
       expect(reply.click(reply.container.querySelector("img[alt=Remote]")!)).toBe(true);
       await act(async () => {});
       expect(reply.openPreviewUrl).toHaveBeenCalledWith("https://example.test/shot.png");
-      expect(reply.open).toHaveBeenCalledExactlyOnceWith("https://example.test/shot.png", "_blank", "noopener,noreferrer");
+      expect(reply.open).toHaveBeenCalledExactlyOnceWith("https://example.test/shot.png");
       reply.open.mockClear();
       reply.click(reply.container.querySelector("img[alt=Linked]")!);
       await act(async () => {});

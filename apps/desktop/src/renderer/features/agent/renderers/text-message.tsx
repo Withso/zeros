@@ -72,7 +72,7 @@ import { LocalNoteRow } from "../local-links/note-row";
 import { parseReply, previewText } from "../chat-selection";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { MessageHoverActions } from "../message-hover-actions";
-import { canOpenPathLocally, getLocalHomeDirectory, revealInFinder } from "@/renderer/platform/app";
+import { canOpenPathLocally, getLocalHomeDirectory, revealInFinder, shellOpenUrl } from "@/renderer/platform/app";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { chatMarkdownPathTarget } from "../chat-markdown-path";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
@@ -157,12 +157,13 @@ export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererCon
     e.preventDefault();
     return;
   }
-  // A bare remote image opens like a link; the window-open handler sends it to the browser.
+  // A bare remote image opens like a link, through the validated shell command
+  // (the main window's window-open handler opens nothing).
   const image = !anchor && e.target instanceof HTMLImageElement
     ? normalizeExternalHttpUrl(e.target.getAttribute("src") ?? "") : null;
   if (image && ctx.attachmentImagesActive !== false) {
     e.preventDefault();
-    if (!ctx.openPreviewUrl?.(image)) globalThis.open?.(image, "_blank", "noopener,noreferrer");
+    if (!ctx.openPreviewUrl?.(image)) void shellOpenUrl(image).catch(() => {});
   }
 }
 
