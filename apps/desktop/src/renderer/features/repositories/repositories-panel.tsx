@@ -109,7 +109,10 @@ import {
   peekWorkspacesFor,
   useProjects,
 } from "../../state/use-projects";
-import { isLocalMainWorkspace } from "../../state/local-main-workspace";
+import {
+  isLocalMainWorkspace,
+  localMainWorkspaceId,
+} from "../../state/local-main-workspace";
 import {
   CHATS_BACKUP_KEY,
   CHATS_TOMBSTONE_KEY,
@@ -120,6 +123,7 @@ import { clearChangesFilters } from "../../shell/workbench/tabs/changes-filter-s
 import { forgetChangesSnapshots } from "../../shell/workbench/tabs/changes-snapshot-cache";
 import { forgetPrCachesForWorkspace } from "../../shell/pr/pr-cache-forget";
 import { forgetViewedWorkspaces } from "../../shell/workbench/tabs/use-viewed-files";
+import { forgetLastRunActions } from "../../shell/terminal/last-run-action";
 import { forgetReviewCachesForFolders } from "../code-review/review-cache-forget";
 import { clearTerminalFolders } from "../../shell/terminal/terminal-store";
 import { clearChatPaneFolders } from "../../state/chat-panes-store";
@@ -1835,11 +1839,13 @@ export function RemoveRepositoryDialog({
       //    so one stuck worktree doesn't abort the rest.
       const failed: string[] = [];
       const deletedWorkspaces = [project.repoRoot];
+      const deletedWorkspaceIds = [localMainWorkspaceId(project.repoSlug)];
       for (const ws of workspaces) {
         if (isLocalMainWorkspace(ws.id)) continue; // never the source checkout
         try {
           await workspaceDelete({ workspaceId: ws.id, includeBranch: false });
           deletedWorkspaces.push(ws.id);
+          deletedWorkspaceIds.push(ws.id);
         } catch (err) {
           failed.push(ws.branch || ws.id);
           console.warn(
@@ -1850,6 +1856,7 @@ export function RemoveRepositoryDialog({
         }
       }
       forgetViewedWorkspaces(deletedWorkspaces);
+      forgetLastRunActions(deletedWorkspaceIds);
 
       // 4. Delete this repo's chats — from the renderer store, the engine DB,
       //    and the localStorage cache. The user expects a removed repo's data

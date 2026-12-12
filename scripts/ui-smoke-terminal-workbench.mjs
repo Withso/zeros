@@ -3,6 +3,15 @@ import { runNewTabEnvironmentSmoke } from "./ui-smoke-new-tab-environment.mjs";
 import { runSetupSidebarSmoke } from "./ui-smoke-setup-sidebar.mjs";
 import { runTerminalLifecycleSmoke } from "./ui-smoke-terminal-lifecycle.mjs";
 
+function lastRunFor(page, workspaceId) {
+  return page.evaluate(
+    (id) =>
+      JSON.parse(localStorage.getItem("zeros:last-run-action:v1") ?? "{}")[id] ??
+      null,
+    workspaceId,
+  );
+}
+
 async function expectTokenColor(locator, token, property = "color") {
   await expect
     .poll(() =>
@@ -934,6 +943,8 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
   await expect(
     sidebar().getByRole("button", { name: "Stop Build", exact: true }),
   ).toHaveCount(1);
+  await expect.poll(() => lastRunFor(page, "ws_terminal_a")).toBe("build");
+  check("a started Run action is remembered as this workspace's last run", true);
   await page.evaluate(() => {
     window.__zerosTerminalSmoke.output(
       window.__zerosTerminalSmoke.runIdFor("build"),
@@ -1055,6 +1066,8 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
     ),
   );
   await page.evaluate(() => window.__zerosTerminalSmoke.finishRun());
+  await expect.poll(() => lastRunFor(page, "ws_terminal_a")).toBe("test");
+  check("Cmd+R records the default action as the last run", true);
   await tabs.getByRole("tab", { name: "Build", exact: true }).click();
 
   const remembered = await state();

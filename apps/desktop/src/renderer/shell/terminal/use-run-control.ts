@@ -35,6 +35,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { useTerminalStore } from "./terminal-store";
 import { openWorkbenchTerminal } from "../workbench/open-terminal";
 import { recordWorkspaceActivity } from "../../state/workspace-store";
+import { recordLastRunAction } from "./last-run-action";
 
 /** This renderer's platform in the run-actions vocabulary (mac/linux/win),
  *  or null when undetectable (then no action is filtered out). */
@@ -157,6 +158,7 @@ export function useRunControl(
           // replay, and render an instantly-"(exited)" blank pane — immediately
           // after the user pressed Stop.
           if (res.cancelled) return;
+          recordLastRunAction(workspaceId, action.id);
           // An EXITED session is force-dropped first so the recreate re-mounts
           // and reattaches to the fresh engine PTY (closeSession would refuse
           // to drop a folder's last tab); an ALIVE one is reused (focused); a
