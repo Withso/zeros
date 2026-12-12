@@ -7,6 +7,7 @@ import {
   closeWorkspaceTabs,
   followShellDestination,
   moveShellTab,
+  normalizeWorkspaceTabs,
   parseShellTabs,
   recordShellTabLayout,
   restoreShellTabs,
@@ -73,6 +74,29 @@ describe("followShellDestination", () => {
     );
     expect(state.tabs).toHaveLength(1);
     expect(state.tabs[0].destination).toEqual({ kind: "create", projectId: "p1" });
+  });
+});
+
+describe("one tab per destination", () => {
+  it("a second + goes to the open new tab page instead of adding another", () => {
+    const makeId = ids();
+    let state = followShellDestination(EMPTY_SHELL_TABS, ws("/a"), { layout, makeId });
+    state = followShellDestination(state, { kind: "create", projectId: null }, { newTab: true, layout, makeId });
+    state = followShellDestination(state, ws("/b"), { newTab: true, layout, makeId });
+    const next = followShellDestination(state, { kind: "create", projectId: "p1" }, { newTab: true, layout, makeId });
+    expect(kinds(next)).toEqual(["/a", "create", "/b"]);
+    expect(next.activeId).toBe(next.tabs[1].id);
+    expect(next.tabs[1].destination).toEqual({ kind: "create", projectId: "p1" });
+  });
+
+  it("points a tab at its workspace root and merges tabs on the same workspace", () => {
+    const state = open(ws("/r/ws/pkg"), ws("/r/other"), ws("/r/ws"));
+    const rootOf = (folder: string) => (folder.startsWith("/r/ws") ? "/r/ws" : null);
+    const next = normalizeWorkspaceTabs(state, rootOf);
+    expect(kinds(next)).toEqual(["/r/ws", "/r/other"]);
+    // The tab on screen survives the merge.
+    expect(next.activeId).toBe(state.tabs[2].id);
+    expect(normalizeWorkspaceTabs(next, rootOf)).toBe(next);
   });
 });
 
