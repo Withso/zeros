@@ -3,12 +3,14 @@ import type { GithubAuthSnapshot, GithubCredentialSummary } from "@zeros/protoco
 import { ghAuthStatusCache } from "../../../state/read-caches";
 import {
   WorkbenchConditionError,
+  describeWorkbenchEmptyState,
   describeWorkbenchFailure,
 } from "../../workbench/tab-status-model";
 import {
   LOCAL_GITHUB_DIAGNOSIS_WAIT_MS,
   describeReviewGithubFailure,
   localGithubDiagnosis,
+  reviewDiffUnavailable,
   reviewGithubFailureCode,
   useReviewGithubFailure,
 } from "../review-github-failure";
@@ -18,6 +20,7 @@ const fixture = vi.hoisted(() => ({
   snapshot: vi.fn(),
   dispatch: vi.fn(),
   section: vi.fn(),
+  open: vi.fn(async (_url: string) => {}),
 }));
 // Run the hook as a plain function: effects are collected and run explicitly,
 // so the test observes whether the Settings probe actually starts.
@@ -32,6 +35,10 @@ vi.mock("react", async (original) => ({
 vi.mock("../../../platform/git", async (original) => ({
   ...await original<typeof import("../../../platform/git")>(),
   ghAuthSnapshot: fixture.snapshot,
+}));
+vi.mock("../../../platform/app", async (original) => ({
+  ...await original<typeof import("../../../platform/app")>(),
+  shellOpenUrl: fixture.open,
 }));
 vi.mock("../../../state/store", () => ({ useWorkspaceDispatch: () => fixture.dispatch }));
 vi.mock("../../../features/settings/settings-navigation", () => ({ requestUserSettingsSection: fixture.section }));
@@ -57,7 +64,14 @@ function snapshot(selected: GithubCredentialSummary): GithubAuthSnapshot {
     },
   };
 }
-function Fixture(error: unknown, options: { workspaceId: string; active: boolean }) {
+const PR_URL = "https://github.com/owner/repo/pull/42";
+/** The cloud Review diff read's rejection for a diff GitHub cannot produce (cloud-pr-direct). */
+function diffUnavailable(category: unknown) {
+  return Object.assign(new Error(category === "too_large"
+    ? "GitHub reports this pull request's diff is too large."
+    : "GitHub can't produce this pull request's diff."), { code: "GITHUB_DIFF_UNAVAILABLE", category });
+}
+function Fixture(error: unknown, options: { workspaceId: string; active: boolean; prUrl?: string | null; prNumber?: number | null }) {
   const value = useReviewGithubFailure(error, options);
   for (const effect of fixture.effects.splice(0)) effect();
   return value;
@@ -72,6 +86,7 @@ afterEach(() => {
   fixture.snapshot.mockReset();
   fixture.dispatch.mockReset();
   fixture.section.mockReset();
+  fixture.open.mockClear();
 });
 
 describe("Review GitHub failure copy", () => {
@@ -110,6 +125,18 @@ describe("Review GitHub failure copy", () => {
     for (const error of [{ code: "GITHUB_API_ERROR" }, { code: "VALIDATION_FAILED" },
       { code: "CLOUD_V2_UNSUPPORTED" }, new Error("NOT_AUTHENTICATED"), "NOT_AUTHENTICATED", null])
       expect(reviewGithubFailureCode(error)).toBeNull();
+    // A diff GitHub can't produce is not a connection outcome.
+    expect(reviewGithubFailureCode(diffUnavailable("too_large"))).toBeNull();
+  });
+
+  it("reads why GitHub can't produce a Review diff, defaulting to unavailable", () => {
+    expect(reviewDiffUnavailable(diffUnavailable("too_large"))).toBe("too_large");
+    expect(reviewDiffUnavailable(diffUnavailable("diff_unavailable"))).toBe("diff_unavailable");
+    expect(reviewDiffUnavailable(diffUnavailable(undefined))).toBe("diff_unavailable");
+    expect(reviewDiffUnavailable(diffUnavailable("something_new"))).toBe("diff_unavailable");
+    for (const error of [{ code: "GITHUB_API_ERROR", category: "too_large" }, { code: "NETWORK_ERROR" },
+      new Error("GITHUB_DIFF_UNAVAILABLE"), "GITHUB_DIFF_UNAVAILABLE", null])
+      expect(reviewDiffUnavailable(error)).toBeNull();
   });
 });
 
@@ -189,6 +216,58 @@ describe("useReviewGithubFailure", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    ["too_large", "Diff too large to show."],
+    ["diff_unavailable", "GitHub can't show this diff."],
+  ] as const)("names a %s diff GitHub can't produce and offers it on GitHub, keeping Retry", async (category, message) => {
+    const error = diffUnavailable(category);
+    const status = describeWorkbenchFailure("review", Fixture(error, { workspaceId: CLOUD, active: true, prUrl: PR_URL, prNumber: 42 }));
+    expect(status).toMatchObject({
+      tone: "error",
+      message,
+      diagnostic: error.message,
+      action: "Retry",
+      empty: "View the changes on GitHub.",
+    });
+    expect(`${status.message}\n${status.diagnostic}`).not.toMatch(/reach|connect|network/i);
+    expect(status.command?.label).toBe("Open on GitHub");
+    expect(describeWorkbenchEmptyState("review", status)).toBe("View the changes on GitHub.");
+    status.command!.run();
+    expect(fixture.open).toHaveBeenCalledExactlyOnceWith(PR_URL);
+    await settle();
+    expect(fixture.snapshot).not.toHaveBeenCalled();
+  });
+
+  it("keeps Retry alone when the pull request has no URL to open", () => {
+    const status = describeWorkbenchFailure("review", Fixture(diffUnavailable("too_large"), { workspaceId: CLOUD, active: true, prUrl: null, prNumber: 42 }));
+    expect(status).toMatchObject({ message: "Diff too large to show.", action: "Retry" });
+    expect(status.command).toBeUndefined();
+  });
+
+  it.each([
+    ["an http URL", "http://github.com/owner/repo/pull/42"],
+    ["another host", "https://github.com.evil.test/owner/repo/pull/42"],
+    ["a subdomain", "https://gist.github.com/owner/repo/pull/42"],
+    ["credentials in the URL", "https://user@github.com/owner/repo/pull/42"],
+    ["a port", "https://github.com:8443/owner/repo/pull/42"],
+    ["a non-PR path", "https://github.com/owner/repo/issues/42"],
+    ["another PR number", "https://github.com/owner/repo/pull/43"],
+    ["an unparseable URL", "not a url"],
+  ])("offers no GitHub link and keeps Retry guidance for %s", (_name, prUrl) => {
+    const status = describeWorkbenchFailure("review", Fixture(diffUnavailable("too_large"), { workspaceId: CLOUD, active: true, prUrl, prNumber: 42 }));
+    expect(status).toMatchObject({ message: "Diff too large to show.", action: "Retry" });
+    expect(status.command).toBeUndefined();
+    expect(status.empty).toBeUndefined();
+    expect(describeWorkbenchEmptyState("review", status)).not.toMatch(/GitHub/);
+  });
+
+  it("accepts the pull request's own github.com URL, with a trailing slash", () => {
+    const status = describeWorkbenchFailure("review", Fixture(diffUnavailable("too_large"),
+      { workspaceId: CLOUD, active: true, prUrl: `${PR_URL}/`, prNumber: 42 }));
+    expect(status.command?.label).toBe("Open on GitHub");
+    expect(status.empty).toBe("View the changes on GitHub.");
   });
 
   it("passes other failures through unchanged", async () => {

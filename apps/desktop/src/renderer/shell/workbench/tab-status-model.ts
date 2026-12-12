@@ -138,8 +138,10 @@ export interface WorkbenchStatus {
   message: string;
   diagnostic?: string;
   action?: "Retry";
-  /** Replaces Retry when retrying cannot fix the condition. */
+  /** Replaces Retry when retrying cannot fix the condition, or follows it when retrying still may. */
   command?: WorkbenchCommand;
+  /** The empty pane's line when the condition names its own next step. */
+  empty?: string;
   connectionPhase?: "connecting" | "reconnecting";
 }
 
@@ -189,6 +191,7 @@ export function describeWorkbenchEmptyState(
   status: WorkbenchStatus | null,
   singleFile = false,
 ): string {
+  if (status?.empty) return status.empty;
   const kind: EmptyStateKind =
     status?.tone === "pending"
       ? "pending"
@@ -332,13 +335,18 @@ export function workbenchFailureDiagnostic(error: unknown): string {
  * stays diagnostic. */
 export class WorkbenchConditionError extends Error {
   readonly command?: WorkbenchCommand;
+  /** Keep Retry beside the command. */
+  readonly retry?: boolean;
+  readonly empty?: string;
   constructor(
     message: string,
-    options?: { cause?: unknown; command?: WorkbenchCommand },
+    options?: { cause?: unknown; command?: WorkbenchCommand; retry?: boolean; empty?: string },
   ) {
     super(message, options);
     this.name = "WorkbenchConditionError";
     if (options?.command) this.command = options.command;
+    if (options?.retry) this.retry = true;
+    if (options?.empty) this.empty = options.empty;
   }
 }
 
@@ -353,7 +361,9 @@ export function describeWorkbenchFailure(
       tone: "error",
       message: error.message,
       diagnostic: workbenchFailureDiagnostic(error.cause ?? error),
-      ...(error.command ? { command: error.command } : { action: "Retry" as const }),
+      ...(error.command ? { command: error.command } : {}),
+      ...(!error.command || error.retry ? { action: "Retry" as const } : {}),
+      ...(error.empty ? { empty: error.empty } : {}),
     };
   const diagnostic = workbenchFailureDiagnostic(error);
   const state =

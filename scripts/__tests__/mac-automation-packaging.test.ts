@@ -42,6 +42,23 @@ describe("macOS automation packaging", () => {
     expect(builder).toMatch(/^    NSAppleEventsUsageDescription:\s*\S.*$/m);
   });
 
+  it("lets the hardened app use the camera and microphone a page was allowed", () => {
+    const entitlementPaths = [
+      ...builder.matchAll(/^ {2}entitlements(?:Inherit)?:\s*(.+)$/gm),
+    ].map((match) => match[1].trim().replace(/^["']|["']$/g, ""));
+    expect(entitlementPaths).toHaveLength(2);
+    for (const file of entitlementPaths) {
+      const plist = withoutComments(readFileSync(file, "utf8"));
+      for (const key of ["device.camera", "device.audio-input"]) {
+        expect(plist, `${file} ${key}`).toMatch(
+          new RegExp(`<key>com\\.apple\\.security\\.${key.replace(".", "\\.")}</key>\\s*<true\\s*/>`),
+        );
+      }
+    }
+    expect(builder).toMatch(/^ {4}NSCameraUsageDescription:\s*\S.*Browser.*$/m);
+    expect(builder).toMatch(/^ {4}NSMicrophoneUsageDescription:\s*\S.*Browser.*$/m);
+  });
+
   it("says why it saves simulator captures to Downloads", () => {
     expect(builder).toMatch(
       /^    NSDownloadsFolderUsageDescription:\s*\S.*Downloads.*$/m,

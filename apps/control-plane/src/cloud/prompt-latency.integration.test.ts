@@ -156,7 +156,8 @@ database("durable prompt request cost", () => {
         // Each of the woken poll's two pulls reads the session as the first statement of its own transaction.
         { route: "/v2/cloud/worker/prompts/pull", queries: 14, transactions: 2 },
         // The session read and the active mark share one transaction (legacy mode has no login refresh).
-        { route: "/v2/cloud/worker/activity", queries: 3, transactions: 1 },
+        // An older (non-active) workspace also clears the servers it kept for a running turn (D87): one statement.
+        { route: "/v2/cloud/worker/activity", queries: 4, transactions: 1 },
       ]);
       expect(f.fetcher).not.toHaveBeenCalled();
     } finally { spy.mockRestore(); signals.wakeAll(); }

@@ -19,6 +19,7 @@ import { usableCloudOrganization } from "../features/team/cloud-owner";
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { unifiedOrganizationGeneralSections } from "../features/settings/organization-general";
 import { projectGroupLookup } from "../state/project-identity";
+import { useOrganizationProjects } from "../state/use-organization-projects";
 import {
   getActiveOrganizationIdSnapshot,
   getOrganizationStoreGeneration,
@@ -70,6 +71,7 @@ import {
 } from "../state/workspace-history";
 import { workbenchScopeForFolder } from "../state/workspace-store";
 import { useAddProject } from "./add-project-provider";
+import { chatToCopy, copyActiveChat } from "./use-copy-chat-hotkey";
 import { CommandPalette } from "./command-palette";
 import { useCommandPaletteFiles } from "./command-palette-files";
 import {
@@ -155,6 +157,7 @@ function CommandPaletteSession({
   // Only the device entry is Personal; a default organization is an organization.
   const localOwner = ownerId === null;
   const { projects } = useProjects();
+  const { projects: organizationProjects } = useOrganizationProjects();
   const live = useLiveWorkspaces();
   const archives = useArchivedWorkspaces();
   const listed = useFolderWorkspaces(live.workspaces, projects);
@@ -164,6 +167,7 @@ function CommandPaletteSession({
   const tabs = useWorkbenchTabs();
   const activeTabId = useActiveWorkbenchTabId();
   const activeFile = tabs.find((tab) => tab.id === activeTabId)?.filePath;
+  const activeChat = useWorkspaceStore((state) => chatToCopy(state) !== null);
   const [terminalAgents] = useExperimentalFeature("terminalAgents");
   const computerUseSectionActive = computerUseSectionOpen({
     computerUse: useAgentControlFeatureActive("computerUse"),
@@ -222,6 +226,7 @@ function CommandPaletteSession({
     createWorkspace: localOwner || localWorkShowsEverywhere() || canCreateWorkspaceIn(organization, "cloud"),
     terminalAgents,
     activeFile: !!activeFile,
+    activeChat,
     feedback: isFeedbackConfigured(),
   };
   const capabilities = paletteCapabilities(capabilityInput);
@@ -256,9 +261,9 @@ function CommandPaletteSession({
         visible,
         projects,
         category === "workspaces" ? workspaceFilter : "active",
-        localWorkShowsEverywhere() ? projectGroupLookup(projects) : undefined,
+        localWorkShowsEverywhere() ? projectGroupLookup(organizationProjects) : undefined,
       ),
-    [visible, projects, category, workspaceFilter],
+    [visible, projects, organizationProjects, category, workspaceFilter],
   );
   const chatEntries = useMemo(
     () => chatPaletteEntries(chats, visible, allWorkspaces, openedAt),
@@ -360,6 +365,8 @@ function CommandPaletteSession({
           if (!copied && current()) toast.error("Couldn't copy the file path");
         });
       }
+      case "copy-chat":
+        return copyActiveChat();
       case "reveal-folder":
         return folder && revealInFinder(folder, { open: true });
       case "toggle-sidebar":
@@ -395,6 +402,7 @@ function CommandPaletteSession({
         ? cloudWorkspaceDocument(cloudTarget)?.status
         : undefined,
       terminalAgents: isExperimentalEnabled("terminalAgents"),
+      activeChat: chatToCopy(useWorkspaceStore.getState()) !== null,
     });
     const target = entry.target;
     if (

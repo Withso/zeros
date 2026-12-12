@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  NAME_MATCH_TIER,
   WorkspacePathIndex,
+  nameMatchTier,
   workspacePathScore,
   workspacePathMatch,
   normalizeWorkspacePathQuery,
@@ -16,6 +18,32 @@ it("limits Cloud ranking work for a one-character query over a large ignored tre
   const results = rankCloudFilePaths(paths, "c", 3);
   expect(performance.now() - start).toBeLessThan(1_000);
   expect(results).toEqual(["client.ts", "src/client.ts", "src/deep/client.ts"]);
+});
+
+describe("nameMatchTier", () => {
+  it.each([
+    ["main", "main", NAME_MATCH_TIER.exact],
+    ["main", "maintenance-x", NAME_MATCH_TIER.prefix],
+    ["main", "feature-main", NAME_MATCH_TIER.wordPrefix],
+    ["main", "build_main", NAME_MATCH_TIER.wordPrefix],
+    ["main", "feature/main-nav", NAME_MATCH_TIER.wordPrefix],
+    ["main", "v1.main", NAME_MATCH_TIER.wordPrefix],
+    ["main", "fix main bug", NAME_MATCH_TIER.wordPrefix],
+    ["main", "domain-main", NAME_MATCH_TIER.wordPrefix],
+    ["main", "domain-tools", NAME_MATCH_TIER.substring],
+    ["main", "my-api-index-new", NAME_MATCH_TIER.fuzzy],
+    ["fix-l", "bug-fix-login", NAME_MATCH_TIER.wordPrefix],
+    ["d", "deploy", NAME_MATCH_TIER.prefix],
+    ["d", "a-docs", NAME_MATCH_TIER.wordPrefix],
+    ["d", "xdx", NAME_MATCH_TIER.substring],
+    ["main", "nothing", null],
+  ])("ranks %j in %j as %j", (query, name, tier) => {
+    expect(nameMatchTier(query, name)).toBe(tier);
+  });
+
+  it("can exclude scattered matches", () => {
+    expect(nameMatchTier("main", "my-api-index-new", false)).toBeNull();
+  });
 });
 
 describe("workspace path index", () => {
@@ -46,6 +74,8 @@ describe("workspace path index", () => {
     "foo/",
     "[+\\`",
     "parent/deep",
+    "me",
+    "rollout",
     "parent/".repeat(50),
     "nomatch",
   ])("matches the full reference ranking for %j at every cap", (query) => {
@@ -110,6 +140,8 @@ describe("workspace path index", () => {
       "\n",
       "İ",
       "no-result",
+      "me",
+      "ick",
       ...segments,
     ];
     for (const query of queries) {
@@ -144,6 +176,10 @@ describe("workspacePathMatch", () => {
     expect(workspacePathMatch("bttn", { path: "src/button.tsx", kind: "file" })).toEqual([4, 6, 7, 9]);
     expect(workspacePathMatch("sbt", { path: "src/button.tsx", kind: "file" })).toEqual([0, 4, 6]);
     expect(at("src/Button.tsx", "button")).toBe("Button");
+  });
+
+  it("highlights the word-prefix occurrence that earned the rank", () => {
+    expect(workspacePathMatch("test", { path: "src/latest-test.ts", kind: "file" })).toEqual([11, 12, 13, 14]);
   });
 
   it("highlights the folder named by a trailing slash", () => {

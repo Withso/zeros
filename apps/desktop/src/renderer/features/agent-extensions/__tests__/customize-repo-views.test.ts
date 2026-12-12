@@ -1,0 +1,295 @@
+// @vitest-environment jsdom
+// Repository views on the Customize page: the Used in switch on each row
+// (D83), a checkout on this Mac matched to its GitHub repository (D84) and
+// Used in for your own servers (D85).
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const ORG = "11111111-1111-4111-8111-111111111111";
+const NOTION = "66666666-6666-4666-8666-666666666666", SENTRY = "77777777-7777-4777-8777-777777777777";
+const LINEAR = "88888888-8888-4888-8888-888888888888", REPO = "99999999-9999-4999-8999-999999999999";
+
+const fixture = vi.hoisted(() => ({
+  rows: [] as Record<string, unknown>[],
+  role: "admin",
+  personal: false,
+  repositories: (async () => []) as (key: string) => Promise<{ value: string; label: string }[]>,
+  choices: [] as unknown[][],
+  failUsedIn: false,
+  projects: [] as Record<string, unknown>[],
+  toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
+}));
+vi.mock("../../../config/release-channel", async (original) => ({
+  ...await original<typeof import("../../../config/release-channel")>(),
+  isFeatureEnabled: () => false,
+}));
+vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => null, useBridgeStatus: () => "connected" }));
+vi.mock("../../../shared/ui/primitives/elements", async (original) => ({ ...await original<object>(), toast: fixture.toast }));
+vi.mock("../../settings/use-settings", async (original) => ({
+  ...await original<typeof import("../../settings/use-settings")>(),
+  useSettingsLayer: () => ({ layer: { doc: { mcp: { servers: [{ name: "postgres", command: "pg" }] } } }, loading: false, error: null }),
+}));
+vi.mock("../../../state/use-projects", async (original) => ({
+  ...await original<typeof import("../../../state/use-projects")>(),
+  useProjects: () => ({ projects: fixture.projects }),
+}));
+vi.mock("../customize-extensions", () => ({ CustomizeExtensionsSection: () => null }));
+vi.mock("../../auth/use-auth", () => ({ useAuth: () => ({ status: "authenticated", startBrowserSignIn: async () => ({ ok: true }) }) }));
+vi.mock("../../team/team-store", async (original) => ({
+  ...await original<typeof import("../../team/team-store")>(),
+  useActiveOrganization: () => fixture.personal
+    ? { id: "local-personal", name: "Local", slug: "local", role: "owner", isPersonal: true, logo: null }
+    : { id: ORG, name: "Acme", slug: "acme", role: fixture.role, isPersonal: false, logo: null },
+  useTeams: () => ({ me: null, presentation: null, status: "ready", error: null, reload: async () => null }),
+}));
+vi.mock("../../agent/cloud-failure-navigation", () => ({
+  cloudMcpRecoverySnapshot: () => null,
+  subscribeCloudMcpRecovery: () => () => {},
+  consumeCloudMcpRecovery: () => {},
+}));
+vi.mock("../mcp-cloud-api", async () => {
+  const { KeyedAsyncCache } = await import("../../../shared/lib/keyed-async-cache");
+  const cache = new KeyedAsyncCache<Record<string, unknown>[]>(8);
+  return {
+    cloudMcpCache: cache,
+    cloudMcpKey: (organizationId: string, placement = "local") => `key:${organizationId}:${placement}`,
+    readCloudMcp: async () => fixture.rows,
+    readCloudMcpRepositories: (key: string) => fixture.repositories(key),
+    probeCloudMcp: () => new Promise(() => {}),
+    startCloudMcpAuth: () => new Promise(() => {}),
+    cancelCloudMcpAuth: async () => {},
+    cloudMcpAuthStatus: async () => ({ status: "pending" }),
+    saveCloudMcp: vi.fn(),
+    removeCloudMcp: vi.fn(),
+    setCloudMcpUse: async (...args: unknown[]) => { fixture.choices.push(["use", ...args]); return {}; },
+    // As the real one: the saved choices go into the cached list.
+    setCloudMcpUsedIn: async (key: string, id: string, repository: string, used: boolean) => {
+      fixture.choices.push(["used-in", key, id, repository, used]);
+      if (fixture.failUsedIn) throw new Error("Couldn’t reach Zeros.");
+      fixture.rows = fixture.rows.map((row) => {
+        if (row.id !== id) return row;
+        const excluded = ((row.usedIn as { excluded: string[] }).excluded).filter((name) => name !== repository.toLowerCase());
+        return { ...row, usedIn: { excluded: used ? excluded : [...excluded, repository.toLowerCase()] } };
+      });
+      for (const listKey of [`key:${ORG}:local`, `key:${ORG}:cloud`]) if (cache.getSnapshot(listKey).data) cache.setData(listKey, fixture.rows);
+      return {};
+    },
+    setCloudMcpAccountRepository: async () => ({}),
+  };
+});
+
+const { CustomizeRedesign } = await import("../customize/customize-redesign");
+const { setSetting } = await import("../../../platform/settings");
+const { cloudMcpCache } = await import("../mcp-cloud-api");
+const { cloudRepositoriesCache } = await import("../customize/mcp-view-sources");
+const KEY = `key:${ORG}:local`;
+
+let host: HTMLDivElement;
+let root: Root;
+const flush = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+const render = async () => {
+  await act(async () => root.render(createElement(CustomizeRedesign, { surfaceActive: true })));
+  await flush();
+  await act(async () => root.render(createElement(CustomizeRedesign, { surfaceActive: true })));
+  await flush();
+};
+const remount = async () => {
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await render();
+};
+const server = (id: string, owner: string, name: string, extra: object = {}) => ({
+  id, kind: "mcp", owner, repository: null, revision: 1, config: { name, transport: "http", url: `https://${name}.example/mcp` },
+  secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: owner === "user" || fixture.role === "admin", updatedAt: "2026-01-01T00:00:00Z",
+  use: true, usedIn: { excluded: [] }, accountRepositories: [], ...extra,
+});
+const group = (title: string) => host.querySelector(`[aria-label='${title}']`)!;
+/** A row's text without the logo's letter tile. */
+const label = (element: Element) => {
+  const copy = element.cloneNode(true) as Element;
+  copy.querySelectorAll("[data-mcp-letter-tile]").forEach((tile) => tile.remove());
+  return copy.textContent ?? "";
+};
+/** Each row of a group as [name · origin · status, its switch's state or null]. */
+const rowsOf = (title: string) => [...group(title).querySelectorAll(":scope > div > div")].map((row) => {
+  const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]');
+  return [label(row.querySelector("button[aria-haspopup='dialog']")!), toggle ? toggle.getAttribute("aria-checked") === "true" : null];
+});
+const switchFor = (name: string) => host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label^="Use ${name} in"]`)!;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(1200);
+  setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+  cloudMcpCache.clear();
+  cloudRepositoriesCache.clear();
+  fixture.role = "admin";
+  fixture.personal = false;
+  fixture.choices = [];
+  fixture.failUsedIn = false;
+  fixture.toast.mockReset(); fixture.toast.success.mockReset(); fixture.toast.error.mockReset();
+  fixture.repositories = async () => [{ value: "acme/app", label: "acme/app" }, { value: "acme/web", label: "acme/web" }];
+  fixture.projects = [];
+  fixture.rows = [
+    server(REPO, "user", "repo-docs", { repository: "acme/app" }),
+    server(NOTION, "organization", "notion"),
+    server(SENTRY, "organization", "sentry", { usedIn: { excluded: ["acme/app"] } }),
+    server(LINEAR, "user", "linear"),
+  ];
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("D83: the Used in switch on a repository's rows", () => {
+  it("an admin turns a shared server off here, the row stays in place, and Undo turns it back on", async () => {
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    expect(rowsOf("From your views")).toEqual([
+      ["notionAcme · Needs connection", true], ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with agent", null], ["sentryAcme · Not used in this repository", false],
+    ]);
+    // The repository's own server is not switched by Used in.
+    expect(group("acme/app").querySelector('[role="switch"]')).toBeNull();
+
+    await act(async () => switchFor("notion").click());
+    await flush();
+    expect(fixture.choices).toEqual([["used-in", KEY, NOTION, "acme/app", false]]);
+    expect(rowsOf("From your views")).toEqual([
+      ["notionAcme · Not used in this repository", false], ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with agent", null], ["sentryAcme · Not used in this repository", false],
+    ]);
+    expect(fixture.toast).toHaveBeenCalledExactlyOnceWith("notion off in acme/app",
+      expect.objectContaining({ duration: 6000, action: expect.objectContaining({ label: "Undo" }) }));
+    const [, options] = fixture.toast.mock.calls[0] as [string, { action: { onClick: () => void } }];
+    await act(async () => options.action.onClick());
+    await flush();
+    expect(fixture.choices.at(-1)).toEqual(["used-in", KEY, NOTION, "acme/app", true]);
+    expect(rowsOf("From your views")[0]).toEqual(["notionAcme · Needs connection", true]);
+  });
+
+  it("Undo waits for the connection and makes no change offline", async () => {
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    await act(async () => switchFor("notion").click());
+    await flush();
+    const [, options] = fixture.toast.mock.calls[0] as [string, { action: { onClick: () => void } }];
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    await act(async () => options.action.onClick());
+    await flush();
+    expect(fixture.choices).toEqual([["used-in", KEY, NOTION, "acme/app", false]]);
+    expect(fixture.toast.error).toHaveBeenCalledWith("Offline · using saved settings");
+  });
+
+  it("a server turned on here stays at the end until the view opens again", async () => {
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    await act(async () => switchFor("sentry").click());
+    await flush();
+    expect(fixture.toast.mock.calls[0]![0]).toBe("sentry on in acme/app");
+    expect(rowsOf("From your views").map(([text]) => text)).toEqual([
+      "notionAcme · Needs connection", "linearMyself · Needs connection", "postgresThis computer · Starts with agent", "sentryAcme · Needs connection",
+    ]);
+    await remount();
+    expect(rowsOf("From your views").map(([text]) => String(text).split(" · ")[0])).toEqual(["notionAcme", "sentryAcme", "linearMyself", "postgresThis computer"]);
+  });
+
+  it("a member gets the switch only on their own servers", async () => {
+    fixture.role = "member";
+    fixture.rows = fixture.rows.map((row) => ({ ...row, canEdit: row.owner === "user" }));
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    expect(rowsOf("From your views").map(([, toggle]) => toggle)).toEqual([null, true, null, null]);
+  });
+
+  it("a failed change keeps the row as it was and says so", async () => {
+    fixture.failUsedIn = true;
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    await act(async () => switchFor("notion").click());
+    await flush();
+    expect(fixture.toast).not.toHaveBeenCalled();
+    expect(fixture.toast.error).toHaveBeenCalledWith("Couldn’t reach Zeros.");
+    expect(rowsOf("From your views")[0]).toEqual(["notionAcme · Needs connection", true]);
+  });
+
+  it("offline keeps the saved list and disables the switches", async () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    expect(switchFor("notion").disabled).toBe(true);
+    expect(switchFor("linear").disabled).toBe(true);
+  });
+});
+
+describe("D84: a checkout on this Mac lists what its GitHub repository gets", () => {
+  const checkout = (originUrl: string | null) => ({ id: "p1", name: "app", repoRoot: "/Users/me/app", repoSlug: "acme-app", originUrl, addedAt: 0 });
+  const names = (title: string) => rowsOf(title).map(([text]) => text);
+
+  it("matches the origin to the organization's repository and lists its servers after This computer", async () => {
+    fixture.projects = [checkout("git@github.com:Acme/App.git")];
+    setSetting(`customize:view:${ORG}`, "repo:p1");
+    await render();
+    expect([...group("app").querySelectorAll("button[aria-haspopup='dialog']")].map((row) => label(row))).toEqual(["postgresThis computer · Starts with agent"]);
+    expect(rowsOf("Also here")).toEqual([
+      ["postgresThis computer · Starts with agent", null],
+      ["repo-docsMyself · Needs connection", null],
+      ["notionAcme · Needs connection", true],
+      ["linearMyself · Needs connection", true],
+      ["sentryAcme · Not used in this repository", false],
+    ]);
+    // Its switch changes Used in for the matched repository.
+    await act(async () => switchFor("notion").click());
+    await flush();
+    expect(fixture.choices).toEqual([["used-in", KEY, NOTION, "acme/app", false]]);
+    expect(fixture.toast.mock.calls[0]![0]).toBe("notion off in acme/app");
+  });
+
+  it("matches through a repository server when the catalog can't load", async () => {
+    fixture.repositories = async () => { throw new Error("offline"); };
+    fixture.projects = [checkout("https://github.com/acme/app.git")];
+    setSetting(`customize:view:${ORG}`, "repo:p1");
+    await render();
+    expect(names("Also here").map((text) => String(text).split(" · ")[0])).toEqual(["postgresThis computer", "repo-docsMyself", "notionAcme", "linearMyself", "sentryAcme"]);
+  });
+
+  it.each([
+    ["a repository the organization doesn't know", "git@github.com:someone/fork.git"],
+    ["another host", "git@gitlab.com:acme/app.git"],
+    ["no origin", null],
+  ])("keeps This computer only for %s", async (_case, originUrl) => {
+    fixture.rows = fixture.rows.filter((row) => row.id !== REPO);
+    fixture.projects = [checkout(originUrl)];
+    setSetting(`customize:view:${ORG}`, "repo:p1");
+    await render();
+    expect(rowsOf("Also here")).toEqual([["postgresStarts with agent", null]]);
+  });
+
+  it("keeps This computer only for the Local owner", async () => {
+    fixture.personal = true;
+    fixture.projects = [checkout("git@github.com:acme/app.git")];
+    setSetting("customize:view:local", "repo:p1");
+    await render();
+    expect(rowsOf("Also here")).toEqual([["postgresStarts with agent", null]]);
+  });
+});
+
+describe("D85: Used in for your own servers", () => {
+  it("you choose the repositories your own server is used in", async () => {
+    setSetting(`customize:view:${ORG}`, "user");
+    await render();
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => label(button).startsWith("linear"))!.click());
+    await flush();
+    const usedIn = [...host.querySelectorAll('[role="dialog"] section')].find((node) => node.querySelector("h3")?.textContent === "Used in")!;
+    const boxes = [...usedIn.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    expect(boxes.map((box) => [box.checked, box.disabled])).toEqual([[true, false], [true, false]]);
+    await act(async () => boxes[1]!.click());
+    await flush();
+    expect(fixture.choices).toEqual([["used-in", KEY, LINEAR, "acme/web", false]]);
+  });
+});

@@ -175,6 +175,7 @@ function priorIdentityOf(chat: ChatThread): PriorChatIdentity {
     fast: chat.fast, speed: chat.speed,
     permissionMode: chat.permissionMode,
     lastModeId: chat.lastModeId,
+    folder: chat.folder,
   };
 }
 

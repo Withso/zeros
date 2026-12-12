@@ -119,6 +119,30 @@ describe("workbench status contract", () => {
     expect(banner).not.toContain("Retry");
   });
 
+  it("keeps Retry before a condition's destination when retrying may still help", () => {
+    const run = vi.fn();
+    const status = describeWorkbenchFailure(
+      "review",
+      new WorkbenchConditionError("Diff too large to show.", {
+        command: { label: "Open on GitHub", run },
+        retry: true,
+        empty: "View the changes on GitHub.",
+      }),
+    );
+    expect(status).toMatchObject({ tone: "error", message: "Diff too large to show.", action: "Retry" });
+    expect(status.command).toEqual({ label: "Open on GitHub", run });
+    expect(describeWorkbenchEmptyState("review", status)).toBe("View the changes on GitHub.");
+    const banner = renderToStaticMarkup(createElement(WorkbenchTabBanner, {
+      status, active: true, busy: false, retry: vi.fn(), type: "review",
+      noticeAction: { ...status.command!, busyLabel: status.command!.label, busy: false },
+    }));
+    const buttons = [...banner.matchAll(/aria-label="([^"]+)"[^>]*>([^<]+)<\/button>/g)].map(([, label, text]) => [label, text]);
+    expect(buttons).toEqual([
+      ["Retry loading the review", "Retry"],
+      ["Open on GitHub", "Open on GitHub"],
+    ]);
+  });
+
   it("presents human copy and sanitizes diagnostic secrets", () => {
     const status = describeWorkbenchFailure(
       "files",

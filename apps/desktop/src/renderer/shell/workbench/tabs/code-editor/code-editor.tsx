@@ -50,6 +50,7 @@ import { resolveCodeTheme } from "@/renderer/shared/theme/code-themes";
 import { useScrollMemory } from "../../../scroll-memory";
 import type { EditorKeybindings } from "./editor-preferences";
 import { editorSaveCommand, loadVimKeybindings } from "./vim-keybindings";
+import { lineReveal, revealLine, type LineReveal } from "./line-reveal";
 
 export interface CodeEditorProps {
   /** Opted in by a Local owner; embedded and cloud editors keep their policy. */
@@ -90,6 +91,9 @@ export interface CodeEditorProps {
   scrollMemoryKey?: string;
   /** Feature-owned extensions share this editor's scroller and lifecycle. */
   additionalExtensions?: Extension;
+  /** Scroll a cited line to the middle and tint it, once per nonce, when the
+   *  editor is on screen. */
+  reveal?: LineReveal;
   onCreateView?: (view: EditorView) => void;
   className?: string;
 }
@@ -249,6 +253,7 @@ export function CodeEditor({
   offscreen = false,
   scrollMemoryKey,
   additionalExtensions,
+  reveal,
   onCreateView,
   className,
 }: CodeEditorProps) {
@@ -311,6 +316,12 @@ export function CodeEditor({
     });
     view.dispatch({ effects: editorHistory.reconfigure(history()) });
   }, [value, historyRevision, filePath, scrollDom]);
+
+  // After the document and scroll memory settle, so the cited line wins.
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (view && reveal && !offscreen) revealLine(view, reveal);
+  }, [reveal, offscreen, scrollDom]);
 
   // Unified code theme → exact Shiki color parity with diffs + code blocks. The
   // Lezer language (langExt) stays for structure; Shiki only paints color.
@@ -402,7 +413,7 @@ export function CodeEditor({
       // when the code theme's appearance (=== the app variant) flips. The base
       // foreground rides along so it applies on the first paint.
       zerosEditorTheme(codeThemeOpt.appearance === "dark", baseFg),
-      ...(!compact ? [FILE_FOLDING] : []),
+      ...(!compact ? [FILE_FOLDING, lineReveal] : []),
       ...(!compact && lineWrapping ? FILE_LINE_WRAP_EXTENSIONS : []),
       ...(compact ? [Prec.highest(COMPACT_EDITOR_THEME)] : []),
       ...langExt,

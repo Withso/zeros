@@ -39,7 +39,7 @@ import {
 } from "../../state/store";
 import { persistDraftsNow } from "../../state/persist-composer-drafts";
 import type { ChatThread } from "../../state/store";
-import { createDispatcherChat } from "./dispatcher-chat";
+import { cloudDispatcherPayload, createDispatcherChat } from "./dispatcher-chat";
 import { useCloudCreate } from "./cloud-create";
 import { cloudCreateRequest } from "./cloud-create-request";
 import { cloudCreateFailureToastId, getCloudCreateRecovery, registerVisibleCreateDraft, rejectedCloudCreateInput, showCloudCreateFailure, watchCloudCreateOutcome } from "./cloud-create-outcome";
@@ -93,6 +93,12 @@ import {
   resolveCreateFromSourceRequest,
   useCreateFromSourceRequest,
 } from "./create-source-request";
+import {
+  consumeCreateLinkRequest,
+  resolveCreateLinkRequest,
+  useCreateLinkRequest,
+} from "./create-link-request";
+import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import {
   getActiveCloudOrganizationIdSnapshot,
   getActiveOrganizationIdSnapshot,
@@ -403,7 +409,7 @@ function ActiveDispatcherPage({
       const repoRoot = createdProject?.repoRoot ?? folder;
       const outcome = { target, repository, repoRoot, projectId: cloud.project?.id ?? initialProjectId };
       if (payload) {
-        const chatId = createDispatcherChat({ dispatch, repoRoot, folder, payload, validationPending: true });
+        const chatId = createDispatcherChat({ dispatch, repoRoot, folder, payload: cloudDispatcherPayload(payload, folder), validationPending: true });
         watchCloudCreateOutcome({ ...outcome, chatId, payload });
         consumeDraft(payload);
       } else {
@@ -462,6 +468,62 @@ function ActiveDispatcherPage({
     selectedProjectId,
     sourceRequest,
   ]);
+
+  // A Create link chooses its repository and branch on the side Create shows,
+  // then waits for the person to press Create. It never submits.
+  const linkRequest = useCreateLinkRequest();
+  const [linkBranch, setLinkBranch] = useState<{ id: number; placement: CreatePlacement; target: string; branch: string } | null>(null);
+  const linkSwitched = useRef<number | null>(null);
+  const levels = cloud.githubLevels;
+  const cloudListed = !cloud.checking &&
+    (!cloud.computerOwner || (levels.connections !== undefined && (levels.connections === null || levels.projects !== undefined)));
+  const applyLinkRequest = useLatestCallback(() => {
+    if (!active || !linkRequest || busy) return;
+    const canSwitch = unified && cloudFeature && canCreateWorkspaceIn(activeOrganization, "cloud");
+    const decision = resolveCreateLinkRequest({
+      request: linkRequest,
+      placement,
+      canSwitch: canSwitch && linkSwitched.current !== linkRequest.id,
+      localProjects,
+      selectedProjectId,
+      cloud: cloudListed ? { repositoryIds: (cloud.computerRepositories ?? []).map(row => row.id), projects: cloud.projects } : null,
+    });
+    if (decision.kind === "wait") return;
+    if (decision.kind === "switch-to-cloud") {
+      linkSwitched.current = linkRequest.id;
+      choosePlacement("cloud");
+      return;
+    }
+    consumeCreateLinkRequest(linkRequest.id);
+    setLinkBranch(null);
+    if (decision.kind === "missing") {
+      toast.info(`Couldn't find ${linkRequest.repository}. Add it to Zeros, then open the link again.`);
+      return;
+    }
+    const target = decision.kind === "cloud-repository" ? decision.repositoryId : decision.projectId;
+    const next = decision.kind === "local" ? "local" : "cloud";
+    if (linkRequest.branch) setLinkBranch({ id: linkRequest.id, placement: next, target, branch: linkRequest.branch });
+    if (decision.kind === "local") {
+      if (placement !== "local") choosePlacement("local");
+      selectProject(decision.projectId);
+      setSourceSelection(null);
+      return;
+    }
+    if (decision.kind === "cloud-project") cloud.selectProject(decision.projectId);
+    else cloud.selectComputerRepository(decision.repositoryId);
+    setComputerSource(null);
+  });
+  useEffect(() => {
+    applyLinkRequest();
+  }, [applyLinkRequest, active, linkRequest, busy, placement, cloudListed, localProjects, selectedProjectId, cloud.computerRepositories, cloud.projects]);
+  // A cloud branch applies once the linked repository or project is selected.
+  // Cloud creation checks it on GitHub, as it does for a picked branch.
+  const cloudLinkTarget = cloud.project?.id ?? cloud.computerRepository?.id ?? null;
+  useEffect(() => {
+    if (!active || linkBranch?.placement !== "cloud" || linkBranch.target !== cloudLinkTarget || !cloud.sourceOwner) return;
+    setComputerSource({ owner: cloud.sourceOwner, base: computerBranchBase(linkBranch.branch) });
+    setLinkBranch(null);
+  }, [active, linkBranch, cloudLinkTarget, cloud.sourceOwner]);
 
   const handleCreate = async (payload: DispatcherCreatePayload) => {
     if (placement === "cloud") { await handleCreateCloud(payload); return; }
@@ -833,6 +895,8 @@ function ActiveDispatcherPage({
                 disabled={busy}
                 openRequestId={sourcePickerRequestId}
                 onOpenRequestHandled={() => setSourcePickerRequestId(null)}
+                branchRequest={linkBranch?.placement === "local" && linkBranch.target === selectedProject.id ? linkBranch : null}
+                onBranchRequestHandled={(id) => setLinkBranch(value => value?.id === id ? null : value)}
                 onChange={(next) =>
                   setSourceSelection(
                     next && selectedProject

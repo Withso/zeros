@@ -1757,11 +1757,31 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       relayInstanceId: entry.client.status === "connected" ? entry.client.engineInstanceId : undefined });
   }
 
+  /** The checkpoint rail's prompt index is read from the control plane's mirror only, so listing a stopped
+   * workspace's prompts never opens or wakes its worker (which does not answer this read). */
+  private async readPromptIndex(target: CloudWorkspaceTarget, params: WireRecord): Promise<WireRecord> {
+    const read = this.routing.readHistory;
+    if (!read) throw new Error("Cloud history is unavailable for this workspace");
+    const epoch = this.accountEpoch, identity = this.identity(target);
+    const assertAccess = () => {
+      if (this.closed || epoch !== this.accountEpoch || identity !== this.identity(target) || (this.routing.canAccess && !this.routing.canAccess(target)))
+        throw new Error("Cloud history access changed");
+    };
+    assertAccess();
+    const op = "messages.prompts", scope = this.mirrorScope(target);
+    const reply = await read(target, op, record(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op, params }).params));
+    assertAccess();
+    return record(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op, result: reply }).result);
+  }
+
   private async cloudRequest(
     target: CloudWorkspaceTarget,
     message: Message,
     options: number | RequestOptions,
   ): Promise<BridgeMessage> {
+    if (message.type === "WORKSPACE_REQUEST" && (message as unknown as WireRecord).op === "messages.prompts")
+      return { type: "WORKSPACE_RESPONSE", op: "messages.prompts",
+        result: await this.readPromptIndex(target, record((message as unknown as WireRecord).params)) } as unknown as BridgeMessage;
     if (this.routing.readHistory && message.type === "WORKSPACE_REQUEST") {
       const wire = message as unknown as WireRecord;
       if (["chats.list", "messages.window", "messages.windowOlder", "messages.search"].includes(String(wire.op)))

@@ -18,7 +18,8 @@
 //
 // 2. `iframe-picker:capture-region` — given a CSS-px rect in the
 //    main window's coordinate space, return a base64 PNG of that
-//    region (via `webContents.capturePage`). Renderer uses this
+//    region (via `webContents.capturePage`, bounded by
+//    CAPTURE_PAGE_TIMEOUT_MS). Renderer uses this
 //    to produce the picker chip's element thumbnail. The rect is clamped to
 //    the named iframe's own on-screen bounds, so a forged selection can never
 //    capture app UI or another tab.
@@ -31,6 +32,11 @@ import { screen, webFrameMain, type BrowserWindow, type WebFrameMain } from "ele
 import { setCommand } from "./router";
 import { emitEvent } from "./events";
 import { PICKER_SCRIPT } from "../iframe-picker-script";
+import {
+  CAPTURE_ABANDONED_MAX,
+  CapturePageTimeoutError,
+  captureWithin,
+} from "../capture-page-timeout";
 import {
   CAPTURE_FIT_PIXELS_MAX,
   browserFrameBoundsScript,
@@ -108,9 +114,21 @@ function isBrowserTabFrame(
   frame: WebFrameMain,
   mainFrame: WebFrameMain | null,
 ): boolean {
+  // A frame whose renderer process died stays in the tree, and every read
+  // but `isDestroyed()` and `frameTreeNodeId` throws: never a live tab frame.
+  if (frame.isDestroyed()) return false;
   return (
     isTopLevelChildFrame(frame, mainFrame) && browserFrameName(frame) != null
   );
+}
+
+/** The pinned name of `frame` when it is a top-level Browser frame of
+ *  `mainFrame`, or null. */
+export function browserTabFrameName(
+  frame: WebFrameMain,
+  mainFrame: WebFrameMain,
+): string | null {
+  return isBrowserTabFrame(frame, mainFrame) ? browserFrameName(frame) : null;
 }
 
 /** Callers have already proven `frame` is a named top-level Browser frame of
@@ -550,13 +568,15 @@ function attachAutoInject(win: BrowserWindow): void {
 // ──────────────────────────────────────────────────────────
 
 const CAPTURE_OUTPUT_BYTES_MAX = 2 * 1024 * 1024;
-const captureBudgets = new WeakMap<BrowserWindow, { busy: boolean; windowStart: number; captures: number; pixels: number }>();
+interface CaptureBudget { busy: boolean; windowStart: number; captures: number; pixels: number; abandoned: number }
+const captureBudgets = new WeakMap<BrowserWindow, CaptureBudget>();
 
 async function handleCaptureRegion(win: BrowserWindow, args: unknown): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
   let budget = captureBudgets.get(win);
   const now = performance.now();
-  if (!budget) { budget = { busy: false, windowStart: now, captures: 0, pixels: 0 }; captureBudgets.set(win, budget); }
+  if (!budget) { budget = { busy: false, windowStart: now, captures: 0, pixels: 0, abandoned: 0 }; captureBudgets.set(win, budget); }
   if (budget.busy) return { ok: false, error: "capture already in progress" };
+  if (budget.abandoned >= CAPTURE_ABANDONED_MAX) return { ok: false, error: "capture unavailable" };
   if (now - budget.windowStart >= 1000) { budget.windowStart = now; budget.captures = 0; budget.pixels = 0; }
   if (budget.captures >= 8) return { ok: false, error: "capture budget exceeded" };
   budget.busy = true;
@@ -568,7 +588,7 @@ async function handleCaptureRegion(win: BrowserWindow, args: unknown): Promise<{
 async function performCaptureRegion(
   win: BrowserWindow,
   args: unknown,
-  budget: { pixels: number },
+  budget: CaptureBudget,
 ): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
   if (win.isDestroyed()) {
     return { ok: false, error: "main window not available" };
@@ -614,8 +634,9 @@ async function performCaptureRegion(
   if (fitScale === null || budget.pixels + pixels > CAPTURE_FIT_PIXELS_MAX)
     return { ok: false, error: "capture pixel budget exceeded" };
   budget.pixels += pixels;
+  const capture = win.webContents.capturePage(region);
   try {
-    let img = await win.webContents.capturePage(region);
+    let img = await captureWithin(capture);
     if (request.fit !== true) {
       const dataUrl = img.toDataURL();
       if (dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX) return { ok: false, error: "capture output budget exceeded" };
@@ -638,6 +659,11 @@ async function performCaptureRegion(
     if (dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX) return { ok: false, error: "capture output budget exceeded" };
     return { ok: true, dataUrl };
   } catch (err) {
+    if (err instanceof CapturePageTimeoutError) {
+      budget.abandoned += 1;
+      const settle = () => { budget.abandoned -= 1; };
+      capture.then(settle, settle);
+    }
     return {
       ok: false,
       error: err instanceof Error ? err.message : String(err),

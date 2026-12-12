@@ -200,19 +200,27 @@ export function usedInRepository(row: Pick<McpRow, "cloud">, repository: string)
 
 /** A repository view (D42): servers added only for this repository, then the
  * ones it gets from the organization, Myself and This computer. Servers whose
- * Used in leaves this repository out stay listed, off, after the rest. */
-export function repositoryViewRows(repository: string, cloud: readonly McpRow[], local: readonly McpRow[]): { own: McpRow[]; also: McpRow[] } {
+ * Used in leaves this repository out stay listed, off, after the rest.
+ * `placed` holds rows switched in the list during this visit (D83) by key,
+ * with whether they were used before: they keep that place until the view
+ * opens again, so the row stays under the pointer and Undo is easy. */
+export function repositoryViewRows(repository: string, cloud: readonly McpRow[], local: readonly McpRow[], placed?: ReadonlyMap<string, boolean>): { own: McpRow[]; also: McpRow[] } {
   const name = repository.toLowerCase();
   const own = cloud.filter((row) => row.repository?.toLowerCase() === name);
   const shared = cloud.filter((row) => !row.repository);
   const ordered = [
     ...shared.filter((row) => row.owner === "organization"),
     ...shared.filter((row) => row.owner !== "organization"),
-  ];
-  const used = ordered.filter((row) => usedInRepository(row, name));
-  const excluded = ordered.filter((row) => !usedInRepository(row, name))
-    .map((row) => ({ ...row, notUsedHere: true, tone: "neutral" as const, needsAttention: false }));
-  return { own, also: [...used, ...local, ...excluded] };
+  ].map((row) => usedInRepository(row, name) ? row : { ...row, notUsedHere: true, tone: "neutral" as const, needsAttention: false });
+  const listedUsed = (row: McpRow) => placed?.get(row.key) ?? !row.notUsedHere;
+  return { own, also: [...ordered.filter(listedUsed), ...local, ...ordered.filter((row) => !listedUsed(row))] };
+}
+
+/** Whether a row's Used in can change from a repository list (D83, D85):
+ * a server for every repository, by whoever may edit it (admins for the
+ * organization's, the owner for their own). Offline only disables it. */
+export function canSwitchUsedIn(row: Pick<McpRow, "storage" | "repository" | "cloud">): boolean {
+  return row.storage === "cloud" && !row.repository && !!row.cloud?.canEdit && row.cloud.usedIn !== undefined;
 }
 
 // ── This computer ────────────────────────────────────────

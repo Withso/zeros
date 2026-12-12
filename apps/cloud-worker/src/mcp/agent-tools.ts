@@ -76,6 +76,7 @@ const NOTIFY_USER_TEXT: Record<NotifyUserOutcome, (title: string) => string> = {
 const localCommandDefinition = (reason: boolean): ToolDefinition => ({ name: "RunLocalCommand",
   description: "Run one shell command on the Mac of the person who sent this chat's latest message, in their login shell, after they approve it there. " +
     "Use it for things only their Mac can do (local apps, simulators, files outside this workspace). It never runs in this workspace's VM. " +
+    "If they sync this workspace to that Mac, the synced folder is a read-only mirror of this checkout: edit files here, never in the synced folder. " +
     "It is one-shot: when the shell exits its whole process group is ended, so a process started with & does not survive, " +
     "and one that keeps stdout or stderr open holds the command until its timeout (redirect it to /dev/null).",
   inputSchema: { type: "object", additionalProperties: false, required: ["command"], properties: {

@@ -8,7 +8,8 @@ import type { DriverTimingStage } from "../agent-timings";
 import type { DriverMcpServers } from "../mcp/gateway";
 import type { ApplicationEnvironment } from "../credentials/application-environment";
 
-export const CLOUD_MACHINE_INSTRUCTIONS = "This Zeros Cloud workspace runs Linux. Use apt-get for system packages.";
+export const CLOUD_MACHINE_INSTRUCTIONS = "This Zeros Cloud workspace runs Linux. Use apt-get for system packages. " +
+  "If the person syncs this workspace to their Mac, that folder is a read-only mirror of this checkout: edit files here, never in the synced folder.";
 export const BACKGROUND_WORK_POLL_MS = 5_000;
 
 export type CodexCatalog = ReadonlyMap<string, { supportsFast?: boolean; supportsUltrafast?: boolean }>;
@@ -16,6 +17,8 @@ export type CodexCatalog = ReadonlyMap<string, { supportsFast?: boolean; support
 interface DriverSession {
   sessionId: string;
   cwd: string;
+  /** The workspace's first-turn instructions (shared builder), after the machine line. */
+  instructions?: string;
   model?: string;
   reviewModel?: string;
   /** Persisted chat selection. Each driver maps only its supported native values. */
@@ -58,6 +61,12 @@ function redactCredentials(message: string, input?: DriverOpen): string {
   return secrets.reduce((text, secret) => text.split(secret).join("[redacted]").split(JSON.stringify(secret).slice(1,-1)).join("[redacted]"), message);
 }
 
+/** Native instruction channels (Claude's system prompt, Codex developer instructions). */
+export function cloudAgentInstructions(input: Pick<DriverSession, "instructions">): string {
+  const workspace = input.instructions?.trim();
+  return workspace ? `${CLOUD_MACHINE_INSTRUCTIONS}\n\n${workspace}` : CLOUD_MACHINE_INSTRUCTIONS;
+}
+
 export function redactDriverMessage(message: string, input?: DriverOpen): string {
   const redacted = redactCredentials(message, input);
   return input?.application?.diagnostic(redacted) ?? redacted;
@@ -92,6 +101,10 @@ export interface Driver {
    *  this one is asked for (the mode itself, or a stricter allowed one), or
    *  null when policy allows neither. */
   effectiveMode?(modeId: string): string | null;
+  /** Optional provider compaction outside a turn, as Local's Compact now. Resolves
+   *  once the provider accepted it; `settled` resolves when it ends, fails, is
+   *  stopped or the driver is disposed. Its compaction row is ordinary events. */
+  compact?(): Promise<{ settled: Promise<void> }>;
   /** Optional native live settings; credentials never enter this courier. */
   updateConfig?(config: { model?: string; effort?: string; fast: boolean; speed?: ChatSpeed; context?: string; commitCredit?: boolean }): Promise<void>;
   /** The next prompt would replace the process that owns background work. */

@@ -505,6 +505,13 @@
   border-radius: 6px;
   margin: 6px 0;
 }
+[data-Zeros-root] .zeros-agent-md[data-opens-images] img:is([data-file-path], [src^="http"]) {
+  cursor: pointer;
+}
+[data-Zeros-root] .zeros-agent-md img[data-file-path]:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
 
 /* Heading anchor scroll margin — when an agent emits a heading with
    an `id` and the URL contains a matching `#fragment`, the target

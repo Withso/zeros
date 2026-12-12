@@ -4,6 +4,7 @@ import { Button } from "@/renderer/shared/ui/primitives/button";
 import {
   Dialog, DialogBody, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/renderer/shared/ui/primitives/dialog";
+import { Tooltip } from "@/renderer/shared/ui/primitives/tooltip";
 import { useNativeRuntime } from "../../platform/runtime";
 import { clearSavedTerminalHistory } from "../../shell/terminal/terminal-store";
 import { retainedDialogOpen } from "./retained-surface";
@@ -35,7 +36,7 @@ export function TerminalHistorySetting({ surfaceActive }: { surfaceActive: boole
           <Button variant="secondary" aria-label="Clear terminal history">Clear</Button>
         </DialogTrigger>
       </SettingsRow>
-      <DialogContent size="sm" showCloseButton={!clearing} onEscapeKeyDown={event => { if (clearing) event.preventDefault(); }}>
+      <DialogContent size="sm" showCloseButton={!clearing} onEscapeKeyDown={event => { if (clearing) event.preventDefault(); }} onSubmitShortcut={() => void clear()} submitDisabled={clearing}>
         <DialogHeader>
           <DialogTitle>Clear terminal history?</DialogTitle>
         </DialogHeader>
@@ -48,7 +49,9 @@ export function TerminalHistorySetting({ surfaceActive }: { surfaceActive: boole
           <DialogClose asChild>
             <Button variant="ghost" disabled={clearing}>Cancel</Button>
           </DialogClose>
-          <Button variant="destructive" loading={clearing} onClick={() => void clear()}>Clear history</Button>
+          <Tooltip label="Clear history" shortcut="⌘↩">
+            <Button variant="destructive" loading={clearing} onClick={() => void clear()} aria-keyshortcuts="Meta+Enter Control+Enter">Clear history</Button>
+          </Tooltip>
         </DialogFooter>
       </DialogContent>
     </Dialog>

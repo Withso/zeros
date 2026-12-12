@@ -32,7 +32,7 @@ import { originalSetupBuild } from "./setup-selection.js";
 import { teamOwnershipRequired } from "./team-sharing/contract.js";
 import type { ArchiveScrubMode, ArchiveScrubResult } from "./archive-scrub.js";
 
-import { mirrorMessageSenders, mirrorMessageWindow, type MessageWindow, type WindowOptions } from "./history.js";
+import { mirrorMessageSenders, mirrorMessageWindow, mirrorPromptIndex, type MessageWindow, type WindowOptions } from "./history.js";
 import { mirrorMessageSearch, type SearchOptions } from "./history-search.js";
 import { cacheCounter, mirrorMessageDelta, mirrorMessageRange, mirrorMessageTail } from "./history-cache.js";
 import { MESSAGE_SEARCH_DEADLINE_MS } from "./message-search.js";
@@ -1785,6 +1785,11 @@ export class CloudV2Store {
     return withSystemTx(this.pool, async tx => {
       const session = await this.workerSessionIn(tx, token, bootId);
       if (session && !idle) await markActiveIn(tx, session.id);
+      // D87: an idle worker runs no turn that keeps a server its creator's choices left out. A turn waiting for a person
+      // still may (live-waiting-v1 names its chat). Only older (non-active) workspaces keep servers, so shared ones
+      // spend no statement on it.
+      if (session && idle && !waiting?.chats.length && session.executionMode !== "active")
+        await tx.query("UPDATE cloud_v2_workspace_mcp_servers SET kept='{}',updated_at=clock_timestamp() WHERE workspace_id=$1 AND kept<>'{}'", [session.id]);
       if (session && waiting) await tx.query(sql`WITH ${waitingCtes(waiting, session.id, bootId, sql`w.worker_token_hash=decode(${
         SqlFragment.text(hashCloudV2Token(token).toString("hex"), /^[0-9a-f]{64}$/)},'hex') AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`)} SELECT 1`.text);
       return session;
@@ -2925,6 +2930,10 @@ export class CloudV2Store {
 
   messageWindow(workspaceId: string, chatId: string, options: WindowOptions = {}): Promise<MessageWindow> {
     return withSystemTx(this.pool, tx => mirrorMessageWindow(tx, workspaceId, chatId, options), { consistentRead: true });
+  }
+
+  promptIndex(workspaceId: string, chatId: string) {
+    return withSystemTx(this.pool, tx => mirrorPromptIndex(tx, workspaceId, chatId), { consistentRead: true });
   }
 
   messageRange(workspaceId: string, chatId: string, fromIndex: number, toIndex: number, includeSenders = false) {

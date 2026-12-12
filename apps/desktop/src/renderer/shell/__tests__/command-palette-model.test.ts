@@ -171,9 +171,17 @@ const capabilityInput = {
   createWorkspace: true,
   terminalAgents: false,
   activeFile: false,
+  activeChat: false,
   feedback: false,
 };
 describe("supported command availability", () => {
+  it("shows the Go Home chord on Go to Dashboard", () => {
+    const home = actionPaletteEntries(paletteCapabilities(capabilityInput)).find(
+      (entry) => entry.id === "action:home",
+    );
+    expect(home?.shortcut).toBe("⇧⌘H");
+  });
+
   it("offers local workspace tools but never disabled experimental or feedback actions", () => {
     const ids = actionPaletteEntries(paletteCapabilities(capabilityInput)).map(
       (entry) => entry.id,
@@ -251,6 +259,23 @@ describe("supported command availability", () => {
       ).toBe(false);
     },
   );
+
+  it("offers Copy chat as Markdown for an active Local, cloud or read-only chat", () => {
+    const ids = (change: Partial<Parameters<typeof paletteCapabilities>[0]>) =>
+      actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...change })).map((entry) => entry.id);
+    expect(ids({})).not.toContain("action:copy-chat");
+    expect(ids({ activeChat: true })).toContain("action:copy-chat");
+    expect(
+      ids({ activeChat: true, workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "stopped" }),
+    ).toContain("action:copy-chat");
+    expect(ids({ activeChat: true, workspace: { ...local, archivedAt: 100 } })).toContain("action:copy-chat");
+    expect(ids({ activeChat: true, onWorkspacePage: false })).not.toContain("action:copy-chat");
+    expect(
+      actionPaletteEntries(paletteCapabilities({ ...capabilityInput, activeChat: true })).find(
+        (entry) => entry.id === "action:copy-chat",
+      ),
+    ).toMatchObject({ label: "Copy chat as Markdown", shortcut: "⌥⌘C" });
+  });
 
   it("does not offer coding-chat actions in Design", () => {
     const capabilities = paletteCapabilities({
@@ -376,5 +401,116 @@ describe("command search", () => {
     for (const form of ["NFC", "NFD"] as const) {
       expect(selectPaletteEntries(entries, "workspaces", title.normalize(form))).toEqual(entries);
     }
+  });
+});
+
+describe("palette match ranking", () => {
+  const titled = (id: string, title: string, lastActiveAt: number, overrides: Partial<Workspace> = {}) =>
+    workspace(id, { title, lastActiveAt, branch: `zeros/${id}`, ...overrides });
+  const labels = (entries: ReturnType<typeof selectPaletteEntries>) => entries.map((entry) => entry.label);
+
+  it("ranks exact, prefix, word-prefix, substring, then scattered workspace names", () => {
+    const rows = [
+      titled("w1", "my-api-index-new", 900),
+      titled("w2", "maintenance-x", 800),
+      titled("w3", "domain-tools", 700),
+      titled("w4", "feature/main-nav", 600, {
+        organizationId: "org-a",
+        placement: "cloud",
+        path: "cloud://org-a/w4",
+        repoRoot: "cloud://org-a/w4",
+      }),
+      titled("w5", "build_main", 500),
+      titled("w6", "main", 100),
+    ];
+    const entries = workspacePaletteEntries(rows, [], "active");
+    expect(labels(selectPaletteEntries(entries, "workspaces", "main"))).toEqual([
+      "main",
+      "maintenance-x",
+      "feature/main-nav",
+      "build_main",
+      "domain-tools",
+      "my-api-index-new",
+    ]);
+    expect(labels(selectPaletteEntries(entries, "all", "MAIN"))[0]).toBe("main");
+  });
+
+  it("puts prefix and word-prefix matches first for a single letter", () => {
+    const rows = [
+      titled("w1", "a-docs", 900),
+      titled("w2", "xdx", 800),
+      titled("w3", "deploy", 700),
+      titled("w4", "fix-dashboard", 600),
+    ];
+    const entries = workspacePaletteEntries(rows, [], "active");
+    expect(labels(selectPaletteEntries(entries, "workspaces", "d"))).toEqual([
+      "deploy",
+      "a-docs",
+      "fix-dashboard",
+      "xdx",
+    ]);
+  });
+
+  it("requires every word of a multi-word chat query and ranks by the worst word", () => {
+    const parent = workspace("parent");
+    const chats = [
+      { ...chat("c1", parent.path, 900), title: "Login flow cleanup" },
+      { ...chat("c2", parent.path, 800), title: "Bug in login" },
+      { ...chat("c3", parent.path, 700), title: "Fix login-bug" },
+      { ...chat("c4", parent.path, 600), title: "Debug blogin" },
+    ];
+    const entries = chatPaletteEntries(chats, [parent], [parent], 1_000);
+    expect(labels(selectPaletteEntries(entries, "chats", "login bug"))).toEqual([
+      "Bug in login",
+      "Fix login-bug",
+      "Debug blogin",
+    ]);
+  });
+
+  it("ranks a name that starts with the whole multi-word query above split matches", () => {
+    const rows = [
+      titled("w1", "main", 900, { branch: "api-gateway" }),
+      titled("w2", "main api", 100),
+    ];
+    const workspaces = workspacePaletteEntries(rows, [], "active");
+    expect(labels(selectPaletteEntries(workspaces, "workspaces", "main api"))).toEqual(["main api", "main"]);
+
+    const parent = workspace("parent", { title: "login-service" });
+    const chats = chatPaletteEntries(
+      [
+        { ...chat("c1", parent.path, 900), title: "Fix" },
+        { ...chat("c2", parent.path, 100), title: "Fix login bug" },
+      ],
+      [parent],
+      [parent],
+      1_000,
+    );
+    expect(labels(selectPaletteEntries(chats, "chats", "fix login"))).toEqual(["Fix login bug", "Fix"]);
+  });
+
+  it("keeps file order and places files after equal-tier names on All", () => {
+    const files = filePaletteEntries(local.path, ["src/button.tsx", "lib/button-group.tsx"], "button", []);
+    const workspaces = workspacePaletteEntries(
+      [titled("w1", "button", 900), titled("w2", "button-bar", 800)],
+      [],
+      "active",
+    );
+    const all = selectPaletteEntries([...files, ...workspaces], "all", "button");
+    expect(all.map((entry) => `${entry.category}:${entry.label}`)).toEqual([
+      "workspaces:button",
+      "workspaces:button-bar",
+      "files:button.tsx",
+      "files:button-group.tsx",
+    ]);
+    expect(selectPaletteEntries(files, "files", "button")).toEqual(files);
+  });
+
+  it("ranks a detail or keyword match after any name match", () => {
+    const rows = [
+      titled("w1", "Planner", 900, { branch: "main" }),
+      titled("w2", "domain-x", 800),
+    ];
+    const entries = workspacePaletteEntries(rows, [], "active");
+    expect(labels(selectPaletteEntries(entries, "workspaces", "main"))).toEqual(["domain-x", "Planner"]);
   });
 });

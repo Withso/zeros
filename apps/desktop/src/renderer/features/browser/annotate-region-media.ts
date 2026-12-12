@@ -6,7 +6,7 @@
 import { create } from "zustand";
 
 import { ANNOTATE_PICK_COLORS } from "../../../../shared/annotate-colors";
-import type { AnnotateRect } from "./annotate-model";
+import { ANNOTATE_NOTE_ITEMS_MAX, type AnnotateRect } from "./annotate-model";
 import {
   ANNOTATE_MARK_WIDTH,
   ANNOTATE_MARKS_MAX,
@@ -18,7 +18,10 @@ import {
 /** Drawings are red (A11), the seventh pick colour. The page overlay uses the
  * matching `annotate-7` token; the composited picture needs the value. */
 export const ANNOTATE_DRAW_COLOR_INDEX = 6;
-export const ANNOTATE_REGION_MEDIA_MAX = 32;
+/** Every region one full note can hold keeps its picture. At most
+ * ANNOTATE_REGION_PICTURE_MAX each for the screenshot and for the picture
+ * with drawings. */
+export const ANNOTATE_REGION_MEDIA_MAX = ANNOTATE_NOTE_ITEMS_MAX;
 /** The size main keeps a region screenshot under (CAPTURE_OUTPUT_BYTES_MAX). */
 export const ANNOTATE_REGION_PICTURE_MAX = 2 * 1024 * 1024;
 
@@ -136,7 +139,10 @@ export function forgetRegionMedia(id: string): void {
   });
 }
 
-/** Draw marks over a decoded screenshot; null where no canvas is available. */
+const PICTURE_JPEG_QUALITIES = [0.85, 0.7, 0.5] as const;
+
+/** Draw marks over a decoded screenshot; null where no canvas is available
+ * or the picture can't fit ANNOTATE_REGION_PICTURE_MAX. */
 export function composeRegionPicture(
   image: CanvasImageSource & { naturalWidth: number; naturalHeight: number },
   box: AnnotateRect,
@@ -171,10 +177,14 @@ export function composeRegionPicture(
         ? canvas.toDataURL("image/jpeg", 0.9)
         : canvas.toDataURL("image/png");
     // Main keeps a screenshot under its output budget; a busy page's
-    // re-encoded PNG can pass it, so that one goes as a JPEG like main's.
+    // re-encoded PNG can pass it, so that one goes as a smaller JPEG. None
+    // that fits: the caller sends the screenshot alone.
     if (url.length <= ANNOTATE_REGION_PICTURE_MAX) return url;
-    const jpeg = canvas.toDataURL("image/jpeg", 0.85);
-    return jpeg.length < url.length ? jpeg : url;
+    for (const quality of PICTURE_JPEG_QUALITIES) {
+      const jpeg = canvas.toDataURL("image/jpeg", quality);
+      if (jpeg.length <= ANNOTATE_REGION_PICTURE_MAX) return jpeg;
+    }
+    return null;
   } catch {
     return null;
   }

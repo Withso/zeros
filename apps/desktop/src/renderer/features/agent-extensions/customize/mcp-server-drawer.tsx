@@ -1,4 +1,4 @@
-// The server drawer: Use, the one account, Used in for organization servers,
+// The server drawer: Use, the one account, Used in for servers in every repository,
 // Tools (Off / Allow where the runtime enforces it, otherwise a list), the
 // connection for servers you can edit, Remove, and Metadata last. Changes save
 // as you go; only the connection fields wait for Save.
@@ -85,7 +85,9 @@ export interface McpServerDrawerActions {
   onMove?: (toThisComputer: boolean) => Promise<boolean>;
   /** An organization server: the person's own Use switch (D5). */
   onUse?: (use: boolean) => void;
-  /** An organization server: include or exclude one repository (D45). */
+  /** An organization server's admins: whether members can turn it off (D81). */
+  onRequired?: (required: boolean) => void;
+  /** A server for every repository: include or exclude one (D45, D85). */
   onUsedIn?: (repository: string, used: boolean) => void;
   /** A repository view: the account this repository signs in with. */
   onRepositoryAccount?: (accountId: string) => void;
@@ -137,12 +139,15 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const [toolLimit, setToolLimit] = useState(TOOL_PAGE);
   const matchingTools = toolQuery.trim() ? toolList.filter((tool) => tool.toLowerCase().includes(toolQuery.trim().toLowerCase())) : toolList;
   const shownTools = matchingTools.slice(0, toolLimit);
-  // An organization server: each member's own Use (D5), and Used in (D45),
-  // which only those who can edit it change. Control planes before these
-  // choices send neither.
+  // An organization server: each member's own Use (D5). Used in (D45) for
+  // shared servers and your own (D85), which only those who can edit it
+  // change. Control planes before these choices send neither.
   const shared = row.storage === "cloud" && row.owner === "organization";
   const memberUse = shared && row.cloud?.use !== undefined && !!actions.onUse;
-  const usedIn = shared && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
+  // D81: admins require it, so no one turns it off for themselves. Control
+  // planes before this choice send no `required`.
+  const required = shared && row.cloud?.required === true;
+  const usedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
   const usedInEditable = editable && !!actions.onUsedIn;
   const [repoQuery, setRepoQuery] = useState("");
   const [repoLimit, setRepoLimit] = useState(TOOL_PAGE);
@@ -218,18 +223,28 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               <label htmlFor={`use-${row.key}`} className="text-fg2 text-xs leading-4.5">
                 {row.memberOff ? "Off for you" : "On for your agents"}
               </label>
-              <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled}
+              <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled || required}
                 onCheckedChange={actions.onUse} />
             </div>
             {row.canEdit ? (
-              <div className="flex items-center justify-between gap-4">
-                <label htmlFor={`share-${row.key}`} className="text-fg2 text-xs leading-4.5">
-                  {enabled ? `On for everyone in ${organizationName ?? "your organization"}` : "Off for everyone"}
-                </label>
-                <Switch id={`share-${row.key}`} aria-label={`Share ${name} with everyone`} checked={enabled} disabled={!editable || busy || signingIn}
-                  onCheckedChange={actions.onToggle} />
-              </div>
-            ) : !enabled ? <p className="text-fg3 m-0 text-3xxs leading-4">An admin turned it off for everyone.</p> : null}
+              <>
+                <div className="flex items-center justify-between gap-4">
+                  <label htmlFor={`share-${row.key}`} className="text-fg2 text-xs leading-4.5">
+                    {enabled ? `On for everyone in ${organizationName ?? "your organization"}` : "Off for everyone"}
+                  </label>
+                  <Switch id={`share-${row.key}`} aria-label={`Share ${name} with everyone`} checked={enabled} disabled={!editable || busy || signingIn}
+                    onCheckedChange={actions.onToggle} />
+                </div>
+                {row.cloud?.required !== undefined && actions.onRequired ? (
+                  <div className="flex items-center justify-between gap-4">
+                    <label htmlFor={`members-off-${row.key}`} className="text-fg2 text-xs leading-4.5">Members can turn it off</label>
+                    <Switch id={`members-off-${row.key}`} aria-label={`Members can turn ${name} off`} checked={!required} disabled={!editable || busy || signingIn}
+                      onCheckedChange={(membersCanTurnOff) => actions.onRequired?.(!membersCanTurnOff)} />
+                  </div>
+                ) : null}
+              </>
+            ) : !enabled ? <p className="text-fg3 m-0 text-3xxs leading-4">An admin turned it off for everyone.</p>
+              : required ? <p className="text-fg3 m-0 text-3xxs leading-4">Required by {organizationName ?? "your organization"} admins</p> : null}
           </Section>
         ) : (
           <Section title="Use">

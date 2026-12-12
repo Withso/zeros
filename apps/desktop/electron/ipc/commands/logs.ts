@@ -8,7 +8,7 @@
 //                      frontend logs land in the same JSONL stream as main +
 //                      engine output (origin "frontend").
 //   logs_recent      — the recent tail (≤512 KB), SECRET-SCRUBBED, for the
-//                      feedback form's "Include recent app logs" payload.
+//                      feedback form's "Include logs" payload.
 //   logs_export_open — writes that same scrubbed tail to a temp
 //                      zeros-feedback-logs-<ts>.jsonl and opens it (TextEdit
 //                      on macOS) — the feedback form's "View" button. The
@@ -17,8 +17,8 @@
 //
 // Scrubbing uses redactLogSecrets (NOT the aggressive analytics scrubber):
 // credentials/JWTs/API keys are removed, but session ids, paths, and SHAs
-// survive so the logs stay debuggable. The checkbox label warns the user
-// that personal data may remain.
+// survive so the logs stay debuggable. The dialog's helper text warns the
+// user that personal data may remain.
 // ──────────────────────────────────────────────────────────
 
 import { spawn } from "node:child_process";

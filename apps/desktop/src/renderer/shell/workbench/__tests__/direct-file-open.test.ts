@@ -124,6 +124,29 @@ describe("buildDirectFileOpenAction", () => {
   });
 });
 
+describe("buildDirectFileOpenAction with a cited line", () => {
+  const line = { line: 42, column: 3 };
+  const reveal = (action: ReturnType<typeof buildDirectFileOpenAction>) =>
+    action.type === "ADD_WORKBENCH_TAB" ? action.tab : action.type === "OPEN_WORKBENCH_TAB" ? action.updates : undefined;
+
+  it("asks an open, blank or new tab for source scrolled to the line", () => {
+    const actions = [
+      buildDirectFileOpenAction([{ ...file("open", "docs/guide.md"), viewerMode: "preview", diffView: true }], "docs/guide.md", { line }),
+      buildDirectFileOpenAction([file("home", undefined, true, true)], "docs/guide.md", { line }),
+      buildDirectFileOpenAction([], "docs/guide.md", { line }),
+    ];
+    expect(actions.map(action => action.type)).toEqual(["OPEN_WORKBENCH_TAB", "OPEN_WORKBENCH_TAB", "ADD_WORKBENCH_TAB"]);
+    for (const action of actions)
+      expect(reveal(action)).toMatchObject({ viewerMode: "edit", diffView: undefined, fileReveal: { path: "docs/guide.md", line: 42, column: 3 } });
+    const nonces = actions.map(action => reveal(action)?.fileReveal?.nonce ?? 0);
+    expect(new Set(nonces).size).toBe(3);
+  });
+
+  it("keeps a plain open free of reveal intent", () => {
+    expect(reveal(buildDirectFileOpenAction([], "docs/guide.md"))).not.toHaveProperty("fileReveal");
+  });
+});
+
 describe("chatFileOpenCwd", () => {
   it("uses the chat's workspace owner when a session cwd diverges", () => {
     expect(

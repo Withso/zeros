@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ANNOTATE_PICK_COLORS } from "../../../../../shared/annotate-colors";
+import { ANNOTATE_NOTE_ITEMS_MAX } from "../annotate-model";
 import { ANNOTATE_MARKS_MAX, type AnnotateMark } from "../annotate-region";
 import {
   ANNOTATE_DRAW_COLOR_INDEX,
@@ -108,6 +109,22 @@ describe("region media", () => {
     expect(regionMedia("r0")).toBeDefined();
   });
 
+  it("keeps as many region pictures as a note holds items", async () => {
+    expect(ANNOTATE_REGION_MEDIA_MAX).toBe(ANNOTATE_NOTE_ITEMS_MAX);
+    for (let index = 0; index < ANNOTATE_NOTE_ITEMS_MAX; index += 1) {
+      setRegionCapturing(`r${index}`, true);
+      await setRegionSnapshot(`r${index}`, SHOT, BOX);
+    }
+    for (let index = 0; index < ANNOTATE_NOTE_ITEMS_MAX; index += 1) {
+      expect(regionMedia(`r${index}`)?.snapshot).toBe(SHOT);
+    }
+    // One more lets go of the least recently used only.
+    setRegionCapturing(`r${ANNOTATE_NOTE_ITEMS_MAX}`, true);
+    expect(regionMedia("r0")).toBeUndefined();
+    expect(regionMedia("r1")?.snapshot).toBe(SHOT);
+    expect(regionMedia(`r${ANNOTATE_NOTE_ITEMS_MAX}`)).toBeDefined();
+  });
+
   it("does not bring back a region forgotten while its screenshot was taken", () => {
     setRegionCapturing("r1", true);
     forgetRegionMedia("r1");
@@ -124,6 +141,29 @@ describe("region media", () => {
     await setRegionSnapshot("r1", SHOT, BOX);
     addRegionMark("r1", rect(4));
     expect(annotateRegionPicture("r1")).toBe("data:image/jpeg;base64,SMALL");
+  });
+
+  it("steps the JPEG down until a drawn picture fits the budget", async () => {
+    const big = `data:image/png;base64,${"A".repeat(ANNOTATE_REGION_PICTURE_MAX)}`;
+    vi.mocked(HTMLCanvasElement.prototype.toDataURL).mockImplementation(
+      (type?: string, quality?: unknown) =>
+        type === "image/jpeg" && typeof quality === "number" && quality <= 0.7
+          ? "data:image/jpeg;base64,SMALL"
+          : big,
+    );
+    setRegionCapturing("r1", true);
+    await setRegionSnapshot("r1", SHOT, BOX);
+    addRegionMark("r1", rect(4));
+    expect(annotateRegionPicture("r1")).toBe("data:image/jpeg;base64,SMALL");
+  });
+
+  it("sends the screenshot alone when no drawn picture fits the budget", async () => {
+    const big = `data:image/png;base64,${"A".repeat(ANNOTATE_REGION_PICTURE_MAX)}`;
+    vi.mocked(HTMLCanvasElement.prototype.toDataURL).mockImplementation(() => big);
+    setRegionCapturing("r1", true);
+    await setRegionSnapshot("r1", SHOT, BOX);
+    addRegionMark("r1", rect(4));
+    expect(annotateRegionPicture("r1")).toBe(SHOT);
   });
 
   it("sends the screenshot alone without drawings, and none without a screenshot", async () => {

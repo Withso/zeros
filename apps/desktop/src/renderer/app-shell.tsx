@@ -28,6 +28,7 @@ import { resolveBootActiveChatId } from "./state/boot-active-chat";
 import { rowToThread, threadToRow } from "./state/chat-row-wire";
 import { ChatEngineMirror } from "./state/chat-engine-mirror";
 import { useAddChildSessionHotkey } from "./shell/use-add-child-session-hotkey";
+import { useCopyChatHotkey } from "./shell/use-copy-chat-hotkey";
 import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
 import { startPersonalPreferencesSync } from "./features/settings/personal-preferences-sync";
@@ -60,6 +61,7 @@ import { UpdateNotifications } from "./features/update/update-notifications";
 import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
 import { useNewTabHotkeys } from "./shell/use-new-chat-hotkey";
+import { useGoHomeHotkey } from "./shell/use-go-home-hotkey";
 import { useOpenBrowserHotkey } from "./shell/use-open-browser-hotkey";
 import { useShortcutsHotkey } from "./shell/use-shortcuts-hotkey";
 import { ShortcutsPalette } from "./shell/shortcuts-palette";
@@ -641,7 +643,9 @@ function ShellRouter() {
   const workbenchCollapsed = workbenchColumn.collapsed;
   const updateWorkbenchColumn = React.useCallback(
     (event: WorkbenchColumnEvent) => {
-      if (!workspaceToolsAvailable) return;
+      // A tab switch restores its tab's column before the new destination
+      // opens, while the outgoing one may still lack workspace tools.
+      if (!workspaceToolsAvailable && event !== "tab-open" && event !== "tab-closed") return;
       setWorkbenchColumn((previous) => {
         const next = nextWorkbenchColumnState(previous, event);
         if (next === previous) return previous;
@@ -749,6 +753,8 @@ function ShellRouter() {
     [],
   );
   useCommandPaletteHotkey(toggleCommands);
+  // ⇧⌘H goes Home from every page, Settings included.
+  useGoHomeHotkey();
 
   // ⇧⌘L copies recent app logs — an INTERNAL feature; the listener only
   // attaches for allowlisted accounts with the flag on (Settings →
@@ -860,6 +866,8 @@ function MainShellBody({
   // enabled. Mounted here so neither shortcut fires from Settings.
   useNewTabHotkeys(activePage === "workspace" && workspaceToolsAvailable);
   useAddChildSessionHotkey(activePage === "workspace" && workspaceToolsAvailable);
+  // Read-only history copies too, as the chat menus do.
+  useCopyChatHotkey(activePage === "workspace");
   // With no repositories, Home and the workspace page open the Create page
   // beside the sidebar (its start banners add the first repository); so does
   // the workspace page with nothing chosen. Routing only: the saved page is

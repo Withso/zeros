@@ -167,6 +167,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["session", "subagent", "branch", "handoff", "parent"],
       },
       {
+        id: "copy-chat",
+        label: "Copy chat as Markdown",
+        keys: ["⌥⌘C"],
+        keywords: ["transcript", "clipboard", "export", "share"],
+      },
+      {
         id: "previous-chat",
         label: "Previous chat tab (outside composer)",
         keys: ["⌘←"],
@@ -177,6 +183,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Next chat tab (outside composer)",
         keys: ["⌘→"],
         keywords: ["agent", "conversation", "right", "composer"],
+      },
+      {
+        id: "cycle-chat-tabs",
+        label: "Previous or next chat tab (also in composer)",
+        keys: ["⇧⌘[", "⇧⌘]"],
+        keywords: ["agent", "conversation", "switch", "cycle", "composer", "bracket"],
       },
       {
         id: "previous-message",
@@ -251,6 +263,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["submit", "queue", "flush"],
       },
       {
+        id: "stop-agent",
+        label: "Stop agent",
+        keys: ["⇧⌘⌫"],
+        keywords: ["cancel", "interrupt", "turn", "delete", "backspace"],
+      },
+      {
         id: "insert-line-break",
         label: "Insert line break",
         keys: ["⇧↵"],
@@ -262,6 +280,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     id: "workspace",
     label: "Workspace",
     shortcuts: [
+      {
+        id: "go-home",
+        label: "Go to Home",
+        keys: ["⇧⌘H"],
+        keywords: ["dashboard", "workspaces"],
+      },
       {
         id: "create-workspace",
         label: "New tab (create a workspace)",
@@ -315,6 +339,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Copy workspace path",
         keys: ["⌘C"],
         keywords: ["worktree", "clipboard", "directory"],
+      },
+      {
+        id: "toggle-file-viewed",
+        label: "Mark the file on screen viewed or unviewed",
+        keys: ["⌥⌘V"],
+        keywords: ["changes", "diff", "review", "reviewed", "checkbox"],
       },
     ],
   },

@@ -203,7 +203,8 @@
       "include": [
         "apps/desktop/src/engine/runtime.ts",
         "apps/desktop/src/engine/git/branch-naming.ts",
-        "apps/desktop/src/engine/settings/env-names.ts"
+        "apps/desktop/src/engine/settings/env-names.ts",
+        "apps/desktop/src/engine/settings/remote-identity-key.ts"
       ],
       "lanes": ["desktop-renderer"]
     },

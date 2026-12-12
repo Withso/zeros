@@ -1,4 +1,4 @@
-import { defaultFilter } from "cmdk";
+import { NAME_MATCH_TIER, nameMatchTier } from "@zeros/protocol/workspace-paths";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import type { OrganizationSummary } from "../features/team/control-plane";
@@ -68,6 +68,7 @@ export interface PaletteCapabilities {
   browser: boolean;
   review: boolean;
   activeFile: boolean;
+  activeChat: boolean;
   revealFolder: boolean;
   feedback: boolean;
 }
@@ -84,6 +85,8 @@ export function paletteCapabilities(input: {
   createWorkspace: boolean;
   terminalAgents: boolean;
   activeFile: boolean;
+  /** A non-terminal chat is active; copying works in read-only history too. */
+  activeChat: boolean;
   feedback: boolean;
 }): PaletteCapabilities {
   const cloud = isCloudWorkspace(input.folder ?? undefined);
@@ -107,6 +110,7 @@ export function paletteCapabilities(input: {
     browser: workspace && !cloud,
     review: workspace && !!input.workspace?.prNumber,
     activeFile: workspace && input.activeFile,
+    activeChat: input.onWorkspacePage && input.activeChat,
     revealFolder: workspace && !cloud && input.native,
     feedback: input.feedback,
   };
@@ -118,6 +122,7 @@ const ACTIONS = [
     label: "Go to Dashboard",
     group: "Navigation",
     icon: "home",
+    shortcut: "⇧⌘H",
     keywords: ["home"],
   },
   {
@@ -197,6 +202,15 @@ const ACTIONS = [
     icon: "terminal",
     shortcut: "⇧⌘T",
     when: "terminalAgent",
+  },
+  {
+    id: "copy-chat",
+    label: "Copy chat as Markdown",
+    group: "Workspace actions",
+    icon: "copy",
+    shortcut: "⌥⌘C",
+    when: "activeChat",
+    keywords: ["transcript", "clipboard", "export", "share"],
   },
   {
     id: "files",
@@ -603,6 +617,64 @@ export function settingsPaletteEntries(
   return entries;
 }
 
+const foldSearchText = (value: string) => value.normalize("NFC").toLowerCase();
+
+interface PaletteSearchText {
+  label: string;
+  secondary: string[];
+}
+
+const searchTexts = new WeakMap<PaletteEntry, PaletteSearchText>();
+
+function paletteSearchText(entry: PaletteEntry): PaletteSearchText {
+  let text = searchTexts.get(entry);
+  if (!text) {
+    text = {
+      label: foldSearchText(entry.label),
+      secondary: [entry.detail ?? "", entry.group, ...(entry.keywords ?? [])]
+        .filter(Boolean)
+        .map(foldSearchText),
+    };
+    searchTexts.set(entry, text);
+  }
+  return text;
+}
+
+/** Label matches lead detail and keyword matches; every scattered match
+ * follows every contiguous one. */
+function fieldRank(tier: number, secondary: boolean): number {
+  const fuzzy = NAME_MATCH_TIER.fuzzy;
+  if (tier < fuzzy) return secondary ? tier + fuzzy : tier;
+  return secondary ? 2 * fuzzy + 1 : 2 * fuzzy;
+}
+
+const UNRANKED = 2 * NAME_MATCH_TIER.fuzzy + 2;
+
+/** The @-mention name tiers. A label that is or starts with the whole query
+ * ranks by that; otherwise every word must match some field and the worst word
+ * decides the rank. Lower is better. */
+function paletteMatchRank(
+  phrase: string,
+  words: readonly string[],
+  text: PaletteSearchText,
+): number | null {
+  const whole = words.length > 1 ? nameMatchTier(phrase, text.label, false) : null;
+  if (whole !== null && whole <= NAME_MATCH_TIER.prefix) return whole;
+  let worst = 0;
+  for (const word of words) {
+    const label = nameMatchTier(word, text.label);
+    let wordBest = label === null ? Infinity : fieldRank(label, false);
+    for (const value of text.secondary) {
+      if (wordBest <= NAME_MATCH_TIER.substring) break;
+      const tier = nameMatchTier(word, value);
+      if (tier !== null) wordBest = Math.min(wordBest, fieldRank(tier, true));
+    }
+    if (wordBest === Infinity) return null;
+    worst = Math.max(worst, wordBest);
+  }
+  return worst;
+}
+
 /** Filter before rendering: cmdk supplies selection/navigation while even a
  * large workspace/file catalog creates at most 100 interactive DOM rows. */
 export function selectPaletteEntries(
@@ -610,28 +682,36 @@ export function selectPaletteEntries(
   category: PaletteCategory,
   query: string,
 ): PaletteEntry[] {
-  const normalizedQuery = query.trim().normalize("NFC");
-  const searching = !!normalizedQuery;
+  const words = foldSearchText(query).split(/\s+/).filter(Boolean);
+  const phrase = words.join(" ");
+  const searching = words.length > 0;
   const counts = new Map<PaletteEntry["category"], number>();
-  return entries
-    .filter((entry) => category === "all" || entry.category === category)
-    .map((entry, index) => ({
-      entry,
-      index,
-      // Files already have path-aware fuzzy ranking from the shared quick-open.
-      score:
-        !searching || entry.category === "files"
-          ? 1
-          : defaultFilter(entry.label.normalize("NFC"), normalizedQuery, [
-              entry.detail ?? "",
-              entry.group,
-              ...(entry.keywords ?? []),
-            ].map(value => value.normalize("NFC"))),
-    }))
-    .filter((row) => row.score > 0)
-    .sort((a, b) =>
-      searching ? b.score - a.score || a.index - b.index : a.index - b.index,
-    )
+  // Files keep the shared quick-open order. On All, the group follows other
+  // matches of its best file's tier, so it neither ties exact names nor reorders.
+  let fileRank = 0;
+  if (searching && category === "all") {
+    fileRank = UNRANKED;
+    for (const entry of entries)
+      if (entry.category === "files")
+        fileRank = Math.min(
+          fileRank,
+          paletteMatchRank(phrase, words, paletteSearchText(entry)) ?? UNRANKED,
+        );
+    fileRank += 0.5;
+  }
+  const matches: Array<{ entry: PaletteEntry; index: number; rank: number }> =
+    [];
+  for (const entry of entries) {
+    if (category !== "all" && entry.category !== category) continue;
+    const rank = !searching
+      ? 0
+      : entry.category === "files"
+        ? fileRank
+        : paletteMatchRank(phrase, words, paletteSearchText(entry));
+    if (rank !== null) matches.push({ entry, index: matches.length, rank });
+  }
+  if (searching) matches.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return matches
     .filter(({ entry }) => {
       const count = counts.get(entry.category) ?? 0;
       const limit =
