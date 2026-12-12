@@ -75,17 +75,15 @@ it("drops malformed and excess persisted entries on load", async () => {
   expect(Object.keys(JSON.parse(localStorage.getItem(key)!))).toHaveLength(200);
 });
 
-it("forgets removed workspaces, including a cloud workspace's repositories", async () => {
+it("forgets removed workspaces only", async () => {
   const { forgetLastRunActions, peekLastRunAction, recordLastRunAction } =
     await load();
   recordLastRunAction("ws_gone", "test");
   recordLastRunAction("ws_kept", "test");
   recordLastRunAction(cloud, "test");
-  recordLastRunAction(`${cloud}/web`, "test");
   forgetLastRunActions(["ws_gone", cloud]);
   expect(peekLastRunAction("ws_gone")).toBeNull();
   expect(peekLastRunAction(cloud)).toBeNull();
-  expect(peekLastRunAction(`${cloud}/web`)).toBeNull();
   expect(peekLastRunAction("ws_kept")).toBe("test");
   expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ ws_kept: "test" });
 });

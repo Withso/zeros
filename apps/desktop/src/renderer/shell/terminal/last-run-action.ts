@@ -5,7 +5,6 @@
 // `cloud://<organization>/<workspace>` for cloud, so the two never collide.
 
 import { useMemo, useSyncExternalStore } from "react";
-import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 
 const STORAGE_KEY = "zeros:last-run-action:v1";
 const MAX_WORKSPACES = 200;
@@ -68,20 +67,10 @@ export function recordLastRunAction(workspaceId: string, actionId: string): void
   if (changed) emit();
 }
 
-/** Deleted or archived workspaces. A cloud id also prunes keys beneath it. */
+/** Deleted or archived workspaces. */
 export function forgetLastRunActions(workspaceIds: Iterable<string>): void {
-  const targets = new Set(workspaceIds);
-  const cloudRoots = [...targets].filter(isCloudWorkspace);
   let changed = false;
-  for (const key of [...lastRun.keys()]) {
-    if (
-      targets.has(key) ||
-      cloudRoots.some((root) => key.startsWith(`${root}/`))
-    ) {
-      lastRun.delete(key);
-      changed = true;
-    }
-  }
+  for (const id of workspaceIds) changed = lastRun.delete(id) || changed;
   if (!changed) return;
   persist();
   emit();
