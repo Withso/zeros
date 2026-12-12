@@ -41,6 +41,7 @@ describe("SHORTCUT_CATEGORIES", () => {
   it("documents workspace positions, both tab strips, Create and user-message navigation", () => {
     const shortcuts = new Map(SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts).map(shortcut => [shortcut.id, shortcut]));
     for (const [id, keys] of [
+      ["go-home", ["⇧⌘H"]],
       ["create-workspace", ["⌘N"]],
       ["workspace-by-number", ["⌘1–9"]],
       ["close-tab", ["⌘W"]],
