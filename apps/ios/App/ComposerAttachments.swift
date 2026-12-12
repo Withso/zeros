@@ -1,0 +1,302 @@
+import ImageIO
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+import ZerosCore
+
+/// A photo or file in the composer, from the moment it is picked until the message is saved.
+nonisolated struct DraftAttachment: Identifiable, Equatable, Sendable {
+    enum State: Equatable, Sendable {
+        case preparing
+        case ready(PromptAttachment)
+        /// It would take the message over the server's limit. It stays out of the message.
+        case tooLarge
+        /// Not a photo or a text file. It stays out of the message.
+        case unsupported
+        /// It couldn't be read. Nothing sends until it is removed.
+        case failed
+    }
+
+    let id: String
+    var name: String
+    var state: State
+    /// A small JPEG for the thumbnail.
+    var preview: Data?
+
+    var ready: PromptAttachment? { if case .ready(let attachment) = state { attachment } else { nil } }
+    /// Still preparing, or unreadable: the message waits until it is ready or removed.
+    var canSend: Bool {
+        switch state {
+        case .preparing, .failed: false
+        case .ready, .tooLarge, .unsupported: true
+        }
+    }
+}
+
+/// Turns picked photos and files into what a message can carry.
+nonisolated enum AttachmentImport {
+    /// Long edge in pixels. Agents downscale larger images anyway, and it keeps several photos within one request.
+    static let maxPixels = 1568
+    /// A text file must also fit the request; this only stops reading a huge file into memory.
+    static let maxTextBytes = 2 * 1024 * 1024
+
+    /// A JPEG of at most `maxPixels` on the long edge. Location and other metadata are not copied.
+    static func image(_ data: Data, name: String, id: String) -> (PromptAttachment, preview: Data?)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = thumbnail(source, maxPixels: maxPixels),
+              let jpeg = jpeg(image, quality: 0.8) else { return nil }
+        let base = (name as NSString).deletingPathExtension
+        let attachment = PromptAttachment(id: id, name: (base.isEmpty ? "Photo" : base) + ".jpg",
+                                          content: .image(jpeg, mimeType: "image/jpeg"))
+        return (attachment, thumbnail(source, maxPixels: 180).flatMap { jpeg($0, quality: 0.7) })
+    }
+
+    /// A UTF-8 text file, or nil for anything else.
+    static func text(_ data: Data, name: String, id: String) -> PromptAttachment? {
+        guard data.count <= maxTextBytes, let text = String(data: data, encoding: .utf8), !text.contains("\u{0}") else { return nil }
+        return PromptAttachment(id: id, name: name, content: .text(text))
+    }
+
+    /// Reads a file from the Files picker.
+    static func file(_ url: URL, id: String) -> DraftAttachment {
+        let name = url.lastPathComponent
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let type = UTType(filenameExtension: url.pathExtension)
+        if type?.conforms(to: .image) == true {
+            guard let data = try? Data(contentsOf: url) else { return DraftAttachment(id: id, name: name, state: .failed) }
+            guard case let (attachment, preview)? = image(data, name: name, id: id) else {
+                return DraftAttachment(id: id, name: name, state: .unsupported)
+            }
+            return DraftAttachment(id: id, name: attachment.name, state: .ready(attachment), preview: preview)
+        }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard size <= maxTextBytes else { return DraftAttachment(id: id, name: name, state: .tooLarge) }
+        guard let data = try? Data(contentsOf: url) else { return DraftAttachment(id: id, name: name, state: .failed) }
+        guard let attachment = text(data, name: name, id: id) else { return DraftAttachment(id: id, name: name, state: .unsupported) }
+        return DraftAttachment(id: id, name: name, state: .ready(attachment))
+    }
+
+    private static func thumbnail(_ source: CGImageSource, maxPixels: Int) -> CGImage? {
+        CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+        ] as CFDictionary)
+    }
+
+    private static func jpeg(_ image: CGImage, quality: Double) -> Data? {
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? output as Data : nil
+    }
+}
+
+extension ChatStore {
+    /// Adds a prepared attachment, or marks it too large if the message can't carry it.
+    func place(_ attachment: DraftAttachment) {
+        guard let index = attachments.firstIndex(where: { $0.id == attachment.id }) else { return }
+        var placed = attachment
+        if let ready = placed.ready {
+            let others = attachments.compactMap(\.ready).filter { $0.id != ready.id }
+            if !PromptAttachment.fit(others + [ready], text: draft) { placed.state = .tooLarge }
+        }
+        attachments[index] = placed
+    }
+
+    func addPhotos(_ items: [PhotosPickerItem]) {
+        for item in items {
+            let id = UUID().uuidString.lowercased()
+            attachments.append(DraftAttachment(id: id, name: String(localized: "Photo"), state: .preparing))
+            Task {
+                guard let data = try? await item.loadTransferable(type: Data.self) else {
+                    place(DraftAttachment(id: id, name: String(localized: "Photo"), state: .failed))
+                    return
+                }
+                let prepared = await Task.detached(priority: .userInitiated) { AttachmentImport.image(data, name: "Photo", id: id) }.value
+                guard case let (attachment, preview)? = prepared else {
+                    place(DraftAttachment(id: id, name: String(localized: "Photo"), state: .unsupported))
+                    return
+                }
+                place(DraftAttachment(id: id, name: attachment.name, state: .ready(attachment), preview: preview))
+            }
+        }
+    }
+
+    func addCameraPhoto(_ data: Data) {
+        let id = UUID().uuidString.lowercased()
+        attachments.append(DraftAttachment(id: id, name: String(localized: "Photo"), state: .preparing))
+        Task {
+            let prepared = await Task.detached(priority: .userInitiated) { AttachmentImport.image(data, name: "Photo", id: id) }.value
+            guard case let (attachment, preview)? = prepared else {
+                place(DraftAttachment(id: id, name: String(localized: "Photo"), state: .failed))
+                return
+            }
+            place(DraftAttachment(id: id, name: attachment.name, state: .ready(attachment), preview: preview))
+        }
+    }
+
+    func addFiles(_ urls: [URL]) {
+        for url in urls {
+            let id = UUID().uuidString.lowercased()
+            attachments.append(DraftAttachment(id: id, name: url.lastPathComponent, state: .preparing))
+            Task {
+                let prepared = await Task.detached(priority: .userInitiated) { AttachmentImport.file(url, id: id) }.value
+                place(prepared)
+            }
+        }
+    }
+
+    /// Puts a queued message's attachments back in the composer.
+    func restore(_ restored: [PromptAttachment]) {
+        attachments += restored.map { attachment in
+            var preview: Data?
+            if case .image(let data, _) = attachment.content {
+                preview = AttachmentImport.image(data, name: attachment.name, id: attachment.id)?.preview
+            }
+            return DraftAttachment(id: attachment.id, name: attachment.name, state: .ready(attachment), preview: preview)
+        }
+    }
+}
+
+/// Thumbnails above the composer text. Tap × to remove one.
+struct AttachmentStrip: View {
+    @Bindable var store: ChatStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(store.attachments) { attachment in
+                        tile(attachment)
+                    }
+                }
+                .padding(.horizontal, 12).padding(.top, 12)
+            }
+            .scrollIndicators(.hidden)
+            ForEach(store.attachments.filter { $0.ready == nil && $0.state != .preparing }) { attachment in
+                Label(note(attachment), systemImage: "exclamationmark.circle")
+                    .font(.footnote).padding(.horizontal, 16)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func tile(_ attachment: DraftAttachment) -> some View {
+        ZStack(alignment: .topTrailing) {
+            thumbnail(attachment)
+                .frame(minWidth: 60).frame(height: 60)
+                .clipShape(.rect(cornerRadius: 12))
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.15), lineWidth: 0.5) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(label(attachment)))
+                .accessibilityAddTraits(.isImage)
+                .accessibilityIdentifier("attachment")
+                .padding(6)
+            Button { store.attachments.removeAll { $0.id == attachment.id } } label: {
+                Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(.black)
+                    .frame(width: 20, height: 20).background(.white, in: .circle)
+                    .frame(width: 44, height: 44, alignment: .topTrailing)
+            }
+            .buttonStyle(.plain)
+            .offset(x: 6, y: -6)
+            .accessibilityLabel(Text("Remove \(attachment.name)"))
+            .accessibilityIdentifier("remove-attachment")
+        }
+    }
+
+    @ViewBuilder private func thumbnail(_ attachment: DraftAttachment) -> some View {
+        ZStack {
+            Rectangle().fill(Color(uiColor: .tertiarySystemFill))
+            if let preview = attachment.preview, let image = UIImage(data: preview) {
+                Image(uiImage: image).resizable().scaledToFill().frame(width: 60, height: 60)
+            } else if let file = attachment.ready, file.kind == .text {
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.text").accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(verbatim: file.name).font(.footnote.weight(.medium))
+                        Text(Int64(file.size), format: .byteCount(style: .file)).font(.caption)
+                    }
+                    .fixedSize()
+                }
+                .padding(.horizontal, 12)
+            }
+            switch attachment.state {
+            case .preparing:
+                Color.black.opacity(0.45)
+                ProgressView().tint(.white)
+            case .tooLarge, .unsupported, .failed:
+                Color.black.opacity(0.5)
+                Image(systemName: "exclamationmark.circle").imageScale(.large).foregroundStyle(.red)
+            case .ready:
+                EmptyView()
+            }
+        }
+    }
+
+    private func label(_ attachment: DraftAttachment) -> LocalizedStringKey {
+        switch attachment.state {
+        case .preparing: "\(attachment.name), preparing"
+        case .ready: "\(attachment.name)"
+        case .tooLarge, .unsupported, .failed: "\(attachment.name), won’t be sent"
+        }
+    }
+
+    private func note(_ attachment: DraftAttachment) -> LocalizedStringKey {
+        switch attachment.state {
+        case .tooLarge: "\(attachment.name) is too large to send with this message"
+        case .unsupported: "\(attachment.name) can’t be sent. Photos and text files can."
+        case .failed: "Couldn’t read \(attachment.name). Remove it to send."
+        case .preparing, .ready: ""
+        }
+    }
+}
+
+#if DEBUG
+extension ChatStore {
+    /// UI tests can't drive the photo picker, so a fixture launch starts the composer with a photo and a text file.
+    func addFixtureAttachments() {
+        guard let context = CGContext(data: nil, width: 1200, height: 900, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return }
+        context.setFillColor(CGColor(red: 0.25, green: 0.3, blue: 0.4, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 1200, height: 900))
+        guard let image = context.makeImage(), let data = UIImage(cgImage: image).pngData() else { return }
+        addCameraPhoto(data)
+        if let notes = AttachmentImport.text(Data("# Parity run\n".utf8), name: "notes.md", id: "fixture-notes") {
+            attachments.append(DraftAttachment(id: notes.id, name: notes.name, state: .ready(notes)))
+        }
+    }
+}
+#endif
+
+/// The system camera, for one photo.
+struct CameraPicker: UIViewControllerRepresentable {
+    let taken: (Data) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let parent: CameraPicker
+        init(_ parent: CameraPicker) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let image = info[.originalImage] as? UIImage, let data = image.jpegData(compressionQuality: 0.9) { parent.taken(data) }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
+    }
+}

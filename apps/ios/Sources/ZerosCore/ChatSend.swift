@@ -17,17 +17,34 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let body: Data
     public let text: String
+    /// Names of the photos and files sent with it.
+    public let attachments: [String]
     public let createdAt: Date
     public fileprivate(set) var state: State
     /// The server's error code when it refused the message.
     public fileprivate(set) var reason: String?
 
-    public init(_ pending: CloudPendingSend, id: String, text: String, createdAt: Date) {
+    public init(_ pending: CloudPendingSend, id: String, text: String, attachments: [String] = [], createdAt: Date) {
         self.id = id
         body = pending.body
         self.text = text
+        self.attachments = attachments
         self.createdAt = createdAt
         state = .waiting
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, body, text, attachments, createdAt, state, reason }
+
+    // A queue saved by an earlier version has no attachment names.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        body = try container.decode(Data.self, forKey: .body)
+        text = try container.decode(String.self, forKey: .text)
+        attachments = try container.decodeIfPresent([String].self, forKey: .attachments) ?? []
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        state = try container.decode(State.self, forKey: .state)
+        reason = try container.decodeIfPresent(String.self, forKey: .reason)
     }
 
     /// Only a message the server cannot hold may be edited or deleted.

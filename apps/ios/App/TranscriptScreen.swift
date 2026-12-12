@@ -232,11 +232,16 @@ private struct TranscriptRow: View {
 
     @ViewBuilder var body: some View {
         switch entry.content {
-        case .user(let text):
-            VStack(alignment: .leading) { literal(text) }.font(.body)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(12).background(.quaternary, in: .rect(cornerRadius: 12))
-                .padding(.leading, 36).frame(maxWidth: .infinity, alignment: .trailing)
+        case let .user(text, attachments):
+            VStack(alignment: .trailing, spacing: 6) {
+                if !attachments.isEmpty { attachmentChips(attachments) }
+                if !text.full.isEmpty {
+                    VStack(alignment: .leading) { literal(text) }.font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(12).background(.quaternary, in: .rect(cornerRadius: 12))
+                }
+            }
+            .padding(.leading, 36).frame(maxWidth: .infinity, alignment: .trailing)
         case let .assistant(text, blocks):
             TranscriptMarkdown(blocks: blocks).frame(maxWidth: .infinity, alignment: .leading)
             if text.truncated { truncation(text.full) }
@@ -286,6 +291,20 @@ private struct TranscriptRow: View {
             Text("This message isn’t supported in this version").font(.callout).foregroundStyle(.secondary)
         case .hidden: EmptyView()
         }
+    }
+
+    /// Sent photos and files by name. History holds no bytes, so there is nothing to preview.
+    private func attachmentChips(_ attachments: [TranscriptAttachment]) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
+                Label(attachment.name, systemImage: attachment.isImage ? "photo" : "doc.text")
+                    .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(.quaternary, in: .capsule)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("sent-attachments")
     }
 
     @ViewBuilder private func literal(_ text: TranscriptText) -> some View {

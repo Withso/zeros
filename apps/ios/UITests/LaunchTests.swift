@@ -206,16 +206,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Agent"].waitForExistence(timeout: 5))
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["Done"])
         XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 5), .completed)
-        let bar = app.navigationBars["Agent"].frame
-        try app.performAccessibilityAudit { issue in
-            // The system navigation bar's Done caps its text size and offers the large content viewer instead.
-            if issue.auditType == .dynamicType, let element = issue.element, bar.intersects(element.frame) { return true }
-            // Names the element in the test log; the issue still fails the test.
-            let element = issue.element
-            XCTContext.runActivity(named: "Audit issue: \(issue.compactDescription) on \(element?.elementType.rawValue ?? 0) "
-                + "'\(element?.identifier ?? "")' '\(element?.label ?? "")' \(element?.frame ?? .zero)") { _ in }
-            return false
-        }
+        // The system navigation bar's Done caps its text size and offers the large content viewer instead.
+        try auditNamingIssues(app, dynamicTypeExcept: app.navigationBars["Agent"].frame)
         app.buttons["agent-codex"].tap()
         XCTAssertTrue(app.buttons["model-gpt-5.5"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["model-gpt-5.5"].isSelected)
@@ -224,6 +216,48 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["mode-plan"].isSelected)
         app.buttons["Done"].tap()
         expect(chip, label: "GPT-5.5")
+    }
+
+    @MainActor
+    func testPhotosAndFilesRideAboveTheTextAndSendWithIt() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-attachments")
+        app.launch()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        app.buttons["Planning session"].tap()
+        func attachment(_ name: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'attachment' AND label == %@", name)).firstMatch
+        }
+        let photo = attachment("Photo.jpg")
+        XCTAssertTrue(photo.waitForExistence(timeout: 10))
+        XCTAssertTrue(attachment("notes.md").exists)
+        let send = app.buttons["send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertTrue(send.isEnabled)
+
+        app.buttons["add-attachment"].tap()
+        XCTAssertTrue(app.buttons["Photos"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Files"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        XCTAssertTrue(app.buttons["Photos"].waitForNonExistence(timeout: 5))
+        try auditNamingIssues(app)
+
+        app.buttons["Remove notes.md"].tap()
+        XCTAssertTrue(attachment("notes.md").waitForNonExistence(timeout: 5))
+        send.tap()
+        XCTAssertTrue(photo.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(send.exists)
+    }
+
+    /// The full audit. Each issue is named in the test log with its element; it still fails the test.
+    @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept skipped: CGRect = .null) throws {
+        try app.performAccessibilityAudit { issue in
+            let element = issue.element
+            if issue.auditType == .dynamicType, let element, skipped.intersects(element.frame) { return true }
+            XCTContext.runActivity(named: "Audit issue: \(issue.compactDescription) on \(element?.elementType.rawValue ?? 0) "
+                + "'\(element?.identifier ?? "")' '\(element?.label ?? "")' \(element?.frame ?? .zero)") { _ in }
+            return false
+        }
     }
 
     /// Scrolls the sheet's list until the row is on screen.
