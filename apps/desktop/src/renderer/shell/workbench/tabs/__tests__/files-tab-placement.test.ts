@@ -122,9 +122,12 @@ describe("Files tab explorer placement", () => {
   });
 
   it("shows Viewed only beside a diff and keeps a File tab on the file", () => {
-    expect(fileViewer).toMatch(
-      /hasDiff && \(diffShown \|\| editorDiffView\) && \(\s*<Checkbox\b/,
+    expect(fileViewer).toContain(
+      "const viewedShown = !!hasDiff && (diffShown || !!editorDiffView);",
     );
+    expect(fileViewer).toMatch(/\{viewedShown && \(\s*<Tooltip[\s\S]{0,200}<Checkbox\b/);
+    // The Viewed key acts only where the checkbox is shown.
+    expect(fileViewer).toContain("useViewedHotkey(active && viewedShown, toggleViewed);");
     expect(fileViewer).toContain(
       "const editorDiffView = fileEditor && (diffViewIntent || editorPreferences.diffView);",
     );

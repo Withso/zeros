@@ -316,6 +316,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keys: ["⌘C"],
         keywords: ["worktree", "clipboard", "directory"],
       },
+      {
+        id: "toggle-file-viewed",
+        label: "Mark the file on screen viewed or unviewed",
+        keys: ["⌥⌘V"],
+        keywords: ["changes", "diff", "review", "reviewed", "checkbox"],
+      },
     ],
   },
 ];
