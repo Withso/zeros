@@ -1,10 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { syncPersonalPreferences } from "../preferences";
-import { opSettingsWrite } from "../ops";
+import { stringify as stringifyToml } from "smol-toml";
+import { opSettingsRead, opSettingsWrite } from "../ops";
 import { sanitizeLayer } from "../schema";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
+
+setupFreshSettingsDb();
+
+/** The user layer as zeros.db stores it, in TOML form. */
+function storedUserLayer(): string {
+  return stringifyToml(opSettingsRead("user").doc);
+}
+
 
 describe("personal app preference ownership", () => {
   let root: string;
@@ -47,7 +57,7 @@ describe("personal app preference ownership", () => {
     expect(syncPersonalPreferences({})).toEqual({
       restart_automatically_on_update: true,
     });
-    expect(readFileSync(path.join(root, "settings.toml"), "utf8")).toContain(
+    expect(storedUserLayer()).toContain(
       "restart_automatically_on_update = true",
     );
     expect(() =>
@@ -64,18 +74,18 @@ describe("personal app preference ownership", () => {
       syncPersonalPreferences({}, { restart_automatically_on_update: false }),
     ).toEqual({ restart_automatically_on_update: false });
   });
-  it("keeps the in-between messages choice through settings.toml, with older files omitting it", () => {
+  it("keeps the in-between messages choice in the user layer, with older files omitting it", () => {
     expect(syncPersonalPreferences({})).toEqual({});
     expect(syncPersonalPreferences({}, { show_in_between_messages: false })).toEqual({ show_in_between_messages: false });
-    expect(readFileSync(path.join(root, "settings.toml"), "utf8")).toContain("show_in_between_messages = false");
+    expect(storedUserLayer()).toContain("show_in_between_messages = false");
     expect(() => syncPersonalPreferences({}, { show_in_between_messages: "off" })).toThrow();
     expect(sanitizeLayer({ preferences: { show_in_between_messages: false } }, "team").doc).toEqual({});
   });
-  it("keeps the chat width through settings.toml, while older appearance docs stay without one", () => {
+  it("keeps the chat width in the user layer, while older appearance docs stay without one", () => {
     const wide = { appearance: { mode: "dark", codeThemes: {}, chatWidth: "wide" } };
     expect(syncPersonalPreferences({}, wide)).toEqual(wide);
     expect(syncPersonalPreferences({})).toEqual(wide);
-    expect(readFileSync(path.join(root, "settings.toml"), "utf8")).toContain('chatWidth = "wide"');
+    expect(storedUserLayer()).toContain('chatWidth = "wide"');
     expect(() =>
       syncPersonalPreferences({}, { appearance: { mode: "dark", codeThemes: {}, chatWidth: "huge" } }),
     ).toThrow();
@@ -98,13 +108,13 @@ describe("personal app preference ownership", () => {
       analytics_opt_out: true,
     });
   });
-  it("rejects malformed changes without rewriting the durable file", () => {
+  it("rejects malformed changes without rewriting the stored layer", () => {
     syncPersonalPreferences({ analytics_opt_out: true });
-    const before = readFileSync(path.join(root, "settings.toml"), "utf8");
+    const before = storedUserLayer();
     expect(() =>
       syncPersonalPreferences({}, { analytics_opt_out: "yes" }),
     ).toThrow();
-    expect(readFileSync(path.join(root, "settings.toml"), "utf8")).toBe(before);
+    expect(storedUserLayer()).toBe(before);
     for (const layer of [
       "repo",
       "repo-local",

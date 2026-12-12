@@ -170,6 +170,8 @@ d("organization routes", () => {
         logo: null,
         role: "member",
         isPersonal: false,
+        isDefault: false,
+        invitations: { available: true },
         defaultTeamId: `${prefix}-2222-4222-8222-222222222222`,
         workspaceCapabilities: { local: false, cloud: index !== 2 },
         seat: "free",
@@ -336,44 +338,32 @@ d("organization routes", () => {
     });
   });
 
-  it("never permits Personal deletion, mutation, collaboration, or cloud settings", async () => {
+  it("never permits Personal deletion or extra teams, and keeps its invitations closed", async () => {
     const me = (await (await request("/v1/me")).json()) as {
       organizations: Array<{ id: string; isPersonal: boolean }>;
     };
     const personal = me.organizations.find((org) => org.isPersonal)!;
-    for (const [path, method, body] of [
-      [`/v1/organizations/${personal.id}`, "DELETE", undefined],
-      [`/v1/organizations/${personal.id}`, "PATCH", { name: "Nope" }],
+    for (const [path, method, body, code] of [
+      [`/v1/organizations/${personal.id}`, "DELETE", undefined, "personal_organization"],
       [
         `/v1/organizations/${personal.id}/invitations`,
         "POST",
         { email: "friend@example.com" },
-      ],
-      [
-        `/v1/organizations/${personal.id}/settings`,
-        "PUT",
-        { doc: { cloud: true } },
+        "personal_organization_invitations_unavailable",
       ],
       [
         `/v1/organizations/${personal.id}/teams`,
         "POST",
         { name: "Not a team" },
+        "personal_organization",
       ],
     ] as const) {
       const response = await request(path, { method, body });
       expect(response.status, `${method} ${path}`).toBe(409);
       await expect(response.json()).resolves.toMatchObject({
-        error: { code: "personal_organization" },
+        error: { code },
       });
     }
-
-    const settings = await request(
-      `/v1/organizations/${personal.id}/settings`,
-    );
-    await expect(settings.json()).resolves.toMatchObject({
-      doc: {},
-      localOnly: true,
-    });
   });
 
   async function createSettingsOrganization(name: string): Promise<string> {

@@ -56,6 +56,12 @@ import {
   seedUserSettingsFromLegacyRoot,
 } from "./settings/files";
 import { startSettingsWatcher, type SettingsWatcher } from "./settings/watch";
+import {
+  configureWorkspaceSettingsKeyLookup,
+  onSettingsCommit,
+  type SettingsLayerRef,
+} from "./settings/store";
+import { importLocalSettingsAtBoot, publishSettingsSnapshot } from "./settings/local-layers";
 import { onWorktreeContentChange, startGitWatcher, type GitWatcher } from "./git/watch";
 import { createLocalWatchHost, type WatchHostClient } from "./git/watch-host-client";
 import { invalidateWorkspaceChangeProbes } from "./git/workspace-change-probe";
@@ -781,6 +787,8 @@ export class ZerosEngine {
   private writer: CSSFileWriter;
   private watcher: FileWatcher;
   private settingsWatcher: SettingsWatcher | null = null;
+  private stopSettingsCommits: (() => void) | null = null;
+  private pendingSettingsCommit: SettingsLayerRef[] | null = null;
   private gitWatcher: GitWatcher | null = null;
   /** Native worktree watching for a packaged Local engine (watch-host.cjs). */
   private watchHost: WatchHostClient | null = null;
@@ -1094,6 +1102,11 @@ export class ZerosEngine {
     );
     this.launchedMcp = new LaunchedMcpServers(repoTaskBoundaryFactory);
     configureSettingsOwnerLookup(getLocalWorkspaceOwnerForPath);
+    // Workspace overrides are keyed by workspace id, so archive, restore and moves keep them.
+    configureWorkspaceSettingsKeyLookup((checkout) => {
+      const workspace = getWorkspaceByPath(checkout);
+      return workspace && workspace.placement !== "cloud" ? workspace.id : null;
+    });
     configureLoginShellPathRunner({
       cacheKey: `execution:${this.executionBoundary.backend}:${this.root}`,
       run: async (command, args, { timeoutMs }) => {
@@ -2441,13 +2454,16 @@ export class ZerosEngine {
         // Once per boot, each reason by server and name (never a value), so a name that only looks secret is findable.
         console.warn(`[Zeros] MCP import is waiting: ${report.blocked.length} settings item(s) need attention; settings files stay in use.`);
         for (const { layer, server, kind, key } of report.secretNames)
-          console.warn(`[Zeros] MCP import waiting: ${layer} server "${server}" ${kind} ${key} looks secret; save its value as a secret or rename it.`);
+          console.warn(`[Zeros] MCP import waiting: ${layer} server "${server}" ${kind} ${key} could not move to the vault; edit it in the settings file or Customize.`);
         return;
       }
       if (report.status !== "imported") return;
       console.log(
-        `[Zeros] MCP servers imported: ${report.servers} server(s), ${report.vaultCopies} credential copy(ies), ${report.vaultRecopies} refreshed copy(ies), ${report.notes.length} note(s)`,
+        `[Zeros] MCP servers imported: ${report.servers} server(s), ${report.vaultCopies} credential copy(ies), ${report.movedKeys.length} key(s) moved from settings files to the vault, ${report.vaultRecopies} refreshed copy(ies), ${report.notes.length} note(s)`,
       );
+      // Told once: the import commits once, and only that run reports these. Names only, never folders or values.
+      for (const notice of report.repositoryNotices)
+        console.log(`[Zeros] MCP servers a worktree set for itself now apply to its whole repository: ${notice.servers.join(", ")}`);
       if (report.vaultRecopyFailed) console.warn("[Zeros] MCP import: a sign-in refreshed during the import could not be saved to its account; sign in again if asked.");
     } catch (error) {
       console.warn("[Zeros] MCP import failed; settings files stay in use:", error instanceof Error ? error.message : String(error));
@@ -2609,6 +2625,11 @@ export class ZerosEngine {
     // user layer. Synchronous, idempotent, never overwrites, never throws — see
     // settings/files.ts seedUserSettingsFromLegacyRoot.
     seedUserSettingsFromLegacyRoot();
+    // One-time import of settings.toml and every known repository's and
+    // workspace's personal file into zeros.db (reads before this import
+    // themselves import lazily). The files are only read, never changed.
+    importLocalSettingsAtBoot();
+    publishSettingsSnapshot();
 
     // The host owns durable GitHub credentials. The engine holds only the
     // selected in-memory working copy and reports invalidation as method +
@@ -2907,29 +2928,31 @@ export class ZerosEngine {
     // Settings TOML watcher: external edits (editor, git checkout, an agent)
     // to any settings.toml nudge every client to re-resolve. Stat-poll —
     // bun-safe, immune to phantom FSEvents (full metadata-signature guard).
+    // The files still hold MCP servers, literal env values and settings that
+    // have no screen yet, so their edits keep reaching the registry and
+    // clients as before.
     this.settingsWatcher = startSettingsWatcher(
       () => this.workspace.settingsRepoRoots(),
-      (changedPaths) => {
-        // A settings file changed on disk (hand-edit or the Settings UI's
-        // write). Re-resolve the global MCP registry so the change reaches each
-        // agent's next session live, then tell clients to refetch.
-        this.loadMcpRegistry();
-        this.reloadGateway(false);
-        const scoped = this.settingsReconcileScope(changedPaths);
-        this.scheduleDesignTerritoryReconcile(
-          scoped ?? listWorkspaces({ archived: false }),
-          "settings",
-          scoped ? { skipKnownRepoRootExpansion: true } : {},
-        );
-        this.broadcast(
-          createMessage({
-            type: "DB_CHANGED",
-            source: "engine",
-            kinds: ["settings"],
-          }),
-        );
-      },
+      (changedPaths) => this.settingsChanged(this.settingsReconcileScope(changedPaths)),
     );
+    // Every committed zeros.db change, from the bridge, boot migrations or
+    // Design operations, takes the same path, batched per tick. The snapshot
+    // Electron reads is published at once, before the change is acknowledged
+    // or the engine stops; reloads and broadcasts wait for the batch.
+    this.stopSettingsCommits = onSettingsCommit((refs) => {
+      if (this.running && refs.some((ref) => ref.layer === "user")) publishSettingsSnapshot();
+      if (this.pendingSettingsCommit) {
+        this.pendingSettingsCommit.push(...refs);
+        return;
+      }
+      this.pendingSettingsCommit = [...refs];
+      setTimeout(() => {
+        const batch = this.pendingSettingsCommit ?? [];
+        this.pendingSettingsCommit = null;
+        if (!this.running) return;
+        this.settingsChanged(this.settingsCommitScope(batch));
+      }, 0);
+    });
 
     // Workspace + git watcher: agents, hand edits, and the embedded terminal
     // bypass bridge writes. Watch worktree content (create/change/delete) and
@@ -3186,6 +3209,9 @@ export class ZerosEngine {
     const settingsWatcher = this.settingsWatcher;
     this.settingsWatcher = null;
     if (settingsWatcher) await settle(() => settingsWatcher.stop());
+    this.stopSettingsCommits?.();
+    this.stopSettingsCommits = null;
+    this.pendingSettingsCommit = null;
     const gitWatcher = this.gitWatcher;
     this.gitWatcher = null;
     this.stopStyleBuildInputs?.();
@@ -3417,6 +3443,43 @@ export class ZerosEngine {
    *  real Design-tree walk per target — stays scoped to that repo's
    *  workspaces plus the repo root itself. Unrecognized paths fail open to
    *  the full fan-out. */
+  /** Re-resolve the global MCP registry so a change reaches each agent's
+   *  next session live, reconcile Design for the affected scope, then tell
+   *  clients to refetch. */
+  private settingsChanged(
+    scoped: ReturnType<ZerosEngine["settingsReconcileScope"]>,
+  ): void {
+    this.loadMcpRegistry();
+    this.reloadGateway(false);
+    this.scheduleDesignTerritoryReconcile(
+      scoped ?? listWorkspaces({ archived: false }),
+      "settings",
+      scoped ? { skipKnownRepoRootExpansion: true } : {},
+    );
+    this.broadcast(
+      createMessage({
+        type: "DB_CHANGED",
+        source: "engine",
+        kinds: ["settings"],
+      }),
+    );
+  }
+
+  /** A user-layer change affects every workspace; repository and workspace
+   *  rows name their scope directly. */
+  private settingsCommitScope(refs: readonly SettingsLayerRef[]): ReturnType<
+    ZerosEngine["settingsReconcileScope"]
+  > {
+    const scopedRepos = new Set<string>();
+    const scopedWorkspaces = new Set<string>();
+    for (const ref of refs) {
+      if (ref.layer === "user") return null;
+      if (ref.layer === "repo-local") scopedRepos.add(ref.repoRoot);
+      else scopedWorkspaces.add(ref.checkout);
+    }
+    return this.settingsScopeCandidates(scopedRepos, scopedWorkspaces);
+  }
+
   private settingsReconcileScope(changedPaths: readonly string[]): Array<{
     id: string;
     path: string;
@@ -3458,6 +3521,18 @@ export class ZerosEngine {
       if (!scope) return null;
       (scope.workspace ? scopedWorkspaces : scopedRepos).add(scope.root);
     }
+    return this.settingsScopeCandidates(scopedRepos, scopedWorkspaces);
+  }
+
+  private settingsScopeCandidates(
+    scopedRepos: ReadonlySet<string>,
+    scopedWorkspaces: ReadonlySet<string>,
+  ): Array<{
+    id: string;
+    path: string;
+    repoRoot: string;
+    archivedAt?: number | null;
+  }> | null {
     if (scopedRepos.size === 0 && scopedWorkspaces.size === 0) return null;
     const candidates: Array<{
       id: string;
