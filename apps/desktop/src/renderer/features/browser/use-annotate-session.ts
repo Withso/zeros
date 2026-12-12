@@ -6,14 +6,22 @@
 // The note follows the user, not the page: picks cleared on the page, a
 // reload, a navigation, leaving Annotate or closing the tab keep its words as
 // the page's draft (A2), and the draft comes back on that page.
+//
+// A drag on the page makes a region (A1): this hook keeps the regions drawn on
+// the current document ("live"), screenshots them, and puts each in the note
+// as a Region pill. A region leaves the page (but stays in its note as its
+// screenshot) when the page changes, the note is saved, sent or set aside, or
+// Annotate ends.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useStore } from "zustand";
 
 import { openSession } from "../../state/open-session";
 import { useWorkspaceStore, type Action } from "../../state/workspace-store";
 import { focusLiveChatComposer } from "../agent/composer-file-attachment-delivery";
 import { annotateKeyDownAction, annotateKeyUpAction } from "./annotate-keys";
 import {
+  ANNOTATE_NOTE_ITEMS_MAX,
   annotateId,
   annotatePageKey,
   annotatePageLabel,
@@ -26,8 +34,28 @@ import {
   type AnnotateItem,
   type AnnotateNote,
   type AnnotateRect,
+  type AnnotateRegionItem,
   type AnnotateSegment,
 } from "./annotate-model";
+import {
+  createAnnotateValueStore,
+  nextAnnotateColorIndex,
+  regionDocumentRect,
+  regionViewportRect,
+  type AnnotateMark,
+  type AnnotatePoint,
+  type AnnotateTool,
+} from "./annotate-region";
+import {
+  addRegionMark,
+  annotateRegionPicture,
+  forgetRegionMedia,
+  regionMedia,
+  setRegionCapturing,
+  setRegionSnapshot,
+  undoRegionMark,
+  useRegionMediaStore,
+} from "./annotate-region-media";
 import type { AnnotateNoteEditorHandle } from "./annotate-note-editor";
 import {
   addAnnotateNote,
@@ -43,11 +71,17 @@ import {
   useAnnotateMultiEdit,
   useAnnotateNotes,
 } from "./annotate-notes-store";
-import { stageAnnotateNotesInComposer, type AnnotateNoteForChat } from "./annotate-composer-staging";
+import {
+  stageAnnotateNotesInComposer,
+  type AnnotateNoteForChat,
+  type AnnotateRegionPicture,
+} from "./annotate-composer-staging";
+import type { PickerRegionDrag, PickerRegionKey } from "./picker-message-guard";
 import type {
   AnnotatePinEvent,
   AnnotatePinSpec,
   PickerPicksMeta,
+  RegionCaptureResult,
   SelectedElement,
 } from "./use-iframe-webview";
 import type { BrowserBottomCardProps } from "./browser-bottom-card";
@@ -68,6 +102,23 @@ export interface AnnotateWebview {
   lightPick: (index: number | null) => void;
   setPins: (pins: readonly AnnotatePinSpec[]) => void;
   highlightPin: (id: string | null) => void;
+  state: { isLoading: boolean };
+  setRegions: (live: number, colors: readonly number[]) => void;
+  captureRegion: (rect: AnnotateRect) => Promise<RegionCaptureResult | null>;
+}
+
+/** A region drawn on the current document. Its note item holds the same box. */
+export interface AnnotateLiveRegion {
+  id: string;
+  colorIndex: number;
+  /** Page document CSS px. */
+  rect: AnnotateRect;
+}
+
+/** The box of a drag in progress, in iframe-viewport CSS px. */
+export interface AnnotateRegionDraft {
+  rect: AnnotateRect;
+  colorIndex: number;
 }
 
 export interface AnnotateNoteDraftState {
@@ -120,6 +171,28 @@ function mergeItems(...lists: ReadonlyArray<readonly AnnotateItem[]>): AnnotateI
   return [...byId.values()];
 }
 
+function isRegion(item: AnnotateItem): item is AnnotateRegionItem {
+  return item.kind === "region";
+}
+
+/** A note is worth keeping as a draft for its words, or for a region it
+ * shows: a screenshot the user took (and maybe drew on) can't be retaken. */
+function keepsDraft(segments: readonly AnnotateSegment[], items: readonly AnnotateItem[]): boolean {
+  if (segmentsHaveText(segments)) return true;
+  const pilled = new Set(segmentItemIds(segments));
+  return items.some((item) => isRegion(item) && pilled.has(item.id));
+}
+
+/** What staging sends for a region: its picture with the drawings on it. */
+export function annotateRegionPictureOf(itemId: string): AnnotateRegionPicture | undefined {
+  const media = regionMedia(itemId);
+  if (!media) return undefined;
+  const dataUrl = annotateRegionPicture(itemId);
+  // Where the drawings could not be put on it, the screenshot goes alone and
+  // the text must not point at red marks.
+  return { dataUrl, drawn: media.marks.length > 0 && !!dataUrl && dataUrl !== media.snapshot };
+}
+
 export function useAnnotateSession({
   scope,
   active,
@@ -160,6 +233,58 @@ export function useAnnotateSession({
   webviewRef.current = webview;
   const optionsRef = useRef({ scope, pageUrl, onNavigate, dispatch, tabFrame });
   optionsRef.current = { scope, pageUrl, onNavigate, dispatch, tabFrame };
+  const annotatingRef = useRef(annotating);
+  annotatingRef.current = annotating;
+
+  /** Set the note now, so code that runs before the next render sees it. */
+  const commitNote = useCallback((next: AnnotateNoteDraftState | null) => {
+    noteRef.current = next;
+    setNote(next);
+  }, []);
+  const patchNoteItem = useCallback(
+    (id: string, patch: (item: AnnotateRegionItem) => AnnotateRegionItem) => {
+      const current = noteRef.current;
+      if (!current || !current.baseItems.some((item) => item.id === id)) return;
+      commitNote({
+        ...current,
+        baseItems: current.baseItems.map((item) =>
+          item.id === id && isRegion(item) ? patch(item) : item,
+        ),
+      });
+    },
+    [commitNote],
+  );
+
+  // ── Regions on this page ─────────────────────────────────
+  const [regions, setRegionsState] = useState<AnnotateLiveRegion[]>([]);
+  const regionsRef = useRef(regions);
+  const commitRegions = useCallback((next: AnnotateLiveRegion[]) => {
+    regionsRef.current = next;
+    setRegionsState(next);
+  }, []);
+  const [tool, setTool] = useState<AnnotateTool | null>(null);
+  const [activeRegionId, setActiveRegionId] = useState<string | null>(null);
+  const [regionMoving, setRegionMoving] = useState(false);
+  const [litRegionId, setLitRegionId] = useState<string | null>(null);
+  // Screenshots in flight: the layer over the page steps aside for them.
+  const [capturing, setCapturing] = useState(0);
+  const captureSeqRef = useRef(new Map<string, number>());
+  // New regions whose note opens once their screenshot is in.
+  const openAfterCaptureRef = useRef(new Set<string>());
+  const regionDrag = useMemo(() => createAnnotateValueStore<AnnotateRegionDraft | null>(null), []);
+  const pageScroll = useMemo(() => createAnnotateValueStore<AnnotatePoint>({ x: 0, y: 0 }), []);
+
+  /** Regions leave the page; their note items and screenshots stay. */
+  const detachRegions = useCallback(() => {
+    regionDrag.set(null);
+    openAfterCaptureRef.current.clear();
+    if (regionsRef.current.length === 0) return;
+    commitRegions([]);
+    setTool(null);
+    setRegionMoving(false);
+    setActiveRegionId(null);
+    setLitRegionId(null);
+  }, [commitRegions, regionDrag]);
 
   // ── Cards ────────────────────────────────────────────────
   const showCard = useCallback((next: Omit<AnnotateCard, "id">) => {
@@ -194,20 +319,23 @@ export function useAnnotateSession({
   /** Keep a note's words for its page and close it. */
   const stashNote = useCallback((current: AnnotateNoteDraftState, frozen: AnnotateItem[]) => {
     const segments = segmentsOf(current);
-    if (current.mode === "new" && segmentsHaveText(segments)) {
-      setAnnotateDraft(optionsRef.current.scope, current.pageUrl, {
-        segments,
-        items: mergeItems(current.baseItems, frozen),
-      });
+    const items = mergeItems(current.baseItems, frozen);
+    if (current.mode === "new" && keepsDraft(segments, items)) {
+      setAnnotateDraft(optionsRef.current.scope, current.pageUrl, { segments, items });
       stashedFromRef.current = current.pageUrl;
     }
-    setNote(null);
+    detachRegions();
+    commitNote(null);
     setNoteHasText(false);
     liveSegmentsRef.current = null;
-  }, [segmentsOf]);
+  }, [segmentsOf, detachRegions, commitNote]);
 
   const openNewNote = useCallback(
-    (initialPills: AnnotateItem[], anchor: AnnotateRect | null) => {
+    (
+      initialPills: AnnotateItem[],
+      anchor: AnnotateRect | null,
+      options: { ownItems?: AnnotateItem[]; open?: boolean } = {},
+    ) => {
       const { scope: currentScope, pageUrl: currentPage } = optionsRef.current;
       const draft = annotateDraftFor(currentScope, currentPage);
       if (draft) setAnnotateDraft(currentScope, currentPage, null);
@@ -222,20 +350,28 @@ export function useAnnotateSession({
       keyRef.current += 1;
       liveSegmentsRef.current = null;
       setNoteHasText(segmentsHaveText(segments));
-      setNote({
+      commitNote({
         key: keyRef.current,
         mode: "new",
-        open: true,
+        open: options.open ?? true,
         noteId: null,
         number: null,
         pageUrl: currentPage,
-        baseItems: draft?.items ?? [],
+        baseItems: mergeItems(draft?.items ?? [], options.ownItems ?? []),
         segments,
         anchor: anchor ?? draft?.items[0]?.rect ?? null,
       });
     },
-    [],
+    [commitNote],
   );
+
+  // A region belongs to the document it was drawn on: a load, another page
+  // or the end of Annotate takes it off the page. This runs before the picks
+  // below, so a reload's empty pick list finds no region left on the page.
+  const pageLoading = webview.state.isLoading;
+  useEffect(() => {
+    detachRegions();
+  }, [annotating, pageLoading, pageKey, detachRegions]);
 
   useEffect(() => {
     if (!annotating) {
@@ -273,7 +409,12 @@ export function useAnnotateSession({
       const hasText = segmentsHaveText(segments);
       const pilled = new Set(segmentItemIds(segments));
       const frozen = explicit || !hasText ? [] : removed.filter((item) => pilled.has(item.id));
-      if (picks.length === 0 && current.mode === "new" && !explicit) {
+      if (
+        picks.length === 0 &&
+        current.mode === "new" &&
+        !explicit &&
+        regionsRef.current.length === 0
+      ) {
         stashNote(current, frozen);
         return;
       }
@@ -434,12 +575,283 @@ export function useAnnotateSession({
     [startEdit, cancelPinClose, closePinPreviewSoon],
   );
 
+  // ── Regions: drag, screenshot, move, draw ───────────────
+  /** Colours the note's picks and regions hold, so a new region (and the
+   * page's next pick) takes a free one. */
+  const usedColors = useCallback((): number[] => {
+    const picksNow = webviewRef.current.selectedElements.map((pick) => pick.colorIndex ?? 0);
+    const regionColors = (noteRef.current?.baseItems ?? [])
+      .filter(isRegion)
+      .map((item) => item.colorIndex);
+    return [...picksNow, ...regionColors, ...regionsRef.current.map((region) => region.colorIndex)];
+  }, []);
+
+  const openNoteAfterCapture = useCallback((id: string) => {
+    if (!openAfterCaptureRef.current.delete(id)) return;
+    const current = noteRef.current;
+    if (current && !current.open && current.baseItems.some((item) => item.id === id)) {
+      commitNote({ ...current, open: true, segments: segmentsOf(current) });
+    }
+  }, [commitNote, segmentsOf]);
+
+  /** Take one queued screenshot of a live region, where it is now. */
+  const shootLiveRegion = useCallback(
+    async (id: string, seq: number) => {
+      // A later screenshot of the same region was asked for meanwhile; that
+      // one settles it.
+      if (captureSeqRef.current.get(id) !== seq) return;
+      const live = regionsRef.current.find((region) => region.id === id);
+      if (!live) {
+        // The region left the page (or its pill went) while it waited.
+        captureSeqRef.current.delete(id);
+        setRegionCapturing(id, false);
+        openNoteAfterCapture(id);
+        return;
+      }
+      const viewportRect = regionViewportRect(live.rect, pageScroll.get());
+      setCapturing((count) => count + 1);
+      let result: RegionCaptureResult | null = null;
+      try {
+        result = await webviewRef.current.captureRegion(viewportRect);
+      } finally {
+        setCapturing((count) => Math.max(0, count - 1));
+      }
+      if (captureSeqRef.current.get(id) !== seq) return;
+      captureSeqRef.current.delete(id);
+      if (!result || !regionMedia(id)) {
+        setRegionCapturing(id, false);
+        openNoteAfterCapture(id);
+        return;
+      }
+      const box = result.box
+        ? {
+            x: result.box.x - viewportRect.x,
+            y: result.box.y - viewportRect.y,
+            width: result.box.width,
+            height: result.box.height,
+          }
+        : undefined;
+      const elements = result.elements;
+      if (elements) {
+        patchNoteItem(id, (item) => {
+          const { elements: _previous, ...rest } = item;
+          return elements.length > 0 ? { ...rest, elements } : rest;
+        });
+      }
+      await setRegionSnapshot(id, result.screenshot, box);
+      openNoteAfterCapture(id);
+    },
+    [pageScroll, patchNoteItem, openNoteAfterCapture],
+  );
+
+  /** Screenshot a live region (A1), and learn what is under it (A14). One
+   * screenshot at a time: main takes one capture at once, and the page shows
+   * its overlays again at the first one's done. A later screenshot of the
+   * same region wins. */
+  const captureChainRef = useRef<Promise<void> | null>(null);
+  const captureLiveRegion = useCallback(
+    (id: string) => {
+      if (!regionsRef.current.some((region) => region.id === id)) return;
+      const seq = (captureSeqRef.current.get(id) ?? 0) + 1;
+      captureSeqRef.current.set(id, seq);
+      setRegionCapturing(id, true);
+      const previous = captureChainRef.current;
+      const run = previous
+        ? previous.then(() => shootLiveRegion(id, seq))
+        : shootLiveRegion(id, seq);
+      const tail = run.catch(() => {});
+      captureChainRef.current = tail;
+      void tail.then(() => {
+        if (captureChainRef.current === tail) captureChainRef.current = null;
+      });
+    },
+    [shootLiveRegion],
+  );
+
+  /** A drag ended on the page: the region joins the note at the caret, or
+   * opens a note, and is screenshotted. */
+  const createRegion = useCallback(
+    (viewportRect: AnnotateRect, scroll: AnnotatePoint, colorIndex: number) => {
+      if (!annotatingRef.current) return;
+      const pageKeyNow = annotatePageKey(optionsRef.current.pageUrl);
+      if (!pageKeyNow) return;
+      const item: AnnotateRegionItem = {
+        kind: "region",
+        id: annotateId("region"),
+        colorIndex,
+        rect: regionDocumentRect(viewportRect, scroll),
+        href: pageKeyNow,
+      };
+      pageScroll.set(scroll);
+      commitRegions([
+        ...regionsRef.current,
+        { id: item.id, colorIndex, rect: item.rect },
+      ]);
+      setActiveRegionId(item.id);
+      setRegionCapturing(item.id, true);
+      const current = noteRef.current;
+      if (current) {
+        if (current.baseItems.length + pickItemsRef.current.length >= ANNOTATE_NOTE_ITEMS_MAX) {
+          commitRegions(regionsRef.current.filter((region) => region.id !== item.id));
+          forgetRegionMedia(item.id);
+          return;
+        }
+        if (!current.open) openAfterCaptureRef.current.add(item.id);
+        commitNote({ ...current, baseItems: [...current.baseItems, item] });
+        editorRef.current?.insertItem(item.id);
+      } else {
+        openAfterCaptureRef.current.add(item.id);
+        openNewNote([item], viewportRect, { ownItems: [item], open: false });
+      }
+      captureLiveRegion(item.id);
+    },
+    [pageScroll, commitRegions, commitNote, openNewNote, captureLiveRegion],
+  );
+
+  const onRegionDrag = useCallback(
+    (drag: PickerRegionDrag) => {
+      if (!annotatingRef.current) return;
+      if (drag.phase === "cancel") {
+        regionDrag.set(null);
+        return;
+      }
+      const colorIndex = regionDrag.get()?.colorIndex ?? nextAnnotateColorIndex(usedColors());
+      if (drag.phase === "move") {
+        regionDrag.set({ rect: drag.rect, colorIndex });
+        return;
+      }
+      regionDrag.set(null);
+      createRegion(drag.rect, drag.scroll, colorIndex);
+    },
+    [regionDrag, usedColors, createRegion],
+  );
+
+  const onPageScroll = useCallback(
+    (scroll: AnnotatePoint) => pageScroll.set(scroll),
+    [pageScroll],
+  );
+
+  const startRegionMove = useCallback((id: string) => {
+    setActiveRegionId(id);
+    setRegionMoving(true);
+  }, []);
+  const cancelRegionMove = useCallback(() => setRegionMoving(false), []);
+
+  /** A region let go at a new spot (viewport px): its drawings came along;
+   * the screenshot is retaken there and the note comes back under it. */
+  const moveRegion = useCallback(
+    (id: string, viewportRect: AnnotateRect) => {
+      setRegionMoving(false);
+      const live = regionsRef.current.find((region) => region.id === id);
+      if (!live) return;
+      const rect = regionDocumentRect(viewportRect, pageScroll.get());
+      if (rect.x === live.rect.x && rect.y === live.rect.y) return;
+      commitRegions(
+        regionsRef.current.map((region) => (region.id === id ? { ...region, rect } : region)),
+      );
+      patchNoteItem(id, (item) => ({ ...item, rect }));
+      const current = noteRef.current;
+      if (current) commitNote({ ...current, anchor: viewportRect });
+      captureLiveRegion(id);
+    },
+    [pageScroll, commitRegions, patchNoteItem, commitNote, captureLiveRegion],
+  );
+
+  const addMark = useCallback((id: string, mark: AnnotateMark) => {
+    addRegionMark(id, mark);
+    setActiveRegionId(id);
+  }, []);
+
+  /** The region undo acts on: the one last drawn on, moved or made. */
+  const undoRegionId =
+    activeRegionId && regions.some((region) => region.id === activeRegionId)
+      ? activeRegionId
+      : (regions[regions.length - 1]?.id ?? null);
+  const undoRegionIdRef = useRef(undoRegionId);
+  undoRegionIdRef.current = undoRegionId;
+  const undoMark = useCallback((): boolean => {
+    const id = undoRegionIdRef.current;
+    return id ? undoRegionMark(id) : false;
+  }, []);
+  const canUndo = useStore(useRegionMediaStore, (state) =>
+    undoRegionId ? (state.byId[undoRegionId]?.marks.length ?? 0) > 0 : false,
+  );
+
+  /** Tools toggle: the lit tool again gives the hand back. */
+  const toggleTool = useCallback((next: AnnotateTool) => {
+    setTool((current) => (current === next ? null : next));
+  }, []);
+  useEffect(() => {
+    if (regions.length === 0) setTool(null);
+  }, [regions.length]);
+
+  const onRegionKey = useCallback(
+    (key: PickerRegionKey) => {
+      if (regionsRef.current.length === 0) return;
+      if (key === "undo") undoMark();
+      else toggleTool(key);
+    },
+    [undoMark, toggleTool],
+  );
+
+  /** Esc's second step for regions: they leave the page. One the note's
+   * words already use stays in it as its screenshot; the rest go. */
+  const clearRegions = useCallback((): boolean => {
+    const live = regionsRef.current;
+    if (live.length === 0) return false;
+    detachRegions();
+    const current = noteRef.current;
+    if (!current) return true;
+    const segments = segmentsOf(current);
+    const hasText = segmentsHaveText(segments);
+    const pilled = new Set(segmentItemIds(segments));
+    const dropped = live
+      .filter((region) => !hasText || !pilled.has(region.id))
+      .map((region) => region.id);
+    for (const id of dropped) {
+      editorRef.current?.removeItem(id);
+      forgetRegionMedia(id);
+    }
+    if (dropped.length > 0) {
+      commitNote({
+        ...current,
+        segments: editorRef.current ? segmentsOf(current) : current.segments.filter(
+          (segment) => segment.type !== "item" || !dropped.includes(segment.itemId),
+        ),
+        baseItems: current.baseItems.filter((item) => !dropped.includes(item.id)),
+      });
+    }
+    return true;
+  }, [detachRegions, segmentsOf, commitNote]);
+
+  const onRegionsEscape = useCallback(() => {
+    if (!clearRegions()) return;
+    const current = noteRef.current;
+    if (current?.mode === "new" && webviewRef.current.selectedElements.length === 0) {
+      stashNote(current, []);
+    }
+  }, [clearRegions, stashNote]);
+
+  // The page's picks skip the note's region colours; Esc and the tool keys
+  // reach the regions while any is drawn.
+  const setPageRegions = webview.setRegions;
+  const noteRegionColors = useMemo(
+    () => (note?.baseItems ?? []).filter(isRegion).map((item) => item.colorIndex),
+    [note?.baseItems],
+  );
+  useEffect(() => {
+    setPageRegions(annotating ? regions.length : 0, annotating ? noteRegionColors : []);
+  }, [annotating, regions.length, noteRegionColors, setPageRegions]);
+
   // ── The note's actions ───────────────────────────────────
+  const submitQueuedRef = useRef(false);
   const finishNote = useCallback(() => {
-    setNote(null);
+    submitQueuedRef.current = false;
+    detachRegions();
+    commitNote(null);
     setNoteHasText(false);
     webviewRef.current.clearSelectedElements();
-  }, []);
+  }, [detachRegions, commitNote]);
 
   const noteItems = useMemo(
     () => mergeItems(note?.baseItems ?? [], pickItems),
@@ -451,6 +863,13 @@ export function useAnnotateSession({
     if (!current) return;
     const segments = segmentsOf(current);
     if (!segmentsHaveText(segments)) return;
+    // ↵ right after a drag or a move: the note goes once its region's
+    // screenshot is in, so the picture that is sent is the one shown.
+    if (current.baseItems.some((item) => isRegion(item) && regionMedia(item.id)?.capturing)) {
+      submitQueuedRef.current = true;
+      return;
+    }
+    submitQueuedRef.current = false;
     const { scope: currentScope } = optionsRef.current;
     const items = mergeItems(current.baseItems, pickItemsRef.current);
     if (current.mode === "edit" && current.noteId) {
@@ -477,6 +896,7 @@ export function useAnnotateSession({
       notes: [{ pageUrl: current.pageUrl, segments, items }],
       activeChatId,
       screenshotOf: annotateScreenshot,
+      regionPictureOf: annotateRegionPictureOf,
     });
     if (!staged.ok) {
       showCard(
@@ -498,6 +918,14 @@ export function useAnnotateSession({
       } }],
     });
   }, [segmentsOf, multiEdit, finishNote, showCard, openChat]);
+  const anyRegionCapturing = useStore(useRegionMediaStore, (state) =>
+    Object.values(state.byId).some((media) => media.capturing),
+  );
+  useEffect(() => {
+    if (anyRegionCapturing || !submitQueuedRef.current) return;
+    submitQueuedRef.current = false;
+    submitNote();
+  }, [anyRegionCapturing, submitNote]);
 
   const deleteNote = useCallback(() => {
     const current = noteRef.current;
@@ -524,29 +952,50 @@ export function useAnnotateSession({
       .filter((index) => index !== -1)
       .sort((a, b) => b - a);
     for (const index of indexes) webviewRef.current.removeSelectedElementAt(index);
+    // A Region pill deleted takes its box and drawings with it.
+    const regionIds = itemIds.filter((id) =>
+      current?.baseItems.some((item) => item.id === id && isRegion(item)),
+    );
+    if (regionIds.length > 0) {
+      if (regionsRef.current.some((region) => regionIds.includes(region.id))) {
+        commitRegions(regionsRef.current.filter((region) => !regionIds.includes(region.id)));
+      }
+      for (const id of regionIds) {
+        openAfterCaptureRef.current.delete(id);
+        captureSeqRef.current.delete(id);
+        forgetRegionMedia(id);
+      }
+    }
     if (current && current.baseItems.some((item) => itemIds.includes(item.id))) {
-      setNote({
+      commitNote({
         ...current,
         baseItems: current.baseItems.filter((item) => !itemIds.includes(item.id)),
       });
     }
-  }, []);
+  }, [commitRegions, commitNote]);
 
   const onLightItem = useCallback((itemId: string | null) => {
     const index = itemId ? pickIdsRef.current.indexOf(itemId) : -1;
     webviewRef.current.lightPick(index === -1 ? null : index);
+    setLitRegionId(
+      itemId && regionsRef.current.some((region) => region.id === itemId) ? itemId : null,
+    );
   }, []);
 
-  // ── Esc: note, then picks, then the mode ─────────────────
+  // ── Esc: note, then picks and regions, then the mode ─────
   const escape = useCallback(() => {
     const current = noteRef.current;
     if (current?.open) {
       if (current.mode === "edit") finishNote();
-      else setNote({ ...current, open: false, segments: segmentsOf(current) });
+      else commitNote({ ...current, open: false, segments: segmentsOf(current) });
       return;
     }
-    if (webviewRef.current.selectedElements.length > 0) {
-      webviewRef.current.clearSelectedElements();
+    const hadPicks = webviewRef.current.selectedElements.length > 0;
+    if (hadPicks || regionsRef.current.length > 0) {
+      clearRegions();
+      // Clearing picks sets the note aside once the page reports none.
+      if (hadPicks) webviewRef.current.clearSelectedElements();
+      else if (noteRef.current?.mode === "new") stashNote(noteRef.current, []);
       return;
     }
     if (current) {
@@ -554,7 +1003,7 @@ export function useAnnotateSession({
       return;
     }
     webviewRef.current.setDesignMode(false);
-  }, [finishNote, stashNote, segmentsOf]);
+  }, [finishNote, stashNote, segmentsOf, commitNote, clearRegions]);
 
   // ── Send and clear ───────────────────────────────────────
   const sendNotes = useCallback(() => {
@@ -576,6 +1025,7 @@ export function useAnnotateSession({
       notes: forChat,
       activeChatId,
       screenshotOf: annotateScreenshot,
+      regionPictureOf: annotateRegionPictureOf,
     });
     if (!staged.ok) {
       showCard(
@@ -641,9 +1091,20 @@ export function useAnnotateSession({
   useEffect(() => {
     if (!active || !annotating) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      const action = annotateKeyDownAction(event, optionsRef.current.tabFrame());
+      const action = annotateKeyDownAction(event, optionsRef.current.tabFrame(), {
+        regions: regionsRef.current.length > 0,
+      });
       if (!action) return;
+      if (action.type === "undo") {
+        // With nothing to take back, ⌘Z stays with the app.
+        if (undoMark()) event.preventDefault();
+        return;
+      }
       event.preventDefault();
+      if (action.type === "tool") {
+        toggleTool(action.tool);
+        return;
+      }
       if (action.type === "move") {
         webviewRef.current.movePick(action.direction, action.add);
         return;
@@ -665,7 +1126,7 @@ export function useAnnotateSession({
       window.removeEventListener("blur", releaseChromeSpace);
       releaseChromeSpace();
     };
-  }, [active, annotating, releaseChromeSpace]);
+  }, [active, annotating, releaseChromeSpace, undoMark, toggleTool]);
 
   const anchor = useMemo<AnnotateRect | null>(() => {
     if (!note) return null;
@@ -705,7 +1166,31 @@ export function useAnnotateSession({
     clearNotes,
     openListedNote,
     highlightPin: webview.highlightPin,
+    regions,
+    regionDrag,
+    pageScroll,
+    tool,
+    toggleTool,
+    undoMark,
+    canUndo,
+    regionMoving,
+    litRegionId,
+    capturing: capturing > 0,
+    startRegionMove,
+    cancelRegionMove,
+    moveRegion,
+    addMark,
+    onRegionDrag,
+    onPageScroll,
+    onRegionsEscape,
+    onRegionKey,
   };
 }
 
 export type AnnotateSession = ReturnType<typeof useAnnotateSession>;
+
+/** The page's region messages, which the Browser tab hands to the session. */
+export type AnnotateRegionHandlers = Pick<
+  AnnotateSession,
+  "onRegionDrag" | "onPageScroll" | "onRegionsEscape" | "onRegionKey"
+>;

@@ -18,23 +18,33 @@ import type { ForkSnapshotPayload } from "./variant-types";
 import { sanitizeForkBehavior } from "./fork-behavior-policy";
 import {
   capturePickerSelection,
+  captureRegionShot,
   reusePickerScreenshots,
+  type FrameCaptureShot,
 } from "./picker-capture";
 import {
-  computePickerCaptureRegion,
+  computePickerCaptureBox,
   createPickerRateLimiter,
   createPickerToggleGate,
   isLocalDevelopmentPickerOrigin,
   isPickerPageUrl,
   isPickerSenderOrigin,
+  pickerPageKeyAllowed,
   sanitizePickerBatch,
+  sanitizePickerCaptureReady,
   sanitizePickerPicks,
   sanitizePickerPinEvent,
   sanitizePickerPinRect,
   sanitizePickerPinsStatus,
+  sanitizePickerRegionDrag,
+  sanitizePickerRegionKey,
+  sanitizePickerScroll,
   sanitizePickerSelection,
   sanitizePickerSpaceHeld,
   type PickerCaptureRect,
+  type PickerRegionDrag,
+  type PickerRegionElement,
+  type PickerRegionKey,
   type PickerViewport,
 } from "./picker-message-guard";
 import {
@@ -161,7 +171,27 @@ interface UseIframeWebviewOptions {
   onPinEvent?: (event: AnnotatePinEvent) => void;
   /** Which pins the page can find. */
   onPinsStatus?: (pins: Array<{ id: string; found: boolean }>) => void;
+  /** A drag on the page drawing a region box, or its end. */
+  onRegionDrag?: (drag: PickerRegionDrag) => void;
+  /** The page scrolled (Annotate draws regions in page coordinates). */
+  onPageScroll?: (scroll: { x: number; y: number }) => void;
+  /** Escape in the page with regions drawn on it. */
+  onRegionsEscape?: () => void;
+  /** A drawing tool's key, or ⌘Z, pressed in the page. */
+  onRegionKey?: (key: PickerRegionKey) => void;
 }
+
+/** A region screenshot: the picture of the part that was on screen, that part
+ *  in iframe-viewport CSS px, and the elements the page found under it. */
+export interface RegionCaptureResult {
+  screenshot?: string;
+  box?: PickerCaptureRect;
+  /** Null when the page did not answer; keep what was known. */
+  elements: PickerRegionElement[] | null;
+}
+
+/** How long a region capture waits for the page to hide its overlays. */
+export const REGION_CAPTURE_READY_MS = 400;
 
 /** Why the pick list last changed: the page's own `picks-changed` reasons,
  *  or a selection message, or the parent's own removal. */
@@ -256,6 +286,12 @@ export interface UseIframeWebviewResult {
   /** The pins this page should draw; kept and redrawn after each load. */
   setPins: (pins: readonly AnnotatePinSpec[]) => void;
   highlightPin: (id: string | null) => void;
+  /** How many regions Annotate draws on this page, and the colours its note's
+   *  regions take; kept and resent after each load. */
+  setRegions: (live: number, colors: readonly number[]) => void;
+  /** Screenshot a region (iframe-viewport CSS px) with the page's own Zeros
+   *  overlays hidden. Null when the page changed or Annotate ended meanwhile. */
+  captureRegion: (rect: PickerCaptureRect) => Promise<RegionCaptureResult | null>;
   /** Ask the in-iframe picker to capture HTML+CSS for a selected element. */
   lastForkError: string | null;
   requestForkSnapshot: (
@@ -343,6 +379,14 @@ export function useIframeWebview(
   onPinEventRef.current = opts.onPinEvent;
   const onPinsStatusRef = useRef(opts.onPinsStatus);
   onPinsStatusRef.current = opts.onPinsStatus;
+  const onRegionDragRef = useRef(opts.onRegionDrag);
+  onRegionDragRef.current = opts.onRegionDrag;
+  const onPageScrollRef = useRef(opts.onPageScroll);
+  onPageScrollRef.current = opts.onPageScroll;
+  const onRegionsEscapeRef = useRef(opts.onRegionsEscape);
+  onRegionsEscapeRef.current = opts.onRegionsEscape;
+  const onRegionKeyRef = useRef(opts.onRegionKey);
+  onRegionKeyRef.current = opts.onRegionKey;
 
   // Typed nullable so the callback ref (setIframeNode) can assign
   // `ref.current` — an object ref initialized with null is otherwise
@@ -914,6 +958,10 @@ export function useIframeWebview(
   });
   const [pageSpaceHeld, setPageSpaceHeld] = useState(false);
   const pinsRef = useRef<readonly AnnotatePinSpec[]>([]);
+  const regionsRef = useRef<{ live: number; colors: readonly number[] }>({ live: 0, colors: [] });
+  const pendingCapturesRef = useRef(
+    new Map<string, (elements: PickerRegionElement[] | null) => void>(),
+  );
   const [altClickedElement, setAltClickedElement] =
     useState<SelectedElement | null>(null);
   const [forkPending, setForkPending] = useState(false);
@@ -964,6 +1012,8 @@ export function useIframeWebview(
       const resolve = forkResolverRef.current;
       forkResolverRef.current = null;
       if (resolve) resolve({ snapshot: null, error: "cancelled" });
+      for (const settle of pendingCapturesRef.current.values()) settle(null);
+      pendingCapturesRef.current.clear();
     },
     [],
   );
@@ -1014,6 +1064,9 @@ export function useIframeWebview(
     postToPicker("activate");
     if (pinsRef.current.length > 0)
       postToPicker("set-pins", { pins: pinsRef.current });
+    const regions = regionsRef.current;
+    if (regions.live > 0 || regions.colors.length > 0)
+      postToPicker("set-regions", { live: regions.live, colors: regions.colors });
   }, [postToPicker]);
 
   // The handler refs are reassigned every render, so the stable listeners below
@@ -1108,17 +1161,20 @@ export function useIframeWebview(
    *  so spillover (element scrolled partly off-screen) doesn't
    *  blow up capturePage. Main clamps again to the named iframe's
    *  on-screen bounds, because the rect is page-controlled. */
-  const captureElementScreenshot = useCallback(
-    async (rect: SelectedElement["rect"]): Promise<string | undefined> => {
-      if (!isElectron() || !frameName) return undefined;
+  const captureFrameRect = useCallback(
+    async (
+      rect: SelectedElement["rect"],
+      fit: boolean,
+    ): Promise<FrameCaptureShot<PickerCaptureRect>> => {
+      if (!isElectron() || !frameName) return {};
       const iframe = ref.current;
       if (!iframe || !iframe.isConnected || iframe.closest("[inert]"))
-        return undefined;
+        return {};
       if (
         typeof iframe.checkVisibility === "function" &&
         !iframe.checkVisibility({ opacityProperty: true, visibilityProperty: true })
       )
-        return undefined;
+        return {};
       const ifr = iframe.getBoundingClientRect();
       // Canvas frames can be panned beyond an overflow-hidden ancestor. Clamp
       // to every clipping ancestor as well as the iframe itself so capturePage
@@ -1143,27 +1199,40 @@ export function useIframeWebview(
         }
         ancestor = ancestor.parentElement;
       }
-      const region = computePickerCaptureRegion({
+      const region = computePickerCaptureBox({
         frame: ifr,
         layout: { width: iframe.offsetWidth, height: iframe.offsetHeight },
         element: rect,
         window: { width: window.innerWidth, height: window.innerHeight },
         clips,
       });
-      if (!region) return undefined;
+      if (!region) return {};
       try {
-        const res = await nativeInvoke<{ ok: boolean; dataUrl?: string }>(
+        const res = await nativeInvoke<{ ok: boolean; dataUrl?: string; error?: string }>(
           "iframe-picker:capture-region",
-          { frameName, ...region },
+          { frameName, ...region.window, ...(fit ? { fit: true } : {}) },
         );
-        return res.ok && typeof res.dataUrl === "string"
-          ? res.dataUrl
-          : undefined;
+        if (res.ok && typeof res.dataUrl === "string")
+          return { dataUrl: res.dataUrl, box: region.viewport };
+        return typeof res.error === "string" ? { error: res.error } : {};
       } catch {
-        return undefined;
+        return {};
       }
     },
     [frameName],
+  );
+
+  /** Capture a screenshot of the picked element via main process.
+   *  Element rect comes from the picker in iframe-viewport CSS
+   *  coords; we translate to main-window CSS coords by adding the
+   *  iframe's bounding rect, then clamp to the visible iframe area
+   *  so spillover (element scrolled partly off-screen) doesn't
+   *  blow up capturePage. Main clamps again to the named iframe's
+   *  on-screen bounds, because the rect is page-controlled. */
+  const captureElementScreenshot = useCallback(
+    async (rect: SelectedElement["rect"]): Promise<string | undefined> =>
+      (await captureFrameRect(rect, false)).dataUrl,
+    [captureFrameRect],
   );
 
   /** Unscaled iframe viewport size used to clamp page-reported geometry. */
@@ -1252,6 +1321,54 @@ export function useIframeWebview(
           id,
           rect: id === null ? null : sanitizePickerPinRect(msg, pickerViewport()),
         });
+        return;
+      }
+      if (op === "region-drag") {
+        if (!designModeActiveRef.current || !tabActiveRef.current) return;
+        const drag = sanitizePickerRegionDrag(msg, pickerViewport());
+        if (!drag) return;
+        // An end starts a screenshot, so it is limited like a selection.
+        if (drag.phase === "end" && !selectionLimiterRef.current(performance.now())) {
+          onRegionDragRef.current?.({ ...drag, phase: "cancel" });
+          return;
+        }
+        onRegionDragRef.current?.(drag);
+        return;
+      }
+      if (op === "page-scroll") {
+        if (!designModeActiveRef.current) return;
+        const scroll = sanitizePickerScroll(msg);
+        if (scroll) onPageScrollRef.current?.(scroll);
+        return;
+      }
+      if (op === "capture-ready") {
+        const ready = sanitizePickerCaptureReady(msg, (id) =>
+          pendingCapturesRef.current.has(id),
+        );
+        if (!ready) return;
+        const settle = pendingCapturesRef.current.get(ready.requestId);
+        pendingCapturesRef.current.delete(ready.requestId);
+        settle?.(ready.elements);
+        return;
+      }
+      if (op === "regions-escape" || op === "region-key") {
+        if (
+          !designModeActiveRef.current ||
+          !pickerPageKeyAllowed({
+            tabActive: tabActiveRef.current,
+            windowFocused: document.hasFocus(),
+            frameFocused: document.activeElement === iframe,
+          })
+        )
+          return;
+      }
+      if (op === "regions-escape") {
+        onRegionsEscapeRef.current?.();
+        return;
+      }
+      if (op === "region-key") {
+        const key = sanitizePickerRegionKey(msg);
+        if (key) onRegionKeyRef.current?.(key);
         return;
       }
       if (op === "pins-status") {
@@ -1503,6 +1620,61 @@ export function useIframeWebview(
     [postToPicker],
   );
 
+  const setRegions = useCallback(
+    (live: number, colors: readonly number[]) => {
+      const previous = regionsRef.current;
+      if (
+        previous.live === live &&
+        previous.colors.length === colors.length &&
+        previous.colors.every((color, index) => color === colors[index])
+      )
+        return;
+      regionsRef.current = { live, colors: [...colors] };
+      if (designModeActiveRef.current)
+        postToPicker("set-regions", { live, colors: regionsRef.current.colors });
+    },
+    [postToPicker],
+  );
+
+  const captureRegion = useCallback(
+    async (rect: PickerCaptureRect): Promise<RegionCaptureResult | null> => {
+      if (!designModeActiveRef.current) return null;
+      const generation = documentGenerationRef.current;
+      const requestId = `capture-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const ready = new Promise<PickerRegionElement[] | null>((resolve) => {
+        pendingCapturesRef.current.set(requestId, resolve);
+        setTimeout(() => {
+          if (pendingCapturesRef.current.delete(requestId)) resolve(null);
+        }, REGION_CAPTURE_READY_MS);
+      });
+      postToPicker("capture-prepare", { requestId, rect });
+      // The page answers after its overlays are off screen; this window's own
+      // layer over the page needs its frames too.
+      const [elements] = await Promise.all([ready, afterFrames(2)]);
+      const current = () =>
+        generation === documentGenerationRef.current && designModeActiveRef.current;
+      if (!current()) {
+        postToPicker("capture-done", { requestId });
+        return null;
+      }
+      // A retry hides the page's overlays again: the page shows them by
+      // itself a moment after a prepare that is never followed by a done.
+      const shot = await captureRegionShot(
+        () => captureFrameRect(rect, true),
+        current,
+        async (ms) => {
+          await new Promise((resolve) => setTimeout(resolve, ms));
+          postToPicker("capture-prepare", { requestId, rect });
+          await afterFrames(2);
+        },
+      );
+      postToPicker("capture-done", { requestId });
+      if (!current()) return null;
+      return { screenshot: shot.dataUrl, box: shot.box, elements };
+    },
+    [postToPicker, captureFrameRect],
+  );
+
   const clearAltClickedElement = useCallback(() => {
     selectionGenerationRef.current += 1;
     setAltClickedElement(null);
@@ -1573,5 +1745,22 @@ export function useIframeWebview(
     lightPick,
     setPins,
     highlightPin,
+    setRegions,
+    captureRegion,
   };
+}
+
+/** Resolves after `count` frames, or soon anyway where frames are paused. */
+function afterFrames(count: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 250);
+    const step = (left: number) => {
+      if (left <= 0 || typeof requestAnimationFrame !== "function") {
+        resolve();
+        return;
+      }
+      requestAnimationFrame(() => step(left - 1));
+    };
+    step(count);
+  });
 }

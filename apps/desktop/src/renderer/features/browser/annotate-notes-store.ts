@@ -20,8 +20,10 @@ import {
   type AnnotateItem,
   type AnnotateNote,
   type AnnotateRect,
+  type AnnotateRegionElement,
   type AnnotateSegment,
 } from "./annotate-model";
+import { PICKER_REGION_ELEMENTS_MAX as REGION_ELEMENTS_MAX } from "./picker-message-guard";
 
 export const ANNOTATE_STORAGE_KEY = "zeros:browser-annotate:v1";
 export const ANNOTATE_NOTES_MAX = 100;
@@ -73,6 +75,25 @@ function rect(value: unknown): AnnotateRect | null {
   return { x: r.x, y: r.y, width: r.width, height: r.height };
 }
 
+/** A region's elements; malformed entries are dropped, the list is bounded. */
+function regionElements(value: unknown): AnnotateRegionElement[] {
+  if (!Array.isArray(value)) return [];
+  const out: AnnotateRegionElement[] = [];
+  for (const raw of value.slice(0, REGION_ELEMENTS_MAX)) {
+    if (!raw || typeof raw !== "object") continue;
+    const entry = raw as Record<string, unknown>;
+    if (!str(entry.selector) || !entry.selector || !str(entry.tag, 128) || !entry.tag) continue;
+    out.push({
+      selector: entry.selector,
+      tag: entry.tag,
+      componentName: str(entry.componentName, 512) && entry.componentName ? entry.componentName : null,
+      text: str(entry.text, 512) ? entry.text : "",
+      hasShadowRoot: entry.hasShadowRoot === true,
+    });
+  }
+  return out;
+}
+
 function item(value: unknown): AnnotateItem | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
@@ -81,7 +102,15 @@ function item(value: unknown): AnnotateItem | null {
   if (!box) return null;
   const colorIndex = annotateColorIndex(num(raw.colorIndex) ? raw.colorIndex : 0);
   if (raw.kind === "region") {
-    return { kind: "region", id: raw.id, colorIndex, rect: box, href: raw.href };
+    const elements = regionElements(raw.elements);
+    return {
+      kind: "region",
+      id: raw.id,
+      colorIndex,
+      rect: box,
+      href: raw.href,
+      ...(elements.length > 0 ? { elements } : {}),
+    };
   }
   if (raw.kind !== "element") return null;
   if (!str(raw.selector) || !raw.selector || !str(raw.tag, 128) || !raw.tag) return null;

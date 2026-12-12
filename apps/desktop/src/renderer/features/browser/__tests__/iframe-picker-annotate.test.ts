@@ -268,7 +268,7 @@ describe("Annotate picking: click and ⇧ click", () => {
     expect(new Set(colours.slice(0, 8)).size).toBe(8);
   });
 
-  it("counts a drag under 8px as a click and ignores a longer drag", async () => {
+  it("counts a drag under 8px as a click and makes a longer one a region, not a pick", async () => {
     const input = $("input");
     click(input, {}, { x: 51 + 7, y: 141 });
     expect(lastSent("single-selected").payload).toMatchObject({ tag: "input" });
@@ -277,6 +277,7 @@ describe("Annotate picking: click and ⇧ click", () => {
     await flush();
     expect(sent("single-selected")).toHaveLength(0);
     expect(sent("picks-changed")).toHaveLength(0);
+    expect(lastSent("region-drag")).toMatchObject({ phase: "end", rect: { x: 51, y: 201, width: 40, height: 30 } });
   });
 
   it("downgrades ⌥ click off loopback to a reviewed pick", async () => {
@@ -770,5 +771,186 @@ describe("Annotate on hostile or busy pages", () => {
     }
     expect(seen).toEqual([]);
     expect(lastSent("pin-click").id).toBe("n1");
+  });
+});
+
+function hostStyle(name: string): string {
+  return (overlayRoot?.host as HTMLElement | undefined)?.style.getPropertyValue(name) ?? "";
+}
+
+function press(el: Element, from: { x: number; y: number }, to: { x: number; y: number }, release = true) {
+  mouse("mousedown", el, from.x, from.y);
+  mouse("mousemove", el, to.x, to.y, { buttons: 1 });
+  if (release) mouse("mouseup", el, to.x, to.y);
+}
+
+describe("Annotate regions", () => {
+  it("draws a region with a drag and posts its box while it grows", async () => {
+    mouse("mousedown", $("form"), 60, 110);
+    mouse("mousemove", $("form"), 64, 113, { buttons: 1 });
+    expect(sent("region-drag")).toHaveLength(0);
+    mouse("mousemove", $("form"), 200, 250, { buttons: 1 });
+    expect(lastSent("region-drag")).toMatchObject({
+      phase: "move",
+      rect: { x: 60, y: 110, width: 140, height: 140 },
+      scroll: { x: 0, y: 0 },
+    });
+    mouse("mousemove", $("form"), 220, 260, { buttons: 1 });
+    await flush();
+    expect(lastSent("region-drag")).toMatchObject({ phase: "move", rect: { width: 160, height: 150 } });
+    mouse("mouseup", $("form"), 210, 270);
+    expect(lastSent("region-drag")).toMatchObject({
+      phase: "end",
+      rect: { x: 60, y: 110, width: 150, height: 160 },
+    });
+    expect(sent("picks-changed")).toHaveLength(0);
+    // The hover box hides while the region is drawn.
+    expect(visibleLayers("3")).toHaveLength(0);
+  });
+
+  it("keeps the page from seeing a drag's moves", async () => {
+    const seen: string[] = [];
+    for (const type of ["mousemove", "pointermove"]) {
+      document.addEventListener(type, () => seen.push(type), true);
+    }
+    mouse("mousemove", $("form"), 60, 110);
+    expect(seen).toEqual(["mousemove"]);
+    seen.length = 0;
+    mouse("mousedown", $("form"), 60, 110);
+    mouse("pointermove", $("form"), 90, 140, { buttons: 1 });
+    mouse("mousemove", $("form"), 90, 140, { buttons: 1 });
+    mouse("mouseup", $("form"), 90, 140);
+    expect(seen).toEqual([]);
+  });
+
+  it("stops a region at the viewport edge", () => {
+    press($("ul"), { x: 900, y: 600 }, { x: 4000, y: 3000 });
+    expect(lastSent("region-drag")).toMatchObject({
+      phase: "end",
+      rect: { x: 900, y: 600, width: window.innerWidth - 900, height: window.innerHeight - 600 },
+    });
+  });
+
+  it("makes no region from a drag thinner than 8px", () => {
+    press($("form"), { x: 60, y: 110 }, { x: 260, y: 114 });
+    expect(lastSent("region-drag").phase).toBe("cancel");
+    expect(sent("single-selected")).toHaveLength(0);
+  });
+
+  it("finishes a drag released outside the page on the next move", () => {
+    mouse("mousedown", $("form"), 60, 110);
+    mouse("mousemove", $("form"), 120, 160, { buttons: 1 });
+    mouse("mousemove", $("form"), 130, 170, { buttons: 0 });
+    expect(lastSent("region-drag")).toMatchObject({ phase: "end", rect: { width: 70, height: 60 } });
+  });
+
+  it("drags a region from a frame's shield, which still picks nothing", async () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    setRect(frame, 100, 320, 300, 150);
+    await flush();
+    const [shield] = visibleLayers("1");
+    press(shield, { x: 150, y: 350 }, { x: 250, y: 420 });
+    expect(lastSent("region-drag")).toMatchObject({ phase: "end", rect: { x: 150, y: 350, width: 100, height: 70 } });
+    parent.postMessage.mockClear();
+    mouse("mousedown", shield, 150, 350);
+    mouse("mouseup", shield, 150, 350);
+    expect(sent("single-selected")).toHaveLength(0);
+    expect(sent("region-drag")).toHaveLength(0);
+  });
+
+  it("leaves a press on a pin to the pin", async () => {
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector: "form#login", tag: "form", text: "" }] }] });
+    await flush();
+    const [pin] = visibleLayers("6");
+    press(pin, { x: 30, y: 90 }, { x: 200, y: 260 });
+    expect(sent("region-drag")).toHaveLength(0);
+  });
+
+  it("drops a drag in progress with Space or Escape, keeping the picks", async () => {
+    click($("input"));
+    await flush();
+    press($("form"), { x: 60, y: 110 }, { x: 200, y: 250 }, false);
+    key("keydown", "Escape");
+    expect(lastSent("region-drag").phase).toBe("cancel");
+    expect(lastPicks()).toHaveLength(1);
+    mouse("mouseup", $("form"), 200, 250);
+    expect(lastSent("region-drag").phase).toBe("cancel");
+    press($("form"), { x: 60, y: 110 }, { x: 200, y: 250 }, false);
+    key("keydown", " ");
+    expect(lastSent("region-drag").phase).toBe("cancel");
+    key("keyup", " ");
+  });
+
+  it("hands Escape to the parent's regions with the picks, then leaves the mode", () => {
+    fromParent("set-regions", { live: 1, colors: [1] });
+    key("keydown", "Escape");
+    expect(sent("regions-escape")).toHaveLength(1);
+    expect(sent("exited")).toHaveLength(0);
+    fromParent("set-regions", { live: 0, colors: [] });
+    key("keydown", "Escape");
+    expect(sent("exited")).toHaveLength(1);
+  });
+
+  it("sends the tool keys and ⌘Z to the parent only while regions are drawn", () => {
+    expect(key("keydown", "p").defaultPrevented).toBe(false);
+    expect(sent("region-key")).toHaveLength(0);
+    fromParent("set-regions", { live: 2, colors: [] });
+    expect(key("keydown", "p").defaultPrevented).toBe(true);
+    key("keydown", "A");
+    key("keydown", "z", { metaKey: true });
+    key("keydown", "z", { metaKey: true, shiftKey: true });
+    key("keydown", "r", { repeat: true });
+    expect(sent("region-key").map((m) => m.key)).toEqual(["pen", "arrow", "undo"]);
+    const input = $("input") as HTMLInputElement;
+    input.focus();
+    expect(key("keydown", "p", {}, input).defaultPrevented).toBe(false);
+  });
+
+  it("gives the next pick a colour the note's regions do not hold", async () => {
+    fromParent("set-regions", { live: 1, colors: [0, 1, "x", 99] });
+    click($("input"));
+    await flush();
+    expect(lastPicks()[0].colorIndex).toBe(2);
+  });
+
+  it("hides its overlays for a capture and names the elements in the region", async () => {
+    click($("input"));
+    await flush();
+    fromParent("capture-prepare", { requestId: "cap-1", rect: { x: 35, y: 95, width: 390, height: 210 } });
+    expect(hostStyle("visibility")).toBe("hidden");
+    expect(sent("capture-ready")).toHaveLength(0);
+    await flush();
+    const ready = lastSent("capture-ready");
+    expect(ready.requestId).toBe("cap-1");
+    expect(ready.elements).toEqual([expect.objectContaining({ tag: "form", selector: expect.stringContaining("login") })]);
+    fromParent("capture-done", { requestId: "other" });
+    expect(hostStyle("visibility")).toBe("hidden");
+    fromParent("capture-done", { requestId: "cap-1" });
+    expect(hostStyle("visibility")).toBe("visible");
+  });
+
+  it("names the element around a region drawn inside it", async () => {
+    // jsdom has no hit testing.
+    Object.defineProperty(document, "elementFromPoint", { value: () => $("input"), configurable: true });
+    fromParent("capture-prepare", { requestId: "cap-2", rect: { x: 60, y: 145, width: 20, height: 20 } });
+    await flush();
+    delete (document as unknown as Record<string, unknown>).elementFromPoint;
+    expect(lastSent("capture-ready").elements).toEqual([expect.objectContaining({ tag: "input" })]);
+  });
+
+  it("shows its overlays again when the parent never finishes a capture", async () => {
+    fromParent("capture-prepare", { requestId: "cap-3", rect: { x: 0, y: 0, width: 50, height: 50 } });
+    expect(hostStyle("visibility")).toBe("hidden");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(hostStyle("visibility")).toBe("visible");
+  });
+
+  it("reports the page's scroll when it changes", async () => {
+    Object.defineProperty(window, "scrollY", { value: 300, configurable: true });
+    window.dispatchEvent(new Event("scroll"));
+    await flush();
+    expect(lastSent("page-scroll")).toMatchObject({ x: 0, y: 300 });
+    Object.defineProperty(window, "scrollY", { value: 0, configurable: true });
   });
 });

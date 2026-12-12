@@ -1,3 +1,4 @@
+import type { AnnotateTool } from "./annotate-region";
 import { browserShortcutAllowed } from "./browser-shortcuts";
 
 /** What a key pressed on the Browser tab's own chrome means while Annotate is
@@ -6,7 +7,9 @@ import { browserShortcutAllowed } from "./browser-shortcuts";
  * nothing at all), so the keys work wherever the hint says they do. */
 export type AnnotateKeyAction =
   | { type: "space"; held: boolean }
-  | { type: "move"; direction: "up" | "down"; add: boolean };
+  | { type: "move"; direction: "up" | "down"; add: boolean }
+  | { type: "tool"; tool: AnnotateTool }
+  | { type: "undo" };
 
 type AnnotateKeyEvent = Pick<
   KeyboardEvent,
@@ -17,7 +20,16 @@ type AnnotateKeyEvent = Pick<
   | "metaKey"
   | "ctrlKey"
   | "altKey"
-> & { isComposing?: boolean; keyCode?: number };
+> & { isComposing?: boolean; keyCode?: number; repeat?: boolean };
+
+/** The drawing tools' keys while a region is on the page; ⌘Z takes back the
+ * last mark. The page's picker maps the same keys. */
+export const ANNOTATE_TOOL_KEYS: Readonly<Record<string, AnnotateTool>> = {
+  p: "pen",
+  o: "ellipse",
+  r: "rect",
+  a: "arrow",
+};
 
 /** Controls that answer Space themselves: pressing Space there clicks them,
  * so it must not also hold the page. */
@@ -38,15 +50,16 @@ function onTab(target: EventTarget | null, tab: Element | null): target is Eleme
 }
 
 /** Keydown: Space holds the page, ↑/↓ move the pick and ⇧↑/⇧↓ add the
- * parent or child. Never while typing in a text field or composing with an
- * input method (D13), never with ⌘, Ctrl or ⌥ held, and never from outside
- * the Browser tab. */
+ * parent or child; with regions on the page, P O R A pick a drawing tool and
+ * ⌘Z takes back a mark. Never while typing in a text field or composing with
+ * an input method (D13), never with ⌘, Ctrl or ⌥ held (but ⌘Z), and never
+ * from outside the Browser tab. */
 export function annotateKeyDownAction(
   event: AnnotateKeyEvent,
   tab: Element | null,
+  options: { regions?: boolean } = {},
 ): AnnotateKeyAction | null {
   if (!browserShortcutAllowed(event) || event.keyCode === 229) return null;
-  if (event.metaKey || event.ctrlKey || event.altKey) return null;
   const target = event.target;
   if (!onTab(target, tab)) return null;
   const element = target instanceof Element ? target : null;
@@ -54,6 +67,24 @@ export function annotateKeyDownAction(
   if (element?.closest("[contenteditable]:not([contenteditable='false'])")) {
     return null;
   }
+  if (options.regions) {
+    const lower = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && lower === "z") {
+      return { type: "undo" };
+    }
+    const tool = ANNOTATE_TOOL_KEYS[lower];
+    if (
+      tool &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !event.repeat
+    ) {
+      return { type: "tool", tool };
+    }
+  }
+  if (event.metaKey || event.ctrlKey || event.altKey) return null;
   if (event.key === " ") {
     if (element?.closest(SPACE_CONTROLS)) return null;
     return { type: "space", held: true };

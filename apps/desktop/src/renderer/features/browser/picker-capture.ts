@@ -64,3 +64,53 @@ export async function capturePickerSelection(
   }
   return result;
 }
+
+/** What main answers a capture with: a picture, or why there is none. */
+export interface FrameCaptureShot<Box> {
+  dataUrl?: string;
+  box?: Box;
+  error?: string;
+}
+
+/** Main's refusals that pass once its one capture in flight, or its budget
+ * for the second, is through (electron/ipc/iframe-picker.ts). */
+const RETRYABLE_CAPTURE_ERRORS: ReadonlySet<string> = new Set([
+  "capture already in progress",
+  "capture budget exceeded",
+  "capture pixel budget exceeded",
+]);
+export const REGION_CAPTURE_RETRIES = 2;
+export const REGION_CAPTURE_RETRY_MS = 350;
+/** A capture that never answers gives up, so the layer that steps aside for
+ * it comes back: main's frame lookup alone may take 5 s. */
+export const REGION_CAPTURE_TIMEOUT_MS = 7_000;
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** One region screenshot: a busy or over-budget refusal is tried again a
+ * little later (a region retaken right after another would otherwise lose
+ * its picture), and a capture that never answers ends as none. */
+export async function captureRegionShot<Box>(
+  shoot: () => Promise<FrameCaptureShot<Box>>,
+  current: () => boolean,
+  wait: (ms: number) => Promise<void> = delay,
+): Promise<FrameCaptureShot<Box>> {
+  for (let attempt = 0; ; attempt += 1) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const shot = await Promise.race([
+      shoot(),
+      new Promise<FrameCaptureShot<Box>>((resolve) => {
+        timer = setTimeout(() => resolve({ error: "capture timed out" }), REGION_CAPTURE_TIMEOUT_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    if (
+      shot.dataUrl ||
+      attempt >= REGION_CAPTURE_RETRIES ||
+      !shot.error ||
+      !RETRYABLE_CAPTURE_ERRORS.has(shot.error)
+    )
+      return shot;
+    await wait(REGION_CAPTURE_RETRY_MS);
+    if (!current()) return shot;
+  }
+}

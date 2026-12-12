@@ -29,7 +29,8 @@ export interface IconButtonProps extends Omit<
    * emphasised glyph alone, for a toggle whose open panel already shows it. */
   pressedTone?: "toggle" | "tool" | "quiet";
   /** `accent` for buttons on an accent-bg row (Annotate mode's toolbar):
-   * accent-on-bg glyphs, the accent hover fill. */
+   * accent-on-bg glyphs, the accent hover fill, and the filled accent button
+   * for a pressed tool (a drawing tool that is on). */
   tone?: "default" | "accent";
   pressFeedback?: boolean;
   asChild?: boolean;
@@ -62,7 +63,7 @@ const PRESSED_CLASSES = {
 const TONE_CLASSES = {
   default: "",
   accent:
-    "text-accent-on-bg hover:bg-accent-bg-hover hover:text-accent-on-bg data-[state=open]:bg-accent-bg-hover data-[state=open]:text-accent-on-bg",
+    "text-accent-on-bg hover:bg-accent-bg-hover hover:text-accent-on-bg data-[state=open]:bg-accent-bg-hover data-[state=open]:text-accent-on-bg aria-pressed:bg-accent-button-bg aria-pressed:text-accent-fg aria-pressed:hover:bg-accent-button-hover aria-pressed:hover:text-accent-fg",
 } as const;
 
 /** Icon-only action with a required accessible name. asChild preserves link

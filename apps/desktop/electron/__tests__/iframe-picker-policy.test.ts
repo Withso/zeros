@@ -2,7 +2,11 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  CAPTURE_FIT_PIXELS_MAX,
+  CAPTURE_OUTPUT_PIXELS_MAX,
   browserFrameBoundsScript,
+  captureFitScale,
+  captureFitSize,
   clampCaptureRegion,
   isBrowserFrameName,
   parseCaptureRegionArgs,
@@ -79,6 +83,32 @@ describe("capture-region validation", () => {
     ]) {
       expect(parseCaptureRegionArgs(bad)).toBeNull();
     }
+  });
+
+  it("asks for a scaled capture only with fit set to true", () => {
+    const args = { frameName: "zeros-browser-a", x: 1, y: 1, width: 10, height: 10 };
+    expect(parseCaptureRegionArgs({ ...args, fit: true })?.fit).toBe(true);
+    expect(parseCaptureRegionArgs({ ...args, fit: "yes" })).not.toHaveProperty("fit");
+    expect(parseCaptureRegionArgs(args)).not.toHaveProperty("fit");
+  });
+
+  it("scales only a region down to the output budget, within the read budget", () => {
+    expect(captureFitScale(1000, false)).toBe(1);
+    expect(captureFitScale(CAPTURE_OUTPUT_PIXELS_MAX + 1, false)).toBeNull();
+    expect(captureFitScale(CAPTURE_OUTPUT_PIXELS_MAX * 4, true)).toBe(0.5);
+    expect(captureFitScale(CAPTURE_FIT_PIXELS_MAX + 1, true)).toBeNull();
+    expect(captureFitScale(0, true)).toBeNull();
+    expect(captureFitScale(1.5, true)).toBeNull();
+  });
+
+  it("sizes a region screenshot by its own pixels, not the dense-screen estimate", () => {
+    // 1600 × 1000 device px fits: a standard screen's region is sent whole even
+    // when the estimate (a 2x screen elsewhere) was four times that.
+    expect(captureFitSize({ width: 1600, height: 1000 })).toEqual({ width: 1600, height: 1000 });
+    expect(captureFitSize({ width: 4000, height: 4000 })).toEqual({ width: 2000, height: 2000 });
+    const odd = captureFitSize({ width: 5000, height: 1 });
+    expect(odd.width * odd.height).toBeLessThanOrEqual(CAPTURE_OUTPUT_PIXELS_MAX);
+    expect(odd.height).toBe(1);
   });
 
   it("clamps a forged full-window rect to the iframe's own bounds", () => {
