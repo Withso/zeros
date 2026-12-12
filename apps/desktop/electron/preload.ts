@@ -13,7 +13,7 @@
 
 import { contextBridge, ipcRenderer, webFrame, webUtils, type IpcRendererEvent } from "electron";
 import { isAppearanceMode } from "./appearance-mode";
-import type { RendererNativeMemory } from "../shared/renderer-memory";
+import type { RendererNativeMemory, RendererProcessMemory } from "../shared/renderer-memory";
 
 const INVOKE_CHANNEL = "zeros:invoke";
 const EVENT_CHANNEL = "zeros:event";
@@ -309,11 +309,22 @@ const bridge = {
    *  memory that the page's JS heap figure leaves out. */
   memoryBreakdown(): RendererNativeMemory {
     const heap = process.getHeapStatistics();
+    const cache = webFrame.getResourceUsage();
     return {
       jsHeapTotalBytes: heap.totalHeapSize * 1024,
       v8MallocedBytes: heap.mallocedMemory * 1024,
       blinkBytes: process.getBlinkMemoryInfo().allocated * 1024,
-      imageCacheBytes: webFrame.getResourceUsage().images.size,
+      imageCacheBytes: cache.images.size,
+      scriptCacheBytes: cache.scripts.size,
+    };
+  },
+  /** Numbers only: this renderer's private/shared split in bytes. macOS reports no resident set. */
+  async processMemory(): Promise<RendererProcessMemory> {
+    const info = await process.getProcessMemoryInfo();
+    return {
+      processPrivateBytes: info.private * 1024,
+      processSharedBytes: info.shared * 1024,
+      processResidentBytes: (info.residentSet ?? 0) * 1024,
     };
   },
   /** Call a main-process command. Args is passed through as the single
