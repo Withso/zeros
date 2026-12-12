@@ -447,6 +447,120 @@
         "nav-bg"
       ],
       "why": "Hover/open outline on the same control surfaces."
+    },
+    {
+      "role": "text",
+      "fg": [
+        "annotate-1-text",
+        "annotate-2-text",
+        "annotate-3-text",
+        "annotate-4-text",
+        "annotate-5-text",
+        "annotate-6-text",
+        "annotate-7-text",
+        "annotate-8-text"
+      ],
+      "on": "bg3",
+      "why": "Annotate note pill words in their pick colour, outside a pill (the number and labels of a note list row)."
+    },
+    {
+      "role": "text",
+      "fg": [
+        "annotate-1-text"
+      ],
+      "on": [
+        "annotate-1/0.25@bg3",
+        "annotate-1/0.4@bg3"
+      ],
+      "why": "Annotate note pill: its words on the pick colour's 25% tint over the note card, and on the 40% tint while its pick is lit."
+    },
+    {
+      "role": "text",
+      "fg": [
+        "annotate-2-text"
+      ],
+      "on": [
+        "annotate-2/0.25@bg3",
+        "annotate-2/0.4@bg3"
+      ],
+      "why": "Annotate note pill: its words on the pick colour's 25% tint over the note card, and on the 40% tint while its pick is lit."
+    },
+    {
+      "role": "text",
+      "fg": [
+        "annotate-3-text"
+      ],
+      "on": [
+        "annotate-3/0.25@bg3",
+        "annotate-3/0.4@bg3"
+      ],
+      "why": "Annotate note pill: its words on the pick colour's 25% tint over the note card, and on the 40% tint while its pick is lit."
+    },
+    {
+      "role": "text",
+      "fg": [
+        "annotate-4-text"
+      ],
+      "on": [
+        "annotate-4/0.25@bg3",
+        "annotate-4/0.4@bg3"
+      ],
+      "why": "Annotate note pill: its words on the pick colour's 25% tint over the note card, and on the 40% tint while its pick is lit."
+    },
+    {
+      "role": "text",
+      "fg": [
+        "annotate-5-text"
+      ],
+      "on": [
+        "annotate-5/0.25@bg3",
+        "annotate-5/0.4@bg3"
+      ],
+      "why": "Annotate note pill: its words on the pick colour's 25% tint over the note card, and on the 40% tint while its pick is lit."
+    },
+    {
+      "role": "text",
+      "fg": [
+        "annotate-6-text"
+      ],
+      "on": [
+        "annotate-6/0.25@bg3",
+        "annotate-6/0.4@bg3"
+      ],
+      "why": "Annotate note pill: its words on the pick colour's 25% tint over the note card, and on the 40% tint while its pick is lit."
+    },
+    {
+      "role": "text",
+      "fg": [
+        "annotate-7-text"
+      ],
+      "on": [
+        "annotate-7/0.25@bg3",
+        "annotate-7/0.4@bg3"
+      ],
+      "why": "Annotate note pill: its words on the pick colour's 25% tint over the note card, and on the 40% tint while its pick is lit."
+    },
+    {
+      "role": "text",
+      "fg": [
+        "annotate-8-text"
+      ],
+      "on": [
+        "annotate-8/0.25@bg3",
+        "annotate-8/0.4@bg3"
+      ],
+      "why": "Annotate note pill: its words on the pick colour's 25% tint over the note card, and on the 40% tint while its pick is lit."
+    },
+    {
+      "role": "text",
+      "fg": [
+        "accent-button-bg",
+        "accent-button-hover"
+      ],
+      "on": [
+        "accent-fg"
+      ],
+      "why": "Filled accent button (Annotate Send) and note number badges, at rest and on hover: written fill-first so a chosen accent darkens the fill, never the shared accent-fg marks. The note count chip inverts it (accent-button-bg words on accent-fg)."
     }
   ],
   "ladders": [

@@ -416,6 +416,24 @@
   --color-conflict-neutral: var(--conflict-neutral); /* #F0F0F00D — merge conflict separator, ancestor and accept rows */
   --color-violet-solid: var(--violet-solid); /* #8E43EA — violet fill carrying violet-solid-fg (component selection badge) */
   --color-violet-solid-fg: var(--violet-solid-fg); /* #FFFFFF — label on violet-solid */
+  --color-annotate-1: var(--annotate-1); /* #4489FF — Annotate pick colour 1, the same #4489ff the page draws its pick in; theme independent */
+  --color-annotate-2: var(--annotate-2); /* #E5488F — Annotate pick colour 2, the same #e5488f the page draws its pick in; theme independent */
+  --color-annotate-3: var(--annotate-3); /* #2EA55F — Annotate pick colour 3, the same #2ea55f the page draws its pick in; theme independent */
+  --color-annotate-4: var(--annotate-4); /* #F0802C — Annotate pick colour 4, the same #f0802c the page draws its pick in; theme independent */
+  --color-annotate-5: var(--annotate-5); /* #8B5CF6 — Annotate pick colour 5, the same #8b5cf6 the page draws its pick in; theme independent */
+  --color-annotate-6: var(--annotate-6); /* #0EA5A4 — Annotate pick colour 6, the same #0ea5a4 the page draws its pick in; theme independent */
+  --color-annotate-7: var(--annotate-7); /* #E5484D — Annotate pick colour 7, the same #e5484d the page draws its pick in; theme independent */
+  --color-annotate-8: var(--annotate-8); /* #C99A00 — Annotate pick colour 8, the same #c99a00 the page draws its pick in; theme independent */
+  --color-annotate-1-text: var(--annotate-1-text); /* #A2C4FF — words on an Annotate pill of pick colour 1: the pick colour lifted toward white so it reads on its own tint */
+  --color-annotate-2-text: var(--annotate-2-text); /* #F2A4C7 — words on an Annotate pill of pick colour 2: the pick colour lifted toward white so it reads on its own tint */
+  --color-annotate-3-text: var(--annotate-3-text); /* #96D2AF — words on an Annotate pill of pick colour 3: the pick colour lifted toward white so it reads on its own tint */
+  --color-annotate-4-text: var(--annotate-4-text); /* #F8C096 — words on an Annotate pill of pick colour 4: the pick colour lifted toward white so it reads on its own tint */
+  --color-annotate-5-text: var(--annotate-5-text); /* #C5AEFA — words on an Annotate pill of pick colour 5: the pick colour lifted toward white so it reads on its own tint */
+  --color-annotate-6-text: var(--annotate-6-text); /* #86D2D2 — words on an Annotate pill of pick colour 6: the pick colour lifted toward white so it reads on its own tint */
+  --color-annotate-7-text: var(--annotate-7-text); /* #F2A4A6 — words on an Annotate pill of pick colour 7: the pick colour lifted toward white so it reads on its own tint */
+  --color-annotate-8-text: var(--annotate-8-text); /* #E4CC80 — words on an Annotate pill of pick colour 8: the pick colour lifted toward white so it reads on its own tint */
+  --color-accent-button-bg: var(--accent-button-bg); /* #155ADF — the filled accent button (Annotate Send) and note number badges; deep enough to carry accent-fg words in both themes */
+  --color-accent-button-hover: var(--accent-button-hover); /* #134FC3 — hover on accent-button-bg: one step deeper, so the words gain contrast */
   /* @generated tokens:utilities-green-solid:end */
 }
 
@@ -646,6 +664,14 @@
   --red-solid-fg: hsl(
     0 0% 100%
   ); /* #FFFFFF — label on red-solid */
+  --annotate-1-text: rgb(162, 196, 255); /* #A2C4FF — words on an Annotate pill of pick colour 1: the pick colour lifted toward white so it reads on its own tint */
+  --annotate-2-text: rgb(242, 164, 199); /* #F2A4C7 — words on an Annotate pill of pick colour 2: the pick colour lifted toward white so it reads on its own tint */
+  --annotate-3-text: rgb(150, 210, 175); /* #96D2AF — words on an Annotate pill of pick colour 3: the pick colour lifted toward white so it reads on its own tint */
+  --annotate-4-text: rgb(248, 192, 150); /* #F8C096 — words on an Annotate pill of pick colour 4: the pick colour lifted toward white so it reads on its own tint */
+  --annotate-5-text: rgb(197, 174, 250); /* #C5AEFA — words on an Annotate pill of pick colour 5: the pick colour lifted toward white so it reads on its own tint */
+  --annotate-6-text: rgb(134, 210, 210); /* #86D2D2 — words on an Annotate pill of pick colour 6: the pick colour lifted toward white so it reads on its own tint */
+  --annotate-7-text: rgb(242, 164, 166); /* #F2A4A6 — words on an Annotate pill of pick colour 7: the pick colour lifted toward white so it reads on its own tint */
+  --annotate-8-text: rgb(228, 204, 128); /* #E4CC80 — words on an Annotate pill of pick colour 8: the pick colour lifted toward white so it reads on its own tint */
   /* @generated tokens:base-red-text:end */
   /* Status containers: a -bg tint carries its -on-bg text; the -text role
    * reads on any plain surface. Filled controls hover at 90% opacity. */
@@ -692,6 +718,8 @@
   --violet-on-bg: hsl(260.4 80.645% 87.843%); /* #D8C7F9 — text and icons inside a violet-bg container */
   --accent: hsl(217.86 100% 63.33%); /* #4489FF — the one accent fill: keyboard focus, checked controls, switch on, slider and progress */
   --accent-fg: hsl(0 0% 100%); /* #FFFFFF — marks drawn on the accent fill */
+  --accent-button-bg: hsl(219.57 82.46% 48%); /* #155ADF — the filled accent button (Annotate Send) and note number badges; deep enough to carry accent-fg words in both themes */
+  --accent-button-hover: hsl(219.57 82.46% 42%); /* #134FC3 — hover on accent-button-bg: one step deeper, so the words gain contrast */
   /* @generated tokens:base-yellow-wash:end */
 
   /* ── DIFF INPUTS (shared/theme/diff-theme.ts) ──
@@ -779,6 +807,14 @@
   --violet-800: hsl(259 41% 32%); /* #453073 — private violet 800 palette step; theme independent */
   --violet-900: hsl(255 21% 18%); /* #292438 — private violet 900 palette step; theme independent */
   --violet-950: hsl(255 21% 13%); /* #1E1A28 — private violet 950 palette step; theme independent */
+  --annotate-1: rgb(68, 137, 255); /* #4489FF — Annotate pick colour 1, the same #4489ff the page draws its pick in; theme independent */
+  --annotate-2: rgb(229, 72, 143); /* #E5488F — Annotate pick colour 2, the same #e5488f the page draws its pick in; theme independent */
+  --annotate-3: rgb(46, 165, 95); /* #2EA55F — Annotate pick colour 3, the same #2ea55f the page draws its pick in; theme independent */
+  --annotate-4: rgb(240, 128, 44); /* #F0802C — Annotate pick colour 4, the same #f0802c the page draws its pick in; theme independent */
+  --annotate-5: rgb(139, 92, 246); /* #8B5CF6 — Annotate pick colour 5, the same #8b5cf6 the page draws its pick in; theme independent */
+  --annotate-6: rgb(14, 165, 164); /* #0EA5A4 — Annotate pick colour 6, the same #0ea5a4 the page draws its pick in; theme independent */
+  --annotate-7: rgb(229, 72, 77); /* #E5484D — Annotate pick colour 7, the same #e5484d the page draws its pick in; theme independent */
+  --annotate-8: rgb(201, 154, 0); /* #C99A00 — Annotate pick colour 8, the same #c99a00 the page draws its pick in; theme independent */
   /* @generated tokens:base-red-50:end */
 }
 
@@ -926,6 +962,14 @@
   --violet-bg: hsl(260 81.818% 95.686%); /* #F1EBFD — done container surface */
   --violet-on-bg: hsl(265.89 44.601% 41.765%); /* #643B9A — text and icons inside a violet-bg container */
   --accent: hsl(219.57 82.46% 55.29%); /* #2F6FEB — the one accent fill: keyboard focus, checked controls, switch on, slider and progress */
+  --annotate-1-text: rgb(34, 68, 128); /* #224480 — words on an Annotate pill of pick colour 1: the pick colour taken toward black so it reads on its own tint */
+  --annotate-2-text: rgb(114, 36, 72); /* #722448 — words on an Annotate pill of pick colour 2: the pick colour taken toward black so it reads on its own tint */
+  --annotate-3-text: rgb(23, 82, 48); /* #175230 — words on an Annotate pill of pick colour 3: the pick colour taken toward black so it reads on its own tint */
+  --annotate-4-text: rgb(120, 64, 22); /* #784016 — words on an Annotate pill of pick colour 4: the pick colour taken toward black so it reads on its own tint */
+  --annotate-5-text: rgb(70, 46, 123); /* #462E7B — words on an Annotate pill of pick colour 5: the pick colour taken toward black so it reads on its own tint */
+  --annotate-6-text: rgb(7, 82, 82); /* #075252 — words on an Annotate pill of pick colour 6: the pick colour taken toward black so it reads on its own tint */
+  --annotate-7-text: rgb(114, 36, 38); /* #722426 — words on an Annotate pill of pick colour 7: the pick colour taken toward black so it reads on its own tint */
+  --annotate-8-text: rgb(100, 77, 0); /* #644D00 — words on an Annotate pill of pick colour 8: the pick colour taken toward black so it reads on its own tint */
   /* @generated tokens:light-red-text:end */
 
   /* Diff inputs pinned to Light's established diff palette (see :root). */

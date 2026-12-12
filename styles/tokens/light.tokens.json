@@ -1024,6 +1024,150 @@
         }
       }
     },
+    "annotate-1-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [0.13333333333333333, 0.26666666666666666, 0.5019607843137255]
+      },
+      "$description": "words on an Annotate pill of pick colour 1: the pick colour taken toward black so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-1-text",
+          "role": "text",
+          "section": "light-red-text",
+          "utility": "--color-annotate-1-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 126
+        }
+      }
+    },
+    "annotate-2-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [0.4470588235294118, 0.1411764705882353, 0.2823529411764706]
+      },
+      "$description": "words on an Annotate pill of pick colour 2: the pick colour taken toward black so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-2-text",
+          "role": "text",
+          "section": "light-red-text",
+          "utility": "--color-annotate-2-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 127
+        }
+      }
+    },
+    "annotate-3-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [0.09019607843137255, 0.3215686274509804, 0.18823529411764706]
+      },
+      "$description": "words on an Annotate pill of pick colour 3: the pick colour taken toward black so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-3-text",
+          "role": "text",
+          "section": "light-red-text",
+          "utility": "--color-annotate-3-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 128
+        }
+      }
+    },
+    "annotate-4-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [0.47058823529411764, 0.25098039215686274, 0.08627450980392157]
+      },
+      "$description": "words on an Annotate pill of pick colour 4: the pick colour taken toward black so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-4-text",
+          "role": "text",
+          "section": "light-red-text",
+          "utility": "--color-annotate-4-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 129
+        }
+      }
+    },
+    "annotate-5-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [0.27450980392156865, 0.1803921568627451, 0.4823529411764706]
+      },
+      "$description": "words on an Annotate pill of pick colour 5: the pick colour taken toward black so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-5-text",
+          "role": "text",
+          "section": "light-red-text",
+          "utility": "--color-annotate-5-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 130
+        }
+      }
+    },
+    "annotate-6-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [0.027450980392156862, 0.3215686274509804, 0.3215686274509804]
+      },
+      "$description": "words on an Annotate pill of pick colour 6: the pick colour taken toward black so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-6-text",
+          "role": "text",
+          "section": "light-red-text",
+          "utility": "--color-annotate-6-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 131
+        }
+      }
+    },
+    "annotate-7-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [0.4470588235294118, 0.1411764705882353, 0.14901960784313725]
+      },
+      "$description": "words on an Annotate pill of pick colour 7: the pick colour taken toward black so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-7-text",
+          "role": "text",
+          "section": "light-red-text",
+          "utility": "--color-annotate-7-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 132
+        }
+      }
+    },
+    "annotate-8-text": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [0.39215686274509803, 0.30196078431372547, 0.0]
+      },
+      "$description": "words on an Annotate pill of pick colour 8: the pick colour taken toward black so it reads on its own tint",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--annotate-8-text",
+          "role": "text",
+          "section": "light-red-text",
+          "utility": "--color-annotate-8-text",
+          "utilitySection": "utilities-green-solid",
+          "utilityOrder": 133
+        }
+      }
+    },
     "diff-addition": {
       "$type": "color",
       "$value": {
