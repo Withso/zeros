@@ -46,6 +46,7 @@ const unavailable = () =>
  * only when GitHub's error body says so (`errors: [{ resource: "PullRequest", field: "diff", code: "too_large" }]`); its
  * REST docs list the 406 without a body. At most 4 KB of that body is read, and none of it is kept. */
 export const GITHUB_DIFF_UNAVAILABLE = "github_diff_unavailable";
+export { GithubTemporaryError };
 async function githubDiffUnavailable(response: Response): Promise<HttpError> {
   let text = "";
   const reader = response.body?.getReader();

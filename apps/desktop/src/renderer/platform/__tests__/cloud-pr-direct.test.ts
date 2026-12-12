@@ -540,8 +540,6 @@ describe("a GitHub error on this Mac's read", () => {
   });
 });
 
-// Run 12: GitHub answered 406 to the diff of PRs with 91–366 files. Each Review read fell back to the control plane,
-// and 62 more within the minute after went there too (`declined_recently`): 94 server reads in an hour, all 503.
 describe("a Review diff GitHub cannot produce", () => {
   const H = "a".repeat(40), B = "b".repeat(40);
   const unproducible = (category = "too_large", headSha = H, baseSha = B) => ({ unavailable: category, headSha, baseSha });
@@ -578,6 +576,22 @@ describe("a Review diff GitHub cannot produce", () => {
     f.invoke.mockResolvedValueOnce(unproducible("too_large", H, "c".repeat(40)));
     await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE" });
     expect(f.invoke).toHaveBeenCalledTimes(5);
+    expect(server).not.toHaveBeenCalled();
+  });
+
+  it("reads again once the inline review reports a new base before the PR's status does", async () => {
+    f.invoke.mockResolvedValue(unproducible());
+    const server = vi.fn(async () => ({ headSha: H, baseSha: B, patch: "" }));
+    await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE" });
+    const C = "c".repeat(40);
+    f.invoke.mockResolvedValueOnce({ inline: { headSha: H, baseSha: C, threads: [] } });
+    await readCloudPr(id, "inline", 7, () => null);
+    f.invoke.mockResolvedValueOnce({ headSha: H, baseSha: C, patch: "diff" });
+    await expect(readCloudPrReviewDiff(id, 7, server)).resolves.toMatchObject({ baseSha: C, patch: "diff" });
+    expect(f.invoke).toHaveBeenCalledTimes(3);
+    // The PR's status reporting the same base afterwards keeps the diff that was read.
+    f.invoke.mockResolvedValueOnce({ pr: { number: 7, headSha: H, baseSha: C }, checks });
+    await readCloudPr(id, "pr", 7, () => null);
     expect(server).not.toHaveBeenCalled();
   });
 

@@ -86,7 +86,7 @@ const sha = (value: unknown): string | null => typeof value === "string" && /^[a
  * or base moves or the person retries: a 406 is GitHub's answer for that revision, not an outage. */
 const unproducible = new Map<string, { workspaceId: string; prNumber: number; seq: number; category: CloudPrDiffUnavailable;
   headSha: string | null; baseSha: string | null }>();
-/** The head and base each PR's latest status read reported, by when that read started. */
+/** The head and base each PR's latest status or inline review read reported, by when that read started. */
 const prRevisions = new Map<string, { seq: number; headSha: string; baseSha: string }>();
 /** Workspace PRs whose next Review diff read is an explicit Retry. */
 const retries = new Set<string>();
@@ -258,8 +258,9 @@ export function readCloudPr<T>(workspaceId: string, part: Part, prNumber: number
   server: () => Promise<T> | null): Promise<T> | null {
   const seq = ++revisionSeq;
   const read = reused(workspaceId, prNumber, part, () => readCloudPrOnce(workspaceId, part, prNumber, server));
-  // The PR's head and base, so a Review diff GitHub could not produce is read again once either moves.
-  return part === "pr" && read ? read.then(value => { notePrRevision(workspaceId, prNumber, seq, value); return value; }) : read;
+  // The PR's head and base, as either its status or its inline review reports them first, so a Review diff GitHub
+  // could not produce is read again once either moves.
+  return (part === "pr" || part === "inline") && read ? read.then(value => { notePrRevision(workspaceId, prNumber, seq, value); return value; }) : read;
 }
 
 function readCloudPrOnce<T>(workspaceId: string, part: Part, prNumber: number,

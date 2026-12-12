@@ -1115,9 +1115,13 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       };
       const known = unproducible.get(revision);
       if (known) return unavailable(known);
-      const patch = await run(resolved.read, diffLookup(prNumber), started).catch((error: unknown) => {
-        if (error instanceof CloudPrReadError && error.unproducible) return unavailable(error.unproducible);
-        throw error;
+      const patch = await run(resolved.read, diffLookup(prNumber), started).catch(async (error: unknown) => {
+        if (!(error instanceof CloudPrReadError) || !error.unproducible) throw error;
+        // The diff is read by PR number: a head or base that moved meanwhile may be the revision GitHub refused, so the
+        // refusal is that revision's only while both are unchanged; otherwise it is an ordinary GitHub error.
+        const after = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);
+        if (after.headSha !== before.headSha || after.baseSha !== before.baseSha) throw failure.unavailable(error.failure!);
+        return unavailable(error.unproducible);
       });
       if (typeof patch !== "string") return patch;
       const after = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);

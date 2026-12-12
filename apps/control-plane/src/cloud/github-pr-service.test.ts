@@ -170,16 +170,22 @@ describe("cloud PR service authority", () => {
       },
     });
   });
-  // Run 12: 94 `gh.prReviewDiff` requests in an hour answered 503 for PRs whose diff GitHub refuses (406).
-  it("answers a Review diff GitHub cannot produce as 422 github_diff_unavailable with its revision, after the same checks", async () => {
-    const { service, fetch, deps } = fixture();
-    fetch.mockImplementation(async (url: string | URL | Request, input?: RequestInit) => {
+  /** GitHub refuses the diff (406); `pulls` answers each JSON read of the PR in turn, `refused` runs as the refusal arrives. */
+  const refusingDiff = (f: ReturnType<typeof fixture>, pulls: Array<typeof pull> = [pull], refused?: () => void) => {
+    const replies = [...pulls];
+    f.fetch.mockImplementation(async (url: string | URL | Request, input?: RequestInit) => {
       const path = new URL(String(url)).pathname;
       if (path === "/repositories/42") return Response.json(repository);
-      if (new Headers(input?.headers).get("accept") === "application/vnd.github.diff")
+      if (new Headers(input?.headers).get("accept") === "application/vnd.github.diff") {
+        refused?.();
         return new Response(JSON.stringify({ errors: [{ resource: "PullRequest", field: "diff", code: "too_large" }] }), { status: 406 });
-      return Response.json(pull);
+      }
+      return Response.json(replies.length > 1 ? replies.shift() : replies[0]);
     });
+  };
+  it("answers a Review diff GitHub cannot produce as 422 github_diff_unavailable with its revision, after the same checks", async () => {
+    const f = fixture(), { service, fetch, deps } = f;
+    refusingDiff(f);
     await expect(service.execute("workspace", "creator", { op: "gh.prReviewDiff", params: { prNumber: 7 } }))
       .rejects.toMatchObject({ status: 422, code: "github_diff_unavailable", details: { reason: "too_large", headSha: head, baseSha: base } });
     expect(deps.mutate).not.toHaveBeenCalled();
@@ -187,6 +193,23 @@ describe("cloud PR service authority", () => {
     await expect(service.execute("workspace", "other", { op: "gh.prReviewDiff", params: { prNumber: 7 } }))
       .rejects.toMatchObject({ status: 404 });
     expect(fetch).not.toHaveBeenCalled();
+  });
+  it.each([["head", { head: { ...pull.head, sha: "c".repeat(40) } }], ["base", { base: { ...pull.base, sha: "d".repeat(40) } }]])(
+    "answers GitHub's temporary error, naming no revision, when the %s moved while the diff was read", async (_moved, change) => {
+      const f = fixture();
+      refusingDiff(f, [pull, { ...pull, ...change }]);
+      const error = await f.service.execute("workspace", "creator", { op: "gh.prReviewDiff", params: { prNumber: 7 } })
+        .catch((caught: unknown) => caught as HttpError);
+      expect(error).toMatchObject({ status: 503, code: "github_unavailable" });
+      expect(error.details).toBeUndefined();
+    });
+  it("answers no refusal, and no revision, once authority is revoked during the exchange", async () => {
+    const f = fixture();
+    refusingDiff(f, [pull], f.revoke);
+    const error = await f.service.execute("workspace", "creator", { op: "gh.prReviewDiff", params: { prNumber: 7 } })
+      .catch((caught: unknown) => caught as HttpError);
+    expect(error).toMatchObject({ code: "github_authorization_changed" });
+    expect((error as HttpError).details).toBeUndefined();
   });
   it("reads a stopped workspace entirely through GitHub without a lifecycle mutation", async () => {
     const { service, deps } = fixture();

@@ -114,6 +114,7 @@ const reviewFileRequests = new LatestGenerationFlight<ReviewFilesSnapshot>();
 type ReviewFilesRevision = readonly [
   refreshKey: number,
   prHeadSha: string | undefined,
+  prBaseSha: string | undefined,
   reviewHeadSha: string | undefined,
   reviewBaseSha: string | undefined,
 ];
@@ -361,13 +362,14 @@ export function ReviewView({
     });
     if (reviewFilesStillFresh({
       retained: retainedFiles, meta: reviewFilesMeta.get(filesKey), diffGeneration, publishedDiff: !!provider.getDiff,
-      prHeadSha: snap.pr?.headSha, reviewHeadSha, reviewBaseSha, now: Date.now(),
+      prHeadSha: snap.pr?.headSha, prBaseSha: snap.pr?.baseSha, reviewHeadSha, reviewBaseSha, now: Date.now(),
     })) {
       return;
     }
     const revision: ReviewFilesRevision = [
       diffGeneration,
       snap.pr?.headSha,
+      snap.pr?.baseSha,
       reviewHeadSha,
       reviewBaseSha,
     ];
@@ -419,11 +421,12 @@ export function ReviewView({
           reviewFileRequestVersions.get(filesKey) !== requestVersion
         )
           return;
-        const [, prHead, reviewHead, reviewBase] = requestVersion.revision;
+        const [, prHead, prBase, reviewHead, reviewBase] = requestVersion.revision;
         if (
           provider.getDiff &&
           requestVersion.validateResult &&
           ((prHead && nextFiles.headSha !== prHead) ||
+            (prBase && nextFiles.baseSha !== prBase) ||
             (reviewHead && nextFiles.headSha !== reviewHead) ||
             (reviewBase && nextFiles.baseSha !== reviewBase))
         ) {
@@ -468,7 +471,7 @@ export function ReviewView({
     return () => {
       cancelled = true;
     };
-  }, [active, provider, workspaceId, prNumber, baseBranch, filesKey, diffGeneration, filesReloadNonce, snap.pr?.headSha, reviewHeadSha, reviewBaseSha]);
+  }, [active, provider, workspaceId, prNumber, baseBranch, filesKey, diffGeneration, filesReloadNonce, snap.pr?.headSha, snap.pr?.baseSha, reviewHeadSha, reviewBaseSha]);
 
   const pr = snap.pr;
   // The sign-in gate is the review's failure even when the published diff

@@ -158,7 +158,6 @@ it("never binds a pinned checkout to a reused old name", async () => {
   );
 });
 
-// Run 12: GitHub's 406 for a PR diff of 91–366 files reached clients as a 503 outage, and they kept asking.
 it("answers a diff GitHub cannot produce as a permanent 422, too_large only when GitHub's body says so", async () => {
   const read = (body: BodyInit | null) => new CloudGithubHttp({ apiBaseUrl: "https://api.github.com", token: "synthetic-diff",
     assertCurrent: async () => {}, fetch: vi.fn<typeof fetch>().mockResolvedValue(new Response(body, { status: 406 })) })

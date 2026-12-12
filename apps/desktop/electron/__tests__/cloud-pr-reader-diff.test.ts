@@ -72,8 +72,6 @@ describe("a cloud PR's Review diff read on this Mac", () => {
   });
 });
 
-// Run 12: GitHub answered 406 to the diff of PRs with 91–366 files, and every Review open read it again through the
-// control plane, which answered 503 at 4–26 database transactions each.
 describe("a Review diff GitHub cannot produce (406)", () => {
   const unacceptable = (body: ConstructorParameters<typeof Response>[0]) => () => new Response(body, { status: 406, headers: { "content-type": "application/json" } });
   const tooLarge = JSON.stringify({ message: "Sorry, the diff exceeded the maximum number of files (300).",
@@ -103,11 +101,23 @@ describe("a Review diff GitHub cannot produce (406)", () => {
     await expect(reader.diff({ ...request, retry: true })).resolves.toMatchObject({ unavailable: "too_large" });
     expect(diffReads(githubFetch)).toBe(2);
 
-    const moved = harness([{}, { headRefOid: "c".repeat(40) }, { baseRefOid: "d".repeat(40) }], unacceptable(tooLarge));
+    const newHead = { headRefOid: "c".repeat(40) }, newBase = { baseRefOid: "d".repeat(40) };
+    const moved = harness([{}, {}, newHead, newHead, newBase, newBase], unacceptable(tooLarge));
     await moved.reader.diff(request);
     await expect(moved.reader.diff(request)).resolves.toMatchObject({ headSha: "c".repeat(40) });
     await expect(moved.reader.diff(request)).resolves.toMatchObject({ baseSha: "d".repeat(40) });
     expect(diffReads(moved.githubFetch)).toBe(3);
+  });
+
+  it("treats a refusal as transient, and keeps nothing, when the head or base moved while the diff was read", async () => {
+    for (const moved of [{ headRefOid: "c".repeat(40) }, { baseRefOid: "d".repeat(40) }]) {
+      const { reader, githubFetch } = harness([{}, moved, {}, {}], unacceptable(tooLarge));
+      await expect(reader.diff(request)).rejects.toMatchObject({ code: "GITHUB_API_ERROR",
+        failure: { cause: "status", status: 406, lookup: "diff" } });
+      // Back at the first revision, the diff is read again rather than answered from a refusal of another revision.
+      await expect(reader.diff(request)).resolves.toEqual({ unavailable: "too_large", headSha: head, baseSha: base });
+      expect(diffReads(githubFetch)).toBe(2);
+    }
   });
 
   it("keeps a 5xx and a timeout as transient GitHub errors, read again next time", async () => {
