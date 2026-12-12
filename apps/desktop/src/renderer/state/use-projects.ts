@@ -90,7 +90,8 @@ function sameProject(a: Project, b: Project): boolean {
     a.originUrl === b.originUrl &&
     a.originRevision === b.originRevision &&
     a.isGitRepository === b.isGitRepository &&
-    a.addedAt === b.addedAt
+    a.addedAt === b.addedAt &&
+    a.cloudProjectName === b.cloudProjectName
   );
 }
 
