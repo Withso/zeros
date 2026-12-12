@@ -34,7 +34,7 @@ const block = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("mermaid"), ...place, ...title,
     source: z.string().trim().min(1).max(12000).refine(
-      source => !/(?:^---|%%\s*\{|^\s*click\s|<\/?(?!br\s*\/?>)[a-z]|\b(?:https?|javascript|data):)/im.test(source),
+      source => !/(?:^---|%%\s*\{|^[ \t]*click\s|<\/?(?!br\s*\/?>)[a-z]|\b(?:https?|javascript|data):)/im.test(source),
       "Use plain Mermaid syntax without front matter, directives, HTML, links or callbacks",
     ),
   }),
