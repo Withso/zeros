@@ -84,7 +84,6 @@ import { SimulatorController } from "./features/simulators/simulator-controller"
 import { SimulatorAgentController } from "./features/simulators/simulator-agent-controller";
 import { BrowserSessionController } from "./features/browser/browser-session-controller";
 import { KeepAwakeController } from "./features/settings/keep-awake-controller";
-import { BrowserAgentPictureInPicture } from "./features/browser/browser-agent-picture-in-picture";
 import { AppSidebar } from "./shell/app-sidebar";
 import { useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { ShellFrame } from "./shell/shell-frame";
@@ -762,10 +761,6 @@ function ShellRouter() {
         workbenchCollapsed={workbenchCollapsed}
       />
       <SimulatorAgentController onRevealWorkbench={revealWorkbench} />
-      <BrowserAgentPictureInPicture
-        visible={workspaceToolsAvailable && workbenchCollapsed}
-        onRestore={revealWorkbench}
-      />
       {/* AddProjectProvider wraps the shell so File → Open Folder and its
           dialogs stay available from every Home sub-page as well as the
           workspace view. */}

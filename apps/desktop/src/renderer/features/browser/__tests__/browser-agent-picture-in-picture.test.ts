@@ -6,7 +6,6 @@ import {
   browserPictureInPictureSize,
   browserPictureInPictureShouldResetHidden,
   browserPictureInPictureTitle,
-  nextBrowserPictureInPictureChrome,
 } from "../browser-agent-picture-in-picture";
 
 describe("agent browser picture in picture presentation", () => {
@@ -56,41 +55,20 @@ describe("agent browser picture in picture presentation", () => {
     ).toEqual({ width: 268, height: 176 });
   });
 
-  it("latches native hover until the renderer overlay actually loses hover", () => {
-    expect(
-      nextBrowserPictureInPictureChrome(false, {
-        nativeHovered: true,
-        rendererEvent: null,
-      }),
-    ).toBe(true);
-    expect(
-      nextBrowserPictureInPictureChrome(true, {
-        nativeHovered: false,
-        rendererEvent: null,
-      }),
-    ).toBe(true);
-    expect(
-      nextBrowserPictureInPictureChrome(true, {
-        nativeHovered: false,
-        rendererEvent: "leave",
-      }),
-    ).toBe(false);
-  });
-
-  it("draws its hover toolbar with the shared agent control strip", () => {
+  it("draws the agent's deck card with bars around the page and no accent ring", () => {
     const source = readFileSync(
       resolve(
         process.cwd(),
-        "apps/desktop/src/renderer/features/browser/browser-agent-picture-in-picture.tsx",
+        "apps/desktop/src/renderer/features/browser/browser-deck-agent-card.tsx",
       ),
       "utf8",
     );
-    expect(source).toMatch(/<AgentControlBar\s+variant="strip"/);
-    expect(source).toContain('data-testid="browser-agent-pip-toolbar"');
-    expect(source).toContain('stopLabel="Stop agent browser work"');
+    expect(source).toContain('waiting ? "ring-yellow-text" : "ring-border2"');
+    expect(source).not.toMatch(/ring-accent|border-accent|shadow-accent/);
+    expect(source).toContain('data-testid="browser-deck-agent-status"');
     expect(source).toContain('label="Hide browser picture in picture"');
     expect(source).toContain('label="Restore browser column"');
-    expect(source).toMatch(/sessions\s*\.stopBrowserUse\(activeChatId/);
+    expect(source).toContain("browser-agent-pip:");
   });
 
   it("restores a user-hidden preview only for the next ownership interval", () => {
