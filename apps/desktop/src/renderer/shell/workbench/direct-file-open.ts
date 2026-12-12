@@ -7,8 +7,11 @@ import type { Action } from "@/renderer/state/workspace-store";
 import {
   createFilesTab,
   findBlankFilesTab,
+  type FileReveal,
   type WorkbenchTab,
 } from "./tab-model";
+
+let revealNonce = 0;
 
 function baseName(path: string): string {
   const index = path.lastIndexOf("/");
@@ -46,11 +49,21 @@ export function buildDirectFileOpenAction(
     scope?: string;
     /** Saved/tool references are literal filenames, including edge spaces. */
     literalPath?: boolean;
+    /** A cited line: the tab shows source scrolled to it, even for Markdown. */
+    line?: Pick<FileReveal, "line" | "column">;
   },
 ): Action {
   const path = options?.literalPath ? rawPath : rawPath.trim();
   if (!path) throw new Error("A direct file open requires a non-empty path");
   const scoped = options?.scope === undefined ? {} : { scope: options.scope };
+  const line = options?.line;
+  const reveal = line
+    ? {
+        viewerMode: "edit" as const,
+        diffView: undefined,
+        fileReveal: { path, line: line.line, ...(line.column ? { column: line.column } : {}), nonce: ++revealNonce },
+      }
+    : undefined;
   const preferredExisting = options?.preferredExistingTabId
     ? tabs.find(
         (tab) =>
@@ -65,6 +78,7 @@ export function buildDirectFileOpenAction(
   if (existing) {
     // Activation alone preserves every tab-owned choice: expanded/collapsed
     // tree, viewer mode, diff intent, and editor state.
+    if (reveal) return { type: "OPEN_WORKBENCH_TAB", id: existing.id, ...scoped, updates: reveal };
     return { type: "ACTIVATE_WORKBENCH_TAB", id: existing.id, ...scoped };
   }
 
@@ -87,13 +101,14 @@ export function buildDirectFileOpenAction(
         filePath: path,
         title: baseName(path),
         viewerMode: undefined,
+        ...reveal,
       },
     };
   }
 
   return {
     type: "ADD_WORKBENCH_TAB",
-    tab: createFilesTab(path),
+    tab: { ...createFilesTab(path), ...reveal },
     ...scoped,
   };
 }

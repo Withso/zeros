@@ -40,7 +40,7 @@ import {
   defaultScopeFor,
   planWorkbenchFileOpen,
 } from "./tab-model";
-import type { ViewerMode } from "./tab-model";
+import type { FileReveal, ViewerMode } from "./tab-model";
 import { buildDirectFileOpenAction } from "./direct-file-open";
 import { useWorkbenchDirtyEditorIds } from "./tabs/code-editor/editor-state";
 import { pickFileMatch } from "../resolve-file-ref";
@@ -59,6 +59,8 @@ function baseName(p: string): string {
 }
 
 let latestLinkedFileOpenIntent = 0;
+
+type FileLine = Pick<FileReveal, "line" | "column">;
 
 /** Reduce an absolute path to one relative to `cwd` so the workbench viewer reads
  *  it (and shows a clean breadcrumb) exactly like a file-tree selection.
@@ -216,10 +218,11 @@ export function useOpenFileInWorkbench(): (
 export function useOpenChatFileInWorkbench(): (
   cwd: string | undefined,
   rawPath: string,
+  line?: FileLine,
 ) => void {
-  const openTab = openDirectFileTab;
   return useCallback(
-    (cwd, rawPath) => {
+    (cwd, rawPath, line) => {
+      const openTab = (owner: string, target: string) => openDirectFileTab(owner, target, line);
       const reference = rawPath.trim();
       let path = reference;
       if (!path || !cwd) return;
@@ -287,7 +290,7 @@ export function useOpenChatFileInWorkbench(): (
         }
       })();
     },
-    [openTab],
+    [],
   );
 }
 
@@ -327,7 +330,7 @@ export function useOpenLinkedFileInWorkbench(): (
  *  tree choice; only a newly allocated File tab starts collapsed. Reads the
  *  exact scope at completion time because an uncached reference can resolve
  *  after the user has switched tabs or workspaces. */
-function openDirectFileTab(cwd: string, target: string): void {
+function openDirectFileTab(cwd: string, target: string, line?: FileLine): void {
   const scope = workbenchScopeForFolder(cwd);
   const state = useWorkspaceStore.getState();
   const scopeState = state.workbenchByScope[scope] ?? defaultScopeFor(scope);
@@ -335,6 +338,7 @@ function openDirectFileTab(cwd: string, target: string): void {
     buildDirectFileOpenAction(scopeState.tabs, target, {
       preferredExistingTabId: scopeState.activeId,
       scope,
+      line,
     }),
   );
 }

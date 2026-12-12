@@ -211,6 +211,7 @@ import type {
   MessageContentSegment,
 } from "./use-agent-session";
 import type { RendererContext } from "./renderers";
+import type { FileRefLocation } from "./markdown-file-path";
 import { computeEditBaselines } from "./renderers/tool-edit";
 import { Button, cn } from "../../shared/ui";
 import {
@@ -829,8 +830,8 @@ function AgentChatBody({
   chatPreviewRef.current = { chatId: chatId ?? "", executionId: session.executionId ?? undefined, ports: session.boundaryPorts ?? undefined };
   const openPreviewUrlThroughRef = useCallback((url: string) => openChatPreview(chatCwdRef.current, url, chatPreviewRef.current), [openChatPreview]);
   const openFileThroughRef = useCallback(
-    (path: string) => {
-      if (!readOnly) openChatFileRef.current(chatCwdRef.current, path);
+    (path: string, location?: FileRefLocation) => {
+      if (!readOnly) openChatFileRef.current(chatCwdRef.current, path, location);
     },
     [readOnly],
   );

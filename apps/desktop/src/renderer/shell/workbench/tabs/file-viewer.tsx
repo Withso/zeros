@@ -89,7 +89,7 @@ import {
   useOpenLinkedFileInWorkbench,
   type OpenFileOpts,
 } from "../use-open-file";
-import type { ViewerMode } from "../tab-model";
+import type { FileReveal, ViewerMode } from "../tab-model";
 import {
   WORKBENCH_TITLE_CHIP_CLS,
   WORKBENCH_TITLE_ACTION_CLS,
@@ -184,6 +184,8 @@ interface FileViewerProps {
   /** The Diff view switch was used; the owning tab drops `diffView` so the
    *  shared preference decides again. */
   onDiffViewChange?: () => void;
+  /** A cited line for this path; the source editor scrolls to it once. */
+  fileReveal?: FileReveal;
   /** Persist an explicit mode choice on the owning workspace tab. */
   onViewerModeChange?: (mode: ViewerMode) => void;
   /** Hide the Diff/Preview/Edit choice while retaining the selected surface.
@@ -298,6 +300,7 @@ export function FileViewer({
   viewerMode,
   diffView: diffViewIntent = false,
   onDiffViewChange,
+  fileReveal,
   onViewerModeChange,
   showModeToggle = true,
   refreshKey,
@@ -1024,6 +1027,7 @@ export function FileViewer({
                   onControlsChange={fileEditor ? onEditorControls : undefined}
                   review={review}
                   isGitConflict={isGitConflict}
+                  reveal={fileReveal?.path === path ? fileReveal : undefined}
                 />
               </div>
             )}
