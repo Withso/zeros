@@ -6,7 +6,7 @@ import { AgentInteractions } from "./interactions";
 import { INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT } from "./sessions/interaction-history";
 import { randomUUID } from "node:crypto";
 import { cloudModeId, cloudPermissionMode, cloudSessionModes, type CloudPermissionMode, type AttentionUpdate, type BackgroundTasksUpdate, type InitializeResponse, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
-import { createMessage, type AgentLoadSessionMessage, type AgentNewSessionMessage, type AgentPromptMessage, type AgentSteerMessage, type BridgeAgentFailure, type BridgeMessage, type SteerOutcome } from "@zeros/protocol/messages";
+import { createMessage, type AgentCompactMessage, type AgentLoadSessionMessage, type AgentNewSessionMessage, type AgentPromptMessage, type AgentSteerMessage, type BridgeAgentFailure, type BridgeMessage, type SteerOutcome } from "@zeros/protocol/messages";
 import { cloudFailureMessage, type CloudMcpFailure, type CloudV2Actor, type CloudV2Agent, type CloudV2ContextReason, type CloudV2TurnLease, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import type { Driver, CodexCatalog } from "./drivers/driver";
@@ -64,6 +64,8 @@ interface Runtime {
   cancelling?: Promise<"succeeded" | "failed" | "cancelled">;
   active?: InboxEntry; nativeRunning?: boolean; background?: BackgroundTasksUpdate;
   workflowRunning?: boolean;
+  /** A user's Compact now, from the provider's acceptance until it settles. Holds turns and keeps the machine awake. */
+  compacting?: Promise<void>;
   pumping?: Promise<void>; events: Promise<void>; stopping: number; closed: boolean;
   settling?: Promise<void>; steers: Map<string, Promise<SteerReceipt>>;
   waiters: Map<string, Waiter[]>;
@@ -233,11 +235,11 @@ export class Agents {
   }
   get busy(): boolean {
     return [...this.routes.values()].some(route =>
-      route.workflowRunning || (this.waitingForInput(route) ? this.hasIndependentWork(route) : !!route.active || this.hasBackground(route)));
+      route.workflowRunning || !!route.compacting || (this.waitingForInput(route) ? this.hasIndependentWork(route) : !!route.active || this.hasBackground(route)));
   }
   get runtimeBusy(): boolean {
     return this.disposed || this.chatMutations.size > 0 || this.outboxOpenings.size > 0 || this.waitingOpens.size > 0 ||
-      [...this.chats.values()].some(route => Boolean(route.admitting || route.opening || route.preparing || route.retiring || route.active ||
+      [...this.chats.values()].some(route => Boolean(route.admitting || route.opening || route.preparing || route.retiring || route.active || route.compacting ||
         route.nativeRunning || route.pumping || route.settling || route.cancelling || route.outboxSteering || route.steers.size ||
         route.interactions?.runtimeBusy || this.hasBackgroundOrPending(route) || [...(route.tools?.values() ?? [])].some(tool => tool.active)));
   }
@@ -296,7 +298,7 @@ export class Agents {
     if (this.chatMutations.has(chatId) || this.outboxOpenings.has(chatId) || (route && (
       route.admitting || route.active || route.pumping || route.settling || route.stopInFlight ||
       route.preparing || route.opening || route.cancelling || route.outboxSteering || route.steers.size ||
-      route.interactions?.runtimeBusy || route.workflowRunning || this.hasBackgroundOrPending(route)
+      route.interactions?.runtimeBusy || route.workflowRunning || route.compacting || this.hasBackgroundOrPending(route)
     ))) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before switching agent.");
 
     // Fence new admissions before retiring the idle provider without a Stop.
@@ -635,6 +637,7 @@ export class Agents {
             ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}) });
           return;
         }
+        case "AGENT_COMPACT": return await this.compact(message);
         case "AGENT_CLOSE_SESSION": {
           const id = message.executionId ?? message.sessionId;
           const route = id ? this.routes.get(id) : message.chatId ? this.chats.get(message.chatId) : undefined;
@@ -866,7 +869,7 @@ export class Agents {
     this.assertCurrent(route);
     if (route.permissionMode === "plan" && this.config.agentInteractions !== 1)
       throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This cloud worker does not support Plan mode yet. Update it before sending this Plan request.");
-    if (route.driver && (route.nativeRunning || this.hasBackground(route) || route.context && route.driver.backgroundWorkPending)) return;
+    if (route.driver && (route.nativeRunning || route.compacting || this.hasBackground(route) || route.context && route.driver.backgroundWorkPending)) return;
     const context = this.acting ? route.context : undefined;
     if (this.acting && (!context || !this.contexts?.live(context.id)))
       throw tagged(new WorkspaceError("session-expired", "This turn's person is no longer current. Send the message again."), "context_not_live");
@@ -931,10 +934,10 @@ export class Agents {
           return;
         }
         const active = route.active;
-        // Controls and automatic wake-ups can arrive after a user prompt
-        // starts. Neither proves that prompt was accepted; native size hints
+        // Controls, command lists and automatic wake-ups can arrive after a user
+        // prompt starts. None proves that prompt was accepted; native size hints
         // and the existing provider events still do.
-        const advisory = event.update.sessionUpdate === "wakeup_notice" ||
+        const advisory = event.update.sessionUpdate === "wakeup_notice" || event.update.sessionUpdate === "available_commands_update" ||
           (route.agentId === "claude" && event.update.sessionUpdate === "usage_update" && event.update.categories !== undefined);
         if (!advisory && route.nativeRunning && active?.outbox && !active.outbox.accepted) {
           active.outbox.accepted = true;
@@ -1118,6 +1121,37 @@ export class Agents {
     } finally { route.admitting--; }
   }
 
+  /** Compact now between turns. The reply is only an AGENT_ERROR; the compaction
+   * row reaches every device as ordinary history. */
+  private async compact(message: AgentCompactMessage): Promise<void> {
+    const route = this.route(message);
+    // Activated: no driver or credential exists between leased turns.
+    if (this.acting) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Compact now is not available in shared cloud workspaces yet.");
+    if (route.compacting) return;
+    const busy = () => !!(route.admitting || route.active || route.pumping || route.nativeRunning || route.cancelling || route.stopInFlight ||
+      route.outboxSteering || route.steers.size || route.workflowRunning || this.hasBackgroundOrPending(route));
+    if (busy()) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
+    const metadata = this.store.metadata(route.chatId);
+    if (!metadata?.nativeSessionId && !metadata?.chat?.providerBinding?.resumeId) throw new WorkspaceError("VALIDATION_FAILED", "There is nothing to compact yet.");
+    await this.ensureDriver(route);
+    this.assertCurrent(route);
+    if (route.compacting) return;
+    if (busy()) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
+    const driver = route.driver;
+    if (!driver?.compact) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot compact its context in cloud workspaces.");
+    const accepted = driver.compact();
+    const compacting = accepted.then(({ settled }) => settled).catch(() => {});
+    route.compacting = compacting;
+    this.activity();
+    void compacting.finally(() => {
+      if (route.compacting !== compacting) return;
+      route.compacting = undefined;
+      this.activity();
+      this.pump(route);
+    });
+    await accepted;
+  }
+
   /** Activated begin: while a previous person's cleanup still holds the chat the control plane answers actor_busy;
    * that is a wait (same dispatch, backed off), never a failed turn. Stop or close ends the wait. */
   private async beginWhenFree(route: Runtime, entry: InboxEntry, stopping: number, reuse: Runtime["context"]): Promise<boolean | OutboxAssignment | undefined> {
@@ -1274,7 +1308,7 @@ export class Agents {
   }
 
   private pump(route: Runtime): void {
-    if (route.pumping || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering || route.contextRetirement || this.backgroundBlocksPrompt(route)) return;
+    if (route.pumping || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering || route.contextRetirement || route.compacting || this.backgroundBlocksPrompt(route)) return;
     const canClaim = (entry: InboxEntry) => !this.backgroundBlocksPrompt(route, entry);
     route.pumping = (async () => {
       while (!route.closed && !route.cancelling && !route.stopInFlight && !this.backgroundBlocksPrompt(route)) {

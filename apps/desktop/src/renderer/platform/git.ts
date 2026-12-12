@@ -48,6 +48,7 @@ import {
   bridgeGitRebase,
   bridgeGitPull,
   bridgeGitFetch,
+  bridgeGitGithubHttps,
   bridgeGitRenameBranch,
   bridgeGitChangeTargetBranch,
   bridgeGhPrGet,
@@ -110,6 +111,7 @@ import {
   bridgeGitLog,
 } from "./bridge/workspace-bridge";
 import { resolveBridgeWorkspaceIdForCwd } from "./bridge/workspace-id-resolver";
+import { withGithubHttpsOffer } from "./github-https-offer";
 import { isKnownProjectRoot } from "../state/projects-store";
 import {
   bridgeDesignCreateFrame,
@@ -1719,7 +1721,16 @@ export async function gitFetch(args: {
   workspaceId: string;
   unshallow?: boolean;
 }): Promise<{ summary: string; historyLimited?: true }> {
-  return bridgeGitFetch(requireBridge("fetch Git history"), args);
+  return withGithubHttpsOffer(
+    args.workspaceId,
+    () => bridgeGitFetch(requireBridge("fetch Git history"), args),
+    answerGithubHttps(args.workspaceId),
+  );
+}
+
+function answerGithubHttps(workspaceId: string) {
+  return (offerId: string, choice: "https" | "not-now") =>
+    bridgeGitGithubHttps(requireBridge("use HTTPS for GitHub"), { workspaceId, offerId, choice });
 }
 
 export async function gitPush(args: {
@@ -1729,16 +1740,25 @@ export async function gitPush(args: {
   remote?: string;
   firstCommitTo?: string;
 }): Promise<{ remoteRef: string; ahead: number; behind: number }> {
-  return bridgeGitPush(requireBridge("push Git changes"), args);
+  return withGithubHttpsOffer(
+    args.workspaceId,
+    () => bridgeGitPush(requireBridge("push Git changes"), args),
+    answerGithubHttps(args.workspaceId),
+  );
 }
 
 export async function gitPull(args: {
   workspaceId: string;
-  strategy: "rebase" | "merge";
+  /** Omitted follows the branch's Git pull setting in the engine or worker. */
+  strategy?: "rebase" | "merge";
   autoStash?: boolean;
   remote?: string;
 }): Promise<{ applied: number; conflicts: string[] }> {
-  return bridgeGitPull(requireBridge("pull Git changes"), args);
+  return withGithubHttpsOffer(
+    args.workspaceId,
+    () => bridgeGitPull(requireBridge("pull Git changes"), args),
+    answerGithubHttps(args.workspaceId),
+  );
 }
 
 export async function gitRebase(args: {

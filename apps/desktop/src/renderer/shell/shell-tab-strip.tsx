@@ -20,6 +20,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Blocks, FolderGit2, House, Plus, Settings, X, type LucideIcon } from "lucide-react";
@@ -37,7 +38,8 @@ import { cn } from "../shared/ui/cn";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "../shared/ui/primitives/dropdown-menu";
 import { IconButton } from "../shared/ui/primitives/icon-button";
@@ -69,10 +71,10 @@ const STRIP_CONTROLS_PX = 64;
 const DRAG_THRESHOLD_PX = 4;
 
 const TAB_CLS =
-  "group/tab relative flex h-[26px] min-w-0 shrink items-center gap-1.5 rounded-md pr-1 pl-2 text-xs leading-4 text-fg2 outline-none transition-colors duration-fast ease-out hover:bg-nav-bg-hover hover:text-fg1 focus-visible:ring-1 focus-visible:ring-accent data-[state=active]:bg-bg1 data-[state=active]:text-fg1";
+  "group/tab relative flex h-[26px] min-w-0 shrink items-center gap-1.5 rounded-md pr-1 pl-2 text-xs leading-4 font-medium text-fg3 outline-none transition-colors duration-fast ease-out focus-visible:ring-1 focus-visible:ring-accent data-[state=inactive]:hover:bg-nav-bg-hover data-[state=inactive]:hover:text-fg2 data-[state=active]:bg-bg2 data-[state=active]:text-fg1";
 const TAB_CLOSE_CLS =
-  "size-4 shrink-0 rounded-sm text-fg3 opacity-0 hover:bg-bg1-raised-hover hover:text-fg1 group-hover/tab:opacity-100 group-data-[state=active]/tab:opacity-100 focus-visible:opacity-100";
-const STRIP_BUTTON_CLS = "h-[26px] w-7 shrink-0 rounded-md text-fg2 hover:bg-nav-bg-hover hover:text-fg1";
+  "size-[18px] shrink-0 rounded-sm text-fg3 opacity-0 hover:bg-bg4 hover:text-fg1 group-hover/tab:opacity-100 group-data-[state=active]/tab:opacity-100 focus-visible:opacity-100";
+const STRIP_BUTTON_CLS = "shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1";
 const STATUS_DOT_BASE_CLS = "size-1.5 rounded-full";
 
 const PAGE_TABS: Record<"dashboard" | "customize" | "create" | "settings", { label: string; icon: LucideIcon }> = {
@@ -107,6 +109,13 @@ function useShellTabHotkeys(): void {
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
   }, []);
+}
+
+/** ⌘1–⌘8 open tabs 1–8 and ⌘9 the last, whichever slot a tab shows in. */
+function shellTabNumber(index: number, count: number): number | null {
+  if (index < 0) return null;
+  if (index === count - 1) return index < 8 ? index + 1 : 9;
+  return index < 8 ? index + 1 : null;
 }
 
 function tabRepositoryProjectId(tab: ShellTab): string | null {
@@ -155,9 +164,18 @@ export function ShellTabStrip() {
     drag.current = { id, startX: event.clientX, moved: false };
     event.currentTarget.setPointerCapture(event.pointerId);
   }, []);
+  const endDrag = useCallback(() => {
+    drag.current = null;
+    setDragging(null);
+  }, []);
   const onPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     const current = drag.current;
     if (!current) return;
+    // The button came up where no pointerup reached the tab.
+    if ((event.buttons & 1) === 0) {
+      endDrag();
+      return;
+    }
     if (!current.moved && Math.abs(event.clientX - current.startX) < DRAG_THRESHOLD_PX) return;
     current.moved = true;
     setDragging(current.id);
@@ -170,16 +188,33 @@ export function ShellTabStrip() {
       if (event.clientX > box.left + box.width / 2 && node.dataset.shellTabId !== current.id) index += 1;
     }
     const target = nodes[Math.min(index, nodes.length - 1)]?.dataset.shellTabId;
-    const all = tabs.map((tab) => tab.id);
-    if (target) moveShellTabTo(current.id, all.indexOf(target));
-  }, [tabs]);
+    // The last slot can hold the active tab from the hidden part: a drop there
+    // lands at the end of the visible tabs, not at that tab's real place.
+    if (target) moveShellTabTo(current.id, Math.min(tabs.findIndex((tab) => tab.id === target), nodes.length - 1));
+  }, [tabs, endDrag]);
   const onPointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>, id: string) => {
     const current = drag.current;
-    drag.current = null;
-    setDragging(null);
+    endDrag();
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (current && !current.moved && current.id === id && id !== activeId) showShellTab(id);
-  }, [activeId]);
+  }, [activeId, endDrag]);
+
+  // Arrow keys move between tabs; selection follows focus.
+  const onTabListKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const at = shown.findIndex((tab) => tab.id === activeId);
+    const to = event.key === "ArrowRight" ? at + 1
+      : event.key === "ArrowLeft" ? at - 1
+        : event.key === "Home" ? 0
+          : event.key === "End" ? shown.length - 1
+            : null;
+    if (to === null || shown.length === 0) return;
+    event.preventDefault();
+    const next = shown[(to + shown.length) % shown.length];
+    if (next.id !== activeId) showShellTab(next.id);
+    requestAnimationFrame(() => {
+      stripRef.current?.querySelector<HTMLElement>(`[data-shell-tab-id="${CSS.escape(next.id)}"]`)?.focus();
+    });
+  }, [shown, activeId]);
 
   return (
     <div
@@ -188,12 +223,12 @@ export function ShellTabStrip() {
       data-shell-tab-strip=""
       className="flex h-full min-w-0 flex-1 items-center gap-0.5 pr-2"
     >
-      <div role="tablist" aria-label="Workspace tabs" className="flex h-full min-w-0 items-center gap-0.5" data-tauri-drag-region>
-        {shown.map((tab, index) => (
+      <div role="tablist" aria-label="Workspace tabs" className="flex h-full min-w-0 items-center gap-0.5" data-tauri-drag-region onKeyDown={onTabListKeyDown}>
+        {shown.map((tab) => (
           <ShellTabItem
             key={tab.id}
             tab={tab}
-            number={index < 8 ? index + 1 : tabs.indexOf(tab) === tabs.length - 1 ? 9 : null}
+            number={shellTabNumber(tabs.indexOf(tab), tabs.length)}
             active={tab.id === activeId}
             dragging={dragging === tab.id}
             workspaces={workspaces}
@@ -203,6 +238,7 @@ export function ShellTabStrip() {
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
+            onDragEnd={endDrag}
           />
         ))}
       </div>
@@ -211,33 +247,35 @@ export function ShellTabStrip() {
           <DropdownMenuTrigger asChild>
             <IconButton
               type="button"
-              size="standard"
+              size="dense"
               label={`${hidden.length} more tabs`}
-              className={cn(STRIP_BUTTON_CLS, "w-auto px-1.5 text-xs tabular-nums")}
+              className={cn(STRIP_BUTTON_CLS, "w-auto px-1.5 text-xs font-medium tabular-nums")}
               data-shell-tab-overflow=""
             >
               +{hidden.length}
             </IconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-60">
-            {hidden.map((tab) => (
-              <DropdownMenuItem key={tab.id} onSelect={() => showShellTab(tab.id)}>
-                <span className="truncate">{tabTitle(tab, workspaces, projects.find((project) => project.id === tabRepositoryProjectId(tab))?.name ?? null)}</span>
-              </DropdownMenuItem>
-            ))}
+            <DropdownMenuRadioGroup value={activeId ?? ""} onValueChange={showShellTab}>
+              {tabs.map((tab) => (
+                <DropdownMenuRadioItem key={tab.id} value={tab.id}>
+                  <span className="truncate">{tabTitle(tab, workspaces, projects.find((project) => project.id === tabRepositoryProjectId(tab))?.name ?? null)}</span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
       )}
       <Tooltip label="New tab" side="bottom">
         <IconButton
           type="button"
-          size="standard"
+          size="dense"
           label="New tab"
           aria-keyshortcuts="Meta+N"
           className={STRIP_BUTTON_CLS}
           onClick={newTab}
         >
-          <Plus className="size-4" strokeWidth={1.5} />
+          <Plus strokeWidth={1.75} />
         </IconButton>
       </Tooltip>
     </div>
@@ -268,6 +306,7 @@ const ShellTabItem = memo(function ShellTabItem({
   onPointerDown,
   onPointerMove,
   onPointerUp,
+  onDragEnd,
 }: {
   tab: ShellTab;
   number: number | null;
@@ -278,6 +317,7 @@ const ShellTabItem = memo(function ShellTabItem({
   onPointerDown: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
   onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onPointerUp: (event: ReactPointerEvent<HTMLDivElement>, id: string) => void;
+  onDragEnd: () => void;
 }) {
   const workspace = tabWorkspace(tab, workspaces);
   const title = tabTitle(tab, workspaces, projectName);
@@ -296,6 +336,7 @@ const ShellTabItem = memo(function ShellTabItem({
       onPointerDown={(event) => onPointerDown(event, tab.id)}
       onPointerMove={onPointerMove}
       onPointerUp={(event) => onPointerUp(event, tab.id)}
+      onPointerCancel={onDragEnd}
       onAuxClick={(event) => {
         if (event.button === 1) closeShellTabById(tab.id);
       }}
@@ -307,7 +348,7 @@ const ShellTabItem = memo(function ShellTabItem({
       }}
       title={title}
     >
-      <span className="text-fg3 flex size-4 shrink-0 items-center justify-center" aria-hidden={destination.kind !== "workspace" || undefined}>
+      <span className="text-fg3 flex size-3.5 shrink-0 items-center justify-center" aria-hidden={destination.kind !== "workspace" || undefined}>
         {destination.kind === "workspace" ? (
           <WorkspaceTabMark workspace={workspace} folder={destination.folder} />
         ) : destination.kind === "repo" ? (
@@ -322,7 +363,7 @@ const ShellTabItem = memo(function ShellTabItem({
       <span className="min-w-0 flex-1 truncate">{title}</span>
       <IconButton
         type="button"
-        size="standard"
+        size="compact"
         label={`Close ${title}`}
         className={TAB_CLOSE_CLS}
         tabIndex={-1}
@@ -331,7 +372,7 @@ const ShellTabItem = memo(function ShellTabItem({
           closeShellTabById(tab.id);
         }}
       >
-        <X className="size-3" strokeWidth={1.5} />
+        <X strokeWidth={1.75} />
       </IconButton>
     </div>
   );

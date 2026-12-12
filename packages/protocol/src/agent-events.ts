@@ -339,6 +339,7 @@ export {
   getBuiltinCommands,
   mergeCommands,
   composerCommandsFor,
+  claudeAvailableCommands,
   slashCommandKind,
   bareInlineSlashCommand,
 } from "./builtin-commands";

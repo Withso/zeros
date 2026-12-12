@@ -211,6 +211,7 @@ import type {
   MessageContentSegment,
 } from "./use-agent-session";
 import type { RendererContext } from "./renderers";
+import type { FileRefLocation } from "./markdown-file-path";
 import { computeEditBaselines } from "./renderers/tool-edit";
 import { Button, cn } from "../../shared/ui";
 import {
@@ -298,6 +299,7 @@ import type { LocalQueuedPrompt } from "./local-prompt-admission";
 import { useStickyBottom } from "./use-sticky-bottom";
 import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavigation } from "../../shared/lib/navigation-shortcuts";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
+import { listenForStopTurnShortcut, STOP_TURN_ARIA_KEYSHORTCUTS } from "./stop-turn-shortcut";
 import {
   groupMessagesIntoTurns,
   isProviderTurnTail,
@@ -828,8 +830,8 @@ function AgentChatBody({
   chatPreviewRef.current = { chatId: chatId ?? "", executionId: session.executionId ?? undefined, ports: session.boundaryPorts ?? undefined };
   const openPreviewUrlThroughRef = useCallback((url: string) => openChatPreview(chatCwdRef.current, url, chatPreviewRef.current), [openChatPreview]);
   const openFileThroughRef = useCallback(
-    (path: string) => {
-      if (!readOnly) openChatFileRef.current(chatCwdRef.current, path);
+    (path: string, location?: FileRefLocation) => {
+      if (!readOnly) openChatFileRef.current(chatCwdRef.current, path, location);
     },
     [readOnly],
   );
@@ -1381,7 +1383,7 @@ function AgentChatBody({
       };
       const apply = () => {
         if (!isCurrent()) return false;
-        const born = newChatBornDefaults(sel.agentId);
+        const born = newChatBornDefaults(sel.agentId, chatThread.folder);
         updateChatSettings({
           agentId: sel.agentId,
           agentName: sel.agentName || null,
@@ -1511,7 +1513,7 @@ function AgentChatBody({
       lastMessageAt: Date.now(),
       meta: { title: sourceLabel, folder: chatThread.folder },
     });
-    const born = newChatBornDefaults(pick.agentId);
+    const born = newChatBornDefaults(pick.agentId, chatThread.folder);
     const { effort, fast, speed } = pick.configuration ?? resolveModelConfiguration(pick.agentId, pick.model, null);
     const snapshot = await transcript.catch((error) => {
       console.error("[Zeros] agent switch transcript failed:", error);
@@ -3659,6 +3661,27 @@ function AgentChatBody({
           : composerSubmit.followUpBehaviorOverride === "steer" ? "Steer agent" : "Send message";
   const composerSendShortcut = composerSubmit.primary === "queue" || sendPreparing ? undefined : "Enter";
 
+  // ⇧⌘⌫ follows the Stop button: attached only while it shows in this chat's
+  // visible, expanded composer, and it calls the same cancel (Local and cloud).
+  const stopShortcutLive = interactive && !askCollapsed && composerReplacement == null && composerSubmit.stop;
+  const cancelTurnRef = useRef(session.cancel);
+  cancelTurnRef.current = session.cancel;
+  useEffect(() => {
+    if (!stopShortcutLive) return;
+    return listenForStopTurnShortcut({
+      owner: () => {
+        const card = composerCardRef.current;
+        return card?.closest("[data-pane-root]") ?? card?.closest(".zeros-agent-surface") ?? null;
+      },
+      canStop: () => {
+        if (!chatId) return true;
+        const { activePage, activeChatId } = useWorkspaceStore.getState();
+        return activePage === "workspace" && activeChatId === chatId;
+      },
+      stop: () => void cancelTurnRef.current(),
+    });
+  }, [chatId, stopShortcutLive]);
+
   // Attach-time staging has normally completed already. Await the final
   // persistence check for every kind before publishing a reference to an agent.
   const encodeComposerAttachments = async (
@@ -5539,6 +5562,7 @@ function AgentChatBody({
                           type="button"
                           size="compact"
                           label="Stop agent"
+                          aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}
                           onClick={() => void session.cancel()}
                         >
                           <Square className="size-3" />

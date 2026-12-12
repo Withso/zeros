@@ -39,7 +39,8 @@ import type {
   AgentTextMessageAttachment,
   MessageContentSegment,
 } from "../use-agent-session";
-import { createStreamingMarkdownRenderer, renderMarkdownSegments, fileRefPath } from "../markdown";
+import { createStreamingMarkdownRenderer, renderMarkdownSegments, fileRefLocation, fileRefPath } from "../markdown";
+import type { FileRefLocation } from "../markdown-file-path";
 import { iconForFile } from "../agent-attachments";
 // Direct path (not the barrel) so the message renderer doesn't pull in the
 // whole TipTap editor — just the static pill views.
@@ -88,15 +89,24 @@ function mapRole(role: AgentTextMessage["role"]): ChatRole {
  *  workspace-relative file path. Returns null for anything else (external
  *  links, plain prose) so the default behaviour is left untouched. */
 function filePathFromMarkdownTarget(target: EventTarget | null): string | null {
+  return fileRefFromMarkdownTarget(target)?.path ?? null;
+}
+
+function fileRefFromMarkdownTarget(target: EventTarget | null): { path: string; location?: FileRefLocation } | null {
   if (!(target instanceof HTMLElement)) return null;
   const chip = target.closest<HTMLElement>("[data-file-path]");
   if (chip) {
-    const p = chip.getAttribute("data-file-path");
-    return p && p.length > 0 ? p : null;
+    const path = chip.getAttribute("data-file-path");
+    if (!path) return null;
+    const line = Number(chip.getAttribute("data-file-line"));
+    const column = Number(chip.getAttribute("data-file-column"));
+    if (!Number.isSafeInteger(line) || line < 1) return { path };
+    return { path, location: Number.isSafeInteger(column) && column > 0 ? { line, column } : { line } };
   }
   const anchor = target.closest("a");
-  if (anchor) return fileRefPath(anchor.getAttribute("href") ?? "", true, { allowHome: true });
-  return null;
+  const href = anchor?.getAttribute("href") ?? "";
+  const path = anchor ? fileRefPath(href, true, { allowHome: true }) : null;
+  return path ? { path, location: fileRefLocation(href) } : null;
 }
 
 function warmMarkdownTarget(event: SyntheticEvent, ctx: RendererContext): void {
@@ -116,8 +126,9 @@ function warmMarkdownTarget(event: SyntheticEvent, ctx: RendererContext): void {
  *  PR tab; otherwise let the event proceed (text selection, other external
  *  links, in-page anchors). */
 export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererContext): Promise<void> {
-  const path = filePathFromMarkdownTarget(e.target);
-  if (path) {
+  const reference = fileRefFromMarkdownTarget(e.target);
+  if (reference) {
+    const { path, location } = reference;
     e.preventDefault();
     if (ctx.attachmentImagesActive === false) return;
     const local = canOpenPathLocally(ctx.attachmentCwd);
@@ -128,7 +139,10 @@ export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererCon
       if (element instanceof Element && (!element.isConnected || element.closest("[inert]"))) return;
     }
     const target = chatMarkdownPathTarget(path, ctx.attachmentCwd, local, home);
-    if (target?.kind === "workspace") ctx.openFile?.(target.path);
+    if (target?.kind === "workspace") {
+      if (location) ctx.openFile?.(target.path, location);
+      else ctx.openFile?.(target.path);
+    }
     if (target?.kind === "finder") {
       await revealInFinder(target.path).catch(() => toast.error("Couldn’t show this path in Finder."));
     }

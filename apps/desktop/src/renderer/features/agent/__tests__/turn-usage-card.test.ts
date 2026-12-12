@@ -52,4 +52,22 @@ describe("timer usage details", () => {
         .input,
     ).toBe("100");
   });
+  it("shows the engine's Codex estimate, marked estimated", () => {
+    expect(
+      turnUsageDisplay("codex", {
+        accountingVersion: 1,
+        costKind: "estimated",
+        inputTokens: 300,
+        cacheReadTokens: 200,
+        totalCostUsd: 1.234,
+      }),
+    ).toMatchObject({ input: "300", cost: "$1.23", estimated: true });
+    expect(
+      turnUsageDisplay("codex", {
+        accountingVersion: 1,
+        costKind: "reported",
+        totalCostUsd: 2,
+      }).cost,
+    ).toBe("Unavailable");
+  });
 });

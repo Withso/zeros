@@ -1,5 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
-import { Slice } from "@tiptap/pm/model";
+import { Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { EditorView } from "@tiptap/pm/view";
 import { parse as parseHtml, type DefaultTreeAdapterTypes } from "parse5";
 import {
@@ -18,6 +18,7 @@ import {
   prepareAttachmentSource,
   supplyLegacyAttachmentBytes,
 } from "../attachment-sources";
+import { cloudAttachmentSourceKey } from "../cloud-attachment-copy";
 
 const MIME = ATTACHMENT_CLIPBOARD_MIME;
 const HTML_ATTRIBUTE = "data-zeros-composer";
@@ -33,6 +34,17 @@ interface ClipboardPayload {
   slice: ClipboardSlice;
   attachments: ComposerAttachment[];
   text: string;
+}
+/** A chip pasted into another cloud workspace lands as its source path text;
+ * the composer swaps that text for fresh uploads once the bytes are read. */
+export interface CloudAttachmentTransfer {
+  text: string;
+  attachments: ComposerAttachment[];
+  groupName?: string;
+}
+export interface PlacedCloudAttachmentTransfer extends CloudAttachmentTransfer {
+  from: number;
+  to: number;
 }
 
 export function unavailableAttachment(
@@ -158,7 +170,11 @@ function validOwner(value: unknown): value is Owner {
 export function prepareClipboardPaste(
   input: unknown,
   owner: Owner,
-): { slice: ClipboardSlice; attachments: ComposerAttachment[] } | null {
+): {
+  slice: ClipboardSlice;
+  attachments: ComposerAttachment[];
+  transfers: CloudAttachmentTransfer[];
+} | null {
   const payload = input as ClipboardPayload | null;
   if (
     !payload ||
@@ -204,6 +220,7 @@ export function prepareClipboardPaste(
     refs.set(a.id, referenceMetadata(a, payload.owner));
   }
   const attachments: ComposerAttachment[] = [];
+  const transfers: CloudAttachmentTransfer[] = [];
   let count = 0;
   const visit = (node: JSONContent, depth = 0): JSONContent => {
     if (!node || depth > 32 || ++count > 50_000)
@@ -223,8 +240,17 @@ export function prepareClipboardPaste(
       const members = attachmentNodeIds(node.attrs ?? {}).map(id =>
         refs.get(id) ?? unavailableAttachment({ ...node.attrs, attachmentId: id }));
       if (!members.length) throw new Error("Missing attachment");
-      if (members.some(a => !sameAttachmentOwner(a.owner ?? payload.owner, owner)))
-        return { type: "text", text: members.map(a => sourcePath(a, payload.owner)).join("\n") };
+      if (members.some(a => !sameAttachmentOwner(a.owner ?? payload.owner, owner))) {
+        const text = members.map(a => sourcePath(a, payload.owner)).join("\n");
+        const sources = members.map(a => ({ ...a, owner: a.owner ?? payload.owner }));
+        if (cloudAttachmentSourceKey(owner) && sources.every(a => !a.unavailable && cloudAttachmentSourceKey(a.owner)))
+          transfers.push({
+            text,
+            attachments: sources,
+            ...(sources.length > 1 && typeof node.attrs?.name === "string" ? { groupName: node.attrs.name.slice(0, 512) } : {}),
+          });
+        return { type: "text", text };
+      }
       const copies = members.map(a => ({ ...a, id: `att-paste-${crypto.randomUUID()}`, owner }));
       attachments.push(...copies);
       const pasted = copies[0];
@@ -273,7 +299,7 @@ export function prepareClipboardPaste(
       slice.openEnd > 32
     )
       return null;
-    return { slice, attachments };
+    return { slice, attachments, transfers };
   } catch {
     return null;
   }
@@ -332,11 +358,39 @@ export function readComposerClipboardHtml(html: string): string {
   return "";
 }
 
+/** Locate each transfer's path text, in paste order, at or after `from`. */
+export function placeCloudAttachmentTransfers(
+  doc: ProseMirrorNode,
+  from: number,
+  transfers: readonly CloudAttachmentTransfer[],
+): PlacedCloudAttachmentTransfer[] {
+  const placed: PlacedCloudAttachmentTransfer[] = [];
+  let next = 0;
+  let after = from;
+  doc.nodesBetween(from, doc.content.size, (node, pos) => {
+    if (next >= transfers.length) return false;
+    if (!node.isText || !node.text) return true;
+    let index = Math.max(0, after - pos);
+    while (next < transfers.length) {
+      const transfer = transfers[next];
+      const found = node.text.indexOf(transfer.text, index);
+      if (found < 0) break;
+      placed.push({ ...transfer, from: pos + found, to: pos + found + transfer.text.length });
+      index = found + transfer.text.length;
+      after = pos + index;
+      next++;
+    }
+    return false;
+  });
+  return placed;
+}
+
 export function pasteComposerClipboard(
   view: EditorView,
   event: ClipboardEvent,
   cwd: string | null,
   attachments: Map<string, ComposerAttachment>,
+  onCloudTransfers?: (placed: PlacedCloudAttachmentTransfer[]) => void,
 ): boolean {
   if (!event.clipboardData || !cwd) return false;
   let encoded = event.clipboardData.getData(MIME);
@@ -353,6 +407,7 @@ export function pasteComposerClipboard(
     );
     if (!pasted) return false;
     const slice = Slice.fromJSON(view.state.schema, pasted.slice);
+    const pasteFrom = view.state.selection.from;
     const transaction = view.state.tr
       .replaceSelection(slice)
       .scrollIntoView()
@@ -362,6 +417,14 @@ export function pasteComposerClipboard(
     for (const a of pasted.attachments) attachments.set(a.id, a);
     view.dispatch(transaction);
     event.preventDefault();
+    if (pasted.transfers.length && onCloudTransfers) {
+      const placed = placeCloudAttachmentTransfers(
+        view.state.doc,
+        transaction.mapping.map(pasteFrom, -1),
+        pasted.transfers,
+      );
+      if (placed.length) onCloudTransfers(placed);
+    }
     return true;
   } catch {
     return false;

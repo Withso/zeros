@@ -176,6 +176,9 @@ export async function runContainedInlineScript(
       env,
       stdio: "pipe",
     });
+    // Nobody answers a repository script, so a prompt reads end-of-file at once.
+    processHandle.stdin?.on("error", () => undefined);
+    processHandle.stdin?.end();
     let abortError: Error | null = null;
     let rejectAbort!: (error: Error) => void;
     const aborted = new Promise<never>((_resolve, reject) => {

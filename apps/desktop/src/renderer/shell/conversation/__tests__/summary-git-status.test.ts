@@ -12,7 +12,7 @@ const state = vi.hoisted(() => ({
   facts: undefined as SummaryGitFacts | undefined, refreshing: false,
   agentWorking: false, acting: null as null | { behavior: string },
   actions: new Map<string, () => void>(),
-  status: vi.fn(), push: vi.fn(), send: vi.fn(), toast: vi.fn(),
+  status: vi.fn(), push: vi.fn(), pull: vi.fn(), send: vi.fn(), toast: vi.fn(),
 }));
 afterEach(() => {
   state.error = state.persistentError = state.readError = null;
@@ -27,7 +27,7 @@ afterEach(() => {
 
 vi.mock("../../../platform/runtime", () => ({ useNativeRuntime: () => ({ ready: true }), isElectron: () => false }));
 vi.mock("../../../platform/git", () => ({
-  gitPush: state.push, gitStatus: state.status, gitPull: vi.fn(),
+  gitPush: state.push, gitStatus: state.status, gitPull: state.pull,
   ghPrMarkReady: vi.fn(), gitErrorDescription: (error: Error) => error.message,
   isGitErrorShape: (error: { code?: string }) => typeof error.code === "string",
 }));
@@ -158,6 +158,19 @@ it("pushes a committed unpublished branch through the ordinary Git action", asyn
   await vi.waitFor(() => expect(state.push).toHaveBeenCalledWith({ workspaceId: "local" }));
   expect(state.push.mock.calls[0]?.[0]).not.toHaveProperty("firstCommitTo");
   expect(state.send).not.toHaveBeenCalled();
+});
+
+it("pulls with the branch's Git pull setting instead of forcing a rebase", async () => {
+  const workspace = { id: "local", path: "/local/worktree", repoRoot: "/local/repo",
+    branch: "feature", baseBranch: "main", prNumber: null } as Workspace;
+  state.facts = { all: 0, uncommitted: 0, conflicted: 0, operation: null, ahead: 0, behind: 2,
+    upstream: "origin/feature", branch: "feature" };
+  state.pull.mockResolvedValue({ applied: 2, conflicts: [] });
+  renderToStaticMarkup(React.createElement(SummaryGitStatus, {
+    workspace, originUrl: null, active: true, onNavigate: vi.fn(),
+  }));
+  state.actions.get("Pull")!();
+  await vi.waitFor(() => expect(state.pull).toHaveBeenCalledExactlyOnceWith({ workspaceId: "local", autoStash: true }));
 });
 
 it("offers Ready for review over a prompt claim while keeping Push locked", () => {

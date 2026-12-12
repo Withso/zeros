@@ -1105,10 +1105,9 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
       });
   });
 
-  // Right-click → standard text edit actions only (no Inspect Element).
-  // DevTools stays on the View-menu accelerator (Cmd+Opt+I). Identical in
-  // dev and prod.
-  setupContextMenu(win);
+  // Right-click menu; links that resolve back into the app document get no
+  // link actions. Identical in dev and prod.
+  setupContextMenu(win, { isAppUrl: isAppDocumentUrl });
 
   return win;
 }

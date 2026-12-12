@@ -94,6 +94,26 @@ describe("Markdown link activation", () => {
     expect(controls.revealInFinder).toHaveBeenCalledExactlyOnceWith("/Users/fixture/Desktop/out.png");
   });
 
+  it.each([local, cloud])("keeps a cited line and column on chips and links in %s", async (cwd) => {
+    const html = renderMarkdownSegments("See `src/app.tsx:42:7` and [the handler](src/server.ts:9).")
+      .map(segment => segment.type === "html" ? segment.html : "").join("");
+    expect(html).toContain('data-file-path="src/app.tsx" data-file-line="42" data-file-column="7"');
+    expect(html).toContain('data-file-path="src/server.ts" data-file-line="9"');
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    document.body.append(host);
+    for (const [selector, path, location] of [
+      ['[data-file-path="src/app.tsx"]', "src/app.tsx", { line: 42, column: 7 }],
+      ['[data-file-path="src/server.ts"]', "src/server.ts", { line: 9 }],
+    ] as const) {
+      const openFile = vi.fn();
+      const event = { target: host.querySelector(selector), preventDefault: vi.fn() } as unknown as SyntheticEvent;
+      await handleMarkdownActivate(event, { attachmentCwd: cwd, openFile } as unknown as RendererContext);
+      expect(openFile).toHaveBeenCalledExactlyOnceWith(path, location);
+    }
+    expect((await activate("docs/readme.md:12", cwd)).openFile).toHaveBeenCalledWith("docs/readme.md", { line: 12 });
+  });
+
   it("keeps Cloud host paths and inactive Local surfaces inert", async () => {
     for (const [cwd, path, active] of [[cloud, "/outside/file.png", true], [cloud, "~/Desktop/out.png", true],
       [local, "docs/readme.md", false], [local, "~/Desktop/out.png", false]] as const) {
