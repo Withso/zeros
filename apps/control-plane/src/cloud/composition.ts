@@ -423,10 +423,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return submodule ? readOnlyToken(await github.token(scope, repositoryTarget, "read", "sync", () => check(), failed))
         : github.token(scope, repositoryTarget, "user", purpose, () => check(), failed);
     },
-    ...(mcp ? { mcpAuthorization: async (context, check, id, force) => {
+    ...(mcp ? { mcpAuthorization: async (context, check, id, force, startedWith) => {
       const { workspace } = await execution.workspace(context.workspace_id, context.user_id!);
       const target = await github.identities.primary(workspace); await check();
-      const result = await authorizeWorkspaceMcpServer(mcp, workspace, context.user_id!, target, id, force);
+      const result = await authorizeWorkspaceMcpServer(mcp, workspace, context.user_id!, target, id, force, startedWith);
       await check(); return result;
     } } satisfies Pick<import("./execution/store.js").ExecutionDeps, "mcpAuthorization"> : {}),
     material: (context, check, transaction) => {

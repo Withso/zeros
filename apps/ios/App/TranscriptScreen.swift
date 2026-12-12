@@ -24,8 +24,13 @@ struct TranscriptScreen: View {
             header
             if case .unavailableInThisVersion = workspaces.detail(key)?.value {
                 Label("Not available in this version", systemImage: "lock")
-            } else if workspaces.document(key)?.archivedAt != nil {
-                Label("This workspace is archived", systemImage: "archivebox")
+            } else if let row = workspaces.document(key) {
+                // Until the composer arrives, the read-only notice sits under the header, where it never reflows the timeline.
+                if row.archivedAt != nil {
+                    Label("Archived", systemImage: "archivebox")
+                } else if !row.access(for: key.account.accountID).allowsExecution {
+                    Label("View only", systemImage: "eye")
+                }
             }
             if store.transcript.failed {
                 Button("Couldn’t load chat. Try again") { Task { await store.open(older: store.requestedOlder) } }

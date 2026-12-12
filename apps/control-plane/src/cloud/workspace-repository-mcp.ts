@@ -44,12 +44,13 @@ export function mergeRepositoryMcpServers(perRepository: readonly { repository: 
 
 /** The first repository with its admitted identity, then every later one with its own. */
 async function repositoryServers(store: Pick<McpStore, "resolve">, tx: Tx, workspace: CloudV2Workspace, userId: string,
-  first: CloudMcpRepositoryTarget | undefined): Promise<RepositoryServers[]> {
+  first: CloudMcpRepositoryTarget | undefined, startedWith?: ReadonlySet<string>): Promise<RepositoryServers[]> {
+  const delivery = startedWith ? { ...CLOUD_DELIVERY, startedWith } : CLOUD_DELIVERY;
   const servers: RepositoryServers[] = [{ repository: workspace.repository, admitted: first,
-    servers: await store.resolve(workspace.organizationId, userId, workspace.repository, first, tx, CLOUD_DELIVERY) }];
+    servers: await store.resolve(workspace.organizationId, userId, workspace.repository, first, tx, delivery) }];
   for (const other of await otherRepositories(tx, workspace)) {
     const admitted = { repositoryId: other.repositoryId };
-    servers.push({ repository: other.repository, admitted, servers: await store.resolve(workspace.organizationId, userId, other.repository, admitted, tx, CLOUD_DELIVERY) });
+    servers.push({ repository: other.repository, admitted, servers: await store.resolve(workspace.organizationId, userId, other.repository, admitted, tx, delivery) });
   }
   return servers;
 }
@@ -60,21 +61,26 @@ export async function resolveWorkspaceMcpServers(store: Pick<McpStore, "resolve"
   return servers.length === 1 ? servers[0]!.servers.slice() : mergeRepositoryMcpServers(servers, log);
 }
 
-/** The repository whose server `id` resolveWorkspaceMcpServers delivers, or none when it does not deliver it. */
+/** The repository whose server `id` resolveWorkspaceMcpServers delivers, or none when it does not deliver it.
+ * `startedWith`: a running turn's servers (McpResolutionOptions). */
 export async function workspaceMcpServerSource(store: Pick<McpStore, "resolve">, tx: Tx, workspace: CloudV2Workspace, userId: string,
-  first: CloudMcpRepositoryTarget | undefined, id: string): Promise<{ repository: string; admitted: CloudMcpRepositoryTarget | undefined } | undefined> {
-  const servers = await repositoryServers(store, tx, workspace, userId, first);
+  first: CloudMcpRepositoryTarget | undefined, id: string, startedWith?: ReadonlySet<string>): Promise<{ repository: string; admitted: CloudMcpRepositoryTarget | undefined } | undefined> {
+  const servers = await repositoryServers(store, tx, workspace, userId, first, startedWith);
   const source = servers.length === 1 ? servers[0]!.servers.some(server => server.id === id) ? servers[0] : undefined
     : merged(servers, () => {}).find(entry => entry.server.id === id)?.source;
   return source && { repository: source.repository, admitted: source.admitted };
 }
 
-/** Sign-in for one of the servers the workspace delivers, through the repository that delivers it. */
+/** Sign-in for one of the servers the workspace delivers, through the repository that delivers it.
+ * `startedWith`: the servers of the running turn that asks, which its person's
+ * turn-off and Used in choices since then do not take away (D71). */
 export async function authorizeWorkspaceMcpServer(mcp: { store: Pick<McpStore, "resolve" | "pool">; oauth: Pick<McpOAuth, "authorizationForRepository"> },
-  workspace: CloudV2Workspace, userId: string, first: CloudMcpRepositoryTarget | undefined, id: string, force?: boolean): Promise<McpAuthorization> {
+  workspace: CloudV2Workspace, userId: string, first: CloudMcpRepositoryTarget | undefined, id: string, force?: boolean,
+  startedWith?: ReadonlySet<string>): Promise<McpAuthorization> {
   id = uuid(id);
-  const source = await withSystemTx(mcp.store.pool, tx => workspaceMcpServerSource(mcp.store, tx, workspace, userId, first, id));
+  const source = await withSystemTx(mcp.store.pool, tx => workspaceMcpServerSource(mcp.store, tx, workspace, userId, first, id, startedWith));
   if (!source) throw mcpNotFound();
   // authorizationForRepository checks the server is still that repository's before and after sign-in.
-  return mcp.oauth.authorizationForRepository(workspace.organizationId, userId, source.repository, id, force, source.admitted, CLOUD_DELIVERY);
+  return mcp.oauth.authorizationForRepository(workspace.organizationId, userId, source.repository, id, force, source.admitted,
+    startedWith ? { ...CLOUD_DELIVERY, startedWith } : CLOUD_DELIVERY);
 }

@@ -340,7 +340,7 @@ describe("taking over a conversation's Browser tab without a live page", () => {
     expect(host.textContent).not.toContain("busy or visible");
   });
 
-  it("names a failed load and reloads it", async () => {
+  it("shows a failed load as the page's state and reloads it", async () => {
     const conversation = conversationId();
     const tab = agentTab(conversation);
     await seedConversation(conversation, tab);
@@ -360,13 +360,16 @@ describe("taking over a conversation's Browser tab without a live page", () => {
     });
 
     await render(tab, true);
-    await runFrames(() => attachCalls(failed.browserSessionId) > 0);
-    expect(host.textContent).toContain(
-      "This page couldn’t load (ERR_NAME_NOT_RESOLVED).",
-    );
+    await runFrames(() => false);
+    // Electron paints nothing for a failed load: the tab shows its own state
+    // and keeps the blank page parked under it.
+    const state = host.querySelector('[data-browser-load-failure="not-found"]');
+    expect(state?.textContent).toContain("cursor.com can’t be found");
+    expect(host.textContent).not.toContain("ERR_NAME_NOT_RESOLVED");
+    expect(attachCalls(failed.browserSessionId)).toBe(0);
     await act(async () => {
-      host
-        .querySelector<HTMLButtonElement>('button[aria-label="Reload"]')!
+      [...state!.querySelectorAll("button")]
+        .find((button) => button.textContent === "Try again")!
         .click();
     });
 
@@ -410,6 +413,75 @@ describe("taking over a conversation's Browser tab without a live page", () => {
     });
 
     expect(restoreCalls()).toHaveLength(2);
+  });
+
+  it("waits for Reopen when main closed the page in the background, and says why", async () => {
+    const conversation = conversationId();
+    const tab = agentTab(conversation);
+    await seedConversation(conversation, tab);
+    const { useWorkspaceStore } = await import("../../../state/store");
+    useWorkspaceStore.setState({
+      chats: [{ id: conversation, folder: FOLDER, title: "Browse", agentName: "Claude Code" } as ChatThread],
+    });
+    const reopened = liveState(conversation, { loading: false });
+    const { publishBrowserSessionActivity } = await import(
+      "../../../features/browser/browser-session-activity-store"
+    );
+    native.invoke.mockImplementation(async (command) => {
+      if (command === "browser_session_attach") return reopened;
+      if (command === "browser_session_restore") return reopened;
+      if (command === "browser_session_capture") return { dataUrl: null };
+      if (command === "browser:list-local-servers") return { root: FOLDER, servers: [] };
+      return null;
+    });
+    // The tab's frame gives it a card stack.
+    const { BrowserTab } = await import("../tabs/browser-tab");
+    const { TooltipProvider } = await import("../../../shared/ui/primitives");
+    const { BrowserNoticeHostContext } = await import(
+      "../../../features/browser/browser-frame-notices"
+    );
+    const { BrowserNoticeStack } = await import(
+      "../../../features/browser/browser-notice-stack"
+    );
+    const { browserNoticeTabHost } = await import(
+      "../../../features/browser/browser-notice-store"
+    );
+    await act(async () => {
+      root.render(
+        createElement(
+          TooltipProvider,
+          null,
+          createElement(
+            BrowserNoticeHostContext.Provider,
+            { value: { scope: FOLDER, tabId: tab.id } },
+            createElement(BrowserTab, { tab, active: true, scope: FOLDER }),
+            createElement(BrowserNoticeStack, { host: browserNoticeTabHost(FOLDER, tab.id) }),
+          ),
+        ),
+      );
+    });
+    await runFrames(() => attachCalls(reopened.browserSessionId) > 0);
+    expect(restoreCalls()).toHaveLength(1);
+
+    await act(async () => {
+      publishBrowserSessionActivity({ ...reopened, status: "closed", closeReason: "idle" });
+    });
+    await runFrames(() => false);
+    // No reopen on its own: the card says why and offers it.
+    expect(restoreCalls()).toHaveLength(1);
+    const card = host.querySelector('[data-browser-notice^="closed-in-background:"]');
+    expect(card?.textContent).toContain("Closed after 20 minutes in the background");
+    expect(card?.textContent).toContain("Reopen to pick up where Claude Code left off.");
+    expect(host.textContent).toContain("Local servers");
+    expect(host.querySelector("[data-workbench-banner]")).toBeNull();
+
+    await act(async () => {
+      [...card!.querySelectorAll("button")]
+        .find((button) => button.textContent === "Reopen")!
+        .click();
+    });
+    expect(restoreCalls()).toHaveLength(2);
+    expect(restoreCalls()[1]![1]).toMatchObject({ url: "https://cursor.com/" });
   });
 
   it("leaves a reopen that lands after the tab was hidden detached", async () => {
@@ -496,5 +568,110 @@ describe("taking over a conversation's Browser tab without a live page", () => {
       "../../../features/browser/browser-session-activity-store"
     );
     expect(currentBrowserSessionActivity(restored.browserSessionId)).toBeNull();
+  });
+
+  it("stops the person's own load in Reload's place, but not the agent's", async () => {
+    const conversation = conversationId();
+    const tab = agentTab(conversation);
+    await seedConversation(conversation, tab);
+    const loading = liveState(conversation, { loading: true, actor: "user" });
+    const { publishBrowserSessionActivity } = await import(
+      "../../../features/browser/browser-session-activity-store"
+    );
+    publishBrowserSessionActivity(loading);
+    native.invoke.mockImplementation(async (command) => {
+      if (command === "browser_session_attach") return loading;
+      if (command === "browser_session_capture") return { dataUrl: null };
+      return true;
+    });
+
+    await render(tab, true);
+    await runFrames(() => attachCalls(loading.browserSessionId) > 0);
+    expect(host.querySelector('button[aria-label="Reload"]')).toBeNull();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="Stop"]')!.click();
+    });
+    expect(native.invoke).toHaveBeenCalledWith("browser_session_stop", {
+      browserSessionId: loading.browserSessionId,
+    });
+
+    await act(async () => {
+      publishBrowserSessionActivity({ ...loading, actor: "agent", status: "working" });
+    });
+    expect(host.querySelector('button[aria-label="Stop"]')).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="Reload"]')?.disabled).toBe(true);
+  });
+});
+
+describe("an agent's Browser tab before its first page", () => {
+  function blankAgentTab(conversation: string): WorkbenchTab {
+    return createBrowserTab({ browserConversationId: conversation });
+  }
+
+  function serveLocalServers() {
+    // Server checks poll only for a focused, visible window.
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    native.invoke.mockImplementation(async (command) => {
+      if (command === "browser_session_capture") return { dataUrl: null };
+      if (command === "browser:list-local-servers") {
+        return {
+          root: FOLDER,
+          servers: [{ port: 5173, url: "http://localhost:5173", title: "Vite App", cwd: FOLDER }],
+        };
+      }
+      return null;
+    });
+  }
+
+  it("lists the workspace's servers and opens one in a new preview tab", async () => {
+    const conversation = conversationId();
+    const tab = blankAgentTab(conversation);
+    await seedConversation(conversation, tab);
+    serveLocalServers();
+    const { useWorkspaceStore } = await import("../../../state/store");
+    const { defaultScopeFor } = await import("../tab-model");
+    useWorkspaceStore.setState({
+      chats: [{ id: conversation, folder: FOLDER, title: "Browse", agentName: "Claude Code" } as ChatThread],
+      workbenchByScope: { [FOLDER]: { ...defaultScopeFor(FOLDER), tabs: [tab], activeId: tab.id } },
+    });
+
+    await render(tab, true);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(host.textContent).toContain("Claude Code’s browser opens here when it visits a page.");
+    expect(host.textContent).not.toContain("will appear here");
+    const row = host.querySelector<HTMLButtonElement>('[aria-label="Open Vite App in a new tab, Running"]');
+    expect(row).not.toBeNull();
+
+    act(() => row!.click());
+
+    const slice = useWorkspaceStore.getState().workbenchByScope[FOLDER]!;
+    const opened = slice.tabs.find((candidate) => candidate.id !== tab.id)!;
+    expect(opened).toMatchObject({ type: "browser", url: "http://localhost:5173/" });
+    expect(opened.browserConversationId).toBeUndefined();
+    expect(slice.activeId).toBe(opened.id);
+    // The agent's own page is never opened as the user from the list.
+    expect(restoreCalls()).toEqual([]);
+  });
+
+  it("gives way to the agent's page once it opens one", async () => {
+    const conversation = conversationId();
+    const tab = blankAgentTab(conversation);
+    await seedConversation(conversation, tab);
+    serveLocalServers();
+
+    await render(tab, true);
+    expect(host.textContent).toContain("Local servers");
+
+    const { publishBrowserSessionActivity } = await import(
+      "../../../features/browser/browser-session-activity-store"
+    );
+    await act(async () => {
+      publishBrowserSessionActivity(liveState(conversation, { actor: "agent", loading: false }));
+    });
+
+    expect(host.textContent).not.toContain("Local servers");
   });
 });

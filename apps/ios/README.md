@@ -6,7 +6,9 @@ with the launch argument `-fixture-account`, and in previews and UI tests.
 Home sorts loaded workspaces by recent activity (or creation) without changing
 the server’s cursor. Personal filters its single mixed 200-row snapshot locally.
 New Workspace supports an editable draft and searchable repository selection;
-sending is not enabled. ZerosCore models the
+sending is not enabled, so the screen and its entry exist only in Debug builds.
+Release builds compile out the fixture transport and bundle no `Fixture*.json`;
+`check_release_sign_in.py` fails a Release app that carries either. ZerosCore models the
 cloud API; the app owns shared observable stores and a navigation path per window.
 
 To try the transcript, install the unzipped **Debug Alpha Simulator** app with

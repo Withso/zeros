@@ -46,6 +46,9 @@ import {
   readCloudMcpRepositories,
   removeCloudMcp,
   saveCloudMcp,
+  setCloudMcpAccountRepository,
+  setCloudMcpUse,
+  setCloudMcpUsedIn,
   type CloudMcpExtension,
 } from "../mcp-cloud-api";
 import { cloudSecretsOf, mcpRowIds } from "./mcp-drawer-model";
@@ -71,13 +74,18 @@ export interface McpRow extends McpAvailability {
   cloud?: CloudMcpExtension;
   /** Local repository rows: the repository root they belong to. */
   repoRoot?: string;
+  /** An organization server the person turned off for themselves (D5). */
+  memberOff?: boolean;
+  /** Repository views: its Used in leaves this repository out (D45). */
+  notUsedHere?: boolean;
   /** Rows from other tools' configs (D1): the discovered definition. */
   found?: DiscoveredMcpSourceWire["servers"][number];
 }
 
 function finishRow(row: Omit<McpRow, "tone" | "needsAttention">): McpRow {
-  const tone = row.status.tone;
-  return { ...row, tone, needsAttention: rowNeedsAttention({ server: row.server, tone }) };
+  // Turned off for yourself (D5): it runs nowhere for you, so it needs nothing.
+  const tone = row.memberOff ? "neutral" : row.status.tone;
+  return { ...row, tone, needsAttention: !row.memberOff && rowNeedsAttention({ server: row.server, tone }) };
 }
 
 // ── Pure row builders ────────────────────────────────────
@@ -170,9 +178,41 @@ export function cloudRows(extensions: readonly CloudMcpExtension[] | undefined, 
       repository: extension.repository,
       source: extension.owner === "organization" ? "Shared by organization" : "Added by you",
       canEdit: input.editable && extension.canEdit,
+      ...(extension.owner === "organization" && extension.use === false ? { memberOff: true } : {}),
       status: mcpConnectionView(extension.config, undefined, extension.config.auth === "oauth" ? extension.oauth?.status : undefined),
     });
   });
+}
+
+/** Where a row in a repository view comes from. */
+export function rowOrigin(row: Pick<McpRow, "storage" | "owner">, organizationName: string | null): string {
+  if (row.storage !== "cloud") return "This computer";
+  return row.owner === "organization" ? organizationName ?? "Organization" : "Myself";
+}
+
+/** Whether a server's Used in includes a repository (D45): every repository
+ * unless one is excluded. Names compare without case, as the control plane
+ * stores them. */
+export function usedInRepository(row: Pick<McpRow, "cloud">, repository: string): boolean {
+  const name = repository.toLowerCase();
+  return !(row.cloud?.usedIn?.excluded ?? []).some((excluded) => excluded.toLowerCase() === name);
+}
+
+/** A repository view (D42): servers added only for this repository, then the
+ * ones it gets from the organization, Myself and This computer. Servers whose
+ * Used in leaves this repository out stay listed, off, after the rest. */
+export function repositoryViewRows(repository: string, cloud: readonly McpRow[], local: readonly McpRow[]): { own: McpRow[]; also: McpRow[] } {
+  const name = repository.toLowerCase();
+  const own = cloud.filter((row) => row.repository?.toLowerCase() === name);
+  const shared = cloud.filter((row) => !row.repository);
+  const ordered = [
+    ...shared.filter((row) => row.owner === "organization"),
+    ...shared.filter((row) => row.owner !== "organization"),
+  ];
+  const used = ordered.filter((row) => usedInRepository(row, name));
+  const excluded = ordered.filter((row) => !usedInRepository(row, name))
+    .map((row) => ({ ...row, notUsedHere: true, tone: "neutral" as const, needsAttention: false }));
+  return { own, also: [...used, ...local, ...excluded] };
 }
 
 // ── This computer ────────────────────────────────────────
@@ -416,4 +456,23 @@ export async function writeCloudServer(key: string, input: { row: McpRow | null;
 export async function deleteCloudServer(key: string, row: McpRow): Promise<void> {
   if (!row.cloud) throw new Error("This server can’t be removed here.");
   await removeCloudMcp(key, row.cloud);
+}
+
+/** A member's Use switch on an organization server (D5): only their own chats change. */
+export async function setMemberUse(key: string, row: McpRow, use: boolean): Promise<void> {
+  if (!row.cloud || row.owner !== "organization") throw new Error("Only a shared server can be turned off for yourself.");
+  await setCloudMcpUse(key, row.cloud.id, use);
+}
+
+/** Used in (D45): whoever can edit the server includes or excludes one repository. */
+export async function setServerUsedIn(repositoryKey: string, row: McpRow, repository: string, used: boolean): Promise<void> {
+  if (!row.cloud || row.repository) throw new Error("This server’s repositories can’t change here.");
+  await setCloudMcpUsedIn(repositoryKey, row.cloud.id, repository, used);
+}
+
+/** The caller's account for one repository (D21, D22); the Default clears the choice. */
+export async function setRepositoryAccount(repositoryKey: string, row: McpRow, repository: string, accountId: string): Promise<void> {
+  const account = row.cloud?.accounts?.find((candidate) => candidate.id === accountId);
+  if (!row.cloud || !account) throw new Error("This account isn’t available.");
+  await setCloudMcpAccountRepository(repositoryKey, row.cloud.id, repository, account.isDefault ? null : account.id);
 }

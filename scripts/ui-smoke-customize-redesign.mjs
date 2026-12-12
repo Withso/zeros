@@ -277,7 +277,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await page.getByRole("option", { name: /acme\/app/ }).click();
     await expect(page.getByRole("button", { name: /^Install MCPs for acme\/app/ })).toBeVisible();
     await expect(row(page, "app-search")).toBeVisible();
-    await expect(page.getByRole("region", { name: "Also here" }).getByRole("button", { name: /^shared-docs/ })).toBeVisible();
+    await expect(page.getByRole("region", { name: "From your views" }).getByRole("button", { name: /^shared-docs/ })).toBeVisible();
     check("The picker shows a dot for Myself and searches repositories", true);
 
     // ── Myself: one sign-in through the control plane ──

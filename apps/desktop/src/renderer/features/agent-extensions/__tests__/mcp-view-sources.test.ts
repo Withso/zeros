@@ -9,6 +9,7 @@ import type { CloudMcpExtension } from "../mcp-cloud-api";
 const fixture = vi.hoisted(() => ({
   pending: new Map<string, (rows: unknown[]) => void>(),
   reads: [] as string[],
+  choice: vi.fn(async (..._args: unknown[]) => ({})),
 }));
 vi.mock("../mcp-cloud-api", async () => {
   const { KeyedAsyncCache } = await import("../../../shared/lib/keyed-async-cache");
@@ -22,10 +23,16 @@ vi.mock("../mcp-cloud-api", async () => {
     readCloudMcpRepositories: async () => [],
     saveCloudMcp: vi.fn(),
     removeCloudMcp: vi.fn(),
+    setCloudMcpUse: fixture.choice,
+    setCloudMcpUsedIn: fixture.choice,
+    setCloudMcpAccountRepository: fixture.choice,
   };
 });
 
-const { cloudRows, foundRows, inheritedRows, localRows, localWriteParams, useCloudMcpSource } = await import("../customize/mcp-view-sources");
+const {
+  cloudRows, foundRows, inheritedRows, localRows, localWriteParams, repositoryViewRows, rowOrigin, setMemberUse, setRepositoryAccount, setServerUsedIn,
+  useCloudMcpSource,
+} = await import("../customize/mcp-view-sources");
 
 const extension = (id: string, owner: "organization" | "user", name: string, extra: Partial<CloudMcpExtension> = {}): CloudMcpExtension => ({
   id, kind: "mcp", owner, repository: null, revision: 1, config: { name, transport: "http", url: `https://${name}.example/mcp`, auth: "oauth" },
@@ -75,6 +82,65 @@ describe("row builders", () => {
     expect(foundRows([{ source: "cursor", label: "Cursor", path: "/x", exists: true, servers: [
       { name: "docs", transport: "http", url: "https://docs" }, { name: "linear", transport: "http", url: "https://linear" },
     ] }], own).map((row) => [row.key, row.source, row.needsAttention])).toEqual([["found:cursor:linear", "Found in Cursor", false]]);
+  });
+});
+
+describe("member choices", () => {
+  it("show a shared server turned off for yourself as off, needing nothing", () => {
+    const [off, disabled, mine] = cloudRows([
+      extension("a", "organization", "shared", { use: false, oauth: { status: "needs-auth" } }),
+      extension("b", "organization", "paused", { use: false, config: { name: "paused", transport: "http", url: "https://p.example/mcp", enabled: false } }),
+      extension("c", "user", "mine", { use: false, oauth: { status: "needs-auth" } }),
+    ], { editable: true });
+    expect([off!.memberOff, off!.tone, off!.needsAttention, off!.status.label]).toEqual([true, "neutral", false, "Sign-in required"]);
+    expect(disabled!.memberOff).toBe(true);
+    // A personal server has no turn-off of its own.
+    expect([mine!.memberOff, mine!.needsAttention]).toEqual([undefined, true]);
+  });
+
+  it("list a repository's own servers, then what it gets from the organization, Myself and This computer", () => {
+    const cloud = cloudRows([
+      extension("own", "user", "docs", { repository: "Acme/App" }),
+      extension("other", "user", "elsewhere", { repository: "acme/other" }),
+      extension("mine", "user", "linear"),
+      extension("shared", "organization", "notion", { usedIn: { excluded: ["acme/other"] } }),
+      extension("out", "organization", "sentry", { usedIn: { excluded: ["acme/app"] }, oauth: { status: "needs-auth" } }),
+      extension("old", "organization", "vercel"),
+    ], { editable: true });
+    const local = localRows({ servers: [{ name: "postgres", command: "pg" }], gateway: undefined, view: "local", storage: "local", canEdit: true });
+    const { own, also } = repositoryViewRows("acme/app", cloud, local);
+    expect(own.map((row) => row.key)).toEqual(["cloud:own"]);
+    expect(also.map((row) => [row.key, row.notUsedHere ?? false, row.needsAttention])).toEqual([
+      ["cloud:shared", false, false], ["cloud:old", false, false], ["cloud:mine", false, false], ["local:postgres", false, false], ["cloud:out", true, false],
+    ]);
+    expect(also.map((row) => rowOrigin(row, "Acme"))).toEqual(["Acme", "Acme", "Myself", "This computer", "Acme"]);
+    expect(rowOrigin(also[0]!, null)).toBe("Organization");
+  });
+
+  it("send each choice for the server it names, and the Default as no choice", async () => {
+    fixture.choice.mockClear();
+    const [shared, mine] = cloudRows([
+      extension("11111111-1111-4111-8111-111111111111", "organization", "notion", { accounts: [
+        { id: "22222222-2222-4222-8222-222222222222", label: null, identity: null, isDefault: true, status: "connected" },
+        { id: "44444444-4444-4444-8444-444444444444", label: "Work", identity: null, isDefault: false, status: "connected" },
+      ] }),
+      extension("33333333-3333-4333-8333-333333333333", "user", "linear", { repository: "acme/app" }),
+    ], { editable: true });
+    await setMemberUse("key", shared!, false);
+    await setServerUsedIn("repo-key", shared!, "acme/app", false);
+    await setRepositoryAccount("repo-key", shared!, "acme/app", "22222222-2222-4222-8222-222222222222");
+    await setRepositoryAccount("repo-key", shared!, "acme/app", "44444444-4444-4444-8444-444444444444");
+    expect(fixture.choice.mock.calls).toEqual([
+      ["key", "11111111-1111-4111-8111-111111111111", false],
+      ["repo-key", "11111111-1111-4111-8111-111111111111", "acme/app", false],
+      ["repo-key", "11111111-1111-4111-8111-111111111111", "acme/app", null],
+      ["repo-key", "11111111-1111-4111-8111-111111111111", "acme/app", "44444444-4444-4444-8444-444444444444"],
+    ]);
+    // A personal server has no turn-off, a repository server no Used in, and an unknown account no choice.
+    await expect(setMemberUse("key", mine!, false)).rejects.toThrow();
+    await expect(setServerUsedIn("repo-key", mine!, "acme/app", false)).rejects.toThrow();
+    await expect(setRepositoryAccount("repo-key", shared!, "acme/app", "55555555-5555-4555-8555-555555555555")).rejects.toThrow();
+    expect(fixture.choice).toHaveBeenCalledTimes(4);
   });
 });
 

@@ -131,3 +131,58 @@ export function moveConfirmText(server: RawServer, toThisComputer: boolean): { t
     ? { title: "Keep on this computer only?", body: `It moves out of Zeros and stops running in cloud chats.${signIn}` }
     : { title: "Store in Zeros?", body: `Its API keys are uploaded to Zeros, and it runs here and in cloud chats.${signIn}` };
 }
+
+// ── Used in and the account per repository (D45, D21, D22) ─
+
+export interface UsedInChoice {
+  /** The name the control plane takes (lowercase `owner/name`). */
+  repository: string;
+  label: string;
+  used: boolean;
+}
+
+/** Used in as a checklist: the organization's repositories, each used unless
+ * excluded, then any excluded repository the catalog no longer lists, so it
+ * can be included again. */
+export function usedInChoices(repositories: readonly { value: string; label: string }[], excluded: readonly string[]): UsedInChoice[] {
+  const out = new Set(excluded.map((name) => name.toLowerCase()));
+  const listed = new Set<string>();
+  const choices: UsedInChoice[] = [];
+  for (const row of repositories) {
+    const repository = row.value.toLowerCase();
+    if (listed.has(repository)) continue;
+    listed.add(repository);
+    choices.push({ repository, label: row.label, used: !out.has(repository) });
+  }
+  for (const repository of [...out].sort()) if (!listed.has(repository)) choices.push({ repository, label: repository, used: false });
+  return choices;
+}
+
+/** One line for Used in: every repository, or which ones it leaves out. */
+export function usedInSummary(excluded: readonly string[]): string {
+  const names = [...new Set(excluded.map((name) => name.toLowerCase()))].sort();
+  if (!names.length) return "All repositories";
+  return names.length <= 2 ? `All but ${names.join(" and ")}` : `All but ${names.length} repositories`;
+}
+
+export interface RepositoryAccountChoice {
+  accounts: { id: string; label: string }[];
+  selected: string;
+}
+
+/** The account a repository signs in with: its chosen account, otherwise the
+ * Default. Null until the person has an account on this server. */
+export function repositoryAccountChoice(cloud: Pick<CloudMcpExtension, "accounts" | "accountRepositories"> | undefined, repository: string): RepositoryAccountChoice | null {
+  const accounts = cloud?.accounts ?? [];
+  const fallback = accounts.find((account) => account.isDefault) ?? accounts[0];
+  if (!fallback) return null;
+  const name = repository.toLowerCase();
+  const chosen = cloud?.accountRepositories?.find((row) => row.repository.toLowerCase() === name)?.accountId;
+  return {
+    accounts: accounts.map((account) => {
+      const label = account.label ?? account.identity ?? (account.isDefault ? "Default" : "Account");
+      return { id: account.id, label: account.isDefault && label !== "Default" ? `${label} · Default` : label };
+    }),
+    selected: accounts.some((account) => account.id === chosen) ? chosen! : fallback.id,
+  };
+}

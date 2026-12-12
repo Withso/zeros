@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  describeBrowserClose,
+  describeBrowserFrameStatus,
+  describeBrowserSessionNotice,
+  formatBrowserBytes,
+  popupDisplayAddress,
+} from "../browser-notice-copy";
+
+const page = { agent: "Claude Code", pageUrl: "https://shop.example/cart" };
+
+describe("Browser card copy", () => {
+  it("turns the frame's statuses into card titles with one line under them", () => {
+    expect(
+      describeBrowserFrameStatus({ tone: "error", message: "Can't reach the Zeros engine." }, false),
+    ).toEqual({
+      tone: "error",
+      title: "Can’t reach the Zeros engine",
+      description: "Local previews pause until it’s back.",
+    });
+    expect(
+      describeBrowserFrameStatus({ tone: "pending", message: "Starting the Zeros engine…" }, false),
+    ).toEqual({ tone: "neutral", title: "Starting the Zeros engine…" });
+    expect(
+      describeBrowserFrameStatus({ tone: "error", message: "Couldn’t load the preview." }, true).title,
+    ).toBe("Couldn’t connect to the browser");
+  });
+
+  it("says why main closed an agent's page, and nothing when its chat went", () => {
+    expect(describeBrowserClose("idle", "Claude Code")).toEqual({
+      tone: "neutral",
+      title: "Closed after 20 minutes in the background",
+      description: "Reopen to pick up where Claude Code left off.",
+      action: "Reopen",
+    });
+    expect(describeBrowserClose("evicted", "Claude Code")).toMatchObject({
+      title: "Closed to make room for another chat’s browser",
+      description: "Up to 8 agent browsers stay open.",
+      action: "Reopen",
+    });
+    expect(describeBrowserClose("crashed", "Claude Code")).toMatchObject({
+      tone: "error",
+      title: "This page crashed",
+      action: "Reload",
+    });
+    expect(describeBrowserClose("chat-deleted", "Claude Code")).toBeNull();
+    expect(describeBrowserClose(undefined, "Claude Code")).toBeNull();
+  });
+
+  it("describes downloads through their life", () => {
+    const base = { kind: "download", downloadId: "download-1", fileName: "report.csv" } as const;
+    expect(
+      describeBrowserSessionNotice({ ...base, state: "progress", receivedBytes: 1_500_000, totalBytes: 12_000_000 }, page),
+    ).toEqual({ tone: "neutral", title: "Downloading report.csv", description: "1.5 MB of 12 MB" });
+    expect(
+      describeBrowserSessionNotice({ ...base, state: "done", receivedBytes: 2_400, totalBytes: 2_400 }, page),
+    ).toEqual({ tone: "ok", title: "Downloaded report.csv", description: "2.4 KB · saved to Downloads" });
+    for (const [failure, line] of [
+      ["too-large", "Files over 100 MB aren’t downloaded in the agent’s browser."],
+      ["timed-out", "It took longer than 5 minutes."],
+      ["not-saved", "It couldn’t be saved to Downloads."],
+      ["interrupted", "The download stopped."],
+    ] as const) {
+      expect(
+        describeBrowserSessionNotice({ ...base, state: "failed", receivedBytes: 0, totalBytes: 0, failure }, page),
+      ).toEqual({ tone: "error", title: "Didn’t download report.csv", description: line });
+    }
+  });
+
+  it("describes popups, dialogs, sign-in and timed-out approvals", () => {
+    expect(describeBrowserSessionNotice({ kind: "popup", url: "https://pay.example/checkout" }, page)).toEqual({
+      tone: "neutral",
+      title: "shop.example tried to open a new window",
+      description: "pay.example/checkout",
+    });
+    expect(
+      describeBrowserSessionNotice({ kind: "dialog", dialog: "confirm", message: "Leave this page?" }, page),
+    ).toEqual({
+      tone: "neutral",
+      title: "The page asked: “Leave this page?”",
+      description: "Claude Code’s browser answered Cancel.",
+    });
+    expect(
+      describeBrowserSessionNotice({ kind: "dialog", dialog: "alert", message: "" }, page),
+    ).toMatchObject({ title: "The page showed a dialog", description: "Claude Code’s browser closed it." });
+    expect(
+      describeBrowserSessionNotice({ kind: "sign-in", origin: "https://intranet.example:8080" }, page)?.title,
+    ).toBe("intranet.example:8080 needs a username and password");
+    expect(
+      describeBrowserSessionNotice({ kind: "approval-timed-out", confirmationId: "c-1" }, page),
+    ).toEqual({
+      tone: "warn",
+      title: "Approval timed out",
+      description: "Claude Code was told no after 4 minutes. It can ask again.",
+    });
+  });
+
+  it("formats sizes and addresses compactly", () => {
+    expect(formatBrowserBytes(999)).toBe("999 B");
+    expect(formatBrowserBytes(1_000)).toBe("1 KB");
+    expect(formatBrowserBytes(150_000_000)).toBe("150 MB");
+    expect(formatBrowserBytes(3_200_000_000)).toBe("3.2 GB");
+    expect(popupDisplayAddress("https://example.com/")).toBe("example.com");
+  });
+});

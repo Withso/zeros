@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { macOnlyUrl, mcpRowIds, mcpServerMetadata, moveConfirmText, thisComputerOnly, type ThisComputerOnlyContext } from "../customize/mcp-drawer-model";
+import {
+  macOnlyUrl,
+  mcpRowIds,
+  mcpServerMetadata,
+  moveConfirmText,
+  repositoryAccountChoice,
+  thisComputerOnly,
+  usedInChoices,
+  usedInSummary,
+  type ThisComputerOnlyContext,
+} from "../customize/mcp-drawer-model";
 
 describe("the MCP drawer's metadata", () => {
   it("ends with source, transport, address, availability and identifier", () => {
@@ -73,5 +83,38 @@ describe("This computer only", () => {
   it("says keys are uploaded when unticking, and that sign-in servers need a fresh sign-in", () => {
     expect(moveConfirmText(docs, false)).toEqual({ title: "Store in Zeros?", body: "Its API keys are uploaded to Zeros, and it runs here and in cloud chats." });
     expect(moveConfirmText({ ...docs, auth: "oauth" }, true).body).toBe("It moves out of Zeros and stops running in cloud chats. You’ll need to sign in again.");
+  });
+});
+
+describe("Used in and the account per repository", () => {
+  it("lists the organization's repositories, each used unless excluded, then excluded ones it no longer lists", () => {
+    expect(usedInChoices([{ value: "Acme/App", label: "Acme/App" }, { value: "acme/web", label: "acme/web" }, { value: "acme/app", label: "acme/app" }], ["acme/app", "acme/gone"])).toEqual([
+      { repository: "acme/app", label: "Acme/App", used: false },
+      { repository: "acme/web", label: "acme/web", used: true },
+      { repository: "acme/gone", label: "acme/gone", used: false },
+    ]);
+    expect(usedInChoices([], [])).toEqual([]);
+  });
+
+  it("sums Used in up in one line", () => {
+    expect(usedInSummary([])).toBe("All repositories");
+    expect(usedInSummary(["acme/b", "Acme/A"])).toBe("All but acme/a and acme/b");
+    expect(usedInSummary(["a/a", "a/b", "a/c"])).toBe("All but 3 repositories");
+  });
+
+  it("chooses a repository's account, otherwise the Default, and nothing before any account", () => {
+    const accounts = [
+      { id: "default", label: null, identity: "ada@example.test", isDefault: true, status: "connected" as const },
+      { id: "work", label: "Work", identity: null, isDefault: false, status: "connected" as const },
+    ];
+    expect(repositoryAccountChoice({ accounts, accountRepositories: [{ repository: "Acme/App", accountId: "work" }] }, "acme/app")).toEqual({
+      accounts: [{ id: "default", label: "ada@example.test · Default" }, { id: "work", label: "Work" }], selected: "work",
+    });
+    expect(repositoryAccountChoice({ accounts, accountRepositories: [] }, "acme/app")!.selected).toBe("default");
+    // A choice naming a removed account falls back to the Default.
+    expect(repositoryAccountChoice({ accounts, accountRepositories: [{ repository: "acme/app", accountId: "gone" }] }, "acme/app")!.selected).toBe("default");
+    expect(repositoryAccountChoice({ accounts: [{ ...accounts[0]!, identity: null }] }, "acme/app")!.accounts).toEqual([{ id: "default", label: "Default" }]);
+    expect(repositoryAccountChoice({}, "acme/app")).toBeNull();
+    expect(repositoryAccountChoice(undefined, "acme/app")).toBeNull();
   });
 });

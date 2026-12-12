@@ -16,6 +16,7 @@
 
 import { type BrowserWindow } from "electron";
 import { setCommand } from "./router";
+import { attachIframeLoadFailureReporter } from "./iframe-load-failures";
 import {
   createLocalDevServerLister,
   defaultListDeps,
@@ -64,6 +65,9 @@ export function registerIframeSessionCommands(opts: {
   mainWindow: BrowserWindow;
 }): void {
   mainWindowRef = opts.mainWindow;
+  // main.ts registers these commands before the picker's, which keeps the
+  // failure report ahead of that navigation's terminal URL event.
+  attachIframeLoadFailureReporter(opts.mainWindow);
   setCommand("iframe:clear-cache", () => handleClearCache());
   setCommand("iframe:clear-cookies", () => handleClearCookies());
   setCommand("browser:list-local-servers", async (args) =>

@@ -19,6 +19,7 @@ import { suppressPointerRefocus } from "@/renderer/shared/ui/overlay-focus";
 import { useOverlayEscape } from "@/renderer/shared/ui/overlay-escape";
 import { useNativeSurfaceOverlayIntent } from "@/renderer/shared/ui/native-surface-overlay";
 import { KbdKeys } from "./kbd";
+import { Tooltip } from "./tooltip";
 
 const DropdownMenuOpenContext = React.createContext<
   ((open: boolean) => void) | null
@@ -287,38 +288,68 @@ const DropdownMenuItem = React.forwardRef<
     inset?: boolean;
     /** destructive: red-text text and icon; place it last. */
     variant?: "default" | "destructive";
+    /** Why the row can't run right now. The row stays in place, dimmed and
+     * reachable, with the reason only as its tooltip; selecting it does
+     * nothing and keeps the menu open. A plain `disabled` row has no reason. */
+    disabledReason?: string | null;
   }
->(({ className, inset, variant = "default", ...props }, ref) => (
-  <DropdownMenuPrimitive.Item
-    ref={ref}
-    data-variant={variant}
-    className={cn(
-      ROW,
-      MENU_ITEM_BOX,
-      MENU_ITEM_RADIUS,
-      MENU_ITEM_ICON,
-      variant === "destructive" && MENU_ITEM_DESTRUCTIVE,
-      inset && "pl-8",
-      className,
-    )}
-    {...props}
-  />
-));
+>(({ className, inset, variant = "default", disabledReason, ...props }, ref) => {
+  const row = (
+    <DropdownMenuPrimitive.Item
+      ref={ref}
+      data-variant={variant}
+      className={cn(
+        ROW,
+        MENU_ITEM_BOX,
+        MENU_ITEM_RADIUS,
+        MENU_ITEM_ICON,
+        variant === "destructive" && MENU_ITEM_DESTRUCTIVE,
+        inset && "pl-8",
+        className,
+      )}
+      {...props}
+      {...(disabledReason
+        ? {
+            "aria-disabled": true,
+            "data-unavailable": "",
+            onClick: undefined,
+            onSelect: (event: Event) => event.preventDefault(),
+          }
+        : {})}
+    />
+  );
+  return disabledReason ? (
+    <Tooltip label={disabledReason} side="left">
+      {row}
+    </Tooltip>
+  ) : (
+    row
+  );
+});
 DropdownMenuItem.displayName = DropdownMenuPrimitive.Item.displayName;
 
 /** One of several choices (filters, view options): a check column on the
  * left, so every option lines up whether it is on or off. */
 const DropdownMenuCheckboxItem = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.CheckboxItem>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.CheckboxItem>
->(({ className, children, checked, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.CheckboxItem> & {
+    /** `end`: a lone on/off option in a menu of actions (icon, label, then
+     *  the check at the row's end, where the other rows show nothing). */
+    indicator?: "column" | "end";
+  }
+>(({ className, children, checked, indicator = "column", ...props }, ref) => (
   <DropdownMenuPrimitive.CheckboxItem
     ref={ref}
-    className={cn(ROW, MENU_ITEM_BOX, MENU_ITEM_RADIUS, MENU_ITEM_ICON, "pl-8", className)}
+    className={cn(ROW, MENU_ITEM_BOX, MENU_ITEM_RADIUS, MENU_ITEM_ICON, indicator === "end" ? "pr-8" : "pl-8", className)}
     checked={checked}
     {...props}
   >
-    <span className="text-fg1 absolute left-2 flex size-3.5 items-center justify-center">
+    <span
+      className={cn(
+        "text-fg1 flex size-3.5 items-center justify-center",
+        indicator === "end" ? "absolute right-2" : "absolute left-2",
+      )}
+    >
       <DropdownMenuPrimitive.ItemIndicator>
         <Check className="text-fg1 size-3.5" />
       </DropdownMenuPrimitive.ItemIndicator>

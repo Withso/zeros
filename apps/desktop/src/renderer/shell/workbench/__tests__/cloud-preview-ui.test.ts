@@ -63,7 +63,9 @@ describe("preview-free cloud UI", () => {
     const markup = renderToStaticMarkup(
       createElement(BrowserTab, { tab, active: true, scope: folder }),
     );
-    expect(markup).toContain("Cloud preview URLs are not configured");
+    expect(markup).toContain("Previews aren’t available in cloud workspaces yet");
+    // Nothing to retry: a plain state, not an error banner.
+    expect(markup).not.toContain("Retry");
     expect(markup).not.toContain("<iframe");
   });
   it("does not suggest VM-local previews in an empty cloud Browser", async () => {
@@ -86,13 +88,14 @@ describe("preview-free cloud UI", () => {
     expect(cloud).not.toContain("localhost:3000");
     expect(cloud).not.toContain("localhost:5173");
     expect(cloud).not.toContain("localhost:8080");
-    expect(cloud).not.toContain("preview your app");
-    expect(cloud).not.toContain('aria-label="Local servers"');
+    expect(cloud).not.toContain("Local servers");
+    expect(cloud).not.toContain("Server options");
+    expect(cloud).toContain("Previews aren’t available in cloud workspaces yet");
     expect(cloud).not.toContain("<iframe");
     const local = render("/repo");
-    expect(local).toContain('aria-label="Local servers"');
-    expect(local).toContain("preview your app");
-    expect(local).not.toContain('aria-label="Workspace ports"');
+    expect(local).toContain("Local servers");
+    expect(local).toContain("Server options");
+    expect(local).not.toContain("Previews aren’t available");
   });
   it("keeps conversation-owned agent browsers independent from preview domains", async () => {
     vi.stubEnv("VITE_CLOUD_WORKSPACE_PREVIEW_HOST_SUFFIXES", "");
@@ -109,7 +112,10 @@ describe("preview-free cloud UI", () => {
         createElement(BrowserTab, { tab, active: false, scope: folder }),
       ),
     );
-    expect(markup).not.toContain("Cloud preview URLs are not configured");
+    // The agent's own browser keeps its toolbar; only the empty page's server
+    // list says previews are unavailable here.
+    expect(markup).toContain('aria-label="Browser URL"');
+    expect(markup).toContain("The agent’s browser opens here when it visits a page.");
     expect(markup).not.toContain("<iframe");
   });
 });
