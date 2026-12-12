@@ -206,10 +206,10 @@ final class LaunchTests: XCTestCase {
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["Done"])
         XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 5), .completed)
         try app.performAccessibilityAudit { issue in
-            // Names the element in the log; the issue still fails the test.
+            // Names the element in the test log; the issue still fails the test.
             let element = issue.element
-            print("Audit issue: \(issue.compactDescription) on \(element?.elementType.rawValue ?? 0) "
-                + "'\(element?.identifier ?? "")' '\(element?.label ?? "")' \(element?.frame ?? .zero)")
+            XCTContext.runActivity(named: "Audit issue: \(issue.compactDescription) on \(element?.elementType.rawValue ?? 0) "
+                + "'\(element?.identifier ?? "")' '\(element?.label ?? "")' \(element?.frame ?? .zero)") { _ in }
             return false
         }
         app.buttons["agent-codex"].tap()
