@@ -337,15 +337,17 @@ export function resetSettingsStoreForTesting(): void {
   workspaceKeyLookup = () => null;
 }
 
-function needsRelink(db: Database.Database, scope: Scope): boolean {
-  if (scope.table !== "workspace_settings" || !scope.pathId || scope.pathId === scope.id) return false;
+/** The memo to record once the checkout's path-keyed rows are known to be moved, or null when there is nothing to move. */
+function pendingRelink(db: Database.Database, scope: Scope): string | null {
+  if (scope.table !== "workspace_settings" || !scope.pathId || scope.pathId === scope.id) return null;
   const memo = `${scope.pathId}>${scope.id}`;
-  if (relinked.get(memo) === db) return false;
-  relinked.set(memo, db);
-  return (
+  if (relinked.get(memo) === db) return null;
+  const rows =
     db.prepare("SELECT 1 FROM workspace_settings WHERE workspace_key = ? AND deprecated_at IS NULL LIMIT 1").get(scope.pathId) !==
-    undefined
-  );
+    undefined;
+  if (rows) return memo;
+  relinked.set(memo, db);
+  return null;
 }
 
 /** Resolve runs on every Git operation and agent spawn, and must keep answering while the database is sealed for a runtime handoff. */
@@ -362,7 +364,12 @@ export function readSettingsLayer(ref: SettingsLayerRef): StoredSettingsRead {
     relinkRows(db, scope);
     return assemble(layerRows(db, scope));
   }
-  if (needsRelink(db, scope)) withSettingsTransaction((tx) => tx.relink(ref));
+  const relinkMemo = pendingRelink(db, scope);
+  if (relinkMemo !== null) {
+    // Recorded only after the commit: a failed attempt (a busy database) is retried by the next read.
+    withSettingsTransaction((tx) => tx.relink(ref));
+    relinked.set(relinkMemo, db);
+  }
   if (cached && cached.db === db) return copyRead(cached.read);
   const read = assemble(layerRows(db, scope));
   cache.set(scope.cacheKey, { db, read });

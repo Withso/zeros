@@ -119,6 +119,21 @@ describe("settings store", () => {
     expect(readSettingsLayer(ref)).toMatchObject({ doc: {}, exists: false });
   });
 
+  it("retries moving a registered checkout's rows after a failed attempt", () => {
+    const checkout = path.join(dir, "retried-checkout");
+    let registered: string | null = null;
+    configureWorkspaceSettingsKeyLookup((root) => (root === checkout ? registered : null));
+    const ref: SettingsLayerRef = { layer: "workspace-local", checkout };
+    writeSettingsLayer(ref, { git: { base_branch: "kept" } });
+    registered = "ws-retried";
+    const db = openZerosDb();
+    db.exec("CREATE TEMP TRIGGER fail_relink BEFORE UPDATE ON workspace_settings BEGIN SELECT RAISE(ABORT, 'database is busy'); END");
+    expect(() => readSettingsLayer(ref)).toThrow("database is busy");
+    db.exec("DROP TRIGGER fail_relink");
+    expect(readSettingsLayer(ref).doc).toEqual({ git: { base_branch: "kept" } });
+    expect(rows("workspace_settings").map((row) => row.workspace_key)).toEqual(["ws-retried"]);
+  });
+
   it("serves reads from cache, invalidated by commits, and returns copies", () => {
     writeSettingsLayer(user, { git: { remote: "origin" } });
     const first = readSettingsLayer(user);
