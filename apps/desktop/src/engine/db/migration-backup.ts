@@ -7,18 +7,30 @@ import path from "node:path";
 
 const KEEP = 2;
 
-/** The recorded schema version, or null when the database holds tables but no
- * migration record (a schema this engine cannot identify). */
-function appliedVersion(db: Database.Database): number | null {
+export type DatabaseSchema =
+  | { kind: "empty" }
+  | { kind: "versioned"; version: number }
+  | { kind: "unrecognized"; reason: "unversioned" | "invalid-version" | "newer"; version?: number };
+
+/** Reads the schema without writing: an empty database, a recorded version,
+ * or one this engine cannot identify (tables without a migration record, a
+ * record that is not a positive whole version, or a newer schema). */
+export function classifyDatabaseSchema(db: Database.Database, latest: number): DatabaseSchema {
   const table = db
     .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
     .get();
-  const row = table ? (db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number | null }) : { v: null };
-  if (row.v !== null) return row.v;
+  const versions = table ? (db.prepare("SELECT version FROM schema_migrations").all() as Array<{ version: unknown }>).map(row => row.version) : [];
+  if (versions.some(v => typeof v !== "number" || !Number.isSafeInteger(v) || v < 1))
+    return { kind: "unrecognized", reason: "invalid-version" };
+  if (versions.length) {
+    const version = Math.max(...(versions as number[]));
+    return version > latest ? { kind: "unrecognized", reason: "newer", version } : { kind: "versioned", version };
+  }
+  // substr, not LIKE: `_` is a LIKE wildcard, so a table named sqliteX would be missed.
   const other = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'schema_migrations' LIMIT 1")
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' AND name <> 'schema_migrations' LIMIT 1")
     .get();
-  return other ? null : 0;
+  return other ? { kind: "unrecognized", reason: "unversioned" } : { kind: "empty" };
 }
 
 const backupName = (file: string) => new RegExp(`^${path.basename(file).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.pre-migration-v[0-9]+-[0-9TZ]+\\.bak$`);
@@ -38,20 +50,19 @@ export function migrationBackups(file: string): string[] {
 
 export type MigrationBackup =
   | { outcome: "not-needed" }
-  | { outcome: "unrecognized"; reason: "unversioned" | "newer"; version?: number }
+  | { outcome: "unrecognized"; reason: "unversioned" | "invalid-version" | "newer"; version?: number }
   | { outcome: "created"; file: string }
   | { outcome: "failed"; error: Error };
 
 /** A pre-migration copy, or why none was made: an empty or current database
- * needs none; tables without a migration record, or a schema newer than this
- * engine, are unrecognized rather than assumed fresh. */
+ * needs none; a schema this engine cannot identify is never assumed fresh. */
 export function prepareMigrationBackup(db: Database.Database, file: string, latest: number, now = () => new Date()): MigrationBackup {
   if (file === ":memory:") return { outcome: "not-needed" };
   try {
-    const applied = appliedVersion(db);
-    if (applied === null) return { outcome: "unrecognized", reason: "unversioned" };
-    if (applied > latest) return { outcome: "unrecognized", reason: "newer", version: applied };
-    if (applied === 0 || applied === latest) return { outcome: "not-needed" };
+    const schema = classifyDatabaseSchema(db, latest);
+    if (schema.kind === "unrecognized") return { outcome: "unrecognized", reason: schema.reason, ...(schema.version === undefined ? {} : { version: schema.version }) };
+    if (schema.kind === "empty" || schema.version === latest) return { outcome: "not-needed" };
+    const applied = schema.version;
     const stamp = now().toISOString().replace(/[-:.]/g, "");
     const target = `${file}.pre-migration-v${applied}-${stamp}.bak`;
     // VACUUM INTO writes a consistent single-file copy, WAL contents included.

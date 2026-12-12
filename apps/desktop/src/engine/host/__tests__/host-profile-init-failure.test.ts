@@ -4,22 +4,29 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const migration = vi.hoisted(() => ({ fail: false, handle: null as Database.Database | null }));
+const migration = vi.hoisted(() => ({ fail: false, failClose: false, handle: null as Database.Database | null }));
 vi.mock("../../db/migrations", async original => {
   const actual = await original<typeof import("../../db/migrations")>();
   return {
     ...actual,
     runMigrations(db: Database.Database) {
       migration.handle = db;
+      if (migration.failClose) {
+        const close = db.close.bind(db);
+        db.close = () => {
+          db.close = close;
+          throw new Error("close failed");
+        };
+      }
       if (migration.fail) throw new Error("migration failed");
       actual.runMigrations(db);
     },
   };
 });
 
-import { closeZerosDb, isZerosDbOpen, openZerosDb, setZerosDbPathForTesting } from "../../db/database";
+import { closeZerosDb, closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, setZerosDbPathForTesting } from "../../db/database";
 import { hostProfileEnv, hostProfileLayout } from "../profile";
-import { acquireHostProfileLock } from "../profile-lock";
+import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { openHostProfile } from "../start";
 
 const ENV_NAMES = Object.keys(hostProfileEnv(hostProfileLayout("/x")));
@@ -27,7 +34,12 @@ const saved = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]]
 const dirs: string[] = [];
 afterEach(() => {
   migration.fail = false;
+  migration.failClose = false;
   migration.handle = null;
+  for (const [name, value] of Object.entries(saved)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
   closeZerosDb();
   setZerosDbPathForTesting(null);
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
@@ -48,6 +60,26 @@ describe("a failure after SQLite opens", () => {
     expect(isZerosDbOpen()).toBe(false);
     for (const name of ENV_NAMES) expect(process.env[name]).toBe(saved[name]);
     acquireHostProfileLock(hostProfileLayout(root)).release();
+  });
+
+  it("keeps the profile owned and admits no new handle when the failed handle also fails to close", () => {
+    const root = path.join(temp(), "profile");
+    migration.fail = true;
+    migration.failClose = true;
+    let thrown: unknown;
+    try { openHostProfile({ root }); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(DatabaseCloseUncertainError);
+    expect((thrown as Error).message).toMatch(/migration failed.*close failed/);
+    expect(migration.handle?.open).toBe(true);
+    expect(isZerosDbOpen()).toBe(true);
+    expect(() => acquireHostProfileLock(hostProfileLayout(root))).toThrow(HostProfileBusyError);
+    expect(process.env.ZEROS_DATA_DIR).toBe(hostProfileLayout(root).dataDir);
+    migration.fail = false;
+    migration.failClose = false;
+    expect(() => openZerosDb()).toThrow(/could not be closed/);
+    closeZerosDbStrict();
+    expect(migration.handle?.open).toBe(false);
+    expect(isZerosDbOpen()).toBe(false);
   });
 
   it("closes the desktop's handle too", () => {

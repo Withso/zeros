@@ -1,13 +1,15 @@
 import type Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { closeZerosDbStrict, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
+import { closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
 import { acquireHostProfileLock } from "./profile-lock";
 import {
   applyHostProfile,
   assertHostProfileIsolated,
   assertHostProfilePathsSafe,
+  assertNoDesktopOverlap,
+  captureDesktopRoots,
   canonicalHostPath,
   HostProfileError,
   hostProfileEnv,
@@ -50,15 +52,17 @@ function assertEffectiveRoots(layout: HostProfileLayout): void {
  * Ownership comes before the profile's roots are applied or its database is
  * opened, so a second launch never touches, migrates or backs up a profile
  * another host owns. Paths under the root are checked before the lock is
- * created and again before the database opens. A required backup that fails,
- * or a schema this engine cannot identify, stops startup unmigrated.
+ * created and again before the database opens; desktop roots are captured
+ * before the environment changes. A required backup that fails, or a schema
+ * this engine cannot identify, stops startup unmigrated.
  */
 export function openHostProfile({ root }: { root: string }, deps: OpenHostProfileDeps = {}): OpenHostProfile {
   const layout = hostProfileLayout(canonicalHostPath(hostProfileLayout(root).root));
+  const env = deps.env ?? process.env;
   assertHostProfileIsolated(layout, deps.isolation);
+  assertNoDesktopOverlap(layout, captureDesktopRoots(env));
   assertHostProfilePathsSafe(layout);
   const ownership = acquireHostProfileLock(layout);
-  const env = deps.env ?? process.env;
   const previous = Object.keys(hostProfileEnv(layout)).map(name => [name, env[name]] as const);
   const restoreEnv = () => {
     for (const [name, value] of previous) {
@@ -88,6 +92,9 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
       },
     };
   } catch (error) {
+    // The writer may still be open: keep the profile owned and its roots
+    // applied until this process exits.
+    if (error instanceof DatabaseCloseUncertainError) throw error;
     restoreEnv();
     ownership.release();
     throw error;

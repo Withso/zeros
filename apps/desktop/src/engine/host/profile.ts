@@ -2,6 +2,7 @@ import { lstatSync, realpathSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { developmentContainers } from "../db/local-development-paths.cjs";
+import { realProfileRoots, zerosDataDir, zerosDbPath, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
 
 /** Every per-profile root a foreground host owns, all under one directory. */
 export interface HostProfileLayout {
@@ -111,6 +112,38 @@ export function assertHostProfileIsolated(layout: HostProfileLayout, input: Isol
     const resolved = canonicalHostPath(dir);
     if (within(resolved, root)) refuse("contains a system app-data, cache or log folder");
     if (zerosNamed(segmentBelow(root, resolved))) refuse("overlaps a Zeros desktop profile");
+  }
+}
+
+/** Variables through which a desktop launch can point its roots anywhere. */
+const DESKTOP_ROOT_VARIABLES = [
+  "ZEROS_DATA_DIR", "ZEROS_HOME", "ZEROS_STATE_ROOT", "ZEROS_USER_SETTINGS_DIR", "ZEROS_WORKSPACES_DIR",
+  "ZEROS_DESIGN_WORKSPACES_DIR", "ZEROS_LOG_DIR", "ZEROS_SECRETS_FILE", "ZEROS_SHARED_SECRETS_DIR",
+] as const;
+
+/**
+ * The roots this process would use as a desktop, captured before the host
+ * replaces the environment: effective engine roots (overrides included), the
+ * raw override variables, and every real profile root.
+ */
+export function captureDesktopRoots(env: Record<string, string | undefined> = process.env): string[] {
+  const roots: Array<string | null | undefined> = [
+    zerosDataDir(), zerosDbPath(), zerosStateRoot(), zerosWorkspacesRoot(), zerosDesignWorkspacesRoot(), zerosLocalLogDir(),
+    ...realProfileRoots().profileRoots,
+  ];
+  for (const name of DESKTOP_ROOT_VARIABLES) roots.push(env[name], process.env[name]);
+  return [...new Set(roots.filter((root): root is string => typeof root === "string" && root.trim() !== "" && path.isAbsolute(root.trim())).map(root => root.trim()))];
+}
+
+/** A host root must not be, contain or sit inside any desktop root, compared
+ * both as written and as resolved through links. */
+export function assertNoDesktopOverlap(layout: HostProfileLayout, desktopRoots: readonly string[]): void {
+  const overlaps = (a: string, b: string) => within(a, b) || within(b, a);
+  const lexical = path.resolve(layout.root);
+  const physical = canonicalHostPath(layout.root);
+  for (const root of desktopRoots) {
+    if (overlaps(lexical, path.resolve(root)) || overlaps(physical, canonicalHostPath(root)))
+      throw new HostProfileError(`The host profile ${layout.root} overlaps a desktop root (${root}).`);
   }
 }
 

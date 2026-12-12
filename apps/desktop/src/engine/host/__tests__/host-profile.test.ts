@@ -329,6 +329,82 @@ describe("opening a host profile", () => {
     acquireHostProfileLock(host.layout).release();
   });
 
+  const journalMode = (file: string) => {
+    const db = openSqlite(file, { readonly: true });
+    try { return db.pragma("journal_mode", { simple: true }); }
+    finally { db.close(); }
+  };
+  const tables = (file: string) => {
+    const db = openSqlite(file, { readonly: true });
+    try { return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all(); }
+    finally { db.close(); }
+  };
+  /** A database written before host admission, in SQLite's default rollback journal. */
+  function existingDatabase(root: string, sql: string) {
+    const file = path.join(root, "data", "zeros.db");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const db = openSqlite(file);
+    db.exec(sql);
+    db.close();
+    return file;
+  }
+
+  it.each([
+    ["version 0", "0"],
+    ["a negative version", "-1"],
+    ["a fractional version", "1.5"],
+    ["a text version", "'one'"],
+    ["a missing version", "NULL"],
+  ])("refuses a populated database whose migration record holds %s, before changing its journal", (_label, value) => {
+    const root = path.join(temp(), "profile");
+    const file = existingDatabase(root, `CREATE TABLE schema_migrations (version, name TEXT); INSERT INTO schema_migrations VALUES (${value}, 'odd'); CREATE TABLE chats (id TEXT); INSERT INTO chats VALUES ('kept')`);
+    expect(() => openHostProfile({ root })).toThrow(/version this engine cannot read/);
+    expect(journalMode(file)).toBe("delete");
+    expect(tables(file)).toEqual([{ name: "chats" }, { name: "schema_migrations" }]);
+    expect(isZerosDbOpen()).toBe(false);
+    acquireHostProfileLock(hostProfileLayout(root)).release();
+  });
+
+  it("counts a table whose name only looks like SQLite's own as user data", () => {
+    const root = path.join(temp(), "profile");
+    const file = existingDatabase(root, "CREATE TABLE sqliteX (id TEXT); INSERT INTO sqliteX VALUES ('kept')");
+    expect(() => openHostProfile({ root })).toThrow(/no migration record/);
+    expect(journalMode(file)).toBe("delete");
+    expect(tables(file)).toEqual([{ name: "sqliteX" }]);
+  });
+
+  it("leaves an unversioned database's journal unchanged when it refuses it", () => {
+    const root = path.join(temp(), "profile");
+    const file = existingDatabase(root, "CREATE TABLE chats (id TEXT)");
+    expect(() => openHostProfile({ root })).toThrow(UnsupportedDatabaseSchemaError);
+    expect(journalMode(file)).toBe("delete");
+  });
+
+  it("refuses a profile a desktop launch in this process points its data at", () => {
+    const root = path.join(temp(), "profile");
+    const file = existingDatabase(root, "CREATE TABLE chats (id TEXT); INSERT INTO chats VALUES ('desktop')");
+    const before = fs.readFileSync(file);
+    process.env.ZEROS_DATA_DIR = path.join(root, "data");
+    expect(() => openHostProfile({ root })).toThrow(/overlaps a desktop root/);
+    expect(fs.readFileSync(file)).toEqual(before);
+    expect(fs.existsSync(path.join(root, "runtime"))).toBe(false);
+    expect(process.env.ZEROS_DATA_DIR).toBe(path.join(root, "data"));
+  });
+
+  it("refuses a profile inside where a linked desktop profile really lives", () => {
+    const base = temp();
+    const external = path.join(base, "external");
+    const file = path.join(external, "zeros.db");
+    fs.mkdirSync(external, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, "desktop");
+    fs.symlinkSync(external, path.join(base, "desktop-link"));
+    process.env.ZEROS_DATA_DIR = path.join(base, "desktop-link");
+    const root = path.join(external, "host");
+    expect(() => openHostProfile({ root })).toThrow(/overlaps a desktop root/);
+    expect(fs.readFileSync(file, "utf8")).toBe("desktop");
+    expect(fs.existsSync(root)).toBe(false);
+  });
+
   it("refuses to share a process whose database is already open", () => {
     const desktop = path.join(temp(), "zeros.db");
     setZerosDbPathForTesting(desktop);
