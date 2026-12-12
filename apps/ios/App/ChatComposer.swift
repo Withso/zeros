@@ -152,7 +152,8 @@ private struct QueueCard: View {
                 .frame(height: min(CGFloat(sender.queue.entries.count) * 56, 224))
             }
         }
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        // A solid surface, not glass: glass makes the footnote text vibrant and it fails the contrast audit.
+        .background(Color(uiColor: .secondarySystemBackground), in: .rect(cornerRadius: 20))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Queued messages")
     }

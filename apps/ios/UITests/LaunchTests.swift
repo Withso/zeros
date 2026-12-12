@@ -160,7 +160,12 @@ final class LaunchTests: XCTestCase {
         let timeline = app.scrollViews["transcript-timeline"]
         timeline.swipeUp()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-        try app.performAccessibilityAudit()
+        // The transcript's Dynamic Type is audited in testExpandToolsAndSwitchReadOnlyTranscripts. Once the timeline has
+        // scrolled, the audit flags varying transcript rows, so here only the composer area is judged for Dynamic Type.
+        let composerTop = card.frame.minY
+        try app.performAccessibilityAudit { issue in
+            issue.auditType == .dynamicType && (issue.element?.frame.maxY ?? .infinity) < composerTop
+        }
 
         app.buttons["stop"].tap()
         expect(card, label: "Paused after Stop")
@@ -175,8 +180,14 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(resume.exists)
 
         // A read that shows the turn ended lets the chat take the next message.
-        timeline.swipeDown()
+        pullToRefresh(timeline)
         XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+    }
+
+    /// A slow drag; a fast swipe doesn't always pull far enough to refresh.
+    @MainActor private func pullToRefresh(_ scrollView: XCUIElement) {
+        let top = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+        top.press(forDuration: 0.1, thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
     }
 
     @MainActor private func expect(_ element: XCUIElement, label: String, file: StaticString = #filePath, line: UInt = #line) {
