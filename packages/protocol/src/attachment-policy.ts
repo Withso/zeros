@@ -234,6 +234,16 @@ export function safeAttachmentFilename(raw: string): string {
 
 export const CONTEXT_ATTACHMENTS_DIR = ".context/attachments";
 
+// Agents also keep plans, notes and screenshots in `.context`. Zeros leaves its
+// untracked files out of Changes and turn checkpoints as an ignore rule would,
+// without writing one. Tracked files stay visible; archives keep the folder.
+export const CONTEXT_FOLDER = ".context";
+
+/** True for the folder or a path inside it, relative to the repository root. */
+export function isContextFolderPath(path: string): boolean {
+  return path === CONTEXT_FOLDER || path.startsWith(`${CONTEXT_FOLDER}/`);
+}
+
 export interface ContextAttachmentPath {
   root: ".context" | ".context-graph";
   /** Scope written by earlier builds; absent for the current flat layout. */

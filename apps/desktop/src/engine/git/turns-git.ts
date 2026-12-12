@@ -41,6 +41,7 @@ import { createGitTemporaryDirectory, writeGitTemporaryFile } from "./git-tempor
 import * as os from "node:os";
 import * as nodePath from "node:path";
 
+import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
 import { runFile, runGit, assertSafeGitRef } from "./git-exec";
 import { prepareSnapshotIndex } from "./snapshot-index";
 
@@ -156,8 +157,9 @@ export interface SnapshotTimings {
  *  recorded as a deletion; see the long note inside. `forceAddPaths` is for
  *  explicitly configured, normally-ignored files (for example `.env.local`)
  *  that an archive must preserve without pulling node_modules/all ignored
- *  content into the object store. Returns the commit OID, or null on any
- *  failure / non-git folder (best-effort). */
+ *  content into the object store. Untracked files in the .context folder are
+ *  left out unless `keepContext` is set (archives keep them). Returns the
+ *  commit OID, or null on any failure / non-git folder (best-effort). */
 export async function snapshotWorkingTree(
   cwd: string,
   ref: string,
@@ -165,6 +167,7 @@ export async function snapshotWorkingTree(
     parent?: string;
     forceAddPaths?: string[];
     excludePaths?: string[];
+    keepContext?: boolean;
     onTiming?: (timings: SnapshotTimings) => void;
     /** Hash the checkout into the engine's snapshot cache only; returns the tree. */
     warmOnly?: boolean;
@@ -292,6 +295,7 @@ export async function snapshotWorkingTree(
           { env, signal: opts.signal },
         );
       }
+      if (!opts.keepContext) await dropUntrackedContext(cwd, env, opts.signal);
       timings.forceAddMs = Date.now() - forceStartedAt;
       const writeStartedAt = Date.now();
       await indexCache.validate();
@@ -329,6 +333,30 @@ export async function snapshotWorkingTree(
   } finally {
     opts.onTiming?.(timings);
   }
+}
+
+/** Remove .context entries the user's own index does not track from the
+ *  scratch index, as an ignore rule would. */
+async function dropUntrackedContext(
+  cwd: string,
+  env: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<void> {
+  const list = async (indexEnv?: Record<string, string>) =>
+    (await runGit(cwd, ["ls-files", "-z", "--", `:(literal)${CONTEXT_FOLDER}`], {
+      env: indexEnv,
+      signal,
+    })).stdout.split("\0").filter(Boolean);
+  const captured = await list(env);
+  if (captured.length === 0) return;
+  const tracked = new Set(await list());
+  const untracked = captured.filter((entry) => !tracked.has(entry));
+  if (untracked.length === 0) return;
+  await runGit(cwd, ["update-index", "--force-remove", "-z", "--stdin"], {
+    env,
+    signal,
+    input: `${untracked.join("\0")}\0`,
+  });
 }
 
 /** Hash the checkout at `cwd` into the engine's snapshot cache ahead of a
