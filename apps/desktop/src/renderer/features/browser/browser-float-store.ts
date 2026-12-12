@@ -13,6 +13,8 @@
 
 import { useSyncExternalStore } from "react";
 
+import type { BrowserDeckCorner } from "./browser-deck";
+
 export interface BrowserFloatViewport {
   width: number;
   height: number;
@@ -29,7 +31,6 @@ export interface BrowserFloatEntry {
   scale?: number;
 }
 
-export const MAX_BROWSER_FLOATS_PER_SCOPE = 3;
 const FALLBACK_VIEWPORT: BrowserFloatViewport = { width: 1280, height: 800 };
 const MAX_VIEWPORT_EDGE = 7680;
 const MIN_VIEWPORT_EDGE = 120;
@@ -44,6 +45,7 @@ const entriesByScope = new Map<
 const slots = new Map<string, HTMLElement>();
 const slotRemovalListeners = new Map<string, Set<(slot: HTMLElement) => void>>();
 let agentPipSurface: HTMLElement | null = null;
+let deckCorner: BrowserDeckCorner = "bottom-right";
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -90,8 +92,8 @@ export function clampBrowserFloatViewport(
   };
 }
 
-/** Floats a tab, keeping at most {@link MAX_BROWSER_FLOATS_PER_SCOPE} per
- * scope; the oldest float of that scope docks to make room. */
+/** Floats a tab. Nothing docks itself to make room: the deck stacks every
+ * float behind the front card (12A). */
 export function floatBrowserTab(input: {
   scope: string;
   tabId: string;
@@ -103,14 +105,8 @@ export function floatBrowserTab(input: {
     updateBrowserFloatViewport(key, viewport);
     return;
   }
-  const sameScope = entries.filter((entry) => entry.scope === input.scope);
-  const evicted = new Set(
-    sameScope
-      .slice(0, Math.max(0, sameScope.length - MAX_BROWSER_FLOATS_PER_SCOPE + 1))
-      .map((entry) => entry.key),
-  );
   entries = [
-    ...entries.filter((entry) => !evicted.has(entry.key)),
+    ...entries,
     { key, scope: input.scope, tabId: input.tabId, viewport },
   ];
   emit();
@@ -266,8 +262,8 @@ export function onBrowserFloatSlotRemoved(
 
 // ── Agent browser picture in picture ─────────────────────
 
-/** The agent PiP owns the bottom-right corner while it is shown; floated
- * tabs stack above it. */
+/** The deck while it holds the bottom-right corner, so other corner stacks
+ * (simulator captures) rest above it. */
 export function setBrowserAgentPipSurface(element: HTMLElement | null): void {
   if (agentPipSurface === element) return;
   agentPipSurface = element;
@@ -276,6 +272,18 @@ export function setBrowserAgentPipSurface(element: HTMLElement | null): void {
 
 export function useBrowserAgentPipSurface(): HTMLElement | null {
   const read = () => agentPipSurface;
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+/** The corner the deck snapped to last; it stays there for the session. */
+export function setBrowserDeckCorner(corner: BrowserDeckCorner): void {
+  if (deckCorner === corner) return;
+  deckCorner = corner;
+  emit();
+}
+
+export function useBrowserDeckCorner(): BrowserDeckCorner {
+  const read = () => deckCorner;
   return useSyncExternalStore(subscribe, read, read);
 }
 
@@ -314,5 +322,6 @@ export function resetBrowserFloatsForTesting(): void {
   slots.clear();
   slotRemovalListeners.clear();
   agentPipSurface = null;
+  deckCorner = "bottom-right";
   emit();
 }

@@ -10,6 +10,9 @@ import {
   browserInputDisposition,
   browserInputStopsAgent,
   browserControlBarDisposition,
+  browserAgentGlowPhase,
+  normalizeBrowserAgentColor,
+  normalizeBrowserAgentColors,
   browserElementActionLabel,
   browserNavigationPublishStatus,
   browserOperationNeedsReadySettlement,
@@ -44,7 +47,10 @@ import {
   parseBrowserKeyChord,
   safeBrowserSvgFavicon,
 } from "../browser/surface";
-import { canonicalBrowserOriginGrantKey } from "@zeros/protocol/browser-tools";
+import {
+  browserControlBarCopy,
+  canonicalBrowserOriginGrantKey,
+} from "@zeros/protocol/browser-tools";
 
 describe("Zeros native browser surface", () => {
   it("retains native hover across PiP resize but clears it when rehosted", () => {
@@ -52,22 +58,37 @@ describe("Zeros native browser surface", () => {
     expect(browserSurfaceHoverAfterAttach(true, true)).toBe(false);
   });
 
-  it("renders a compact black agent arrow with white and violet-blue glow", () => {
+  it("draws the agent's cursor as an accent arrow with its name", () => {
     const script = browserAgentPointerOverlayScript(
       "__zeros-agent-pointer-0123456789abcdef01234567",
       { x: 120, y: 80, action: "click", updatedAt: 1 },
+      "Claude Code",
+      { accent: "hsl(217.86 100% 63.33%)", waiting: "#deb95c" },
     );
 
-    expect(script).toContain('fill="#050505"');
+    expect(script).toContain('const version = "named-v3"');
+    expect(script).toContain('"Claude Code"');
+    expect(script).toContain("tag.textContent");
+    expect(script).not.toContain("innerHTML = \"Claude");
+    expect(script).toContain('"hsl(217.86 100% 63.33%)"');
     expect(script).toContain('stroke="#fff"');
-    expect(script).toContain('width="16"');
-    expect(script).toContain('height="18"');
-    expect(script).toContain('stroke-width="1.35"');
-    expect(script).toContain('const version = "compact-v2"');
-    expect(script).toContain("root.remove()");
-    expect(script).toContain("rgba(103,80,255");
-    expect(script).not.toContain("border:2px solid rgba(41,190,235");
+    expect(script).toContain("prefers-reduced-motion: reduce");
+    expect(script).toContain("duration: 360");
+    expect(script).toContain("90ms ease-out");
+    expect(script).not.toContain("rgba(103,80,255");
     expect(script).toContain("pointer-events:none");
+    expect(() => new Script(script)).not.toThrow();
+  });
+
+  it("keeps a hostile agent name out of the cursor's markup", () => {
+    const script = browserAgentPointerOverlayScript(
+      "__zeros-agent-pointer-0123456789abcdef01234567",
+      { x: 1, y: 1, action: "move", updatedAt: 1 },
+      '"</span><img src=x onerror=alert(1)>',
+    );
+    expect(script).toContain(
+      JSON.stringify('"</span><img src=x onerror=alert(1)>'),
+    );
     expect(() => new Script(script)).not.toThrow();
   });
 
@@ -366,19 +387,133 @@ describe("Zeros native browser surface", () => {
     expect(calls).toEqual(["back", "open:https://example.com/next"]);
   });
 
-  it("keeps the visual working treatment out of native CDP hit testing", () => {
-    const script = browserAgentWorkingOverlayScript(
+  it("keeps the agent glow out of native CDP hit testing and the user's cursor visible", () => {
+    for (const phase of ["acting", "thinking", "waiting"] as const) {
+      const script = browserAgentWorkingOverlayScript(
+        "__zeros-agent-working-0123456789abcdef01234567",
+        phase,
+      );
+      expect(script).toContain("pointer-events:none");
+      expect(script).not.toContain("cursor:none");
+      expect(script).not.toContain("pointer-events:auto");
+      expect(script).toContain("position:fixed");
+      expect(script).toContain("prefers-reduced-motion: reduce");
+      expect(() => new Script(script)).not.toThrow();
+    }
+    const off = browserAgentWorkingOverlayScript(
       "__zeros-agent-working-0123456789abcdef01234567",
-      true,
+      "off",
     );
+    expect(off).toContain('dataset.phase="off"');
+    expect(() => new Script(off)).not.toThrow();
+  });
 
-    expect(script).toContain("pointer-events:none");
-    expect(script).toContain("cursor:none!important");
-    expect(script).not.toContain("pointer-events:auto");
-    expect(script).toContain("position:fixed");
-    expect(script).not.toContain("Agent working");
-    expect(script).not.toContain("top:14px");
-    expect(script).not.toContain("__zerosWorkingTimer");
+  it("paints the glow from the renderer's token colours, yellow while waiting", () => {
+    const colors = { accent: "hsl(217.86 100% 63.33%)", waiting: "#deb95c" };
+    const acting = browserAgentWorkingOverlayScript("glow", "acting", colors);
+    expect(acting).toContain("hsl(217.86 100% 63.33%) 60%");
+    expect(acting).toContain("2.4s ease-in-out infinite alternate");
+    expect(acting).not.toContain("#deb95c");
+    const waiting = browserAgentWorkingOverlayScript("glow", "waiting", colors);
+    expect(waiting).toContain("#deb95c 65%");
+    expect(waiting).not.toContain("hsl(217.86");
+    // Today's cyan wash is gone.
+    expect(acting).not.toContain("rgba(21,174,229");
+  });
+
+  it("chooses the glow phase from ownership, status and surface", () => {
+    const base = {
+      actor: "agent" as const,
+      status: "working" as const,
+      pictureInPicture: false,
+    };
+    expect(browserAgentGlowPhase(base)).toBe("acting");
+    expect(browserAgentGlowPhase({ ...base, status: "ready" })).toBe("thinking");
+    expect(
+      browserAgentGlowPhase({ ...base, status: "awaiting-confirmation" }),
+    ).toBe("waiting");
+    expect(browserAgentGlowPhase({ ...base, actor: "user" })).toBe("off");
+    expect(browserAgentGlowPhase({ ...base, status: "closed" })).toBe("off");
+    // Floats and PiPs never glow; the PiP card draws its own waiting ring.
+    expect(browserAgentGlowPhase({ ...base, pictureInPicture: true })).toBe(
+      "off",
+    );
+    expect(
+      browserAgentGlowPhase({
+        ...base,
+        status: "awaiting-confirmation",
+        pictureInPicture: true,
+      }),
+    ).toBe("off");
+  });
+
+  it("accepts only plain colour syntax for page decorations", () => {
+    expect(normalizeBrowserAgentColor("#4489ff")).toBe("#4489ff");
+    expect(normalizeBrowserAgentColor(" hsl(217.86 100% 63.33%) ")).toBe(
+      "hsl(217.86 100% 63.33%)",
+    );
+    expect(normalizeBrowserAgentColor("hsl(\n 42.92 66.327% 61.569%\n)")).toBe(
+      "hsl(\n 42.92 66.327% 61.569%\n)",
+    );
+    for (const hostile of [
+      "red;}body{display:none",
+      "url(https://x)",
+      "var(--accent)",
+      "#12345g",
+      "rgb(1,2,3)\";alert(1)//",
+      "",
+      42,
+    ]) {
+      expect(normalizeBrowserAgentColor(hostile)).toBeNull();
+    }
+    expect(
+      normalizeBrowserAgentColors({ accent: "#4489ff", waiting: "#deb95c" }),
+    ).toEqual({ accent: "#4489ff", waiting: "#deb95c" });
+    expect(
+      normalizeBrowserAgentColors({ accent: "#4489ff", waiting: "nope" }),
+    ).toBeNull();
+    expect(normalizeBrowserAgentColors(null)).toBeNull();
+  });
+
+  it("names Take over and Resume on the page's control bar by state", () => {
+    const working = {
+      agentName: "Claude Code",
+      state: {
+        status: "working" as const,
+        action: { sequence: 1, kind: "click" as const, label: "Clicking Continue…", startedAt: 1 },
+      },
+      paused: false,
+    };
+    expect(browserControlBarCopy(working)).toEqual({
+      title: "Claude Code",
+      detail: "Clicking Continue…",
+      mode: "agent",
+      takeOver: true,
+      escapeHint: true,
+    });
+    expect(
+      browserControlBarCopy({
+        ...working,
+        state: { status: "ready" },
+      }).detail,
+    ).toBe("Thinking…");
+    expect(
+      browserControlBarCopy({
+        ...working,
+        state: { status: "awaiting-confirmation" },
+      }),
+    ).toMatchObject({
+      detail: "Waiting for approval",
+      mode: "waiting",
+      takeOver: false,
+    });
+    expect(browserControlBarCopy({ ...working, paused: true })).toEqual({
+      title: "You’re in control",
+      detail: "Claude Code is paused",
+      mode: "paused",
+      takeOver: false,
+      escapeHint: false,
+    });
   });
 
   it("keeps navigation/title events inside an in-flight agent action", () => {
@@ -513,6 +648,18 @@ describe("Zeros native browser surface", () => {
     expect(browserControlBarDisposition({ ...working, surfaceId: null })).toBe(
       "remove",
     );
+    // Taken over: the person drives, and the bar stays to offer Resume.
+    expect(
+      browserControlBarDisposition({ ...working, actor: "user", paused: true }),
+    ).toBe("show");
+    expect(
+      browserControlBarDisposition({
+        ...working,
+        actor: "user",
+        paused: true,
+        status: "closed",
+      }),
+    ).toBe("remove");
   });
 
   it("keeps cross-site page navigation behind the website approval boundary", () => {

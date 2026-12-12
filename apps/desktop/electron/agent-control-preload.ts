@@ -25,6 +25,12 @@ contextBridge.exposeInMainWorld("__ZEROS_AGENT_CONTROL__", {
   stop(): void {
     ipcRenderer.send(AGENT_CONTROL_CHANNELS.stop);
   },
+  takeOver(): void {
+    ipcRenderer.send(AGENT_CONTROL_CHANNELS.takeOver);
+  },
+  resume(): void {
+    ipcRenderer.send(AGENT_CONTROL_CHANNELS.resume);
+  },
   setInteractive(interactive: boolean): void {
     ipcRenderer.send(AGENT_CONTROL_CHANNELS.pointer, interactive === true);
   },

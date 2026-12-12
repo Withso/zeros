@@ -1,49 +1,85 @@
 // ──────────────────────────────────────────────────────────
-// Floating Browser previews over the chat column
+// The Browser deck over the chat column
 // ──────────────────────────────────────────────────────────
 //
-// Each floated Browser tab gets one bottom-right slot. The tab itself moves its
-// live viewport into the slot (see browser-float-store.ts), so this stack only
-// owns geometry, resizing and the hover islands. The agent browser picture in
-// picture keeps the corner; floated tabs stack above it.
+// Floated Browser tabs and every working agent's page share one deck in a
+// corner of the chat column (12A, N10, N11, N14). A floated tab moves its
+// live viewport into its card's slot (see browser-float-store.ts); an agent
+// card attaches the native page itself (browser-deck-agent-card.tsx). This
+// file owns the deck: order, tuck and spread, drag to a corner, and resizing
+// from the free corner. Neither kind of card draws an accent border or glow;
+// an agent card waiting for approval draws a yellow ring.
 
-import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { AppWindow, PanelRightOpen, X } from "lucide-react";
+import type { BrowserSessionState } from "@zeros/protocol/browser-tools";
 
+import { openSession } from "../../state/open-session";
 import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/store";
-import { workbenchScopeKey } from "../../state/workspace-store";
+import {
+  workbenchScopeForFolder,
+  workbenchScopeKey,
+} from "../../state/workspace-store";
 import { cn } from "../../shared/ui/cn";
 import { toast } from "../../shared/ui/primitives/elements";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Toolbar, Tooltip } from "../../shared/ui/primitives";
 import { requestWorkbenchRestore } from "../../shell/workbench/workbench-visibility-controller";
 import { beginDesignPointerGesture } from "../design-workspace/design-pointer-gesture";
-import { browserPictureInPictureSize, browserPictureInPictureTitle } from "./browser-agent-picture-in-picture";
+import { useAgentSessions } from "../agent/sessions-hooks";
+import { useBrowserTakeOver } from "./agent-browser-tab-chrome";
+import {
+  browserPictureInPictureShouldResetHidden,
+  browserPictureInPictureSize,
+  browserPictureInPictureTitle,
+} from "./browser-agent-picture-in-picture";
+import {
+  BROWSER_DECK_BAR_PX,
+  browserDeckAgentJoins,
+  browserDeckAgentScale,
+  browserDeckAgentState,
+  browserDeckCornerSides,
+  browserDeckOffsets,
+  browserDeckOrder,
+  browserDeckOverflow,
+  nearestBrowserDeckCorner,
+  nextBrowserDeckDone,
+  type BrowserDeckAgentState,
+  type BrowserDeckCorner,
+} from "./browser-deck";
+import { BrowserDeckAgentCard } from "./browser-deck-agent-card";
 import {
   clampBrowserFloatViewport,
   closeBrowserFloat,
   dockBrowserTab,
   registerBrowserFloatSlot,
   resizeBrowserFloat,
-  useBrowserAgentPipSurface,
+  setBrowserAgentPipSurface,
+  setBrowserDeckCorner,
+  useBrowserDeckCorner,
   useBrowserFloatEntries,
   type BrowserFloatEntry,
   type BrowserFloatViewport,
 } from "./browser-float-store";
+import { useBrowserSessionActivities } from "./browser-session-activity-store";
 import {
   browserWindowUnavailableReason,
   openBrowserWindow,
 } from "./browser-window-actions";
 
 const STACK_EDGE_PX = 16;
-const STACK_GAP_PX = 8;
 /** Smallest float a resize makes; the action island still fits. */
 const MIN_FLOAT_WIDTH = 160;
 const MIN_FLOAT_HEIGHT = 100;
 /** A corner resize never enlarges the page past its actual size. */
 const MAX_FLOAT_SCALE = 1;
-/** Narrower floats show only the action island. */
-const FLOAT_TITLE_MIN_WIDTH = 200;
 
 export type BrowserFloatResizeHandle =
   | "left"
@@ -163,13 +199,6 @@ export function browserFloatResize(
   return { viewport, scale: scale * clamp(grow, lowest, highest) };
 }
 
-/** Bottom offset that clears the agent PiP when it holds the corner. */
-export function browserFloatStackBottom(agentPipHeight: number): number {
-  return agentPipHeight > 0
-    ? STACK_EDGE_PX + agentPipHeight + STACK_GAP_PX
-    : STACK_EDGE_PX;
-}
-
 /** The floated site's name: its host, keeping the port that tells local dev
  * servers apart, else the page title. */
 export function browserFloatTitle(
@@ -185,38 +214,258 @@ export function browserFloatTitle(
   return browserPictureInPictureTitle(title, url);
 }
 
-function useElementHeight(element: HTMLElement | null): number {
-  const [height, setHeight] = useState(0);
-  useLayoutEffect(() => {
-    if (!element) {
-      setHeight(0);
-      return;
-    }
-    const update = () => setHeight(Math.round(element.getBoundingClientRect().height));
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [element]);
-  return height;
+
+// ── Deck ─────────────────────────────────────────────────
+
+type DeckCard =
+  | { kind: "float"; key: string; entry: BrowserFloatEntry }
+  | {
+      kind: "agent";
+      key: string;
+      activity: BrowserSessionState;
+      state: BrowserDeckAgentState;
+    };
+
+/** Corner classes, written out so every one compiles. */
+const DECK_CORNER_CLASS: Record<BrowserDeckCorner, string> = {
+  "bottom-right": "right-4 bottom-4",
+  "bottom-left": "bottom-4 left-4",
+  "top-right": "top-4 right-4",
+  "top-left": "top-4 left-4",
+};
+
+/** The free corner's resize grip: opposite the corner the deck holds. */
+const DECK_RESIZE_GRIP: Record<BrowserDeckCorner, { className: string; cursor: string }> = {
+  "bottom-right": { className: "-top-1 -left-1 cursor-nwse-resize", cursor: "nwse-resize" },
+  "bottom-left": { className: "-top-1 -right-1 cursor-nesw-resize", cursor: "nesw-resize" },
+  "top-right": { className: "-bottom-1 -left-1 cursor-nesw-resize", cursor: "nesw-resize" },
+  "top-left": { className: "-right-1 -bottom-1 cursor-nwse-resize", cursor: "nwse-resize" },
+};
+
+const DECK_COUNT_CLASS: Record<BrowserDeckCorner, string> = {
+  "bottom-right": "-top-6 right-0",
+  "bottom-left": "-top-6 left-0",
+  "top-right": "right-0 -bottom-6",
+  "top-left": "-bottom-6 left-0",
+};
+
+function agentKey(browserSessionId: string): string {
+  return `agent:${browserSessionId}`;
+}
+
+/** The agents' pages that join the deck: every one the agent has, or just
+ * finished, whose tab is not on screen (N14). */
+function useDeckAgentCards(workbenchCollapsed: boolean): {
+  cards: Extract<DeckCard, { kind: "agent" }>[];
+  hide: (browserSessionId: string) => void;
+} {
+  const activities = useBrowserSessionActivities();
+  // The chat column stays mounted, invisible, behind Home and Settings, but a
+  // native page ignores CSS visibility: agent cards join only while the
+  // workspace is on screen.
+  const workspaceShown = useWorkspaceStore(
+    (state) => state.activePage === "workspace",
+  );
+  const visibleConversation = useWorkspaceStore((state) => {
+    if (workbenchCollapsed || state.activePage !== "workspace") return null;
+    const scoped = state.workbenchByScope[workbenchScopeKey(state)];
+    const active = scoped?.tabs.find((tab) => tab.id === scoped.activeId);
+    return active?.type === "browser"
+      ? (active.browserConversationId ?? null)
+      : null;
+  });
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
+  const [done, setDone] = useState<ReadonlyMap<string, number>>(
+    () => new Map(),
+  );
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
+  const previousRef = useRef<{
+    agent: Set<string>;
+    active: Map<string, boolean>;
+  }>({ agent: new Set(), active: new Map() });
+
+  // Done cards linger, then leave; a card the person hid comes back when the
+  // agent takes its page again.
+  useEffect(() => {
+    const previous = previousRef.current;
+    const now = Date.now();
+    setDone((current) => {
+      const next = nextBrowserDeckDone({
+        previousAgentSessions: previous.agent,
+        activities,
+        done: current,
+        now,
+      });
+      return next.size === current.size &&
+        [...next].every(([id, until]) => current.get(id) === until)
+        ? current
+        : next;
+    });
+    setHidden((current) => {
+      let changed = false;
+      const next = new Set(current);
+      for (const activity of activities) {
+        const active = activity.actor === "agent" && activity.status !== "closed";
+        if (
+          browserPictureInPictureShouldResetHidden({
+            previousAgentActive:
+              previous.active.get(activity.browserSessionId) ?? false,
+            currentAgentActive: active,
+            previousSessionId: activity.browserSessionId,
+            currentSessionId: activity.browserSessionId,
+          }) &&
+          next.delete(activity.browserSessionId)
+        ) {
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+    previousRef.current = {
+      agent: new Set(
+        activities
+          .filter(
+            (activity) =>
+              activity.status !== "closed" &&
+              (activity.actor === "agent" || activity.paused) &&
+              activity.conversationId !== visibleConversation &&
+              !hiddenRef.current.has(activity.browserSessionId),
+          )
+          .map((activity) => activity.browserSessionId),
+      ),
+      active: new Map(
+        activities.map((activity) => [
+          activity.browserSessionId,
+          activity.actor === "agent" && activity.status !== "closed",
+        ]),
+      ),
+    };
+  }, [activities, visibleConversation]);
+
+  useEffect(() => {
+    if (done.size === 0) return;
+    const soonest = Math.min(...done.values());
+    const timer = window.setTimeout(
+      () =>
+        setDone((current) => {
+          const now = Date.now();
+          const next = new Map(
+            [...current].filter(([, until]) => until > now),
+          );
+          return next.size === current.size ? current : next;
+        }),
+      Math.max(0, soonest - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [done]);
+
+  const cards = useMemo(() => {
+    if (!workspaceShown) return [];
+    return activities.flatMap((activity) => {
+      const state = browserDeckAgentState(
+        activity,
+        done.has(activity.browserSessionId),
+      );
+      return browserDeckAgentJoins({
+        state,
+        tabVisible: activity.conversationId === visibleConversation,
+        hidden: hidden.has(activity.browserSessionId),
+      }) && state
+        ? [
+            {
+              kind: "agent" as const,
+              key: agentKey(activity.browserSessionId),
+              activity,
+              state,
+            },
+          ]
+        : [];
+    });
+  }, [activities, done, hidden, visibleConversation, workspaceShown]);
+  const hide = useCallback(
+    (browserSessionId: string) =>
+      setHidden((current) => new Set(current).add(browserSessionId)),
+    [],
+  );
+  return { cards, hide };
 }
 
 export function BrowserFloatStack({
   onRevealWorkbench,
+  workbenchCollapsed = false,
 }: {
   onRevealWorkbench: () => void;
+  /** An agent's page joins the deck while its tab is off screen. */
+  workbenchCollapsed?: boolean;
 }) {
   const scope = useWorkspaceStore(workbenchScopeKey);
   const entries = useBrowserFloatEntries(scope);
-  const agentPip = useBrowserAgentPipSurface();
-  const agentPipHeight = useElementHeight(agentPip);
+  const agents = useDeckAgentCards(workbenchCollapsed);
+  const corner = useBrowserDeckCorner();
+  const sides = browserDeckCornerSides(corner);
   const overlayRef = useRef<HTMLDivElement>(null);
   const [bounds, setBounds] = useState({ width: 0, height: 0 });
-  const hasEntries = entries.length > 0;
+  const [front, setFront] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [drag, setDrag] = useState<{ x: number; y: number } | null>(null);
+  const [agentScale, setAgentScale] = useState<ReadonlyMap<string, number>>(
+    () => new Map(),
+  );
+  const [joinOrderState, setJoinOrder] = useState<readonly string[]>([]);
+  const seenRef = useRef<ReadonlySet<string>>(new Set());
 
+  const cards = useMemo<DeckCard[]>(
+    () => [
+      ...entries.map((entry) => ({
+        kind: "float" as const,
+        key: entry.key,
+        entry,
+      })),
+      ...agents.cards,
+    ],
+    [agents.cards, entries],
+  );
+  const cardKeys = cards.map((card) => card.key);
+  const cardKeyList = cardKeys.join("\u0000");
+  // Oldest first, by when each card joined.
+  const known = joinOrderState.filter((key) => cardKeys.includes(key));
+  const joinOrder = [
+    ...known,
+    ...cardKeys.filter((key) => !known.includes(key)),
+  ];
+
+  // A tab floated just now comes to the front; an agent joining waits behind
+  // the card the person is looking at.
+  useEffect(() => {
+    const keys = cardKeyList ? cardKeyList.split("\u0000") : [];
+    const seen = seenRef.current;
+    seenRef.current = new Set(keys);
+    const newestFloat = [...keys]
+      .reverse()
+      .find((key) => !seen.has(key) && !key.startsWith("agent:"));
+    if (newestFloat) setFront(newestFloat);
+    else {
+      // Keep the card on top that was there before anything joined.
+      const settled = [...keys].reverse().find((key) => seen.has(key));
+      setFront((current) =>
+        current && keys.includes(current) ? current : (settled ?? keys.at(-1) ?? null),
+      );
+    }
+    setJoinOrder((current) => {
+      const kept = current.filter((key) => keys.includes(key));
+      const next = [...kept, ...keys.filter((key) => !kept.includes(key))];
+      return next.length === current.length &&
+        next.every((key, index) => current[index] === key)
+        ? current
+        : next;
+    });
+  }, [cardKeyList]);
+
+  const hasCards = cards.length > 0;
   useLayoutEffect(() => {
     const overlay = overlayRef.current;
-    if (!hasEntries || !overlay) return;
+    if (!hasCards || !overlay) return;
     const update = () => {
       const rect = overlay.getBoundingClientRect();
       setBounds((current) =>
@@ -230,76 +479,323 @@ export function BrowserFloatStack({
     const observer = new ResizeObserver(update);
     observer.observe(overlay);
     return () => observer.disconnect();
-  }, [hasEntries]);
+  }, [hasCards]);
 
-  if (!hasEntries) return null;
-  const bottom = browserFloatStackBottom(agentPipHeight);
-  const heightShare = Math.max(
-    1,
-    Math.floor((bounds.height - (bottom - STACK_EDGE_PX)) / entries.length),
+  const deckRef = useCallback(
+    (element: HTMLDivElement | null) =>
+      setBrowserAgentPipSurface(
+        element && corner === "bottom-right" ? element : null,
+      ),
+    [corner],
   );
+
+  if (!hasCards) return null;
+  const effectiveFront =
+    front && cardKeys.includes(front) ? front : null;
+  const order = browserDeckOrder(joinOrder, effectiveFront);
+  const offsets = browserDeckOffsets(order.length, expanded);
+  const overflow = browserDeckOverflow(order.length);
+  const available = {
+    availableWidth: bounds.width,
+    availableHeight: Math.max(1, bounds.height - 2 * BROWSER_DECK_BAR_PX),
+  };
+  const maxBody = browserFloatMaxSize(available);
+  const bodyOf = (card: DeckCard) => {
+    if (card.kind === "float") {
+      return browserFloatSize({
+        ...available,
+        viewport: card.entry.viewport,
+        scale: card.entry.scale,
+      });
+    }
+    const auto = browserPictureInPictureSize({
+      ...available,
+      sourceViewport: card.activity.sourceViewport,
+    });
+    const scale = agentScale.get(card.key) ?? 1;
+    const width = Math.min(maxBody.width, Math.round(auto.width * scale));
+    const height = Math.min(maxBody.height, Math.round(auto.height * scale));
+    return { width, height, scale };
+  };
+  const frontCard = cards.find((card) => card.key === order[0])!;
+  const frontBody = bodyOf(frontCard);
+  const box = {
+    width: frontBody.width,
+    height:
+      frontBody.height +
+      (frontCard.kind === "agent" ? 2 : 1) * BROWSER_DECK_BAR_PX,
+  };
+
+  const startDrag = (event: React.PointerEvent<HTMLElement>) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    if ((event.target as HTMLElement).closest("button")) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let last = { x: startX, y: startY };
+    setDrag({ x: 0, y: 0 });
+    beginDesignPointerGesture({
+      target: event.currentTarget,
+      pointerId: event.pointerId,
+      cursor: "grabbing",
+      onMove: (move) => {
+        last = { x: move.clientX, y: move.clientY };
+        setDrag({ x: move.clientX - startX, y: move.clientY - startY });
+      },
+      onFinish: () => {
+        const area = overlayRef.current?.getBoundingClientRect();
+        if (area) setBrowserDeckCorner(nearestBrowserDeckCorner(last, area));
+        setDrag(null);
+      },
+      onCancel: () => setDrag(null),
+    });
+  };
+
+  const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    // Pulling away from the held corner grows the card.
+    const signX = sides.right ? 1 : -1;
+    const signY = sides.bottom ? 1 : -1;
+    const card = frontCard;
+    const restoreFloat =
+      card.kind === "float"
+        ? { viewport: card.entry.viewport, scale: card.entry.scale }
+        : null;
+    const restoreScale = agentScale.get(card.key);
+    beginDesignPointerGesture({
+      target: event.currentTarget,
+      pointerId: event.pointerId,
+      cursor: DECK_RESIZE_GRIP[corner].cursor,
+      onMove: (move) => {
+        const dx = (move.clientX - startX) * signX;
+        const dy = (move.clientY - startY) * signY;
+        if (card.kind === "float") {
+          resizeBrowserFloat(
+            card.key,
+            browserFloatResize(
+              {
+                handle: "top-left",
+                viewport: card.entry.viewport,
+                scale: frontBody.scale,
+                maxWidth: maxBody.width,
+                maxHeight: maxBody.height,
+              },
+              dx,
+              dy,
+            ),
+          );
+          return;
+        }
+        const next = browserDeckAgentScale(
+          {
+            scale: restoreScale ?? 1,
+            width: frontBody.width,
+            height: frontBody.height,
+          },
+          -dx,
+          -dy,
+          maxBody,
+        );
+        setAgentScale((current) => new Map(current).set(card.key, next));
+      },
+      onFinish: () => undefined,
+      onCancel: () => {
+        if (restoreFloat) resizeBrowserFloat(card.key, restoreFloat);
+        else
+          setAgentScale((current) => {
+            const next = new Map(current);
+            if (restoreScale === undefined) next.delete(card.key);
+            else next.set(card.key, restoreScale);
+            return next;
+          });
+      },
+    });
+  };
+
   return (
     <div
       ref={overlayRef}
       className="z-chrome pointer-events-none absolute inset-0"
       data-testid="browser-float-stack"
+      data-browser-deck-area=""
     >
       <div
-        className="absolute right-4 flex flex-col-reverse items-end gap-2"
-        style={{ bottom }}
+        ref={deckRef}
+        className={cn("absolute", DECK_CORNER_CLASS[corner])}
+        style={{
+          width: box.width,
+          height: box.height,
+          transform: drag ? `translate(${drag.x}px, ${drag.y}px)` : undefined,
+        }}
+        data-testid="browser-deck"
+        data-corner={corner}
+        data-expanded={expanded || undefined}
+        onPointerEnter={() => setExpanded(true)}
+        onPointerLeave={() => setExpanded(false)}
+        onFocusCapture={() => setExpanded(true)}
+        onBlurCapture={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) {
+            setExpanded(false);
+          }
+        }}
       >
-        {entries.map((entry) => {
-          const available = {
-            availableWidth: bounds.width,
-            availableHeight: heightShare,
+        {order.map((key, index) => {
+          const card = cards.find((candidate) => candidate.key === key)!;
+          const placement = offsets[index]!;
+          if (!placement.visible) return null;
+          const isFront = index === 0;
+          const style: React.CSSProperties = {
+            inset: 0,
+            zIndex: order.length - index,
+            transform: placement.offset
+              ? `translateY(${sides.bottom ? -placement.offset : placement.offset}px)`
+              : undefined,
           };
-          return (
+          const motion =
+            "transition-transform duration-slow ease-move motion-reduce:transition-none";
+          return card.kind === "float" ? (
             <BrowserFloatBox
-              key={entry.key}
-              entry={entry}
-              size={browserFloatSize({
-                ...available,
-                viewport: entry.viewport,
-                scale: entry.scale,
-              })}
-              maxSize={browserFloatMaxSize(available)}
+              key={key}
+              entry={card.entry}
+              size={isFront ? frontBody : bodyOf(card)}
+              front={isFront}
+              className={motion}
+              style={style}
+              onBringToFront={() => setFront(key)}
+              onTitlePointerDown={startDrag}
+              onRevealWorkbench={onRevealWorkbench}
+            />
+          ) : (
+            <DeckAgentCard
+              key={key}
+              card={card}
+              front={isFront}
+              moving={drag !== null}
+              body={isFront ? frontBody : bodyOf(card)}
+              className={motion}
+              style={style}
+              onBringToFront={() => setFront(key)}
+              onTitlePointerDown={startDrag}
+              onHide={() => agents.hide(card.activity.browserSessionId)}
               onRevealWorkbench={onRevealWorkbench}
             />
           );
         })}
+        <div
+          aria-hidden="true"
+          data-deck-resize={corner}
+          className={cn(
+            "pointer-events-auto absolute z-chrome size-3 touch-none",
+            DECK_RESIZE_GRIP[corner].className,
+          )}
+          onPointerDown={startResize}
+        />
+        {overflow > 0 ? (
+          <span
+            className={cn(
+              "bg-bg2 border-border2 text-fg2 absolute rounded-full border px-1.5 text-3xxs leading-4",
+              DECK_COUNT_CLASS[corner],
+            )}
+            aria-label={`${overflow} more in the deck`}
+          >
+            +{overflow}
+          </span>
+        ) : null}
       </div>
     </div>
   );
 }
 
-// Resize zones straddle the float's free sides by 4px. The right and bottom
-// sides are anchored to the stack, so they have none.
-const FLOAT_RESIZE_HANDLES: readonly {
-  handle: BrowserFloatResizeHandle;
-  cursor: string;
-  className: string;
-}[] = [
-  { handle: "left", cursor: "ew-resize", className: "top-2 bottom-2 -left-1 w-2 cursor-ew-resize" },
-  { handle: "top", cursor: "ns-resize", className: "-top-1 right-2 left-2 h-2 cursor-ns-resize" },
-  { handle: "top-left", cursor: "nwse-resize", className: "-top-1 -left-1 size-3 cursor-nwse-resize" },
-  { handle: "top-right", cursor: "nesw-resize", className: "-top-1 -right-1 size-3 cursor-nesw-resize" },
-  { handle: "bottom-left", cursor: "nesw-resize", className: "-bottom-1 -left-1 size-3 cursor-nesw-resize" },
-];
+function DeckAgentCard({
+  card,
+  onRevealWorkbench,
+  ...props
+}: {
+  card: Extract<DeckCard, { kind: "agent" }>;
+  front: boolean;
+  moving: boolean;
+  body: { width: number; height: number };
+  className?: string;
+  style?: React.CSSProperties;
+  onBringToFront: () => void;
+  onTitlePointerDown: (event: React.PointerEvent<HTMLElement>) => void;
+  onHide: () => void;
+  onRevealWorkbench: () => void;
+}) {
+  const dispatch = useWorkspaceDispatch();
+  const sessions = useAgentSessions();
+  const { activity } = card;
+  const conversationId = activity.conversationId;
+  const chatFolder = useWorkspaceStore(
+    (state) =>
+      state.chats.find((chat) => chat.id === conversationId)?.folder ?? null,
+  );
+  const tabId = useWorkspaceStore((state) => {
+    const scoped = state.workbenchByScope[workbenchScopeForFolder(chatFolder)];
+    return scoped?.tabs.find(
+      (tab) =>
+        tab.type === "browser" && tab.browserConversationId === conversationId,
+    )?.id;
+  });
+  const { pending, resume } = useBrowserTakeOver(activity.browserSessionId);
+  const [stopping, setStopping] = useState(false);
+  const openChat = () => openSession(dispatch, conversationId);
+  const open = () => {
+    openChat();
+    if (tabId) {
+      dispatch({
+        type: "ACTIVATE_WORKBENCH_TAB",
+        id: tabId,
+        scope: workbenchScopeForFolder(chatFolder),
+      });
+    }
+    onRevealWorkbench();
+  };
+  return (
+    <BrowserDeckAgentCard
+      {...props}
+      activity={activity}
+      state={card.state}
+      onOpen={open}
+      onOpenChat={openChat}
+      stopping={stopping}
+      onStop={() => {
+        setStopping(true);
+        void sessions
+          .stopBrowserUse(conversationId, activity.browserSessionId)
+          .catch(() => toast.error("Couldn’t stop the agent."))
+          .finally(() => setStopping(false));
+      }}
+      onResume={resume}
+      resuming={pending}
+    />
+  );
+}
 
-const FLOAT_ISLAND_HIDDEN = "pointer-events-none opacity-0 transition-opacity duration-base";
-// Focus inside the islands reveals them; focus inside the page does not.
-const FLOAT_ISLAND_REVEAL =
-  "group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within/float-islands:pointer-events-auto group-focus-within/float-islands:opacity-100";
+const FLOAT_ACTIONS_HIDDEN =
+  "opacity-0 transition-opacity duration-fast motion-reduce:transition-none group-hover/deck-bar:opacity-100 group-focus-within/deck-bar:opacity-100";
 
 function BrowserFloatBox({
   entry,
   size,
-  maxSize,
+  front,
+  className,
+  style,
+  onBringToFront,
+  onTitlePointerDown,
   onRevealWorkbench,
 }: {
   entry: BrowserFloatEntry;
   size: { width: number; height: number; scale: number };
-  maxSize: { width: number; height: number };
+  front: boolean;
+  className?: string;
+  style?: React.CSSProperties;
+  onBringToFront: () => void;
+  onTitlePointerDown: (event: React.PointerEvent<HTMLElement>) => void;
   onRevealWorkbench: () => void;
 }) {
   const dispatch = useWorkspaceDispatch();
@@ -330,130 +826,69 @@ function BrowserFloatBox({
     if (closeBrowserFloat(entry.key)) requestWorkbenchRestore();
   };
 
-  // One resize at a time. Escape, window blur and lost capture restore the
-  // start size; unmounting mid-drag cancels the same way.
-  const [resizeCursor, setResizeCursor] = useState<string | null>(null);
-  const resizeCancelRef = useRef<(() => void) | null>(null);
-  useLayoutEffect(() => () => resizeCancelRef.current?.(), []);
-  const startResize = (
-    event: React.PointerEvent<HTMLDivElement>,
-    handle: BrowserFloatResizeHandle,
-    cursor: string,
-  ) => {
-    if (!event.isPrimary || event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    resizeCancelRef.current?.();
-    const start = {
-      handle,
-      viewport: entry.viewport,
-      scale: size.scale,
-      maxWidth: maxSize.width,
-      maxHeight: maxSize.height,
-    };
-    const restore = { viewport: entry.viewport, scale: entry.scale };
-    const startX = event.clientX;
-    const startY = event.clientY;
-    setResizeCursor(cursor);
-    const settle = () => {
-      resizeCancelRef.current = null;
-      setResizeCursor(null);
-    };
-    resizeCancelRef.current = beginDesignPointerGesture({
-      target: event.currentTarget,
-      pointerId: event.pointerId,
-      cursor,
-      onMove: (move) =>
-        resizeBrowserFloat(
-          entry.key,
-          browserFloatResize(start, move.clientX - startX, move.clientY - startY),
-        ),
-      onFinish: settle,
-      onCancel: () => {
-        resizeBrowserFloat(entry.key, restore);
-        settle();
-      },
-    });
-  };
-  const reveal = resizeCursor === null && FLOAT_ISLAND_REVEAL;
-
   return (
     <section
-      className="group pointer-events-auto relative shrink-0"
-      style={
-        {
-          width: size.width,
-          height: size.height,
-          "--zeros-browser-float-scale": String(size.scale),
-        } as React.CSSProperties
-      }
+      className={cn(
+        // A ring, unlike a border, leaves the whole box to the page. Never an
+        // accent: the bar says what the page is.
+        "ring-border2 bg-bg1 pointer-events-auto absolute isolate flex flex-col overflow-hidden rounded-lg shadow-[var(--shadow-dropdown)] ring-1",
+        className,
+      )}
+      style={style}
       aria-label={`Floating preview: ${title}`}
       data-testid="browser-tab-float"
+      onPointerDown={front ? undefined : onBringToFront}
     >
-      {/* A ring, unlike a border, leaves the whole box to the scaled page. */}
-      <div className="ring-border2 bg-bg1 absolute inset-0 isolate overflow-hidden rounded-lg shadow-[var(--shadow-dropdown)] ring-1">
+      <header
+        className="group/deck-bar border-border1 bg-bg2 flex h-7 shrink-0 items-center gap-1.5 border-b pr-1 pl-2.5"
+        onPointerDown={front ? onTitlePointerDown : undefined}
+      >
+        <Tooltip label={tab?.url || title} side="bottom" align="start">
+          <span className="text-fg1 min-w-0 flex-1 truncate text-3xxs">{title}</span>
+        </Tooltip>
+        {front ? (
+          <Toolbar
+            aria-label="Floating preview actions"
+            className={cn("shrink-0", FLOAT_ACTIONS_HIDDEN)}
+          >
+            <Tooltip label="Dock preview">
+              <IconButton size="compact" onClick={openInPanel} label="Open in right panel">
+                <PanelRightOpen aria-hidden="true" />
+              </IconButton>
+            </Tooltip>
+            <Tooltip label={windowUnavailable ?? "Preview window"}>
+              <IconButton
+                size="compact"
+                disabled={windowUnavailable !== null}
+                onClick={() => {
+                  void openBrowserWindow(windowInput).then((result) => {
+                    if (!result.ok) toast.error(result.message);
+                  });
+                }}
+                label="Open in preview window"
+              >
+                <AppWindow aria-hidden="true" />
+              </IconButton>
+            </Tooltip>
+            <IconButton size="compact" onClick={closeFloat} label="Close floating preview">
+              <X aria-hidden="true" />
+            </IconButton>
+          </Toolbar>
+        ) : null}
+      </header>
+      <div
+        className="relative shrink-0"
+        style={
+          {
+            width: size.width,
+            height: size.height,
+            "--zeros-browser-float-scale": String(size.scale),
+          } as React.CSSProperties
+        }
+      >
         {/* Receives the tab's live viewport host; React never renders into it. */}
         <div ref={slotRef} className="absolute inset-0" />
-        {resizeCursor !== null && (
-          // Keeps the page from taking the pointer or the cursor mid-resize.
-          <div className="absolute inset-0 z-1" style={{ cursor: resizeCursor }} />
-        )}
       </div>
-      {/* Outside the clip and end-aligned, so a float narrower than its
-          actions still shows every action. */}
-      <div className="group/float-islands pointer-events-none absolute inset-x-2 top-2 z-2 flex items-stretch justify-end gap-2">
-        {size.width >= FLOAT_TITLE_MIN_WIDTH && (
-          <Tooltip label={tab?.url || title} side="bottom" align="start">
-            <div
-              className={cn(
-                "border-border2 bg-bg2 text-fg1 mr-auto flex max-w-1/2 min-w-0 items-center rounded-lg border px-2.5 shadow-[var(--shadow-xl)]",
-                FLOAT_ISLAND_HIDDEN,
-                reveal,
-              )}
-            >
-              <span className="text-3xxs min-w-0 truncate">{title}</span>
-            </div>
-          </Tooltip>
-        )}
-        <Toolbar
-          aria-label="Floating preview actions"
-          className={cn("shrink-0", FLOAT_ISLAND_HIDDEN, reveal)}
-        >
-          <Tooltip label="Dock preview">
-            <IconButton onClick={openInPanel} label="Open in right panel">
-              <PanelRightOpen aria-hidden="true" />
-            </IconButton>
-          </Tooltip>
-          <Tooltip label={windowUnavailable ?? "Preview window"}>
-            <IconButton
-              disabled={windowUnavailable !== null}
-              onClick={() => {
-                void openBrowserWindow(windowInput).then((result) => {
-                  if (!result.ok) toast.error(result.message);
-                });
-              }}
-              label="Open in preview window"
-            >
-              <AppWindow aria-hidden="true" />
-            </IconButton>
-          </Tooltip>
-          <IconButton
-            onClick={closeFloat}
-            label="Close floating preview"
-          >
-            <X aria-hidden="true" />
-          </IconButton>
-        </Toolbar>
-      </div>
-      {FLOAT_RESIZE_HANDLES.map(({ handle, cursor, className }) => (
-        <div
-          key={handle}
-          aria-hidden="true"
-          data-float-resize={handle}
-          className={cn("absolute touch-none", className)}
-          onPointerDown={(event) => startResize(event, handle, cursor)}
-        />
-      ))}
     </section>
   );
 }

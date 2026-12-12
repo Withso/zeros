@@ -95,22 +95,6 @@ const cases = [
     },
   },
   {
-    file: "features/browser/browser-agent-picture-in-picture.tsx",
-    site: 376,
-    component: "ClassAlias",
-    tag: "section",
-    original:
-      "border-border2 bg-bg1 fixed right-4 bottom-4 z-40 flex overflow-hidden rounded-lg border shadow-[0_14px_42px_rgba(0,0,0,.38)]",
-    className:
-      "border-border2 bg-bg1 fixed right-4 bottom-4 z-chrome flex overflow-hidden rounded-lg border shadow-[0_14px_42px_rgba(0,0,0,.38)]",
-    literal:
-      "border-border2 bg-bg1 fixed right-4 bottom-4 z-chrome flex overflow-hidden rounded-lg border shadow-[0_14px_42px_rgba(0,0,0,.38)]",
-    alias: {
-      before: "z-40",
-      after: "z-chrome",
-    },
-  },
-  {
     file: "features/design-workspace/design-motion-timeline.tsx",
     site: 1705,
     component: "ClassAlias",
