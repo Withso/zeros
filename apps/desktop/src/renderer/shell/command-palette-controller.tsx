@@ -91,6 +91,7 @@ import {
 } from "./command-palette-model";
 import { prepareChatView } from "./conversation/chat-intent";
 import { requestCreateFromSource } from "./dispatcher/create-source-request";
+import { openNextChatNeedingYou } from "./next-chat-needs-you";
 import { requestFeedbackDialog } from "./feedback-controller";
 import { prefetchWorkspaceSurface } from "./prefetch-workspace-surface";
 import { toggleSidebarCollapsed } from "./sidebar-collapsed";
@@ -305,6 +306,8 @@ function CommandPaletteSession({
     switch (action) {
       case "home":
         return dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+      case "next-chat-needs-you":
+        return openNextChatNeedingYou();
       case "create-workspace":
         return addProject.openDispatcher();
       case "create-workspace-from-source":

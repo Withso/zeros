@@ -203,6 +203,18 @@ describe("supported command availability", () => {
     expect(ids).not.toContain("action:feedback");
   });
 
+  it("offers the next chat that needs you for Local and cloud, on any page", () => {
+    for (const input of [
+      capabilityInput,
+      { ...capabilityInput, workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "stopped" },
+      { ...capabilityInput, workspace: null, folder: null, onWorkspacePage: false },
+    ]) {
+      const entry = actionPaletteEntries(paletteCapabilities(input))
+        .find((row) => row.id === "action:next-chat-needs-you");
+      expect(entry).toMatchObject({ label: "Next chat that needs you", shortcut: "⇧⌘U" });
+    }
+  });
+
   it.each(["ready", "busy"])(
     "offers cloud code/files/terminal actions, with no Local-only tools: %s",
     (status) => {

@@ -7,6 +7,7 @@ export type NavigationShortcut =
   | { kind: "workspace-number"; index: number }
   | { kind: "workspace" | "chat-tab" | "side-tab" | "parent-session"; direction: NavigationDirection }
   | { kind: "create-workspace" | "create-workspace-from-source" }
+  | { kind: "next-chat-needs-you" }
   | { kind: "agent-panel-scroll"; direction: "top" | "bottom" }
   | { kind: "message"; direction: MessageNavigation };
 
@@ -30,6 +31,7 @@ export function resolveNavigationShortcut(event: NavigationKey): NavigationShort
     if (matchesShortcutLetter(event, "n")) {
       return { kind: "create-workspace-from-source" };
     }
+    if (matchesShortcutLetter(event, "u")) return { kind: "next-chat-needs-you" };
     return null;
   }
   if (!event.altKey && (event.metaKey || event.ctrlKey)) {

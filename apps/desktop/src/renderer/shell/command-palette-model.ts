@@ -129,6 +129,14 @@ const ACTIONS = [
     keywords: ["home"],
   },
   {
+    id: "next-chat-needs-you",
+    label: "Next chat that needs you",
+    group: "Navigation",
+    icon: "chat",
+    shortcut: "⇧⌘U",
+    keywords: ["unread", "question", "approval", "attention", "waiting"],
+  },
+  {
     id: "create-workspace",
     label: "Create workspace…",
     group: "Navigation",
