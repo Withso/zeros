@@ -138,6 +138,8 @@ describe("Element to chat card copy", () => {
   it("keeps page-named text to one plain line", () => {
     expect(browserCardText("Login\n\tForm\u0000", 40)).toBe("Login Form");
     expect(browserCardText("\u202eevil\u202c\u2066Name\u2069\u200f", 40)).toBe("evilName");
+    // The Arabic letter mark is a direction mark like U+200E and U+200F.
+    expect(browserCardText("\u061cLogin\u061cForm", 40)).toBe("LoginForm");
     expect(describeElementAddedToChat("  \u202e ", "  ").title).toBe(
       "Added the element to the chat",
     );
