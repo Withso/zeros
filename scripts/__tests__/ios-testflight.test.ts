@@ -53,19 +53,34 @@ it("generates a device project only for the upload", () => {
   });
 });
 
-it("bundles a 1024px RGB marketing icon", () => {
-  const dir = "apps/ios/App/Assets.xcassets/AppIcon.appiconset";
-  const { images } = JSON.parse(
-    readFileSync(`${dir}/Contents.json`, "utf8"),
-  ) as {
-    images: { idiom: string; filename: string }[];
-  };
-  const marketing = images.find(({ idiom }) => idiom === "ios-marketing");
-  const png = readFileSync(`${dir}/${marketing?.filename}`);
-  expect(png.toString("ascii", 12, 16)).toBe("IHDR");
-  expect([png.readUInt32BE(16), png.readUInt32BE(20), png[25]]).toEqual([
-    1024, 1024, 2,
-  ]);
+it("gives each channel its own icon and checks the compiled 1024px icon", () => {
+  const { settings } = (
+    load(readFileSync("apps/ios/project.yml", "utf8")) as {
+      targets: { Zeros: { settings: Record<string, Record<string, unknown>> } };
+    }
+  ).targets.Zeros;
+  expect(settings.base).not.toHaveProperty(
+    "ASSETCATALOG_COMPILER_APPICON_NAME",
+  );
+  expect(settings.configs).toMatchObject({
+    Alpha: { ASSETCATALOG_COMPILER_APPICON_NAME: "AppIconAlpha" },
+    Production: { ASSETCATALOG_COMPILER_APPICON_NAME: "AppIcon" },
+  });
+  for (const icon of ["AppIconAlpha", "AppIcon"]) {
+    const dir = `apps/ios/App/${icon}.icon`;
+    const { groups } = JSON.parse(readFileSync(`${dir}/icon.json`, "utf8")) as {
+      groups: { layers: { "image-name": string }[] }[];
+    };
+    const images = groups.flatMap(({ layers }) =>
+      layers.map((layer) => layer["image-name"]),
+    );
+    expect(images.length).toBeGreaterThan(0);
+    for (const image of images)
+      expect(statSync(`${dir}/Assets/${image}`).size).toBeGreaterThan(0);
+  }
+  expect(readFileSync(".github/workflows/ios.yml", "utf8")).toContain(
+    "python3 Tools/check-app-icons.py DerivedData/Build/Products/{Release-Alpha,Release-Production}-iphonesimulator/Zeros.app",
+  );
 });
 
 it("keeps signing secrets out of workflow commands and logs", () => {
