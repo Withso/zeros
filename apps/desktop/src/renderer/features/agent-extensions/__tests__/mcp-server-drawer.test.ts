@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SideDrawer } from "../../../shared/ui/primitives/side-drawer";
-import { McpServerDrawerContent, type McpServerDrawerActions } from "../customize/mcp-server-drawer";
+import { McpServerDrawerContent, type McpDrawerRepositories, type McpServerDrawerActions } from "../customize/mcp-server-drawer";
+import type { CloudMcpExtension } from "../mcp-cloud-api";
 import { cloudRows, localRows, type McpRow } from "../customize/mcp-view-sources";
 import type { ThisComputerOnly } from "../customize/mcp-drawer-model";
 import type { Draft } from "../mcp-server-model";
@@ -13,11 +14,15 @@ let host: HTMLDivElement;
 let root: Root;
 let actions: { [K in keyof McpServerDrawerActions]-?: ReturnType<typeof vi.fn> };
 
-const render = (row: McpRow, extra: { tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[] } = {}) => act(async () => root.render(
+const render = (row: McpRow, extra: {
+  tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
+  repository?: string | null; repositories?: McpDrawerRepositories;
+} = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
       row, organizationName: "Acme", busy: false, signingIn: false, signInWaiting: false, checking: extra.checking ?? false,
       tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
+      repository: extra.repository ?? null, repositories: extra.repositories,
       actions: Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))) as unknown as McpServerDrawerActions,
     })),
 ));
@@ -37,7 +42,7 @@ beforeEach(() => {
   actions = {
     onToggle: vi.fn(), onToolChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
     onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onSignOut: vi.fn(), onAddToMine: vi.fn(),
-    onMove: vi.fn(async () => true),
+    onMove: vi.fn(async () => true), onUse: vi.fn(), onUsedIn: vi.fn(), onRepositoryAccount: vi.fn(),
   };
   host = document.createElement("div");
   document.body.append(host);
@@ -206,5 +211,72 @@ describe("the server drawer", () => {
     expect(section("Storage")!.textContent).toContain("Its address only works on this Mac.");
     await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp" }));
     expect(section("Storage")).toBeUndefined();
+  });
+
+  describe("an organization server", () => {
+    const shared = (extra: Partial<CloudMcpExtension> = {}) => cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "organization", repository: null, revision: 1,
+      config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth" },
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: false, updatedAt: "2026-01-01T00:00:00Z", oauth: { status: "connected" },
+      use: true, usedIn: { excluded: ["acme/old"] }, accountRepositories: [], ...extra,
+    }], { editable: true })[0]!;
+    const repositories = { data: [{ value: "acme/app", label: "acme/app" }, { value: "acme/old", label: "acme/old" }], error: null };
+    const switches = () => [...section("Use")!.querySelectorAll<HTMLButtonElement>('[role="switch"]')];
+    const boxes = () => [...section("Used in")!.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+
+    it("gives a member their own Use switch and Used in to read", async () => {
+      await render(shared(), { repositories });
+      expect(switches().map((node) => [node.getAttribute("aria-label"), node.disabled])).toEqual([["Use notion", false]]);
+      await act(async () => switches()[0]!.click());
+      expect(actions.onUse).toHaveBeenCalledExactlyOnceWith(false);
+      expect(actions.onToggle).not.toHaveBeenCalled();
+      expect(section("Used in")!.textContent).toContain("All but acme/old");
+      expect(boxes().map((box) => [box.checked, box.disabled])).toEqual([[true, true], [false, true]]);
+    });
+
+    it("shows a member's turn-off, and an admin's turn-off for everyone", async () => {
+      await render(shared({ use: false }), { repositories });
+      expect(section("Use")!.textContent).toContain("Off for you");
+      expect(switches()[0]!.getAttribute("aria-checked")).toBe("false");
+      await render(shared({ config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth", enabled: false } }), { repositories });
+      expect(section("Use")!.textContent).toContain("An admin turned it off for everyone.");
+      expect(switches()[0]!.disabled).toBe(true);
+    });
+
+    it("lets an admin share it with everyone and choose its repositories", async () => {
+      await render(shared({ canEdit: true }), { repositories });
+      expect(switches().map((node) => node.getAttribute("aria-label"))).toEqual(["Use notion", "Share notion with everyone"]);
+      await act(async () => switches()[1]!.click());
+      expect(actions.onToggle).toHaveBeenCalledExactlyOnceWith(false);
+      await act(async () => boxes()[0]!.click());
+      await act(async () => boxes()[1]!.click());
+      expect(actions.onUsedIn.mock.calls).toEqual([["acme/app", false], ["acme/old", true]]);
+    });
+
+    it("waits for the repositories quietly, and says when they can't load", async () => {
+      await render(shared(), { repositories: { data: undefined, error: null } });
+      expect(section("Used in")!.querySelector('[aria-busy="true"]')).not.toBeNull();
+      await render(shared(), { repositories: { data: undefined, error: "Couldn’t load repositories." } });
+      expect(section("Used in")!.querySelector('[role="alert"]')!.textContent).toBe("Couldn’t load repositories.");
+    });
+
+    it("keeps the single switch for a control plane without member choices, and no Used in for a repository server", async () => {
+      await render(shared({ use: undefined, usedIn: undefined, canEdit: true }));
+      expect(switches().map((node) => node.getAttribute("aria-label"))).toEqual(["Use notion"]);
+      await act(async () => switches()[0]!.click());
+      expect(actions.onToggle).toHaveBeenCalledExactlyOnceWith(false);
+      expect(section("Used in")).toBeUndefined();
+      await render(shared({ repository: "acme/app" }));
+      expect(section("Used in")).toBeUndefined();
+    });
+
+    it("shows the account a repository signs in with in a repository view", async () => {
+      const accounts = [{ id: "22222222-2222-4222-8222-222222222222", label: null, identity: "ada@example.test", isDefault: true, status: "connected" as const }];
+      await render(shared({ accounts }), { repository: "acme/app", repositories });
+      const trigger = section("Account")!.querySelector<HTMLButtonElement>('[aria-label="Account in acme/app"]')!;
+      expect(trigger.textContent).toContain("ada@example.test · Default");
+      await render(shared({ accounts }), { repositories });
+      expect(section("Account")!.querySelector('[aria-label="Account in acme/app"]')).toBeNull();
+    });
   });
 });

@@ -10,13 +10,24 @@ import type { McpSecretChanges } from "./mcp-form-save";
 import { joinBasePath } from "../../../../shared/base-url";
 
 const uuid = z.string().uuid();
+/** A member's turn-off, Used in exclusions and the account each repository uses. */
+const choicesSchema = z.object({
+  use: z.boolean(),
+  usedIn: z.object({ excluded: z.array(z.string()).max(10000) }),
+  accountRepositories: z.array(z.object({ repository: z.string(), accountId: uuid })).max(10000),
+});
 const extensionSchema = z.object({
   id: uuid, kind: z.literal("mcp"), owner: z.enum(["organization", "user"]), repository: z.string().nullable(),
   revision: z.number().int().positive(), config: z.record(z.string(), z.unknown()),
   secrets: z.object({ env: z.array(z.string()), headers: z.array(z.string()), oauthClientSecret: z.boolean() }),
   canEdit: z.boolean(), updatedAt: z.string(), oauth: z.object({ status: z.enum(["connected", "needs-auth"]) }).optional(),
+  // Control planes before member choices (migration 0312) send none of these.
+  accounts: z.array(z.object({ id: uuid, label: z.string().nullable(), identity: z.string().nullable(), isDefault: z.boolean(),
+    status: z.enum(["connected", "needs-auth"]) })).max(64).optional(),
+  ...choicesSchema.partial().shape,
 });
 export type CloudMcpExtension = z.infer<typeof extensionSchema>;
+export type CloudMcpChoices = z.infer<typeof choicesSchema>;
 export const cloudMcpCache = new KeyedAsyncCache<CloudMcpExtension[]>(24);
 export const cloudMcpKey = (organizationId: string, githubPlacement: "local" | "cloud" = "local") => JSON.stringify([CONTROL_PLANE_URL, getTeamStoreState().me?.user.id, getOrganizationStoreGeneration(), organizationId, githubPlacement]);
 const githubPlacement = (key: string) => z.enum(["local", "cloud"]).parse((JSON.parse(key) as unknown[])[4]);
@@ -57,6 +68,33 @@ export async function removeCloudMcp(key: string, extension: CloudMcpExtension):
   });
   assertMcpOwnerKey(key); cloudMcpCache.invalidate(key);
 }
+/** A member's and an owner's choices about one server (control plane
+ * `PUT …/:id/mcp/use|used-in|account-repositories`). `key` carries the GitHub
+ * placement a repository is admitted against; the list read keeps its own key,
+ * whose cached row takes the saved choices. */
+async function saveCloudMcpChoice(key: string, id: string, route: "use" | "used-in" | "account-repositories", body: object): Promise<CloudMcpChoices> {
+  const organizationId = assertMcpOwnerKey(key);
+  const placement = route !== "use" && githubPlacement(key) === "cloud" ? "?githubPlacement=cloud" : "";
+  const choices = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(id)}/mcp/${route}${placement}`, choicesSchema, {
+    method: "PUT", idempotencyKey: crypto.randomUUID(), body,
+  });
+  assertMcpOwnerKey(key);
+  for (const listKey of [cloudMcpKey(organizationId, "local"), cloudMcpKey(organizationId, "cloud")]) {
+    const listed = cloudMcpCache.getSnapshot(listKey).data;
+    if (listed?.some((extension) => extension.id === id))
+      cloudMcpCache.setData(listKey, listed.map((extension) => extension.id === id ? { ...extension, ...choices } : extension));
+    else cloudMcpCache.invalidate(listKey);
+  }
+  return choices;
+}
+/** Turns an organization server off, or back on, for the caller alone. */
+export const setCloudMcpUse = (key: string, id: string, use: boolean) => saveCloudMcpChoice(key, id, "use", { use });
+/** Includes a server in, or excludes it from, one repository for everyone it reaches. */
+export const setCloudMcpUsedIn = (key: string, id: string, repository: string, used: boolean) =>
+  saveCloudMcpChoice(key, id, "used-in", { repository, used });
+/** The caller's account for one repository; null returns it to the Default. */
+export const setCloudMcpAccountRepository = (key: string, id: string, repository: string, accountId: string | null) =>
+  saveCloudMcpChoice(key, id, "account-repositories", { repository, accountId });
 const probeSchema = z.object({ status: z.enum(["connected", "needs-auth", "failed"]), stages: z.array(z.object({ stage: z.enum(["validation", "transport", "initialize", "tools"]), status: z.enum(["passed", "failed", "needs-auth"]) })), toolCount: z.number().optional(), tools: z.array(z.string()).max(1024).optional(), message: z.string().optional() });
 export async function probeCloudMcp(key: string, config: RawServer, secrets: McpSecretChanges, initial: CloudMcpExtension | null, signal: AbortSignal) {
   const organizationId = assertMcpOwnerKey(key);

@@ -19,6 +19,8 @@ const fixture = vi.hoisted(() => ({
   repositories: (async () => []) as (key: string) => Promise<{ value: string; label: string }[]>,
   probe: null as null | ((...args: unknown[]) => Promise<unknown>),
   saves: [] as string[],
+  saved: [] as unknown[],
+  choices: [] as unknown[][],
 }));
 vi.mock("../../../config/release-channel", async (original) => ({
   ...await original<typeof import("../../../config/release-channel")>(),
@@ -56,8 +58,11 @@ vi.mock("../mcp-cloud-api", async () => {
     startCloudMcpAuth: () => { fixture.authStarts++; return new Promise(() => {}); },
     cancelCloudMcpAuth: async () => {},
     cloudMcpAuthStatus: async () => ({ status: "pending" }),
-    saveCloudMcp: vi.fn(async (key: string, input: { id: string }) => { fixture.saves.push(key); return { ...(fixture.rows[0] as object), id: input.id }; }),
+    saveCloudMcp: vi.fn(async (key: string, input: { id: string }) => { fixture.saves.push(key); fixture.saved.push(input); return { ...(fixture.rows[0] as object), id: input.id }; }),
     removeCloudMcp: vi.fn(),
+    setCloudMcpUse: async (...args: unknown[]) => { fixture.choices.push(["use", ...args]); return {}; },
+    setCloudMcpUsedIn: async (...args: unknown[]) => { fixture.choices.push(["used-in", ...args]); return {}; },
+    setCloudMcpAccountRepository: async (...args: unknown[]) => { fixture.choices.push(["account", ...args]); return {}; },
   };
 });
 
@@ -91,6 +96,8 @@ beforeEach(() => {
   fixture.repositories = async () => [];
   fixture.probe = null;
   fixture.saves = [];
+  fixture.saved = [];
+  fixture.choices = [];
   fixture.recovery = null;
   cloudRepositoriesCache.clear();
   mcpConnectionCache.clear();
@@ -280,3 +287,88 @@ describe("tool checks in the redesign", () => {
     expect(probe).not.toHaveBeenCalled();
   });
 });
+
+describe("member choices and repository views in the redesign", () => {
+  const OTHER = "77777777-7777-4777-8777-777777777777", MINE = "88888888-8888-4888-8888-888888888888", REPO = "99999999-9999-4999-8999-999999999999";
+  const server = (id: string, owner: string, name: string, extra: object = {}) => ({
+    id, kind: "mcp", owner, repository: null, revision: 1, config: { name, transport: "http", url: `https://${name}.example/mcp` },
+    secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: owner === "user", updatedAt: "2026-01-01T00:00:00Z",
+    use: true, usedIn: { excluded: [] }, accountRepositories: [], ...extra,
+  });
+  const rowButton = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => button.textContent?.includes(name))!;
+  const drawerSection = (title: string) => [...host.querySelectorAll('[role="dialog"] section')].find((node) => node.querySelector("h3")?.textContent === title);
+  beforeEach(() => {
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+    fixture.repositories = async () => [{ value: "acme/app", label: "acme/app" }, { value: "acme/web", label: "acme/web" }];
+    fixture.rows = [
+      server(REPO, "user", "repo-docs", { repository: "acme/app" }),
+      server(SERVER, "organization", "notion"),
+      server(OTHER, "organization", "sentry", { usedIn: { excluded: ["acme/app"] } }),
+      server(MINE, "user", "linear"),
+    ];
+  });
+
+  it("lists what a repository gets and where each comes from", async () => {
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    await render();
+    const own = host.querySelector("[aria-label='acme/app']")!;
+    expect([...own.querySelectorAll("button[aria-haspopup='dialog']")].map((row) => row.textContent)).toEqual(["repo-docsMyself · Needs connection"]);
+    const also = host.querySelector("[aria-label='From your views']")!;
+    expect([...also.querySelectorAll("button[aria-haspopup='dialog']")].map((row) => row.textContent)).toEqual([
+      "notionAcme · Needs connection", "linearMyself · Needs connection", "sentryAcme · Not used in this repository",
+    ]);
+  });
+
+  it("a member turns a shared server off for themselves and reads its Used in", async () => {
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await act(async () => rowButton("notion").click());
+    await flush();
+    const use = drawerSection("Use")!;
+    expect([...use.querySelectorAll('[role="switch"]')].map((node) => node.getAttribute("aria-label"))).toEqual(["Use notion"]);
+    await act(async () => use.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+    await flush();
+    expect(fixture.choices).toEqual([["use", KEY, SERVER, false]]);
+    expect([...drawerSection("Used in")!.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].map((box) => [box.checked, box.disabled]))
+      .toEqual([[true, true], [true, true]]);
+  });
+
+  it("an admin changes where a shared server is used, through the chosen GitHub placement", async () => {
+    fixture.role = "admin";
+    fixture.features = new Set(["cloud-workspaces"]);
+    fixture.rows = fixture.rows.map((row) => ({ ...(row as object), canEdit: true }));
+    setSetting(`customize:view:${ORG}`, "org");
+    setSetting(`customize:github-placement:${ORG}`, "cloud");
+    await render();
+    await act(async () => rowButton("notion").click());
+    await flush();
+    await act(async () => drawerSection("Used in")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    await flush();
+    expect(fixture.choices).toEqual([["used-in", `key:${ORG}:cloud`, SERVER, "acme/app", false]]);
+  });
+
+  it.each([["member", false], ["admin", true]])("adds in a repository view for that repository, with Acme offered to an admin (%s)", async (role, offered) => {
+    fixture.role = role;
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    await render();
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Add server")!.click());
+    const owner = host.querySelector<HTMLElement>('[role="dialog"] [aria-label="Add for"]');
+    expect(!!owner).toBe(offered);
+    if (owner) {
+      expect(owner.querySelector('[aria-checked="true"]')!.textContent).toBe("Myself");
+      await act(async () => [...owner.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((radio) => radio.textContent === "Acme")!.click());
+    }
+    const paste = host.querySelector<HTMLInputElement>('[role="dialog"] input[placeholder="https://mcp.example.com/mcp"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(paste, "https://figma.example/mcp");
+      paste.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => paste.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent === "Add server")!.click());
+    await flush();
+    expect(fixture.saved).toEqual([expect.objectContaining({ owner: offered ? "organization" : "user", repository: "acme/app" })]);
+  });
+});
+
