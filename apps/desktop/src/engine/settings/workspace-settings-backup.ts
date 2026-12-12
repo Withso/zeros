@@ -2,8 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { zerosDataDir } from "../db/paths";
-import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
-import { repoLocalSettingsPath, writeSettingsFileRaw } from "./files";
+import { readSettingsFileText, repoLocalSettingsPath, writeSettingsFileRaw } from "./files";
 import { ensureLocalSettingsIgnored, personalWorkspaceRoot, workspaceSettingsPath } from "./personal-repo";
 import { deleteWorkspaceSettings } from "./store";
 
@@ -28,24 +27,16 @@ function selectedWorkspaceSettingsFile(root: string): string {
   return selected !== legacy && !existsSync(selected) && existsSync(legacy) ? legacy : selected;
 }
 
-/** The file's bytes, opened once without following links; null when it does not exist. */
-function readPrivateSettingsFile(file: string): string | null {
-  try {
-    return readBoundedUtf8FileSync(file, 4 * 1024 * 1024, { noFollow: true });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
-  }
-}
-
-/** Keep workspace settings outside Git, including invalid TOML so archiving does not lose edits. */
+/**
+ * Keep workspace settings outside Git, including invalid TOML so archiving does not lose edits, and a save still
+ * waiting for a held file: that is what the file should say. A waiting copy that cannot be read stops the archive.
+ */
 export function backupWorkspaceSettings(
   workspaceId: string,
   root: string,
 ): void {
   if (!existsSync(root)) return; // retain the pre-hook recovery copy
-  const text = readPrivateSettingsFile(selectedWorkspaceSettingsFile(root));
+  const text = readSettingsFileText(selectedWorkspaceSettingsFile(root));
   if (text !== null) writeSettingsFileRaw(workspaceSettingsBackupPath(workspaceId), text);
   else removeWorkspaceSettingsBackup(workspaceId);
 }

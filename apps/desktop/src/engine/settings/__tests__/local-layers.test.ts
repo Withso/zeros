@@ -3,6 +3,24 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/** A data folder where nothing can be removed or replaced: the pending copies there stay as they are. */
+const fsHooks = vi.hoisted(() => ({ pendingFolderLocked: false }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const locked = (file: unknown) =>
+    fsHooks.pendingFolderLocked && String(file).includes("settings-pending") && !String(file).includes(".tmp-");
+  const deny = () => {
+    throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+  };
+  return {
+    ...actual,
+    rmSync: (file: Parameters<typeof actual.rmSync>[0], options?: Parameters<typeof actual.rmSync>[1]) =>
+      locked(file) ? deny() : actual.rmSync(file, options),
+    renameSync: (from: Parameters<typeof actual.renameSync>[0], to: Parameters<typeof actual.renameSync>[1]) =>
+      locked(to) || locked(from) ? deny() : actual.renameSync(from, to),
+  };
+});
 import { openZerosDb, setZerosDbPathForTesting } from "../../db/database";
 import { projectIdForRoot } from "../../db/projects";
 import {
@@ -24,6 +42,7 @@ import { readSettingsLayer, resetSettingsStoreForTesting, withSettingsTransactio
 import { FILE_HELD_UNTIL_SCREEN, SETTINGS_REGISTRY, type StoredSettingsLayer } from "../registry";
 import { workspaceSettingsPath } from "../personal-repo";
 import { readDesignStyleBuildPreferences } from "../../design/style-builds";
+import { backupWorkspaceSettings, restoreWorkspaceSettings, workspaceSettingsBackupPath } from "../workspace-settings-backup";
 
 let dir: string;
 const saved = { settingsDir: process.env.ZEROS_USER_SETTINGS_DIR, dataDir: process.env.ZEROS_DATA_DIR };
@@ -359,6 +378,73 @@ describe("settings in zeros.db, a file held open by another program", () => {
     expect(readSettingsLayer(ref).doc.scripts).toMatchObject({ setup: "make" });
     expect(readFileSync(file, "utf8")).toBe(before);
     expect(readLocalLayer(ref).doc.env).toBeUndefined();
+  });
+
+  it("does not report a save whose older pending copy can neither be removed nor replaced", () => {
+    const root = repo("mcp-held-stale", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    setSettingsFileRenameForTesting(held("EPERM"));
+    patchLocalLayer(ref, { env: { FIRST_VALUE: "one" } });
+    setSettingsFileRenameForTesting(null);
+    fsHooks.pendingFolderLocked = true;
+    try {
+      expect(() => patchLocalLayer(ref, { env: { SECOND_VALUE: "two" } })).toThrow(/older copy .* could not be removed \(EACCES\)/);
+      expect(readFileSync(file, "utf8")).toContain('"two"');
+    } finally {
+      fsHooks.pendingFolderLocked = false;
+    }
+    // Once the folder is writable again the newer file wins over the older copy.
+    expect(readLocalLayer(ref).doc.env).toMatchObject({ FIRST_VALUE: "one", SECOND_VALUE: "two" });
+    expect(readFileSync(file, "utf8")).toContain('"two"');
+    expect(pendingSettingsFileCount()).toBe(0);
+  });
+
+  it("keeps a hand edit made after a held save, and keeps the save's copy aside instead of writing it over the edit", () => {
+    const root = repo("mcp-held-edited", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    setSettingsFileRenameForTesting(held("EPERM"));
+    patchLocalLayer(ref, { env: { SAVED_VALUE: "from-the-app" } });
+    const edited = '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n[env]\nHAND_VALUE = "from-an-editor"\n';
+    writeFileSync(file, edited);
+    setSettingsFileRenameForTesting(null);
+
+    expect(readLocalLayer(ref).doc.env).toEqual({ HAND_VALUE: "from-an-editor" });
+    expect(readFileSync(file, "utf8")).toBe(edited);
+    expect(pendingSettingsFileCount()).toBe(0);
+    const pendingFolder = path.dirname(pendingSettingsFilePath(file));
+    const kept = readdirSync(pendingFolder).filter((name) => name.includes(".conflict-"));
+    expect(kept).toHaveLength(1);
+    expect(readFileSync(path.join(pendingFolder, kept[0]!), "utf8")).toContain("from-the-app");
+    expect(statSync(path.join(pendingFolder, kept[0]!)).mode & 0o777).toBe(0o600);
+    expect(JSON.stringify(warn.mock.calls)).toContain("changed after a save");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("from-the-app");
+  });
+
+  it("archives a held workspace file with the save it is still owed, and restores that save", () => {
+    const main = repo("ws-held-main");
+    git(main, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init");
+    const worktree = path.join(dir, "ws-held-feature");
+    git(main, "worktree", "add", "-q", "-b", "feature", worktree);
+    const file = path.join(worktree, ".zeros", "settings.toml");
+    opSettingsWrite("workspace-local", { scripts: { setup: "before-archive" } }, worktree);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    setSettingsFileRenameForTesting((from, to) => (to === file ? held("EPERM")() : renameSync(from, to)));
+    opSettingsWrite("workspace-local", { scripts: { setup: "acknowledged" } }, worktree);
+    expect(readFileSync(file, "utf8")).toContain("before-archive");
+
+    backupWorkspaceSettings("ws-held", worktree);
+    expect(readFileSync(workspaceSettingsBackupPath("ws-held"), "utf8")).toContain("acknowledged");
+    setSettingsFileRenameForTesting(null);
+    rmSync(path.join(worktree, ".zeros"), { recursive: true, force: true });
+    restoreWorkspaceSettings("ws-held", worktree);
+    expect(readFileSync(file, "utf8")).toContain("acknowledged");
+    expect(opSettingsResolve(worktree, main).effective.scripts).toMatchObject({ setup: "acknowledged" });
   });
 
   it("builds the next save on the values a held file is still owed", () => {
