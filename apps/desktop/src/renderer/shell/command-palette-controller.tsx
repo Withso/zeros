@@ -19,6 +19,7 @@ import { usableCloudOrganization } from "../features/team/cloud-owner";
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { unifiedOrganizationGeneralSections } from "../features/settings/organization-general";
 import { projectGroupLookup } from "../state/project-identity";
+import { useOrganizationProjects } from "../state/use-organization-projects";
 import {
   getActiveOrganizationIdSnapshot,
   getOrganizationStoreGeneration,
@@ -156,6 +157,7 @@ function CommandPaletteSession({
   // Only the device entry is Personal; a default organization is an organization.
   const localOwner = ownerId === null;
   const { projects } = useProjects();
+  const { projects: organizationProjects } = useOrganizationProjects();
   const live = useLiveWorkspaces();
   const archives = useArchivedWorkspaces();
   const listed = useFolderWorkspaces(live.workspaces, projects);
@@ -259,9 +261,9 @@ function CommandPaletteSession({
         visible,
         projects,
         category === "workspaces" ? workspaceFilter : "active",
-        localWorkShowsEverywhere() ? projectGroupLookup(projects) : undefined,
+        localWorkShowsEverywhere() ? projectGroupLookup(organizationProjects) : undefined,
       ),
-    [visible, projects, category, workspaceFilter],
+    [visible, projects, organizationProjects, category, workspaceFilter],
   );
   const chatEntries = useMemo(
     () => chatPaletteEntries(chats, visible, allWorkspaces, openedAt),

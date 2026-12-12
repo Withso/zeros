@@ -696,15 +696,18 @@ export interface MessageSearchHit {
  *  `scope` restricts the search to a single chat (`chatId`) or workspace
  *  folder (`folder`). The relay handler REQUIRES a scope for remote callers and
  *  passes it here — previously the scope was checked-then-discarded, so a remote
- *  client got an UNFILTERED match across every chat on the host. */
+ *  client got an UNFILTERED match across every chat on the host.
+ *  `chatIds` restricts it to an explicit set (the chats a Local agent can
+ *  see); an empty set matches nothing. */
 export function searchMessages(
   query: string,
   limit = 50,
-  scope?: { chatId?: string; folder?: string },
+  scope?: { chatId?: string; folder?: string; chatIds?: readonly string[] },
 ): MessageSearchHit[] {
   flushStreamingChatMessages();
   const match = literalMessageSearch(query);
   if (!match) return [];
+  if (scope?.chatIds && scope.chatIds.length === 0) return [];
   const db = openZerosDb();
   const params: unknown[] = [match];
   const byFolder = !scope?.chatId && !!scope?.folder;
@@ -720,6 +723,10 @@ export function searchMessages(
   } else if (byFolder) {
     sql += ` AND c.folder = ?`;
     params.push(scope!.folder);
+  }
+  if (scope?.chatIds) {
+    sql += ` AND m.chat_id IN (SELECT value FROM json_each(?))`;
+    params.push(JSON.stringify(scope.chatIds));
   }
   sql += ` ORDER BY rank LIMIT ?`;
   params.push(limit);

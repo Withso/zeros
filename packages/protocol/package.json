@@ -93,7 +93,8 @@
     "./ios-push": "./src/ios-push.ts",
     "./workspace-sync": "./src/workspace-sync.ts",
     "./cloud-v2-terminal": "./src/cloud-v2-terminal.ts",
-    "./cloud-v2-reads": "./src/cloud-v2-reads.ts"
+    "./cloud-v2-reads": "./src/cloud-v2-reads.ts",
+    "./workspace-read-tools": "./src/workspace-read-tools.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

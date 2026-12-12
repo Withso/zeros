@@ -34,6 +34,7 @@ function fakePty() {
     wrapped: boolean;
   }> = [];
   const envs: Array<Record<string, string> | undefined> = [];
+  const scripts: boolean[] = [];
   const killed: string[] = [];
   const svc = {
     has: (id: string) => live.has(id),
@@ -47,9 +48,11 @@ function fakePty() {
       resolvedCwd?: string;
       command?: string;
       env?: Record<string, string>;
+      repositoryScript?: boolean;
       wrapSpawn?: (request: unknown) => unknown;
     }) => {
       live.add(opts.sessionId);
+      scripts.push(opts.repositoryScript === true);
       created.push({
         sessionId: opts.sessionId,
         command: opts.command,
@@ -66,7 +69,7 @@ function fakePty() {
       };
     },
   };
-  return { svc: svc as unknown as PtyService, live, created, envs, killed };
+  return { svc: svc as unknown as PtyService, live, created, envs, killed, scripts };
 }
 
 function sampleWorkspace(id: string): Workspace {
@@ -191,7 +194,7 @@ describe("RunManager", () => {
   });
 
   it("start spawns the command as the PTY's foreground process + registers it", async () => {
-    const { svc, created } = fakePty();
+    const { svc, created, scripts } = fakePty();
     const registered: string[] = [];
     const mgr = make(svc, registered);
     const res = await mgr.start(startArgs());
@@ -204,6 +207,8 @@ describe("RunManager", () => {
         wrapped: true,
       },
     ]);
+    // Run scripts use sh syntax, so a fish or nushell login shell must not run them.
+    expect(scripts).toEqual([true]);
     expect(registered).toEqual([SID]);
     expect(mgr.info([SID], WS).dev).toMatchObject({
       state: "running",

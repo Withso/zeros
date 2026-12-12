@@ -6,8 +6,6 @@
 // destructive discard behaves identically in both places. Tracked files revert
 // to HEAD; untracked / staged-new files are deleted (they have no HEAD state).
 
-import { useEffect } from "react";
-
 import {
   Button,
   ButtonShortcut,
@@ -162,19 +160,9 @@ export function DiscardDialog({
   onConfirm: () => void;
 }) {
   const name = baseName(path);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-        e.preventDefault();
-        onConfirm();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onConfirm]);
   return (
     <Dialog open onOpenChange={(o) => !o && onCancel()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md" onSubmitShortcut={onConfirm}>
         <DialogHeader>
           <DialogTitle>
             {isNew ? "Delete untracked file?" : "Discard file changes?"}

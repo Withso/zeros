@@ -40,6 +40,7 @@ import {
   DialogTitle,
 } from "../../shared/ui/primitives/dialog";
 import { Label } from "../../shared/ui/primitives/label";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { envVaultNameError } from "../agent/env-vault";
 import {
   envPasteAction,
@@ -232,6 +233,8 @@ export function AddEnvVariableDialog({
         // Dismissal stays unavailable while a save is in flight — a mid-save
         // close would let the pending write land on (or wipe) a reopened dialog.
         showCloseButton={!saving}
+        onSubmitShortcut={() => void handleSave()}
+        submitDisabled={!canSave || saving}
         onEscapeKeyDown={(e) => {
           if (saving) e.preventDefault();
         }}
@@ -364,14 +367,17 @@ export function AddEnvVariableDialog({
               Cancel
             </Button>
           </DialogClose>
-          <Button
-            variant="primary"
-            onClick={() => void handleSave()}
-            disabled={!canSave}
-            loading={saving}
-          >
-            {bulk && bulk.length > 1 ? `Save ${bulk.length} secrets` : "Save"}
-          </Button>
+          <Tooltip label="Save" shortcut="⌘↩">
+            <Button
+              variant="primary"
+              onClick={() => void handleSave()}
+              disabled={!canSave}
+              loading={saving}
+              aria-keyshortcuts="Meta+Enter Control+Enter"
+            >
+              {bulk && bulk.length > 1 ? `Save ${bulk.length} secrets` : "Save"}
+            </Button>
+          </Tooltip>
         </DialogFooter>
       </DialogContent>
     </Dialog>

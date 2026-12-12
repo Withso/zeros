@@ -55,6 +55,10 @@ import {
 } from "../state/read-caches";
 import { designDirectoryTargetKeyForWorkspace } from "../state/design-directory-target";
 import { prefetchReviewLiveData } from "../shell/workbench/tabs/review-data";
+import { resetSavedReviewSnapshotsForTesting } from "../shell/workbench/tabs/review-saved-snapshot";
+
+// Each scenario opens a cold Review; a copy saved by an earlier scenario would warm it.
+resetSavedReviewSnapshotsForTesting();
 
 const targets = {
   a: {

@@ -1,7 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { describe, it, expect, afterEach } from "vitest";
-import { buildOneShotArgs, buildPtyEnv } from "../shell-setup";
+import fs, { existsSync } from "node:fs";
+import { describe, it, expect, afterEach, vi } from "vitest";
+import {
+  buildOneShotArgs,
+  buildPtyEnv,
+  buildRepositoryScriptLaunch,
+} from "../shell-setup";
 
 // Include credentials whose names do not look secret: connection URLs, DSNs and agent sockets.
 const PLANTED = [
@@ -308,5 +312,76 @@ describe("buildOneShotArgs — setup input", () => {
     expect(buildOneShotArgs("/bin/zsh", "pnpm dev", true).at(-1)).not.toContain("exec </dev/null");
     expect(buildOneShotArgs("/bin/bash", "pnpm install").at(-1)).toBe("pnpm install");
     expect(buildOneShotArgs("/opt/homebrew/bin/fish", "pnpm install", false, true).at(-1)).toBe("pnpm install");
+  });
+});
+
+describe("buildRepositoryScriptLaunch — sh-syntax scripts never run under fish", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function onPlatform(platform: NodeJS.Platform, existing: readonly string[]) {
+    vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    vi.spyOn(fs, "existsSync").mockImplementation((file) =>
+      existing.includes(String(file)),
+    );
+  }
+
+  it("keeps a zsh or bash login shell with its terminal-parity arguments", () => {
+    onPlatform("darwin", ["/bin/zsh", "/bin/bash"]);
+    for (const shell of ["/opt/homebrew/bin/zsh", "/bin/bash", "-zsh"]) {
+      for (const interactive of [false, true]) {
+        expect(buildRepositoryScriptLaunch("pnpm dev", interactive, false, shell)).toEqual({
+          shell,
+          args: buildOneShotArgs(shell, "pnpm dev", interactive),
+        });
+      }
+    }
+  });
+
+  it("fish on macOS: zsh without login or rc startup, so the probed PATH stays as-is", () => {
+    onPlatform("darwin", ["/bin/zsh", "/bin/bash"]);
+    const script = 'if [ -n "$HOME" ]; then echo ok; fi';
+    for (const interactive of [false, true]) {
+      expect(
+        buildRepositoryScriptLaunch(script, interactive, false, "/opt/homebrew/bin/fish"),
+      ).toEqual({ shell: "/bin/zsh", args: ["-c", script] });
+    }
+  });
+
+  it("fish or nushell elsewhere: bash, falling back to sh when bash is missing", () => {
+    onPlatform("linux", ["/bin/bash"]);
+    expect(buildRepositoryScriptLaunch("x", true, false, "/usr/bin/fish")).toEqual({
+      shell: "/bin/bash",
+      args: ["-c", "x"],
+    });
+    expect(buildRepositoryScriptLaunch("x", false, false, "/usr/bin/nu")).toEqual({
+      shell: "/bin/bash",
+      args: ["-c", "x"],
+    });
+    onPlatform("linux", []);
+    expect(buildRepositoryScriptLaunch("x", false, false, "/usr/bin/fish")).toEqual({
+      shell: "/bin/sh",
+      args: ["-c", "x"],
+    });
+  });
+
+  it("Setup input still reads end-of-file in the replacement shell", () => {
+    onPlatform("darwin", ["/bin/zsh"]);
+    expect(buildRepositoryScriptLaunch("pnpm install", false, true, "/opt/homebrew/bin/fish")).toEqual({
+      shell: "/bin/zsh",
+      args: ["-c", "exec </dev/null\npnpm install"],
+    });
+    expect(buildRepositoryScriptLaunch("pnpm install", false, true, "/bin/bash").args).toEqual(
+      buildOneShotArgs("/bin/bash", "pnpm install", false, true),
+    );
+  });
+
+  it("Windows keeps its command shell", () => {
+    onPlatform("win32", []);
+    expect(buildRepositoryScriptLaunch("x", false, false, "cmd.exe")).toEqual({
+      shell: "cmd.exe",
+      args: ["/c", "x"],
+    });
   });
 });

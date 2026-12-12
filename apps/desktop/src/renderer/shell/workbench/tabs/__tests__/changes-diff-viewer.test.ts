@@ -4,7 +4,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const doubles = vi.hoisted(() => ({
-  loadChangesDiffData: vi.fn<() => Promise<{ message: string }>>(),
+  loadChangesDiffData: vi.fn<
+    (...args: unknown[]) => Promise<{ message?: string; copyText?: string }>
+  >(),
   result: { message: "" },
   setFileViewed: vi.fn(),
   prefetchRead: vi.fn<(cwd: string | undefined, path: string | undefined) => void>(),
@@ -226,10 +228,65 @@ describe("ChangesDiffViewer cold output-limit placeholder", () => {
     });
 
     expect(doubles.loadChangesDiffData).toHaveBeenCalledTimes(1);
+    expect(doubles.loadChangesDiffData.mock.calls[0]?.[4]).toBe("patch");
     expect(container.querySelector('[aria-expanded="true"]')).not.toBeNull();
     expect(container.textContent).toContain(message);
     expect(container.textContent).not.toContain("Loading diff…");
     expect(container.querySelector('[aria-label="Retry rewrite.txt"]')).toBeNull();
+  });
+});
+
+describe("ChangesDiffViewer no-patch card", () => {
+  it.each([
+    ["Local", "/tmp/zeros"],
+    ["cloud", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
+  ])("copies a %s modified file from the full read only when asked", async (_placement, workspaceId) => {
+    doubles.loadChangesDiffData.mockImplementation(async (...args) =>
+      args[4] === "patch" ? { message: "" } : { copyText: "whole file\n" },
+    );
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const file = {
+      path: "big.txt",
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      patch: "",
+      binary: false,
+    } as ChangedFile;
+    const container = document.createElement("div");
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => {
+      root.render(
+        createElement(ChangesDiffViewer, {
+          active: true,
+          files: [file],
+          selected: file.path,
+          selectionRequest: 1,
+          workspaceId,
+          cwd: workspaceId,
+          ownerKey: workspaceId,
+          refreshKey: 0,
+          queryForFile: () => ({}) as never,
+          toolbarContainer: null,
+        }),
+      );
+    });
+    expect(doubles.loadChangesDiffData.mock.calls.map((call) => call[4])).toEqual(["patch"]);
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Copy big.txt"]')!.click();
+    });
+
+    expect(doubles.loadChangesDiffData.mock.calls.map((call) => call[4])).toEqual([
+      "patch",
+      "patch",
+      undefined,
+    ]);
+    expect(writeText).toHaveBeenCalledWith("whole file\n");
   });
 });
 
