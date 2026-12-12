@@ -42,6 +42,7 @@ const { CustomizeRedesign, localProjects, moveRowFocus } = await import("../cust
 const { mcpConnectionCache } = await import("../mcp-connection-status");
 const { removeSetting, setSetting } = await import("../../../platform/settings");
 const { mcpLogoStore, MCP_LOGO_STORAGE_KEY } = await import("../customize/mcp-logo-cache");
+const { mcpLogoIdentity } = await import("../customize/mcp-logo-catalog");
 
 const CLOUD_B: Identity = {
   kind: "cloud", organizationId: "org-b", workspaceId: "ws-b", generation: 1, authorityEpoch: 1, engineInstanceId: "engine-b",
@@ -123,7 +124,7 @@ describe("the Customize redesign", () => {
 
   it("shows each server's cached logo on first render, a letter tile otherwise, in every owner", async () => {
     const logo = "data:image/png;base64,AAAA";
-    setSetting(MCP_LOGO_STORAGE_KEY, { v: 1, entries: { "host:docs.example": { src: logo, from: null, tried: [], at: Date.now() } } });
+    setSetting(MCP_LOGO_STORAGE_KEY, { v: 1, entries: { [mcpLogoIdentity({ name: "docs", transport: "http", url: "https://docs.example/mcp" }).key!]: { src: logo, from: null, tried: [], at: Date.now() } } });
     mcpLogoStore.reload();
     await render();
     const image = (name: string) => rowButton(name)!.querySelector("img")?.getAttribute("src") ?? null;

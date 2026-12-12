@@ -135,9 +135,28 @@ export function mcpLogoIdentity(server: RawServer): McpLogoIdentity {
     return { key: catalog ? `catalog:${catalog.id}` : name ? `pkg:${name}` : null, catalog, host: null, letter };
   }
   let host: string | null = null;
-  try { host = new URL(asString(server.url).trim()).hostname.toLowerCase().replace(/\.$/, "") || null; } catch { /* no host */ }
+  let path = "";
+  try {
+    const url = new URL(asString(server.url).trim());
+    host = url.hostname.toLowerCase().replace(/\.$/, "") || null;
+    path = url.pathname;
+  } catch { /* no host */ }
   const catalog = host ? catalogForHost(host) : null;
-  return { key: catalog ? `catalog:${catalog.id}` : host ? `host:${host}` : null, catalog, host, letter };
+  // One host can serve many unrelated servers (gateways, hosting services), so
+  // an unknown server's logo is keyed by its path too, and one server's
+  // reported icon never becomes another's. The path is hashed because some
+  // servers carry a key in it.
+  return { key: catalog ? `catalog:${catalog.id}` : host ? `host:${host}:${pathKey(path)}` : null, catalog, host, letter };
+}
+
+/** A short FNV-1a digest of a URL path, so cache keys never hold the path. */
+function pathKey(path: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < path.length; index++) {
+    hash ^= path.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
 }
 
 /** The favicon address of a public domain, or null for local, private or

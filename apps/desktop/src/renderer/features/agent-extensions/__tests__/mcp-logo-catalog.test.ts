@@ -38,7 +38,15 @@ describe("MCP logo catalog", () => {
 
   it("keys a server by catalog product, host or package, never by owner", () => {
     expect(mcpLogoIdentity(remote("https://mcp.linear.app/mcp", "issues"))).toMatchObject({ key: "catalog:linear", host: "mcp.linear.app", letter: "I" });
-    expect(mcpLogoIdentity(remote("https://mcp.example.com/mcp?token=secret"))).toMatchObject({ key: "host:mcp.example.com", catalog: null });
+    expect(mcpLogoIdentity(remote("https://mcp.example.com/mcp?token=secret"))).toMatchObject({ key: expect.stringMatching(/^host:mcp\.example\.com:[0-9a-z]+$/), catalog: null });
+    expect(mcpLogoIdentity(remote("https://mcp.example.com/mcp?token=other")).key).toBe(mcpLogoIdentity(remote("https://mcp.example.com/mcp")).key);
+  });
+
+  it("keeps servers that share an unknown host apart, without keeping their path", () => {
+    const one = mcpLogoIdentity(remote("https://server.example.net/one/mcp"));
+    const two = mcpLogoIdentity(remote("https://server.example.net/s/abc123def456/mcp"));
+    expect(one.key).not.toBe(two.key);
+    expect(two.key).not.toContain("abc123def456");
     expect(mcpLogoIdentity(stdio("npx", ["-y", "@notionhq/notion-mcp-server"])).key).toBe("catalog:notion");
     expect(mcpLogoIdentity(stdio("npx", ["-y", "some-tool"])).key).toBe("pkg:some-tool");
     expect(mcpLogoIdentity(stdio("./run.sh", [], "  ")).key).toBeNull();

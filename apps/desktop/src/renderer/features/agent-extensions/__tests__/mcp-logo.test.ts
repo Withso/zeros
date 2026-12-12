@@ -47,7 +47,7 @@ describe("MCP logos", () => {
     expect(mcpLogoTargets([
       { server: custom, iconsSettled: true, fetchHost: false },
       { server: { ...custom, name: "again" }, icons, iconsSettled: true, fetchHost: true },
-    ])).toEqual([{ key: "host:mcp.example.com", candidates: ["https://cdn.example.com/icon.png", "https://mcp.example.com/favicon.ico"] }]);
+    ])).toEqual([{ key: expect.stringMatching(/^host:mcp\.example\.com:/), candidates: ["https://cdn.example.com/icon.png", "https://mcp.example.com/favicon.ico"] }]);
     expect(mcpLogoTargets([
       { server: custom, iconsSettled: true, fetchHost: true },
       { server: custom, iconsSettled: false, fetchHost: true },
