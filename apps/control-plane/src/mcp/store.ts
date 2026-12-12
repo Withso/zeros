@@ -45,11 +45,6 @@ export interface McpRuntimeDelivery {
  * A definition change or delete still ends the turn through its own fence. */
 export interface McpResolutionOptions extends McpRuntimeDelivery {
   startedWith?: ReadonlySet<string>;
-  /** An older one-per-person cloud workspace's worker (D87): it keeps the
-   * servers it runs until it is idle and asks to sign in only to those, so the
-   * caller's turn-off and Used in choices refuse none of them. Admin off,
-   * delete and scope still do. */
-  keepChosen?: boolean;
 }
 /** What resolve selected for one repository. `accounts` maps a server to the
  * caller's account chosen for this repository; a server absent from it uses
@@ -92,6 +87,14 @@ export async function reloadCreatorWorkspaces(tx: Tx, organizationId: string, us
     WHERE org_id=$1 AND ($2::uuid IS NULL OR creator_user_id=$2) AND execution_mode<>'active' AND state IN ('creating','starting','running')`,
   [organizationId, userId]);
   if (reloaded.rowCount) await tx.query("SELECT pg_notify('zeros_cloud_v2_logins',$1)", [JSON.stringify({ organizationId, ownerUserId: userId })]);
+}
+/** D81 without both run: a required organization server that runs in this
+ * repository takes its name from the caller's own server of the same name,
+ * which this resolve skips, switched off or not. Both run delivers both. */
+function withoutCopiesOfRequired<T extends McpRow & Parameters<typeof selectMcpEntries>[0][number]>(view: readonly T[], userId: string, repository: string): T[] {
+  const shared = selectMcpEntries(view.filter(row => row.owner_user_id === null), userId, repository);
+  const required = new Set(shared.filter(row => row.required && !row.excluded).map(row => row.config.name));
+  return required.size ? view.filter(row => row.owner_user_id === null || !required.has(row.config.name)) : view.slice();
 }
 /** Until the grant key moves to account_id, a member has one account per server. */
 export const mcpAccountLimit = () => new HttpError(409, "mcp_account_limit", "Only one account per MCP server is available for now");
@@ -351,11 +354,12 @@ export class McpStore {
       // Including again removes this repository's rows, so a repository
       // excluded under a former name is included too; another repository's
       // row under this name stays.
-      await tx.query(`DELETE FROM organization_mcp_repository_exclusions x WHERE x.extension_id=$1 AND ${mcpRepositoryChoiceTarget("x", "$2", "$3", "$4")}`,
-        [row.id, repository, admitted.repositoryId, await this.recordedRepositoryIds(tx, row, uuid(userId), repository, admitted.repositoryId)]);
+      const removed = (await tx.query(`DELETE FROM organization_mcp_repository_exclusions x WHERE x.extension_id=$1 AND ${mcpRepositoryChoiceTarget("x", "$2", "$3", "$4")}`,
+        [row.id, repository, admitted.repositoryId, await this.recordedRepositoryIds(tx, row, uuid(userId), repository, admitted.repositoryId)])).rowCount ?? 0;
       if (!used) await tx.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository,repository_id) VALUES($1,$2,$3)",
         [row.id, repository, admitted.repositoryId]);
-      await reloadCreatorWorkspaces(tx, row.org_id, row.owner_user_id);
+      // Only a choice that changes: a repeated one (a retry) publishes nothing.
+      if (used ? removed > 0 : removed === 0) await reloadCreatorWorkspaces(tx, row.org_id, row.owner_user_id);
       return (await mcpChoices(tx, uuid(userId), [row.id])).get(row.id)!;
     });
   }
@@ -484,7 +488,7 @@ export class McpStore {
       const view = rows.map(row => ({ ...row, ownerUserId: row.owner_user_id, repository: row.repository === null ? null : repository }));
       const bothRun = this.bothRun && delivery.bothRun === true;
       const { entries: selected, offByCopy } = bothRun ? selectMcpEntriesByOwner(view, userId, repository)
-        : { entries: selectMcpEntries(view, userId, repository), offByCopy: new Set<string>() };
+        : { entries: selectMcpEntries(withoutCopiesOfRequired(view, userId, repository), userId, repository), offByCopy: new Set<string>() };
       const result: McpResolution = { servers: [], accounts: new Map(), omitted: [] };
       const owners = new Map<string, "user" | "organization">();
       for (const row of selected) {
@@ -493,7 +497,7 @@ export class McpStore {
         // choices, and switching the copy on or removing it lets both run.
         // D81: a required server ignores the caller's turn-off and own off copy; Used in still applies.
         const reason = row.turned_off || (offByCopy.has(row.id) && !row.required) ? "turned_off" : row.excluded ? "excluded" : undefined;
-        if (reason && !delivery.startedWith?.has(row.id) && !delivery.keepChosen) { result.omitted.push({ id: row.id, name: McpConfigSchema.parse(row.config).name, reason }); continue; }
+        if (reason && !delivery.startedWith?.has(row.id)) { result.omitted.push({ id: row.id, name: McpConfigSchema.parse(row.config).name, reason }); continue; }
         result.servers.push(this.runtime(row, delivery));
         owners.set(row.id, row.owner_user_id ? "user" : "organization");
         if (row.chosen_account_id) result.accounts.set(row.id, row.chosen_account_id);

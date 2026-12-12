@@ -269,12 +269,12 @@ export class McpOAuth {
    * next turn. Absent: the repository's current account. */
   async authorizationForRepository(org: string, user: string, repository: string, id: string, force = false,
     admittedWorkspace?: Parameters<McpStore["resolve"]>[3],
-    delivery: Pick<McpResolutionOptions, "bothRun" | "startedWith" | "keepChosen"> & { account?: string | null } = {}): Promise<McpAuthorization> {
+    delivery: Pick<McpResolutionOptions, "bothRun" | "startedWith"> & { account?: string | null } = {}): Promise<McpAuthorization> {
     id = uuid(id);
     // The server must still be this repository's, for the same account, after sign-in.
     const selected = async () => {
       const resolution = await this.store.resolution(org, user, repository, admittedWorkspace, undefined, { bothRun: delivery.bothRun === true,
-        ...(delivery.startedWith ? { startedWith: delivery.startedWith } : {}), ...(delivery.keepChosen ? { keepChosen: true } : {}) });
+        ...(delivery.startedWith ? { startedWith: delivery.startedWith } : {}) });
       if (!resolution.servers.some(server => server.id === id)) throw mcpNotFound();
       return delivery.account !== undefined ? delivery.account : resolution.accounts.get(id) ?? null;
     };

@@ -435,6 +435,26 @@ d("organization MCP member choices", () => {
       expect(await running()).toEqual([id]);
     });
 
+    it("takes its name from the member's own server of the same name without both run, switched off or not", async () => {
+      const id = await shared(), copy = randomUUID();
+      await store.put(org, member, copy, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: { ...tools, enabled: false } });
+      // Before it is required, the member's switched-off copy holds the name, so neither runs.
+      expect(await ids(member, "org/a")).toEqual([]);
+      await store.setRequired(org, admin, id, { required: true });
+      expect(await ids(member, "org/a")).toEqual([id]);
+      // A switched-on copy gives way too; another member sees only the organization's.
+      await store.put(org, member, copy, { kind: "mcp", owner: "user", repository: null, expectedRevision: 1, config: tools });
+      expect(await ids(member, "org/a")).toEqual([id]);
+      expect(await ids(other, "org/a")).toEqual([id]);
+      // Where Used in leaves the required server out, the member's own copy runs.
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+      expect(await ids(member, "org/a")).toEqual([copy]);
+      expect(await ids(member, "org/b")).toEqual([id]);
+      // No longer required: the member's own copy takes the name again.
+      await store.setRequired(org, admin, id, { required: false });
+      expect(await ids(member, "org/b")).toEqual([copy]);
+    });
+
     it("lets only an organization admin require a shared server", async () => {
       const id = await shared(), mine = randomUUID();
       await expect(store.setRequired(org, member, id, { required: true })).rejects.toMatchObject({ status: 403 });
@@ -481,25 +501,31 @@ d("organization MCP member choices", () => {
         expect(await revisions()).toEqual({ "member-legacy": 2, "member-active": 0, "other-legacy": 1, "other-active": 0 });
         await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
         expect(await revisions()).toEqual({ "member-legacy": 3, "member-active": 0, "other-legacy": 2, "other-active": 0 });
+        // A repeated choice (a retry) publishes nothing: not Used in, required, or included where it already is.
+        await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+        await store.setRequired(org, admin, id, { required: true });
+        await store.setUsedIn(org, admin, id, { repository: "org/b", used: true });
+        expect(await revisions()).toEqual({ "member-legacy": 3, "member-active": 0, "other-legacy": 2, "other-active": 0 });
+        await store.setUsedIn(org, admin, id, { repository: "org/a", used: true });
+        await store.setRequired(org, admin, id, { required: false });
+        expect(await revisions()).toEqual({ "member-legacy": 5, "member-active": 0, "other-legacy": 4, "other-active": 0 });
         await listener.query("SELECT 1");
         expect(notices.map(notice => JSON.parse(notice))).toEqual([{ organizationId: org, ownerUserId: member },
-          { organizationId: org, ownerUserId: null }, { organizationId: org, ownerUserId: null }]);
+          ...Array.from({ length: 4 }, () => ({ organizationId: org, ownerUserId: null }))]);
       } finally { listener.release(); }
     });
 
-    it("signs a creator-mode worker in to a server it still runs after its creator turned it off or it left Used in", async () => {
-      const id = await shared(service);
+    it("signs a creator-mode worker in to a server it keeps for a running turn after its creator turned it off or it left Used in", async () => {
+      const id = await shared(service), kept = { startedWith: new Set([id]) };
       await signedIn(member, id);
       await store.setUse(org, member, id, { use: false });
       await expect(oauth.authorizationForRepository(org, member, "org/a", id)).rejects.toMatchObject({ code: "not_found" });
-      expect((await oauth.authorizationForRepository(org, member, "org/a", id, false, undefined, { keepChosen: true })).headers.Authorization)
-        .toBe("Bearer fixture-access");
+      expect((await oauth.authorizationForRepository(org, member, "org/a", id, false, undefined, kept)).headers.Authorization).toBe("Bearer fixture-access");
       await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
-      expect((await oauth.authorizationForRepository(org, member, "org/a", id, false, undefined, { keepChosen: true })).headers.Authorization)
-        .toBe("Bearer fixture-access");
+      expect((await oauth.authorizationForRepository(org, member, "org/a", id, false, undefined, kept)).headers.Authorization).toBe("Bearer fixture-access");
       // Admin off still refuses it.
       await store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: 1, config: { ...service, enabled: false } });
-      await expect(oauth.authorizationForRepository(org, member, "org/a", id, false, undefined, { keepChosen: true })).rejects.toMatchObject({ code: "not_found" });
+      await expect(oauth.authorizationForRepository(org, member, "org/a", id, false, undefined, kept)).rejects.toMatchObject({ code: "not_found" });
     });
   });
 });
