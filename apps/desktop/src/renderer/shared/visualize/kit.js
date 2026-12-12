@@ -268,7 +268,8 @@ function chart(parent, block, index) {
     detail.replaceChildren();
     instance.dispatchAction({ type: "downplay" });
     const matches = rows.filter(picked);
-    const position = rows.findIndex(picked);
+    const position = block.chart === "scatter" ? rows.findIndex(picked)
+      : [...new Set(rows.map(row => String(row[columns.indexOf(block.x)])))].indexOf(state.pick?.value);
     if (!matches.length || block.chart === "histogram") return;
     instance.dispatchAction(["graph", "sankey", "pie", "donut", "funnel", "treemap"].includes(block.chart)
       ? { type: "highlight", name: state.pick.value } : { type: "highlight", dataIndex: position });
@@ -296,7 +297,8 @@ function chart(parent, block, index) {
     if (block.chart === "histogram" || block.chart === "radar" || event.dataType === "edge") return;
     const row = rows[event.dataIndex];
     const named = ["graph", "sankey", "pie", "donut", "funnel", "treemap"].includes(block.chart);
-    const value = named ? event.name : row && String(row[columns.indexOf(block.x)]);
+    // Category charts total repeated x values, so a point's index is not a row index.
+    const value = named || block.chart !== "scatter" && block.chart !== "heatmap" ? event.name : row && String(row[columns.indexOf(block.x)]);
     if (value) choose({ column: block.x, also: ["graph", "sankey"].includes(block.chart) ? block.group : undefined, value });
   });
   updaters.push(next => {
