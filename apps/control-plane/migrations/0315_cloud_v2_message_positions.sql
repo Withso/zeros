@@ -11,10 +11,11 @@ SET LOCAL statement_timeout = '4s';
 --
 -- The runner wraps each migration in a transaction, so the build here cannot be CONCURRENTLY. It runs only on a table
 -- of at most 50,000 rows, counted exactly: about 0.15 s on a development machine, so a slower database stays well
--- inside 4 s. A larger table, a build that runs out of time, or an index of this name with another definition or left
--- invalid by a failed concurrent build fails the migration with SQLSTATE 55000 and writes nothing. Then build the
--- index outside the migration, which blocks no writes, and deploy again; an index with exactly this definition makes
--- this migration a no-op:
+-- inside 4 s. A larger table, a size check or build that runs out of time, or an index of this name with another
+-- definition or left invalid by a failed concurrent build fails the migration with SQLSTATE 55000 and writes nothing;
+-- the runner then prints its fixed instruction (src/migrate.ts MIGRATION_OPERATOR_INSTRUCTIONS). Production's row
+-- count is confirmed before deploy. Build the index outside the migration, which blocks no writes, and run it again;
+-- an index with exactly this definition makes this migration a no-op:
 --   DROP INDEX CONCURRENTLY IF EXISTS cloud_v2_messages_position;  -- only when one with another definition exists
 --   CREATE INDEX CONCURRENTLY IF NOT EXISTS cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id);
 SELECT set_config('app.system','on',true), set_config('app.cloud_execution_protocol','1',true);
@@ -26,23 +27,24 @@ DECLARE
   existing regclass := to_regclass('public.cloud_v2_messages_position');
   counted bigint;
 BEGIN
-  IF existing IS NOT NULL THEN
-    IF NOT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid = existing AND indisvalid AND indisready AND indislive)
-      OR pg_get_indexdef(existing) IS DISTINCT FROM expected THEN
-      RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'cloud_v2_messages_position exists but is invalid or not ' || expected,
-        HINT = 'DROP INDEX CONCURRENTLY cloud_v2_messages_position. ' || remedy;
-    END IF;
-    RETURN;
-  END IF;
-  SELECT count(*) INTO counted FROM (SELECT 1 FROM cloud_v2_messages LIMIT 50001) bounded;
-  IF counted > 50000 THEN
-    RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'cloud_v2_messages has more than 50,000 rows: too many to index without blocking writes',
-      HINT = remedy;
-  END IF;
+  -- The size check counts under the same 4 s, so a lock or a slow read ends in the same refusal as a slow build.
   BEGIN
+    IF existing IS NOT NULL THEN
+      IF NOT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid = existing AND indisvalid AND indisready AND indislive)
+        OR pg_get_indexdef(existing) IS DISTINCT FROM expected THEN
+        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'cloud_v2_messages_position exists but is invalid or not ' || expected,
+          HINT = 'DROP INDEX CONCURRENTLY cloud_v2_messages_position. ' || remedy;
+      END IF;
+      RETURN;
+    END IF;
+    SELECT count(*) INTO counted FROM (SELECT 1 FROM cloud_v2_messages LIMIT 50001) bounded;
+    IF counted > 50000 THEN
+      RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'cloud_v2_messages has more than 50,000 rows: too many to index without blocking writes',
+        HINT = remedy;
+    END IF;
     CREATE INDEX cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id);
   EXCEPTION WHEN query_canceled THEN
-    RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'cloud_v2_messages_position did not build within 4 s', HINT = remedy;
+    RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'cloud_v2_messages_position was not checked and built within 4 s', HINT = remedy;
   END;
 END
 $$;

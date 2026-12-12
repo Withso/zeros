@@ -267,6 +267,18 @@ suite("history positions of a long chat, read from either end of the position in
       await expect(apply(["DROP INDEX cloud_v2_messages_position", system, rows(50_001)])).rejects.toEqual(refusal(/more than 50,000 rows/));
     }, 60_000);
 
+    it("refuses the same way when another session's lock outlasts the size check", async () => {
+      await pool.query("DROP INDEX cloud_v2_messages_position");
+      const blocker = await pool.connect();
+      try {
+        await blocker.query("BEGIN; LOCK TABLE cloud_v2_messages IN ACCESS EXCLUSIVE MODE");
+        await expect(apply()).rejects.toEqual(refusal(/within 4 s/));
+      } finally {
+        await blocker.query("ROLLBACK"); blocker.release();
+        await pool.query("CREATE INDEX IF NOT EXISTS cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id)");
+      }
+    }, 30_000);
+
     it.each([
       ["another column order", "(workspace_id, chat_id, msg_id, ord)"], ["fewer columns", "(workspace_id, chat_id, ord)"],
       ["a descending column", "(workspace_id, chat_id, ord DESC, msg_id)"], ["a predicate", "(workspace_id, chat_id, ord, msg_id) WHERE ord > 0"],

@@ -36,6 +36,19 @@ const MIGRATION_LOCK_KEYS = [0x5a45524f, 0x4d494752] as const;
 // Only messages authored by this runner may reach deployment logs. Driver
 // errors can include row values, SQL parameters or credential-bearing URLs.
 class MigrationDiagnosticError extends Error {}
+/** A failure that carries a fixed instruction for whoever runs the migration (MIGRATION_OPERATOR_INSTRUCTIONS). */
+export class MigrationOperatorError extends MigrationDiagnosticError {}
+
+// The one way a migration's own refusal reaches the operator: fixed text, keyed by file and the SQLSTATE that
+// migration raises for it. The database's message and hint are never printed, whatever they say.
+const MIGRATION_OPERATOR_INSTRUCTIONS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "0315_cloud_v2_message_positions.sql": {
+    "55000": "cloud_v2_messages is too large to index inside a migration, or cloud_v2_messages_position is invalid or "
+      + "defined differently. Build it first without blocking writes, dropping a different or invalid one with "
+      + "DROP INDEX CONCURRENTLY cloud_v2_messages_position: CREATE INDEX CONCURRENTLY IF NOT EXISTS "
+      + "cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id); then run the migration again.",
+  },
+};
 
 function safeSqlState(error: unknown): string {
   const code = error && typeof error === "object" && "code" in error
@@ -908,9 +921,10 @@ async function applyMigration(
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
-    throw new MigrationDiagnosticError(
-      `Migration ${migration.file} failed${safeSqlState(error)}.`,
-    );
+    const failed = `Migration ${migration.file} failed${safeSqlState(error)}.`;
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    const instruction = typeof code === "string" ? MIGRATION_OPERATOR_INSTRUCTIONS[migration.file]?.[code] : undefined;
+    throw instruction ? new MigrationOperatorError(`${failed} ${instruction}`) : new MigrationDiagnosticError(failed);
   }
 }
 
