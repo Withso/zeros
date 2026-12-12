@@ -96,21 +96,15 @@ struct WorkspaceHome: View {
         #endif
     }
 
-    @ViewBuilder private func smartLists(_ statuses: [WorkspaceAgentStatus]) -> some View {
-        let card = { (list: WorkspaceSmartList) in
-            SmartListCard(owner: scope.key, open: open, list: list, count: list.count(statuses))
-        }
-        // Two cards side by side would cut their names at accessibility text sizes.
-        if typeSize.isAccessibilitySize {
-            VStack(spacing: 8) { ForEach(WorkspaceSmartList.allCases, id: \.self) { card($0) } }
-                .padding(.vertical, 4)
-        } else {
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                GridRow { card(.all); card(.needsYou) }
-                GridRow { card(.working); card(.idle) }
+    private func smartLists(_ statuses: [WorkspaceAgentStatus]) -> some View {
+        // One column at accessibility text sizes, where two cards side by side would cut their names.
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2)
+        return LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(WorkspaceSmartList.allCases, id: \.self) { list in
+                SmartListCard(owner: scope.key, open: open, list: list, count: list.count(statuses))
             }
-            .padding(.vertical, 4)
         }
+        .padding(.vertical, 4)
     }
 
     private func archivedRow(_ store: WorkspaceStore) -> some View {
