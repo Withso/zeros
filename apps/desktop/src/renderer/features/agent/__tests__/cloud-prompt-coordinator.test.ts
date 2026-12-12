@@ -164,3 +164,74 @@ it("retries an undelivered Send every 2 s even while the live connection is up",
   expect(value.enqueue).toHaveBeenCalledTimes(2);
   coordinator.stop();
 });
+
+// A conversation whose message "one" (sequence 1) is accepted, on a read that covered queue revision 1.
+const causeReceipt = (chatId: string) => ({ workspaceId: owner.workspaceId, chatId, userMessageId: "one", sequence: "1", epoch: "0",
+  acceptedAt: new Date(0).toISOString(), workspaceState: "running" as const });
+const causeRow = (chatId: string, state: "accepted" | "cancelled", cancelCause?: "worker_silent") =>
+  ({ receipt: causeReceipt(chatId), state, cancelRequested: false, payload: null, ...(cancelCause ? { cancelCause } : {}) });
+async function seedAccepted(f: ReturnType<typeof fixture>, key: CloudPromptOwner): Promise<void> {
+  await f.journal.change(key, record => ({ ...record, nextOrder: 1, cursor: "1", entries: [{ order: 0, phase: "saved", state: "accepted",
+    cancelRequested: false, receipt: causeReceipt(key.chatId), updatedAt: 0,
+    payload: { chatId: key.chatId, userMessageId: "one", agentId: "codex", prompt: [{ type: "text", text: "ok" }], startedAt: 1 } }] }));
+}
+const pushedCancel = (chatId: string) => ({ type: "CLOUD_PROMPT_RECEIPT" as const, chatId, revision: 2, epoch: "0", userMessageId: "one",
+  sequence: "1", state: "cancelled" as const, cancelRequested: false });
+
+it("backs off a cause read that keeps getting stale pages after one immediate follow-up", async () => {
+  vi.useFakeTimers();
+  const f = fixture(), value = api();
+  await seedAccepted(f, owner);
+  vi.mocked(value.list).mockResolvedValueOnce({ epoch: "0", nextAfter: null, queueRevision: 1, items: [causeRow(owner.chatId, "accepted")] });
+  const chat = f.coordinator.channel(owner, value, () => true, vi.fn());
+  f.coordinator.wake(chat, false, "focus"); await vi.advanceTimersByTimeAsync(0);
+  // A Stop elsewhere moves the conversation to epoch 1; every page a slow replica serves still predates it.
+  await f.journal.change(owner, record => ({ ...record, epoch: "1" }));
+  const stale = { epoch: "0", nextAfter: null, items: [] };
+  for (let i = 0; i < 12; i++) vi.mocked(value.list).mockResolvedValueOnce(stale);
+  vi.mocked(value.list).mockResolvedValue({ epoch: "1", nextAfter: null, items: [causeRow(owner.chatId, "cancelled", "worker_silent")] });
+  const reads = () => vi.mocked(value.list).mock.calls.length, before = reads();
+  f.coordinator.receipt(chat, { ...pushedCancel(owner.chatId), epoch: "1" });
+  await vi.advanceTimersByTimeAsync(15);
+  // The cause read and one immediate follow-up; no further read while each learns nothing.
+  expect(reads() - before).toBe(2);
+  await vi.advanceTimersByTimeAsync(1_900); expect(reads() - before).toBe(2);
+  // Then 2 s, 4 s, ... up to the 60 s bound between reads (2+4+8+16+32+6×60 s), until a current page names the cause.
+  await vi.advanceTimersByTimeAsync(400_000); expect(reads() - before).toBe(12);
+  await vi.advanceTimersByTimeAsync(60_000); expect(reads() - before).toBe(13);
+  expect(chat.snapshot.entries[0]).toMatchObject({ state: "cancelled", cancelCause: "worker_silent" });
+  await vi.advanceTimersByTimeAsync(600_000); expect(reads() - before).toBe(13);
+  f.coordinator.stop();
+});
+
+it("keeps a closed conversation's owed cause read when its channel is evicted and reopened", async () => {
+  vi.useFakeTimers();
+  const f = fixture(), open = new Set([owner.chatId]);
+  const coordinator = new CloudPromptCoordinator(f.journal, () => {}, () => false, () => false, () => false, undefined, () => undefined,
+    key => open.has(key.chatId));
+  await seedAccepted(f, owner);
+  const value = api();
+  vi.mocked(value.list).mockResolvedValueOnce({ epoch: "0", nextAfter: null, queueRevision: 1, items: [causeRow(owner.chatId, "accepted")] });
+  const chat = coordinator.channel(owner, value, () => true, vi.fn());
+  coordinator.wake(chat, false, "focus"); await vi.advanceTimersByTimeAsync(0);
+  // The pushed cancellation owes a read for its cause; this Mac is offline, and the conversation is closed.
+  vi.mocked(value.list).mockRejectedValue(new TypeError("Failed to fetch"));
+  coordinator.receipt(chat, pushedCancel(owner.chatId)); await vi.advanceTimersByTimeAsync(0);
+  expect(value.list).toHaveBeenCalledTimes(2);
+  open.delete(owner.chatId); await vi.advanceTimersByTimeAsync(10_000);
+  expect(value.list).toHaveBeenCalledTimes(2);
+  // Sixty-three more conversations fill the bound; the sixty-fifth evicts the closed one.
+  for (let i = 0; i < 64; i++) coordinator.channel({ ...owner, chatId: `other-${i}` }, api(), () => true, vi.fn());
+  expect(coordinator.owns(chat)).toBe(false);
+  // Reopened, still offline: the first read fails, and the cause read stays owed until one succeeds.
+  open.add(owner.chatId);
+  const next = api();
+  vi.mocked(next.list).mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValue({ epoch: "0", nextAfter: null, items: [causeRow(owner.chatId, "cancelled", "worker_silent")] });
+  const reopened = coordinator.channel(owner, next, () => true, vi.fn());
+  coordinator.wake(reopened, true, "focus"); await vi.advanceTimersByTimeAsync(0);
+  expect(next.list).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(70_000);
+  expect(reopened.snapshot.entries[0]).toMatchObject({ state: "cancelled", cancelCause: "worker_silent" });
+  coordinator.stop();
+});

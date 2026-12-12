@@ -265,7 +265,9 @@ export class CloudPromptChannel {
   /** A status read is under way; refresh() joins it instead of starting one. */
   get reading(): boolean { return !!this.refreshing; }
   /** A cancellation whose cause no read has looked for yet (pushed receipts carry none). */
-  get causeUnread(): boolean { return this.snapshot.entries.some(entry => this.uncaused(entry)); }
+  get causeUnread(): boolean { return this.unreadCauses > 0; }
+  /** How many such cancellations; a read that lowers it made progress. */
+  get unreadCauses(): number { return this.snapshot.entries.filter(entry => this.uncaused(entry)).length; }
   private uncaused(entry: PromptJournalEntry): boolean {
     return !!entry.receipt && entry.state === "cancelled" && !entry.startFailed && !entry.cancelCause && !this.causeReread.has(entry.payload.userMessageId);
   }
