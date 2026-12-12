@@ -97,6 +97,13 @@ const TURN_ROW_MAX_AGE_MS = 30_000;
 // Presentation only: inert and out of the accessibility tree until the engine
 // copy confirms the turn, so a cached row exposes no usage or action controls.
 const PROVISIONAL_FOOTER_ATTRIBUTES = { inert: "", "aria-hidden": "true", "data-turn-footer-provisional": "true" } as Record<string, string>;
+/** Older turns keep duration, Copy, Side chat and more actions transparent
+ * until their turn (TurnContainer's `group/turn`) is hovered, tapped or holds
+ * focus, like the message hover bar. An open usage card or menu keeps its
+ * trigger in view. Hidden actions take no pointer events, so a first tap
+ * reveals the row instead of acting. Keyboard focus reveals without a fade. */
+const OLDER_TURN_ACTIONS_REVEAL =
+  "pointer-events-none opacity-0 transition-opacity duration-fast ease-standard motion-reduce:transition-none group-hover/turn:pointer-events-auto group-hover/turn:opacity-100 group-focus-within/turn:pointer-events-auto group-focus-within/turn:opacity-100 group-focus-within/turn:transition-none has-[[data-state=open]]:pointer-events-auto has-[[data-state=open]]:opacity-100";
 
 export function isInterruptedTurn(
   turn: Pick<TurnInfo, "status" | "stopReason"> | null,
@@ -802,89 +809,91 @@ export const TurnFooter = memo(function TurnFooter({
             <AgentNoticeText message={commandCompletionLabel} />
           </div>
         )}
-        <TurnUsageCard agentId={turn?.agentId} usage={turn?.usage}
-          startedAt={durationStart} endedAt={durationStart + durationMs}
-          durationMs={durationMs} enabled={surfaceActive && !provisional} />
-        <Tooltip label={copied ? "Copied" : "Copy output"}>
-          <IconButton
-            type="button"
-            onClick={onCopy}
-            disabled={!outputText}
-            label={copied ? "Copied" : "Copy output"}
-            className={cn("flex shrink-0", !outputText && "cursor-default")}
-          >
-            {copied ? <Check strokeWidth={2} /> : <Copy strokeWidth={2} />}
-          </IconButton>
-        </Tooltip>
-        {!readOnly && onSideChat && (
-          <Tooltip label="Side chat from here">
+        <div data-turn-footer-actions="" className={cn("flex shrink-0 items-center gap-x-0.5", !isLastTurn && OLDER_TURN_ACTIONS_REVEAL)}>
+          <TurnUsageCard agentId={turn?.agentId} usage={turn?.usage}
+            startedAt={durationStart} endedAt={durationStart + durationMs}
+            durationMs={durationMs} enabled={surfaceActive && !provisional} />
+          <Tooltip label={copied ? "Copied" : "Copy output"}>
             <IconButton
               type="button"
-              onClick={onSideChat}
-              onPointerEnter={onSideChatIntent}
-              onFocus={onSideChatIntent}
-              disabled={live}
-              label="Side chat from here"
-              className="flex shrink-0"
+              onClick={onCopy}
+              disabled={!outputText}
+              label={copied ? "Copied" : "Copy output"}
+              className={cn("flex shrink-0", !outputText && "cursor-default")}
             >
-              <MessageCircle strokeWidth={2} />
+              {copied ? <Check strokeWidth={2} /> : <Copy strokeWidth={2} />}
             </IconButton>
           </Tooltip>
-        )}
-        {!readOnly && (onFork || turnId) && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
+          {!readOnly && onSideChat && (
+            <Tooltip label="Side chat from here">
               <IconButton
                 type="button"
-                label="Turn actions"
+                onClick={onSideChat}
+                onPointerEnter={onSideChatIntent}
+                onFocus={onSideChatIntent}
+                disabled={live}
+                label="Side chat from here"
                 className="flex shrink-0"
               >
-                <MoreHorizontal strokeWidth={2} />
+                <MessageCircle strokeWidth={2} />
               </IconButton>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="start"
-              className="w-52"
-              onCloseAutoFocus={(event) => {
-                if (!forkSelectedRef.current) return;
-                forkSelectedRef.current = false;
-                // The trigger belongs to the source tab, which the fork action
-                // just hid. Keep Radix from returning focus to that inert tree;
-                // the freshly active chat owns the next composer focus pass.
-                event.preventDefault();
-              }}
-            >
-              {onFork && (
-                <DropdownMenuItem
-                  disabled={!forkEnabled}
-                  onPointerEnter={onForkIntent}
-                  onFocus={onForkIntent}
-                  onSelect={() => {
-                    forkSelectedRef.current = true;
-                    onFork();
-                  }}
+            </Tooltip>
+          )}
+          {!readOnly && (onFork || turnId) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <IconButton
+                  type="button"
+                  label="Turn actions"
+                  className="flex shrink-0"
                 >
-                  <GitFork className="size-3.5" />
-                  Fork to new tab
-                </DropdownMenuItem>
-              )}
-              {turnId && (
-                <DropdownMenuItem
-                  disabled={resetting}
-                  onSelect={() => {
-                    // Defer so the menu finishes closing (and returns focus) before
-                    // the dialog mounts and traps focus — avoids the Radix
-                    // menu→dialog race that would otherwise dismiss the dialog.
-                    window.setTimeout(() => setConfirmOpen(true), 0);
-                  }}
-                >
-                  <RotateCcw className="size-3.5" />
-                  Reset changes
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+                  <MoreHorizontal strokeWidth={2} />
+                </IconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="start"
+                className="w-52"
+                onCloseAutoFocus={(event) => {
+                  if (!forkSelectedRef.current) return;
+                  forkSelectedRef.current = false;
+                  // The trigger belongs to the source tab, which the fork action
+                  // just hid. Keep Radix from returning focus to that inert tree;
+                  // the freshly active chat owns the next composer focus pass.
+                  event.preventDefault();
+                }}
+              >
+                {onFork && (
+                  <DropdownMenuItem
+                    disabled={!forkEnabled}
+                    onPointerEnter={onForkIntent}
+                    onFocus={onForkIntent}
+                    onSelect={() => {
+                      forkSelectedRef.current = true;
+                      onFork();
+                    }}
+                  >
+                    <GitFork className="size-3.5" />
+                    Fork to new tab
+                  </DropdownMenuItem>
+                )}
+                {turnId && (
+                  <DropdownMenuItem
+                    disabled={resetting}
+                    onSelect={() => {
+                      // Defer so the menu finishes closing (and returns focus) before
+                      // the dialog mounts and traps focus — avoids the Radix
+                      // menu→dialog race that would otherwise dismiss the dialog.
+                      window.setTimeout(() => setConfirmOpen(true), 0);
+                    }}
+                  >
+                    <RotateCcw className="size-3.5" />
+                    Reset changes
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+        </div>
         {!isLastTurn && files.length > 0 && (
           <Button
             type="button"
