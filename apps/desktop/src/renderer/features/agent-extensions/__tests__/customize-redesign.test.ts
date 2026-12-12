@@ -25,12 +25,14 @@ const fixture = vi.hoisted(() => {
     inLocalStore: false,
     toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
     settingsRead: vi.fn(async () => ({ layer: "user", path: "/settings.toml", doc: {}, exists: true })),
+    gatewayStatus: vi.fn(async (): Promise<unknown> => ({ running: true, error: null, servers: [] })),
+    loadArtwork: vi.fn(async (_source: unknown): Promise<string | null> => null),
   };
 });
 vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => fixture.bridge, useBridgeStatus: () => "connected" }));
 vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
   ...await original<typeof import("../../../platform/bridge/workspace-bridge")>(),
-  bridgeMcpGatewayStatus: async () => ({ running: true, error: null, servers: [] }),
+  bridgeMcpGatewayStatus: fixture.gatewayStatus,
   bridgeMcpResolveComposed: fixture.resolveComposed,
   workspaceOp: fixture.workspaceOp,
   bridgeSettingsRead: fixture.settingsRead,
@@ -43,12 +45,18 @@ vi.mock("../../settings/use-settings", async (original) => ({
   ...await original<typeof import("../../settings/use-settings")>(),
   useSettingsLayer: () => ({ layer: { doc: fixture.doc, ...(fixture.inLocalStore ? { mcpServersInLocalStore: true } : {}) }, loading: false, error: null }),
 }));
+vi.mock("../../../platform/native-app-artwork", async (original) => ({
+  ...await original<object>(),
+  loadToolArtworkImage: fixture.loadArtwork,
+}));
 vi.mock("../customize-extensions", () => ({ CustomizeExtensionsSection: () => null }));
 vi.mock("../../auth/use-auth", () => ({ useAuth: () => fixture.auth }));
 
 const { CustomizeRedesign, localProjects, moveRowFocus } = await import("../customize/customize-redesign");
 const { mcpConnectionCache } = await import("../mcp-connection-status");
 const { removeSetting, setSetting } = await import("../../../platform/settings");
+const { mcpLogoStore, MCP_LOGO_STORAGE_KEY } = await import("../customize/mcp-logo-cache");
+const { mcpLogoIdentity } = await import("../customize/mcp-logo-catalog");
 
 const CLOUD_B: Identity = {
   kind: "cloud", organizationId: "org-b", workspaceId: "ws-b", generation: 1, authorityEpoch: 1, engineInstanceId: "engine-b",
@@ -86,12 +94,18 @@ beforeEach(() => {
   fixture.inLocalStore = false;
   fixture.toast.mockReset(); fixture.toast.success.mockReset(); fixture.toast.error.mockReset();
   fixture.settingsRead.mockClear();
+  fixture.gatewayStatus.mockReset();
+  fixture.gatewayStatus.mockImplementation(async () => ({ running: true, error: null, servers: [] }));
+  fixture.loadArtwork.mockReset();
+  fixture.loadArtwork.mockImplementation(async () => null);
   mcpConnectionCache.clear();
   fixture.resolveComposed.mockImplementation(async (bridge: typeof fixture.bridge) => {
     const rows = fixture.composed.get(bridge.executionIdentity.kind === "local" ? "local:sidecar" : "cloud");
     if (rows instanceof Error) throw rows;
     return rows ?? [];
   });
+  removeSetting(MCP_LOGO_STORAGE_KEY);
+  mcpLogoStore.reload();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -127,6 +141,47 @@ describe("the Customize redesign", () => {
     expect(fixture.resolveComposed.mock.calls.length).toBe(calls);
     await act(async () => rowButton("shared")!.click());
     expect(dialog()!.textContent).toContain("https://a.example/mcp");
+  });
+
+  it("shows each server's cached logo on first render, a letter tile otherwise, in every owner", async () => {
+    const logo = "data:image/png;base64,AAAA";
+    setSetting(MCP_LOGO_STORAGE_KEY, { v: 1, entries: { [mcpLogoIdentity({ name: "docs", transport: "http", url: "https://docs.example/mcp" }).key!]: { src: logo, from: null, tried: [], at: Date.now() } } });
+    mcpLogoStore.reload();
+    await render();
+    const image = (name: string) => rowButton(name)!.querySelector("img")?.getAttribute("src") ?? null;
+    const tile = (name: string) => rowButton(name)!.querySelector("[data-mcp-letter-tile]")?.textContent ?? null;
+    expect(image("docs")).toBe(logo);
+    expect(tile("shared")).toBe("S");
+    // The logo is decorative: the row's name stays its accessible name.
+    expect(rowButton("docs")!.querySelector("img")!.getAttribute("alt")).toBe("");
+
+    await act(async () => rowButton("docs")!.click());
+    expect(dialog()!.querySelector("header img")?.getAttribute("src")).toBe(logo);
+
+    // The cache is keyed by the server's address, not its owner: B's rows
+    // read the same cache, and A's logo is still there on return.
+    await switchOwner(CLOUD_B);
+    expect(image("docs")).toBe(logo);
+    expect(tile("shared")).toBe("S");
+    await switchOwner({ kind: "local" });
+    expect(image("docs")).toBe(logo);
+  });
+
+  it("waits for the gateway's reported icons, then tries the host favicon when that read fails", async () => {
+    const logo = "data:image/png;base64,AAAA";
+    vi.stubGlobal("Image", class { src = ""; naturalWidth = 16; naturalHeight = 16; decode = async () => {}; });
+    let fail!: (error: Error) => void;
+    fixture.gatewayStatus.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+    fixture.loadArtwork.mockImplementation(async (url) => (url === "https://mcp.custom.example/favicon.ico" ? logo : null));
+    fixture.doc = { mcp: { servers: [{ name: "custom", transport: "http", url: "https://mcp.custom.example/mcp", auth: "oauth" }] } };
+    await render();
+    expect(fixture.loadArtwork).not.toHaveBeenCalledWith("https://mcp.custom.example/favicon.ico");
+    expect(rowButton("custom")!.querySelector("[data-mcp-letter-tile]")?.textContent).toBe("C");
+
+    await act(async () => fail(new Error("Gateway unavailable")));
+    await flush();
+    expect(fixture.loadArtwork).toHaveBeenCalledWith("https://mcp.custom.example/favicon.ico");
+    expect(rowButton("custom")!.querySelector("img")?.getAttribute("src")).toBe(logo);
   });
 
   it("removes a This computer server at once and offers Undo when the local store keeps it", async () => {

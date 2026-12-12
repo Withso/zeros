@@ -24,6 +24,7 @@ import {
   type DiscoveredMcpSourceWire,
   type GatewayBackendStatusWire,
   type McpGatewayStatusWire,
+  type McpServerIconWire,
   type SettingsReadWire,
 } from "../../../platform/bridge/workspace-bridge";
 import { runtimeExecutionKey, type RuntimeClient } from "../../../platform/bridge/ws-client";
@@ -67,6 +68,8 @@ export interface McpRow extends McpAvailability {
   detail?: string;
   toolCount?: number;
   tools?: string[];
+  /** Icons the server reported when it connected (gateway servers). */
+  icons?: McpServerIconWire[];
   needsAttention: boolean;
   cloud?: CloudMcpExtension;
   /** Local repository rows: the repository root they belong to. */
@@ -116,6 +119,7 @@ export function localRows(input: {
       status: mcpConnectionView(server, undefined, down ? "error" : status?.state),
       detail: (down ? input.gateway?.error : status?.detail) ?? undefined,
       ...(status?.state === "connected" ? { toolCount: status.tools?.length ?? status.toolCount, ...(status.tools ? { tools: status.tools } : {}) } : {}),
+      ...(status?.icons?.length ? { icons: status.icons } : {}),
     });
   });
 }
@@ -224,6 +228,10 @@ export interface LocalSource {
   /** Its servers live in zeros.db, where a removal can be undone and a server can move to Zeros. */
   inLocalStore: boolean;
   gatewayUpdatedAt: number;
+  /** The gateway status of this layer has been read at least once. */
+  gatewayLoaded: boolean;
+  /** The gateway status of this layer couldn't be read and none is known. */
+  gatewayFailed: boolean;
   refreshGateway: () => void;
 }
 
@@ -259,7 +267,8 @@ export function useLocalMcpSource(input: {
   return {
     bridge, execution, statusKey, servers, rows,
     loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true,
-    gatewayUpdatedAt: gatewayRead.updatedAt, refreshGateway,
+    gatewayUpdatedAt: gatewayRead.updatedAt, gatewayLoaded: gatewayRead.data !== undefined,
+    gatewayFailed: gatewayRead.data === undefined && gatewayRead.error !== null, refreshGateway,
   };
 }
 
