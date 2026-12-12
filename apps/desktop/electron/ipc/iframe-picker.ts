@@ -108,6 +108,9 @@ function isBrowserTabFrame(
   frame: WebFrameMain,
   mainFrame: WebFrameMain | null,
 ): boolean {
+  // A frame whose renderer process died stays in the tree, and every read
+  // but `isDestroyed()` and `frameTreeNodeId` throws: never a live tab frame.
+  if (frame.isDestroyed()) return false;
   return (
     isTopLevelChildFrame(frame, mainFrame) && browserFrameName(frame) != null
   );

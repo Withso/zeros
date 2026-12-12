@@ -274,3 +274,37 @@ describe("iframe-picker:capture-region (main-side clamp)", () => {
     expect(capturePage).not.toHaveBeenCalled();
   });
 });
+
+describe("Browser frame controls with a crashed frame in the window", () => {
+  // Electron 45 keeps a dead renderer's frames in the tree: `isDestroyed()` is
+  // true and every other read but `frameTreeNodeId` throws.
+  function disposeLikeElectron(frame: FakeFrame): void {
+    const gone = () => {
+      throw new Error("Render frame was disposed before WebFrameMain could be accessed");
+    };
+    for (const key of ["name", "url", "parent", "framesInSubtree"]) {
+      Object.defineProperty(frame, key, { get: gone, configurable: true });
+    }
+    frame.isDestroyed = () => true;
+  }
+
+  it("keeps other tabs' controls working and refuses the crashed tab", async () => {
+    const { win, frames } = makeWindow([
+      { name: "zeros-browser-crashed", url: "https://crashed.example/" },
+      { name: "zeros-browser-live", url: "https://live.example/" },
+    ]);
+    const reload = vi.fn(() => true);
+    Object.assign(frames[1], { reload });
+    registerIframePickerCommands({ mainWindow: win as never });
+    const control = commands.get("browser:control-iframe")!;
+    disposeLikeElectron(frames[0]);
+    await expect(
+      control({ frameName: "zeros-browser-live", action: "reload" }, {}),
+    ).resolves.toMatchObject({ ok: true });
+    expect(reload).toHaveBeenCalledOnce();
+    await expect(
+      control({ frameName: "zeros-browser-crashed", action: "reload" }, {}),
+    ).resolves.toMatchObject({ ok: false });
+    await expect(reinjectBrowserPicker(win as never)).resolves.toBe(true);
+  });
+});
