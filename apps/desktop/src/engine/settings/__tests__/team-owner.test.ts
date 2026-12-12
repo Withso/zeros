@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -13,9 +13,11 @@ import type { Workspace } from "../../git/types";
 import { resolveRepoGit } from "../repo-git";
 import { opSettingsPreviewWrite, opSettingsResolve, opSettingsResolveWithOverride } from "../ops";
 import { resolveSpawnEnv } from "../spawn-env";
+import { resolveArchiveScript, resolveRepoScript, resolveRunActions } from "../repo-scripts";
 import {
   clearTeamContext,
   configureSettingsOwnerLookup,
+  DEVICE_WORKSPACE_PERSONAL_ONLY_KEYS,
   setTeamContext,
 } from "../team-context";
 
@@ -209,5 +211,63 @@ describe("organization settings layer follows the resolved workspace's owner", (
     expect(baseBranch()).toBe("main");
     expect(opSettingsResolve().sources["git.base_branch"]).toBe("default");
     expect(baseBranch(undefined, { organizationId: ORG_A })).toBe("team-base");
+  });
+
+  it("never takes commands from the open organization in a workspace this Mac owns, and keeps them for its own workspaces", () => {
+    // Every key that runs a command in the checkout, or decides whether one runs.
+    expect([...DEVICE_WORKSPACE_PERSONAL_ONLY_KEYS]).toEqual([
+      "scripts.setup",
+      "scripts.run",
+      "scripts.run_actions",
+      "scripts.archive",
+      "scripts.archive_required",
+      "scripts.auto_run_after_setup",
+      "design.style_builds",
+      "design.repository_style_builds",
+      "git.fetch_submodules",
+      "mcp",
+    ]);
+    writeFileSync(path.join(userDir, "settings.toml"), `[scripts]\nsetup = "my-setup"\n\n[design]\nrepository_style_builds = false\n`);
+    const orgDoc = {
+      scripts: {
+        setup: "org-setup", run: "org-run", run_actions: [{ id: "org", name: "Org", command: "org-action" }],
+        archive: "org-archive", archive_required: true, auto_run_after_setup: true,
+        run_mode: "nonconcurrent", archive_timeout_seconds: 90,
+      },
+      design: { repository_style_builds: true, directory: "Org Design" },
+      git: { base_branch: "team-base", fetch_submodules: true },
+      mcp: { servers: [{ name: "org-tool", transport: "stdio", command: "org-mcp" }] },
+      env: { TEAM_ONLY: "1" },
+    };
+    const local = workspace("ws_local_scripts", null);
+    const owned = workspace("ws_owned_scripts", ORG_A);
+    setTeamContext({ teamId: ORG_A, doc: orgDoc });
+
+    const device = opSettingsResolve(local.path);
+    const scripts = device.effective.scripts as Record<string, unknown>;
+    expect(scripts.setup).toBe("my-setup");
+    expect(device.sources["scripts.setup"]).toBe("user");
+    for (const key of DEVICE_WORKSPACE_PERSONAL_ONLY_KEYS) expect(device.sources[key], key).not.toBe("team");
+    expect(device.sources["mcp.servers"]).not.toBe("team");
+    expect(resolveRepoScript(local.path, "setup")).toBe("my-setup");
+    expect(resolveRepoScript(local.path, "run")).toBe("");
+    expect(resolveRunActions(local.path)).toEqual([]);
+    expect(resolveArchiveScript(local.path)).toMatchObject({ command: "", required: false });
+    expect(scripts.auto_run_after_setup).not.toBe(true);
+    expect((device.effective.design as Record<string, unknown>).repository_style_builds).toBe(false);
+    expect((device.effective.git as Record<string, unknown>).fetch_submodules).not.toBe(true);
+    expect(JSON.stringify(device.effective.mcp ?? null)).not.toContain("org-mcp");
+    // Settings that run nothing still apply (D88).
+    expect(scripts.run_mode).toBe("nonconcurrent");
+    expect(scripts.archive_timeout_seconds).toBe(90);
+    expect((device.effective.design as Record<string, unknown>).directory).toBe("Org Design");
+    expect(baseBranch(local.path)).toBe("team-base");
+    expect(resolveSpawnEnv(local.path, repoRoot).env.TEAM_ONLY).toBe("1");
+
+    // The organization's own workspace keeps its scripts as before.
+    expect(resolveRepoScript(owned.path, "setup")).toBe("org-setup");
+    expect(resolveRepoScript(owned.path, "run")).toBe("org-run");
+    expect(resolveArchiveScript(owned.path)).toMatchObject({ command: "org-archive", required: true });
+    expect(opSettingsResolve(owned.path).sources["scripts.setup"]).toBe("team");
   });
 });
