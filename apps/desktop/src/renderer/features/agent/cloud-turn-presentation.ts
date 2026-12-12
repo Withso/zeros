@@ -8,8 +8,11 @@ export interface CloudTurnPresentation {
   status: "running" | "completed" | "failed" | "cancelled";
   source: "send" | "native" | "receipt" | "stop";
   stopReason?: AgentSessionState["lastStopReason"];
+  /** A cancelled turn the control plane stopped on its own, not a person's Stop. */
+  stopCause?: CloudTurnStopCause;
   operationId?: string;
 }
+export type CloudTurnStopCause = "worker_silent" | "idle_stop";
 export type CloudTurnEnding = CloudTurnPresentation & { endedAt: number; status: "completed" | "failed" | "cancelled" };
 
 export function validCloudTurnPresentation(value: unknown): value is CloudTurnPresentation {
@@ -20,7 +23,8 @@ export function validCloudTurnPresentation(value: unknown): value is CloudTurnPr
     typeof row.source === "string" && ["send", "native", "receipt", "stop"].includes(row.source) &&
     (row.status === "running" ? row.endedAt === undefined : time(row.endedAt) && row.endedAt >= row.startedAt) &&
     (row.operationId === undefined || typeof row.operationId === "string" && row.operationId.length > 0 && row.operationId.length <= 256) &&
-    (row.stopReason == null || typeof row.stopReason === "string" && ["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled", "budget_exhausted", "blocking_limit", "prompt_too_long"].includes(row.stopReason));
+    (row.stopReason == null || typeof row.stopReason === "string" && ["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled", "budget_exhausted", "blocking_limit", "prompt_too_long"].includes(row.stopReason)) &&
+    (row.stopCause === undefined || row.stopCause === "worker_silent" || row.stopCause === "idle_stop");
 }
 
 export function definitiveCloudStopFailure(error: unknown): boolean {
@@ -44,7 +48,11 @@ export function withCloudTurnPresentation(
 ): NonNullable<AgentSessionState["cloudTurnPresentations"]> {
   const old = previous?.[turnId];
   if (old) {
-    if (next.status === "running" || old.status !== "running" && (old.source === "native" || old.source === "receipt" && next.source === "stop")) return previous!;
+    if (next.status === "running" || old.status !== "running" && (old.source === "native" || old.source === "receipt" && next.source === "stop")) {
+      // The cause of a cancellation can be read after its ending; it names that ending without replacing it.
+      if (!(old.status === "cancelled" && next.status === "cancelled" && next.stopCause && !old.stopCause)) return previous!;
+      next = { ...old, stopCause: next.stopCause };
+    }
     next = { ...next, startedAt: old.startedAt, ...(old.operationId ? { operationId: old.operationId } : {}),
       ...(next.endedAt !== undefined ? { endedAt: Math.min(old.endedAt ?? next.endedAt, next.endedAt) } : {}) };
     if (JSON.stringify(old) === JSON.stringify(next)) return previous!;

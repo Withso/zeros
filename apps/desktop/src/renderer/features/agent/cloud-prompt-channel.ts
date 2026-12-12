@@ -1,5 +1,5 @@
-import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptSchema, type CloudPromptReceiptFrame, type CloudV2Prompt, type CloudV2PromptReceipt,
-  type CloudV2PromptState, type CloudV2PromptStatus } from "@zeros/protocol/cloud-v2-prompts";
+import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptSchema, type CloudPromptReceiptFrame, type CloudV2Prompt, type CloudV2PromptCancelCause,
+  type CloudV2PromptReceipt, type CloudV2PromptState, type CloudV2PromptStatus } from "@zeros/protocol/cloud-v2-prompts";
 import { withCloudTurnPresentation, type CloudTurnPresentation } from "./cloud-turn-presentation";
 import type { CloudPromptFrameOutcome, CloudPromptReadCause, CloudPromptRepairCause, CloudPromptSyncMetrics } from "./cloud-prompt-sync-metrics";
 
@@ -31,6 +31,8 @@ export interface PromptJournalEntry {
   cancelRequested?: boolean;
   /** Cancelled because the workspace failed to start, not by a Stop. */
   startFailed?: true;
+  /** What asked to cancel it, when the control plane recorded a cause. */
+  cancelCause?: CloudV2PromptCancelCause;
   /** Client-only feedback; never used to admit, retry or retire delivery. */
   presentation?: CloudTurnPresentation;
   updatedAt: number;
@@ -74,6 +76,8 @@ const refusalCopy = (value: NonNullable<PromptJournalEntry["refusal"]>): string 
     : value.loginRequiredFrom === "creator" ? `The workspace's Creator needs to connect ${AGENT_NAMES[value.agent]} before messages can run here.`
       : `Connect your ${AGENT_NAMES[value.agent]} account to send messages in this workspace.`;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const causeOf = (row: CloudV2PromptStatus): Pick<PromptJournalEntry, "startFailed" | "cancelCause"> =>
+  ({ ...(row.startFailed ? { startFailed: true as const } : {}), ...(row.cancelCause ? { cancelCause: row.cancelCause } : {}) });
 
 /** One exact account/workspace/conversation. HTTPS receipt ownership is
  * independent of the live execution. A failed request never invents another
@@ -298,7 +302,7 @@ export class CloudPromptChannel {
     // The cursor is past a cancellation already settled without its cause (pushed receipts carry none, and the control
     // plane may record it later). Reach back for each one once; below the floor a row only names an entry's cause.
     const uncaused = includePayload === false ? this.snapshot.entries.filter(entry => entry.receipt && entry.state === "cancelled" &&
-      !entry.startFailed && !this.causeReread.has(entry.payload.userMessageId)) : [];
+      !entry.startFailed && !entry.cancelCause && !this.causeReread.has(entry.payload.userMessageId)) : [];
     const rereadOnly = (row: CloudV2PromptStatus) => includePayload !== true && BigInt(row.receipt.sequence) <= floor;
     let after = includePayload === true ? "0" : uncaused.map(entry => BigInt(entry.receipt!.sequence) - 1n)
       .reduce((min, value) => value < min ? value : min, floor).toString();
@@ -327,12 +331,12 @@ export class CloudPromptChannel {
           if (!previous && (row.state === "completed" || rereadOnly(row))) continue;
           const payload = previous?.payload ?? row.payload; if (!payload) continue;
           // A pushed receipt carries no cause, so a read may still name the cause of a cancellation it already applied.
-          if (previous && row.startFailed && previous.state === "cancelled" && !previous.startFailed) {
-            entries[index] = { ...previous, startFailed: true, updatedAt: Date.now() }; continue;
+          if (previous && (row.startFailed || row.cancelCause) && previous.state === "cancelled" && !previous.startFailed && !previous.cancelCause) {
+            entries[index] = { ...previous, ...causeOf(row), updatedAt: Date.now() }; continue;
           }
           if (!promptStatusAdvances(previous, row.state, row.cancelRequested)) continue;
           const next: PromptJournalEntry = { ...previous, payload, order: previous?.order ?? nextOrder++, phase: "saved", receipt: row.receipt,
-            state: row.state, cancelRequested: row.cancelRequested, ...(row.startFailed ? { startFailed: true as const } : {}),
+            state: row.state, cancelRequested: row.cancelRequested, ...causeOf(row),
             failure: undefined, updatedAt: Date.now() };
           if (index < 0) entries.push(next); else entries[index] = next;
         }

@@ -157,6 +157,18 @@ describe("durable cloud prompt channel", () => {
     await f.channel.refresh(true);
     expect(f.channel.snapshot.entries.find(entry => entry.payload.userMessageId === "two")).toMatchObject({ state: "cancelled", startFailed: true });
   });
+  it("learns an automatic stop's cause for a cancellation a pushed receipt already settled, and asks for it", async () => {
+    const f = fixture(); await f.api.enqueue(prompt("one"));
+    await f.channel.refresh(true);
+    await f.channel.applyReceipt({ type: "CLOUD_PROMPT_RECEIPT", chatId: owner.chatId, revision: 1, epoch: "0", userMessageId: "one",
+      sequence: "1", state: "cancelled", cancelRequested: true });
+    Object.assign(f.rows.get("one")!, { state: "cancelled", cancelRequested: true, cancelCause: "worker_silent" });
+    await f.channel.refresh();
+    expect(f.channel.snapshot.entries[0]).toMatchObject({ state: "cancelled", cancelCause: "worker_silent" });
+    // A known cause is final: later reads start at the cursor again.
+    f.api.list.mockClear(); await f.channel.refresh();
+    expect(f.api.list.mock.calls).toEqual([["1", false]]);
+  });
   // N8: a routine read starts at the cursor, past a cancellation already settled without its cause (pushed, or read
   // before the control plane recorded it). Each such cancellation is re-read once per channel, never imported anew.
   it("re-reads a cancellation settled without its cause once, and learns a failed start", async () => {

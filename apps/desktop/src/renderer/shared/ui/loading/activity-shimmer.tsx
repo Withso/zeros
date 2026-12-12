@@ -39,6 +39,8 @@ export interface ActivityShimmerProps {
   resetKey?: string;
   /** The subject's call just became a new group's header at its own row. */
   tucked?: boolean;
+  /** What the loader announces, when the agent is not the one at work. */
+  label?: string;
 }
 
 const TICKER_ITEM = "col-start-1 row-start-1 flex min-w-0 items-center gap-2";
@@ -210,6 +212,7 @@ export const ActivityShimmer = memo(function ActivityShimmer({
   bare = false,
   resetKey,
   tucked = false,
+  label = "Agent working",
 }: ActivityShimmerProps) {
   const timer = <WorkingDuration startedAt={startedAt} />;
   const idle = gibberish ? (
@@ -233,7 +236,7 @@ export const ActivityShimmer = memo(function ActivityShimmer({
       <ZerosSpinner
         size={16}
         variant="glass"
-        label="Agent working"
+        label={label}
         className="-ml-0.5 shrink-0"
       />
       {bare ? null : (

@@ -112,6 +112,8 @@ const IDLE_STOP_UNBLOCKED = sql`
   (NOT ${CLOUD_V2_LIVE_ACCESS_SQL} OR NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
     AND p.state IN ('queued','inboxed','dispatching','accepted') AND p.access_epoch=w.access_epoch))
   AND ${NO_ACTIVE_BOOTSTRAP}`;
+/** Names an automatic stop's cause to the prompt fence (0312) for the rest of this transaction. */
+const PROMPT_CANCEL_CAUSE = "SELECT set_config('app.prompt_cancel_cause',$1,true)";
 /** Running workspaces due for either stop deadline: the machine-person cap, or idle since `before`. */
 const idleRunning = (before: SqlFragment) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL} OR
   coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})`;
@@ -1817,6 +1819,7 @@ export class CloudV2Store {
   async stopSilentWorker(id: string, before: Date): Promise<boolean> {
     return withSystemTx(this.pool, async tx => {
       await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [id]);
+      await tx.query(PROMPT_CANCEL_CAUSE, ["worker_silent"]);
       const moved = await tx.query(`UPDATE cloud_v2_workspaces SET state='stopping',attempts=0,stop_generation=stop_generation+1,
         next_attempt_at=NULL,updated_at=clock_timestamp()
         WHERE id=$1 AND EXISTS (SELECT 1 ${cloudV2SilentWorkers(sql`$2`).text} AND w.id=$1)`, [id, before]);
@@ -1828,6 +1831,7 @@ export class CloudV2Store {
   async stopIdle(id: string, before: Date): Promise<void> {
     await withSystemTx(this.pool, async tx => {
       await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [id]);
+      await tx.query(PROMPT_CANCEL_CAUSE, ["idle_stop"]);
       await tx.query(`UPDATE cloud_v2_workspaces w SET state='stopping',attempts=0,stop_generation=stop_generation+1,
       next_attempt_at=NULL,updated_at=clock_timestamp()
       WHERE id=$1 AND ${idleRunning(sql`$2`).text}`, [id, before]);

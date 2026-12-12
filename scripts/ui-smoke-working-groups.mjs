@@ -14,6 +14,7 @@ export async function runWorkingGroupsSmoke({ page, check, origin }) {
     await runThinkingSmoke({ page, check });
     await runBurstSmoke({ page, check });
     await runDoneSmoke({ page, check });
+    await runCloudSmoke({ page, check });
     await captureStates({ page });
   } finally {
     if (viewport) await page.setViewportSize(viewport);
@@ -212,6 +213,18 @@ async function runDoneSmoke({ page, check }) {
   check("Setting off: a prose-only run folds as a group with its time and no icons; on, the message stays visible", true);
   await page.getByRole("button", { name: "Turn the setting on", exact: true }).click();
   await expect(groups).toHaveCount(2);
+}
+
+async function runCloudSmoke({ page, check }) {
+  const waiting = page.locator("#cloud-waiting");
+  await expect(loader(waiting)).toContainText("Waiting for cloud computer");
+  await expect(loader(waiting).getByLabel("Waiting for cloud computer", { exact: true })).toBeVisible();
+  await expect(loader(waiting).getByLabel("Agent working", { exact: true })).toHaveCount(0);
+  check("A message the cloud computer has not begun waits on it, with no working timer", true);
+  const stopped = page.locator("#cloud-stopped");
+  await expect(stopped.getByText("CLOUD COMPUTER STOPPED RESPONDING", { exact: true })).toHaveCount(2);
+  await expect(stopped.getByText("STOPPED BY USER", { exact: true })).toHaveCount(0);
+  check("A turn the control plane stopped names that, never a person's Stop", true);
 }
 
 async function captureStates({ page }) {

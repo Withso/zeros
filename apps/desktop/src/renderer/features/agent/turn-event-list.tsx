@@ -46,6 +46,7 @@ import { prefersReducedMotion } from "@/renderer/shared/ui/motion/soft-motion";
 import { useShowInBetweenMessages } from "../settings/in-between-messages";
 import { tailIndicators } from "./tail-indicators";
 import { WorkflowActivity } from "./workflow-activity";
+import { CLOUD_COMPUTER_WAIT_LABEL, CLOUD_COMPUTER_WAIT_MS, cloudComputerWaitDue } from "./cloud-prompt-presentation";
 
 interface TurnEventListProps {
   events: AgentMessage[];
@@ -90,6 +91,8 @@ interface TurnEventListProps {
    *  as a TurnContainer sibling it picked up the container's gap-4 (a ~20px gap
    *  the user flagged). Null/absent for turns with no footer. */
   footer?: ReactNode;
+  /** Cloud: when this turn's message was sent, while the running workspace has not begun it. */
+  cloudWaitingSince?: number;
   ctx: RendererContext;
 }
 
@@ -107,6 +110,7 @@ export const TurnEventList = memo(function TurnEventList({
   workflow,
   onStopWorkflow,
   footer,
+  cloudWaitingSince,
   ctx,
   endedNaturally = false,
 }: TurnEventListProps) {
@@ -137,6 +141,7 @@ export const TurnEventList = memo(function TurnEventList({
     (ctx.hasBlockingQuestion ?? ctx.pendingQuestionToolCallIds.size > 0) || !!ctx.pendingPermission;
   const tail = tailIndicators({ live, showActivity, awaitingUserInput });
   const showShimmer = tail.shimmer && surfaceActive;
+  const waitingOnComputer = useCloudComputerWait(showShimmer ? cloudWaitingSince : undefined);
   const [gibberish] = useExperimentalFeature("gibberishAgentThinking");
   const showBackgroundWaiting = isActive && showActivity && !live && !awaitingUserInput && !!backgroundTasks?.length;
   const workflowRow =
@@ -203,6 +208,7 @@ export const TurnEventList = memo(function TurnEventList({
           shimmer={showShimmer ? {
             startedAt: pickStartedAt(activityEvents ?? events, activityStartedAt),
             gibberish,
+            waitingOnComputer,
           } : null}
         />
         {showShimmer && ctx.chatId && <ActingAs chatId={ctx.chatId} active={surfaceActive} />}
@@ -223,6 +229,19 @@ export const TurnEventList = memo(function TurnEventList({
     </TurnDisclosureProvider>
   );
 });
+
+/** Whether a shown cloud turn has waited CLOUD_COMPUTER_WAIT_MS for its workspace to begin it. One timeout, only while
+ * the line is shown; a hidden surface passes undefined and recomputes from the send time when it shows again. */
+function useCloudComputerWait(sentAt: number | undefined): boolean {
+  const [, wake] = useState(0);
+  const due = sentAt !== undefined && cloudComputerWaitDue(sentAt, Date.now());
+  useEffect(() => {
+    if (sentAt === undefined || due) return;
+    const timer = setTimeout(() => wake((value) => value + 1), sentAt + CLOUD_COMPUTER_WAIT_MS - Date.now() + 1);
+    return () => clearTimeout(timer);
+  }, [sentAt, due]);
+  return due;
+}
 
 /** A live call still waiting for its description (not drawn until it is
  * known): when it started, and whether it has waited PROVISIONAL_WAIT_MS,
@@ -284,7 +303,7 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
   tailLive: boolean;
   loaderVisible: boolean;
   workflowRow: ReactNode;
-  shimmer: { startedAt: number; gibberish: boolean } | null;
+  shimmer: { startedAt: number; gibberish: boolean; waitingOnComputer?: boolean } | null;
   /** A newer call not drawn yet (its description is still streaming). */
   pendingCall: { since: number; long: boolean } | null;
 }) {
@@ -320,6 +339,8 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
     thoughtReady: (event) => event === streamingThought ? thoughtPreview !== undefined : streamingThoughtReady(event) });
   const reconnect = useReconnectPhase(named.kind === "status" && isTransientConnectionNotice(named.event) ? named.event.id : null);
   const subject = settledLoaderLine(named, { heldLong, pendingCall, reconnect });
+  // A cloud message its workspace has not begun has no work to name: the line says what it waits on, not a timer.
+  const waitingLabel = subject.kind === "timer" && shimmer?.waitingOnComputer ? CLOUD_COMPUTER_WAIT_LABEL : undefined;
   // A lone work row (a call or a thought) lives on the loader line instead.
   const loneCallId = (subject.kind === "tool" || subject.kind === "thinking") && last &&
     !isWorkingGroup(workingFeedEvents(last.events))
@@ -369,7 +390,9 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
             bare={subject.kind === "bare"}
             resetKey={reenterKey}
             tucked={tucked}
-            subject={subject.kind === "tool" || subject.kind === "thinking" || subject.kind === "status"
+            label={waitingLabel}
+            subject={waitingLabel ? { key: "cloud-computer-wait", label: waitingLabel }
+              : subject.kind === "tool" || subject.kind === "thinking" || subject.kind === "status"
               ? { key: loaderLineKey(subject), label: <LoaderLineLabel subject={subject}
                 source={ctx.attachmentImagesActive !== false ? ctx.liveTextSource : undefined} /> }
               : null}
