@@ -9,6 +9,7 @@ struct WorkspaceHome: View {
     let open: (Route) -> Void
     @State private var accountSheet = false
     @State private var query = ""
+    @Environment(\.dynamicTypeSize) private var typeSize
     #if DEBUG
     @State private var diagnosticsSheet = false
     #endif
@@ -61,7 +62,7 @@ struct WorkspaceHome: View {
                 archivedRow(store)
             }
         }
-        .searchable(text: $query, prompt: "Agents and workspaces")
+        .searchable(text: $query)
         .refreshable { await store.load() }
         .navigationTitle("Home")
         .toolbar {
@@ -95,18 +96,21 @@ struct WorkspaceHome: View {
         #endif
     }
 
-    private func smartLists(_ statuses: [WorkspaceAgentStatus]) -> some View {
-        Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-            GridRow {
-                SmartListCard(owner: scope.key, open: open, list: .all, count: WorkspaceSmartList.all.count(statuses))
-                SmartListCard(owner: scope.key, open: open, list: .needsYou, count: WorkspaceSmartList.needsYou.count(statuses))
-            }
-            GridRow {
-                SmartListCard(owner: scope.key, open: open, list: .working, count: WorkspaceSmartList.working.count(statuses))
-                SmartListCard(owner: scope.key, open: open, list: .idle, count: WorkspaceSmartList.idle.count(statuses))
-            }
+    @ViewBuilder private func smartLists(_ statuses: [WorkspaceAgentStatus]) -> some View {
+        let card = { (list: WorkspaceSmartList) in
+            SmartListCard(owner: scope.key, open: open, list: list, count: list.count(statuses))
         }
-        .padding(.vertical, 4)
+        // Two cards side by side would cut their names at accessibility text sizes.
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: 8) { ForEach(WorkspaceSmartList.allCases, id: \.self) { card($0) } }
+                .padding(.vertical, 4)
+        } else {
+            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                GridRow { card(.all); card(.needsYou) }
+                GridRow { card(.working); card(.idle) }
+            }
+            .padding(.vertical, 4)
+        }
     }
 
     private func archivedRow(_ store: WorkspaceStore) -> some View {
@@ -163,7 +167,7 @@ private struct SmartListCard: View {
                     Spacer()
                     Text(count.formatted()).font(.title3.weight(.semibold))
                 }
-                Text(list.title).font(.subheadline)
+                Text(list.title).font(.subheadline).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
