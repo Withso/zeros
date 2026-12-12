@@ -296,6 +296,9 @@
         "show_in_between_messages": {
           "type": "boolean"
         },
+        "show_all_steps": {
+          "type": "boolean"
+        },
         "internal": {
           "type": "object",
           "propertyNames": {

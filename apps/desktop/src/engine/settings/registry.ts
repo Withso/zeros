@@ -132,6 +132,7 @@ const SPECS: readonly Spec[] = [
   ["preferences.follow_up_behavior", "string", PERSONAL, "account", "general"],
   ["preferences.restart_automatically_on_update", "boolean", PERSONAL, "mac", "general"],
   ["preferences.show_in_between_messages", "boolean", PERSONAL, "account", "general"],
+  ["preferences.show_all_steps", "boolean", PERSONAL, "account", "general"],
   ["preferences.internal", "json", PERSONAL, "account", "internal"],
   ["preferences.enabled_agents", "json", PERSONAL, "account", "agents"],
   ["preferences.terminal_agents", "json", PERSONAL, "mac", "agents"],
