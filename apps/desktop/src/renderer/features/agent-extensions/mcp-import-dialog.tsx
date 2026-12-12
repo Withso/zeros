@@ -95,6 +95,11 @@ function sameImportEntry(saved: RawServer, entry: RawServer): boolean {
   return signature(saved) === signature(entry);
 }
 
+/** The layer's saved servers come from its file, which could not be read: an import would not see them. */
+function savedServersUnreadable(read: Pick<SettingsReadWire, "fileError" | "mcpServersInLocalStore"> | null | undefined): boolean {
+  return !!read?.fileError && !read.mcpServersInLocalStore;
+}
+
 export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const bridge = useBridge();
   const { projects } = useProjects();
@@ -220,12 +225,14 @@ export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () 
   const selectedCount = selected.size;
   const found = sources?.flatMap((s) => s.servers) ?? [];
   const hasAny = found.length > 0;
-  const importError = recovery.error?.message ?? settingsError ?? layer?.error;
+  const importError = recovery.error?.message ?? settingsError ?? layer?.error ??
+    (savedServersUnreadable(layer) ? layer?.fileError : undefined);
   const nameErrors = importNameErrors(selectedImports(sources ?? [], selected, names), existingNames, existing, credentialIds.current);
 
   const handleImport = async () => {
     if (!sources || !connected || scanError || loading || busy ||
-        !layer || settingsLoading || settingsReadError || layer.error || !bridge || importPending.current) return;
+        !layer || settingsLoading || settingsReadError || layer.error || savedServersUnreadable(layer) || !bridge ||
+        importPending.current) return;
     importPending.current = true;
     setBusy(true);
     const generation = importGeneration.current;
@@ -238,7 +245,7 @@ export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () 
       if (!picked.length) return;
       const latest = await bridgeSettingsRead(bridge, "user");
       if (!current()) return;
-      if (latest.error) throw new Error("MCP settings are unavailable.");
+      if (latest.error || savedServersUnreadable(latest)) throw new Error("MCP settings are unavailable.");
       primeSettingsLayer("user", undefined, latest);
       let savedServers = readRawServers(latest.doc);
       const taken = new Set([...existingNames, ...savedServers.map(row => String(row.name))]);
@@ -387,7 +394,7 @@ export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () 
           <Button
             variant="primary"
             loading={busy}
-            disabled={loading || !connected || !!scanError || !layer || settingsLoading || !!settingsReadError || !!layer.error || selectedCount === 0 || nameErrors.size > 0}
+            disabled={loading || !connected || !!scanError || !layer || settingsLoading || !!settingsReadError || !!layer.error || savedServersUnreadable(layer) || selectedCount === 0 || nameErrors.size > 0}
             onClick={() => void handleImport()}
           >
             {selectedCount > 0 ? `Import ${selectedCount}` : "Import"}
