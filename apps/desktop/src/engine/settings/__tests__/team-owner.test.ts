@@ -11,7 +11,7 @@ import {
 } from "../../git/state";
 import type { Workspace } from "../../git/types";
 import { resolveRepoGit } from "../repo-git";
-import { opSettingsResolve, opSettingsResolveWithOverride } from "../ops";
+import { opSettingsPreviewWrite, opSettingsResolve, opSettingsResolveWithOverride } from "../ops";
 import { resolveSpawnEnv } from "../spawn-env";
 import {
   clearTeamContext,
@@ -97,12 +97,12 @@ describe("organization settings layer follows the resolved workspace's owner", (
     expect(baseBranch(personal.path)).toBe("main");
     expect(baseBranch(path.join(personal.path, "src"))).toBe("main");
     expect(resolveSpawnEnv(personal.path).env.TEAM_ONLY).toBeUndefined();
-    expect(
-      opSettingsResolveWithOverride(personal.path, repoRoot, {
-        path: path.join(userDir, "settings.toml"),
-        doc: {},
-      }).sources["git.base_branch"],
-    ).toBe("default");
+    // The preview names the user layer as the resolver does, so its value must show up in the result.
+    const preview = opSettingsPreviewWrite("user", { git: { branch_prefix: "preview/" } });
+    const previewed = opSettingsResolveWithOverride(personal.path, repoRoot, preview);
+    expect(previewed.sources["git.base_branch"]).toBe("default");
+    expect((previewed.effective.git as Record<string, unknown>).branch_prefix).toBe("preview/");
+    expect(previewed.sources["git.branch_prefix"]).toBe("user");
   });
 
   it("applies the document to a historical workspace owned by that organization", () => {
@@ -112,12 +112,11 @@ describe("organization settings layer follows the resolved workspace's owner", (
     expect(baseBranch(owned.path)).toBe("team-base");
     expect(opSettingsResolve(owned.path).sources["git.base_branch"]).toBe("team");
     expect(resolveSpawnEnv(owned.path, repoRoot).env.TEAM_ONLY).toBe("1");
-    expect(
-      opSettingsResolveWithOverride(owned.path, repoRoot, {
-        path: path.join(userDir, "settings.toml"),
-        doc: {},
-      }).sources["git.base_branch"],
-    ).toBe("team");
+    const preview = opSettingsPreviewWrite("user", { git: { branch_prefix: "preview/" } });
+    const previewed = opSettingsResolveWithOverride(owned.path, repoRoot, preview);
+    expect(previewed.sources["git.base_branch"]).toBe("team");
+    expect((previewed.effective.git as Record<string, unknown>).branch_prefix).toBe("preview/");
+    expect(previewed.sources["git.branch_prefix"]).toBe("user");
   });
 
   it("does not apply another organization's document to an organization-owned workspace", () => {

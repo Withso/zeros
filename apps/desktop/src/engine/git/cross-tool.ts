@@ -22,7 +22,6 @@
 //      that do not write state inside the worktree.
 
 import { parseGitWorktrees as parseWorktreeList, parseGitBranchRefs } from "@zeros/protocol/git-review-actions";
-import { initializeWorkspaceSettings } from "../settings/personal-repo";
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -669,7 +668,6 @@ async function createWorkspaceFromBranchInner(
       });
     }
 
-    initializeWorkspaceSettings(workspacePath);
     updateWorkspaceLifecyclePhase(workspaceId, "work-applied");
     // Crash-recovery seed → app-data (not the worktree's working tree).
     writeWorktreeSeed(ws);

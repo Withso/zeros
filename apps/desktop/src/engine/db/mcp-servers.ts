@@ -542,6 +542,48 @@ export function mcpAccountForRepo(serverId: string, repoId: string): McpAccountR
   return row ? toAccount(row) : null;
 }
 
+// ── Moved repositories ──────────────────────────────────────────────────────
+
+export interface McpRepositoryMove {
+  /** Live servers whose name the new id already used: removed as softDeleteMcpServer does and kept removed under the
+   *  new id, so none is left on an id no folder reads. `mcp.restoreServer` can bring one back there under another name. */
+  removed: Array<{ id: string; name: string }>;
+}
+
+/** A repository folder that moved: its repository-only servers, account choices and Used in choices follow its new
+ *  id. Runs inside the caller's transaction (the settings adoption). The new id's own server keeps a clashing name,
+ *  and the moved one is removed (see McpRepositoryMove); a choice the new id already has wins, and the old id's
+ *  choice for that server is dropped: another checkout at the old path gets the old id and must not inherit it. */
+export function moveMcpRepository(fromRepoId: string, toRepoId: string): McpRepositoryMove {
+  if (fromRepoId === toRepoId) return { removed: [] };
+  const db = openZerosDb();
+  return db.transaction(() => {
+    const removed = db
+      .prepare(
+        `SELECT id, name FROM mcp_servers
+         WHERE repo_id = ? AND deleted_at IS NULL AND EXISTS (
+           SELECT 1 FROM mcp_servers other
+           WHERE other.repo_id = ? AND other.deleted_at IS NULL AND lower(other.name) = lower(mcp_servers.name))
+         ORDER BY created_at, id`,
+      )
+      .all(fromRepoId, toRepoId) as Array<{ id: string; name: string }>;
+    const softDelete = db.prepare(
+      `UPDATE mcp_servers SET deleted_at = datetime('now'), version = version + 1, updated_at = datetime('now') WHERE id = ?`,
+    );
+    for (const row of removed) softDelete.run(row.id);
+    // A new version, so a save read before the move fails its version check instead of writing the old id back.
+    db.prepare("UPDATE mcp_servers SET repo_id = ?, version = version + 1, updated_at = datetime('now') WHERE repo_id = ?").run(
+      toRepoId,
+      fromRepoId,
+    );
+    db.prepare("UPDATE OR IGNORE mcp_account_repos SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
+    db.prepare("DELETE FROM mcp_account_repos WHERE repo_id = ?").run(fromRepoId);
+    db.prepare("UPDATE OR IGNORE mcp_server_repo_exclusions SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
+    db.prepare("DELETE FROM mcp_server_repo_exclusions WHERE repo_id = ?").run(fromRepoId);
+    return { removed };
+  })();
+}
+
 // ── Used in ─────────────────────────────────────────────────────────────────
 
 /** Used in: false turns the server off for that repository only. */

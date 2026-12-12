@@ -11,6 +11,7 @@ import {
 import { projectIdForRoot } from "../../db/projects";
 import {
   configureWorkspaceSettingsKeyLookup,
+  deleteWorkspaceSettings,
   onSettingsCommit,
   patchSettingsLayer,
   readSettingsLayer,
@@ -89,7 +90,7 @@ describe("settings store", () => {
     expect(rows("settings").map((row) => row.key)).toEqual(["appearance_future_option", "git_remote"]);
   });
 
-  it("keys repository rows by the repos.id derivation and workspaces by id or path", () => {
+  it("keys repository rows by the repos.id derivation and moves a checkout's path rows to its workspace id", () => {
     const repo = path.join(dir, "repo");
     writeSettingsLayer({ layer: "repo-local", repoRoot: repo }, { scripts: { setup: "make" } });
     expect(rows("repo_settings").map((row) => [row.repo_id, row.root_path, row.key, row.identity_key])).toEqual([
@@ -99,12 +100,38 @@ describe("settings store", () => {
     writeSettingsLayer({ layer: "workspace-local", checkout }, { git: { base_branch: "a" } });
     configureWorkspaceSettingsKeyLookup((root) => (root === checkout ? "ws-1" : null));
     writeSettingsLayer({ layer: "workspace-local", checkout }, { git: { base_branch: "b" } });
-    expect(rows("workspace_settings").map((row) => [row.workspace_key, row.value])).toEqual([
-      [`path:${checkout}`, "a"],
-      ["ws-1", "b"],
-    ]);
+    expect(rows("workspace_settings").map((row) => [row.workspace_key, row.value])).toEqual([["ws-1", "b"]]);
     expect(readSettingsLayer({ layer: "workspace-local", checkout }).doc).toEqual({ git: { base_branch: "b" } });
     expect(readSettingsLayer({ layer: "user" }).exists).toBe(false);
+  });
+
+  it("does not bring back a deleted workspace's settings through its checkout's earlier path-keyed read", () => {
+    const checkout = path.join(dir, "kept-checkout");
+    let registered: string | null = null;
+    configureWorkspaceSettingsKeyLookup((root) => (root === checkout ? registered : null));
+    const ref: SettingsLayerRef = { layer: "workspace-local", checkout };
+    writeSettingsLayer(ref, { git: { base_branch: "before-registration" } });
+    expect(readSettingsLayer(ref).doc).toEqual({ git: { base_branch: "before-registration" } });
+    registered = "ws-kept";
+    expect(readSettingsLayer(ref).doc).toEqual({ git: { base_branch: "before-registration" } });
+    deleteWorkspaceSettings("ws-kept");
+    registered = null;
+    expect(readSettingsLayer(ref)).toMatchObject({ doc: {}, exists: false });
+  });
+
+  it("retries moving a registered checkout's rows after a failed attempt", () => {
+    const checkout = path.join(dir, "retried-checkout");
+    let registered: string | null = null;
+    configureWorkspaceSettingsKeyLookup((root) => (root === checkout ? registered : null));
+    const ref: SettingsLayerRef = { layer: "workspace-local", checkout };
+    writeSettingsLayer(ref, { git: { base_branch: "kept" } });
+    registered = "ws-retried";
+    const db = openZerosDb();
+    db.exec("CREATE TEMP TRIGGER fail_relink BEFORE UPDATE ON workspace_settings BEGIN SELECT RAISE(ABORT, 'database is busy'); END");
+    expect(() => readSettingsLayer(ref)).toThrow("database is busy");
+    db.exec("DROP TRIGGER fail_relink");
+    expect(readSettingsLayer(ref).doc).toEqual({ git: { base_branch: "kept" } });
+    expect(rows("workspace_settings").map((row) => row.workspace_key)).toEqual(["ws-retried"]);
   });
 
   it("serves reads from cache, invalidated by commits, and returns copies", () => {
