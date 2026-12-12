@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -17,35 +18,55 @@ function tempRoot() {
   return path.join(dir, "profile");
 }
 
-/** A separate process that tries to own the profile, holds it briefly and reports. */
-function racer(root: string, holdMs: number): Promise<{ ok: boolean; message?: string; bootId?: string }> {
+type RaceResult = { ok: boolean; message?: string; bootId?: string };
+
+/** A separate process that tries to own the profile, reports, and holds any
+ * lock it took until the parent says release, so both attempts overlap. */
+function racer(root: string) {
   const script = `
     import { acquireHostProfileLock } from ${JSON.stringify(path.join(__dirname, "..", "profile-lock.ts"))};
     import { hostProfileLayout } from ${JSON.stringify(path.join(__dirname, "..", "profile.ts"))};
     try {
       const own = acquireHostProfileLock(hostProfileLayout(${JSON.stringify(root)}));
-      process.stdout.write(JSON.stringify({ ok: true, bootId: own.bootId }));
-      setTimeout(() => { own.release(); process.exit(0); }, ${holdMs});
+      process.stdout.write(JSON.stringify({ ok: true, bootId: own.bootId }) + "\\n");
+      process.stdin.once("data", () => { own.release(); process.exit(0); });
     } catch (error) {
-      process.stdout.write(JSON.stringify({ ok: false, message: error.message }));
+      process.stdout.write(JSON.stringify({ ok: false, message: error.message }) + "\\n");
       process.exit(0);
     }`;
-  return new Promise((resolve, reject) => {
-    const child = spawn(tsx, ["--eval", script], { cwd: repo, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(tsx, ["--eval", script], { cwd: repo, stdio: ["pipe", "pipe", "pipe"] });
+  child.stdin.on("error", () => {});
+  const exited = new Promise<void>(resolve => child.on("exit", () => resolve()));
+  const reported = new Promise<RaceResult>((resolve, reject) => {
     let out = "", err = "";
-    child.stdout.on("data", d => { out += d; });
+    child.stdout.on("data", d => {
+      out += d;
+      const line = out.split("\n")[0];
+      if (out.includes("\n")) {
+        try { resolve(JSON.parse(line)); } catch { reject(new Error(`racer output: ${out} ${err}`)); }
+      }
+    });
     child.stderr.on("data", d => { err += d; });
     child.on("error", reject);
-    child.on("exit", () => {
-      try { resolve(JSON.parse(out)); } catch { reject(new Error(`racer output: ${out} ${err}`)); }
-    });
+    child.on("exit", () => reject(new Error(`racer exited without a report: ${out} ${err}`)));
   });
+  return { reported, release: async () => { child.stdin.end("release\n"); await exited; } };
+}
+
+/** Starts two racers, waits until both have reported, then lets the winner go. */
+async function race(root: string): Promise<RaceResult[]> {
+  const racers = [racer(root), racer(root)];
+  try {
+    return await Promise.all(racers.map(r => r.reported));
+  } finally {
+    await Promise.all(racers.map(r => r.release()));
+  }
 }
 
 describe("host profile ownership", () => {
   it("lets exactly one of two concurrent processes own a profile", async () => {
     const root = tempRoot();
-    const results = await Promise.all([racer(root, 3000), racer(root, 3000)]);
+    const results = await race(root);
     expect(results.filter(r => r.ok)).toHaveLength(1);
     expect(results.find(r => !r.ok)?.message).toMatch(/already running|recovering|changed/);
   }, 30_000);
@@ -55,8 +76,8 @@ describe("host profile ownership", () => {
     const layout = hostProfileLayout(root);
     const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" });
     fs.mkdirSync(layout.runtimeDir, { recursive: true });
-    fs.writeFileSync(layout.lockFile, JSON.stringify({ kind: "zeros-host", bootId: "old", profileRoot: root, pid: Number(dead.stdout), token: "stale", at: 1 }));
-    const results = await Promise.all([racer(root, 3000), racer(root, 3000)]);
+    fs.writeFileSync(layout.lockFile, JSON.stringify({ kind: "zeros-host", bootId: randomUUID(), profileRoot: layout.root, pid: Number(dead.stdout), token: "stale", at: 1 }));
+    const results = await race(root);
     expect(results.filter(r => r.ok)).toHaveLength(1);
     expect(results.find(r => !r.ok)?.message).toMatch(/already running|recovering|changed/);
     expect(fs.existsSync(layout.lockFile)).toBe(false);
@@ -74,6 +95,20 @@ describe("host profile ownership", () => {
     const second = acquireHostProfileLock(layout);
     expect(second.bootId).not.toBe(first.bootId);
     second.release();
+  });
+
+  it.each([
+    ["a malformed boot id", { bootId: "old" }],
+    ["a missing token", { token: undefined }],
+    ["another profile", { profileRoot: "/hosts/other" }],
+  ])("never recovers a dead owner's lock with %s", (_label, change) => {
+    const layout = hostProfileLayout(tempRoot());
+    const dead = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" });
+    fs.mkdirSync(layout.runtimeDir, { recursive: true });
+    const record = { kind: "zeros-host", bootId: randomUUID(), profileRoot: layout.root, pid: Number(dead.stdout), token: "stale", at: 1, ...change };
+    fs.writeFileSync(layout.lockFile, JSON.stringify(record));
+    expect(() => acquireHostProfileLock(layout)).toThrow(/invalid or names another profile/);
+    expect(JSON.parse(fs.readFileSync(layout.lockFile, "utf8"))).toEqual(JSON.parse(JSON.stringify(record)));
   });
 
   it("never takes over a lock that is not a host lock", () => {

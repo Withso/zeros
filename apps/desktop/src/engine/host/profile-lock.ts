@@ -8,6 +8,7 @@ import {
 import type { HostProfileLayout } from "./profile";
 
 export const HOST_LOCK_KIND = "zeros-host";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface HostProfileOwnership {
   /** Fences this run's live execution and event cursors; receipts outlive it. */
@@ -33,7 +34,12 @@ export function acquireHostProfileLock(layout: HostProfileLayout): HostProfileOw
       record: { kind: HOST_LOCK_KIND, bootId, profileRoot: layout.root },
       classify: ({ owner }) => {
         if (!owner || owner.kind !== HOST_LOCK_KIND) throw new HostProfileBusyError(`The host lock at ${layout.lockFile} is not a Zeros host lock; stop its owner before removing it.`);
-        if (!Number.isSafeInteger(owner.pid) || (owner.pid as number) <= 0) throw new HostProfileBusyError(`The host lock at ${layout.lockFile} is invalid.`);
+        // Only a complete record for this exact profile may be retired as stale.
+        const valid = Number.isSafeInteger(owner.pid) && (owner.pid as number) > 0
+          && typeof owner.bootId === "string" && UUID.test(owner.bootId)
+          && typeof owner.token === "string" && owner.token.length > 0
+          && owner.profileRoot === layout.root;
+        if (!valid) throw new HostProfileBusyError(`The host lock at ${layout.lockFile} is invalid or names another profile; stop its owner before removing it.`);
         return pidAlive(owner.pid as number) ? "live" : "stale";
       },
       busyMessage: `Another Zeros host is already running with the profile ${layout.root}.`,
@@ -44,10 +50,14 @@ export function acquireHostProfileLock(layout: HostProfileLayout): HostProfileOw
     if (error instanceof LockBusyError) throw new HostProfileBusyError(error.message);
     throw error;
   }
-  const owner = JSON.parse(readRegularFile(layout.lockFile) ?? "null") as { token?: string; bootId?: string } | null;
-  if (owner?.bootId !== bootId || typeof owner.token !== "string") {
-    release();
-    throw new HostProfileBusyError(`The host lock for ${layout.root} changed while starting; retry.`);
+  let token: string;
+  try {
+    const owner = JSON.parse(readRegularFile(layout.lockFile) ?? "null") as { token?: unknown; bootId?: unknown } | null;
+    if (owner?.bootId !== bootId || typeof owner.token !== "string") throw new HostProfileBusyError(`The host lock for ${layout.root} changed while starting; retry.`);
+    token = owner.token;
+  } catch (error) {
+    try { release(); } catch { /* the confirmation failure is the one to report */ }
+    throw error instanceof HostProfileBusyError ? error : new HostProfileBusyError(`The host lock for ${layout.root} could not be confirmed: ${(error as Error).message}`);
   }
-  return { bootId, token: owner.token, release };
+  return { bootId, token, release };
 }

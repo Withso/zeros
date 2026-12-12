@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { developmentContainers } from "../db/local-development-paths.cjs";
@@ -42,6 +42,7 @@ export function hostProfileLayout(root: string): HostProfileLayout {
  * withheld so a host never reads the person's stored credentials. */
 export function hostProfileEnv(layout: HostProfileLayout): Record<string, string | undefined> {
   return {
+    ZEROS_HOST_PROFILE: layout.root,
     ZEROS_DATA_DIR: layout.dataDir,
     ZEROS_HOME: layout.dataDir,
     ZEROS_STATE_ROOT: layout.stateRoot,
@@ -62,14 +63,16 @@ export function applyHostProfile(layout: HostProfileLayout, env: NodeJS.ProcessE
 }
 
 /** Resolves symlinks on the deepest existing ancestor, keeping a missing tail. */
-function canonical(p: string): string {
+export function canonicalHostPath(p: string): string {
   let current = path.resolve(p);
   const tail: string[] = [];
   for (;;) {
     try {
       const real = realpathSync(current);
       return tail.length ? path.join(real, ...tail.reverse()) : real;
-    } catch {
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw new HostProfileError(`The path ${p} could not be resolved (${(error as Error).message}).`);
       const parent = path.dirname(current);
       if (parent === current) return path.resolve(p);
       tail.push(path.basename(current));
@@ -94,9 +97,9 @@ type IsolationInput = { home?: string; platform?: NodeJS.Platform; env?: Record<
  * state, visible workspaces, caches or logs, and never the home folder itself.
  */
 export function assertHostProfileIsolated(layout: HostProfileLayout, input: IsolationInput = {}): void {
-  const home = canonical(input.home ?? homedir());
+  const home = canonicalHostPath(input.home ?? homedir());
   const containers = developmentContainers({ home, platform: input.platform ?? process.platform, env: input.env ?? process.env });
-  const root = canonical(layout.root);
+  const root = canonicalHostPath(layout.root);
   const refuse = (reason: string): never => {
     throw new HostProfileError(`The host profile ${layout.root} ${reason}.`);
   };
@@ -105,8 +108,68 @@ export function assertHostProfileIsolated(layout: HostProfileLayout, input: Isol
   if (zerosNamed(segmentBelow(root, home))) refuse("overlaps a Zeros desktop profile, state or workspace folder");
   for (const dir of [containers.appData, containers.cache, containers.logs]) {
     if (!dir) continue;
-    const resolved = canonical(dir);
+    const resolved = canonicalHostPath(dir);
     if (within(resolved, root)) refuse("contains a system app-data, cache or log folder");
     if (zerosNamed(segmentBelow(root, resolved))) refuse("overlaps a Zeros desktop profile");
+  }
+}
+
+/** Folders the host creates and owns inside its profile root. */
+export function hostProfileOwnedDirs(layout: HostProfileLayout): string[] {
+  return [layout.dataDir, layout.stateRoot, layout.workspacesRoot, layout.designWorkspacesRoot, layout.logDir, layout.runtimeDir];
+}
+
+/** The database and its WAL companions, which must never alias another file. */
+export function hostProfileDatabaseFiles(layout: HostProfileLayout): string[] {
+  const db = path.join(layout.dataDir, "zeros.db");
+  return [db, `${db}-wal`, `${db}-shm`];
+}
+
+type OwnershipInput = { uid?: number };
+
+/**
+ * Only the root may sit behind a link; everything the host owns beneath it is
+ * checked without following links, so a linked data/, state/ or runtime/ (or
+ * a linked or hard-linked database) can never redirect the lock or the writer
+ * into another profile. Anything but "not there yet" fails closed.
+ */
+export function assertHostProfilePathsSafe(layout: HostProfileLayout, input: OwnershipInput = {}): void {
+  const uid = input.uid ?? process.getuid?.();
+  const refuse = (target: string, reason: string): never => {
+    throw new HostProfileError(`The host profile path ${target} ${reason}.`);
+  };
+  const inspect = (target: string): Stats | null => {
+    try {
+      return lstatSync(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      return refuse(target, `could not be checked (${(error as Error).message})`);
+    }
+  };
+  const owned = (target: string, stat: Stats) => {
+    if (uid !== undefined && stat.uid !== uid) refuse(target, "belongs to another user");
+    if (stat.mode & 0o022) refuse(target, "is writable by other users");
+  };
+  if (canonicalHostPath(layout.root) !== layout.root) refuse(layout.root, "must be given by its real path");
+  const root = inspect(layout.root);
+  if (root) {
+    if (!root.isDirectory()) refuse(layout.root, "is not a folder");
+    owned(layout.root, root);
+  }
+  for (const dir of hostProfileOwnedDirs(layout)) {
+    const stat = inspect(dir);
+    if (!stat) continue;
+    if (stat.isSymbolicLink()) refuse(dir, "is a link");
+    if (!stat.isDirectory()) refuse(dir, "is not a folder");
+    owned(dir, stat);
+  }
+  for (const file of [layout.lockFile, ...hostProfileDatabaseFiles(layout)]) {
+    const stat = inspect(file);
+    if (!stat) continue;
+    if (stat.isSymbolicLink()) refuse(file, "is a link");
+    if (!stat.isFile()) refuse(file, "is not a regular file");
+    // The lock is published with link(2), so it briefly has two names.
+    if (file !== layout.lockFile && stat.nlink !== 1) refuse(file, "has another name on disk");
+    owned(file, stat);
   }
 }

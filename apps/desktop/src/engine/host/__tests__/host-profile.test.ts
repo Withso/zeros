@@ -3,15 +3,16 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openSqlite } from "../../db/sqlite";
-import { closeZerosDb, isZerosDbOpen, MigrationBackupRequiredError, openZerosDb, setZerosDbPathForTesting } from "../../db/database";
+import { closeZerosDb, closeZerosDbStrict, isZerosDbOpen, MigrationBackupRequiredError, openZerosDb, setZerosDbPathForTesting, UnsupportedDatabaseSchemaError, zerosDbFile } from "../../db/database";
+import { backupBeforeMigrations } from "../../db/migration-backup";
 import { latestSchemaVersion, MIGRATIONS } from "../../db/migrations";
 import { zerosDataDir, zerosDbPath, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../../db/paths";
 import { userSettingsDir } from "../../settings/files";
-import { applyHostProfile, assertHostProfileIsolated, HostProfileError, hostProfileEnv, hostProfileLayout } from "../profile";
+import { applyHostProfile, assertHostProfileIsolated, assertHostProfilePathsSafe, HostProfileError, hostProfileEnv, hostProfileLayout } from "../profile";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { openHostProfile } from "../start";
 
-const ENV_NAMES = Object.keys(hostProfileEnv(hostProfileLayout("/x")));
+const ENV_NAMES = [...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR"];
 let savedEnv: Record<string, string | undefined>;
 const dirs: string[] = [];
 beforeEach(() => { savedEnv = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]])); });
@@ -101,6 +102,79 @@ describe("host profile layout and isolation", () => {
     expect(process.env.ZEROS_SECRETS_FILE).toBeUndefined();
     expect(process.env.ZEROS_SHARED_SECRETS_DIR).toBeUndefined();
   });
+
+  it("ignores state and log overrides a desktop launch inherits without the host marker", () => {
+    delete process.env.ZEROS_HOST_PROFILE;
+    const before = { state: zerosStateRoot(), log: zerosLocalLogDir() };
+    process.env.ZEROS_STATE_ROOT = "/inherited/state";
+    process.env.ZEROS_LOG_DIR = "/inherited/logs";
+    expect(zerosStateRoot()).toBe(before.state);
+    expect(zerosLocalLogDir()).toBe(before.log);
+    process.env.ZEROS_HOST_PROFILE = "/hosts/a";
+    expect(zerosStateRoot()).toBe(before.state);
+    expect(zerosLocalLogDir()).toBe(before.log);
+  });
+});
+
+describe("paths inside a host profile", () => {
+  /** Another profile's files that a hostile layout tries to reach. */
+  function victim() {
+    const dir = path.join(temp(), "victim");
+    fs.mkdirSync(dir, { recursive: true });
+    const db = path.join(dir, "zeros.db");
+    fs.writeFileSync(db, "victim database");
+    return { dir, db, snapshot: () => fs.readdirSync(dir).sort().map(name => [name, fs.readFileSync(path.join(dir, name), "utf8")]) };
+  }
+
+  it.each(["data", "runtime", "state", "logs", "workspaces"])("refuses a linked %s folder and leaves its target untouched", name => {
+    const root = path.join(temp(), "profile");
+    const target = victim();
+    const before = target.snapshot();
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    fs.symlinkSync(target.dir, path.join(root, name));
+    expect(() => openHostProfile({ root })).toThrow(/is a link/);
+    expect(target.snapshot()).toEqual(before);
+    expect(isZerosDbOpen()).toBe(false);
+    expect(process.env.ZEROS_DATA_DIR).toBe(savedEnv.ZEROS_DATA_DIR);
+  });
+
+  it.each([
+    ["a linked database", (from: string, to: string) => fs.symlinkSync(from, to), /is a link/],
+    ["a hard-linked database", (from: string, to: string) => fs.linkSync(from, to), /another name/],
+  ])("refuses %s and leaves the other database untouched", (_label, alias, message) => {
+    const root = path.join(temp(), "profile");
+    const target = victim();
+    fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
+    alias(target.db, path.join(root, "data", "zeros.db"));
+    expect(() => openHostProfile({ root })).toThrow(message);
+    expect(fs.readFileSync(target.db, "utf8")).toBe("victim database");
+    expect(fs.existsSync(path.join(root, "runtime", "host.lock"))).toBe(false);
+  });
+
+  it.each([["the profile root", ""], ["its data folder", "data"]])("refuses %s when other users can write it", (_label, relative) => {
+    const root = path.join(temp(), "profile");
+    fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
+    fs.chmodSync(path.join(root, relative), 0o777);
+    expect(() => openHostProfile({ root })).toThrow(/writable by other users/);
+    expect(fs.existsSync(path.join(root, "runtime"))).toBe(false);
+  });
+
+  it("refuses a folder owned by another user", () => {
+    const root = path.join(temp(), "profile");
+    fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
+    expect(() => assertHostProfilePathsSafe(hostProfileLayout(root), { uid: (process.getuid?.() ?? 0) + 1 })).toThrow(/another user/);
+  });
+
+  it("follows a link only at the root and owns the real folder", () => {
+    const real = path.join(temp(), "profile");
+    fs.mkdirSync(real, { mode: 0o700 });
+    const link = path.join(temp(), "alias");
+    fs.symlinkSync(real, link);
+    const host = openHostProfile({ root: link });
+    expect(host.layout.root).toBe(real);
+    expect(fs.existsSync(path.join(real, "data", "zeros.db"))).toBe(true);
+    host.release();
+  });
 });
 
 describe("opening a host profile", () => {
@@ -134,6 +208,9 @@ describe("opening a host profile", () => {
     expect(fs.existsSync(path.join(root, "data", "zeros.db"))).toBe(true);
     first.release();
     expect(isZerosDbOpen()).toBe(false);
+    expect(process.env.ZEROS_HOST_PROFILE).toBe(savedEnv.ZEROS_HOST_PROFILE);
+    expect(process.env.ZEROS_DATA_DIR).toBe(savedEnv.ZEROS_DATA_DIR);
+    expect(zerosDbFile()).not.toBe(path.join(root, "data", "zeros.db"));
     const second = openHostProfile({ root });
     expect(second.bootId).not.toBe(first.bootId);
     second.release();
@@ -197,6 +274,59 @@ describe("opening a host profile", () => {
     const root = path.join(home, ".zeros", "host");
     expect(() => openHostProfile({ root }, { isolation: { home, platform: "darwin", env: {} } })).toThrow(HostProfileError);
     expect(fs.existsSync(root)).toBe(false);
+  });
+
+  it("refuses tables without a migration record instead of treating them as fresh", () => {
+    const root = path.join(temp(), "profile");
+    const file = path.join(root, "data", "zeros.db");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const existing = openSqlite(file);
+    existing.exec("CREATE TABLE chats (id TEXT PRIMARY KEY); INSERT INTO chats VALUES ('kept')");
+    existing.close();
+    expect(() => openHostProfile({ root })).toThrow(UnsupportedDatabaseSchemaError);
+    const after = openSqlite(file, { readonly: true });
+    try {
+      expect(after.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()).toEqual([{ name: "chats" }]);
+    } finally {
+      after.close();
+    }
+    expect(isZerosDbOpen()).toBe(false);
+    acquireHostProfileLock(hostProfileLayout(root)).release();
+  });
+
+  it("keeps the desktop's handling of an unversioned database", () => {
+    const file = path.join(temp(), "zeros.db");
+    const existing = openSqlite(file);
+    existing.exec("CREATE TABLE chats (id TEXT PRIMARY KEY)");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    warn.mockClear();
+    expect(backupBeforeMigrations(existing, file, latestSchemaVersion())).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+    existing.close();
+  });
+
+  it("refuses a schema newer than this engine", () => {
+    const root = path.join(temp(), "profile");
+    const file = path.join(root, "data", "zeros.db");
+    const first = openHostProfile({ root });
+    first.db.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, 'from the future')").run(latestSchemaVersion() + 1);
+    first.release();
+    expect(() => openHostProfile({ root })).toThrow(/newer than this engine/);
+    expect(version(file)).toBe(latestSchemaVersion() + 1);
+  });
+
+  it("keeps the profile owned while closing the database fails, then releases on retry", () => {
+    const root = path.join(temp(), "profile");
+    let fail = true;
+    const host = openHostProfile({ root }, { closeDb: () => { if (fail) throw new Error("close failed"); closeZerosDbStrict(); } });
+    expect(() => host.release()).toThrow("close failed");
+    expect(() => acquireHostProfileLock(host.layout)).toThrow(HostProfileBusyError);
+    expect(process.env.ZEROS_DATA_DIR).toBe(host.layout.dataDir);
+    fail = false;
+    host.release();
+    expect(isZerosDbOpen()).toBe(false);
+    expect(process.env.ZEROS_DATA_DIR).toBe(savedEnv.ZEROS_DATA_DIR);
+    acquireHostProfileLock(host.layout).release();
   });
 
   it("refuses to share a process whose database is already open", () => {

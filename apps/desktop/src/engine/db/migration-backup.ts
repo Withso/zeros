@@ -7,13 +7,18 @@ import path from "node:path";
 
 const KEEP = 2;
 
-function appliedVersion(db: Database.Database): number {
+/** The recorded schema version, or null when the database holds tables but no
+ * migration record (a schema this engine cannot identify). */
+function appliedVersion(db: Database.Database): number | null {
   const table = db
     .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
     .get();
-  if (!table) return 0;
-  const row = db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number | null };
-  return row.v ?? 0;
+  const row = table ? (db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number | null }) : { v: null };
+  if (row.v !== null) return row.v;
+  const other = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'schema_migrations' LIMIT 1")
+    .get();
+  return other ? null : 0;
 }
 
 const backupName = (file: string) => new RegExp(`^${path.basename(file).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.pre-migration-v[0-9]+-[0-9TZ]+\\.bak$`);
@@ -33,15 +38,20 @@ export function migrationBackups(file: string): string[] {
 
 export type MigrationBackup =
   | { outcome: "not-needed" }
+  | { outcome: "unrecognized"; reason: "unversioned" | "newer"; version?: number }
   | { outcome: "created"; file: string }
   | { outcome: "failed"; error: Error };
 
-/** A pre-migration copy, or why none was made: a fresh or current database needs none. */
+/** A pre-migration copy, or why none was made: an empty or current database
+ * needs none; tables without a migration record, or a schema newer than this
+ * engine, are unrecognized rather than assumed fresh. */
 export function prepareMigrationBackup(db: Database.Database, file: string, latest: number, now = () => new Date()): MigrationBackup {
   if (file === ":memory:") return { outcome: "not-needed" };
   try {
     const applied = appliedVersion(db);
-    if (applied === 0 || applied >= latest) return { outcome: "not-needed" };
+    if (applied === null) return { outcome: "unrecognized", reason: "unversioned" };
+    if (applied > latest) return { outcome: "unrecognized", reason: "newer", version: applied };
+    if (applied === 0 || applied === latest) return { outcome: "not-needed" };
     const stamp = now().toISOString().replace(/[-:.]/g, "");
     const target = `${file}.pre-migration-v${applied}-${stamp}.bak`;
     // VACUUM INTO writes a consistent single-file copy, WAL contents included.

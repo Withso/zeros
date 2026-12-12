@@ -30,6 +30,10 @@ export class MigrationBackupRequiredError extends Error {
   readonly code = "MIGRATION_BACKUP_FAILED";
 }
 
+export class UnsupportedDatabaseSchemaError extends Error {
+  readonly code = "DATABASE_SCHEMA_UNSUPPORTED";
+}
+
 export function openZerosDb(options: { requireMigrationBackup?: boolean } = {}): Database.Database {
   if (runtimeHandoffSealed) throw new Error("SQLite is sealed for runtime handoff");
   if (db) return db;
@@ -38,23 +42,31 @@ export function openZerosDb(options: { requireMigrationBackup?: boolean } = {}):
     mkdirSync(path.dirname(file), { recursive: true });
   }
   const handle = openSqlite(file);
-  // WAL lets readers coexist with the writer; NORMAL can lose recent commits on a power loss.
-  handle.pragma("journal_mode = WAL");
-  handle.pragma("synchronous = NORMAL");
-  handle.pragma("foreign_keys = ON");
-  handle.pragma("busy_timeout = 5000");
-  if (options.requireMigrationBackup) {
-    const backup = prepareMigrationBackup(handle, file, latestSchemaVersion());
-    if (backup.outcome === "failed") {
-      handle.close();
-      throw new MigrationBackupRequiredError(`The database was not migrated because its backup failed: ${backup.error.message}`);
+  try {
+    // WAL lets readers coexist with the writer; NORMAL can lose recent commits on a power loss.
+    handle.pragma("journal_mode = WAL");
+    handle.pragma("synchronous = NORMAL");
+    handle.pragma("foreign_keys = ON");
+    handle.pragma("busy_timeout = 5000");
+    if (options.requireMigrationBackup) {
+      const backup = prepareMigrationBackup(handle, file, latestSchemaVersion());
+      if (backup.outcome === "failed")
+        throw new MigrationBackupRequiredError(`The database was not migrated because its backup failed: ${backup.error.message}`);
+      if (backup.outcome === "unrecognized")
+        throw new UnsupportedDatabaseSchemaError(backup.reason === "newer"
+          ? `The database is at schema ${backup.version}, newer than this engine supports (${latestSchemaVersion()}).`
+          : "The database has tables but no migration record, so it cannot be migrated safely.");
+    } else {
+      backupBeforeMigrations(handle, file, latestSchemaVersion());
     }
-  } else {
-    backupBeforeMigrations(handle, file, latestSchemaVersion());
+    runMigrations(handle);
+    // A database recreated beside a surviving floor resumes its numbering.
+    restoreWorkspaceNumberFloor(handle, file);
+  } catch (error) {
+    // An untracked handle would keep the writer open after ownership ends.
+    try { handle.close(); } catch { /* the original failure is the one to report */ }
+    throw error;
   }
-  runMigrations(handle);
-  // A database recreated beside a surviving floor resumes its numbering.
-  restoreWorkspaceNumberFloor(handle, file);
   db = handle;
   return handle;
 }
@@ -65,6 +77,14 @@ export function isZerosDbOpen(): boolean {
 
 export function zerosDbFile(): string {
   return pathOverride ?? zerosDbPath();
+}
+
+/** Closes the engine database and reports a failed close, leaving the handle
+ * tracked: a host keeps its profile lock while the writer may still be open. */
+export function closeZerosDbStrict(): void {
+  if (!db) return;
+  db.close();
+  db = null;
 }
 
 export function closeZerosDb(): void {

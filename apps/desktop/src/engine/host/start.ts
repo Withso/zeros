@@ -1,14 +1,27 @@
 import type Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { closeZerosDb, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
+import { closeZerosDbStrict, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
+import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
 import { acquireHostProfileLock } from "./profile-lock";
-import { applyHostProfile, assertHostProfileIsolated, hostProfileEnv, hostProfileLayout, type HostProfileLayout } from "./profile";
+import {
+  applyHostProfile,
+  assertHostProfileIsolated,
+  assertHostProfilePathsSafe,
+  canonicalHostPath,
+  HostProfileError,
+  hostProfileEnv,
+  hostProfileLayout,
+  hostProfileOwnedDirs,
+  type HostProfileLayout,
+} from "./profile";
 
 export interface OpenHostProfile {
   bootId: string;
   layout: HostProfileLayout;
   db: Database.Database;
+  /** Closes the database, then restores the environment and gives up the
+   * profile. A failed close throws and keeps the profile owned. */
   release(): void;
 }
 
@@ -16,26 +29,51 @@ type OpenHostProfileDeps = {
   env?: NodeJS.ProcessEnv;
   isolation?: Parameters<typeof assertHostProfileIsolated>[1];
   openDb?: typeof openZerosDb;
+  closeDb?: () => void;
 };
+
+/** Every root the engine will actually use must be the profile's own. */
+function assertEffectiveRoots(layout: HostProfileLayout): void {
+  const expected: Array<[string, string | null]> = [
+    [layout.dataDir, zerosDataDir()],
+    [layout.stateRoot, zerosStateRoot()],
+    [layout.workspacesRoot, zerosWorkspacesRoot()],
+    [layout.designWorkspacesRoot, zerosDesignWorkspacesRoot()],
+    [layout.logDir, zerosLocalLogDir()],
+    [path.join(layout.dataDir, "zeros.db"), zerosDbFile()],
+  ];
+  for (const [want, actual] of expected)
+    if (actual !== want) throw new HostProfileError(`The host profile's root ${want} is overridden in this process (${actual ?? "none"}).`);
+}
 
 /**
  * Ownership comes before the profile's roots are applied or its database is
  * opened, so a second launch never touches, migrates or backs up a profile
- * another host owns. A required backup that fails stops startup unmigrated.
+ * another host owns. Paths under the root are checked before the lock is
+ * created and again before the database opens. A required backup that fails,
+ * or a schema this engine cannot identify, stops startup unmigrated.
  */
 export function openHostProfile({ root }: { root: string }, deps: OpenHostProfileDeps = {}): OpenHostProfile {
-  const layout = hostProfileLayout(root);
+  const layout = hostProfileLayout(canonicalHostPath(hostProfileLayout(root).root));
   assertHostProfileIsolated(layout, deps.isolation);
+  assertHostProfilePathsSafe(layout);
   const ownership = acquireHostProfileLock(layout);
   const env = deps.env ?? process.env;
   const previous = Object.keys(hostProfileEnv(layout)).map(name => [name, env[name]] as const);
+  const restoreEnv = () => {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete env[name];
+      else env[name] = value;
+    }
+  };
   try {
-    for (const dir of [layout.dataDir, layout.stateRoot, layout.logDir]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const dir of [layout.root, ...hostProfileOwnedDirs(layout)]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    assertHostProfilePathsSafe(layout);
     if (isZerosDbOpen()) throw new Error("A database is already open in this process; a host profile needs its own process.");
     applyHostProfile(layout, env);
-    if (!deps.openDb && zerosDbFile() !== path.join(layout.dataDir, "zeros.db"))
-      throw new Error("The host profile's database path is overridden in this process.");
+    if (!deps.openDb) assertEffectiveRoots(layout);
     const db = (deps.openDb ?? openZerosDb)({ requireMigrationBackup: true });
+    const closeDb = deps.closeDb ?? closeZerosDbStrict;
     let released = false;
     return {
       bootId: ownership.bootId,
@@ -43,19 +81,14 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
       db,
       release() {
         if (released) return;
+        closeDb();
         released = true;
-        try {
-          closeZerosDb();
-        } finally {
-          ownership.release();
-        }
+        restoreEnv();
+        ownership.release();
       },
     };
   } catch (error) {
-    for (const [name, value] of previous) {
-      if (value === undefined) delete env[name];
-      else env[name] = value;
-    }
+    restoreEnv();
     ownership.release();
     throw error;
   }
