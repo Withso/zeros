@@ -7,6 +7,14 @@ import { runDesignSavedEditingRaceSmoke, runDesignSavedEditingRevisionSmoke } fr
 /** Real canvas controls, opaque production runtime and retained-surface lifecycle. */
 export async function runDesignFramePlaybackSmoke({ page, check }) {
   await page.setViewportSize({ width: 1440, height: 1000 });
+  // Saved editing keeps a live document for the selected frame, so the
+  // checks below start, as a person would, with the home frame selected.
+  await page.goto(
+    `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?designTokens`,
+    { waitUntil: "networkidle" },
+  );
+  await openLayersDrawer(page);
+  await page.locator('[data-design-frame-row="home.html"]').click();
   await runDesignSavedEditingRevisionSmoke({ page, check });
   // A folder change must retire the editing document as well as a playing
   // document, including any pending restoration of advisory stylesheets.
