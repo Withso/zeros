@@ -183,6 +183,8 @@ const ALLOWED_COMMANDS = new Set<string>([
   "browser:list-local-servers",
   "browser:open-window",
   "browser:inspect-frame",
+  "browser:frame-sign-in",
+  "browser:frame-continue-certificate",
   "browser_confirmation_respond",
   "browser_confirmation_requests",
   "browser_session_appearance",
@@ -195,6 +197,9 @@ const ALLOWED_COMMANDS = new Set<string>([
   "browser_session_restore",
   "browser_session_states",
   "browser_session_stop",
+  "browser_session_reveal_download",
+  "browser_session_sign_in",
+  "browser_session_continue_certificate",
   "browser_ui_preferences_update",
   // The agent control rollout, app/simulator approvals and computer use — the
   // Settings page and the chat's approval card answer these; see

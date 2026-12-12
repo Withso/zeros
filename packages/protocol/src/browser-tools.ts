@@ -408,6 +408,172 @@ export interface BrowserSessionState {
    * `ERR_NAME_NOT_RESOLVED`, until the next navigation starts. Electron paints
    * no error page, so trusted browser chrome reports it. */
   loadError?: string;
+  /** Why main closed the page without the user closing its tab. Present only
+   * on `closed`; absent for a close the user or Settings asked for. */
+  closeReason?: BrowserSessionCloseReason;
+}
+
+/** `idle`: hidden and unused for the idle window. `evicted`: another chat's
+ * browser needed its place. `crashed`: the page's renderer process ended.
+ * `chat-deleted`: its chat was deleted. */
+export type BrowserSessionCloseReason =
+  | "idle"
+  | "evicted"
+  | "crashed"
+  | "chat-deleted";
+
+export const BROWSER_SESSION_CLOSE_REASONS: readonly BrowserSessionCloseReason[] =
+  ["idle", "evicted", "crashed", "chat-deleted"];
+
+/** Something the agent's page did that its Browser tab tells the person
+ * about. Every string is host-normalized and bounded; page-supplied text is
+ * limited to a dialog's message and a download's file name. */
+export type BrowserSessionNotice =
+  | {
+      kind: "download";
+      /** Host-generated; the reveal command takes it, never a path. */
+      downloadId: string;
+      state: "progress" | "done" | "failed";
+      fileName: string;
+      receivedBytes: number;
+      /** 0 when the site didn't say. */
+      totalBytes: number;
+      failure?: "too-large" | "timed-out" | "interrupted" | "not-saved";
+    }
+  | { kind: "popup"; url: string }
+  | { kind: "dialog"; dialog: "alert" | "confirm" | "prompt"; message: string }
+  | { kind: "sign-in"; origin: string }
+  | { kind: "approval-timed-out"; confirmationId: string };
+
+export interface BrowserSessionNoticeEvent {
+  browserSessionId: string;
+  workspaceId: WorkspaceId;
+  conversationId: ConversationId;
+  notice: BrowserSessionNotice;
+}
+
+const NOTICE_TEXT_LIMIT = 300;
+const NOTICE_URL_LIMIT = 2_048;
+
+function boundedNoticeText(value: unknown, limit = NOTICE_TEXT_LIMIT): string | null {
+  return typeof value === "string" && value.length <= limit ? value : null;
+}
+
+function noticeHttpUrl(value: unknown): string | null {
+  const text = boundedNoticeText(value, NOTICE_URL_LIMIT);
+  if (!text) return null;
+  try {
+    const url = new URL(text);
+    return (url.protocol === "http:" || url.protocol === "https:") &&
+      !url.username &&
+      !url.password
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function noticeOrigin(value: unknown): string | null {
+  const url = noticeHttpUrl(value);
+  return url && new URL(url).origin === value ? (value as string) : null;
+}
+
+function byteCount(value: unknown): number | null {
+  return Number.isSafeInteger(value) && (value as number) >= 0
+    ? (value as number)
+    : null;
+}
+
+/** Validates a notice at the renderer's trust boundary; null drops it. */
+export function parseBrowserSessionNoticeEvent(
+  value: unknown,
+): BrowserSessionNoticeEvent | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const event = value as Record<string, unknown>;
+  if (
+    !isBrowserProductId(event.browserSessionId) ||
+    !isBrowserProductId(event.workspaceId) ||
+    !isBrowserProductId(event.conversationId)
+  ) {
+    return null;
+  }
+  const raw = event.notice;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const notice = raw as Record<string, unknown>;
+  let parsed: BrowserSessionNotice | null = null;
+  switch (notice.kind) {
+    case "download": {
+      const fileName = boundedNoticeText(notice.fileName, 255);
+      const receivedBytes = byteCount(notice.receivedBytes);
+      const totalBytes = byteCount(notice.totalBytes);
+      const failure = notice.failure;
+      if (
+        !isBrowserProductId(notice.downloadId) ||
+        (notice.state !== "progress" &&
+          notice.state !== "done" &&
+          notice.state !== "failed") ||
+        !fileName ||
+        receivedBytes === null ||
+        totalBytes === null ||
+        (failure !== undefined &&
+          failure !== "too-large" &&
+          failure !== "timed-out" &&
+          failure !== "interrupted" &&
+          failure !== "not-saved")
+      ) {
+        return null;
+      }
+      parsed = {
+        kind: "download",
+        downloadId: notice.downloadId,
+        state: notice.state,
+        fileName,
+        receivedBytes,
+        totalBytes,
+        ...(failure ? { failure } : {}),
+      };
+      break;
+    }
+    case "popup": {
+      const url = noticeHttpUrl(notice.url);
+      if (url) parsed = { kind: "popup", url };
+      break;
+    }
+    case "dialog": {
+      const message = boundedNoticeText(notice.message);
+      if (
+        message !== null &&
+        (notice.dialog === "alert" ||
+          notice.dialog === "confirm" ||
+          notice.dialog === "prompt")
+      ) {
+        parsed = { kind: "dialog", dialog: notice.dialog, message };
+      }
+      break;
+    }
+    case "sign-in": {
+      const origin = noticeOrigin(notice.origin);
+      if (origin) parsed = { kind: "sign-in", origin };
+      break;
+    }
+    case "approval-timed-out":
+      if (isBrowserProductId(notice.confirmationId)) {
+        parsed = {
+          kind: "approval-timed-out",
+          confirmationId: notice.confirmationId,
+        };
+      }
+      break;
+  }
+  return parsed
+    ? {
+        browserSessionId: event.browserSessionId,
+        workspaceId: event.workspaceId,
+        conversationId: event.conversationId,
+        notice: parsed,
+      }
+    : null;
 }
 
 /** Agents that drive Zeros-owned browser, computer, and simulator control. */

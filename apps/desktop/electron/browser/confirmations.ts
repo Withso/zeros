@@ -52,9 +52,18 @@ interface PendingConfirmation {
   timer: NodeJS.Timeout;
 }
 
+/** `timeout`: nobody answered in time, so it was denied. */
+export type BrowserConfirmationSettleReason = "answered" | "timeout" | "cleared";
+
 interface BrowserConfirmationBrokerOptions {
   onRequest?: (request: BrowserConfirmationRequest) => void;
-  onSettled?: (confirmationId: string) => void;
+  onSettled?: (
+    confirmationId: string,
+    settled: {
+      request: BrowserConfirmationRequest;
+      reason: BrowserConfirmationSettleReason;
+    },
+  ) => void;
   timeoutMs?: number;
   maxPending?: number;
 }
@@ -72,7 +81,7 @@ export class BrowserConfirmationBroker {
   private readonly pending = new Map<string, PendingConfirmation>();
   private readonly siteGrants = new Set<string>();
   private readonly onRequest?: (request: BrowserConfirmationRequest) => void;
-  private readonly onSettled?: (confirmationId: string) => void;
+  private readonly onSettled?: BrowserConfirmationBrokerOptions["onSettled"];
   private readonly timeoutMs: number;
   private readonly maxPending: number;
 
@@ -118,7 +127,7 @@ export class BrowserConfirmationBroker {
     };
     return new Promise<BrowserConfirmationDecision>((resolve) => {
       const timer = setTimeout(
-        () => this.settle(request.id, "deny"),
+        () => this.settle(request.id, "deny", "timeout"),
         this.timeoutMs,
       );
       timer.unref?.();
@@ -136,7 +145,7 @@ export class BrowserConfirmationBroker {
 
   respond(id: string, decision: BrowserConfirmationDecision): boolean {
     if (!isBrowserConfirmationDecision(decision)) return false;
-    return this.settle(id, decision);
+    return this.settle(id, decision, "answered");
   }
 
   /** Read-only recovery snapshot for a trusted renderer that subscribed after
@@ -200,7 +209,11 @@ export class BrowserConfirmationBroker {
     this.revokeConfirmationSurface();
   }
 
-  private settle(id: string, decision: BrowserConfirmationDecision): boolean {
+  private settle(
+    id: string,
+    decision: BrowserConfirmationDecision,
+    reason: BrowserConfirmationSettleReason = "cleared",
+  ): boolean {
     const pending = this.pending.get(id);
     if (!pending) return false;
     this.pending.delete(id);
@@ -215,7 +228,7 @@ export class BrowserConfirmationBroker {
       if (key) this.siteGrants.add(key);
     }
     try {
-      this.onSettled?.(id);
+      this.onSettled?.(id, { request: pending.request, reason });
     } catch {
       // The authorization has already settled. A renderer tombstone is only
       // cache invalidation and must never roll back or reject that decision.

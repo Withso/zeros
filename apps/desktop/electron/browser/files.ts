@@ -1,6 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createWriteStream, mkdirSync } from "node:fs";
-import { open, readdir, realpath, rm, stat, unlink } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  open,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  unlink,
+} from "node:fs/promises";
 import {
   basename,
   extname,
@@ -163,6 +172,44 @@ export function allocateBrowserDownload(input: {
   const directory = downloadDirectory(input.root, input.browserSessionId);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   return { path: join(directory, name), name };
+}
+
+/** The name a download is shown and saved under: the site's suggestion as a
+ * safe file name, at most 120 characters. */
+export function browserDownloadDisplayName(suggestedFilename: string): string {
+  const safe = sanitizeFilename(suggestedFilename);
+  if (safe.length <= 120) return safe;
+  const extension = extname(safe).slice(0, 20);
+  return `${safe.slice(0, 120 - extension.length)}${extension}`;
+}
+
+/** Copies a finished download into the person's Downloads folder under a
+ * free name ("report (2).csv"), never over an existing file. The session's
+ * own copy stays where the agent can read it. */
+export async function saveBrowserDownloadCopy(input: {
+  source: string;
+  downloadsDir: string;
+  name: string;
+}): Promise<string> {
+  if (!isAbsolute(input.downloadsDir)) {
+    throw new Error("Downloads folder must be an absolute path.");
+  }
+  await mkdir(input.downloadsDir, { recursive: true });
+  const name = browserDownloadDisplayName(input.name);
+  const extension = extname(name);
+  const stem = name.slice(0, name.length - extension.length) || "download";
+  for (let attempt = 1; attempt <= 100; attempt += 1) {
+    const candidate =
+      attempt === 1 ? name : `${stem} (${attempt})${extension}`;
+    const target = join(input.downloadsDir, candidate);
+    try {
+      await copyFile(input.source, target, constants.COPYFILE_EXCL);
+      return target;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
+  throw new Error("Downloads already has too many files with this name.");
 }
 
 /** Bound persisted downloads across close/reopen cycles for one opaque browser
