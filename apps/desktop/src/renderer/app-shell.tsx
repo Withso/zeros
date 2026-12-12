@@ -641,7 +641,9 @@ function ShellRouter() {
   const workbenchCollapsed = workbenchColumn.collapsed;
   const updateWorkbenchColumn = React.useCallback(
     (event: WorkbenchColumnEvent) => {
-      if (!workspaceToolsAvailable) return;
+      // A tab switch restores its tab's column before the new destination
+      // opens, while the outgoing one may still lack workspace tools.
+      if (!workspaceToolsAvailable && event !== "tab-open" && event !== "tab-closed") return;
       setWorkbenchColumn((previous) => {
         const next = nextWorkbenchColumnState(previous, event);
         if (next === previous) return previous;
