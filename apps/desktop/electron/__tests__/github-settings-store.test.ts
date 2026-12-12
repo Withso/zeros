@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -22,6 +22,7 @@ import {
   GithubSettingsUnreadableError,
   githubSettingsPath,
   readGithubSettings,
+  resetGithubSettings,
   resetGithubSettingsStoreForTesting,
   writeGithubSettings,
 } from "../github-settings-store";
@@ -202,4 +203,28 @@ it.each(wrongShapes)("keeps the last choices read when the file takes a wrong sh
   vi.spyOn(console, "warn").mockImplementation(() => {});
   writeFileSync(githubSettingsPath(), JSON.stringify(shape));
   expect(readGithubSettings()).toEqual(disconnected);
+});
+
+it("resets a damaged file: keeps a copy of it, starts fresh with the gh CLI disconnected, and never copies settings.toml back (D67)", () => {
+  writeFileSync(path.join(userDir, "settings.toml"), userToml);
+  writeFileSync(githubSettingsPath(), "{");
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  expect(() => readGithubSettings()).toThrow(GithubSettingsUnreadableError);
+
+  const now = new Date("2026-12-12T10:20:30.400Z");
+  expect(resetGithubSettings(githubSettingsPath(), now)).toBe("reset");
+  const kept = path.join(dataDir, `${GITHUB_SETTINGS_FILE}.damaged-2026-12-12T10-20-30-400Z`);
+  expect(readFileSync(kept, "utf8")).toBe("{");
+  expect(readGithubSettings()).toEqual({ disconnected_at: now.toISOString() });
+  resetGithubSettingsStoreForTesting();
+  expect(readGithubSettings()).toEqual({ disconnected_at: now.toISOString() });
+  writeGithubSettings({ auth_method: "github-app" });
+  expect(readGithubSettings()).toEqual({ auth_method: "github-app", disconnected_at: now.toISOString() });
+});
+
+it("leaves a file that reads again alone instead of resetting it", () => {
+  writeGithubSettings({ auth_method: "pat" });
+  expect(resetGithubSettings()).toBe("readable");
+  expect(readGithubSettings()).toEqual({ auth_method: "pat" });
+  expect(readdirSync(dataDir).filter((name) => name.includes(".damaged-"))).toEqual([]);
 });

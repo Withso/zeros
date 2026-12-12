@@ -178,7 +178,7 @@ function loadStored(file = githubSettingsPath()): StoredFile {
     const repaired = JSON.stringify({ version: 1, imported: true, github: { disconnected_at: new Date().toISOString() } });
     logFailureOnce(
       "read",
-      `[github] GitHub settings are unreadable (${category}); GitHub sign-in stays paused until they can be read. If this repeats at each launch, check that Zeros can read ${GITHUB_SETTINGS_FILE} in its data folder, or replace that file with one containing ${repaired}, which keeps the gh CLI disconnected until it is chosen again in Settings. Do not delete it: Zeros would then copy older GitHub choices from settings.toml`,
+      `[github] GitHub settings are unreadable (${category}); GitHub sign-in stays paused until they can be read or are reset in Settings → Git & GitHub, which keeps a copy of the damaged file. If this repeats at each launch, check that Zeros can read ${GITHUB_SETTINGS_FILE} in its data folder, or replace that file with one containing ${repaired}, which keeps the gh CLI disconnected until it is chosen again in Settings. Do not delete it: Zeros would then copy older GitHub choices from settings.toml`,
     );
     throw new GithubSettingsUnreadableError(category);
   }
@@ -206,6 +206,35 @@ export function readGithubSettings(): GithubSettings {
     managed: managed.error ? null : managed.doc,
   });
   return pick(effective.github);
+}
+
+export type GithubSettingsResetResult = "reset" | "readable";
+
+/**
+ * Settings → Git & GitHub → Reset, for a file that cannot be read: GitHub settings start fresh and the person chooses
+ * the connection again. The damaged file is kept beside it as `<name>.damaged-<time>`, never deleted. The fresh file
+ * records the import as done, so settings.toml's older choices are not copied back, and keeps the gh CLI
+ * disconnected until it is chosen again. A file that reads again is left alone.
+ */
+export function resetGithubSettings(file = githubSettingsPath(), now = new Date()): GithubSettingsResetResult {
+  try {
+    readStored(file);
+    return "readable";
+  } catch {
+    // Unreadable: reset below.
+  }
+  const backup = `${file}.damaged-${now.toISOString().replace(/[:.]/g, "-")}`;
+  try {
+    renameSync(file, backup);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code !== "ENOENT") throw error;
+  }
+  writeStored(file, { version: 1, imported: true, github: { disconnected_at: now.toISOString() } });
+  unsavedImport = null;
+  loggedFailures.delete("read");
+  console.warn(`[github] GitHub settings were unreadable and were reset; the old file was kept as ${path.basename(backup)}`);
+  return "reset";
 }
 
 /** A null value removes the choice. */

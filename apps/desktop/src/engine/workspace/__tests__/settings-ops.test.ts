@@ -495,6 +495,19 @@ describe("WorkspaceService settings ops", () => {
     expect(svc.isRemoteAllowed("settings.migrateLegacy")).toBe(false);
   });
 
+  it("keeps this Mac's settings notices Local-only, and lists, marks and refuses them through the service", async () => {
+    for (const op of ["settings.notices.list", "settings.notices.shown", "settings.notices.apply"])
+      expect(svc.isRemoteAllowed(op)).toBe(false);
+    const { recordMcpKeysMoved } = await import("../../settings/notices");
+    recordMcpKeysMoved(path.join(userDir, "settings.toml"));
+    const listed = (await svc.handle("settings.notices.list")) as { notices: Array<{ id: string; kind: string }> };
+    expect(listed.notices).toEqual([expect.objectContaining({ kind: "mcp-keys-moved" })]);
+    const id = listed.notices[0]!.id;
+    await expect(svc.handle("settings.notices.apply", { id })).rejects.toThrow(/no longer available/);
+    await svc.handle("settings.notices.shown", { id });
+    expect(((await svc.handle("settings.notices.list")) as { notices: unknown[] }).notices).toEqual([]);
+  });
+
   it("keeps this Mac's Cursor credit Local-only and validates the write", async () => {
     expect(svc.isRemoteAllowed("cursor.credit.read")).toBe(false);
     expect(svc.isRemoteAllowed("cursor.credit.write")).toBe(false);

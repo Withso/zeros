@@ -129,6 +129,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "gh_method_disconnect",
   "gh_credential_clear",
   "gh_agent_credentials_use_own",
+  "gh_settings_reset",
   "git_list_files",
   "keychain_delete",
   "keychain_get",

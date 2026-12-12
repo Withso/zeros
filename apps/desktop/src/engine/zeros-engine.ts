@@ -62,6 +62,7 @@ import {
   type SettingsLayerRef,
 } from "./settings/store";
 import { importLocalSettingsAtBoot, publishSettingsSnapshot } from "./settings/local-layers";
+import { onSettingsNoticesChanged, recordMcpKeysMoved } from "./settings/notices";
 import { onWorktreeContentChange, startGitWatcher, type GitWatcher } from "./git/watch";
 import { createLocalWatchHost, type WatchHostClient } from "./git/watch-host-client";
 import { invalidateWorkspaceChangeProbes } from "./git/workspace-change-probe";
@@ -868,6 +869,7 @@ export class ZerosEngine {
   private mcpVault: OAuthVault | null = null;
   /** Host restoration may arrive before the vault exists. */
   private mcpVaultSeed: VaultSnapshot | null = null;
+  private stopSettingsNotices: (() => void) | null = null;
   private markMcpVaultSeeded: () => void = () => {};
   /** Settles when the host's durable vault arrives; a host with nothing stored sends an empty seed. */
   private readonly mcpVaultSeeded = new Promise<void>((resolve) => {
@@ -2465,6 +2467,12 @@ export class ZerosEngine {
       // Told once: the import commits once, and only that run reports these. Names only, never folders or values.
       for (const notice of report.repositoryNotices)
         console.log(`[Zeros] MCP servers a worktree set for itself now apply to its whole repository: ${notice.servers.join(", ")}`);
+      // D68: the keys stay typed in the person's file, which Zeros never edits; tell them once that they may delete them.
+      const movedFrom = report.movedKeyFiles[0];
+      if (movedFrom) {
+        try { recordMcpKeysMoved(movedFrom); }
+        catch (error) { console.warn("[Zeros] could not record the MCP keys notice:", error instanceof Error ? error.message : String(error)); }
+      }
       if (report.vaultRecopyFailed) console.warn("[Zeros] MCP import: a sign-in refreshed during the import could not be saved to its account; sign in again if asked.");
     } catch (error) {
       console.warn("[Zeros] MCP import failed; settings files stay in use:", error instanceof Error ? error.message : String(error));
@@ -2626,6 +2634,11 @@ export class ZerosEngine {
     // user layer. Synchronous, idempotent, never overwrites, never throws — see
     // settings/files.ts seedUserSettingsFromLegacyRoot.
     seedUserSettingsFromLegacyRoot();
+    // Notices about the person's settings files wait in zeros.db; open windows read them on this event.
+    this.stopSettingsNotices?.();
+    this.stopSettingsNotices = onSettingsNoticesChanged(() =>
+      this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["settingsNotices"] })),
+    );
     // One-time import of settings.toml and every known repository's and
     // workspace's personal file into zeros.db (reads before this import
     // themselves import lazily). The files are only read, never changed.
@@ -3124,6 +3137,8 @@ export class ZerosEngine {
   /** Stop the engine gracefully. */
   async stop(): Promise<void> {
     this.snapshotWarmStopped = true;
+    this.stopSettingsNotices?.();
+    this.stopSettingsNotices = null;
     for (const controller of this.snapshotWarmControllers ?? []) controller.abort();
     this.sessionUpdateBatcher?.flush();
     this.slowWorkspaceOperations?.dispose();
