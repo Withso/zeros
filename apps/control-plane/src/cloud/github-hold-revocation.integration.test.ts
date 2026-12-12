@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SYSTEM_DATABASE_CONTEXT } from "../db-context.js";
+import { withSystemTx } from "../db.js";
 import { ingestWorkOSManagementEvent } from "../workos-sync-events.js";
 import { CLOUD_V2_GITHUB_TOKEN_LONG_HOLD_MS } from "./worker-routes.js";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
@@ -82,12 +83,14 @@ suite("a held GitHub credential after its person loses it", () => {
     expect((await token()).status).toBe(200);
   });
 
+  /** A sign-out as account-sessions.ts writes it: the session's tombstone and its event, in one statement. */
+  const SIGN_OUT = `WITH ended AS (UPDATE auth_sessions SET status='revoked',revoked_at=now(),revocation_reason='user_requested_signout'
+      WHERE provider_session_id=$1 RETURNING user_id,provider_session_id)
+    INSERT INTO security_events(kind,user_id,provider_session_id,payload)
+      SELECT 'session.revoked',user_id,provider_session_id,'{"reason":"user_requested_signout"}'::jsonb FROM ended`;
+
   it("drops the hold when the creator signs a session out", async () => {
-    await pool.query(`WITH ended AS (UPDATE auth_sessions SET status='revoked',revoked_at=now(),revocation_reason='user_requested_signout'
-        WHERE provider_session_id=$1 RETURNING user_id,provider_session_id)
-      INSERT INTO security_events(kind,user_id,provider_session_id,payload)
-        SELECT 'session.revoked',user_id,provider_session_id,'{"reason":"user_requested_signout"}'::jsonb FROM ended`,
-    [f.creator.authentication.sessionId]);
+    await pool.query(SIGN_OUT, [f.creator.authentication.sessionId]);
     expect(await workerSignal()).toBe("revision");
     await announced("zeros_cloud_v2_logins");
     expect((await token()).status).toBe(200);
@@ -98,8 +101,7 @@ suite("a held GitHub credential after its person loses it", () => {
     await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active',execution_initiator_user_id=$2,execution_intent_id=$3 WHERE id=$1",
       [f.workspace.id, f.creator.id, randomUUID()]);
     const before = (await pool.query("SELECT login_revision::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].login_revision;
-    await pool.query(`INSERT INTO security_events(kind,user_id,provider_session_id,payload)
-      VALUES('session.revoked',$1,$2,'{"reason":"user_requested_signout"}'::jsonb)`, [f.creator.id, f.creator.authentication.sessionId]);
+    await pool.query(SIGN_OUT, [f.creator.authentication.sessionId]);
     expect((await pool.query("SELECT login_revision::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].login_revision).toBe(before);
     // A notification committed before this round trip is delivered ahead of its answer on the same session.
     await listener.query("SELECT 1");
@@ -118,8 +120,7 @@ suite("a held GitHub credential after its person loses it", () => {
       await stop.query("UPDATE cloud_v2_workspaces SET state='stopped',worker_token_hash=NULL,worker_boot_id=NULL WHERE id=$1", [f.workspace.id]);
       await signOut.query(`BEGIN; ${SYSTEM_DATABASE_CONTEXT}`);
       const pid = (await signOut.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
-      const revoking = signOut.query(`INSERT INTO security_events(kind,user_id,provider_session_id,payload)
-        VALUES('session.revoked',$1,$2,'{"reason":"user_requested_signout"}'::jsonb)`, [f.creator.id, f.creator.authentication.sessionId])
+      const revoking = signOut.query(SIGN_OUT, [f.creator.authentication.sessionId])
         .then(() => "committed", (error: Error) => error.message);
       await vi.waitFor(async () => expect((await pool.query("SELECT cardinality(pg_blocking_pids($1)) > 0 AS waiting", [pid])).rows[0].waiting).toBe(true));
       const deleting = stop.query("DELETE FROM cloud_v2_tokens WHERE workspace_id=$1", [f.workspace.id])
@@ -135,9 +136,41 @@ suite("a held GitHub credential after its person loses it", () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM security_events WHERE kind='session.revoked' AND user_id=$1", [f.creator.id])).rows[0].n).toBe(1);
   });
 
+  // A Local Command request locks its workspace, then the target Mac (CloudLocalCommands.create); a WorkOS revocation
+  // fences that Mac from its auth_sessions write, before it records the security event.
+  it("commits a WorkOS session revocation that waits behind a Local Command request for the creator's Mac", async () => {
+    const device = randomUUID();
+    await withSystemTx(pool, tx => tx.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,
+        registration_request_id,registration_hash,name) VALUES($1,$2,$3,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),sha256('fixture'::bytea),'Mac')`,
+    [f.creator.id, device, f.creator.authentication.sessionId]));
+    const request = await pool.connect();
+    let revoking: Promise<string> | undefined;
+    try {
+      await request.query(`BEGIN; ${SYSTEM_DATABASE_CONTEXT}`);
+      await request.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [f.workspace.id]);
+      const waiting = new Set((await pool.query<{ pid: number }>("SELECT pid FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0")).rows.map(row => row.pid));
+      revoking = ingestWorkOSManagementEvent(pool, event("session.revoked",
+        { id: f.creator.authentication.sessionId, userId: f.creator.identity.subject, updatedAt: new Date().toISOString() }), "webhook")
+        .then(result => result.status, (error: Error) => error.message);
+      await vi.waitFor(async () => expect((await pool.query<{ pid: number }>("SELECT pid FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0"))
+        .rows.some(row => !waiting.has(row.pid))).toBe(true));
+      const locked = await request.query("SELECT device_id FROM local_command_devices WHERE user_id=$1 AND device_id=$2 FOR UPDATE", [f.creator.id, device])
+        .then(() => "locked", (error: Error) => error.message);
+      expect(locked).toBe("locked");
+      await request.query("COMMIT");
+      expect(await revoking).toBe("applied");
+    } finally {
+      await request.query("ROLLBACK").catch(() => {});
+      request.release();
+      await revoking;
+    }
+    expect(await workerSignal()).toBe("revision");
+    expect((await withSystemTx(pool, tx => tx.query("SELECT revoked_at IS NOT NULL AS revoked FROM local_command_devices WHERE device_id=$1", [device]))).rows)
+      .toEqual([{ revoked: true }]);
+  });
+
   it("leaves another person's workspace alone when they sign out", async () => {
-    await pool.query(`INSERT INTO security_events(kind,user_id,provider_session_id,payload)
-      VALUES('session.revoked',$1,$2,'{"reason":"user_requested_signout"}'::jsonb)`, [f.viewer.id, f.viewer.authentication.sessionId]);
+    await pool.query(SIGN_OUT, [f.viewer.authentication.sessionId]);
     expect(await workerSignal()).toBe("none");
     expect((await token()).status).toBe(200);
   });
