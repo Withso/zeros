@@ -78,6 +78,9 @@ const refusalCopy = (value: NonNullable<PromptJournalEntry["refusal"]>): string 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const causeOf = (row: CloudV2PromptStatus): Pick<PromptJournalEntry, "startFailed" | "cancelCause"> =>
   ({ ...(row.startFailed ? { startFailed: true as const } : {}), ...(row.cancelCause ? { cancelCause: row.cancelCause } : {}) });
+/** A read names the cause of a cancellation this Mac settled without one (a pushed receipt carries none). */
+const lateCause = (entry: PromptJournalEntry, row: CloudV2PromptStatus) =>
+  !!(row.startFailed || row.cancelCause) && entry.state === "cancelled" && !entry.startFailed && !entry.cancelCause;
 
 /** One exact account/workspace/conversation. HTTPS receipt ownership is
  * independent of the live execution. A failed request never invents another
@@ -261,6 +264,11 @@ export class CloudPromptChannel {
    * for another device's message a pushed receipt named. */
   /** A status read is under way; refresh() joins it instead of starting one. */
   get reading(): boolean { return !!this.refreshing; }
+  /** A cancellation whose cause no read has looked for yet (pushed receipts carry none). */
+  get causeUnread(): boolean { return this.snapshot.entries.some(entry => this.uncaused(entry)); }
+  private uncaused(entry: PromptJournalEntry): boolean {
+    return !!entry.receipt && entry.state === "cancelled" && !entry.startFailed && !entry.cancelCause && !this.causeReread.has(entry.payload.userMessageId);
+  }
   refresh(includePayload: boolean | "cursor" = false, cause: CloudPromptReadCause = "explicit"): Promise<void> {
     if (this.refreshing) return this.refreshing;
     this.refreshing = this.readStatus(includePayload, cause).finally(() => { this.refreshing = undefined; }); return this.refreshing;
@@ -306,9 +314,19 @@ export class CloudPromptChannel {
     const outstanding = this.snapshot.entries.filter(entry => entry.receipt && !promptTerminal(entry.state)).map(entry => BigInt(entry.receipt!.sequence) - 1n);
     const floor = outstanding.reduce((min, value) => value < min ? value : min, BigInt(this.snapshot.cursor));
     // The cursor is past a cancellation already settled without its cause (pushed receipts carry none, and the control
-    // plane may record it later). Reach back for each one once; below the floor a row only names an entry's cause.
-    const uncaused = includePayload !== true ? this.snapshot.entries.filter(entry => entry.receipt && entry.state === "cancelled" &&
-      !entry.startFailed && !entry.cancelCause && !this.causeReread.has(entry.payload.userMessageId)) : [];
+    // plane may record it later). A payload-free read reaches back for each one once; below the floor a row only names
+    // an entry's cause. A payload read never reaches back: it would fetch historical payloads.
+    const uncaused = includePayload === false ? this.snapshot.entries.filter(entry => this.uncaused(entry)) : [];
+    // stale: a page predated this Mac's epoch. partial: the reach-back was cut short to fetch another device's payload.
+    let stale = false, partial = false; const looked = new Set<string>();
+    // A cause never changes once recorded, so any page, even a stale one, may name it.
+    const nameCauses = (page: { epoch: string; items: CloudV2PromptStatus[] }) => this.edit(record => {
+      if (BigInt(page.epoch) < BigInt(record.epoch)) stale = true;
+      return { ...record, entries: record.entries.map(entry => {
+        const row = page.items.find(value => value.receipt.userMessageId === entry.payload.userMessageId);
+        return row && lateCause(entry, row) ? { ...entry, ...causeOf(row), updatedAt: Date.now() } : entry;
+      }) };
+    });
     const rereadOnly = (row: CloudV2PromptStatus) => includePayload !== true && BigInt(row.receipt.sequence) <= floor;
     let after = includePayload === true ? "0" : uncaused.map(entry => BigInt(entry.receipt!.sequence) - 1n)
       .reduce((min, value) => value < min ? value : min, floor).toString();
@@ -318,15 +336,27 @@ export class CloudPromptChannel {
       // Another device may have sent while this one was open. Fetch its bytes
       // once; routine pending-state polls never retransmit attachment bodies.
       if (!includePayload && page.items.some(row => row.state !== "completed" && !rereadOnly(row) && !this.snapshot.entries.some(entry => entry.payload.userMessageId === row.receipt.userMessageId))) {
+        if (BigInt(after) < floor) {
+          // A reach-back for causes: this page names them, and the bytes come from the cursor, never from history.
+          for (const row of page.items) { this.ownsReceipt(row.receipt); looked.add(row.receipt.userMessageId); }
+          await nameCauses(page); partial = true; after = floor.toString(); continue;
+        }
         this.metrics?.read("foreignPayload");
         page = await this.api.list(after, true); this.assertOwner();
       }
       if (page.queueRevision !== undefined) covered = Math.min(covered ?? page.queueRevision, page.queueRevision);
-      for (const row of page.items) this.ownsReceipt(row.receipt);
+      for (const row of page.items) { this.ownsReceipt(row.receipt); looked.add(row.receipt.userMessageId); }
       await this.edit(record => {
         // A status read may predate a concurrently committed Stop. Epochs and
         // terminal receipts only move forward; delayed pages cannot revive it.
-        if (BigInt(page.epoch) < BigInt(record.epoch)) return record;
+        // A cause never changes once recorded, so even a stale page still names it.
+        if (BigInt(page.epoch) < BigInt(record.epoch)) {
+          stale = true;
+          return { ...record, entries: record.entries.map(entry => {
+            const row = page.items.find(value => value.receipt.userMessageId === entry.payload.userMessageId);
+            return row && lateCause(entry, row) ? { ...entry, ...causeOf(row), updatedAt: Date.now() } : entry;
+          }) };
+        }
         const entries = [...record.entries]; let nextOrder = record.nextOrder, cursor = record.cursor;
         for (const row of page.items) {
           const index = entries.findIndex(value => value.payload.userMessageId === row.receipt.userMessageId), previous = entries[index];
@@ -337,7 +367,7 @@ export class CloudPromptChannel {
           if (!previous && (row.state === "completed" || rereadOnly(row))) continue;
           const payload = previous?.payload ?? row.payload; if (!payload) continue;
           // A pushed receipt carries no cause, so a read may still name the cause of a cancellation it already applied.
-          if (previous && (row.startFailed || row.cancelCause) && previous.state === "cancelled" && !previous.startFailed && !previous.cancelCause) {
+          if (previous && lateCause(previous, row)) {
             entries[index] = { ...previous, ...causeOf(row), updatedAt: Date.now() }; continue;
           }
           if (!promptStatusAdvances(previous, row.state, row.cancelRequested)) continue;
@@ -350,7 +380,8 @@ export class CloudPromptChannel {
       });
       if (!page.nextAfter) {
         if (covered !== undefined) this.covered = Math.max(this.covered ?? 0, covered);
-        for (const entry of uncaused) this.causeReread.add(entry.payload.userMessageId);
+        // Looked for only if every page applied, and only the rows a shortened reach-back saw: the rest wait for the next read.
+        if (!stale) for (const entry of uncaused) if (!partial || looked.has(entry.payload.userMessageId)) this.causeReread.add(entry.payload.userMessageId);
         return;
       }
       if (BigInt(page.nextAfter) <= BigInt(after)) throw new Error("Invalid cloud receipt cursor.");

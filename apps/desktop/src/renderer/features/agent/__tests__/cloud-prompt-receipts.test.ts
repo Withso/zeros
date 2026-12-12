@@ -198,6 +198,42 @@ it("never waits on the cloud computer for a message the worker reported running 
   expect(states().one).toBe("queued"); expect(waitingSince()).toBeUndefined();
 });
 
+it("suspends a failing cause read while its conversation is closed, and resumes it when reopened", async () => {
+  const runtime = await sent(), at = revision;
+  silentStop(rows[0]); revision++;
+  f.api.list.mockRejectedValue(new Error("offline"));
+  push(runtime, status("one", "cancelled", at + 1)); await vi.advanceTimersByTimeAsync(0);
+  expect(listCalls()).toBe(1);
+  useSessionsStore.getState().detachSession(chatId);
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(listCalls()).toBe(1);
+  // Reopened: the cause read is owed again, and succeeds.
+  f.api.list.mockImplementation(apiFor("chat", () => rows).list);
+  useSessionsStore.setState(state => ({ sessions: { ...state.sessions, [chatId]: { ...BLANK, agentId: "codex", cwd, transcriptState: "resident" } } }));
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000);
+  expect(listCalls()).toBeGreaterThanOrEqual(2);
+  expect(presentations().one).toMatchObject({ status: "cancelled", stopCause: "worker_silent" });
+});
+
+it("fetches another device's payload from the cursor, and a cause without payloads", async () => {
+  const runtime = await sent(["a"]);
+  // A read on a new stream moves the cursor past "a".
+  f.stream = 2; runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000); f.api.list.mockClear();
+  // This server answers only rows after `after`, as the control plane does.
+  f.api.list.mockImplementation(async (after: string, payload: boolean) => ({ epoch, nextAfter: null, queueRevision: revision,
+    items: rows.filter(row => BigInt(row.receipt.sequence) > BigInt(after)).map(row => ({ ...row, payload: payload ? row.payload : null })) }));
+  const at = revision;
+  silentStop(rows[0]); rows.push(foreign("x", "queued", "2")); revision += 2;
+  push(runtime, status("a", "cancelled", at + 1, false, "1"));
+  push(runtime, status("x", "queued", at + 2, false, "2"));
+  await vi.advanceTimersByTimeAsync(5_000);
+  const calls = vi.mocked(f.api.list).mock.calls as [string, boolean][];
+  expect(calls.filter(([after, payload]) => payload && after === "0")).toEqual([]);
+  expect(calls).toContainEqual(["0", false]);
+  expect(states().x).toBe("queued");
+  expect(presentations().a).toMatchObject({ status: "cancelled", stopCause: "worker_silent" });
+});
+
 it("asks no cause for a cancellation this Mac's own Stop made", async () => {
   const runtime = await sent(), at = revision;
   await runtime.stop(chatId); await vi.advanceTimersByTimeAsync(0); f.api.list.mockClear();
