@@ -68,23 +68,17 @@ struct WorkspaceHome: View {
             ToolbarItem(placement: .topBarLeading) { organizationMenu }
             ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
         }
-        .safeAreaInset(edge: .bottom) {
-            HStack {
-                if query.isEmpty, let page = store.page(store.activeFilter), page.value?.nextCursor != nil, !page.failed {
-                    LoadMoreButton { await store.load(next: true) }
-                }
-                Spacer()
-                #if DEBUG
-                NavigationLink(value: Route.newWorkspace(scope.key)) {
-                    Image(systemName: "plus").font(.title2).frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.circle)
-                .accessibilityLabel("New Workspace")
-                #endif
+        #if DEBUG
+        .safeAreaInset(edge: .bottom, alignment: .trailing) {
+            NavigationLink(value: Route.newWorkspace(scope.key)) {
+                Image(systemName: "plus").font(.title2).frame(minWidth: 44, minHeight: 44)
             }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.circle)
+            .accessibilityLabel("New Workspace")
             .padding(.horizontal)
         }
+        #endif
         .sheet(isPresented: $accountSheet) {
             if let native = session.native { NativeAccountView(account: native) }
         }
