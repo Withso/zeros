@@ -16,7 +16,10 @@ import {
 } from "../../platform/runtime";
 import type { ForkSnapshotPayload } from "./variant-types";
 import { sanitizeForkBehavior } from "./fork-behavior-policy";
-import { capturePickerSelection } from "./picker-capture";
+import {
+  capturePickerSelection,
+  reusePickerScreenshots,
+} from "./picker-capture";
 import {
   computePickerCaptureRegion,
   createPickerRateLimiter,
@@ -25,6 +28,7 @@ import {
   isPickerPageUrl,
   isPickerSenderOrigin,
   sanitizePickerBatch,
+  sanitizePickerPicks,
   sanitizePickerSelection,
   type PickerViewport,
 } from "./picker-message-guard";
@@ -78,6 +82,12 @@ export interface SelectedElement {
   /** Picker-supplied DPR — useful for downstream renderers that
    *  need to scale screenshots back to CSS px. */
   devicePixelRatio?: number;
+  /** Annotate pick colour (index into ANNOTATE_PICK_COLORS). */
+  colorIndex?: number;
+  /** Leading page text, used to find the element again after a reload. */
+  text?: string;
+  /** The page no longer has this element (reload, code change). */
+  missing?: boolean;
 }
 
 // Parent ↔ iframe main-world messages are all typed "zeros:picker:<op>".
@@ -96,6 +106,12 @@ type PickerInbound =
       type: "zeros:picker:batch-selected";
       elements: Omit<SelectedElement, "screenshot">[];
       click: { x: number; y: number };
+    }
+  | {
+      type: "zeros:picker:picks-changed";
+      picks: Omit<SelectedElement, "screenshot">[];
+      reason: string;
+      active: number;
     }
   | {
       type: "zeros:picker:fork-result";
@@ -739,6 +755,8 @@ export function useIframeWebview(
   const [selectedElements, setSelectedElements] = useState<SelectedElement[]>(
     [],
   );
+  const selectedElementsRef = useRef(selectedElements);
+  selectedElementsRef.current = selectedElements;
   const [altClickedElement, setAltClickedElement] =
     useState<SelectedElement | null>(null);
   const [forkPending, setForkPending] = useState(false);
@@ -985,6 +1003,7 @@ export function useIframeWebview(
   }, []);
   const toggleGateRef = useRef(createPickerToggleGate());
   const selectionLimiterRef = useRef(createPickerRateLimiter());
+  const picksLimiterRef = useRef(createPickerRateLimiter());
   const tabActiveRef = useRef(opts.active !== false);
   tabActiveRef.current = opts.active !== false;
 
@@ -1117,6 +1136,42 @@ export function useIframeWebview(
           !designModeActiveRef.current || !tabActiveRef.current
         )
           return;
+        setSelectedElements(enriched);
+        return;
+      }
+      if (op === "picks-changed") {
+        // The review chip opens on single-/batch-selected. While it is open,
+        // this keeps it in step with picks the page changed itself (Escape,
+        // ↑/↓, a re-rendered or vanished element). The page posts it before
+        // the message that opens the chip, so an unopened chip ignores it.
+        if (!designModeActiveRef.current || !tabActiveRef.current) return;
+        if (selectedElementsRef.current.length === 0) return;
+        if (!picksLimiterRef.current(performance.now())) return;
+        const update = sanitizePickerPicks(msg, {
+          origin: ev.origin,
+          viewport: pickerViewport(),
+        });
+        if (!update) return;
+        const generation = documentGenerationRef.current;
+        const selectionGeneration = ++selectionGenerationRef.current;
+        const current = () =>
+          selectionGeneration === selectionGenerationRef.current &&
+          generation === documentGenerationRef.current &&
+          designModeActiveRef.current &&
+          tabActiveRef.current;
+        const next = reusePickerScreenshots(
+          selectedElementsRef.current,
+          update.picks,
+        );
+        setSelectedElements(next);
+        if (next.every((element) => element.screenshot || element.missing))
+          return;
+        const enriched = await capturePickerSelection(
+          next,
+          captureElementScreenshot,
+          current,
+        );
+        if (!current()) return;
         setSelectedElements(enriched);
         return;
       }

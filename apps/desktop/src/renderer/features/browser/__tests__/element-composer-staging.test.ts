@@ -91,6 +91,21 @@ describe("buildElementDetailsText", () => {
     );
   });
 
+  it("still sends an element the page no longer has, with a note", () => {
+    expect(
+      buildElementDetailsText(
+        [element({ styles: undefined, missing: true, colorIndex: 2 })],
+        "",
+        "",
+      ),
+    ).toBe(
+      "Selected element: TaskApp (<li>)\n" +
+        "  selector: div#root > ul > li:nth-of-type(1)\n" +
+        "  url: http://localhost:5173/\n" +
+        "  note: no longer on the page",
+    );
+  });
+
   it("numbers every element in one document", () => {
     const text = buildElementDetailsText(
       [

@@ -26,6 +26,7 @@ function elementBlock(el: SelectedElement, fallbackUrl: string): string {
     `  selector: ${el.selector}\n` +
     `  url: ${el.href || fallbackUrl}` +
     (el.hasShadowRoot ? "\n  note: inside shadow-DOM" : "") +
+    (el.missing ? "\n  note: no longer on the page" : "") +
     (styleLines ? `\n  computed styles:\n${styleLines}` : "")
   );
 }
