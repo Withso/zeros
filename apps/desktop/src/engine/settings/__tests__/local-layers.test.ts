@@ -38,11 +38,16 @@ import {
 } from "../files";
 import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
 import { readSettingsSnapshot, settingsSnapshotPath } from "../snapshot";
-import { readSettingsLayer, resetSettingsStoreForTesting, withSettingsTransaction } from "../store";
+import { configureWorkspaceSettingsKeyLookup, readSettingsLayer, resetSettingsStoreForTesting, withSettingsTransaction } from "../store";
 import { FILE_HELD_UNTIL_SCREEN, SETTINGS_REGISTRY, type StoredSettingsLayer } from "../registry";
 import { workspaceSettingsPath } from "../personal-repo";
 import { readDesignStyleBuildPreferences } from "../../design/style-builds";
-import { backupWorkspaceSettings, restoreWorkspaceSettings, workspaceSettingsBackupPath } from "../workspace-settings-backup";
+import {
+  backupWorkspaceSettings,
+  deleteWorkspaceWithSettings,
+  restoreWorkspaceSettings,
+  workspaceSettingsBackupPath,
+} from "../workspace-settings-backup";
 
 let dir: string;
 const saved = { settingsDir: process.env.ZEROS_USER_SETTINGS_DIR, dataDir: process.env.ZEROS_DATA_DIR };
@@ -745,5 +750,31 @@ describe("settings that have no screen yet stay in the file (D62)", () => {
     expect(readFileSync(path.join(root, ".zeros", "settings.local.toml"), "utf8")).toContain('code_review = "Be brief."');
     expect(opSettingsResolve(root).effective.prompts).toMatchObject({ code_review: "Be brief." });
     expect(setup(root)).toBe("make");
+  });
+});
+
+describe("a permanently deleted workspace's settings", () => {
+  it("are deleted with its record in one transaction, so a failed delete can be retried", () => {
+    const checkout = path.join(dir, "deleted-workspace");
+    configureWorkspaceSettingsKeyLookup((root) => (root === checkout ? "ws-deleted" : null));
+    const ref = { layer: "workspace-local" as const, checkout };
+    withSettingsTransaction((tx) => tx.writeLayer(ref, { design: { directory: "designs" } }));
+    mkdirSync(path.dirname(workspaceSettingsBackupPath("ws-deleted")), { recursive: true });
+    writeFileSync(workspaceSettingsBackupPath("ws-deleted"), "", { mode: 0o600, flag: "wx" });
+    const db = openZerosDb();
+    db.exec("CREATE TEMP TABLE workspace_records (id TEXT); INSERT INTO workspace_records VALUES ('ws-deleted')");
+    const deleteRecord = () => db.prepare("DELETE FROM workspace_records WHERE id = 'ws-deleted'").run();
+    db.exec("CREATE TEMP TRIGGER fail_settings_delete BEFORE DELETE ON workspace_settings BEGIN SELECT RAISE(ABORT, 'database is busy'); END");
+
+    expect(() => deleteWorkspaceWithSettings("ws-deleted", deleteRecord)).toThrow("database is busy");
+    expect(db.prepare("SELECT id FROM workspace_records").all()).toEqual([{ id: "ws-deleted" }]);
+    expect(readSettingsLayer(ref).doc).toEqual({ design: { directory: "designs" } });
+    expect(existsSync(workspaceSettingsBackupPath("ws-deleted"))).toBe(true);
+
+    db.exec("DROP TRIGGER fail_settings_delete");
+    deleteWorkspaceWithSettings("ws-deleted", deleteRecord);
+    expect(db.prepare("SELECT id FROM workspace_records").all()).toEqual([]);
+    expect(readSettingsLayer(ref).exists).toBe(false);
+    expect(existsSync(workspaceSettingsBackupPath("ws-deleted"))).toBe(false);
   });
 });

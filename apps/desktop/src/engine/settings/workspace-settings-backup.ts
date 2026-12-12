@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
+import { openZerosDb } from "../db/database";
 import { zerosDataDir } from "../db/paths";
 import { readSettingsFileText, repoLocalSettingsPath, writeSettingsFileRaw } from "./files";
 import { ensureLocalSettingsIgnored, personalWorkspaceRoot, workspaceSettingsPath } from "./personal-repo";
@@ -69,12 +70,15 @@ export function removeWorkspaceSettingsBackup(workspaceId: string): void {
   rmSync(workspaceSettingsBackupPath(workspaceId), { force: true });
 }
 
-/** A permanently deleted workspace takes its stored overrides and its file backup with it. */
-export function removeWorkspaceSettings(workspaceId: string): void {
-  removeWorkspaceSettingsBackup(workspaceId);
-  try {
+/**
+ * A permanently deleted workspace takes its stored overrides and its file backup with it. `deleteRow` removes the
+ * workspace record in the same transaction as its settings rows (no foreign key ties them), so a failed delete leaves
+ * both, and the workspace can be deleted again. The file backup is removed after the commit.
+ */
+export function deleteWorkspaceWithSettings(workspaceId: string, deleteRow: () => void): void {
+  openZerosDb().transaction(() => {
+    deleteRow();
     deleteWorkspaceSettings(workspaceId);
-  } catch (error) {
-    console.warn("[Zeros] could not remove a deleted workspace's settings:", error instanceof Error ? error.message : String(error));
-  }
+  })();
+  removeWorkspaceSettingsBackup(workspaceId);
 }
