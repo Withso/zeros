@@ -7,7 +7,7 @@ import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailable
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import type { SessionToolInventoryEntry, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { providerBindingForResume } from "@zeros/protocol/identities";
-import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
+import { CLAUDE_MID_RUN_CONTEXT_REFRESH_MS, mapClaudeContextUsage } from "@zeros/protocol/context-usage";
 import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
@@ -66,6 +66,7 @@ interface Process {
   skills?: Set<string>; commandRevision?: number;
   /** The auto-compact window this query's flag layer holds; absent = none. */
   autoCompactWindow?: number;
+  contextReadAt?: number;
 }
 interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean }
 interface Receipt extends Deferred<SteerOutcome> { timer?: ReturnType<typeof setTimeout> }
@@ -544,6 +545,8 @@ export class ClaudeDriver implements Driver {
           this.resumed = true;
           this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "provider_binding_update", providerBinding: providerBindingForResume("claude", this.nativeSessionId!) } });
         }
+        // Long runs move the gauge between replies too. Child agents do not.
+        if (accepted && root && frame.type === "assistant" && !this.stopping) this.emitContextUsage(process, true);
         if (!isResult) continue;
         // Like Local, refresh after every accepted settled root run, including
         // turnless compaction/continuations. A control read never holds a turn.
@@ -641,16 +644,18 @@ export class ClaudeDriver implements Driver {
     }
   }
 
-  private emitContextUsage(process: Process): void {
+  private emitContextUsage(process: Process, midRun = false): void {
     if (this.disposed || this.process !== process || this.contextUsageModelControl?.process === process ||
         !process.query.getContextUsage) return;
+    // A mid-run refresh never queues behind or overlaps another read.
+    if (midRun && (process.contextRead || Date.now() - (process.contextReadAt ?? 0) < CLAUDE_MID_RUN_CONTEXT_REFRESH_MS)) return;
     const revision = ++this.contextUsageRevision;
     // One SDK control per query at a time. New results invalidate the old
     // reading and coalesce into one follow-up when it settles. A stuck SDK
     // promise cannot accumulate controls or prevent turns/disposal completing.
     if (process.contextRead) return;
     const pending: NonNullable<Process["contextRead"]> = { revision, expired: false };
-    process.contextRead = pending;
+    process.contextRead = pending; process.contextReadAt = Date.now();
     pending.timer = setTimeout(() => { pending.expired = true; pending.timer = undefined; }, 5_000);
     pending.timer.unref?.();
     void (async () => {
