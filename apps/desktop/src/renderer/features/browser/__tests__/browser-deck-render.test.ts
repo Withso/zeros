@@ -165,6 +165,49 @@ describe("browser deck", () => {
     });
   });
 
+  it("places the live page again once its card stops sliding", async () => {
+    const { publishBrowserSessionActivity } = await import(
+      "../browser-session-activity-store"
+    );
+    const page = agentPage();
+    publishBrowserSessionActivity(page);
+    await renderDeck();
+    await runFrames();
+    const before = attachCalls(page.browserSessionId).length;
+    expect(before).toBeGreaterThan(0);
+
+    // Brought to the front, the card slides into place without resizing.
+    const card = host.querySelector<HTMLElement>(
+      '[data-testid="browser-deck-agent-card"]',
+    )!;
+    await act(async () => {
+      card.dispatchEvent(new Event("transitionend", { bubbles: true }));
+    });
+    await runFrames();
+    expect(attachCalls(page.browserSessionId).length).toBe(before + 1);
+  });
+
+  it("attaches no agent page while Home covers the retained chat column", async () => {
+    const { publishBrowserSessionActivity } = await import(
+      "../browser-session-activity-store"
+    );
+    const { useWorkspaceStore } = await import("../../../state/store");
+    useWorkspaceStore.setState({ activePage: "dashboard" });
+    const page = agentPage();
+    publishBrowserSessionActivity(page);
+    await renderDeck();
+    await runFrames();
+
+    expect(host.querySelector('[data-testid="browser-deck-agent-card"]')).toBeNull();
+    expect(attachCalls(page.browserSessionId)).toHaveLength(0);
+
+    await act(async () => {
+      useWorkspaceStore.setState({ activePage: "workspace" });
+    });
+    await runFrames();
+    expect(attachCalls(page.browserSessionId).length).toBeGreaterThan(0);
+  });
+
   it("rings a waiting agent in yellow and points to the chat", async () => {
     const { publishBrowserSessionActivity } = await import(
       "../browser-session-activity-store"

@@ -260,6 +260,12 @@ function useDeckAgentCards(workbenchCollapsed: boolean): {
   hide: (browserSessionId: string) => void;
 } {
   const activities = useBrowserSessionActivities();
+  // The chat column stays mounted, invisible, behind Home and Settings, but a
+  // native page ignores CSS visibility: agent cards join only while the
+  // workspace is on screen.
+  const workspaceShown = useWorkspaceStore(
+    (state) => state.activePage === "workspace",
+  );
   const visibleConversation = useWorkspaceStore((state) => {
     if (workbenchCollapsed || state.activePage !== "workspace") return null;
     const scoped = state.workbenchByScope[workbenchScopeKey(state)];
@@ -354,30 +360,29 @@ function useDeckAgentCards(workbenchCollapsed: boolean): {
     return () => window.clearTimeout(timer);
   }, [done]);
 
-  const cards = useMemo(
-    () =>
-      activities.flatMap((activity) => {
-        const state = browserDeckAgentState(
-          activity,
-          done.has(activity.browserSessionId),
-        );
-        return browserDeckAgentJoins({
-          state,
-          tabVisible: activity.conversationId === visibleConversation,
-          hidden: hidden.has(activity.browserSessionId),
-        }) && state
-          ? [
-              {
-                kind: "agent" as const,
-                key: agentKey(activity.browserSessionId),
-                activity,
-                state,
-              },
-            ]
-          : [];
-      }),
-    [activities, done, hidden, visibleConversation],
-  );
+  const cards = useMemo(() => {
+    if (!workspaceShown) return [];
+    return activities.flatMap((activity) => {
+      const state = browserDeckAgentState(
+        activity,
+        done.has(activity.browserSessionId),
+      );
+      return browserDeckAgentJoins({
+        state,
+        tabVisible: activity.conversationId === visibleConversation,
+        hidden: hidden.has(activity.browserSessionId),
+      }) && state
+        ? [
+            {
+              kind: "agent" as const,
+              key: agentKey(activity.browserSessionId),
+              activity,
+              state,
+            },
+          ]
+        : [];
+    });
+  }, [activities, done, hidden, visibleConversation, workspaceShown]);
   const hide = useCallback(
     (browserSessionId: string) =>
       setHidden((current) => new Set(current).add(browserSessionId)),
@@ -616,6 +621,7 @@ export function BrowserFloatStack({
       ref={overlayRef}
       className="z-chrome pointer-events-none absolute inset-0"
       data-testid="browser-float-stack"
+      data-browser-deck-area=""
     >
       <div
         ref={deckRef}

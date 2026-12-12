@@ -60,7 +60,7 @@ function useOverlayCover(
       return host
         ? nativeBrowserOverlayCoversSurface(
             document,
-            host.getBoundingClientRect(),
+            () => host.getBoundingClientRect(),
             { width: window.innerWidth, height: window.innerHeight },
           )
         : false;
@@ -159,14 +159,29 @@ function useDeckNativeSurface(input: {
           .catch(() => undefined);
       });
     };
+    // The card moves without resizing: it slides forward when brought to the
+    // front, and the chat column it sits in narrows or widens. Measure again
+    // once the slide ends and whenever the deck's area changes, or the native
+    // page stays where the card was.
+    const card = host.parentElement;
+    const area = host.closest<HTMLElement>("[data-browser-deck-area]");
+    // Only the card's own slide: its bar's fading buttons end transitions too.
+    const settled = (event: Event) => {
+      if (event.target === card) attach();
+    };
     const observer = new ResizeObserver(attach);
     observer.observe(host);
+    if (area) observer.observe(area);
+    card?.addEventListener("transitionend", settled);
+    card?.addEventListener("transitioncancel", settled);
     window.addEventListener("resize", attach);
     attach();
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
       observer.disconnect();
+      card?.removeEventListener("transitionend", settled);
+      card?.removeEventListener("transitioncancel", settled);
       window.removeEventListener("resize", attach);
       void commands
         .enqueue(() =>

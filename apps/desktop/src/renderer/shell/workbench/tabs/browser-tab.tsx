@@ -450,7 +450,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       return host
         ? nativeBrowserOverlayCoversSurface(
             document,
-            host.getBoundingClientRect(),
+            () => host.getBoundingClientRect(),
             { width: window.innerWidth, height: window.innerHeight },
           )
         : false;

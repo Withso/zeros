@@ -34,12 +34,16 @@ export function nativeBrowserOverlayCoversSurface(
       getBoundingClientRect(): NativeBrowserOverlayRect;
     }>;
   },
-  surface: NativeBrowserOverlayRect,
+  /** A getter measures the page only once an overlay is open, so the
+   * observers calling this on every style change force no layout. */
+  surface: NativeBrowserOverlayRect | (() => NativeBrowserOverlayRect),
   viewport: { width: number; height: number },
 ): boolean {
   const overlays = root.querySelectorAll(
     NATIVE_BROWSER_BLOCKING_OVERLAY_SELECTOR,
   );
+  if (overlays.length === 0) return false;
+  const page = typeof surface === "function" ? surface() : surface;
   for (let index = 0; index < overlays.length; index += 1) {
     const rect = overlays[index]!.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return true;
@@ -53,10 +57,10 @@ export function nativeBrowserOverlayCoversSurface(
     }
     const margin = NATIVE_BROWSER_OVERLAY_COVER_MARGIN_PX;
     if (
-      rect.left - margin < surface.right &&
-      rect.right + margin > surface.left &&
-      rect.top - margin < surface.bottom &&
-      rect.bottom + margin > surface.top
+      rect.left - margin < page.right &&
+      rect.right + margin > page.left &&
+      rect.top - margin < page.bottom &&
+      rect.bottom + margin > page.top
     ) {
       return true;
     }

@@ -182,4 +182,20 @@ describe("native browser overlay coverage (14A)", () => {
       ),
     ).toBe(true);
   });
+
+  it("measures the page only once an overlay is open", () => {
+    const measure = vi.fn(() => page);
+    expect(nativeBrowserOverlayCoversSurface(root(), measure, viewport)).toBe(
+      false,
+    );
+    expect(measure).not.toHaveBeenCalled();
+    expect(
+      nativeBrowserOverlayCoversSurface(
+        root(rect(300, 100, 200, 160)),
+        measure,
+        viewport,
+      ),
+    ).toBe(true);
+    expect(measure).toHaveBeenCalledTimes(1);
+  });
 });
