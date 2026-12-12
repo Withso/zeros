@@ -246,6 +246,91 @@ describe("BrowserStartPage", () => {
     expect(onOpen).toHaveBeenCalledWith("http://localhost:6006");
   });
 
+  it("keeps keyboard focus on a row when the focused server leaves or changes group", async () => {
+    const scope = freshScope();
+    fixture.invoke.mockResolvedValue({ root: scope, servers: [server(scope, 3000), server(scope, 5173), server(scope, 6006)] });
+    await localDevServers.refresh(scope, { force: true });
+    const view = mount(page(scope));
+    const rowLabels = () =>
+      [...view.querySelectorAll<HTMLButtonElement>("[data-server-row]")].map((row) => row.getAttribute("aria-label"));
+    view.querySelector<HTMLButtonElement>('[aria-label="Open localhost:5173, Running"]')!.focus();
+
+    // It stops: focus follows it into the Stopped group.
+    fixture.invoke.mockResolvedValue({ root: scope, servers: [server(scope, 3000), server(scope, 6006)] });
+    await act(() => localDevServers.refresh(scope, { force: true }));
+    expect(rowLabels()).toContain("Open localhost:5173, Stopped");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Open localhost:5173, Stopped");
+
+    // Hidden stopped rows: focus moves to the row that took its place.
+    view.querySelector<HTMLButtonElement>('[aria-label="Open localhost:3000, Running"]')!.focus();
+    localDevServers.setFilter("online");
+    fixture.invoke.mockResolvedValue({ root: scope, servers: [server(scope, 6006)] });
+    await act(() => localDevServers.refresh(scope, { force: true }));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Open localhost:6006, Running");
+
+    // Nothing left to focus: the list keeps focus, and ↓ reaches the next row.
+    fixture.invoke.mockResolvedValue({ root: scope, servers: [] });
+    await act(() => localDevServers.refresh(scope, { force: true }));
+    expect(view.textContent).toContain("No servers running");
+    const list = document.activeElement as HTMLElement;
+    expect(list).not.toBe(document.body);
+    expect(view.contains(list)).toBe(true);
+    fixture.invoke.mockResolvedValue({ root: scope, servers: [server(scope, 8080)] });
+    await act(() => localDevServers.refresh(scope, { force: true }));
+    act(() => list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Open localhost:8080, Running");
+  });
+
+  it("never pulls focus back after the person moves it away", async () => {
+    const scope = freshScope();
+    fixture.invoke.mockResolvedValue({ root: scope, servers: [server(scope, 3000), server(scope, 5173)] });
+    await localDevServers.refresh(scope, { force: true });
+    const view = mount(page(scope));
+    const outside = document.createElement("input");
+    document.body.append(outside);
+    view.querySelector<HTMLButtonElement>("[data-server-row]")!.focus();
+    act(() => (document.activeElement as HTMLElement).blur());
+    await flush();
+    fixture.invoke.mockResolvedValue({ root: scope, servers: [server(scope, 5173)] });
+    await act(() => localDevServers.refresh(scope, { force: true }));
+    expect(document.activeElement).toBe(document.body);
+    outside.remove();
+  });
+
+  it("returns focus to the list when the failure card closes", async () => {
+    const scope = freshScope();
+    fixture.invoke.mockResolvedValueOnce({ root: scope, servers: [server(scope, 5173)] });
+    await localDevServers.refresh(scope, { force: true });
+    fixture.invoke.mockRejectedValue(new Error("probe failed"));
+    await localDevServers.refresh(scope, { force: true });
+    const view = mount(page(scope));
+    const close = view.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]')!;
+    close.focus();
+    act(() => close.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(view.querySelector('[data-slot="browser-bottom-card"]')).toBeNull();
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Open localhost:5173, Unknown");
+  });
+
+  it("keeps Check again focusable while a check runs", async () => {
+    const scope = freshScope();
+    fixture.invoke.mockResolvedValue({ root: scope, servers: [server(scope, 5173)] });
+    await localDevServers.refresh(scope, { force: true });
+    const view = mount(page(scope));
+    let finish: (value: unknown) => void = () => {};
+    fixture.invoke.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const check = view.querySelector<HTMLButtonElement>('[aria-label="Check again"]')!;
+    check.focus();
+    act(() => check.click());
+    expect(check.disabled).toBe(false);
+    expect(check.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(check);
+    // A second press while busy starts nothing new.
+    act(() => check.click());
+    expect(fixture.invoke).toHaveBeenCalledTimes(2);
+    await act(async () => finish({ root: scope, servers: [server(scope, 5173)] }));
+    expect(check.getAttribute("aria-disabled")).toBeNull();
+  });
+
   it("uses the icon a tab already confirmed for the server's origin", async () => {
     const scope = freshScope();
     fixture.invoke.mockResolvedValue({ root: scope, servers: [server(scope, 5173)] });

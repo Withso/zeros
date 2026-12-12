@@ -1,4 +1,14 @@
-import { useCallback, useId, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Eye, Globe, History, MoreHorizontal, RotateCw } from "lucide-react";
 
 import {
@@ -144,13 +154,16 @@ function StartPageColumn({
   intro,
   children,
   footer,
+  focus,
 }: {
   intro: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
+  /** Watches focus across the column and its bottom card. */
+  focus?: StartPageFocusHandlers;
 }) {
   return (
-    <>
+    <div className="contents" {...focus}>
       <div className="absolute inset-0 overflow-y-auto px-6 pt-12 pb-6">
         <div className="mx-auto flex w-full max-w-130 flex-col gap-5">
           {intro}
@@ -160,7 +173,7 @@ function StartPageColumn({
         </div>
       </div>
       {footer ? <BrowserBottomCardLayer>{footer}</BrowserBottomCardLayer> : null}
-    </>
+    </div>
   );
 }
 
@@ -192,21 +205,96 @@ export function localRowFolder(row: LocalDevServerRow, root: string | null): str
 
 const ROW_SELECTOR = "[data-server-row]";
 
-/** ↑/↓ (and Home/End) move between every row of both lists. */
+/** ↑/↓ (and Home/End) move between every row of both lists. From the list
+ * itself (where focus stays after its rows went away) ↓ and Home enter at the
+ * top, ↑ and End at the bottom. */
 function moveRowFocus(event: KeyboardEvent<HTMLElement>) {
   const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
   if (!keys.includes(event.key)) return;
   const rows = [...event.currentTarget.querySelectorAll<HTMLElement>(ROW_SELECTOR)];
+  if (rows.length === 0) return;
+  const fromList = document.activeElement === event.currentTarget;
   const index = rows.findIndex((row) => row === document.activeElement);
-  if (index < 0) return;
+  if (index < 0 && !fromList) return;
   event.preventDefault();
   const next =
-    event.key === "Home"
+    event.key === "Home" || (fromList && event.key === "ArrowDown")
       ? 0
-      : event.key === "End"
+      : event.key === "End" || fromList
         ? rows.length - 1
         : Math.min(rows.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)));
   rows[next]?.focus();
+}
+
+interface StartPageFocusHandlers {
+  onFocus: (event: FocusEvent<HTMLElement>) => void;
+  onBlur: (event: FocusEvent<HTMLElement>) => void;
+}
+
+interface FocusedInPage {
+  element: HTMLElement;
+  /** Set when the element is a server row. */
+  url?: string;
+  index: number;
+}
+
+/** Polls rebuild the lists under the person's focus: a server that stops moves
+ * to the Stopped group (a new element), one that is hidden or cleared goes
+ * away, and the failure card unmounts when it closes or a check succeeds.
+ * When the focused element leaves the page this way, focus moves to the same
+ * server's row, else the row that took its place, else the list itself, so it
+ * never falls to the document. Focus the person moved elsewhere stays there. */
+function useKeepStartPageFocus(list: RefObject<HTMLElement | null>): StartPageFocusHandlers {
+  const focused = useRef<FocusedInPage | null>(null);
+  const onFocus = useCallback(
+    (event: FocusEvent<HTMLElement>) => {
+      const element = event.target as HTMLElement;
+      // A menu portalled out of the page restores its own trigger's focus.
+      if (!event.currentTarget.contains(element)) {
+        focused.current = null;
+        return;
+      }
+      const rows = list.current ? [...list.current.querySelectorAll<HTMLElement>(ROW_SELECTOR)] : [];
+      const index = rows.indexOf(element);
+      focused.current = { element, url: index >= 0 ? element.dataset.serverUrl : undefined, index: Math.max(0, index) };
+    },
+    [list],
+  );
+  const onBlur = useCallback((event: FocusEvent<HTMLElement>) => {
+    const element = event.target as HTMLElement;
+    // Removal can blur too; only a blur that leaves the element in place and
+    // focusable means the person moved on.
+    queueMicrotask(() => {
+      if (focused.current?.element === element && element.isConnected && !(element as HTMLButtonElement).disabled)
+        focused.current = null;
+    });
+  }, []);
+  useLayoutEffect(() => {
+    const last = focused.current;
+    if (!last) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) {
+      if (active !== focused.current?.element) focused.current = null;
+      return;
+    }
+    if (last.element.isConnected) {
+      // A busy button that dropped focus gets it back once it is enabled.
+      if (!(last.element as HTMLButtonElement).disabled) last.element.focus();
+      return;
+    }
+    const root = list.current;
+    if (!root) {
+      focused.current = null;
+      return;
+    }
+    const rows = [...root.querySelectorAll<HTMLElement>(ROW_SELECTOR)];
+    const next =
+      (last.url ? rows.find((row) => row.dataset.serverUrl === last.url) : undefined) ??
+      rows[Math.min(last.index, rows.length - 1)] ??
+      root;
+    next.focus();
+  });
+  return { onFocus, onBlur };
 }
 
 function ServerRow({
@@ -232,6 +320,7 @@ function ServerRow({
       <ListRow
         variant="card"
         data-server-row=""
+        data-server-url={row.url}
         className="group"
         aria-label={`Open ${title}${opensNewTab ? " in a new tab" : ""}, ${status.label}`}
         onClick={() => onOpen(row.url)}
@@ -297,10 +386,18 @@ function LocalServers({ scope, active, onOpen, agent }: BrowserStartPageProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dismissedError, setDismissedError] = useState<Error | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const retryingRef = useRef(false);
   const retry = useCallback(() => {
+    if (retryingRef.current) return;
+    retryingRef.current = true;
     setRetrying(true);
-    void checkNow().finally(() => setRetrying(false));
+    void checkNow().finally(() => {
+      retryingRef.current = false;
+      setRetrying(false);
+    });
   }, [checkNow]);
+  const listRef = useRef<HTMLDivElement>(null);
+  const keepFocus = useKeepStartPageFocus(listRef);
   const intro = <StartPageIntro agent={agent} />;
 
   if (!available) {
@@ -347,6 +444,7 @@ function LocalServers({ scope, active, onOpen, agent }: BrowserStartPageProps) {
   return (
     <StartPageColumn
       intro={intro}
+      focus={keepFocus}
       footer={
         error ? (
           <BrowserBottomCard
@@ -359,7 +457,7 @@ function LocalServers({ scope, active, onOpen, agent }: BrowserStartPageProps) {
         ) : null
       }
     >
-      <div className="flex flex-col gap-5" onKeyDown={moveRowFocus}>
+      <div ref={listRef} tabIndex={-1} className="flex flex-col gap-5 outline-none" onKeyDown={moveRowFocus}>
         <section aria-labelledby={headingId} className="flex flex-col gap-2">
           <SectionHeading
             id={headingId}
@@ -372,7 +470,9 @@ function LocalServers({ scope, active, onOpen, agent }: BrowserStartPageProps) {
                     <IconButton
                       size="compact"
                       label="Check again"
-                      disabled={retrying}
+                      // aria-disabled, not disabled: a disabled button drops
+                      // keyboard focus. A press while busy does nothing.
+                      aria-disabled={retrying || undefined}
                       onClick={retry}
                     >
                       <RotateCw />
