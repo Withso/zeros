@@ -52,6 +52,7 @@ import { openExternalUrl } from "./open-url";
 import type { GatewayBackend } from "../mcp-registry";
 import type { McpSchemaDialect } from "./capability";
 import { re2CompatibleTools } from "./re2-schema";
+import { reportedServerIcons, type McpServerIcon } from "./server-icons";
 
 type BackendTransport = StreamableHTTPClientTransport | SSEClientTransport;
 
@@ -104,6 +105,8 @@ export interface GatewayBackendStatus {
   /** ALL tool names the backend exposes (pre-filter), for the allowlist UI. */
   tools?: string[];
   detail?: string;
+  /** Icons the backend reported when it connected (`serverInfo.icons`). */
+  icons?: McpServerIcon[];
 }
 
 export class McpGateway {
@@ -456,12 +459,14 @@ export class McpGateway {
         catalog.tools = tools;
         catalogs.set(b.name, catalog);
         const enabled = tools.filter((t) => !b.disabledTools?.includes(t.name));
+        const icons = reportedServerIcons(client.getServerVersion());
         statuses.push({
           name: b.name,
           url: b.url,
           state: "connected",
           toolCount: enabled.length,
           tools: allNames,
+          ...(icons ? { icons } : {}),
         });
       } catch (err) {
         this.connectingClients.delete(client);
@@ -558,6 +563,7 @@ export class McpGateway {
             name: status.name, url: status.url, state: "connected",
             toolCount: names.filter((name) => !catalog.backend.disabledTools?.includes(name)).length,
             tools: names,
+            ...(status.icons ? { icons: status.icons } : {}),
           } : status);
           this.publishCatalog();
         } catch (error) {

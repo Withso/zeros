@@ -7,6 +7,7 @@ import { CatalogClient } from "./list-tools";
 import { safeAuthFetch } from "./safe-fetch";
 import { isLoopbackHost } from "./oauth-url";
 import { mcpCredentialKey } from "./credential-key";
+import { reportedServerIcons, type McpServerIcon } from "./server-icons";
 import type { OAuthVault } from "./oauth-provider";
 import type { McpGatewaySecretChanges } from "../../settings/mcp-configuration";
 
@@ -16,6 +17,8 @@ export interface McpProbeResult {
   toolCount?: number;
   /** Complete discovered names, before any configured tool restrictions. */
   tools?: string[];
+  /** Icons the server reported when it connected (`serverInfo.icons`). */
+  icons?: McpServerIcon[];
 }
 
 /** A draft probe never launches commands, opens a browser, registers a client,
@@ -60,7 +63,8 @@ export async function probeMcpServer(raw: unknown, changes: McpGatewaySecretChan
     stages.push({ stage: "transport", status: "passed" }, { stage: "initialize", status: "passed" });
     const result = client.getServerCapabilities()?.tools ? await client.listTools(undefined, { signal: combined }) : { tools: [] };
     stages.push({ stage: "tools", status: "passed" });
-    return { status: "connected", stages, toolCount: result.tools.length, tools: result.tools.map(tool => tool.name) };
+    const icons = reportedServerIcons(client.getServerVersion());
+    return { status: "connected", stages, toolCount: result.tools.length, tools: result.tools.map(tool => tool.name), ...(icons ? { icons } : {}) };
   } catch (error) {
     const status = error instanceof UnauthorizedError || ((error instanceof StreamableHTTPError || error instanceof SseError) && error.code === 401) ? "needs-auth" : "failed";
     if (!stages.some(row => row.stage === "transport")) stages.push({ stage: "transport", status: reached ? "passed" : "failed" });

@@ -55,11 +55,11 @@ interface FakeBackend {
 
 /** A minimal real MCP backend over Streamable-HTTP (mirrors the gateway's own
  *  agent-facing server) that records the Authorization header it received. */
-async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, unknown> = { type: "object" }): Promise<FakeBackend> {
+async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, unknown> = { type: "object" }, icons?: { src: string }[]): Promise<FakeBackend> {
   const authHeaders: (string | undefined)[] = [];
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   const mkServer = () => {
-    const s = new Server({ name: "fake-backend", version: "1.0.0" }, { capabilities: { tools: {} } });
+    const s = new Server({ name: "fake-backend", version: "1.0.0", ...(icons ? { icons } : {}) }, { capabilities: { tools: {} } });
     s.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: toolNames.map((n) => ({ name: n, description: n, inputSchema })),
     }));
@@ -239,6 +239,17 @@ describe("McpGateway (networking)", () => {
     cleanups.push(() => agent.close());
     const { tools } = await agent.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(["be__a", "be__c"]); // b not exposed
+  });
+
+  it("reports the safe icons a connected backend advertises", async () => {
+    const backend = await makeFakeBackend(["a"], { type: "object" }, [{ src: "https://cdn.example.com/a.png" }, { src: "http://cdn.example.com/b.png" }]);
+    cleanups.push(backend.close);
+    const vault = new OAuthVault();
+    vault.setHeader(canonicalResourceUri(backend.url), { name: "Authorization", value: "x" });
+    const gw = new McpGateway({ port: await freePort(), callbackPort: await freePort(), vault, allowLoopback: true });
+    cleanups.push(() => gw.stop());
+    await gw.start([{ name: "be", url: backend.url, auth: "header", headerName: "Authorization", source: "user" }]);
+    expect(gw.getStatuses().find((s) => s.name === "be")?.icons).toEqual([{ src: "https://cdn.example.com/a.png" }]);
   });
 
   it("reaches a loopback backend only when that backend allows it", async () => {
