@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { developmentContainers } from "../db/local-development-paths.cjs";
@@ -121,18 +121,44 @@ const DESKTOP_ROOT_VARIABLES = [
   "ZEROS_DESIGN_WORKSPACES_DIR", "ZEROS_LOG_DIR", "ZEROS_SECRETS_FILE", "ZEROS_SHARED_SECRETS_DIR",
 ] as const;
 
+/** Per-instance Local and Dev profiles live beside the base profiles in app
+ * data (electron/storage-identity.ts enumerates them the same way). */
+const PROFILE_SIBLING = /^(?:com\.zeros|zeros)(?:[.-]|$)/i;
+
+export type DesktopRootsInput = {
+  cwd?: string;
+  profileRoots?: readonly string[];
+  appData?: string;
+};
+
 /**
  * The roots this process would use as a desktop, captured before the host
- * replaces the environment: effective engine roots (overrides included), the
- * raw override variables, and every real profile root.
+ * replaces the environment: effective engine roots (overrides included, a
+ * relative one resolved the way the engine resolves it, against the working
+ * folder), the raw override variables, every real profile root and every
+ * per-instance sibling profile that exists in app data.
  */
-export function captureDesktopRoots(env: Record<string, string | undefined> = process.env): string[] {
+export function captureDesktopRoots(env: Record<string, string | undefined> = process.env, input: DesktopRootsInput = {}): string[] {
+  const cwd = input.cwd ?? process.cwd();
+  const real = input.profileRoots && input.appData !== undefined
+    ? { profileRoots: input.profileRoots, appData: input.appData }
+    : realProfileRoots();
   const roots: Array<string | null | undefined> = [
     zerosDataDir(), zerosDbPath(), zerosStateRoot(), zerosWorkspacesRoot(), zerosDesignWorkspacesRoot(), zerosLocalLogDir(),
-    ...realProfileRoots().profileRoots,
+    ...real.profileRoots,
   ];
   for (const name of DESKTOP_ROOT_VARIABLES) roots.push(env[name], process.env[name]);
-  return [...new Set(roots.filter((root): root is string => typeof root === "string" && root.trim() !== "" && path.isAbsolute(root.trim())).map(root => root.trim()))];
+  let siblings: string[] = [];
+  try {
+    siblings = readdirSync(real.appData).filter(name => PROFILE_SIBLING.test(name)).map(name => path.join(real.appData, name));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      throw new HostProfileError(`The app-data folder ${real.appData} could not be read (${(error as Error).message}).`);
+  }
+  roots.push(...siblings);
+  return [...new Set(roots
+    .filter((root): root is string => typeof root === "string" && root.trim() !== "")
+    .map(root => path.resolve(cwd, root.trim())))];
 }
 
 /** A host root must not be, contain or sit inside any desktop root, compared

@@ -8,7 +8,7 @@ import { backupBeforeMigrations } from "../../db/migration-backup";
 import { latestSchemaVersion, MIGRATIONS } from "../../db/migrations";
 import { zerosDataDir, zerosDbPath, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../../db/paths";
 import { userSettingsDir } from "../../settings/files";
-import { applyHostProfile, assertHostProfileIsolated, assertHostProfilePathsSafe, HostProfileError, hostProfileEnv, hostProfileLayout } from "../profile";
+import { applyHostProfile, assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, captureDesktopRoots, HostProfileError, hostProfileEnv, hostProfileLayout } from "../profile";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { openHostProfile } from "../start";
 
@@ -403,6 +403,43 @@ describe("opening a host profile", () => {
     expect(() => openHostProfile({ root })).toThrow(/overlaps a desktop root/);
     expect(fs.readFileSync(file, "utf8")).toBe("desktop");
     expect(fs.existsSync(root)).toBe(false);
+  });
+
+  it("resolves a relative desktop override against the working folder before refusing", () => {
+    const base = temp();
+    const root = path.join(base, "profile");
+    const file = existingDatabase(root, "CREATE TABLE chats (id TEXT); INSERT INTO chats VALUES ('desktop')");
+    const before = fs.readFileSync(file);
+    process.env.ZEROS_WORKSPACES_DIR = path.join("profile", "workspaces");
+    expect(() => openHostProfile({ root }, { desktop: { cwd: base, profileRoots: [], appData: path.join(base, "no-app-data") } }))
+      .toThrow(/overlaps a desktop root/);
+    expect(fs.readFileSync(file)).toEqual(before);
+    expect(fs.existsSync(path.join(root, "runtime"))).toBe(false);
+  });
+
+  it("refuses a profile inside where a linked per-instance desktop sibling really lives", () => {
+    const base = temp();
+    const appData = path.join(base, "app-data");
+    const external = path.join(base, "external");
+    const file = path.join(external, "zeros.db");
+    fs.mkdirSync(appData, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(external, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, "sibling");
+    fs.symlinkSync(external, path.join(appData, "com.zeros.local.feature-x"));
+    const root = path.join(external, "host");
+    expect(() => openHostProfile({ root }, { desktop: { cwd: base, profileRoots: [], appData } }))
+      .toThrow(/overlaps a desktop root/);
+    expect(fs.readFileSync(file, "utf8")).toBe("sibling");
+    expect(fs.existsSync(root)).toBe(false);
+  });
+
+  it("accepts a profile when no desktop root or sibling overlaps it", () => {
+    const base = temp();
+    const appData = path.join(base, "app-data");
+    fs.mkdirSync(path.join(appData, "com.zeros.local.other"), { recursive: true, mode: 0o700 });
+    const roots = captureDesktopRoots({}, { cwd: base, profileRoots: [], appData });
+    expect(roots).toContain(path.join(appData, "com.zeros.local.other"));
+    expect(() => assertNoDesktopOverlap(hostProfileLayout(path.join(base, "host")), roots)).not.toThrow();
   });
 
   it("refuses to share a process whose database is already open", () => {

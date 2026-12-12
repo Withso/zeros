@@ -16,6 +16,7 @@ import {
   hostProfileLayout,
   hostProfileOwnedDirs,
   type HostProfileLayout,
+  type DesktopRootsInput,
 } from "./profile";
 
 export interface OpenHostProfile {
@@ -32,6 +33,7 @@ type OpenHostProfileDeps = {
   isolation?: Parameters<typeof assertHostProfileIsolated>[1];
   openDb?: typeof openZerosDb;
   closeDb?: () => void;
+  desktop?: DesktopRootsInput;
 };
 
 /** Every root the engine will actually use must be the profile's own. */
@@ -60,7 +62,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
   const layout = hostProfileLayout(canonicalHostPath(hostProfileLayout(root).root));
   const env = deps.env ?? process.env;
   assertHostProfileIsolated(layout, deps.isolation);
-  assertNoDesktopOverlap(layout, captureDesktopRoots(env));
+  assertNoDesktopOverlap(layout, captureDesktopRoots(env, deps.desktop));
   assertHostProfilePathsSafe(layout);
   const ownership = acquireHostProfileLock(layout);
   const previous = Object.keys(hostProfileEnv(layout)).map(name => [name, env[name]] as const);
