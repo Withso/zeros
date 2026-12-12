@@ -675,6 +675,15 @@ export function useAnnotateSession({
       if (!annotatingRef.current) return;
       const pageKeyNow = annotatePageKey(optionsRef.current.pageUrl);
       if (!pageKeyNow) return;
+      // A full note takes no more; checked before anything is kept for the
+      // region, so its media never pushes out a picture the note holds.
+      const current = noteRef.current;
+      if (
+        current &&
+        current.baseItems.length + pickItemsRef.current.length >= ANNOTATE_NOTE_ITEMS_MAX
+      ) {
+        return;
+      }
       const item: AnnotateRegionItem = {
         kind: "region",
         id: annotateId("region"),
@@ -689,13 +698,7 @@ export function useAnnotateSession({
       ]);
       setActiveRegionId(item.id);
       setRegionCapturing(item.id, true);
-      const current = noteRef.current;
       if (current) {
-        if (current.baseItems.length + pickItemsRef.current.length >= ANNOTATE_NOTE_ITEMS_MAX) {
-          commitRegions(regionsRef.current.filter((region) => region.id !== item.id));
-          forgetRegionMedia(item.id);
-          return;
-        }
         if (!current.open) openAfterCaptureRef.current.add(item.id);
         commitNote({ ...current, baseItems: [...current.baseItems, item] });
         editorRef.current?.insertItem(item.id);
