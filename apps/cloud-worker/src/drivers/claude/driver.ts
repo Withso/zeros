@@ -7,7 +7,7 @@ import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionH
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
-import { CLOUD_MACHINE_INSTRUCTIONS, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { driverTiming } from "../../agent-timings";
@@ -328,7 +328,7 @@ export class ClaudeDriver implements Driver {
         ...(session.onPermission ? { askWhenAutoModeCannotCheck: true } : {}),
       }),
       includePartialMessages: true, persistSession: true, settingSources: ["user", "project", "local"],
-      systemPrompt: { type: "preset", preset: "claude_code", append: CLOUD_MACHINE_INSTRUCTIONS },
+      systemPrompt: { type: "preset", preset: "claude_code", append: cloudAgentInstructions(session) },
       onUserDialog: (request, options) => process && this.process === process && !this.disposed
         ? this.dialog(process, request, options?.signal) : Promise.resolve({ behavior: "cancelled" }),
       onElicitation: async () => {

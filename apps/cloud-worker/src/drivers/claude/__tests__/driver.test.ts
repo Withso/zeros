@@ -140,7 +140,8 @@ it("reserves a new UUID and only resumes after that native process has started",
   const first = driver.prompt(text("first")); const query = queries[0]; await query.read();
   expect(query.args.options.sessionId).toBe(opened.nativeSessionId); expect(query.args.options).not.toHaveProperty("resume");
   const systemPrompt = { type: "preset", preset: "claude_code",
-    append: "This Zeros Cloud workspace runs Linux. Use apt-get for system packages." };
+    append: "This Zeros Cloud workspace runs Linux. Use apt-get for system packages. If the person syncs this workspace to their Mac, " +
+      "that folder is a read-only mirror of this checkout: edit files here, never in the synced folder." };
   expect(query.args.options.systemPrompt).toEqual(systemPrompt);
   query.push({ type: "system", subtype: "init", session_id: opened.nativeSessionId });
   query.push(result(undefined, { session_id: opened.nativeSessionId })); await first;
@@ -148,6 +149,13 @@ it("reserves a new UUID and only resumes after that native process has started",
   const resumed = queries[1]; await resumed.read(); expect(resumed.args.options.resume).toBe(opened.nativeSessionId);
   resumed.push(result(undefined, { session_id: opened.nativeSessionId })); await next;
   expect(resumed.args.options.systemPrompt).toEqual(systemPrompt);
+});
+
+it("appends the workspace instructions after the machine line", async () => {
+  const { driver, queries } = setup(); await driver.open({ ...input, instructions: "The target branch for this workspace is origin/dev." });
+  const turn = driver.prompt(text("ok")), query = queries[0], sent = await query.read();
+  query.push(result(sent.uuid)); await turn;
+  expect(query.args.options.systemPrompt).toMatchObject({ type: "preset", append: expect.stringMatching(/^This Zeros Cloud workspace runs Linux\.[^\n]*\n\nThe target branch for this workspace is origin\/dev\.$/) });
 });
 
 it("resolves the pinned SDK's platform executable without a PATH fallback", async () => {
