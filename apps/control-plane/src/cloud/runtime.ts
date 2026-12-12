@@ -72,21 +72,25 @@ const PROFILE = `export PATH="${CURRENT}/bin:$PATH"\n`;
 const WATCHDOG_SERVICE_PATH = "/etc/systemd/system/zeros-worker-watchdog.service";
 const WATCHDOG_TIMER_PATH = "/etc/systemd/system/zeros-worker-watchdog.timer";
 const WATCHDOG_STATE = "/run/zeros-worker-watchdog";
-/** Restarts a worker whose event loop stopped (apps/cloud-worker/src/heartbeat.ts). Root reads a file
- * the workspace user can write, so it is read bounded, parsed strictly and never written. Boat's resume
+/** Restarts a worker whose event loop stopped (apps/cloud-worker/src/heartbeat.ts). The heartbeat is the
+ * workspace user's file, so root reads it only as that user, bounded, and parses it strictly. Boat's resume
  * jumps the clocks, so a stall is counted in runs at least 20 s of uptime apart, never by the heartbeat's
  * age: a resumed worker beats within 10 s, long before a fourth run. State on tmpfs starts clean at boot. */
 const WATCHDOG_SCRIPT = [
-  `st=${WATCHDOG_STATE}; hb=/home/user/.local/share/zeros/cloud-worker/heartbeat;`,
+  `st=${WATCHDOG_STATE}; hb=/home/user/.local/share/zeros/cloud-worker/heartbeat/beat; lock=${RUNTIMES}/.install.lock;`,
   `reset() { rm -f "$st"; exit 0; };`,
+  // setpriv opens no PAM session, so it logs nothing each run; runuser is the fallback. Neither present: never kill.
+  `as_user() { u=$(id -u user) && g=$(id -g user) || return 1; case "$u.$g" in *[!0-9.]*|.*|*.) return 1;; esac;`
+  + ` if command -v setpriv >/dev/null; then timeout 5 setpriv --reuid="$u" --regid="$g" --clear-groups -- "$@";`
+  + ` elif command -v runuser >/dev/null; then timeout 5 runuser -u user -- "$@"; else return 1; fi; };`,
   // An older runtime never beats, and a starting or deliberately stopped worker is not the one that beat.
-  `[ "$(systemctl is-active zeros-worker.service 2>/dev/null)" = active ] || reset;`,
-  `main=$(systemctl show -p MainPID --value zeros-worker.service 2>/dev/null) || reset;`,
-  `case "$main" in ""|0|*[!0-9]*) reset;; esac;`,
-  `[ -f "$hb" ] || reset;`,
-  `beat=$(head -c 64 "$hb" 2>/dev/null) || reset;`,
-  `case "$beat" in "pid=$main seq="*) seq=\${beat#"pid=$main seq="};; *) reset;; esac;`,
-  `case "$seq" in ""|*[!0-9]*) reset;; esac;`,
+  `observe() { [ "$(systemctl is-active zeros-worker.service 2>/dev/null)" = active ] || return 1;`
+  + ` main=$(systemctl show -p MainPID --value zeros-worker.service 2>/dev/null) || return 1;`
+  + ` case "$main" in ""|0|*[!0-9]*) return 1;; esac;`
+  + ` beat=$(as_user head -c 64 -- "$hb" 2>/dev/null) || return 1;`
+  + ` case "$beat" in "pid=$main seq="*) seq=\${beat#"pid=$main seq="};; *) return 1;; esac;`
+  + ` case "$seq" in ""|*[!0-9]*) return 1;; esac; };`,
+  `observe || reset;`,
   `read -r up _ < /proc/uptime || exit 0; up=\${up%.*};`,
   `case "$up" in ""|*[!0-9]*) exit 0;; esac;`,
   `opid=; oseq=; runs=; last=; if [ -f "$st" ]; then read -r opid oseq runs last < "$st" || true; fi;`,
@@ -95,10 +99,14 @@ const WATCHDOG_SCRIPT = [
   `[ $((up - last)) -ge 20 ] || exit 0;`,
   `runs=$((runs + 1));`,
   `if [ "$runs" -lt 4 ]; then echo "$main $seq $runs $up" > "$st"; exit 0; fi;`,
-  `rm -f "$st";`,
-  // Restart=always restarts it; SIGKILL also ends a stopped process. The start limit still applies.
-  `systemctl kill --signal=SIGKILL zeros-worker.service || exit 1;`,
-  `echo "zeros-worker-watchdog: restarted stalled worker runs=$runs"`,
+  // Token delivery, installs and activation restart the unit holding the install lock, and a crash restarts it
+  // at any time: under the lock, the stalled process must still be the unit's main process with the same beat,
+  // and only that process is signalled. Restart=always restarts it; the start limit still applies.
+  `fire() { flock -n 9 || exit 0; pid=$main; old=$seq; observe || exit 0; [ "$main" = "$pid" ] && [ "$seq" = "$old" ] || exit 0;`
+  + ` [ -d "/proc/$pid" ] && [ "$(systemctl show -p MainPID --value zeros-worker.service 2>/dev/null)" = "$pid" ] || exit 0;`
+  + ` rm -f "$st"; kill -KILL "$pid" || exit 1; echo "zeros-worker-watchdog: restarted stalled worker runs=$runs"; };`,
+  `[ -f "$lock" ] || exit 0;`,
+  `fire 9< "$lock"`,
 ].join(" ");
 // systemd expands `$` and `%` in ExecStart; the script has no single quote or backslash.
 const systemdLiteral = (value: string) => value.replace(/[$%]/g, "$&$&");
@@ -166,6 +174,7 @@ export function installRuntimeCommand(runtime: { sha256: string; url: string; pu
     ] : [
       `if [ -e ${WATCHDOG_SERVICE_PATH} ] || [ -e ${WATCHDOG_TIMER_PATH} ]; then`,
       "  sudo -n systemctl disable --now zeros-worker-watchdog.timer >/dev/null 2>&1 || true",
+      "  sudo -n systemctl stop zeros-worker-watchdog.service >/dev/null 2>&1 || true",
       `  sudo -n rm -f ${WATCHDOG_TIMER_PATH} ${WATCHDOG_SERVICE_PATH} ${WATCHDOG_STATE}`,
       "  sudo -n systemctl daemon-reload",
       "fi",
