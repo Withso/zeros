@@ -83,6 +83,7 @@ import { ComputerUseController } from "./features/agent-control/computer-use-con
 import { SimulatorController } from "./features/simulators/simulator-controller";
 import { SimulatorAgentController } from "./features/simulators/simulator-agent-controller";
 import { BrowserSessionController } from "./features/browser/browser-session-controller";
+import { BrowserSessionNoticeController } from "./features/browser/browser-session-notices";
 import { KeepAwakeController } from "./features/settings/keep-awake-controller";
 import { BrowserAgentPictureInPicture } from "./features/browser/browser-agent-picture-in-picture";
 import { AppSidebar } from "./shell/app-sidebar";
@@ -761,6 +762,7 @@ function ShellRouter() {
         onRevealBrowser={revealWorkbench}
         workbenchCollapsed={workbenchCollapsed}
       />
+      <BrowserSessionNoticeController />
       <SimulatorAgentController onRevealWorkbench={revealWorkbench} />
       <BrowserAgentPictureInPicture
         visible={workspaceToolsAvailable && workbenchCollapsed}

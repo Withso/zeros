@@ -68,7 +68,7 @@ describe("every WorkbenchTabType enters the status frame", () => {
     sources.remove("fixture");
   });
   it.each(Object.keys(TAB_TYPE_META) as WorkbenchTabType[])(
-    "structurally supplies %s with one banner and neutral empty state",
+    "structurally supplies %s with its status and neutral empty state",
     (type) => {
       hooks.target.mockClear();
       hooks.filter.mockClear();
@@ -90,7 +90,10 @@ describe("every WorkbenchTabType enters the status frame", () => {
           scope: "/contract",
         }),
       );
-      expect(markup.match(/data-workbench-banner=/g)).toHaveLength(1);
+      // A Browser tab's status is a bottom card, never a top banner.
+      expect(markup.match(/data-workbench-banner=/g) ?? []).toHaveLength(
+        type === "browser" ? 0 : 1,
+      );
       expect(markup.match(/data-workbench-empty=/g)).toHaveLength(1);
       expect(markup).toContain(`data-workbench-frame="${type}"`);
       expect(markup).toContain("text-fg2");
