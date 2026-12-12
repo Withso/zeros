@@ -105,10 +105,16 @@ const server = (id: string, owner: string, name: string, extra: object = {}) => 
   use: true, usedIn: { excluded: [] }, accountRepositories: [], ...extra,
 });
 const group = (title: string) => host.querySelector(`[aria-label='${title}']`)!;
+/** A row's text without the logo's letter tile. */
+const label = (element: Element) => {
+  const copy = element.cloneNode(true) as Element;
+  copy.querySelectorAll("[data-mcp-letter-tile]").forEach((tile) => tile.remove());
+  return copy.textContent ?? "";
+};
 /** Each row of a group as [name · origin · status, its switch's state or null]. */
 const rowsOf = (title: string) => [...group(title).querySelectorAll(":scope > div > div")].map((row) => {
   const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]');
-  return [row.querySelector("button[aria-haspopup='dialog']")!.textContent, toggle ? toggle.getAttribute("aria-checked") === "true" : null];
+  return [label(row.querySelector("button[aria-haspopup='dialog']")!), toggle ? toggle.getAttribute("aria-checked") === "true" : null];
 });
 const switchFor = (name: string) => host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label^="Use ${name} in"]`)!;
 
@@ -229,7 +235,7 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     fixture.projects = [checkout("git@github.com:Acme/App.git")];
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
-    expect([...group("app").querySelectorAll("button[aria-haspopup='dialog']")].map((row) => row.textContent)).toEqual(["postgresThis computer · Starts with agent"]);
+    expect([...group("app").querySelectorAll("button[aria-haspopup='dialog']")].map((row) => label(row))).toEqual(["postgresThis computer · Starts with agent"]);
     expect(rowsOf("Also here")).toEqual([
       ["postgresThis computer · Starts with agent", null],
       ["repo-docsMyself · Needs connection", null],
@@ -277,7 +283,7 @@ describe("D85: Used in for your own servers", () => {
   it("you choose the repositories your own server is used in", async () => {
     setSetting(`customize:view:${ORG}`, "user");
     await render();
-    await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => button.textContent?.startsWith("linear"))!.click());
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => label(button).startsWith("linear"))!.click());
     await flush();
     const usedIn = [...host.querySelectorAll('[role="dialog"] section')].find((node) => node.querySelector("h3")?.textContent === "Used in")!;
     const boxes = [...usedIn.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
