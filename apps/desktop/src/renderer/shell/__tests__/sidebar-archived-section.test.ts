@@ -21,8 +21,9 @@ import type { Workspace } from "../../platform/git";
 type SidebarArchivedSectionProps = Parameters<typeof SidebarArchivedSection>[0];
 type SidebarOrganization = NonNullable<SidebarArchivedSectionProps["organization"]>;
 
+// The device entry, which stands in while a signed-in account is pending.
 const LOCAL_PERSONAL: SidebarOrganization = {
-  id: "personal",
+  id: "local-personal",
   slug: "personal",
   name: "Personal",
   logo: null,
@@ -32,15 +33,14 @@ const LOCAL_PERSONAL: SidebarOrganization = {
   workspaceCapabilities: { local: true, cloud: false },
   teamCapabilities: { multiple: false, canCreate: false },
 };
+// The account's default organization, selected directly, with cloud.
 const PERSONAL_CLOUD: SidebarOrganization = {
   ...LOCAL_PERSONAL,
-  cloudOrganization: {
-    ...LOCAL_PERSONAL,
-    id: "cloud-personal",
-    slug: "personal-cloud",
-    name: "Personal Cloud",
-    isPersonal: false,
-  },
+  id: "cloud-personal",
+  slug: "personal-cloud",
+  name: "Ada",
+  workspaceCapabilities: { local: true, cloud: true },
+  seat: "pro",
 };
 
 function render(

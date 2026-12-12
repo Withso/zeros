@@ -6,7 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../shared/ui/primit
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { getCloudV2Computer } from "../../platform/cloud-v2";
 import { useActiveOrganization, useTeams } from "../team/team-store";
-import { usableCloudOrganization } from "../team/personal-cloud";
+import { usableCloudOrganization } from "../team/cloud-owner";
 import { editableRepositories } from "./cloud-computer-model";
 import { computers, computerKey, patchRepository, TYPING_SAVE_MS, useRecipeDraft, type CachedComputer } from "./cloud-computer-store";
 import { CloudBehaviorSettings } from "./cloud-behavior-settings";

@@ -5,6 +5,7 @@
 import { useEffect, useMemo } from "react";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 import { useActiveOrganization } from "../team/team-store";
+import { agentModelOwner } from "../team/personal-organization";
 import { isSelectableAgent } from "./agent-runnable";
 import { useAccountModels, useAccountModelsRefresh } from "./account-model-cache";
 import { useEnabledAgents } from "./enabled-agents";
@@ -26,7 +27,7 @@ export function useConnectedAgentModels(
 ): { connected: ConnectedAgentModels[]; settled: boolean; antigravityId: string | null; owner: string } {
   const { isEnabled } = useEnabledAgents();
   const organization = useActiveOrganization();
-  const owner = organization && !organization.isPersonal ? organization.id : "personal";
+  const owner = agentModelOwner(organization);
   const enabled = useMemo(
     () => (agents ?? []).filter((agent) => orderOf(agent.id) !== -1 && isEnabled(agent.id, agent.beta)),
     [agents, isEnabled],

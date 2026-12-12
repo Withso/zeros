@@ -1,9 +1,9 @@
 import type { OrganizationSummary } from "./control-plane";
 import { getKnownPersonalOrganizationIds } from "./organization-membership-history";
-import { PERSONAL_ORGANIZATION_ID } from "./personal-organization";
+import { isDeviceOrganizationEntry, PERSONAL_ORGANIZATION_ID } from "./personal-organization";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { isFeatureEnabled } from "../../config/release-channel";
-import { cloudOrganizationFor } from "./personal-cloud";
+import { cloudOrganizationFor } from "./cloud-owner";
 
 export type PersonalCloudApplicability = "not-applicable" | "pending" | "confirmed" | "error";
 
@@ -39,15 +39,14 @@ export function localWorkShowsEverywhere(): boolean {
   return isFeatureEnabled("unified-workspaces");
 }
 
-/** Match archive owner filtering: null fails open; Personal exposes only its attached cloud. */
+/** Match archive owner filtering: null fails open; otherwise the selection's
+ * own cloud, when it may hold cloud work. */
 export function cloudWorkspacesVisibleForOrganization(
   organization: OrganizationSummary | null,
 ): boolean {
   if (!isFeatureEnabled("cloud-workspaces")) return false;
   if (!organization) return true;
-  return organization.isPersonal
-    ? Boolean(organization.cloudOrganization?.id)
-    : Boolean(organization.id);
+  return Boolean(cloudOrganizationFor(organization)?.id);
 }
 
 /** Every owner filter can include Local rows, including historical org-owned rows. */
@@ -63,10 +62,12 @@ export function archivedWorkspaceListCompleteForOrganization(
   organization: OrganizationSummary | null,
   personalCloudApplicability: PersonalCloudApplicability = "confirmed",
 ): boolean {
+  // Until the account's snapshot is confirmed, whether its default organization
+  // holds cloud work is unknown: that follows the owner's Pro and a server
+  // switch, so neither the device entry standing in nor a cached default
+  // organization can prove an empty list.
   if (organization?.isPersonal && ["pending", "error"].includes(personalCloudApplicability)) return false;
-  const cloudVisible = organization?.isPersonal
-    ? personalCloudApplicability === "confirmed" && cloudWorkspacesVisibleForOrganization(organization)
-    : cloudWorkspacesVisibleForOrganization(organization);
+  const cloudVisible = cloudWorkspacesVisibleForOrganization(organization);
   return (!localWorkspacesVisibleForOrganization(organization) || localComplete) &&
     (!cloudVisible || cloudComplete);
 }
@@ -76,11 +77,10 @@ export function archivedWorkspaceListCompleteForOrganization(
 export function filterProjectsForOrganization<T extends { repoRoot: string }>(
   projects: readonly T[], organization: OrganizationSummary | null, confirmedOrganizationId: string | null = null,
 ): T[] {
-  const owner = organization?.isPersonal ? null : organization?.id ?? confirmedOrganizationId;
+  const owner = organization ? isDeviceOrganizationEntry(organization) ? null : organization.id : confirmedOrganizationId;
   const local = !owner || owner === PERSONAL_ORGANIZATION_ID || getKnownPersonalOrganizationIds().includes(owner);
   const everywhere = localWorkShowsEverywhere();
-  // Personal's cloud projects: only the signed-in account's own Personal cloud.
-  const cloudOwner = local ? organization?.cloudOrganization?.id ?? null : owner;
+  const cloudOwner = organization ? cloudOrganizationFor(organization)?.id ?? null : local ? null : owner;
   const filtered = projects.filter(project => {
     if (!isCloudWorkspace(project.repoRoot)) return local || everywhere;
     if (!cloudOwner || !isFeatureEnabled("cloud-workspaces")) return false;
@@ -111,7 +111,6 @@ export function canCreateWorkspaceIn(
   placement: WorkspacePlacement,
 ): boolean {
   if (placement === "local") return !organization || organization.isPersonal || localWorkShowsEverywhere();
-  // The Personal entry creates in its account's Personal cloud only when it carries one.
   const cloud = cloudOrganizationFor(organization);
   return Boolean(
     isFeatureEnabled("cloud-workspaces") &&
@@ -172,26 +171,29 @@ export function filterRowsForOrganization<T extends OrganizationOwned>(
   if (!isFeatureEnabled("cloud-workspaces") && rows.some(row => row.placement === "cloud"))
     rows = rows.filter(row => row.placement !== "cloud");
   if (!organization) return rows as T[];
-  const personalIds = organization.isPersonal
+  // unified-workspaces: every organization, the default one included, shows
+  // device-owned Local rows (null or an earlier default id) beside its own
+  // rows. The device entry, and Personal on stable, show device rows only.
+  const device = organization.isPersonal &&
+    (isDeviceOrganizationEntry(organization) || !localWorkShowsEverywhere());
+  const personalIds = device
     ? new Set(
         organization.legacyPersonalOrganizationIds ??
           getKnownPersonalOrganizationIds(),
       )
     : null;
-  const unownedLocal = !organization.isPersonal && localWorkShowsEverywhere()
+  const unownedLocal = !device && localWorkShowsEverywhere()
     ? new Set(getKnownPersonalOrganizationIds())
     : null;
-  // Personal's cloud rows: only the signed-in account's own Personal cloud, never a known earlier Personal id.
-  const personalCloud = organization.isPersonal ? organization.cloudOrganization?.id.toLowerCase() ?? null : null;
+  const ownsCloud = cloudOrganizationFor(organization) !== null;
   const filtered = rows.filter((row) =>
-    organization.isPersonal
-      ? row.placement === "cloud"
-        ? personalCloud !== null && row.organizationId?.toLowerCase() === personalCloud
-        : row.organizationId == null ||
+    device
+      ? row.placement !== "cloud" &&
+        (row.organizationId == null ||
           row.organizationId === organization.id ||
-          personalIds!.has(row.organizationId!)
+          personalIds!.has(row.organizationId!))
       : unownedLocal
-        ? row.organizationId === organization.id ||
+        ? (row.organizationId === organization.id && (row.placement !== "cloud" || ownsCloud)) ||
           (row.placement !== "cloud" &&
             (row.organizationId == null || unownedLocal.has(row.organizationId)))
         : organization.legacyFlat

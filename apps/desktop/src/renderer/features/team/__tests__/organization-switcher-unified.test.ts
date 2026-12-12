@@ -22,9 +22,15 @@ describe("the Personal entry's name", () => {
     expect(PERSONAL_ORGANIZATION.id).toBe("local-personal");
   });
 
+  it("shows a default organization's own name, which its owner can change", () => {
+    const own = { id: "d3fa0170-0000-4000-8000-000000000001", isPersonal: true, name: "Arun's studio" };
+    expect(organizationDisplayName(own, "Arun Kumar")).toBe("Arun's studio");
+    expect(organizationDisplayName({ ...own, name: " " }, "Arun Kumar")).toBe("Arun Kumar");
+  });
+
   it("stays Local without it, and organizations keep their names", () => {
     flags.unified = false;
     expect(organizationDisplayName(PERSONAL_ORGANIZATION, "Arun Kumar")).toBe("Local");
-    expect(organizationDisplayName({ isPersonal: false, name: "Withso" }, "Arun Kumar")).toBe("Withso");
+    expect(organizationDisplayName({ id: "org_1", isPersonal: false, name: "Withso" }, "Arun Kumar")).toBe("Withso");
   });
 });

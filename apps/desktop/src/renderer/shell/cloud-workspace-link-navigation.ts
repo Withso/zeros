@@ -8,8 +8,8 @@ import { setActiveOrganizationSelection } from "../features/team/active-team";
 import { cloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { ControlPlaneError } from "../features/team/control-plane";
 import { getActiveCloudOrganizationIdSnapshot, getTeamStoreState } from "../features/team/team-store";
-import { isPersonalCloudOrganization } from "../features/team/personal-cloud";
-import { PERSONAL_ORGANIZATION_ID } from "../features/team/personal-organization";
+import { cloudOrganizationFor } from "../features/team/cloud-owner";
+import { desktopOrganizationChoices } from "../features/team/personal-organization";
 import {
   cloudScopedId,
   cloudWorkspaceKey,
@@ -58,22 +58,19 @@ export async function navigateCloudWorkspaceLink(
     toast.error(FAILED);
     return;
   }
-  // Only an organization in the switcher can become active. A numbered link
-  // names it by its ID, which never changes.
-  const organizations = me.organizations ?? me.teams ?? [];
+  // Only an organization in the switcher that may hold cloud work can become
+  // active. A numbered link names it by its ID, which never changes.
+  const organizations = desktopOrganizationChoices(me).filter((candidate) => cloudOrganizationFor(candidate));
   const organization = link.kind === "cloud-workspace"
     ? organizations.find((candidate) => candidate.id === link.organizationId)
     : isCloudWorkspacePageOwner(link.address.owner)
-      ? organizations.find((candidate) =>
-          (!candidate.isPersonal || isPersonalCloudOrganization(candidate.id, me)) && candidate.slug?.toLowerCase() === link.address.owner)
+      ? organizations.find((candidate) => candidate.slug?.toLowerCase() === link.address.owner)
       : undefined;
-  // The account's own Personal cloud opens under the Personal entry; any other Personal organization never opens.
-  const personal = !!organization?.isPersonal && isPersonalCloudOrganization(organization.id, me);
-  if (!organization || organization.isPersonal && !personal) {
+  if (!organization) {
     toast.error(unavailable);
     return;
   }
-  const name = personal ? "Personal" : organization.name.trim() || "this organization";
+  const name = organization.name.trim() || "this organization";
   if (!cloudWorkspaceAccountAccess(me, organization.id)) {
     toast.error(`Cloud workspaces aren't available in ${name}.`);
     return;
@@ -107,7 +104,7 @@ export async function navigateCloudWorkspaceLink(
   }
   options.beforeCommit();
   try {
-    setActiveOrganizationSelection(personal ? PERSONAL_ORGANIZATION_ID : organization.id, personal);
+    setActiveOrganizationSelection(organization.id, organization.isPersonal);
     if (getActiveCloudOrganizationIdSnapshot() !== organization.id) {
       toast.info(`Select ${name} to open this link.`);
       return;

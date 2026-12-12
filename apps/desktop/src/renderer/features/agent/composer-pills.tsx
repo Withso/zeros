@@ -50,6 +50,7 @@ import { AgentSessionOptionPill } from "./agent-session-options";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { subscribeActiveTeam } from "../team/active-team";
 import { getActiveOrganizationIdSnapshot, getActiveOrganizationSnapshot, subscribeOrganizationSnapshots } from "../team/team-store";
+import { agentModelOwner, DEVICE_MODEL_OWNER } from "../team/personal-organization";
 
 export { ComposerConcealedContext } from "./composer-concealed";
 
@@ -75,8 +76,8 @@ const noModelLabelSubscription = () => () => {};
 
 function modelLabelOwner(): string | null {
   const organization = getActiveOrganizationSnapshot();
-  if (organization) return organization.isPersonal ? "personal" : organization.id;
-  return getActiveOrganizationIdSnapshot() === null ? "personal" : null;
+  if (organization) return agentModelOwner(organization);
+  return getActiveOrganizationIdSnapshot() === null ? DEVICE_MODEL_OWNER : null;
 }
 
 function subscribeModelLabelOwner(listener: () => void): () => void {

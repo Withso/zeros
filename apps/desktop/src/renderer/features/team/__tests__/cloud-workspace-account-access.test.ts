@@ -63,8 +63,14 @@ describe("Cloud workspace account admission after rollout", () => {
     state.me = account([]);
     expect(hasCloudWorkspaceAccountAccess(organization.id)).toBe(true);
   });
-  it("never treats a Personal owner as Cloud, even with a malformed entitlement", () => {
-    state.me = account([{ ...organization, isPersonal: true }]);
+  it("admits the account's own default organization only while its row offers cloud", () => {
+    state.me = account([{ ...organization, isPersonal: true, isDefault: true, role: "owner" }]);
+    expect(cloudWorkspaceAccountAccess(state.me, organization.id)).toBe(true);
+    state.me = account([{ ...organization, isPersonal: true, isDefault: true, workspaceCapabilities: { local: true, cloud: false } }]);
+    expect(cloudWorkspaceAccountAccess(state.me, organization.id)).toBe(false);
+  });
+  it("never treats another person's default organization as this account's cloud", () => {
+    state.me = account([{ ...organization, isPersonal: true, isDefault: false }]);
     expect(cloudWorkspaceAccountAccess(state.me, organization.id)).toBe(false);
   });
   it("denies a member on Hold while Pro and free members keep access", () => {

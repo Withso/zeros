@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useCachedRead } from "../../state/use-cached-read";
 import { getActiveCloudOrganizationIdSnapshot, useActiveOrganization } from "../../features/team/team-store";
-import { cloudOrganizationFor } from "../../features/team/personal-cloud";
+import { cloudOrganizationFor } from "../../features/team/cloud-owner";
 import { AuthContext } from "../../features/auth/auth-context";
 import { canCreateWorkspaceIn, cloudCreateSeatReason } from "../../features/team/organization-capabilities";
 import { cloudWorkspaceCapability } from "../../platform/cloud-capability";

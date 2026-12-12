@@ -4,7 +4,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../shared/ui/primit
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
 import { UserEnvironmentPanel } from "../repositories/repositories-panel";
 import { useActiveOrganization, useTeams, getOrganizationStoreGeneration } from "../team/team-store";
-import { usableCloudOrganization } from "../team/personal-cloud";
+import { usableCloudOrganization } from "../team/cloud-owner";
+import { desktopOrganizationChoices } from "../team/personal-organization";
 import { isFeatureEnabled } from "../../config/release-channel";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { CloudRepositoryPicker, type CloudRepositorySelection } from "./cloud-repository-picker";
@@ -20,9 +21,9 @@ const defaultEnvironmentPath = ".env.local";
 
 /** `unified` shows this Mac and the cloud as two groups on one page instead of two tabs. */
 export function EnvironmentPanel({ surfaceActive = true, unified = false }: { surfaceActive?: boolean; unified?: boolean }) {
-  // The organization, or Personal's own cloud with Pro.
+  // The active organization's cloud, while usable.
   const organization = usableCloudOrganization(useActiveOrganization()), { me } = useTeams();
-  const member = organization?.isPersonal ? organization : (me?.organizations ?? me?.teams ?? []).find(row => row.id === organization?.id);
+  const member = me ? desktopOrganizationChoices(me).find(row => row.id === organization?.id) : undefined;
   if (!isFeatureEnabled("cloud-workspaces") || !organization || !me || !member?.workspaceCapabilities.cloud)
     return unified ? <SettingsSection title={<PlaceLabel place="mac" />}><UserEnvironmentPanel /></SettingsSection> : <UserEnvironmentPanel />;
   return surfaceActive ? <EnvironmentScope key={`${me.user.id}:${getOrganizationStoreGeneration()}:${organization.id}`}

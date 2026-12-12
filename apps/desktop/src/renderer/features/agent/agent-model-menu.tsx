@@ -110,6 +110,7 @@ import { useAcpModelInventory } from "./use-acp-model-inventory";
 import { loadAcpModelInventory } from "./acp-model-inventory-client";
 import { useAccountModels } from "./account-model-cache";
 import { useActiveOrganization } from "../team/team-store";
+import { agentModelOwner } from "../team/personal-organization";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { providerAuthRevision, subscribeProviderAuth } from "../../platform/provider-auth-state";
 import { requestProviderSettings, requestUserSettingsSection } from "../settings/settings-navigation";
@@ -267,7 +268,7 @@ export function AgentModelMenu({
   const discoveryAvailable = discoveryCwd !== undefined && !isCloudWorkspace(discoveryCwd);
   const discoveryAgents = useMemo(() => discoveryAvailable ? (registry ?? []).filter(agent =>
     agent.managedAcp && isEnabled(agent.id, agent.beta)) : [], [registry, isEnabled, discoveryAvailable]);
-  const owner = organization && !organization.isPersonal ? organization.id : "personal";
+  const owner = agentModelOwner(organization);
   const discoveryScope = JSON.stringify([owner, discoveryCwd]);
   const [discoveryTarget, setDiscoveryTarget] = useState<{ scope: string; agentId: string } | null>(null);
   // Antigravity lists the models of the signed-in account from the saved

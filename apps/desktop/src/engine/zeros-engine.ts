@@ -6,6 +6,7 @@ import { McpHostControl } from "./agents/gateway/host-control";
 import { OrganizationMcpRuntime } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
+import { acpSettingsOwner } from "./agents/acp-settings-owner";
 import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-gateways";
 import { commitMcpCredentials, mcpSaveInputSchema, withMcpSettingsLock } from "./settings/mcp-configuration";
 import { importMcpServersFromToml } from "./settings/mcp-import";
@@ -8197,8 +8198,7 @@ export class ZerosEngine {
           const workspace = workspaceId ? getWorkspaceById(workspaceId) : null;
           if (workspace?.placement === "cloud" || workspace?.archivedAt) throw new Error("Choose a Local workspace");
           const cwd = workspaceId ? this.workspace.resolveReadCwd(workspaceId, false) : undefined;
-          const owner = workspace?.organizationId ?? (typeof params.owner === "string" ? params.owner : "personal");
-          if (workspace && params.owner !== undefined && params.owner !== (workspace.organizationId ?? "personal")) throw new Error("Workspace owner changed");
+          const owner = acpSettingsOwner(workspace, params.owner);
           const action = op === "acp.discoverModels" ? "models" : params.action;
           if (action !== "models" && action !== "inspect" && action !== "refresh") throw new Error("Unknown ACP runtime action");
           const result = await this.agents.acpSettingsOperation(params.agentId, action, owner, cwd, params.force === true);

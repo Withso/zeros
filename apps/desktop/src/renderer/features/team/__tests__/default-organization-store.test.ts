@@ -1,6 +1,7 @@
-// Personal cloud under the device's Personal entry, through the real team store:
-// keyed by the signed-in account's server Personal organization only, gone at
-// once on sign-out or another account, and never shown under an organization.
+// The account's default organization, selected directly through the real team
+// store (unified-workspaces): one organization model with its own cloud,
+// device-owned Local rows under every organization, gone at once on sign-out
+// or another account, and exactly the device entry without the flag.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Me, OrganizationSummary } from "../control-plane";
 
@@ -30,7 +31,7 @@ const storage = new Map<string, string>();
 const { acceptOrganizationSnapshot, clearTeamStore, getActiveCloudOrganizationIdSnapshot, getActiveOrganizationSnapshot, getActiveOrganizationIdSnapshot, getTeamStoreState, refreshTeams } =
   await import("../team-store");
 const { controlPlane } = await import("../control-plane");
-const { setActiveOrganizationSelection } = await import("../active-team");
+const { getActiveTeamId, setActiveOrganizationSelection } = await import("../active-team");
 const {
   filterProjectsForOrganization,
   filterRowsForOrganization,
@@ -38,27 +39,28 @@ const {
   cloudCreateSeatReason,
   cloudWorkspacesVisibleForOrganization,
   archivedWorkspaceListCompleteForOrganization,
+  localWorkspaceOwner,
   personalCloudApplicabilityState,
 } = await import("../organization-capabilities");
-const { cloudOrganizationFor } = await import("../personal-cloud");
-const { normalizeOrganizationSummary, personalCloudOffer } = await import("../organization-summary");
+const { cloudOrganizationFor } = await import("../cloud-owner");
+const { normalizeOrganizationSummary } = await import("../organization-summary");
 const { PERSONAL_ORGANIZATION_ID } = await import("../personal-organization");
 
 const A_PERSONAL = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", B_PERSONAL = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const ORG = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 function account(user: string, personal: string, seat?: "pro" | "free", offered = true): Me {
   const rows = [
-    { id: personal, slug: `personal-${user}`, name: user, role: "owner" as const, isPersonal: true, defaultTeamId: null,
+    { id: personal, slug: `personal-${user}`, name: user, role: "owner" as const, isPersonal: true, isDefault: true, defaultTeamId: null,
       workspaceCapabilities: { local: true, cloud: offered }, teamCapabilities: { multiple: false, canCreate: false }, ...(seat ? { seat } : {}) },
-    { id: ORG, slug: "acme", name: "Acme", role: "member" as const, isPersonal: false, defaultTeamId: null,
+    { id: ORG, slug: "acme", name: "Acme", role: "member" as const, isPersonal: false, isDefault: false, defaultTeamId: null,
       workspaceCapabilities: { local: false, cloud: true }, teamCapabilities: { multiple: false, canCreate: false }, seat: "pro" as const },
   ];
-  const organizations = rows.map(normalizeOrganizationSummary), personalCloud = personalCloudOffer(rows);
-  return { user: { id: user, email: `${user}@example.test`, displayName: null, staffRole: null }, organizations, teams: organizations,
-    ...(personalCloud ? { personalCloud } : {}) };
+  const organizations = rows.map(normalizeOrganizationSummary);
+  return { user: { id: user, email: `${user}@example.test`, displayName: null, staffRole: null }, organizations, teams: organizations };
 }
 const cloudRow = (organizationId: string) => ({ path: `cloud://${organizationId}/dddddddd-dddd-4ddd-8ddd-dddddddddddd`, organizationId, placement: "cloud" as const });
 const localRow = { path: "/Users/ada/project", organizationId: null, placement: "local" as const };
+const legacyLocalRow = (organizationId: string) => ({ path: `/Users/ada/legacy-${organizationId.slice(0, 4)}`, organizationId, placement: "local" as const });
 const project = (organizationId: string) => ({ repoRoot: `cloud://${organizationId}/dddddddd-dddd-4ddd-8ddd-dddddddddddd` });
 const rows = () => [localRow, cloudRow(A_PERSONAL), cloudRow(B_PERSONAL), cloudRow(ORG)];
 const active = () => getActiveOrganizationSnapshot() as OrganizationSummary;
@@ -71,11 +73,12 @@ beforeEach(() => {
   setActiveOrganizationSelection(PERSONAL_ORGANIZATION_ID, true);
 });
 
-describe("Personal cloud under the Personal entry", () => {
-  it("is keyed by the signed-in account's server Personal organization, with the persisted selection unchanged", () => {
+describe("the default organization, selected directly", () => {
+  it("replaces the device selection with the organization's own id and owns its cloud", () => {
     acceptOrganizationSnapshot(account("ada", A_PERSONAL, "pro"));
-    expect(active().id).toBe(PERSONAL_ORGANIZATION_ID);
-    expect(getActiveOrganizationIdSnapshot()).toBeNull();
+    expect(getActiveTeamId()).toBe(A_PERSONAL);
+    expect(active()).toMatchObject({ id: A_PERSONAL, name: "ada", role: "owner", isPersonal: true, seat: "pro" });
+    expect(getActiveOrganizationIdSnapshot()).toBe(A_PERSONAL);
     expect(getActiveCloudOrganizationIdSnapshot()).toBe(A_PERSONAL);
     expect(filterRowsForOrganization(rows(), active()).map(row => row.path)).toEqual([localRow.path, cloudRow(A_PERSONAL).path]);
     expect(cloudWorkspacesVisibleForOrganization(active())).toBe(true);
@@ -83,38 +86,48 @@ describe("Personal cloud under the Personal entry", () => {
     expect(filterProjectsForOrganization([project(A_PERSONAL), project(B_PERSONAL), project(ORG)], active()).map(row => row.repoRoot))
       .toEqual([project(A_PERSONAL).repoRoot]);
     expect(canCreateWorkspaceIn(active(), "cloud")).toBe(true);
+    expect(canCreateWorkspaceIn(active(), "local")).toBe(true);
+    // New Local work stays device-owned whichever organization is selected.
+    expect(localWorkspaceOwner(active(), getActiveOrganizationIdSnapshot())).toEqual({ organizationId: null, placement: "local" });
     expect(getActiveOrganizationSnapshot()).toBe(active());
   });
 
-  it("withholds Personal Archive emptiness until the account confirms Cloud applicability", () => {
-    const cachedPersonal = getActiveOrganizationSnapshot();
+  it("shows device-owned Local rows, null-owned and earlier default ids, under every organization", () => {
+    acceptOrganizationSnapshot(account("ada", A_PERSONAL, "pro"));
+    const local = [localRow, legacyLocalRow(A_PERSONAL), legacyLocalRow(ORG)];
+    expect(filterRowsForOrganization(local, active()).map(row => row.path)).toEqual([localRow.path, legacyLocalRow(A_PERSONAL).path]);
+    setActiveOrganizationSelection(ORG, false);
+    expect(filterRowsForOrganization(local, active()).map(row => row.path)).toEqual(local.map(row => row.path));
+    setActiveOrganizationSelection(A_PERSONAL, true);
+    expect(getActiveOrganizationIdSnapshot()).toBe(A_PERSONAL);
+    expect(filterRowsForOrganization(local, active()).map(row => row.path)).toEqual([localRow.path, legacyLocalRow(A_PERSONAL).path]);
+  });
+
+  it("withholds Archive emptiness while the device entry stands in for a pending account", () => {
+    const standIn = getActiveOrganizationSnapshot();
     expect(getTeamStoreState().me).toBeNull();
-    expect(cachedPersonal?.isPersonal).toBe(true);
-    expect(cachedPersonal?.cloudOrganization).toBeUndefined();
+    expect(standIn?.id).toBe(PERSONAL_ORGANIZATION_ID);
     const pending = personalCloudApplicabilityState({ unifiedWorkspacesEnabled: true, cloudWorkspacesEnabled: true,
       localDevelopment: false, authStatus: "authenticated", accountStatus: getTeamStoreState().status,
       accountSnapshotConfirmed: getTeamStoreState().me !== null });
     expect(pending).toBe("pending");
-    expect(archivedWorkspaceListCompleteForOrganization(true, true, cachedPersonal, pending)).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(true, true, standIn, pending)).toBe(false);
 
     acceptOrganizationSnapshot(account("ada", A_PERSONAL, undefined, false));
-    const confirmedLocalOnly = getActiveOrganizationSnapshot();
-    expect(getTeamStoreState().me).not.toBeNull();
-    expect(confirmedLocalOnly?.cloudOrganization).toBeUndefined();
-    const localOnly = personalCloudApplicabilityState({ unifiedWorkspacesEnabled: true, cloudWorkspacesEnabled: true,
+    const localOnly = getActiveOrganizationSnapshot();
+    expect(localOnly?.id).toBe(A_PERSONAL);
+    expect(cloudOrganizationFor(localOnly)).toBeNull();
+    const confirmed = personalCloudApplicabilityState({ unifiedWorkspacesEnabled: true, cloudWorkspacesEnabled: true,
       localDevelopment: false, authStatus: "authenticated", accountStatus: getTeamStoreState().status,
       accountSnapshotConfirmed: getTeamStoreState().me !== null });
-    expect(localOnly).toBe("confirmed");
-    expect(archivedWorkspaceListCompleteForOrganization(true, false, confirmedLocalOnly, localOnly)).toBe(true);
+    expect(confirmed).toBe("confirmed");
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, localOnly, confirmed)).toBe(true);
 
     acceptOrganizationSnapshot(account("ada", A_PERSONAL, "pro"));
-    const confirmedCloud = getActiveOrganizationSnapshot();
-    expect(confirmedCloud?.cloudOrganization?.id).toBe(A_PERSONAL);
-    const cloudConfirmed = personalCloudApplicabilityState({ unifiedWorkspacesEnabled: true, cloudWorkspacesEnabled: true,
-      localDevelopment: false, authStatus: "authenticated", accountStatus: getTeamStoreState().status,
-      accountSnapshotConfirmed: getTeamStoreState().me !== null });
-    expect(archivedWorkspaceListCompleteForOrganization(true, false, confirmedCloud, cloudConfirmed)).toBe(false);
-    expect(archivedWorkspaceListCompleteForOrganization(true, true, confirmedCloud, cloudConfirmed)).toBe(true);
+    const withCloud = getActiveOrganizationSnapshot();
+    expect(cloudOrganizationFor(withCloud)?.id).toBe(A_PERSONAL);
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, withCloud, confirmed)).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(true, true, withCloud, confirmed)).toBe(true);
   });
 
   it("surfaces failed initial account applicability as retryable instead of absence", async () => {
@@ -130,25 +143,13 @@ describe("Personal cloud under the Personal entry", () => {
     vi.mocked(controlPlane.me).mockResolvedValueOnce(account("ada", A_PERSONAL, "pro"));
     await refreshTeams();
     expect(getTeamStoreState().status).toBe("ready");
-    expect(personalCloudApplicabilityState({ unifiedWorkspacesEnabled: true, cloudWorkspacesEnabled: true,
-      localDevelopment: false, authStatus: "authenticated", accountStatus: getTeamStoreState().status,
-      accountSnapshotConfirmed: getTeamStoreState().me !== null })).toBe("confirmed");
+    expect(getActiveOrganizationIdSnapshot()).toBe(A_PERSONAL);
   });
 
   it("waits for Cloud while an unresolved owner filter can expose Cloud rows", () => {
     expect(filterRowsForOrganization(rows(), null)).toEqual(rows());
     expect(cloudWorkspacesVisibleForOrganization(null)).toBe(true);
     expect(archivedWorkspaceListCompleteForOrganization(true, false, null)).toBe(false);
-  });
-
-  it("compares the server's id without regard to case: rows, projects and the active cloud id", () => {
-    acceptOrganizationSnapshot(account("ada", A_PERSONAL.toUpperCase(), "pro"));
-    expect(getActiveCloudOrganizationIdSnapshot()).toBe(A_PERSONAL);
-    const upper = { ...cloudRow(A_PERSONAL), organizationId: A_PERSONAL.toUpperCase() };
-    expect(filterRowsForOrganization([localRow, cloudRow(A_PERSONAL), upper, cloudRow(B_PERSONAL)], active()).map(row => row.organizationId))
-      .toEqual([null, A_PERSONAL, A_PERSONAL.toUpperCase()]);
-    expect(filterProjectsForOrganization([{ repoRoot: `cloud://${A_PERSONAL.toUpperCase()}/dddddddd-dddd-4ddd-8ddd-dddddddddddd` }, project(B_PERSONAL)], active()))
-      .toHaveLength(1);
   });
 
   it("lists the rows without Pro but refuses Create with the one free-seat sentence", () => {
@@ -162,23 +163,35 @@ describe("Personal cloud under the Personal entry", () => {
     acceptOrganizationSnapshot(account("ada", A_PERSONAL, "pro"));
     expect(getActiveCloudOrganizationIdSnapshot()).toBe(A_PERSONAL);
     clearTeamStore({ resetSelection: true });
-    setActiveOrganizationSelection(PERSONAL_ORGANIZATION_ID, true);
+    expect(getActiveTeamId()).toBeNull();
+    expect(active().id).toBe(PERSONAL_ORGANIZATION_ID);
+    expect(getActiveOrganizationIdSnapshot()).toBeNull();
     expect(getActiveCloudOrganizationIdSnapshot()).toBeNull();
     expect(filterRowsForOrganization(rows(), active()).map(row => row.path)).toEqual([localRow.path]);
-    // Another account on the same Mac: its own Personal cloud only, though A's Personal id is now known on this device.
+    // Another account on the same Mac: its own default organization only, though A's id is now known on this device.
     acceptOrganizationSnapshot(account("bo", B_PERSONAL, "pro"));
+    expect(getActiveTeamId()).toBe(B_PERSONAL);
     expect(getActiveCloudOrganizationIdSnapshot()).toBe(B_PERSONAL);
     expect(filterRowsForOrganization(rows(), active()).map(row => row.path)).toEqual([localRow.path, cloudRow(B_PERSONAL).path]);
     expect(filterProjectsForOrganization([project(A_PERSONAL)], active())).toEqual([]);
   });
 
-  it.each([
-    ["unified-workspaces is off", () => { flags.unified = false; }, account("ada", A_PERSONAL, "pro")],
-    ["the server's Personal row does not offer cloud", () => {}, account("ada", A_PERSONAL, undefined, false)],
-  ] as const)("is exactly as before when %s", (_name, set, me) => {
-    set();
-    acceptOrganizationSnapshot(me);
-    expect(active().cloudOrganization).toBeUndefined();
+  it("is exactly the device entry without unified-workspaces", () => {
+    flags.unified = false;
+    acceptOrganizationSnapshot(account("ada", A_PERSONAL, "pro"));
+    expect(active().id).toBe(PERSONAL_ORGANIZATION_ID);
+    expect(getActiveTeamId()).toBe(PERSONAL_ORGANIZATION_ID);
+    expect(getActiveOrganizationIdSnapshot()).toBeNull();
+    expect(getActiveCloudOrganizationIdSnapshot()).toBeNull();
+    expect(cloudWorkspacesVisibleForOrganization(active())).toBe(false);
+    expect(archivedWorkspaceListCompleteForOrganization(true, false, active())).toBe(true);
+    expect(filterRowsForOrganization(rows(), active()).map(row => row.path)).toEqual([localRow.path]);
+    expect(canCreateWorkspaceIn(active(), "cloud")).toBe(false);
+  });
+
+  it("has no cloud while its row offers none", () => {
+    acceptOrganizationSnapshot(account("ada", A_PERSONAL, undefined, false));
+    expect(active().id).toBe(A_PERSONAL);
     expect(getActiveCloudOrganizationIdSnapshot()).toBeNull();
     expect(cloudWorkspacesVisibleForOrganization(active())).toBe(false);
     expect(archivedWorkspaceListCompleteForOrganization(true, false, active())).toBe(true);
@@ -201,7 +214,7 @@ describe("Personal cloud under the Personal entry", () => {
     expect(canCreateWorkspaceIn(active(), "cloud")).toBe(false);
   });
 
-  it("never shows Personal's cloud under an organization", () => {
+  it("never shows the default organization's cloud under another organization", () => {
     acceptOrganizationSnapshot(account("ada", A_PERSONAL, "pro"));
     setActiveOrganizationSelection(ORG, false);
     expect(getActiveCloudOrganizationIdSnapshot()).toBe(ORG);

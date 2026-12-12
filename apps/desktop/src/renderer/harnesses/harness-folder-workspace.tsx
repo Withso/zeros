@@ -435,14 +435,13 @@ Object.assign(window, {
       return;
     }
     if (selection === "personal-cloud-pro" || selection === "personal-cloud-free") {
-      // A control plane offering the account's Personal organization's cloud (CLOUD_V2_PERSONAL_CLOUD_ENABLED).
+      // The account's default organization, whose row offers cloud (CLOUD_V2_PERSONAL_CLOUD_ENABLED).
       const seat = selection === "personal-cloud-pro" ? "pro" as const : "free" as const;
-      const personal = { ...createOrganizations[0]!, slug: "fixture", name: "Fixture", isPersonal: true,
-        workspaceCapabilities: { local: true as const, cloud: false }, seat };
+      const personal = { ...createOrganizations[0]!, slug: "fixture", name: "Fixture", isPersonal: true, isDefault: true,
+        workspaceCapabilities: { local: true as const, cloud: true }, seat };
       acceptOrganizationSnapshot({
         user: { id: CLOUD_USER, email: "fixture@example.test", displayName: "Fixture", staffRole: null },
         organizations: [personal], teams: [personal],
-        personalCloud: { organizationId: CLOUD_ORG, slug: "fixture", seat },
       });
       setActiveOrganizationSelection(null, true);
       return;

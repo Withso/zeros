@@ -26,7 +26,7 @@ vi.mock("../../state/use-folder-workspaces", () => ({ useFolderWorkspaces: (work
 vi.mock("../../state/store", () => ({ useActivePage: () => "dashboard", useChats: () => [] }));
 vi.mock("../../features/team/team-store", () => ({
   useActiveOrganizationContext: () => ({
-    organization: { id: "personal", isPersonal: true, cloudOrganization: { id: "cloud-personal" } },
+    organization: { id: "cloud-personal", isPersonal: true, workspaceCapabilities: { local: true, cloud: true } },
     accountSnapshotConfirmed: false,
     accountSnapshotStatus: "error",
     accountSnapshotError: "Account lookup failed",

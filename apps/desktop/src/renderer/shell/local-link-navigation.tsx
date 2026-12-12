@@ -159,7 +159,7 @@ export async function navigateLocalLink(
       if (owner && !owner.isPersonal) {
         setActiveOrganizationSelection(owner.id, false);
         if (getActiveOrganizationIdSnapshot() !== owner.id) return;
-      } else if (owner || !localWorkShowsEverywhere()) {
+      } else if (!localWorkShowsEverywhere()) {
         setActiveOrganizationSelection(PERSONAL_ORGANIZATION_ID, true);
         if (getActiveOrganizationIdSnapshot() != null) {
           toast.info("Select Local to open this link.");
