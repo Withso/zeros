@@ -127,6 +127,7 @@ export function ReviewHeader({
   hostLabel,
   prUrl,
   changes,
+  savedAt = null,
   onRefresh,
 }: {
   pr: PR;
@@ -134,6 +135,8 @@ export function ReviewHeader({
   hostLabel: string;
   prUrl: string | null;
   changes: ReviewChangeCounts | null;
+  /** When the shown copy was saved, if GitHub could not confirm it this launch. */
+  savedAt?: number | null;
   onRefresh: () => void;
 }) {
   const chip = STATE_CHIP[pr.state];
@@ -208,6 +211,12 @@ export function ReviewHeader({
             <span className="ml-1">
               <DiffStat additions={changes.additions} deletions={changes.deletions} />
             </span>
+          </>
+        ) : null}
+        {savedAt ? (
+          <>
+            <span aria-hidden>·</span>
+            <span data-review-saved-copy="">{`Saved copy from ${relTime(savedAt)}`}</span>
           </>
         ) : null}
       </p>
@@ -425,6 +434,7 @@ export function PrStatusCard({
   view,
   loading = false,
   unavailable = false,
+  confirmed = true,
   mergeabilityChecking = false,
   provider,
   pr,
@@ -441,6 +451,8 @@ export function PrStatusCard({
   view: PrStatusView;
   loading?: boolean;
   unavailable?: boolean;
+  /** False while the PR is a saved copy: even Ready for review waits for GitHub. */
+  confirmed?: boolean;
   mergeabilityChecking?: boolean;
   provider: ReviewProvider;
   pr: PR;
@@ -455,7 +467,7 @@ export function PrStatusCard({
   onMarkReady: () => void;
   onAddToChat: (text: string) => void;
 }) {
-  const readyAction = view.action === "ready";
+  const readyAction = view.action === "ready" && confirmed;
   if (loading && !readyAction) return <PrStatusLoadingCard action={view.action !== null} />;
   if (unavailable && !readyAction) return <PrStatusUnavailableCard />;
   const mergeDisabledReason = agentWorking
