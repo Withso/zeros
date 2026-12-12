@@ -40,6 +40,7 @@ import {
 } from "./mcp-configuration";
 import { mcpLocalStoreActive, mcpLocalStoreEnabled } from "./mcp-local-store";
 import { opSettingsRead, type SettingsReadOpResult } from "./ops";
+import { personalRepoRoot } from "./personal-repo";
 import { mcpServerSchema, type McpSettingsServer, type RawSettingsDoc } from "./schema";
 
 /** Undo keeps a removed server restorable for this long; its vault entry is kept as well. */
@@ -80,10 +81,15 @@ interface StoredOutcome<T> {
   credentials: boolean;
 }
 
+/** The id the registry reads a folder's repository servers by: a worktree's are its main checkout's. */
+function storedRepoId(repoRoot: string): string {
+  return projectIdForRoot(personalRepoRoot(repoRoot));
+}
+
 function scopeOf(input: { layer: "user" | "repo-local"; repoRoot?: string }): StoreScope {
   if (input.layer === "user") return { layer: "user", repoId: null };
   if (!input.repoRoot) throw new Error("Choose a project before saving.");
-  return { layer: "repo-local", repoRoot: input.repoRoot, repoId: projectIdForRoot(input.repoRoot) };
+  return { layer: "repo-local", repoRoot: input.repoRoot, repoId: storedRepoId(input.repoRoot) };
 }
 
 function scopeRows(repoId: string | null): McpServerRecord[] {
@@ -187,13 +193,14 @@ function storedLayer(layer: string, repoRoot: string | undefined): boolean {
 }
 
 /** settings.read for the user and repository layers: with the store active their servers come from zeros.db,
- *  as the registry reads them, and `mcpServersInLocalStore` marks the raw `text` (the file, kept byte for byte
- *  so a raw save round-trips) as no longer the source for its MCP servers. Otherwise the read is returned untouched. */
+ *  as the registry reads them, and `mcpServersInLocalStore` marks the layer's file as no longer the source for its
+ *  MCP servers. The read carries no raw `text`: the layer lives in zeros.db, and its `path` names it there.
+ *  Otherwise the read is returned untouched. */
 export function withStoredMcpServers(result: SettingsReadOpResult, repoRoot: string | undefined): SettingsReadOpResult & { mcpServersInLocalStore?: true } {
   if (!storedLayer(result.layer, repoRoot)) return result;
   return {
     ...result,
-    doc: storedLayerDoc(result.doc, result.layer === "user" ? null : projectIdForRoot(repoRoot!)),
+    doc: storedLayerDoc(result.doc, result.layer === "user" ? null : storedRepoId(repoRoot!)),
     mcpServersInLocalStore: true,
   };
 }

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -21,6 +21,7 @@ import { createRepoTaskBoundaryFactory } from "../repo-task-boundary";
 import type { BoundaryRequest } from "../types";
 import * as projectState from "../../../db/projects";
 import * as gitState from "../../../git/state";
+import { writeSettingsLayer } from "../../../settings/store";
 
 const temporaryDirectories: string[] = [];
 const execFileAsync = promisify(execFile);
@@ -368,10 +369,7 @@ describe("repository task boundary factory", () => {
           changed = true;
           mkdirSync(path.join(root, ".zeros"), { recursive: true });
           mkdirSync(path.join(root, "Product Design"), { recursive: true });
-          writeFileSync(
-            path.join(root, ".zeros", "settings.toml"),
-            '[design]\ndirectory = "Product Design"\n',
-          );
+          writeSettingsLayer({ layer: "repo-local", repoRoot: root }, { design: { directory: "Product Design" } });
         },
         onStop,
       }),
