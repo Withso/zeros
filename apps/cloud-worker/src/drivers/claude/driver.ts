@@ -3,7 +3,7 @@ import { lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Options, Query, Settings, SDKUserMessage, PermissionResult, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
-import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
+import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
@@ -29,6 +29,7 @@ interface NativeQuery extends AsyncIterable<unknown> {
   applyFlagSettings: Query["applyFlagSettings"];
   setPermissionMode?: Query["setPermissionMode"];
   getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
+  supportedCommands?: () => Promise<unknown[]>;
 }
 /** The SDK's 1.3 MB entry and its dependencies load once, on first use. */
 let sdkQuery: Promise<NonNullable<ClaudeOptions["query"]>> | undefined;
@@ -59,6 +60,7 @@ interface Process {
   query: NativeQuery; input: InputQueue<SDKUserMessage>;
   modeId: "plan" | "bypass"; planExitApproved?: boolean; abort: AbortController; questions: Map<string, { response: Promise<QuestionResponse>; tool: boolean }>;
   contextRead?: { revision: number; expired: boolean; timer?: ReturnType<typeof setTimeout> };
+  skills?: Set<string>; commandRevision?: number;
 }
 interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean }
 interface Receipt extends Deferred<SteerOutcome> { timer?: ReturnType<typeof setTimeout> }
@@ -440,6 +442,12 @@ export class ClaudeDriver implements Driver {
           if (frame.session_id !== this.nativeSessionId) throw new Error("Claude resumed a different native session.");
           driverTiming(this.input, "process_ready");
           if (!process.reviewModel && !this.model && typeof frame.model === "string") this.model = frame.model;
+          if (Array.isArray(frame.skills)) process.skills = new Set(frame.skills.filter((name): name is string => typeof name === "string"));
+          void this.readCommands(process);
+        }
+        if (frame.type === "system" && frame.subtype === "commands_changed" && Array.isArray(frame.commands)) {
+          process.commandRevision = (process.commandRevision ?? 0) + 1;
+          this.publishCommands(process, frame.commands);
         }
         if (root && frame.type === "system" && typeof frame.permissionMode === "string") {
           const modeId = frame.permissionMode === "plan" ? "plan" : "bypass";
@@ -532,6 +540,21 @@ export class ClaudeDriver implements Driver {
         if (typeof id === "string") this.receipt(id, "delivered");
       }
     }
+  }
+  /** Like Local, list the session's own commands, skills and plugins in the
+   * composer. A later commands_changed push replaces an in-flight read. */
+  private async readCommands(process: Process): Promise<void> {
+    if (!process.query.supportedCommands) return;
+    const revision = process.commandRevision = (process.commandRevision ?? 0) + 1;
+    let commands: unknown[];
+    // Best-effort metadata; provider errors can contain account information.
+    try { commands = await process.query.supportedCommands(); } catch { return; }
+    if (Array.isArray(commands) && process.commandRevision === revision) this.publishCommands(process, commands);
+  }
+  private publishCommands(process: Process, commands: unknown[]): void {
+    if (this.process !== process || this.disposed) return;
+    this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "available_commands_update",
+      availableCommands: claudeAvailableCommands(commands, process.skills) } });
   }
   private async setQueryModel(process: Process, model: string): Promise<void> {
     const control = { process };

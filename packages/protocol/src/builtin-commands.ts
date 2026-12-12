@@ -140,6 +140,28 @@ export function composerCommandsFor(
 }
 
 
+/** Claude's SDK lists commands and skills together; the skill names from init
+ * or reloadSkills tell them apart. Aliases are dropped for the canonical name. */
+export function claudeAvailableCommands(
+  commands: readonly unknown[],
+  skillNames?: ReadonlySet<string>,
+): AvailableCommand[] {
+  const out: AvailableCommand[] = [];
+  for (const entry of commands) {
+    const c = entry as { name?: unknown; description?: unknown; argumentHint?: unknown } | null;
+    if (!c || typeof c.name !== "string" || !c.name) continue;
+    const cmd: AvailableCommand = {
+      name: c.name,
+      description: typeof c.description === "string" ? c.description : "",
+      kind: skillNames?.has(c.name) ? "skill" : "command",
+    };
+    const hint = typeof c.argumentHint === "string" ? c.argumentHint.trim() : "";
+    if (hint) cmd.input = { hint };
+    out.push(cmd);
+  }
+  return out;
+}
+
 export type SlashCommandKind = "inline" | "terminal" | "text";
 
 const CLAUDE_INLINE_ACTIONS = new Set<string>([

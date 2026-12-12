@@ -934,10 +934,10 @@ export class Agents {
           return;
         }
         const active = route.active;
-        // Controls and automatic wake-ups can arrive after a user prompt
-        // starts. Neither proves that prompt was accepted; native size hints
+        // Controls, command lists and automatic wake-ups can arrive after a user
+        // prompt starts. None proves that prompt was accepted; native size hints
         // and the existing provider events still do.
-        const advisory = event.update.sessionUpdate === "wakeup_notice" ||
+        const advisory = event.update.sessionUpdate === "wakeup_notice" || event.update.sessionUpdate === "available_commands_update" ||
           (route.agentId === "claude" && event.update.sessionUpdate === "usage_update" && event.update.categories !== undefined);
         if (!advisory && route.nativeRunning && active?.outbox && !active.outbox.accepted) {
           active.outbox.accepted = true;

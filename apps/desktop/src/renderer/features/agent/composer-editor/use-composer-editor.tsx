@@ -438,7 +438,7 @@ export function useComposerEditor(
       filterCloudNativeCommands(composerCommandsFor(
         agentId,
         (agentId === "codex" ? mergeCodexCommands : mergeCommands)(projectSkills, availableCommands),
-      ),agentId==="codex"?cwd:null),
+      ),cwd,agentId),
     [agentId, availableCommands, projectSkills,cwd],
   );
   const slashCommandsRef = useRef(slashCommands);
