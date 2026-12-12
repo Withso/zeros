@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const doubles = vi.hoisted(() => ({
   loadChangesDiffData: vi.fn<() => Promise<{ message: string }>>(),
   result: { message: "" },
+  setFileViewed: vi.fn(),
   prefetchRead: vi.fn<(cwd: string | undefined, path: string | undefined) => void>(),
 }));
 
@@ -133,7 +134,7 @@ vi.mock("../diff-style-store", () => ({
 vi.mock("../use-viewed-files", () => ({
   hashString: (value: string) => String(value.length),
   isFileViewed: () => false,
-  setFileViewed: () => {},
+  setFileViewed: doubles.setFileViewed,
   useViewedVersion: () => 0,
 }));
 vi.mock("../changes-diff-options", () => ({
@@ -165,10 +166,12 @@ const containers: HTMLElement[] = [];
 beforeEach(() => {
   doubles.prefetchRead.mockReset();
   doubles.loadChangesDiffData.mockReset();
+  doubles.setFileViewed.mockReset();
   doubles.loadChangesDiffData.mockImplementation(async () => doubles.result);
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   containers.splice(0).forEach((container) => container.remove());
 });
@@ -306,5 +309,85 @@ describe("ChangesDiffViewer Edit file", () => {
     expect(opened).toMatchObject({ type: "files", filePath: "src/new-name.ts", diffView: true });
     expect(getFileEditorPreferences().diffView).toBe(preferenceBefore);
     expect(preferenceBefore).toBe(false);
+  });
+});
+
+describe("ChangesDiffViewer Viewed shortcut", () => {
+  const files = ["a.ts", "b.ts", "c.ts"].map((path) => ({
+    path,
+    status: "modified",
+    additions: 1,
+    deletions: 1,
+    patch: `patch ${path}`,
+    binary: false,
+  })) as ChangedFile[];
+
+  function renderStream(workspaceId: string, active: boolean) {
+    const container = document.createElement("div");
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+    act(() => {
+      root.render(
+        createElement(ChangesDiffViewer, {
+          active,
+          files,
+          selected: null,
+          selectionRequest: 0,
+          workspaceId,
+          cwd: "/tmp/zeros",
+          ownerKey: workspaceId,
+          refreshKey: 0,
+          queryForFile: () => ({}) as never,
+          toolbarContainer: null,
+        }),
+      );
+    });
+    // a.ts scrolled past, b.ts's sticky header at the top, c.ts below.
+    const tops: Record<string, number> = { "a.ts": -400, "b.ts": 0, "c.ts": 300 };
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        const top = tops[this.dataset.filePath ?? ""] ?? 0;
+        const height = this.dataset.filePath ? 28 : 500;
+        return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON() {} } as DOMRect;
+      },
+    );
+  }
+
+  function press(target: EventTarget, init: KeyboardEventInit) {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, code: "KeyV", key: "v", ...init });
+    act(() => {
+      target.dispatchEvent(event);
+    });
+    return event;
+  }
+
+  it.each([
+    ["Local", "/tmp/zeros"],
+    [
+      "Cloud",
+      "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",
+    ],
+  ])("toggles the %s file on screen from a focused text field", (_placement, workspaceId) => {
+    renderStream(workspaceId, true);
+    const composer = document.createElement("textarea");
+    document.body.append(composer);
+    composer.focus();
+    const event = press(composer, { metaKey: true, altKey: true });
+    composer.remove();
+    expect(event.defaultPrevented).toBe(true);
+    expect(doubles.setFileViewed).toHaveBeenCalledTimes(1);
+    expect(doubles.setFileViewed).toHaveBeenCalledWith(workspaceId, "b.ts", true, "10");
+  });
+
+  it("leaves paste and inactive viewers alone", () => {
+    renderStream("/tmp/zeros", false);
+    expect(press(window, { metaKey: true, altKey: true }).defaultPrevented).toBe(false);
+    act(() => roots.splice(0).forEach((root) => root.unmount()));
+    renderStream("/tmp/zeros", true);
+    expect(press(window, { metaKey: true }).defaultPrevented).toBe(false);
+    expect(press(window, { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(doubles.setFileViewed).not.toHaveBeenCalled();
   });
 });

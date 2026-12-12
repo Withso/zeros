@@ -59,6 +59,11 @@ import {
   useViewedVersion,
 } from "./use-viewed-files";
 import {
+  changesFileOnScreen,
+  useViewedHotkey,
+  VIEWED_SHORTCUT,
+} from "./use-viewed-hotkey";
+import {
   changesDiffDataKey,
   changesDiffDataWeight,
   CHANGES_LOADING_CACHE_KEY,
@@ -206,6 +211,24 @@ function composedElements(root: ParentNode, selector: string): HTMLElement[] {
     }
   }
   return matches;
+}
+
+function toggleChangedFileViewed(workspaceId: string, file: ChangedFile): void {
+  setFileViewed(
+    workspaceId,
+    file.path,
+    !isFileViewed(workspaceId, file.path),
+    file.hash ?? hashString(file.patch),
+  );
+}
+
+function headerTopsByPath(scroller: HTMLElement): Map<string, number> {
+  const tops = new Map<string, number>();
+  for (const header of composedElements(scroller, '[data-testid="changes-diff-header"]')) {
+    const path = header.dataset.filePath;
+    if (path) tops.set(path, header.getBoundingClientRect().top);
+  }
+  return tops;
 }
 
 function conflictItemForPath(
@@ -594,6 +617,15 @@ export function ChangesDiffViewer({
     () => new Map(files.map((file) => [file.path, file])),
     [files],
   );
+  useViewedHotkey(active, () => {
+    const viewport = scroller?.getBoundingClientRect();
+    const path =
+      (scroller && viewport
+        ? changesFileOnScreen(shownPaths, headerTopsByPath(scroller), viewport)
+        : null) ?? selected;
+    const file = path ? byPath.get(path) : undefined;
+    if (file) toggleChangedFileViewed(workspaceId, file);
+  });
   const baseDiffOptions = useMemo(
     () =>
       changesDiffOptions<ChangesAnnotationPayload>({
@@ -1809,7 +1841,10 @@ function ChangesDiffHeader({
         </Badge>
       )}
       {/* The checkbox alone; its name stays Viewed for screen readers. */}
-      <Tooltip label={viewed ? "Mark unviewed" : "Mark viewed"}>
+      <Tooltip
+        label={viewed ? "Mark unviewed" : "Mark viewed"}
+        shortcut={VIEWED_SHORTCUT}
+      >
         <label
           className={cn(
             "flex size-7 shrink-0 cursor-pointer items-center justify-center",
@@ -1819,14 +1854,7 @@ function ChangesDiffHeader({
           <Checkbox
             checked={viewed}
             aria-label={`Viewed ${file.path}`}
-            onChange={() =>
-              setFileViewed(
-                workspaceId,
-                file.path,
-                !viewed,
-                file.hash ?? hashString(file.patch),
-              )
-            }
+            onChange={() => toggleChangedFileViewed(workspaceId, file)}
           />
         </label>
       </Tooltip>

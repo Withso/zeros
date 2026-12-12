@@ -3,7 +3,9 @@ import {
   type CloudWorkspaceLink,
 } from "@zeros/protocol/cloud-workspace-link";
 import {
+  parseCreateLink,
   parseLocalLink,
+  type CreateLink,
   type LocalLink,
   type LocalLinkScheme,
 } from "@zeros/protocol/local-orchestration";
@@ -13,7 +15,7 @@ import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 
 export type CloudWorkspaceNavigationLink = CloudWorkspaceLink & { chatId?: string };
 export type LocalNotificationLink = LocalLink & { kind: "chat"; source: "notification" };
-export type NavigationLink = LocalLink | LocalNotificationLink | CloudWorkspaceNavigationLink;
+export type NavigationLink = LocalLink | LocalNotificationLink | CloudWorkspaceNavigationLink | CreateLink;
 
 let scheme: Promise<LocalLinkScheme> | null = null;
 let navigationSubscription: object | null = null;
@@ -60,7 +62,7 @@ export async function onLocalNavigation(
     });
   };
   const deliverUrl = (value: unknown) => {
-    if (typeof value === "string") deliver(parseLocalLink(value) ?? parseCloudWorkspaceLink(value));
+    if (typeof value === "string") deliver(parseLocalLink(value) ?? parseCloudWorkspaceLink(value) ?? parseCreateLink(value));
   };
   const deliverInline = (value: string | NavigationLink) => {
     sawLiveEvent = true;

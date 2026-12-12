@@ -87,6 +87,44 @@ export function describeBrowserClose(
   return CLOSE_COPY[reason](agent);
 }
 
+const CARD_ELEMENT_NAME_MAX = 40;
+const CARD_CHAT_TITLE_MAX = 48;
+
+/** Page or chat text for one card line: no control or direction-override
+ * characters (a page names its own components), one space between words,
+ * and an ellipsis past `max` characters. */
+export function browserCardText(text: string, max: number): string {
+  const clean = text
+    .replace(/\s/g, " ")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const characters = Array.from(clean);
+  if (characters.length <= max) return clean;
+  return `${characters.slice(0, max - 1).join("").trimEnd()}…`;
+}
+
+/** An element ⌥clicked into a chat's composer. */
+export function describeElementAddedToChat(
+  elementName: string,
+  chatTitle: string | null,
+): BrowserCardCopy {
+  const name = browserCardText(elementName, CARD_ELEMENT_NAME_MAX) || "the element";
+  const chat = chatTitle ? browserCardText(chatTitle, CARD_CHAT_TITLE_MAX) : "";
+  return { tone: "ok", title: `Added ${name} to ${chat || "the chat"}` };
+}
+
+export const ELEMENT_WITHOUT_CHAT_COPY: BrowserCardCopy = {
+  tone: "neutral",
+  title: "Open a chat to add this element",
+};
+
+export const CHAT_UNAVAILABLE_COPY: BrowserCardCopy = {
+  tone: "neutral",
+  title: "This chat isn’t available",
+};
+
 export function formatBrowserBytes(bytes: number): string {
   if (bytes < 1_000) return `${bytes} B`;
   const units = ["KB", "MB", "GB"];
@@ -117,6 +155,76 @@ export function popupDisplayAddress(url: string): string {
     return url;
   }
 }
+
+export type BrowserFrameMediaKind = "camera" | "microphone";
+export type BrowserFrameBlockedKind = BrowserFrameMediaKind | "location" | "notifications";
+
+/** Devices by name, never "media". */
+function mediaWords(kinds: readonly BrowserFrameMediaKind[]): string {
+  const camera = kinds.includes("camera");
+  const microphone = kinds.includes("microphone");
+  if (camera && microphone) return "camera and microphone";
+  return camera ? "camera" : "microphone";
+}
+
+/** A preview page asking for the camera and/or microphone. */
+export function describeFramePermissionAsk(
+  origin: string,
+  kinds: readonly BrowserFrameMediaKind[],
+): BrowserCardCopy {
+  return { tone: "warn", title: `${hostOf(origin)} wants to use your ${mediaWords(kinds)}` };
+}
+
+/** What a preview page asked for and didn't get. `system`: macOS doesn't let
+ * Zeros use the device, so the card says where to turn it on. */
+export function describeFramePermissionBlocked(
+  origin: string,
+  kinds: readonly BrowserFrameBlockedKind[],
+  reason: "system" | "page",
+): BrowserCardCopy {
+  const host = hostOf(origin);
+  if (kinds.includes("location")) {
+    return {
+      tone: "neutral",
+      title: `Location was blocked for ${host}`,
+      description: "Pages in Zeros can’t use your location.",
+    };
+  }
+  if (kinds.includes("notifications")) {
+    return {
+      tone: "neutral",
+      title: `Notifications were blocked for ${host}`,
+      description: "Pages in Zeros can’t show notifications.",
+    };
+  }
+  const media = kinds.filter(
+    (kind): kind is BrowserFrameMediaKind => kind === "camera" || kind === "microphone",
+  );
+  const words = mediaWords(media);
+  return reason === "system"
+    ? {
+        tone: "warn",
+        title: `${host} wants to use your ${words}`,
+        description: `Turn on ${words} access for Zeros in System Settings.`,
+      }
+    : { tone: "neutral", title: `${words[0]!.toUpperCase()}${words.slice(1)} was blocked for ${host}` };
+}
+
+/** A preview page's window.open or target=_blank link. */
+export function describeBrowserPopup(pageUrl: string, url: string): BrowserCardCopy {
+  return {
+    tone: "neutral",
+    title: `${hostOf(pageUrl) || "This page"} tried to open a new window`,
+    description: popupDisplayAddress(url),
+  };
+}
+
+/** A preview page whose renderer process died. */
+export const BROWSER_FRAME_CRASH_COPY: BrowserCardCopy & { action: string } = {
+  tone: "error",
+  title: "This page crashed",
+  action: "Reload",
+};
 
 const DIALOG_ANSWER: Record<"alert" | "confirm" | "prompt", string> = {
   alert: "OK",
@@ -164,11 +272,7 @@ export function describeBrowserSessionNotice(
       };
     }
     case "popup":
-      return {
-        tone: "neutral",
-        title: `${hostOf(input.pageUrl) || "This page"} tried to open a new window`,
-        description: popupDisplayAddress(notice.url),
-      };
+      return describeBrowserPopup(input.pageUrl, notice.url);
     case "dialog":
       return {
         tone: "neutral",

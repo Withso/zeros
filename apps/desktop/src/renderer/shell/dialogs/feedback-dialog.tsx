@@ -2,11 +2,11 @@
 // the Railway control plane via submitFeedback(). There is deliberately no
 // address field: the backend reads the sender from the verified account
 // session, so the address support replies to is one the sign-in provider verified
-// rather than whatever was typed here. With
-// the "Include recent app logs" checkbox ticked, the secret-scrubbed recent
-// log tail (app.jsonl — main + engine + renderer, see apps/desktop/electron/log-store.ts)
-// rides along; View opens exactly that content as a .jsonl in TextEdit so the
-// user can inspect what would be shared. On-brand chrome via the Zeros design
+// rather than whatever was typed here. Unless
+// "Include logs" is unticked, the secret-scrubbed recent log tail (app.jsonl —
+// main + engine + renderer, see apps/desktop/electron/log-store.ts) follows the
+// message in the background; View opens exactly that content as a .jsonl in
+// TextEdit so the user can inspect what would be shared. On-brand chrome via the Zeros design
 // primitives; all transient feedback goes through the toast surface.
 
 import { useState } from "react";
@@ -39,10 +39,7 @@ import {
   FEEDBACK_TYPE_OPTIONS,
   type FeedbackType,
 } from "@/renderer/features/feedback/feedback-types";
-import {
-  recentLogsForFeedback,
-  submitFeedback,
-} from "@/renderer/features/feedback/submit-feedback";
+import { submitFeedback } from "@/renderer/features/feedback/submit-feedback";
 import { isFeedbackSendKey } from "./feedback-send-key";
 
 export function FeedbackDialog({
@@ -54,13 +51,14 @@ export function FeedbackDialog({
 }) {
   const [type, setType] = useState<FeedbackType>(DEFAULT_FEEDBACK_TYPE);
   const [message, setMessage] = useState("");
-  const [includeLogs, setIncludeLogs] = useState(false);
+  const [includeLogs, setIncludeLogs] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const sendsLogs = includeLogs && isElectron();
 
   const reset = () => {
     setType(DEFAULT_FEEDBACK_TYPE);
     setMessage("");
-    setIncludeLogs(false);
+    setIncludeLogs(true);
   };
 
   const onViewLogs = async () => {
@@ -77,8 +75,7 @@ export function FeedbackDialog({
     if (!message.trim() || submitting) return;
     setSubmitting(true);
     try {
-      const logs = includeLogs ? await recentLogsForFeedback() : undefined;
-      await submitFeedback({ type, message, logs });
+      await submitFeedback({ type, message, includeLogs: sendsLogs });
       toast.success("Thanks — your feedback is on its way.");
       reset();
       onOpenChange(false);
@@ -135,7 +132,7 @@ export function FeedbackDialog({
                 className="text-fg2 grow"
                 checked={includeLogs}
                 onChange={() => setIncludeLogs((value) => !value)}
-                label="Include recent app logs (may include personal data)"
+                label="Include logs (secrets removed)"
               />
               <Button
                 type="button"
@@ -150,9 +147,9 @@ export function FeedbackDialog({
           ) : null}
 
           <p className="text-fg3 m-0 text-xs leading-4.5">
-              {includeLogs
-                ? "Your message plus the recent app logs shown under View are sent — secrets are scrubbed first."
-                : "Only what you write here is sent — never your code, files, or keys."}
+            {sendsLogs
+              ? "Your message and the logs shown under View are sent. Logs may still include file paths or other personal data."
+              : "Only what you write here is sent — never your code, files, or keys."}
           </p>
         </DialogBody>
         <DialogFooter>

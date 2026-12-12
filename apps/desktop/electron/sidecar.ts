@@ -74,6 +74,7 @@ import {
   stripWorkOSApiKeys,
 } from "./desktop-engine-auth-config";
 import { desktopAuthConfig } from "./workos-desktop-config";
+import { loginShellVariables } from "./shell-path";
 
 // Resolve lazily: main.ts imports this module before its body seeds the release
 // channel baked into a packaged build. Every actual sidecar operation runs after
@@ -1165,6 +1166,9 @@ async function doSpawnEngine(
       agentControlServiceEnvironment.token;
   }
   if (secretsFile) extraEnv.ZEROS_SECRETS_FILE = secretsFile;
+  // Kept apart from the engine's own environment so agent settings can still override these.
+  const shellVariables = loginShellVariables();
+  if (Object.keys(shellVariables).length > 0) extraEnv.ZEROS_LOGIN_SHELL_ENV = JSON.stringify(shellVariables);
   if (legacyAgentDb) extraEnv.ZEROS_LEGACY_AGENT_DB = legacyAgentDb;
 
   // PTY host runtime. The engine runs under bun, where node-pty's PTY I/O is

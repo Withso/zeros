@@ -93,12 +93,15 @@ struct WorkspaceShell: View {
         }
         .onChange(of: streamTargets, initial: true) { _, targets in
             guard let native = session.native else { return }
-            native.streamEffects = { [weak scope, reads] effect in scope?.apply(effect, visibleChat: reads.visible) }
+            native.streamEffects = { [weak scope, weak native, reads] effect in
+                scope?.apply(effect, visibleChat: reads.visible)
+                if effect == .coverageChanged, let scope { reads.coverageChanged(native?.stream, in: scope) }
+            }
             native.stream?.follow(targets)
         }
         .task(id: scenePhase == .active ? VisibleRead(route: path.last, filter: path.isEmpty ? scope.workspaces.readFilter : nil) : nil) {
             guard scenePhase == .active else { return }
-            await reads.open(path.last, in: scope, live: session.native != nil)
+            await reads.open(path.last, in: scope, live: session.native != nil, stream: session.native?.stream)
         }
     }
 }
@@ -123,14 +126,20 @@ private struct VisibleRead: Equatable {
 @MainActor final class WorkspaceReads {
     private var last: VisibleRead?
     private weak var visibleChat: ChatStore?
+    /// A short return whose skipped read waits on the account stream's next answer: proven, the answer's revisions
+    /// caught the chat up; anything else, it reads once.
+    private var awaiting: (route: Route, workspaceID: String)?
     var visible: ChatStore? { visibleChat }
 
     func hide() {
         visibleChat?.isVisible = false
         visibleChat = nil
+        awaiting = nil
     }
 
-    func open(_ route: Route?, in scope: OrganizationStores, live: Bool) async {
+    /// `live`: signed in, so the security stream announces Home's changes. `stream`: what the account stream proves
+    /// about a workspace's history, the only reason a workspace or chat screen may skip its read.
+    func open(_ route: Route?, in scope: OrganizationStores, live: Bool, stream: (any StreamCoverage)? = nil) async {
         let next = VisibleRead(route: route, filter: route == nil ? scope.workspaces.readFilter : nil)
         let resumed = scope.workspaces.resumed()
         switch route {
@@ -142,22 +151,54 @@ private struct VisibleRead: Equatable {
         if case .chat(let key) = route, scope.authorizes(.chat(key)) { chat = scope.chats.store(for: key) }
         if visibleChat !== chat { hide() }
         visibleChat = chat
-        guard !Task.isCancelled, !live || resumed.long || last != next else {
+        awaiting = nil
+        let coverage = live && !resumed.long && last == next ? Self.coverage(of: route, stream) : .unproven
+        guard !Task.isCancelled, coverage == .unproven else {
             // Within a minute nothing is reread; only a change the stream announced meanwhile is.
+            if coverage == .pending, let route, let id = Self.workspaceID(of: route) { awaiting = (route, id) }
             await chat?.shown()
             return
         }
         chat?.isVisible = true
         last = next
         if resumed.long, route != nil { await scope.workspaces.load() }
+        await read(route, chat: chat, in: scope, refreshHome: resumed.long || !live)
+    }
+
+    /// The account stream's proof changed while a skipped read waited on it.
+    func coverageChanged(_ stream: (any StreamCoverage)?, in scope: OrganizationStores) {
+        guard let waiting = awaiting else { return }
+        let coverage = stream?.coverage(of: waiting.workspaceID) ?? .unproven
+        guard coverage != .pending else { return }
+        awaiting = nil
+        guard coverage == .unproven, scope.authorizes(waiting.route) else { return }
+        let chat = visibleChat
+        Task { await self.read(waiting.route, chat: chat, in: scope, refreshHome: false) }
+    }
+
+    private func read(_ route: Route?, chat: ChatStore?, in scope: OrganizationStores, refreshHome: Bool) async {
         switch route {
-        case nil: await scope.workspaces.openHome(refresh: resumed.long || !live)
+        case nil: await scope.workspaces.openHome(refresh: refreshHome)
         case .workspace(let key): await scope.workspaces.openWorkspace(key)
         case .chat: await chat?.open()
         case .list(_, let list): await scope.workspaces.openList(list)
         #if DEBUG
         case .newWorkspace: break
         #endif
+        }
+    }
+
+    /// Home and its lists follow the security stream; a workspace or chat needs the account stream's proof.
+    private static func coverage(of route: Route?, _ stream: (any StreamCoverage)?) -> AccountStreamCoverage {
+        guard let route, let id = Self.workspaceID(of: route) else { return .proven }
+        return stream?.coverage(of: id) ?? .unproven
+    }
+
+    private static func workspaceID(of route: Route) -> String? {
+        switch route {
+        case .workspace(let key): key.workspaceID
+        case .chat(let key): key.workspace.workspaceID
+        default: nil
         }
     }
 }

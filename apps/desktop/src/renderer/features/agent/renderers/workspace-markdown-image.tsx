@@ -17,8 +17,8 @@ const workspaceImages = new KeyedAsyncCache<string | null>({
 });
 
 export function WorkspaceMarkdownImage({
-  cwd, reference, ...props
-}: { cwd: string; reference: string } & ComponentProps<"img">) {
+  cwd, reference, openable = false, ...props
+}: { cwd: string; reference: string; openable?: boolean } & ComponentProps<"img">) {
   const image = useRef<HTMLImageElement>(null);
   const cloud = isCloudWorkspace(cwd);
   const status = useBridgeStatus(cwd);
@@ -76,5 +76,6 @@ export function WorkspaceMarkdownImage({
   if (!path) return null;
   const cached = workspaceImages.peekSnapshot(identity).data;
   const source = cached === undefined && loaded?.identity === identity ? loaded.source : cached;
-  return <img {...props} ref={image} src={source ?? undefined} decoding="async" />;
+  const open = openable ? { "data-file-path": reference, role: "link", tabIndex: 0 } : null;
+  return <img {...props} {...open} ref={image} src={source ?? undefined} decoding="async" />;
 }

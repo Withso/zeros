@@ -104,7 +104,27 @@ export async function mirrorTurnOpening(tx: Tx, workspaceId: string, chatId: str
   }
 }
 
-export const HISTORY_OPS = ["chats.list", "messages.window", "messages.windowOlder", "messages.search", "messages.range", "messages.since"] as const;
+/** Parity with the Local engine's listChatPromptIndex (desktop db/messages.ts): the same rows, cap and text length. */
+export const PROMPT_INDEX_MAX_ROWS = 2000;
+export const PROMPT_INDEX_TEXT_CHARS = 200;
+export type PromptIndexEntry = { msgId: string; text: string; createdAt: number };
+
+/** Every prompt the desktop's checkpoint rail lists, oldest-first, as id, time and opening text. Only rows naming
+ * "user" are parsed, so long agent output is not. Rows whose native JSON jsonb cannot hold are skipped; they still
+ * show once their page is loaded. */
+export async function mirrorPromptIndex(tx: Tx, workspaceId: string, chatId: string): Promise<{ prompts: PromptIndexEntry[] }> {
+  const { rows } = await tx.query<{ msg_id: string; created_at_ms: string; text: string | null }>(
+    `SELECT msg_id, created_at_ms, left(p->>'text', $3) AS text FROM (
+       SELECT ord, msg_id, created_at_ms, CASE WHEN pg_input_is_valid(payload,'jsonb') THEN payload::jsonb END AS p
+       FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2 AND kind='text' AND strpos(payload,'"user"')>0) m
+     WHERE p->>'role'='user' AND jsonb_typeof(p->'localNote') IS DISTINCT FROM 'object'
+       AND (p->'resumeBoundary') IS DISTINCT FROM 'true'::jsonb
+     ORDER BY ord DESC LIMIT $4`, [workspaceId, chatId, PROMPT_INDEX_TEXT_CHARS, PROMPT_INDEX_MAX_ROWS]);
+  return { prompts: rows.reverse().map(row => ({ msgId: row.msg_id, text: row.text ?? "", createdAt: Number(row.created_at_ms) })) };
+}
+
+export const HISTORY_OPS = ["chats.list", "messages.window", "messages.windowOlder", "messages.search", "messages.range", "messages.since",
+  "messages.prompts"] as const;
 const HistorySchema = z.object({ op: z.enum(HISTORY_OPS), params: z.record(z.string(), z.unknown()).default({}) }).strict();
 const SharingHistorySchema = HistorySchema.extend({ op: z.enum([...HISTORY_OPS, "messages.senders"]) });
 const id = z.string().min(1).max(256);
@@ -116,7 +136,7 @@ const TailSchema = z.object({ chatId: cacheId, tail: z.number().int().min(1).max
 const SinceSchema = z.object({ chatId: cacheId, revision: counter }).strict();
 const SendersSchema = z.object({ chatId: id, userMessageIds: z.array(id).min(1).max(200) }).strict();
 export type HistoryStore = Pick<CloudV2Store, "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince">
-  & Partial<Pick<CloudV2Store, "messageTail">>;
+  & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex">>;
 /** `tailRange` (CLOUD_V2_HISTORY_TAIL_RANGE): messages.range also answers `{ chatId, tail }`. Off, that shape is an
  * invalid range, as on older control planes, which desktops treat as "fill with a probe and a page". */
 type HistoryOptions = { includeSenders?: boolean; tailRange?: boolean };
@@ -162,6 +182,10 @@ export async function readCloudV2History(store: HistoryStore,
   }
   const chatId = id.safeParse(params.chatId);
   if (!chatId.success) throw new HttpError(400, "invalid_request", "chatId is required");
+  if (op === "messages.prompts") {
+    if (!store.promptIndex) throw new HttpError(400, "invalid_request", "Unsupported history read");
+    return store.promptIndex(workspaceId, chatId.data);
+  }
   const limit = z.number().finite().catch(200).parse(params.limit);
   if (op === "messages.windowOlder") {
     const beforeMsgId = id.safeParse(params.beforeMsgId);

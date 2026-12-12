@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { requestNavigationFocus } from "../shared/ui/navigation-focus";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
-import type { LocalLink } from "@zeros/protocol/local-orchestration";
 import { isCloudNavigationLink } from "@zeros/protocol/cloud-workspace-link";
+import { CREATE_LINK_ACTION, type CreateLink, type LocalLink } from "@zeros/protocol/local-orchestration";
 import { agentControlUnavailableReason } from "@zeros/protocol/agent-control-rollout";
 import type { ChatRowWire } from "../features/agent/agent-history-client";
 import {
@@ -40,8 +40,16 @@ import { cancelCloudChatLinkSelection } from "../state/cloud-chat-link-selection
 import { useOpenWorkspace } from "../state/use-open-workspace";
 import { useLatestCallback } from "../shared/lib/use-latest-callback";
 import { navigateCloudWorkspaceLink } from "./cloud-workspace-link-navigation";
+import { requestCreateLink } from "./dispatcher/create-link-request";
 
 type ReadChat = (row: ChatRowWire) => ChatThread;
+type WorkspaceNavigationLink = Exclude<NavigationLink, CreateLink>;
+
+/** Create in the selected owner, pre-filled; only the Create button creates. */
+export function openCreateLink(link: CreateLink): void {
+  requestCreateLink({ repository: link.repository, branch: link.branch });
+  useWorkspaceStore.getState().dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
+}
 
 /** A cloud link reads the control plane, not the engine: pass `undefined` to
  * observe without a bridge. */
@@ -188,7 +196,7 @@ export async function navigateLocalLink(
  * only for the account's organizations. */
 export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
   const [pending, setPending] = useState<{
-    link: NavigationLink;
+    link: WorkspaceNavigationLink;
     navigationVersion: number;
   } | null>(null);
   // One identity, so a sessions or access change does not retire a read.
@@ -211,6 +219,11 @@ export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
       // A chat link still waiting for its chats never selects over this one.
       cancelCloudChatLinkSelection();
       requestNavigationFocus();
+      if (link.kind === CREATE_LINK_ACTION) {
+        setPending(null);
+        openCreateLink(link);
+        return;
+      }
       setPending({
         link,
         navigationVersion: useWorkspaceStore.getState().navigationVersion ?? 0,

@@ -409,13 +409,21 @@ export function createApp(
 
   // Bound anonymous work by Railway's X-Real-IP before body buffering or JWT
   // verification. Invalid/missing IPs share one bucket rather than arbitrary keys.
-  const feedbackPreAuthLimit = rateLimit("feedback-preauth", 5, 60_000, (c) => {
-    const clientIp = c.req.header("X-Real-IP")?.trim() ?? "";
-    return isIP(clientIp) ? clientIp : "unknown";
-  });
-  app.use("/v1/feedback", (c, next) =>
-    c.req.method === "POST" ? feedbackPreAuthLimit(c, next) : next(),
-  );
+  // Logs that follow a message have their own buckets, so attaching them
+  // never spends the sender's feedback allowance.
+  const feedbackRoutes = [
+    { path: "/v1/feedback", bucket: "feedback" },
+    { path: "/v1/feedback/logs", bucket: "feedback-logs" },
+  ] as const;
+  for (const { path, bucket } of feedbackRoutes) {
+    const preAuthLimit = rateLimit(`${bucket}-preauth`, 5, 60_000, (c) => {
+      const clientIp = c.req.header("X-Real-IP")?.trim() ?? "";
+      return isIP(clientIp) ? clientIp : "unknown";
+    });
+    app.use(path, (c, next) =>
+      c.req.method === "POST" ? preAuthLimit(c, next) : next(),
+    );
+  }
 
   // Cap ordinary request bodies BEFORE auth or handlers can inspect them.
   // Feedback's larger ceiling is installed only after authentication below:
@@ -426,7 +434,7 @@ export function createApp(
   const feedbackBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024 });
   app.use("/v1/*", async (c, next) => {
     if (c.req.path.startsWith("/v1/ios/push/")) return pushBodyLimit(c, next);
-    if (c.req.path === "/v1/feedback" || (c.req.method === "POST" && isLocalCommandResultPath(c.req.path))) {
+    if (feedbackRoutes.some(({ path }) => c.req.path === path) || (c.req.method === "POST" && isLocalCommandResultPath(c.req.path))) {
       await next();
       return;
     }
@@ -439,13 +447,14 @@ export function createApp(
   // Key the blanket mutation limit by verified user identity, after auth.
   // Sensitive routes retain tighter limits.
   app.use("/v1/*", rateLimit("global", 240, 60_000));
-  // Feedback reaches paid APIs and accepts larger bodies, so tighten its per-user limit.
-  app.use("/v1/feedback", rateLimit("feedback", 5, 60_000));
-
   // Only an authenticated, rate-limited sender may attach the deliberate
   // 500k-character, secret-scrubbed log tail. Two MiB covers worst-case UTF-8
   // plus JSON framing without granting that buffer to anonymous traffic.
-  app.use("/v1/feedback", feedbackBodyLimit);
+  // Feedback reaches paid APIs and accepts larger bodies, so tighten its per-user limit.
+  for (const { path, bucket } of feedbackRoutes) {
+    app.use(path, rateLimit(bucket, 5, 60_000));
+    app.use(path, feedbackBodyLimit);
+  }
 
   app.route("/", createFeedbackRoutes(config.feedback));
   app.route("/", createChatTitleRoutes(config.chatTitleApiKey));

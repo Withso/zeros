@@ -161,6 +161,10 @@ final class SessionStore {
             }
         }
         guard identity === request, scope == nil, let id = organizations.first?.id else { return }
+        // The server's complete membership list: chats and queued messages of an organization it no longer names go
+        // before any of this account's queues can resume.
+        try? await cache.purgeOrganizations(of: current, keeping: Set(organizations.map(\.id)))
+        guard identity === request, account == current, scope == nil else { return }
         select(id)
     }
 
@@ -198,15 +202,36 @@ final class OrganizationStores {
     let generation: UUID
     let workspaces: WorkspaceStore
     let chats: ChatRegistry
+    private let cache: any AppCache
+    /// Purges and reactivations of saved workspace data, one at a time in the order access changed.
+    private var accessChanges: Task<Void, Never>?
     private var valid = true
 
     init(key: OrganizationKey, generation: UUID, transport: any ShellTransport, cache: any AppCache,
          isPersonal: Bool, now: @escaping () -> Date) {
         self.key = key
         self.generation = generation
+        self.cache = cache
         let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now)
         self.workspaces = workspaces
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session)
+        // A list read sent after a removal that names the workspace again confirms access: its saved data reopens,
+        // empty, before the row shows.
+        workspaces.accessConfirmed = { [weak self] workspace in await self?.changeAccess { try await $0.activate(workspace) }.value }
+    }
+
+    /// Finishes once every purge or reactivation asked for so far is saved.
+    func accessSettled() async { await accessChanges?.value }
+
+    @discardableResult
+    private func changeAccess(_ change: @escaping @Sendable (any AppCache) async throws -> Void) -> Task<Void, Never> {
+        let previous = accessChanges, cache = cache
+        let next = Task {
+            await previous?.value
+            try? await change(cache)
+        }
+        accessChanges = next
+        return next
     }
 
     func authorizes(_ route: Route) -> Bool {
@@ -241,12 +266,12 @@ final class OrganizationStores {
             workspaces.setLive(snapshot)
             chats.setLive(snapshot, workspaceID: { self.workspaces.workspaceID(matching: $0) })
         case .removed(let workspaceID):
-            guard let id = workspaces.workspaceID(matching: workspaceID) else {
-                workspaces.revoke(workspaceID)
-                return
-            }
-            workspaces.revoke(id)
-            chats.invalidate(workspace: key.workspace(id))
+            // The server's word that access ended (a refusal or a lost socket is not): forget it in memory, then erase
+            // its transcripts and queued messages, so no late answer and no relaunch can bring them back.
+            let workspace = key.workspace(workspaces.workspaceID(matching: workspaceID) ?? workspaceID)
+            workspaces.revoke(workspace.workspaceID)
+            chats.invalidate(workspace: workspace)
+            changeAccess { try await $0.purge(workspace) }
         case .resynced:
             if let visibleChat { Task { await visibleChat.open() } }
         case let .receipt(target, chatID, _):
@@ -254,7 +279,7 @@ final class OrganizationStores {
                   let workspaceID = workspaces.workspaceID(matching: target.workspaceId),
                   let chat = chats.existing(ChatCacheKey(workspace: key.workspace(workspaceID), chatID: chatID)) else { return }
             Task { await chat.sender.receiptsChanged() }
-        case .send, .renew, .followAt:
+        case .send, .renew, .followAt, .coverageChanged:
             break
         }
     }

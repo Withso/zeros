@@ -144,12 +144,15 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
   id,
   workspaceCwd,
   workspaceActive = true,
+  openImages = false,
 }: {
   html: string;
   className?: string;
   id?: string;
   workspaceCwd?: string | null;
   workspaceActive?: boolean;
+  /** The container delegates `data-file-path` activation (chat replies). */
+  openImages?: boolean;
 }) {
   const { enabled, scheme } = useLocalLinks();
   const cloud = isCloudWorkspace(workspaceCwd);
@@ -208,7 +211,7 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
       if (node.tagName === "img" && reference) {
         delete props["data-workspace-image"];
         if (workspaceCwd && workspaceActive)
-          return <WorkspaceMarkdownImage {...props} key={key} cwd={workspaceCwd} reference={reference} />;
+          return <WorkspaceMarkdownImage {...props} key={key} cwd={workspaceCwd} reference={reference} openable={openImages} />;
         return null;
       }
       if (VOID.has(node.tagName)) return createElement(node.tagName, { ...props, key });
@@ -225,7 +228,7 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
         node.childNodes.map((child, index) => render(child, index, verbatim || VERBATIM.has(node.tagName))));
     };
     return parseFragment(html).childNodes.map((node, index) => render(node, index));
-  }, [enabled, scheme, html, workspaceCwd, workspaceActive, cloud, cloudConnected]);
+  }, [enabled, scheme, html, workspaceCwd, workspaceActive, openImages, cloud, cloudConnected]);
   return content === null ? (
     <div
       id={id}

@@ -52,3 +52,15 @@ export async function hasIndependentHeadRoots(read: (args: string[]) => Promise<
     return true;
   } catch { return false; }
 }
+
+export type GitPullStrategy = "rebase" | "merge";
+
+/** The strategy plain `git pull` would choose: `branch.<name>.rebase`, then `pull.rebase`. Any true-like value
+ * (including `merges` and `interactive`) rebases and a false-like value merges. Unset rebases. */
+export async function configuredPullStrategy(branch: string, read: (args: string[]) => Promise<string>): Promise<GitPullStrategy> {
+  const get = async (key: string) => {
+    try { return (await read(["config", "--get", key])).trim() || null; } catch { return null; }
+  };
+  const value = (await get(`branch.${branch}.rebase`)) ?? (await get("pull.rebase"));
+  return value !== null && /^(false|no|off|0)$/i.test(value) ? "merge" : "rebase";
+}

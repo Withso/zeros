@@ -95,6 +95,11 @@ import {
 } from "../../../features/browser/browser-clear-data-dialog";
 import { describeBrowserLoadFailure } from "../../../features/browser/browser-load-failure";
 import { useBrowserTabNoticeHost } from "../../../features/browser/browser-frame-notices";
+import {
+  browserElementCardName,
+  showElementAddedToChat,
+  showElementWithoutChat,
+} from "../../../features/browser/browser-element-chat-notice";
 import { useBrowserNoticeLayout } from "../../../features/browser/browser-notice-store";
 import {
   describeNativeBrowserLoadFailure,
@@ -103,6 +108,10 @@ import {
   useIframeBrowserTabNotices,
   useNativeBrowserTabNotices,
 } from "../../../features/browser/browser-tab-notices";
+import {
+  browserFramePermissionPolicy,
+  useIframeFrameAsks,
+} from "../../../features/browser/browser-frame-asks";
 import {
   browserEscapeExitsDesignMode,
   browserShortcutAllowed,
@@ -1209,6 +1218,14 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     failedUrl: failureCopy && loadFailure ? loadFailure.url : null,
     reload: webview.reload,
   });
+  // Camera, microphone, location, popup and crash cards for this frame.
+  useIframeFrameAsks({
+    electron,
+    frameName,
+    scope,
+    pageUrl: webview.state.currentUrl,
+    reload: webview.reload,
+  });
   const loadedUrl = webview.state.loadedUrl;
   useBrowserOfflineNotice({
     active,
@@ -1219,6 +1236,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     retry: webview.reload,
   });
   const feedback = useBrowserTabFeedback();
+  const noticeHost = useBrowserTabNoticeHost();
   useWorkbenchStatusSource(
     {
       error: failureCopy ? null : webview.state.loadError,
@@ -1466,7 +1484,8 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
 
   // ⌥+click lands in a one-shot slot (`altClickedElement`), never the chip.
   // Format it as one compact block and append it to the active chat's composer
-  // via pendingComposerAppend. No active chat → a card; never spawn one.
+  // via pendingComposerAppend; a card confirms it (D15). No active chat → a
+  // card; never spawn one.
   useEffect(() => {
     if (!active) return;
     const el = webview.altClickedElement;
@@ -1477,10 +1496,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     }
     const activeChatId = useWorkspaceStore.getState().activeChatId;
     if (!activeChatId) {
-      feedback.error(
-        "No active chat to append this element to",
-        "Open or create a chat first",
-      );
+      showElementWithoutChat(noticeHost);
       webview.clearAltClickedElement();
       return;
     }
@@ -1491,6 +1507,11 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
       source: "element-picker",
     };
     dispatch({ type: "ENQUEUE_COMPOSER_APPEND", append });
+    showElementAddedToChat(noticeHost, {
+      chatId: activeChatId,
+      elementName: browserElementCardName(el),
+      dispatch,
+    });
     webview.clearAltClickedElement();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, webview.altClickedElement]);
@@ -1594,6 +1615,11 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   }, [active, designModeEnabled, webview.designModeActive, webview]);
 
   const hasUrl = Boolean(webview.state.currentUrl || safeTabUrl);
+  const frameSrc = hasUrl
+    ? nativeCloudPreview && (!webview.frameSrc || isLoopbackUrl(webview.frameSrc))
+      ? "about:blank"
+      : webview.frameSrc || safeTabUrl || ""
+    : "about:blank";
 
   // Canvas (⌘\) turns the iframe into a centered, resizable frame. The iframe
   // must stay mounted across modes, so it keeps one JSX position and only wrapper
@@ -2501,13 +2527,12 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   key={webview.frameNavigationKey}
                   ref={attachPreviewFrame}
                   name={frameName}
-                  src={
-                    hasUrl
-                      ? nativeCloudPreview && (!webview.frameSrc || isLoopbackUrl(webview.frameSrc))
-                        ? "about:blank"
-                        : webview.frameSrc || safeTabUrl || ""
-                      : "about:blank"
-                  }
+                  // Never clipboard-read. A web page may ask for the camera
+                  // and microphone, which main holds for the tab's card, and
+                  // for location, which main blocks with a card. Set before
+                  // src so a new address navigates under its policy.
+                  allow={browserFramePermissionPolicy(frameSrc)}
+                  src={frameSrc}
                   // The accessible name. Not a Tooltip: the iframe swallows pointerleave, so a
                   // tooltip could stick open.
                   title={tab.title}
@@ -2524,10 +2549,6 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
                     colorScheme: tab.appearance,
                   }}
                   sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock allow-presentation allow-storage-access-by-user-activation allow-downloads"
-                  // Do not advertise clipboard-read, geolocation, camera, or
-                  // microphone to visited sites; the main-process permission
-                  // handler denies them anyway. Keep only low-risk features.
-                  allow="clipboard-write; fullscreen"
                   // Under the failure state, Chromium's error page stays out
                   // of Tab order and the accessibility tree.
                   {...(failureCopy ? { inert: "" } : {})}

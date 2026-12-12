@@ -104,6 +104,11 @@ export function prefetchSettingsForRepo(repoRoot: string): void {
   prefetchSettingsDocuments(bridge, repoRoot);
 }
 
+/** The last confirmed personal (no repository) resolved settings outside React; the sidebar prefetches them on connect. */
+export function peekPersonalSettings(): ResolvedSettingsWire | null {
+  return resolvedSettingsCache.peekSnapshot(resolvedSettingsKey()).data ?? null;
+}
+
 export function usePrefetchSettings(repoRoots: readonly string[]): void {
   useEffect(() => {
     let cancelWarm = () => {};

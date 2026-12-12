@@ -8,6 +8,7 @@ import { Button } from "../shared/ui/primitives/button";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Cloud, CloudOff, GitPullRequest, Laptop } from "lucide-react";
 import type { Workspace } from "../platform/git";
+import { shellOpenUrl } from "../platform/app";
 import { formatCompactAge } from "../features/agent/format-age";
 import { useVisibleClockValue } from "../state/use-visible-clock";
 import { cn } from "../shared/ui/cn";
@@ -159,7 +160,7 @@ export function cloudStatusIsError(status: string | null | undefined): boolean {
 }
 
 function openPull(pull: SidebarPullRequest) {
-  if (pull.url) window.open(pull.url, "_blank", "noopener,noreferrer");
+  if (pull.url) void shellOpenUrl(pull.url).catch(() => {});
 }
 
 /** One PR mark (or group) as a menu of its pull requests; a lone PR with a URL

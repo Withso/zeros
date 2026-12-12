@@ -68,7 +68,9 @@ interface BrowserConfirmationBrokerOptions {
   maxPending?: number;
 }
 
-const DEFAULT_TIMEOUT_MS = 4 * 60_000;
+/** How long a browser approval or page ask waits before it counts as no. */
+export const BROWSER_APPROVAL_TIMEOUT_MS = 4 * 60_000;
+const DEFAULT_TIMEOUT_MS = BROWSER_APPROVAL_TIMEOUT_MS;
 const DEFAULT_MAX_PENDING = 16;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,200}$/;
 

@@ -106,7 +106,8 @@ final class LaunchTests: XCTestCase {
         app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
         app.buttons["Planning session"].tap()
         let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "3 tools")).firstMatch
-        XCTAssertTrue(run.waitForExistence(timeout: 5))
+        // A loaded CI simulator can take longer than 5 s to lay out the transcript; the checks below are unchanged.
+        XCTAssertTrue(run.waitForExistence(timeout: 20))
         try app.performAccessibilityAudit()
         run.tap()
         app.buttons["tool-plan-3"].tap()
@@ -282,8 +283,11 @@ final class LaunchTests: XCTestCase {
         add(screenshot)
         menu.tap()
         let status = app.buttons["Workspace status"]
-        let menuItems = app.collectionViews.containing(.button, identifier: "Long session").firstMatch
-        for _ in 0..<3 where !status.exists || !status.isHittable { menuItems.swipeUp() }
+        // Swipe the menu through one of its own rows: a descendant query over the whole screen at maximum text size
+        // can outlast XCTest's query timeout on a loaded CI simulator.
+        let menuRow = app.buttons["Long session"]
+        XCTAssertTrue(menuRow.waitForExistence(timeout: 20))
+        for _ in 0..<3 where !status.exists || !status.isHittable { menuRow.swipeUp() }
         status.tap()
         XCTAssertTrue(app.navigationBars["Workspace status"].exists)
         app.buttons["Done"].tap()

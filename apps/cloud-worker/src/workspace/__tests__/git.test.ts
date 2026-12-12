@@ -525,6 +525,26 @@ it("retains the current branch if the checkout changed after opening rename", as
   expect(await git("symbolic-ref", "--short", "HEAD")).toBe("workspace/fixture");
 });
 
+it("names an unpushed branch after its task, never a pushed one", async () => {
+  const { scope, git } = await repositoryFixture();
+  const service = new GitService(scope, {});
+  await git("remote", "add", "origin", "https://github.com/example/repo.git");
+  await git("update-ref", "refs/remotes/origin/workspace/taken", "HEAD");
+  await expect(service.handle("git.renameBranch", { newName: "taken", expectedBranch: "workspace/fixture", unpublishedOnly: true }))
+    .rejects.toMatchObject({ code: "VALIDATION_FAILED", message: "A branch with that name already exists." });
+  await git("update-ref", "refs/remotes/origin/workspace/fixture", "HEAD");
+  await expect(service.handle("git.renameBranch", { newName: "fix-login", expectedBranch: "workspace/fixture", unpublishedOnly: true }))
+    .rejects.toMatchObject({ code: "VALIDATION_FAILED", message: "The branch is already pushed." });
+  await git("update-ref", "-d", "refs/remotes/origin/workspace/fixture");
+  await git("config", "branch.workspace/fixture.remote", "origin");
+  await expect(service.handle("git.renameBranch", { newName: "fix-login", expectedBranch: "workspace/fixture", unpublishedOnly: true }))
+    .rejects.toMatchObject({ code: "VALIDATION_FAILED", message: "The branch is already pushed." });
+  expect(await git("symbolic-ref", "--short", "HEAD")).toBe("workspace/fixture");
+  await git("config", "--unset", "branch.workspace/fixture.remote");
+  expect(await service.handle("git.renameBranch", { newName: "fix-login", expectedBranch: "workspace/fixture", unpublishedOnly: true }))
+    .toEqual({ ok: true, branch: "workspace/fix-login" });
+});
+
 it("keeps target selection metadata-only with a dirty checkout", async () => {
   const { root, scope, git } = await repositoryFixture(); let target = scope.workspace.baseBranch;
   const service = new GitService(scope, { baseBranch: () => target, setBaseBranch: async value => { target = value; } });
@@ -711,6 +731,28 @@ it("pushes and pulls a branch that shares its name with a tag", async () => {
   const theirs = (await elsewhere("rev-parse", "HEAD")).stdout.trim();
   await expect(service.handle("git.pull", { strategy: "merge" })).resolves.toMatchObject({ applied: true });
   expect(await git("rev-parse", "HEAD")).toBe(theirs);
+});
+
+it.each([
+  [undefined, 1],
+  ["branch.topic.rebase=false", 2],
+  ["pull.rebase=false", 2],
+] as const)("pulls without a strategy by following Git's %s setting", async (setting, parents) => {
+  const { directory, git, scope } = await repositoryFixture();
+  const bare = join(directory, "remote.git"), other = join(directory, "other");
+  await git("init", "--bare", "--initial-branch=main", bare);
+  await git("remote", "add", "origin", bare);
+  await git("switch", "-c", "topic");
+  await git("push", "-u", "origin", "main", "topic");
+  const service = new GitService(new WorkspaceScope({ ...scope.workspace, branch: "topic", baseBranch: "main", sourceExisting: true }));
+  const run = commandRunner(directory), elsewhere = (...args: string[]) => commandRunner(other)("git", args);
+  await run("git", ["clone", "--branch", "topic", bare, other]);
+  await elsewhere("-c", "user.name=Other", "-c", "user.email=other@example.invalid", "commit", "--allow-empty", "-m", "theirs");
+  await elsewhere("push", "origin", "topic");
+  await git("commit", "--allow-empty", "-m", "mine");
+  if (setting) { const [key, value] = setting.split("="); await git("config", key!, value!); }
+  await expect(service.handle("git.pull", { autoStash: true })).resolves.toMatchObject({ applied: true, conflicts: [] });
+  expect((await git("rev-list", "--parents", "-n", "1", "HEAD")).split(" ")).toHaveLength(parents + 1);
 });
 
 it("pushes a branch to the destination its remote's push mapping names", async () => {

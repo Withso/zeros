@@ -84,11 +84,12 @@ struct ReconcileTests {
         let route = Route.chat(Self.key)
         #expect(scope.authorizes(route))
         let reads = WorkspaceReads()
-        await reads.open(route, in: scope, live: true)
+        let stream = ScriptedCoverage(.proven)
+        await reads.open(route, in: scope, live: true, stream: stream)
         let store = try #require(scope.chats.store(for: Self.key))
         scope.workspaces.backgrounded()
         reads.hide()
-        await reads.open(route, in: scope, live: true)
+        await reads.open(route, in: scope, live: true, stream: stream)
         #expect(await transport.reads.count == 1)
         #expect(store.isVisible)
         await transport.append("Second answer")
@@ -96,10 +97,71 @@ struct ReconcileTests {
         reads.hide()
         await store.noticed(revision: 2)
         #expect(await transport.reads.count == 1)
-        await reads.open(route, in: scope, live: true)
+        await reads.open(route, in: scope, live: true, stream: stream)
         #expect(await transport.reads.last == .since(chatId: "live-chat", revision: 1))
         #expect(store.transcript.value?.read.snapshot?.revision == 2)
         #expect(await transport.listReads == 0)
+    }
+
+    /// A signed-in phone is not proof: with no stream, a refused or incomplete answer, or a paused stream, a short
+    /// return reads the chat once.
+    @Test(arguments: [false, true])
+    func returningWithoutStreamProofReadsTheChatOnce(hasStream: Bool) async throws {
+        let (transport, scope, reads, store) = try await shownThenBackgrounded()
+        await transport.append("Second answer")
+        await reads.open(.chat(Self.key), in: scope, live: true, stream: hasStream ? ScriptedCoverage(.unproven) : nil)
+        #expect(await transport.reads.count == 2)
+        #expect(store.transcript.value?.read.snapshot?.revision == 2)
+    }
+
+    /// The socket closes in the background, so a return waits for its answer: proven, the answer's revisions already
+    /// caught the chat up and nothing more is read; lost or refused, the chat is read once.
+    @Test func returningWhileTheStreamReconnectsWaitsForItsAnswer() async throws {
+        let (transport, scope, reads, store) = try await shownThenBackgrounded()
+        let stream = ScriptedCoverage(.pending)
+        await reads.open(.chat(Self.key), in: scope, live: true, stream: stream)
+        #expect(await transport.reads.count == 1)
+        reads.coverageChanged(stream, in: scope)
+        await transport.append("Second answer")
+        stream.state = .proven
+        scope.apply(.messages(AccountStreamTarget(organizationId: Self.owner.organizationID, workspaceId: Self.key.workspace.workspaceID),
+                              chatId: Self.key.chatID, revision: 2), visibleChat: store)
+        reads.coverageChanged(stream, in: scope)
+        try await waitUntil { store.transcript.value?.read.snapshot?.revision == 2 }
+        #expect(await transport.reads.count == 2)
+
+        scope.workspaces.backgrounded()
+        reads.hide()
+        stream.state = .pending
+        await reads.open(.chat(Self.key), in: scope, live: true, stream: stream)
+        await transport.append("Third answer")
+        stream.state = .unproven
+        reads.coverageChanged(stream, in: scope)
+        try await waitUntil { store.transcript.value?.read.snapshot?.revision == 3 }
+        reads.coverageChanged(stream, in: scope)
+        #expect(await transport.reads.count == 3)
+    }
+
+    private func shownThenBackgrounded() async throws -> (HistoryScript, OrganizationStores, WorkspaceReads, ChatStore) {
+        let transport = HistoryScript()
+        let scope = OrganizationStores(key: Self.owner, generation: UUID(), transport: transport, cache: GRDBChatCache.inMemory(),
+                                       isPersonal: false, now: { Date(timeIntervalSince1970: 0) })
+        await scope.workspaces.openWorkspace(Self.key.workspace)
+        let reads = WorkspaceReads()
+        await reads.open(.chat(Self.key), in: scope, live: true, stream: ScriptedCoverage(.proven))
+        let store = try #require(scope.chats.store(for: Self.key))
+        #expect(await transport.reads.count == 1)
+        scope.workspaces.backgrounded()
+        reads.hide()
+        return (transport, scope, reads, store)
+    }
+
+    private func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
+        for _ in 0..<200 {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("Timed out")
     }
 }
 

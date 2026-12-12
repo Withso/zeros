@@ -152,8 +152,14 @@ struct LiveTransportTests {
         #expect(native.auth?.diagnostics.screenCounts["Chat"] == 2)
         stores.workspaces.backgrounded()
         clock.withLock { $0.addTimeInterval(59) }
-        await reads.open(.chat(chat), in: stores, live: true)
+        await reads.open(.chat(chat), in: stores, live: true, stream: ScriptedCoverage(.proven))
         #expect(native.auth?.diagnostics.screenCounts["Chat"] == 2)
+        // Signed in but with no stream answer proving the chat: one catch-up read.
+        stores.workspaces.backgrounded()
+        clock.withLock { $0.addTimeInterval(59) }
+        expectHistory("messages.since", Data(#"{"result":{"resync":false,"fromRevision":4,"revision":4,"messageCount":0,"rows":[]}}"#.utf8))
+        await reads.open(.chat(chat), in: stores, live: true, stream: native.stream)
+        #expect(native.auth?.diagnostics.screenCounts["Chat"] == 3)
         stores.workspaces.backgrounded()
         clock.withLock { $0.addTimeInterval(60) }
         CloudProtocol.expect(list, listing)

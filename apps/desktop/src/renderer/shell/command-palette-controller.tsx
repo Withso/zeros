@@ -70,6 +70,7 @@ import {
 } from "../state/workspace-history";
 import { workbenchScopeForFolder } from "../state/workspace-store";
 import { useAddProject } from "./add-project-provider";
+import { chatToCopy, copyActiveChat } from "./use-copy-chat-hotkey";
 import { CommandPalette } from "./command-palette";
 import { useCommandPaletteFiles } from "./command-palette-files";
 import {
@@ -164,6 +165,7 @@ function CommandPaletteSession({
   const tabs = useWorkbenchTabs();
   const activeTabId = useActiveWorkbenchTabId();
   const activeFile = tabs.find((tab) => tab.id === activeTabId)?.filePath;
+  const activeChat = useWorkspaceStore((state) => chatToCopy(state) !== null);
   const [terminalAgents] = useExperimentalFeature("terminalAgents");
   const computerUseSectionActive = computerUseSectionOpen({
     computerUse: useAgentControlFeatureActive("computerUse"),
@@ -222,6 +224,7 @@ function CommandPaletteSession({
     createWorkspace: localOwner || localWorkShowsEverywhere() || canCreateWorkspaceIn(organization, "cloud"),
     terminalAgents,
     activeFile: !!activeFile,
+    activeChat,
     feedback: isFeedbackConfigured(),
   };
   const capabilities = paletteCapabilities(capabilityInput);
@@ -360,6 +363,8 @@ function CommandPaletteSession({
           if (!copied && current()) toast.error("Couldn't copy the file path");
         });
       }
+      case "copy-chat":
+        return copyActiveChat();
       case "reveal-folder":
         return folder && revealInFinder(folder, { open: true });
       case "toggle-sidebar":
@@ -395,6 +400,7 @@ function CommandPaletteSession({
         ? cloudWorkspaceDocument(cloudTarget)?.status
         : undefined,
       terminalAgents: isExperimentalEnabled("terminalAgents"),
+      activeChat: chatToCopy(useWorkspaceStore.getState()) !== null,
     });
     const target = entry.target;
     if (

@@ -865,6 +865,27 @@ export async function runConversationSummarySmoke({
     expect(pulls[0].params).toMatchObject({ workspaceId: "ws_summary_a", strategy: "rebase", autoStash: true });
   });
 
+  await verify("Push asks once to use HTTPS when GitHub SSH is blocked, then retries", async () => {
+    const git = island.getByRole("region", { name: "Git status", exact: true });
+    const pushesBefore = await page.evaluate(() => {
+      const before = window.__summaryHarness.messages.filter(m => m.op === "git.push").length;
+      window.__summaryHarness.setGit({ ahead: 1, conflicted: [], conflictState: null });
+      window.__summaryHarness.blockGithubSsh();
+      return before;
+    });
+    await git.getByRole("button", { name: "Push", exact: true }).click();
+    const prompt = page.locator("[data-sonner-toast]").filter({ hasText: "GitHub over SSH is blocked on this network" });
+    await expect(prompt).toBeVisible();
+    await expect(prompt.getByText("Use HTTPS for this repository?", { exact: true })).toBeVisible();
+    await prompt.getByRole("button", { name: "Use HTTPS", exact: true }).click();
+    await expect(prompt).toHaveCount(0);
+    await expect(git.getByRole("button", { name: "Push", exact: true })).toHaveCount(0);
+    const sent = await page.evaluate(() => window.__summaryHarness.messages.filter(m => m.op === "git.githubHttps" || m.op === "git.push"));
+    expect(sent.slice(pushesBefore).map(m => m.op)).toEqual(["git.push", "git.githubHttps", "git.push"]);
+    expect(sent.find(m => m.op === "git.githubHttps").params).toMatchObject({ workspaceId: "ws_summary_a", choice: "https" });
+    await page.evaluate(() => window.__summaryHarness.setGit({ conflicted: [{ path: "conflict.ts", status: "conflicted" }], conflictState: "rebase" }));
+  });
+
   await verify("Git refresh retains exact-owner data and rejects a late workspace response", async () => {
     const git = island.getByRole("region", { name: "Git status", exact: true });
     await expect(git.getByText("5 uncommitted changes", { exact: true })).toBeVisible();

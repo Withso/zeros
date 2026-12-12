@@ -52,6 +52,14 @@ export type ReviewSubtab =
 export type ChangesViewMode = "flat" | "tree";
 export type ViewerMode = "diff" | "preview" | "edit";
 
+/** A 1-based line (and optional column) a File tab scrolls to once. */
+export interface FileReveal {
+  path: string;
+  line: number;
+  column?: number;
+  nonce: number;
+}
+
 /** Persistable, non-authority identity used to re-admit a live preview.
  * The current opaque port id and provider URL stay volatile. */
 export interface BrowserPreviewSource {
@@ -140,6 +148,9 @@ export interface WorkbenchTab {
   /** Ephemeral: bumped by each external open, so reopening the same file
    *  scrolls back to it. Not restored by normalization. */
   changesRequestNonce?: number;
+  /** Ephemeral: a cited line to scroll to and flash once, for `path` only.
+   *  Each open carries a new nonce. Not restored by normalization. */
+  fileReveal?: FileReveal;
   /** Explicit Files-tab viewer choice. Changes is a diff-only surface. */
   viewerMode?: ViewerMode;
   /** File tab only: show the editable Diff view whatever the shared Diff view
@@ -370,6 +381,7 @@ export function blankFixedFilesTab(tab: WorkbenchTab): WorkbenchTab {
     viewerMode: undefined,
     diffView: undefined,
     contentRevision: undefined,
+    fileReveal: undefined,
   };
 }
 
@@ -758,6 +770,7 @@ export function normalizeWorkbenchTabs(parsed: WorkbenchTab[]): WorkbenchTab[] {
       changesPresentation: undefined,
       changesRequestedFile: undefined,
       changesRequestNonce: undefined,
+      fileReveal: undefined,
       id,
       type,
       title: typeof candidate.title === "string" ? candidate.title : "",
@@ -996,15 +1009,22 @@ export function migrateDesignPresentation(
 export type WorkbenchScopeMap = Record<string, WorkbenchScopeState>;
 
 /** The default slice for a fresh worktree: the fixed blank Files home first,
- *  then pinned Design/Changes/Review and a closable Setup terminal tab. */
-export function defaultTabs(): WorkbenchScopeState {
+ *  then pinned Design/Changes/Review and a closable Setup terminal tab. Files is
+ *  active unless `first` asks for a terminal, which lands on Setup. */
+export function defaultTabs(
+  first: "files" | "terminal" = "files",
+): WorkbenchScopeState {
   const tabs = normalizeWorkbenchTabs([
     createEmptyFilesTab(),
     createTerminalWorkbenchTab("setup", "Setup"),
   ]);
+  const setup =
+    first === "terminal"
+      ? tabs.find((t) => t.type === "terminal" && t.terminalId === "setup")
+      : undefined;
   return {
     tabs,
-    activeId: defaultActiveId(tabs),
+    activeId: setup?.id ?? defaultActiveId(tabs),
     recentBrowsers: [],
     terminalTabsInitialized: true,
   };

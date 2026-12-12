@@ -73,7 +73,7 @@ export function createCloudApiMcpRoutes({ credentials, service }: CloudApiDepend
       ({ sessionId }) => service.archiveSession(credential, sessionId, true));
     tool("unarchive_session", "Unarchive a session without waking its workspace.", session, false,
       ({ sessionId }) => service.archiveSession(credential, sessionId, false));
-    tool("send_message", "Queue a message; wakes a sleeping workspace. Reuse messageId to retry safely.", session.extend(ApiMessageSendSchema.shape), false,
+    tool("send_message", "Send a message; wakes a sleeping workspace. A running turn takes it as a steer when its agent can, else it runs next. Reuse messageId to retry safely.", session.extend(ApiMessageSendSchema.shape), false,
       async ({ sessionId, ...input }) => ({ message: (await service.sendMessage(credential, sessionId, input, sourceSessionId)).message }));
     tool("list_messages", "Read mirrored messages in order, optionally after a message ID. Never wakes a workspace.", ApiMessageListSchema.extend(session.shape), true,
       ({ sessionId, ...input }) => service.messages(credential, sessionId, input));
