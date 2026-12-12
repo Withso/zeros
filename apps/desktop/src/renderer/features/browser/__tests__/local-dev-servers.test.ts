@@ -15,7 +15,7 @@ import {
   LOCAL_DEV_SERVERS_SCOPE_LIMIT,
   LOCAL_DEV_SERVERS_STORAGE_KEY,
   LocalDevServerStore,
-  buildLocalDevServerRows,
+  buildLocalDevServerList,
   clearOfflineHistory,
   isLocalWorkspaceFolder,
   isPathInsideFolder,
@@ -212,28 +212,60 @@ describe("history merge", () => {
   });
 });
 
-describe("rows", () => {
-  it("sorts online by port, then offline by recency", () => {
-    const rows = buildLocalDevServerRows({
-      history: [entry(8000, 10), entry(8001, 30), entry(8002, 20, { cwd: "/work/app/web" })],
-      probe: { root: APP, updatedAt: 99, servers: [server(6006, { cwd: APP }), server(5173)] },
-      filter: "all",
-    });
-    expect(rows.map((row) => [row.port, row.status])).toEqual([
+describe("server lists", () => {
+  const probe = { root: APP, updatedAt: 99, servers: [server(6006, { cwd: APP }), server(5173)] };
+  const history = [entry(8000, 10), entry(8001, 30), entry(8002, 20, { cwd: "/work/app/web" })];
+  const ports = (rows: { port: number; status: string }[]) => rows.map((row) => [row.port, row.status]);
+
+  it("lists running servers by port and stopped ones apart, most recent first", () => {
+    const list = buildLocalDevServerList({ history, probe, showStopped: true });
+    expect(ports(list.running)).toEqual([
       [5173, "online"],
       [6006, "online"],
+    ]);
+    expect(ports(list.stopped)).toEqual([
       [8001, "offline"],
       [8002, "offline"],
       [8000, "offline"],
     ]);
   });
 
-  it("marks history unknown before the first probe and filters to online", () => {
-    const history = [entry(8000, 10)];
-    expect(buildLocalDevServerRows({ history, probe: null, filter: "all" })[0].status).toBe("unknown");
-    expect(
-      buildLocalDevServerRows({ history, probe: { root: APP, servers: [], updatedAt: 1 }, filter: "online" }),
-    ).toEqual([]);
+  it("hides stopped servers when asked, never running ones", () => {
+    const list = buildLocalDevServerList({ history, probe, showStopped: false });
+    expect(list.running).toHaveLength(2);
+    expect(list.stopped).toEqual([]);
+  });
+
+  it("keeps a running server's remembered metadata when the probe omits it", () => {
+    const list = buildLocalDevServerList({
+      history: [entry(5173, 5, { title: "Web", processName: "node", cwd: "/work/app/web" })],
+      probe: { root: APP, updatedAt: 99, servers: [server(5173)] },
+      showStopped: true,
+    });
+    expect(list.running[0]).toMatchObject({ title: "Web", processName: "node", cwd: "/work/app/web", lastSeenAt: 99 });
+  });
+
+  it("shows remembered servers as unknown, not stopped, before any check answers", () => {
+    const list = buildLocalDevServerList({ history, probe: null, showStopped: false });
+    expect(ports(list.running)).toEqual([
+      [8000, "unknown"],
+      [8001, "unknown"],
+      [8002, "unknown"],
+    ]);
+    expect(list.stopped).toEqual([]);
+  });
+
+  // Regression: a failing probe left history rows on "Checking" forever and
+  // the error appeared only when there were no rows.
+  it("marks every last known row unknown while the latest check fails, keeping its group", () => {
+    const list = buildLocalDevServerList({ history, probe, error: new Error("offline"), showStopped: true });
+    expect(ports(list.running)).toEqual([
+      [5173, "unknown"],
+      [6006, "unknown"],
+    ]);
+    expect(list.stopped.map((row) => row.status)).toEqual(["unknown", "unknown", "unknown"]);
+    const cold = buildLocalDevServerList({ history, probe: null, error: new Error("offline"), showStopped: true });
+    expect(cold.running.map((row) => row.status)).toEqual(["unknown", "unknown", "unknown"]);
   });
 });
 

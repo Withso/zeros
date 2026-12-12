@@ -44,6 +44,15 @@ describe("ListRow", () => {
     expect(set.has("min-h-7")).toBe(false);
   });
 
+  it("is a full-width 44px card row on the canvas hover with the inset keyboard edge", () => {
+    const set = classes(render({ variant: "card" }));
+    for (const cls of ["h-11", "w-full", "hover:bg-bg1-hover", "focus-visible:inset-ring-accent", "text-xs"]) {
+      expect(set, cls).toContain(cls);
+    }
+    expect([...set].some((cls) => cls.startsWith("rounded"))).toBe(false);
+    expect(set.has("min-h-7")).toBe(false);
+  });
+
   it("keeps a settings row filled with selected-bg while its detail is open", () => {
     const markup = render({ variant: "settings", selected: true });
     expect(markup).toContain('data-selected="true"');

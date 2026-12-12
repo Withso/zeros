@@ -113,7 +113,7 @@ import {
 } from "../../../shared/ui/primitives";
 import { toast } from "../../../shared/ui/primitives/elements";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
-import { BrowserStartPage } from "./browser-start-page";
+import { AgentBrowserStartPage, BrowserStartPage } from "./browser-start-page";
 import { requestWorkbenchCollapse } from "../workbench-visibility-controller";
 import {
   clearPreviewRuntimeForTab,
@@ -712,7 +712,16 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
               ? "This browser session has closed. The agent can open it again."
               : lostSessionId
                 ? "The live browser session is no longer available."
-                : "The agent’s browser will appear here when it opens a page.";
+                : null;
+  // Before the agent opens a page, the tab shows the workspace's servers.
+  const showServers =
+    !blockingOverlayOpen &&
+    !visibleError &&
+    !browserSessionId &&
+    !restorePending &&
+    !restoreUrl &&
+    !closed &&
+    !lostSessionId;
 
   return (
     <div className="bg-bg1 flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -840,6 +849,14 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
           <div className="text-fg2 absolute inset-0 flex items-center justify-center p-8 text-center text-sm">
             {placeholder}
           </div>
+        ) : null}
+        {showServers && conversationId ? (
+          <AgentBrowserStartPage
+            conversationId={conversationId}
+            scope={scope}
+            active={active}
+            addressAvailable={restoreAvailable}
+          />
         ) : null}
       </div>
     </div>

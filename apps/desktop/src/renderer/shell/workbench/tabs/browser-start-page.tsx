@@ -1,212 +1,443 @@
-import { useCallback, type ReactNode } from "react";
-import { Ellipsis, Globe } from "lucide-react";
+import { useCallback, useId, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Eye, Globe, History, MoreHorizontal, RotateCw } from "lucide-react";
 
 import {
   useLocalDevServers,
-  type LocalDevServerFilter,
   type LocalDevServerRow,
+  type LocalDevServerStatus,
 } from "../../../features/browser/local-dev-servers";
-import { workspacePreviewAvailable } from "../../../platform/cloud-workspace-access";
+import { useBrowserOriginFavicon } from "../../../features/browser/browser-tab-favicon-store";
+import { BrowserBottomCard, BrowserBottomCardLayer } from "../../../features/browser/browser-bottom-card";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { useWorkspaceStore } from "../../../state/store";
+import { workbenchScopeKey } from "../../../state/workspace-store";
+import { cn } from "../../../shared/ui/cn";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
   IconButton,
-  Tile,
+  Kbd,
+  ListRow,
+  Tooltip,
 } from "../../../shared/ui/primitives";
-import { Inline } from "../../../shared/ui/layout/inline";
-import { Stack } from "../../../shared/ui/layout/stack";
+import { SkeletonLine } from "../../../shared/ui/primitives/skeleton";
+import { canonicalBrowsableHttpUrl, createBrowserTab, defaultScopeFor, type WorkbenchTab } from "../tab-model";
 
 export interface BrowserStartPageProps {
   /** Workbench scope: a local folder path or a `cloud://` workspace key. */
   scope: string;
   active: boolean;
   onOpen: (url: string) => void;
+  /** The empty agent tab: its own intro, and rows that open elsewhere. */
+  agent?: {
+    /** The chat's agent, such as "Claude Code". */
+    name?: string;
+    /** The tab's address field can open a page while it has none. */
+    addressAvailable: boolean;
+  };
 }
 
-/** Empty Browser tab: the Local workspace's loopback servers, or the VM's
- * detected ports for cloud placements. The two branches never share reads. */
-export function BrowserStartPage({ scope, active, onOpen }: BrowserStartPageProps) {
+/** The empty state of every Browser tab: the workspace's local servers. */
+export function BrowserStartPage({ scope, active, onOpen, agent }: BrowserStartPageProps) {
   const cloud = isCloudWorkspace(scope);
-  const previewAvailable = workspacePreviewAvailable(scope);
   return (
-    <div className="bg-bg1 absolute inset-0 overflow-y-auto">
-      <div className="flex min-h-full w-full items-center justify-center px-6 py-12">
-        <Stack gap={6} className="w-full max-w-xl">
-          <Stack gap={2} align="center" className="text-center">
-            <Globe className="text-fg2 size-7" strokeWidth={1.5} aria-hidden />
-            <p className="text-fg2 m-0 text-sm">
-              {previewAvailable ? "Open a site or preview your app" : "Open a site"}
-            </p>
-          </Stack>
-          {cloud ? (
-            <Stack as="section" gap={2} aria-label="Workspace ports">
-              <SectionHeading label="Workspace" />
-              <NeutralLine>Previews aren't available in cloud workspaces yet.</NeutralLine>
-            </Stack>
-          ) : (
-            <LocalServersSection scope={scope} active={active} onOpen={onOpen} />
-          )}
-        </Stack>
-      </div>
+    <div className="bg-bg1 absolute inset-0">
+      {cloud ? (
+        <StartPageColumn intro={<StartPageIntro agent={agent} />}>
+          <EmptyCard
+            title="Previews aren’t available in cloud workspaces yet"
+            description="Open the workspace on your Mac to preview localhost."
+          />
+        </StartPageColumn>
+      ) : (
+        <LocalServers scope={scope} active={active} onOpen={onOpen} agent={agent} />
+      )}
     </div>
   );
 }
 
-// ── Shared row ─────────────────────────────────────────────
-
-type RowTone = "online" | "offline" | "unknown" | "warning";
-
-const DOT_CLASSES: Record<RowTone, string> = {
-  online: "bg-green-text size-1.5 shrink-0 rounded-full",
-  offline: "bg-red-text size-1.5 shrink-0 rounded-full",
-  warning: "bg-yellow-text size-1.5 shrink-0 rounded-full",
-  unknown: "bg-fg3 size-1.5 shrink-0 rounded-full",
-};
-
-function ServerRow({
-  title,
-  detail,
-  detailTitle,
-  tone,
-  statusLabel,
-  onOpen,
+/** The empty agent tab's start page. A row opens a new preview tab in the
+ * same workspace: the agent's page uses its own isolated session, so the
+ * person's server opens where their own cookies are. */
+export function AgentBrowserStartPage({
+  conversationId,
+  scope,
+  active,
+  addressAvailable,
 }: {
-  title: string;
-  detail: string;
-  detailTitle?: string;
-  tone: RowTone;
-  statusLabel: string;
-  onOpen: () => void;
+  conversationId: string;
+  /** The tab's workbench scope; the active workspace's when omitted. */
+  scope?: string;
+  active: boolean;
+  addressAvailable: boolean;
+}) {
+  const activeScope = useWorkspaceStore(workbenchScopeKey);
+  const owner = scope ?? activeScope;
+  const agentName = useWorkspaceStore(
+    (state) => state.chats.find((chat) => chat.id === conversationId)?.agentName ?? undefined,
+  );
+  const onOpen = useCallback(
+    (url: string) => {
+      const state = useWorkspaceStore.getState();
+      const current = state.workbenchByScope[owner] ?? defaultScopeFor(owner);
+      const action = planServerPreviewOpen(current.tabs, url);
+      if (action) state.dispatch({ ...action, scope: owner });
+    },
+    [owner],
+  );
+  return (
+    <BrowserStartPage
+      scope={owner}
+      active={active}
+      onOpen={onOpen}
+      agent={{ name: agentName, addressAvailable }}
+    />
+  );
+}
+
+/** Reuse a preview tab already showing exactly this server; never an agent's
+ * tab, whose page belongs to its conversation. */
+export function planServerPreviewOpen(
+  tabs: readonly WorkbenchTab[],
+  url: string,
+):
+  | { type: "ACTIVATE_WORKBENCH_TAB"; id: string }
+  | { type: "ADD_WORKBENCH_TAB"; tab: WorkbenchTab }
+  | null {
+  const target = canonicalBrowsableHttpUrl(url);
+  if (!target) return null;
+  const existing = tabs.find(
+    (tab) =>
+      tab.type === "browser" && !tab.browserConversationId && !tab.previewSource && tab.url === target,
+  );
+  if (existing) return { type: "ACTIVATE_WORKBENCH_TAB", id: existing.id };
+  return { type: "ADD_WORKBENCH_TAB", tab: createBrowserTab({ url: target }) };
+}
+
+function possessive(name: string): string {
+  return `${name}’s`;
+}
+
+function StartPageIntro({ agent }: { agent?: BrowserStartPageProps["agent"] }) {
+  if (agent) {
+    const owner = agent.name ? possessive(agent.name) : "The agent’s";
+    return (
+      <p className="text-fg2 m-0 text-xs leading-4.5">
+        {`${owner} browser opens here when it visits a page.`}
+        {agent.addressAvailable ? " Meanwhile, open a server or enter an address." : null}
+      </p>
+    );
+  }
+  return (
+    <p className="text-fg2 m-0 flex items-center gap-2 text-xs leading-4.5">
+      <Globe className="text-fg3 size-4 shrink-0" aria-hidden />
+      <span className="min-w-0">Open a site, or pick a server running in this workspace.</span>
+    </p>
+  );
+}
+
+/** One top-aligned 520px column; `footer` floats over the tab body. */
+function StartPageColumn({
+  intro,
+  children,
+  footer,
+}: {
+  intro: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
 }) {
   return (
-    <li>
-      <Tile
-        className="flex w-full items-center gap-3 p-2"
-        onClick={onOpen}
-        aria-label={`Open ${title}, ${statusLabel}`}
+    <>
+      <div className="absolute inset-0 overflow-y-auto px-6 pt-12 pb-6">
+        <div className="mx-auto flex w-full max-w-130 flex-col gap-5">
+          {intro}
+          {children}
+          {/* Room to scroll the last row clear of the bottom card. */}
+          {footer ? <div aria-hidden className="h-16 shrink-0" /> : null}
+        </div>
+      </div>
+      {footer ? <BrowserBottomCardLayer>{footer}</BrowserBottomCardLayer> : null}
+    </>
+  );
+}
+
+const CARD = "border-border1 bg-bg1 m-0 list-none overflow-hidden rounded-xl border p-0";
+
+function EmptyCard({ title, description }: { title: string; description?: string }) {
+  return (
+    <div className={cn(CARD, "flex flex-col gap-0.5 px-3 py-3.5 text-xs leading-4.5")}>
+      <p className="text-fg1 m-0">{title}</p>
+      {description ? <p className="text-fg2 m-0">{description}</p> : null}
+    </div>
+  );
+}
+
+const STATUS: Record<LocalDevServerStatus, { label: string; dot: string }> = {
+  online: { label: "Running", dot: "bg-green-text" },
+  offline: { label: "Stopped", dot: "bg-red-text" },
+  unknown: { label: "Unknown", dot: "bg-fg3" },
+};
+
+/** The folder a server runs in, relative to the workspace, or its process
+ * when it runs at the workspace root. */
+export function localRowFolder(row: LocalDevServerRow, root: string | null): string | undefined {
+  const base = root && root.length > 1 ? root.replace(/\/+$/, "") : null;
+  const subfolder =
+    base && row.cwd?.startsWith(`${base}/`) ? row.cwd.slice(base.length + 1) : undefined;
+  return subfolder || row.processName || undefined;
+}
+
+const ROW_SELECTOR = "[data-server-row]";
+
+/** ↑/↓ (and Home/End) move between every row of both lists. */
+function moveRowFocus(event: KeyboardEvent<HTMLElement>) {
+  const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
+  if (!keys.includes(event.key)) return;
+  const rows = [...event.currentTarget.querySelectorAll<HTMLElement>(ROW_SELECTOR)];
+  const index = rows.findIndex((row) => row === document.activeElement);
+  if (index < 0) return;
+  event.preventDefault();
+  const next =
+    event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? rows.length - 1
+        : Math.min(rows.length - 1, Math.max(0, index + (event.key === "ArrowDown" ? 1 : -1)));
+  rows[next]?.focus();
+}
+
+function ServerRow({
+  row,
+  root,
+  dim,
+  opensNewTab,
+  onOpen,
+}: {
+  row: LocalDevServerRow;
+  root: string | null;
+  dim?: boolean;
+  opensNewTab: boolean;
+  onOpen: (url: string) => void;
+}) {
+  const host = `localhost:${row.port}`;
+  const title = row.title || host;
+  const folder = localRowFolder(row, root);
+  const status = STATUS[row.status];
+  const favicon = useBrowserOriginFavicon(row.url);
+  return (
+    <li className="border-border1 border-t first:border-t-0">
+      <ListRow
+        variant="card"
+        data-server-row=""
+        className="group"
+        aria-label={`Open ${title}${opensNewTab ? " in a new tab" : ""}, ${status.label}`}
+        onClick={() => onOpen(row.url)}
       >
-        <span className="bg-bg1 border-border1 flex size-8 shrink-0 items-center justify-center rounded-md border">
-          <Globe className="text-fg3 size-4" strokeWidth={1.5} aria-hidden />
+        <span className="bg-bg2 text-fg3 flex size-5 shrink-0 items-center justify-center rounded-md">
+          {favicon ? (
+            <img src={favicon} alt="" className="size-3.5 rounded-sm" draggable={false} />
+          ) : (
+            <Globe className="size-3" aria-hidden />
+          )}
         </span>
-        <Stack gap={0.5} className="min-w-0 flex-1">
-          <span className="text-fg1 truncate text-xs">{title}</span>
-          <span className="text-fg3 truncate text-3xxs" title={detailTitle}>
-            {detail}
+        <span className={cn("min-w-0 shrink truncate", dim ? "text-fg2" : "text-fg1")}>{title}</span>
+        {/* When narrow, the host gives way before the server's name. */}
+        {title !== host ? <span className="text-fg3 min-w-0 shrink-4 truncate">{host}</span> : null}
+        {folder ? (
+          <span className="text-fg3 min-w-0 flex-1 truncate" title={row.cwd}>
+            {folder}
           </span>
-        </Stack>
-        <Inline gap={1.5} align="center" className="shrink-0">
-          <span className={DOT_CLASSES[tone]} aria-hidden />
-          <span className="text-fg3 text-3xxs">{statusLabel}</span>
-        </Inline>
-      </Tile>
+        ) : (
+          <span className="flex-1" />
+        )}
+        <span className="text-fg3 flex shrink-0 items-center gap-1.5 text-3xxs leading-4">
+          <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} aria-hidden />
+          {status.label}
+        </span>
+        <Kbd aria-hidden className="hidden group-focus-visible:inline-flex">
+          ↵
+        </Kbd>
+      </ListRow>
     </li>
   );
 }
 
-function SectionHeading({ label, menu }: { label: string; menu?: ReactNode }) {
+function SkeletonRows() {
   return (
-    <Inline align="center" justify="between" className="min-h-7">
-      <h2 className="text-fg2 m-0 text-xs font-medium">{label}</h2>
-      {menu}
-    </Inline>
+    <ul className={CARD} aria-busy="true" aria-label="Checking for local servers">
+      {[0, 1].map((index) => (
+        <li key={index} className="border-border1 flex h-11 items-center gap-2.5 border-t pr-2.5 pl-3 first:border-t-0">
+          <SkeletonLine className="size-5 rounded-md" />
+          <SkeletonLine className={index === 0 ? "w-28" : "w-20"} />
+          <SkeletonLine className="w-18" />
+        </li>
+      ))}
+    </ul>
   );
 }
 
-function NeutralLine({ children }: { children: ReactNode }) {
-  return <p className="text-fg3 m-0 text-xs">{children}</p>;
-}
+function LocalServers({ scope, active, onOpen, agent }: BrowserStartPageProps) {
+  const {
+    available,
+    nativeReady,
+    state,
+    list,
+    checking,
+    showStopped,
+    hasOffline,
+    clearHistory,
+    setShowStopped,
+    checkNow,
+  } = useLocalDevServers({ scope, active });
+  const headingId = useId();
+  const stoppedHeadingId = useId();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [dismissedError, setDismissedError] = useState<Error | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const retry = useCallback(() => {
+    setRetrying(true);
+    void checkNow().finally(() => setRetrying(false));
+  }, [checkNow]);
+  const intro = <StartPageIntro agent={agent} />;
 
-// ── Local placement ────────────────────────────────────────
-
-const LOCAL_STATUS: Record<LocalDevServerRow["status"], { tone: RowTone; label: string }> = {
-  online: { tone: "online", label: "Running" },
-  offline: { tone: "offline", label: "Offline" },
-  unknown: { tone: "unknown", label: "Checking" },
-};
-
-/** Every row belongs to the workspace, so the detail names the subfolder a
- * server runs in, or its process when it runs at the workspace root. */
-export function localRowDetail(row: LocalDevServerRow, root: string | null): string {
-  const host = `localhost:${row.port}`;
-  const base = root && root.length > 1 ? root.replace(/\/+$/, "") : null;
-  const subfolder =
-    base && row.cwd?.startsWith(`${base}/`) ? row.cwd.slice(base.length + 1) : undefined;
-  const owner = subfolder || row.processName;
-  return owner ? `${host} · ${owner}` : host;
-}
-
-function LocalServersSection({ scope, active, onOpen }: BrowserStartPageProps) {
-  const { available, state, filter, rows, hasOffline, clearHistory, setFilter } = useLocalDevServers({
-    scope,
-    active,
-  });
-  const onFilter = useCallback(
-    (value: string) => setFilter(value === "online" ? "online" : "all"),
-    [setFilter],
-  );
-  const root = state.probe?.root ?? (available ? scope : null);
-  let emptyLine: string | null = null;
-  if (!available) emptyLine = "Open a workspace to see its local servers.";
-  else if (rows.length === 0) {
-    if (state.probe) emptyLine = "No servers are running in this workspace.";
-    else if (state.error) emptyLine = "Couldn't check for local servers.";
-    else emptyLine = "Looking for servers in this workspace…";
+  if (!available) {
+    return (
+      <StartPageColumn intro={intro}>
+        <section aria-labelledby={headingId} className="flex flex-col gap-2">
+          <SectionHeading id={headingId} label="Local servers" />
+          <EmptyCard title="Open a workspace to see its local servers." />
+        </section>
+      </StartPageColumn>
+    );
   }
-  return (
-    <Stack as="section" gap={2} aria-label="Local servers">
-      <SectionHeading
-        label="Local"
-        menu={
-          available ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <IconButton size="standard" label="Local server options">
-                  <Ellipsis strokeWidth={1.5} />
-                </IconButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem disabled={!hasOffline} onSelect={clearHistory}>
-                  Clear history
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel className="text-fg3 font-normal">Show</DropdownMenuLabel>
-                <DropdownMenuRadioGroup value={filter satisfies LocalDevServerFilter} onValueChange={onFilter}>
-                  <DropdownMenuRadioItem value="all">All</DropdownMenuRadioItem>
-                  <DropdownMenuRadioItem value="online">Online</DropdownMenuRadioItem>
-                </DropdownMenuRadioGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : undefined
-        }
+
+  const root = state.probe?.root ?? scope;
+  const error = state.error && state.error !== dismissedError ? state.error : null;
+  const running = list.running.filter((row) => row.status === "online").length;
+  const rows = (items: LocalDevServerRow[], dim?: boolean) => (
+    <ul className={CARD}>
+      {items.map((row) => (
+        <ServerRow
+          key={row.url}
+          row={row}
+          root={root}
+          dim={dim}
+          opensNewTab={agent !== undefined}
+          onOpen={onOpen}
+        />
+      ))}
+    </ul>
+  );
+  // A failed check keeps the last known rows; the card says what happened.
+  let body: ReactNode;
+  if (!nativeReady || checking) body = <SkeletonRows />;
+  else if (list.running.length > 0) body = rows(list.running);
+  else if (state.error && !state.probe) body = null;
+  else
+    body = (
+      <EmptyCard
+        title="No servers running in this workspace"
+        description="Start your dev server and it shows up here on its own."
       />
-      {emptyLine ? (
-        <NeutralLine>{emptyLine}</NeutralLine>
-      ) : (
-        <Stack as="ul" gap={1.5} className="m-0 list-none p-0">
-          {rows.map((row) => {
-            const status = LOCAL_STATUS[row.status];
-            return (
-              <ServerRow
-                key={row.url}
-                title={row.title ?? `localhost:${row.port}`}
-                detail={localRowDetail(row, root)}
-                detailTitle={row.cwd}
-                tone={status.tone}
-                statusLabel={status.label}
-                onOpen={() => onOpen(row.url)}
-              />
-            );
-          })}
-        </Stack>
-      )}
-    </Stack>
+    );
+
+  return (
+    <StartPageColumn
+      intro={intro}
+      footer={
+        error ? (
+          <BrowserBottomCard
+            tone="error"
+            title="Couldn’t check for local servers"
+            description="Zeros will keep checking every few seconds."
+            actions={[{ label: "Try again", onClick: retry, loading: retrying }]}
+            onClose={() => setDismissedError(state.error)}
+          />
+        ) : null
+      }
+    >
+      <div className="flex flex-col gap-5" onKeyDown={moveRowFocus}>
+        <section aria-labelledby={headingId} className="flex flex-col gap-2">
+          <SectionHeading
+            id={headingId}
+            label="Local servers"
+            count={nativeReady && !checking && !state.error && running > 0 ? running : undefined}
+            actions={
+              nativeReady ? (
+                <>
+                  <Tooltip label="Check again">
+                    <IconButton
+                      size="compact"
+                      label="Check again"
+                      disabled={retrying}
+                      onClick={retry}
+                    >
+                      <RotateCw />
+                    </IconButton>
+                  </Tooltip>
+                  <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+                    <Tooltip label="Server options" disabled={menuOpen}>
+                      <DropdownMenuTrigger asChild>
+                        <IconButton size="compact" label="Server options">
+                          <MoreHorizontal />
+                        </IconButton>
+                      </DropdownMenuTrigger>
+                    </Tooltip>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuCheckboxItem
+                        indicator="end"
+                        checked={showStopped}
+                        onCheckedChange={(checked) => setShowStopped(checked === true)}
+                      >
+                        <Eye />
+                        Show stopped servers
+                      </DropdownMenuCheckboxItem>
+                      <DropdownMenuItem disabled={!hasOffline} onSelect={clearHistory}>
+                        <History />
+                        Clear history
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </>
+              ) : undefined
+            }
+          />
+          {body}
+        </section>
+        {nativeReady && !checking && list.stopped.length > 0 ? (
+          <section aria-labelledby={stoppedHeadingId} className="flex flex-col gap-2">
+            <SectionHeading id={stoppedHeadingId} label="Stopped" />
+            {rows(list.stopped, true)}
+          </section>
+        ) : null}
+      </div>
+    </StartPageColumn>
   );
 }
 
+function SectionHeading({
+  id,
+  label,
+  count,
+  actions,
+}: {
+  id: string;
+  label: string;
+  count?: number;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="flex h-6 items-center gap-2">
+      <h2 id={id} className="text-fg2 m-0 text-3xxs leading-4 font-medium">
+        {label}
+      </h2>
+      {count !== undefined ? (
+        <span className="text-fg3 text-3xxs leading-4 tabular-nums">{count}</span>
+      ) : null}
+      {actions ? <div className="ml-auto flex items-center gap-0.5">{actions}</div> : null}
+    </div>
+  );
+}
