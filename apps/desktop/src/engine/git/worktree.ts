@@ -491,6 +491,7 @@ async function resolveWorktreeBase(
   }
   const unborn = !(await refExists(input.repoRoot, "HEAD"));
   const remote = resolveRepoGit(input.repoRoot).remote;
+  if (input.automation === "off") return resolveOfflineWorktreeBase(input, unborn, remote);
   if (unborn && !input.baseBranch) {
     const empty = await emptyPushDestination(input.repoRoot, remote, { direction: "fetch" });
     if (empty) return { baseRef: null, baseBranch: empty.branch };
@@ -516,6 +517,42 @@ async function resolveWorktreeBase(
     return { baseRef: input.baseBranch, baseBranch: selected.branch };
   }
   return resolveDefaultWorktreeBase(input, unborn, remote);
+}
+
+/** Host mode: the base comes from refs already in the repository. Nothing is
+ * fetched or probed over the network, and the chosen commit must exist. */
+async function resolveOfflineWorktreeBase(
+  input: CreateWorkspaceInput,
+  unborn: boolean,
+  remote: string,
+): Promise<WorktreeBase> {
+  let base: WorktreeBase;
+  if (input.baseBranch) {
+    const selected = await selectedSourceBranch(input.repoRoot, input.baseBranch);
+    base = { baseRef: input.baseBranch, baseBranch: selected?.branch ?? input.baseBranch };
+  } else {
+    const { baseBranch: settingBase, baseBranchExplicit } = resolveRepoGit(input.repoRoot);
+    const hasRemote = await repoHasRemote(input.repoRoot, remote);
+    const def = (baseBranchExplicit ? settingBase : null) ??
+      (hasRemote ? await detectRemoteDefaultBranch(input.repoRoot, remote, { offline: true }) : null) ??
+      settingBase;
+    if (hasRemote && def && (await refExists(input.repoRoot, `refs/remotes/${remote}/${def}`))) {
+      base = { baseRef: `${remote}/${def}`, baseBranch: def };
+    } else if (def && (await refExists(input.repoRoot, `refs/heads/${def}`))) {
+      base = { baseRef: def, baseBranch: def };
+    } else {
+      if (unborn) throw new GitError({ code: "VALIDATION_FAILED", message: NO_COMMITS_MESSAGE });
+      const head = await currentBranchName(input.repoRoot);
+      base = { baseRef: head, baseBranch: head };
+    }
+  }
+  if (base.baseRef === null || !(await refExists(input.repoRoot, `${base.baseRef}^{commit}`))) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "The workspace base isn't available in this repository on the host.",
+    });
+  }
+  return base;
 }
 
 /** A picker ref's plain branch name, and its remote for a remote-tracking ref. */
@@ -1582,6 +1619,21 @@ async function createWorkspaceInner(
   input: CreateWorkspaceInput,
   internal?: InternalCreateWorkspaceOptions,
 ): Promise<CreatedWorkspace> {
+  const automationOff = input.automation === "off";
+  if (automationOff) {
+    if (
+      internal || input.setupScript || input.copyPaths?.length || input.symlinkPaths?.length ||
+      input.basePullRequest || input.continueSource || input.preparedId || input.preparedBranch ||
+      input.optimisticChatId || input.allowAutoSetup || input.runRepoScripts === true ||
+      (input.kind !== undefined && input.kind !== "code") || input.placement === "cloud"
+    ) {
+      throw new GitError({
+        code: "VALIDATION_FAILED",
+        message: "createWorkspace: this request needs repository automation, which is off on this host",
+      });
+    }
+    input = { ...input, runRepoScripts: false, allowAutoSetup: false };
+  }
   if (!(await isRepo(input.repoRoot))) {
     throw new GitError({
       code: "NOT_A_REPO",
@@ -1929,7 +1981,7 @@ async function createWorkspaceInner(
     // Run post-create FILE provisioning ONLY (copy / symlink / seed). The
     // setup command runs in the background. Explicit provisioning remains
     // transactional: failure rolls back the hidden checkout.
-    await runSetupHooks({
+    if (!automationOff) await runSetupHooks({
       workspaceId,
       worktreePath: workspacePath,
       repoRoot: input.repoRoot,
@@ -2068,6 +2120,7 @@ async function createWorkspaceInner(
     status: workspace.status,
     number,
     setupCommand,
+    ...(automationOff ? { automation: "off" as const } : {}),
   };
 }
 

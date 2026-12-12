@@ -44,6 +44,7 @@ import {
 // Pure leaf module (node:path only) — no cycle back into git/.
 import { pruneLauncherScriptEnv } from "../env/launcher-env";
 import { gitProcessOptions } from "./git-process-options";
+import { gitUserHome, hostGitEnvironment } from "./host-git-environment";
 import { withWorkspaceCeiling } from "./workspace-ceiling";
 import { hasLocalDevelopmentEnvironment, withoutLocalDevelopment } from "../env/local-development";
 import { currentGitReadLane, type GitReadLane } from "./git-read-lane";
@@ -1109,7 +1110,7 @@ function resolveIncludePaths(
 ): string[] {
   let candidates: string[];
   if (value.startsWith("~/")) {
-    const home = process.env.HOME;
+    const home = gitUserHome().home;
     if (!home) return [];
     candidates = [path.join(home, value.slice(2))];
   } else if (value.includes("%(prefix)")) {
@@ -1370,18 +1371,23 @@ function configSourcePaths(
       }
     }
   }
-  const home = process.env.HOME;
-  if (home) {
+  const { home, xdgConfigHome } = gitUserHome();
+  const hostGit = hostGitEnvironment();
+  if (hostGit) {
+    candidates.add(hostGit.globalConfig);
+  } else if (home) {
     candidates.add(path.join(home, ".gitconfig"));
+  }
+  if (home) {
     candidates.add(
       path.join(
-        process.env.XDG_CONFIG_HOME ?? path.join(home, ".config"),
+        xdgConfigHome ?? path.join(home, ".config"),
         "git",
         "config",
       ),
     );
   }
-  candidates.add("/etc/gitconfig");
+  if (!hostGit) candidates.add("/etc/gitconfig");
   for (const metadata of territory?.metadata ?? []) {
     candidates.add(path.join(metadata, "config"));
     candidates.add(path.join(metadata, "config.worktree"));
@@ -1954,16 +1960,17 @@ export async function runGit(
         "Remove credential material from the remote URL and connect the host through a supported credential method.",
     });
   }
+  const { home: ambientHome, xdgConfigHome: ambientXdgConfigHome } = gitUserHome();
   const credentialInvocation = networkTarget.request
     ? await prepareGitCredentialInvocation(networkTarget.request, {
-        ...(process.env.HOME && path.isAbsolute(process.env.HOME)
+        ...(ambientHome && path.isAbsolute(ambientHome)
           ? {
               ambient: {
                 gitBinary: engineGitBinary(),
-                home: process.env.HOME,
-                ...(process.env.XDG_CONFIG_HOME &&
-                path.isAbsolute(process.env.XDG_CONFIG_HOME)
-                  ? { xdgConfigHome: process.env.XDG_CONFIG_HOME }
+                home: ambientHome,
+                ...(ambientXdgConfigHome &&
+                path.isAbsolute(ambientXdgConfigHome)
+                  ? { xdgConfigHome: ambientXdgConfigHome }
                   : {}),
               },
             }

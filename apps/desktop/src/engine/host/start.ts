@@ -3,6 +3,7 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import path from "node:path";
 import { closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
+import { hostGitEnvironment, setHostGitEnvironment } from "../git/host-git-environment";
 import { HostLedgerMismatchError, HostLedgerMissingError, openHostStateDb, readHostLedgerId } from "./host-db";
 import { acquireHostProfileLock } from "./profile-lock";
 import {
@@ -16,6 +17,7 @@ import {
   hostProfileEnv,
   hostProfileLayout,
   hostProfileOwnedDirs,
+  hostGitPaths,
   hostLedgerMarkerFile,
   hostStateDbFile,
   type HostProfileLayout,
@@ -28,6 +30,8 @@ export interface OpenHostProfile {
   db: Database.Database;
   /** Receipts and workspace bindings; interrupted receipts already recovered. */
   hostDb: Database.Database;
+  /** The desktop's roots, captured before the profile replaced the environment. */
+  desktopRoots: readonly string[];
   /** Closes both databases, then restores the environment and gives up the
    * profile. A failed close throws and keeps the profile owned. */
   release(): void;
@@ -112,16 +116,19 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
   const layout = hostProfileLayout(canonicalHostPath(hostProfileLayout(root).root));
   const env = deps.env ?? process.env;
   assertHostProfileIsolated(layout, deps.isolation);
-  assertNoDesktopOverlap(layout, captureDesktopRoots(env, deps.desktop));
+  const desktopRoots = Object.freeze(captureDesktopRoots(env, deps.desktop));
+  assertNoDesktopOverlap(layout, desktopRoots);
   assertHostProfilePathsSafe(layout);
   const ownership = acquireHostProfileLock(layout);
   const hostDbFile = hostStateDbFile(layout);
   const previous = Object.keys(hostProfileEnv(layout)).map(name => [name, env[name]] as const);
+  const previousGit = hostGitEnvironment();
   const restoreEnv = () => {
     for (const [name, value] of previous) {
       if (value === undefined) delete env[name];
       else env[name] = value;
     }
+    setHostGitEnvironment(previousGit);
   };
   let ownedUntilExit = false;
   try {
@@ -131,9 +138,12 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     const ledgerId = readLedgerMarker(marker);
     if (ledgerId !== null && !existsSync(hostDbFile)) throw new HostLedgerMissingError(hostDbFile);
     for (const dir of [layout.root, ...hostProfileOwnedDirs(layout)]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const git = hostGitPaths(layout);
+    if (!existsSync(git.globalConfig)) closeSync(openSync(git.globalConfig, "wx", 0o600));
     assertHostProfilePathsSafe(layout);
     if (isZerosDbOpen()) throw new Error("A database is already open in this process; a host profile needs its own process.");
     applyHostProfile(layout, env);
+    setHostGitEnvironment(git);
     if (!deps.openDb) assertEffectiveRoots(layout);
     const db = (deps.openDb ?? openZerosDb)({ requireMigrationBackup: true });
     const closeDb = deps.closeDb ?? closeZerosDbStrict;
@@ -173,6 +183,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
       layout,
       db,
       hostDb,
+      desktopRoots,
       release() {
         if (released) return;
         if (hostDbOpen) {

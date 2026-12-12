@@ -8540,7 +8540,7 @@ export class ZerosEngine {
       // change the repository automation contract.
       if (op === "workspace.create") {
         const created = result as CreatedWorkspace | null;
-        if (created) {
+        if (created && created.automation !== "off") {
           // Gate on any pending LATE SEED PASS first (a seed scan cut short at
           // create time completes in the background — see worktree.ts). The
           // setup command and run-on-create actions may read seeded files

@@ -78,6 +78,20 @@ const HOST_MIGRATIONS: readonly HostMigration[] = [
         WHEN EXISTS (SELECT 1 FROM remote_workspace_bindings
           WHERE native_workspace_id = NEW.native_workspace_id AND workspace_id <> OLD.workspace_id)
         BEGIN SELECT RAISE(ABORT, 'A workspace binding cannot take another binding''s worktree'); END;
+      -- Repositories the host's own administrator approved for remote work. A
+      -- controller names a repository id; only this table turns it into a path.
+      CREATE TABLE host_repositories (
+        repository_id TEXT PRIMARY KEY CHECK (length(repository_id) BETWEEN 1 AND 256),
+        root          TEXT NOT NULL UNIQUE CHECK (substr(root, 1, 1) = '/'),
+        approved_at   INTEGER NOT NULL
+      );
+      CREATE TRIGGER host_repositories_fixed
+        BEFORE UPDATE ON host_repositories
+        BEGIN SELECT RAISE(ABORT, 'An approved repository changes only by revoking and approving it again'); END;
+      CREATE TRIGGER host_repositories_not_replaced
+        BEFORE INSERT ON host_repositories
+        WHEN EXISTS (SELECT 1 FROM host_repositories WHERE repository_id = NEW.repository_id OR root = NEW.root)
+        BEGIN SELECT RAISE(ABORT, 'An approved repository cannot be replaced'); END;
       -- One ledger identity per database, recorded in the profile's marker, so a
       -- swapped or replaced host.db is never mistaken for this profile's ledger.
       CREATE TABLE host_ledger_identity (

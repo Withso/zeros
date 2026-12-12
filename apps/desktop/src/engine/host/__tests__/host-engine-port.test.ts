@@ -1,0 +1,311 @@
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const probes = vi.hoisted(() => ({ fetchRemote: 0, detectRemote: [] as Array<{ offline?: boolean } | undefined> }));
+vi.mock("../../git/default-branch", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../git/default-branch")>();
+  return {
+    ...actual,
+    fetchRemote: (...args: Parameters<typeof actual.fetchRemote>) => {
+      probes.fetchRemote += 1;
+      return actual.fetchRemote(...args);
+    },
+    detectRemoteDefaultBranch: (...args: Parameters<typeof actual.detectRemoteDefaultBranch>) => {
+      probes.detectRemote.push(args[2]);
+      return actual.detectRemoteDefaultBranch(...args);
+    },
+  };
+});
+
+import { getWorkspaceById } from "../../git/state";
+import { gitProcessOptions } from "../../git/git-process-options";
+import { runFile } from "../../git/git-exec";
+import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-environment";
+import { createWorkspace } from "../../git/worktree";
+import { RealHostEnginePort, HostEnginePortError } from "../engine-port";
+import { HostRepositories, HostRepositoryError } from "../repositories";
+import { hostProfileEnv, hostProfileLayout } from "../profile";
+import { openHostProfile, type OpenHostProfile } from "../start";
+
+const ENV_NAMES = [...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR"];
+let savedEnv: Record<string, string | undefined>;
+let host: OpenHostProfile | null = null;
+const dirs: string[] = [];
+
+beforeEach(() => {
+  savedEnv = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]]));
+  probes.fetchRemote = 0;
+  probes.detectRemote = [];
+});
+afterEach(() => {
+  host?.release();
+  host = null;
+  setHostGitEnvironment(null);
+  for (const [name, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** Git run by the test itself, with no personal configuration at all. */
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], {
+    cwd,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH ?? "", HOME: "/nonexistent", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+  }).trim();
+}
+
+function snapshot(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (current: string) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else out[path.relative(dir, full)] = fs.readFileSync(full, "utf8");
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+/**
+ * A temp world: a personal HOME whose Git configuration would sign, run hooks
+ * and mark a canary; a repository with a remote that moved on, a files-to-copy
+ * rule and a setup script; and an open host profile beside them.
+ */
+function world() {
+  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-port-")));
+  dirs.push(t);
+  const home = path.join(t, "home");
+  const hooks = path.join(home, "hooks");
+  const marker = path.join(t, "hook-ran");
+  fs.mkdirSync(path.join(home, ".config", "git"), { recursive: true });
+  fs.mkdirSync(hooks, { recursive: true });
+  fs.writeFileSync(path.join(hooks, "post-checkout"), `#!/bin/sh\necho ran >> "${marker}"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(home, ".gitconfig"), `[zeros]\n\tcanary = home\n[core]\n\thooksPath = ${hooks}\n[commit]\n\tgpgsign = true\n`);
+  fs.writeFileSync(path.join(home, ".config", "git", "config"), "[zeros]\n\txdgcanary = xdg\n");
+
+  const remote = path.join(t, "remote.git");
+  const seed = path.join(t, "seed");
+  fs.mkdirSync(seed);
+  git(seed, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(seed, "README.md"), "one\n");
+  fs.writeFileSync(path.join(seed, ".gitignore"), ".env\n");
+  fs.writeFileSync(path.join(seed, ".worktreeinclude"), ".env\n");
+  fs.mkdirSync(path.join(seed, ".zeros"));
+  fs.writeFileSync(path.join(seed, ".zeros", "settings.toml"), `[scripts]\nsetup = "touch SETUP_RAN"\n`);
+  git(seed, "add", "-A");
+  git(seed, "commit", "-q", "-m", "one");
+  git(t, "clone", "-q", "--bare", seed, remote);
+
+  const repo = path.join(t, "repo");
+  git(t, "clone", "-q", remote, repo);
+  fs.writeFileSync(path.join(repo, ".env"), "SECRET=1\n");
+  const localBase = git(repo, "rev-parse", "origin/main");
+
+  // The remote moves on; a fetch would bring this commit in.
+  fs.writeFileSync(path.join(seed, "README.md"), "two\n");
+  git(seed, "commit", "-q", "-am", "two");
+  git(seed, "push", "-q", remote, "main");
+  const remoteHead = git(seed, "rev-parse", "HEAD");
+
+  // Any fetch or ls-remote, by any Git the engine runs, starts the remote's
+  // upload-pack through the repository's own configuration: record it.
+  const contacted = path.join(t, "remote-contacted");
+  const uploadPack = path.join(t, "upload-pack");
+  fs.writeFileSync(uploadPack, `#!/bin/sh\necho "$@" >> "${contacted}"\nexec git-upload-pack "$@"\n`, { mode: 0o755 });
+  git(repo, "config", "remote.origin.uploadpack", uploadPack);
+  git(repo, "ls-remote", "-q", "origin", "HEAD");
+  expect(fs.existsSync(contacted)).toBe(true);
+  fs.rmSync(contacted);
+  process.env.HOME = home;
+  delete process.env.XDG_CONFIG_HOME;
+  const homeBefore = snapshot(home);
+
+  host = openHostProfile({ root: path.join(t, "profile") });
+  const repositories = new HostRepositories(host.hostDb, { profileRoot: host.layout.root, desktopRoots: host.desktopRoots });
+  return { t, home, homeBefore, marker, repo, remote, localBase, remoteHead, contacted, repositories, profile: host.layout.root };
+}
+
+describe("host workspace creation with automation off", () => {
+  it("creates a worktree from local refs without fetching, probing, seeding, setup or personal Git", async () => {
+    const w = world();
+    w.repositories.approve("repo-1", w.repo);
+    const events: unknown[] = [];
+    const port = new RealHostEnginePort(w.repositories, event => events.push(event));
+
+    const { nativeWorkspaceId } = await port.createWorkspace({ repositoryId: "repo-1" });
+    const ws = getWorkspaceById(nativeWorkspaceId);
+    expect(ws).not.toBeNull();
+    const wsPath = ws!.path;
+
+    // Inside the host profile, at the commit already in the repository.
+    expect(wsPath.startsWith(w.profile + path.sep)).toBe(true);
+    expect(git(wsPath, "rev-parse", "HEAD")).toBe(w.localBase);
+    expect(git(w.repo, "rev-parse", "origin/main")).toBe(w.localBase);
+    expect(w.localBase).not.toBe(w.remoteHead);
+
+    // No fetch or ls-remote: not asked for by the engine, and the remote was never contacted.
+    expect(probes.fetchRemote).toBe(0);
+    expect(probes.detectRemote.every(options => options?.offline === true)).toBe(true);
+    expect(fs.existsSync(w.contacted)).toBe(false);
+
+    // No files-to-copy seeding and no setup.
+    expect(fs.existsSync(path.join(wsPath, ".env"))).toBe(false);
+    expect(fs.existsSync(path.join(wsPath, "SETUP_RAN"))).toBe(false);
+    expect(ws!.setupState ?? null).toBeNull();
+
+    // The personal hooks never ran and the personal home is untouched.
+    expect(fs.existsSync(w.marker)).toBe(false);
+    expect(snapshot(w.home)).toEqual(w.homeBefore);
+
+    // Nothing written outside the profile, the repository and the test's own files.
+    expect(fs.readdirSync(w.t).sort()).toEqual(["home", "profile", "remote.git", "repo", "seed", "upload-pack"]);
+  });
+
+  it("returns automation off and no setup command from the engine create", async () => {
+    const w = world();
+    const created = await createWorkspace({ repoRoot: w.repo, kind: "code", placement: "local", automation: "off", agentId: "fixture" });
+    expect(created.automation).toBe("off");
+    expect(created.setupCommand).toBeNull();
+  });
+
+  it.each([
+    ["a setup script", { setupScript: "echo hi" }, /automation, which is off/],
+    ["files to copy", { copyPaths: [".env"] }, /automation, which is off/],
+    ["files to link", { symlinkPaths: [".env"] }, /automation, which is off/],
+    ["repository scripts", { runRepoScripts: true }, /automation, which is off/],
+    ["automatic setup", { allowAutoSetup: true }, /automation, which is off/],
+    ["a design workspace", { kind: "design" as const }, /automation, which is off/],
+    // Refused even earlier, by the organization placement check.
+    ["a cloud placement", { placement: "cloud" as const }, /cloud|automation, which is off/],
+  ])("refuses %s when automation is off", async (_label, extra, message) => {
+    const w = world();
+    await expect(createWorkspace({ repoRoot: w.repo, kind: "code", placement: "local", automation: "off", ...extra } as never))
+      .rejects.toThrow(message);
+    expect(fs.readdirSync(path.join(w.profile, "workspaces"))).toEqual([]);
+  });
+
+  it("refuses a base that isn't already in the repository", async () => {
+    const w = world();
+    await expect(createWorkspace({ repoRoot: w.repo, kind: "code", placement: "local", automation: "off", baseBranch: "not-here" }))
+      .rejects.toThrow(/base isn't available/);
+    expect(probes.fetchRemote).toBe(0);
+  });
+});
+
+describe("host Git environment", () => {
+  it("hides personal and system Git configuration from every Git the engine runs, and restores it", async () => {
+    const w = world();
+    const env = gitProcessOptions().env;
+    expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
+    expect(env.HOME?.startsWith(w.profile + path.sep)).toBe(true);
+    expect(env.GIT_CONFIG_GLOBAL?.startsWith(w.profile + path.sep)).toBe(true);
+    expect(env.XDG_CONFIG_HOME?.startsWith(w.profile + path.sep)).toBe(true);
+    const read = (key: string) => runFile("git", ["config", "--global", "--get", key], { cwd: w.repo }).then(r => r.stdout.trim(), () => "");
+    expect(await read("zeros.canary")).toBe("");
+    expect(await read("zeros.xdgcanary")).toBe("");
+    expect(await read("core.hooksPath")).toBe("");
+
+    host!.release();
+    host = null;
+    expect(hostGitEnvironment()).toBeNull();
+    const desktop = gitProcessOptions().env;
+    expect(desktop.GIT_CONFIG_NOSYSTEM).toBe(process.env.GIT_CONFIG_NOSYSTEM);
+    expect(desktop.HOME).toBe(w.home);
+    expect(await read("zeros.canary")).toBe("home");
+  });
+
+  it("refuses a relative host Git path", () => {
+    expect(() => setHostGitEnvironment({ home: "rel", xdgConfigHome: "/a", globalConfig: "/b" })).toThrow(/absolute/);
+  });
+});
+
+describe("approved repositories", () => {
+  it("refuses folders that aren't a safe main checkout", () => {
+    const w = world();
+    const r = w.repositories;
+    expect(() => r.approve("a", "repo")).toThrow(HostRepositoryError);
+    const nested = path.join(w.profile, "nested");
+    fs.mkdirSync(path.join(nested, ".git"), { recursive: true });
+    expect(() => r.approve("a", nested)).toThrow(/overlaps the host profile/);
+    expect(() => r.approve("a", w.remote)).toThrow(/not the main checkout/);
+    expect(() => r.approve("", w.repo)).toThrow(/1 to 256/);
+
+    // A linked worktree's .git is a file.
+    const linked = path.join(w.t, "linked");
+    git(w.repo, "worktree", "add", "-q", linked);
+    expect(() => r.approve("a", linked)).toThrow(/not the main checkout/);
+
+    // Inside a desktop root.
+    const desktopRoot = host!.desktopRoots.find(root => root.startsWith(w.home));
+    expect(desktopRoot).toBeDefined();
+    const inside = path.join(desktopRoot!, "repo");
+    fs.mkdirSync(path.join(inside, ".git"), { recursive: true });
+    expect(() => r.approve("a", inside)).toThrow(/inside a desktop profile/);
+
+    expect(r.approve("a", w.repo)).toBe(w.repo);
+    expect(() => r.approve("a", w.repo)).toThrow(/already approved/);
+    expect(() => r.approve("b", w.repo)).toThrow(/already approved/);
+    expect(r.list()).toEqual([{ repositoryId: "a", root: w.repo }]);
+  });
+
+  it("re-verifies the folder on every use and forgets a revoked one", () => {
+    const w = world();
+    w.repositories.approve("a", w.repo);
+    expect(w.repositories.root("a")).toBe(w.repo);
+    fs.renameSync(w.repo, `${w.repo}-moved`);
+    expect(() => w.repositories.root("a")).toThrow(HostRepositoryError);
+    fs.renameSync(`${w.repo}-moved`, w.repo);
+    expect(w.repositories.revoke("a")).toBe(true);
+    expect(w.repositories.root("a")).toBeNull();
+  });
+
+  it("keeps an approved row fixed", () => {
+    const w = world();
+    w.repositories.approve("a", w.repo);
+    expect(() => host!.hostDb.prepare("UPDATE host_repositories SET root = '/tmp' WHERE repository_id = 'a'").run()).toThrow();
+    expect(() => host!.hostDb.prepare("INSERT OR REPLACE INTO host_repositories (repository_id, root, approved_at) VALUES ('a', '/tmp', 1)").run()).toThrow();
+    expect(w.repositories.root("a")).toBe(w.repo);
+  });
+});
+
+describe("real engine port", () => {
+  it("refuses an unapproved repository and a non-fixture agent", async () => {
+    const w = world();
+    const port = new RealHostEnginePort(w.repositories, () => {});
+    await expect(port.createWorkspace({ repositoryId: "nope" })).rejects.toThrow(HostEnginePortError);
+    w.repositories.approve("a", w.repo);
+    await expect(port.createWorkspace({ repositoryId: "a", agentId: "claude" })).rejects.toThrow(/fixture agent only/);
+  });
+
+  it("scopes chats to their workspace and runs turns on the fixture", async () => {
+    const w = world();
+    w.repositories.approve("a", w.repo);
+    const events: Array<{ kind: string }> = [];
+    const port = new RealHostEnginePort(w.repositories, event => events.push(event));
+    const one = (await port.createWorkspace({ repositoryId: "a" })).nativeWorkspaceId;
+    const two = (await port.createWorkspace({ repositoryId: "a" })).nativeWorkspaceId;
+    expect(one).not.toBe(two);
+    expect(await port.getWorkspace(one)).toMatchObject({ status: expect.any(String), branch: expect.any(String) });
+    expect(Object.keys((await port.getWorkspace(one))!).sort()).toEqual(["branch", "status", "title"]);
+
+    const chat = await port.upsertChat(one, { chatId: "chat-1", title: "First" });
+    expect(chat).toMatchObject({ chatId: "chat-1", title: "First", agentId: "fixture" });
+    expect(await port.chatWorkspace("chat-1")).toBe(one);
+    expect((await port.listChats(one)).map(c => c.chatId)).toEqual(["chat-1"]);
+    expect(await port.listChats(two)).toEqual([]);
+    await expect(port.upsertChat(two, { chatId: "chat-1" })).rejects.toThrow(/another workspace/);
+    await expect(port.upsertChat(one, { chatId: "chat-2", agentId: "claude" })).rejects.toThrow(/fixture agent only/);
+
+    await expect(port.startTurn({ nativeWorkspaceId: two, chatId: "chat-1", turnId: "t1", prompt: "hi" })).rejects.toThrow(/another workspace/);
+    expect(await port.cancelTurn({ nativeWorkspaceId: two, chatId: "chat-1" })).toEqual({ cancelled: false });
+    await port.startTurn({ nativeWorkspaceId: one, chatId: "chat-1", turnId: "t1", prompt: "hi" });
+    await vi.waitFor(() => expect(events.length).toBeGreaterThan(0));
+  });
+});
