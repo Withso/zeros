@@ -33,7 +33,7 @@
 //
 // ──────────────────────────────────────────────────────────
 
-import type { Dirent } from "node:fs";
+import { createReadStream, type Dirent } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -152,17 +152,19 @@ interface ParsedMeta {
  *  callers tolerate undefined keys. */
 async function readFrontmatter(filePath: string): Promise<ParsedMeta> {
   let raw: string;
-  let handle: fsp.FileHandle | undefined;
   try {
-    handle = await fsp.open(filePath, "r");
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MAX_COMMAND_BYTES)
+    const chunks: Buffer[] = [];
+    let size = 0;
+    // `end` is inclusive, so one byte past the limit marks an oversized file.
+    for await (const chunk of createReadStream(filePath, { end: MAX_COMMAND_BYTES })) {
+      chunks.push(chunk as Buffer);
+      size += (chunk as Buffer).length;
+    }
+    if (size > MAX_COMMAND_BYTES)
       return { frontmatter: {}, firstLine: null, skip: true };
-    raw = await handle.readFile("utf-8");
+    raw = Buffer.concat(chunks).toString("utf-8");
   } catch {
     return { frontmatter: {}, firstLine: null };
-  } finally {
-    await handle?.close().catch(() => {});
   }
   const out: Record<string, unknown> = {};
   let body = raw;
