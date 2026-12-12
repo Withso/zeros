@@ -8631,6 +8631,7 @@ export class ZerosEngine {
       const code = isGitError(err) || err instanceof CodeReviewError ? err.code : "WORKSPACE_OP_FAILED";
       const archive = op === "workspace.archive" && isGitError(err) ? err.context : undefined;
       const unpushedHead = archive?.unpushedHead;
+      const githubHttpsOffer = isGitError(err) ? err.context?.githubHttpsOffer : undefined;
       client.send(
         createMessage({
           type: "WORKSPACE_ERROR",
@@ -8642,7 +8643,9 @@ export class ZerosEngine {
           remediation: isGitError(err) ? err.remediation : undefined,
           ...(archive?.archiveInUse === true ? { context: { archiveInUse: true as const } } :
             typeof unpushedHead === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(unpushedHead)
-              ? { context: { unpushedHead } } : {}),
+              ? { context: { unpushedHead } }
+              : typeof githubHttpsOffer === "string" && /^[0-9a-f-]{36}$/.test(githubHttpsOffer)
+                ? { context: { githubHttpsOffer } } : {}),
         }),
       );
       // Mutation failures are operationally important even when they are an

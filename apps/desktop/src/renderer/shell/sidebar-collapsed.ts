@@ -12,6 +12,7 @@ import { getSetting, setSetting } from "../platform/settings";
 const KEY = "app-sidebar-collapsed";
 const listeners = new Set<() => void>();
 let collapsed: boolean | null = null;
+let instant = false;
 
 function current(): boolean {
   collapsed ??= getSetting<unknown>(KEY, false) === true;
@@ -34,15 +35,23 @@ export function sidebarCollapsed(): boolean {
   return current();
 }
 
-export function setSidebarCollapsed(next: boolean): void {
+/** A tab switch brings back its tab's sidebar without the slide. */
+export function setSidebarCollapsed(next: boolean, options?: { instant?: boolean }): void {
   if (current() === next) return;
   collapsed = next;
+  instant = options?.instant === true;
   setSetting(KEY, next);
   for (const listener of listeners) listener();
 }
 
 export function toggleSidebarCollapsed(): void {
   setSidebarCollapsed(!current());
+}
+
+/** False right after an instant change, until the next toggle. Read it in the
+ * render that the change causes. */
+export function sidebarCollapseAnimates(): boolean {
+  return !instant;
 }
 
 export function useSidebarCollapsed(): boolean {
@@ -52,5 +61,6 @@ export function useSidebarCollapsed(): boolean {
 /** Test-only reset for the module snapshot. */
 export function resetSidebarCollapsedForTests(): void {
   collapsed = null;
+  instant = false;
   listeners.clear();
 }

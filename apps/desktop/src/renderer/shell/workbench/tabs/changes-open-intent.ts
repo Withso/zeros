@@ -9,6 +9,7 @@
 // tab so a row click, the Viewed auto-advance sweep, and the filter-change
 // re-tag all agree.
 
+import { fileMediaType } from "@zeros/protocol/file-media";
 import type { TurnInfo } from "@/renderer/platform/turns";
 import type { OpenFileOpts } from "../use-open-file";
 import type { ChangedFile } from "./changes-parse";
@@ -57,3 +58,14 @@ export function changeAdvanceIntent(
 ): OpenFileOpts {
   return { diff: true, ...identity };
 }
+
+/** A Changes card offers Edit file only for what the File tab edits as text:
+ * not a deletion (nothing to open), a binary patch, or a path the File tab
+ * shows as an image, video or document preview. A rename opens its new path. */
+export function canEditChangedFile(file: ChangedFile): boolean {
+  return file.status !== "deleted" && !file.binary && fileMediaType(file.path) === null;
+}
+
+/** Edit file opens the File tab in its editable Diff view for this tab only;
+ * the shared Diff view preference is left as the user set it. */
+export const CHANGE_EDIT_INTENT: OpenFileOpts = { diffView: true };

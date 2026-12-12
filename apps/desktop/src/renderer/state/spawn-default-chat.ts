@@ -46,7 +46,7 @@ export function bornChatThread(
   agent: BridgeRegistryAgent | null,
   folder: string,
 ): ChatThread {
-  const born = newChatBornDefaults(agent?.id ?? null);
+  const born = newChatBornDefaults(agent?.id ?? null, folder);
   return {
     id: newChatId(folder),
     folder,

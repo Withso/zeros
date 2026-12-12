@@ -102,11 +102,14 @@ export function followShellDestination(
   }
   const current = activeShellTab(next);
   if (options.newTab) {
+    // Already open (a second + while a new tab page is up): go to it.
+    const open = next.tabs.find((tab) => sameTabDestination(tab.destination, shown));
+    if (open) return replaceDestination({ ...next, activeId: open.id }, open.id, shown);
     const tab: ShellTab = { id: options.makeId(), destination: shown, layout: options.layout };
     return { tabs: insertAfterActive(next, tab), activeId: tab.id, settingsReturnId: next.settingsReturnId };
   }
   if (current && sameTabDestination(current.destination, shown)) {
-    // Adopt what the app showed (a chat in a subdirectory of the workspace).
+    // Adopt what the app showed (the repository Create was opened for).
     if (current.destination === shown || JSON.stringify(current.destination) === JSON.stringify(shown)) return next;
     return replaceDestination(next, current.id, shown);
   }
@@ -120,10 +123,42 @@ export function followShellDestination(
 }
 
 function replaceDestination(state: ShellTabsState, id: string, destination: ShellTabDestination): ShellTabsState {
+  const tab = state.tabs.find((candidate) => candidate.id === id);
+  if (tab && JSON.stringify(tab.destination) === JSON.stringify(destination)) return state;
   return {
     ...state,
     tabs: state.tabs.map((tab) => (tab.id === id ? { ...tab, destination } : tab)),
   };
+}
+
+/** Point workspace tabs at their workspace's root folder. A chat can run in a
+ * subdirectory; the tab is the workspace. Tabs that land on the same
+ * workspace merge into the first, or into the one on screen. */
+export function normalizeWorkspaceTabs(
+  state: ShellTabsState,
+  rootOf: (folder: string) => string | null,
+): ShellTabsState {
+  let changed = false;
+  const mapped = state.tabs.map((tab) => {
+    if (tab.destination.kind !== "workspace") return tab;
+    const root = rootOf(tab.destination.folder);
+    if (!root || root === tab.destination.folder) return tab;
+    changed = true;
+    return { ...tab, destination: { kind: "workspace" as const, folder: root } };
+  });
+  if (!changed) return state;
+  const tabs: ShellTab[] = [];
+  for (const tab of mapped) {
+    const at = tabs.findIndex((kept) => sameTabDestination(kept.destination, tab.destination));
+    if (at < 0) {
+      tabs.push(tab);
+    } else if (tab.id === state.activeId) {
+      tabs[at] = tab;
+    }
+  }
+  const activeId = tabs.some((tab) => tab.id === state.activeId) ? state.activeId : tabs[0]?.id ?? null;
+  const settingsReturnId = tabs.some((tab) => tab.id === state.settingsReturnId) ? state.settingsReturnId : null;
+  return { tabs, activeId, settingsReturnId };
 }
 
 export interface CloseResult {

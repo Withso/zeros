@@ -538,6 +538,8 @@ export class SetupManager {
           resolvedCwd: cwd,
           command: args.command,
           recoverShellPath: boundary.status?.backend === "none",
+          // The Setup tab is a read-only log; Run keeps live input for dev-server keys.
+          noInput: true,
           env,
           cols: 120,
           rows: 30,

@@ -166,6 +166,7 @@ import type {
 } from "@zeros/protocol/agent-events";
 import type { AccountDetails } from "@zeros/protocol/messages";
 import type { GetAccountResponse } from "./generated/v2/GetAccountResponse";
+import { withCodexEstimatedCost } from "./estimated-cost";
 import type { ConfigRequirementsReadResponse } from "./generated/v2/ConfigRequirementsReadResponse";
 import type { GetAccountParams } from "./generated/v2/GetAccountParams";
 import type { GetAccountRateLimitsResponse } from "./generated/v2/GetAccountRateLimitsResponse";
@@ -351,6 +352,11 @@ export interface PendingApproval {
 
 type CodexAdvertisedModel = AdvertisedModel & { speedTiers?: CodexSpeedTiers };
 
+function nativeModelProvider(raw: unknown): string | null {
+  const provider = (raw as { modelProvider?: unknown } | null)?.modelProvider;
+  return typeof provider === "string" ? provider : null;
+}
+
 function selectedFastTier(session: CodexSession, model: string | undefined): string | null {
   const mode = session.env?.ZEROS_FAST_MODE;
   const tiers = session.modelState.models?.find(entry => entry.value === model)?.speedTiers;
@@ -469,6 +475,10 @@ export interface CodexSession {
    *  reality without re-running `codex login status`. null until the
    *  server fires the first event (post-initialized + post-login). */
   authMode: string | null;
+  /** Signed in with an OpenAI API key, so a turn's tokens can be priced. */
+  apiKeyBilling: boolean;
+  /** The thread's native model provider id; "openai" for OpenAI's API. */
+  modelProvider: string | null;
   accountUserId?: string;
   accountCheck?: symbol;
   planType: string | null;
@@ -1530,8 +1540,21 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Clock starts at the handoff to the app-server, so the number reported
     // is the provider's wait rather than our own dispatch above it.
     session.firstToken.beginTurn();
+    const settledUsage = () => {
+      const usage = session.translator.turnUsage;
+      if (!usage) return undefined;
+      return {
+        ...withCodexEstimatedCost(usage, {
+          model: dispatchModel,
+          apiKeyBilling: session.apiKeyBilling && session.modelProvider === "openai",
+          serviceTier: fastTier,
+        }),
+        accountingVersion: 1 as const,
+        revision: 1,
+      };
+    };
     const cancelledTurn = () => {
-      const usage = session.translator.turnUsage ? { ...session.translator.turnUsage, accountingVersion: 1 as const, revision: 1 } : undefined;
+      const usage = settledUsage();
       return {
         stopReason: "cancelled" as const,
         response: {
@@ -1707,9 +1730,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       if (!session.cancelRequested && session.sawCollabTurns) {
         await this.drainCollabTurns(session);
       }
-      // Surface this turn's token usage (Codex reports tokens,
-      // no cost over the app-server protocol) for LLM analytics.
-      const turnUsage = session.translator.turnUsage ? { ...session.translator.turnUsage, accountingVersion: 1 as const, revision: 1 } : undefined;
+      // Codex reports tokens but no cost; API-key turns carry an estimate.
+      const turnUsage = settledUsage();
       const stopReason = session.cancelRequested
         ? "cancelled"
         : mapStopReason(result.status, session.translator.stopReason);
@@ -1749,10 +1771,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
       throw classifyThreadFailure(err, "prompt");
     } finally {
       if (nativeWorkingTreeReview) session.notifications.endRootReview();
-      if (opts.turnId && session.translator.turnUsage) this.ctx.emit.onSessionUpdate(this.agentId, {
+      const usage = opts.turnId ? settledUsage() : undefined;
+      if (opts.turnId && usage) this.ctx.emit.onSessionUpdate(this.agentId, {
         sessionId: opts.sessionId,
-        update: { sessionUpdate: "turn_usage_update", turnId: opts.turnId,
-          usage: { ...session.translator.turnUsage, accountingVersion: 1, revision: 1 } },
+        update: { sessionUpdate: "turn_usage_update", turnId: opts.turnId, usage },
       });
       // The turn has settled (completed, failed, or threw) — a subsequent
       // child exit is now an idle crash, not a mid-turn one.
@@ -2386,6 +2408,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
    *  auth). `planType` is sent raw; the renderer title-cases it. */
   private async readAccount(
     runtime: CodexAppServerHandle,
+    session?: CodexSession,
   ): Promise<{ userId?: string; details: AccountDetails } | null> {
     const resp = await runtime.requestTyped<"account/read", GetAccountResponse>(
       "account/read",
@@ -2393,6 +2416,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
       { timeoutMs: 5_000 },
     );
     const account = resp?.account;
+    // A later account/updated notification owns the sign-in kind.
+    if (session && session.authMode === null && this.sessions.get(session.zerosSessionId) === session)
+      session.apiKeyBilling = account?.type === "apiKey";
     if (!account || account.type !== "chatgpt") return null;
     return {
       userId: typeof resp.userId === "string" && resp.userId.trim() ? resp.userId : undefined,
@@ -2683,6 +2709,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     let threadId: string;
     let providerSessionId: string;
     let threadModel: string | null = null;
+    let modelProvider: string | null = null;
     // True when a `kind:"resume"` could not load the rollout and fell through to
     // a fresh thread below — the gateway re-injects the first-turn
     // <system_instruction> in that case (the fresh thread has no history).
@@ -2716,6 +2743,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           threadId = result.threadId;
           providerSessionId = result.providerSessionId ?? result.threadId;
           threadModel = result.model ?? null;
+          modelProvider = nativeModelProvider(result.raw);
         } catch (resumeErr) {
           // 2026-05-28: when codex says "no rollout for this thread"
           // (typically because the previous turn/start failed and no
@@ -2747,6 +2775,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           threadId = fresh.threadId;
           providerSessionId = fresh.providerSessionId ?? fresh.threadId;
           threadModel = fresh.model ?? null;
+          modelProvider = nativeModelProvider(fresh.raw);
           resumedFresh = true;
         }
       } else {
@@ -2763,6 +2792,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         threadId = result.threadId;
         providerSessionId = result.providerSessionId ?? result.threadId;
         threadModel = result.model ?? null;
+        modelProvider = nativeModelProvider(result.raw);
       }
       const mismatch = exactModelFallbackError(opts.env, "OPENAI_MODEL", threadModel ?? "");
       if (mismatch) throw mismatch;
@@ -2897,6 +2927,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       pendingAsyncQuestions: new Map(),
       fileEditPathsByItemId: new Map(),
       authMode: null,
+      apiKeyBilling: false,
+      modelProvider,
       planType: null,
       latestRateLimits: null,
       quotaUpdatesSuppressed: false,
@@ -3223,7 +3255,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const profile = providerAccountProfile(this.agentId);
     const exactProfile = method === "cli" ||
       (method === "account" && !!profile?.configDir && profile.configDir === session.env?.CODEX_HOME);
-    const accountRead = confirmedAccount === undefined ? this.readAccount(runtime) : Promise.resolve(confirmedAccount);
+    const accountRead = confirmedAccount === undefined ? this.readAccount(runtime, session) : Promise.resolve(confirmedAccount);
     void accountRead.then(account => {
       if (!ownsQuota()) return;
       session.accountUserId = account?.userId;
@@ -3298,6 +3330,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       };
       const prevAuthMode = session.authMode;
       session.authMode = p.authMode ?? null;
+      session.apiKeyBilling = session.authMode === "apikey";
       session.planType = p.planType ?? null;
       if (session.authMode && session.accountUserId) {
         void this.confirmSessionQuotaAccount(session, runtime);

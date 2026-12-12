@@ -47,6 +47,14 @@ import {
 } from "../workspace-files-cache";
 import { ZerosSpinner } from "../../shared/ui/loading";
 import { shouldInitializeFreshWorkspace } from "./fresh-workspace";
+import {
+  clearFirstTerminalLanding,
+  firstPanelOwner,
+  observeFirstPanelChoice,
+  peekFirstWorkbenchPanel,
+  recordFirstWorkbenchPanel,
+  requestFirstTerminalLanding,
+} from "./first-panel";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
 import { DiffWorkerPoolProvider } from "./diff-worker-pool";
 import { restoreScrollWithin } from "../scroll-memory";
@@ -455,9 +463,42 @@ export function WorkbenchPane({
     // write Setup under the temporary "~" fallback and never retry.
     if (!chatCwd) return;
     initializedFreshWorkspaceIds.add(id);
-    dispatch({ type: "RESET_WORKBENCH_TABS" });
+    const firstPanel = peekFirstWorkbenchPanel(firstPanelOwner(activeWorkspace));
+    if (firstPanel === "terminal") requestFirstTerminalLanding(scope);
+    else clearFirstTerminalLanding(scope);
+    dispatch({ type: "RESET_WORKBENCH_TABS", firstPanel });
     useTerminalStore.getState().setActiveTerminalTab(folderKey, SETUP_SUBTAB);
-  }, [activeWorkspace, chatCwd, folderKey, dispatch]);
+  }, [activeWorkspace, chatCwd, folderKey, scope, dispatch]);
+
+  // Remember Files vs terminal for this owner's next new workspace. Watch the
+  // stored id, not the validated one: a tab hidden until its project loads
+  // briefly falls back to Files, which is not a choice.
+  const activeOrganizationId = activeWorkspace?.organizationId;
+  const activePlacement = activeWorkspace?.placement;
+  const activePath = activeWorkspace?.path;
+  const firstPanelOwnerKey = useMemo(
+    () =>
+      activePath === undefined
+        ? null
+        : firstPanelOwner({
+            organizationId: activeOrganizationId,
+            placement: activePlacement,
+            path: activePath,
+          }),
+    [activeOrganizationId, activePlacement, activePath],
+  );
+  const lastActiveRef = useRef<{ scope: string; id: string | null } | null>(null);
+  useEffect(() => {
+    const previous = lastActiveRef.current;
+    const next = { scope, id: storedActiveId };
+    lastActiveRef.current = next;
+    const kind = observeFirstPanelChoice(
+      previous,
+      next,
+      allTabs.find((tab) => tab.id === storedActiveId),
+    );
+    if (kind && firstPanelOwnerKey) recordFirstWorkbenchPanel(firstPanelOwnerKey, kind);
+  }, [scope, storedActiveId, allTabs, firstPanelOwnerKey]);
 
   useEffect(() => {
     if (!surfaceActive || collapsed || settling) return;

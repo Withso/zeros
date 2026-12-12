@@ -8,7 +8,7 @@ import { CheckedFiles } from "./checked-files";
 import { githubRemoteRepository } from "./github-remote";
 import { githubSshAliasUrl } from "@zeros/protocol/github-ssh-alias";
 import { changesHistorySchema } from "@zeros/protocol/changes-history";
-import { hasIndependentHeadRoots, validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
+import { hasIndependentHeadRoots, configuredPullStrategy, validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
 
 type ConflictState = "merge" | "rebase" | "cherry-pick" | "revert" | null;
 interface GitOptions {
@@ -652,7 +652,8 @@ export class GitService {
       case "git.pull": {
         const remote = await this.remote(params.remote), branch = await this.requireBranch();
         if (params.strategy !== undefined && params.strategy !== "merge" && params.strategy !== "rebase") throw new WorkspaceError("VALIDATION_FAILED", "Invalid pull strategy.");
-        return this.integration(["pull", params.strategy === "merge" ? "--no-rebase" : "--rebase", ...(params.autoStash === true ? ["--autostash"] : []), remote, `refs/heads/${branch}`]);
+        const strategy = params.strategy ?? await configuredPullStrategy(branch, args => this.git(args, { readOnly: true }));
+        return this.integration(["pull", strategy === "merge" ? "--no-rebase" : "--rebase", ...(params.autoStash === true ? ["--autostash"] : []), remote, `refs/heads/${branch}`]);
       }
       case "git.rebase": return this.integration(["rebase", ...(params.autoStash === true ? ["--autostash"] : []), safeRef(params.ontoBranch)]);
       case "git.merge": return this.integration(["merge", "--no-edit", ...(params.noFF === true ? ["--no-ff"] : []), safeRef(params.branch)]);

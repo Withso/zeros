@@ -22,6 +22,7 @@
 
 import type { ComponentType } from "react";
 import type { ToolKind } from "../../../platform/bridge/agent-events";
+import type { FileRefLocation } from "../markdown-file-path";
 import type {
   AgentMessage,
   AgentMessageRole,
@@ -151,8 +152,9 @@ export interface RendererContext {
   /** Open a workspace-relative file in the workbench viewer (the same preview
    *  tab the Source tree drives). Wired by agent-chat; used by clickable
    *  file-path chips / links in the agent's output markdown. Undefined on
-   *  surfaces with no workbench (e.g. the empty-state composer). */
-  openFile?: (path: string) => void;
+   *  surfaces with no workbench (e.g. the empty-state composer). A cited
+   *  `:line[:col]` opens the file scrolled to that line. */
+  openFile?: (path: string, location?: FileRefLocation) => void;
   /** Route a clicked URL to the Review tab when it's the ACTIVE
    *  workspace's PR link ("PR created: https://github.com/…/pull/13").
    *  Returns true when handled (caller preventDefaults); false lets the

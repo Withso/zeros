@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { isAbsolute, resolve } from "node:path";
-import { assertSafeGitRef, runGit } from "./git-exec";
+import { assertSafeGitRef, classifyGitTransportError, runGit } from "./git-exec";
 import { GitError, isGitError } from "./errors";
 
 type PushDestination = { url: string; empty: boolean; branch: string | null };
@@ -19,13 +19,20 @@ async function firstPushTarget(url: string) {
 export async function probePushDestination(
   cwd: string,
   remote: string,
-  { direction = "push", localRefsFirst = false, allowMultiple = false, bestEffort = false }: {
+  { direction = "push", localRefsFirst = false, allowMultiple = false, bestEffort = false, offerGithubHttps = false }: {
     direction?: "fetch" | "push"; localRefsFirst?: boolean; allowMultiple?: boolean; bestEffort?: boolean;
+    /** The person's own first push: a blocked GitHub SSH probe offers HTTPS
+     * instead of reading as an unavailable destination. */
+    offerGithubHttps?: boolean;
   } = {},
 ): Promise<PushDestination | null> {
   assertSafeGitRef(remote, "push.remote");
   const read = async (args: string[], path = cwd) => (await runGit(path, args, {
-    readOnly: true, timeoutMs: bestEffort ? 1_000 : 5_000, maxBufferBytes: 1024 * 1024,
+    readOnly: true,
+    // Outlasts the bounded GitHub SSH connect so a dropped port 22 can be told apart.
+    timeoutMs: bestEffort ? 1_000 : offerGithubHttps ? 30_000 : 5_000,
+    maxBufferBytes: 1024 * 1024,
+    ...(offerGithubHttps ? { offerGithubHttps, mapErrorCode: classifyGitTransportError } : {}),
   })).stdout.trim();
   try {
     const urls = (await read(["remote", "get-url", ...(direction === "push" ? ["--push"] : []), "--all", remote])).split("\n");
@@ -79,6 +86,7 @@ export async function probePushDestination(
       ? { url, empty: false, branch: null } : null;
   } catch (error) {
     if (direction === "fetch" && isGitError(error) && error.code === "NOT_AUTHENTICATED") throw error;
+    if (isGitError(error) && error.context?.githubHttpsOffer) throw error;
     return null;
   }
 }

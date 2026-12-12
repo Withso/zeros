@@ -307,7 +307,7 @@ export type Action =
       sessionsReady: boolean;
       actionsReady: boolean;
     }
-  | { type: "RESET_WORKBENCH_TABS" }
+  | { type: "RESET_WORKBENCH_TABS"; firstPanel?: "files" | "terminal" }
   | { type: "MIGRATE_DESIGN_PRESENTATION"; scope: string; kind: "code" | "design" }
   | {
       type: "ADD_WORKBENCH_TAB";
@@ -1919,7 +1919,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         workbenchByScope: setWorkbenchScope(
           state.workbenchByScope,
           scope,
-          defaultTabs(),
+          defaultTabs(action.firstPanel),
         ),
       };
     }
@@ -2260,6 +2260,14 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         !Object.prototype.hasOwnProperty.call(action.updates, "viewerMode")
       ) {
         updatedTarget.viewerMode = undefined;
+      }
+      if (
+        target.type === "files" &&
+        Object.prototype.hasOwnProperty.call(action.updates, "filePath") &&
+        action.updates.filePath !== target.filePath &&
+        !Object.prototype.hasOwnProperty.call(action.updates, "diffView")
+      ) {
+        updatedTarget.diffView = undefined;
       }
       if (target.type === "browser") {
         const url =

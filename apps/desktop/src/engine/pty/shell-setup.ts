@@ -109,8 +109,13 @@ export function buildOneShotArgs(
   shell: string,
   command: string,
   interactive = false,
+  noInput = false,
 ): string[] {
   if (process.platform === "win32") return ["/c", command];
+  // Redirect inside the shell: launching through another program would change the executable the boundary records.
+  if (noInput && /^(?:bash|zsh|sh|dash|ksh|ash)[-.\d]*$/.test(path.basename(shell).replace(/^-/, ""))) {
+    command = `exec </dev/null\n${command}`;
+  }
   const login = buildLoginArgs();
   if (!interactive) return [...login, "-c", command];
   const name = path.basename(shell).replace(/^-/, "");

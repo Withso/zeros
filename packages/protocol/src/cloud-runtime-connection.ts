@@ -11,6 +11,13 @@ function canonicalUrl(value: unknown): URL | undefined {
   } catch { return; }
 }
 
+/** A Zeros Dev preview's control plane is reachable only under its Dev router
+ * path, `/p/<slot>/<lease>`, so its relay URL keeps that exact prefix. */
+const PREVIEW_ROUTER_PREFIX = /^\/p\/zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
+function isPreviewRouterPath(pathname: string, path: string): boolean {
+  return pathname.endsWith(path) && PREVIEW_ROUTER_PREFIX.test(pathname.slice(0, -path.length));
+}
+
 /** Cloud workspace v2: the control plane relays this socket to the workspace
  * worker. The ticket subprotocol is short-lived and refreshed per connection. */
 export const CloudV2ConnectionTargetSchema = z.object({
@@ -23,7 +30,8 @@ export const CloudV2ConnectionTargetSchema = z.object({
   const url = canonicalUrl(value.url);
   const secure = url?.protocol === 'wss:';
   const loopback = url?.protocol === 'ws:' && ['127.0.0.1', 'localhost'].includes(url.hostname);
-  if (!url || (!secure && !loopback) || url.pathname !== `/v2/cloud/workspaces/${value.workspaceId}/bridge`)
+  const path = `/v2/cloud/workspaces/${value.workspaceId}/bridge`;
+  if (!url || (!secure && !loopback) || (url.pathname !== path && !isPreviewRouterPath(url.pathname, path)))
     context.addIssue({ code: 'custom', message: 'Cloud v2 connection target is invalid' });
 });
 export type CloudV2ConnectionTarget = z.infer<typeof CloudV2ConnectionTargetSchema>;

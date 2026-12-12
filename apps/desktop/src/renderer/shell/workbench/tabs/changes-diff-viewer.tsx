@@ -33,6 +33,7 @@ import {
   CircleAlert,
   ChevronsDownUp,
   ChevronsUpDown,
+  Pencil,
 } from "lucide-react";
 import { Badge, Button, Checkbox, Tooltip } from "@/renderer/shared/ui/primitives";
 import type { FileChangeStatus } from "@/renderer/platform/git";
@@ -42,8 +43,13 @@ import { FileTypeIcon } from "@/renderer/features/agent/composer-editor/file-typ
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import { finishDiffRender } from "@/renderer/shared/theme/diff-theme";
 import { savedScrollOffset, useScrollMemory } from "../../scroll-memory";
-import type { WorkspaceFileDiffQuery } from "../../workspace-file-data-cache";
+import {
+  prefetchWorkspaceFileRead,
+  type WorkspaceFileDiffQuery,
+} from "../../workspace-file-data-cache";
+import { useOpenFileInWorkbench } from "../use-open-file";
 import type { ChangedFile } from "./changes-parse";
+import { CHANGE_EDIT_INTENT, canEditChangedFile } from "./changes-open-intent";
 import { shouldSkipInitialLocalConflictNavigation } from "./changes-selection";
 import { setDiffStyle, useDiffStyle } from "./diff-style-store";
 import {
@@ -52,6 +58,11 @@ import {
   setFileViewed,
   useViewedVersion,
 } from "./use-viewed-files";
+import {
+  changesFileOnScreen,
+  useViewedHotkey,
+  VIEWED_SHORTCUT,
+} from "./use-viewed-hotkey";
 import {
   changesDiffDataKey,
   changesDiffDataWeight,
@@ -200,6 +211,24 @@ function composedElements(root: ParentNode, selector: string): HTMLElement[] {
     }
   }
   return matches;
+}
+
+function toggleChangedFileViewed(workspaceId: string, file: ChangedFile): void {
+  setFileViewed(
+    workspaceId,
+    file.path,
+    !isFileViewed(workspaceId, file.path),
+    file.hash ?? hashString(file.patch),
+  );
+}
+
+function headerTopsByPath(scroller: HTMLElement): Map<string, number> {
+  const tops = new Map<string, number>();
+  for (const header of composedElements(scroller, '[data-testid="changes-diff-header"]')) {
+    const path = header.dataset.filePath;
+    if (path) tops.set(path, header.getBoundingClientRect().top);
+  }
+  return tops;
 }
 
 function conflictItemForPath(
@@ -361,6 +390,18 @@ export function ChangesDiffViewer({
   reviewPrRevision,
 }: Props) {
   const view = useRef<CodeViewHandle<ChangesAnnotationPayload, undefined>>(null);
+  // Kept in a ref so a tab-list change doesn't rebuild every card header.
+  const openInWorkbench = useOpenFileInWorkbench();
+  const openFile = useRef(openInWorkbench);
+  openFile.current = openInWorkbench;
+  const editFile = useCallback(
+    (path: string) => openFile.current(path, CHANGE_EDIT_INTENT),
+    [],
+  );
+  const warmFile = useCallback(
+    (path: string) => prefetchWorkspaceFileRead(cwd, path),
+    [cwd],
+  );
   const shown = files;
   const shownPaths = useMemo(() => shown.map((file) => file.path), [shown]);
   const review = useCodeReview({
@@ -576,6 +617,15 @@ export function ChangesDiffViewer({
     () => new Map(files.map((file) => [file.path, file])),
     [files],
   );
+  useViewedHotkey(active, () => {
+    const viewport = scroller?.getBoundingClientRect();
+    const path =
+      (scroller && viewport
+        ? changesFileOnScreen(shownPaths, headerTopsByPath(scroller), viewport)
+        : null) ?? selected;
+    const file = path ? byPath.get(path) : undefined;
+    if (file) toggleChangedFileViewed(workspaceId, file);
+  });
   const baseDiffOptions = useMemo(
     () =>
       changesDiffOptions<ChangesAnnotationPayload>({
@@ -1373,6 +1423,8 @@ export function ChangesDiffViewer({
           hydrateOnMount={initial(file).loading === true}
           notice={entry?.value.notice}
           viewed={isFileViewed(workspaceId, file.path)}
+          onEdit={canEditChangedFile(file) ? editFile : undefined}
+          onWarmEdit={warmFile}
           conflicts={
             conflicts.length
               ? {
@@ -1404,6 +1456,8 @@ export function ChangesDiffViewer({
       conflictItems,
       conflictAt,
       stepCardConflict,
+      editFile,
+      warmFile,
     ],
   );
 
@@ -1504,6 +1558,10 @@ export function ChangesDiffViewer({
 }
 
 
+/** Card actions that appear while the header is hovered or keyboard-focused. */
+const HEADER_HOVER_ACTION =
+  "pointer-events-none shrink-0 opacity-0 group-hover/diff-header:pointer-events-auto group-hover/diff-header:opacity-100 group-has-focus-visible/diff-header:pointer-events-auto group-has-focus-visible/diff-header:opacity-100 hover:bg-transparent [&_svg]:size-3";
+
 /** A file's status as a tag before its Viewed box: New in green, Deleted and
  *  Conflicted in red, Renamed in grey; a modified file has none. */
 const FILE_STATUS_TAG: Partial<
@@ -1532,6 +1590,8 @@ function ChangesDiffHeader({
   hydrateOnMount,
   notice,
   viewed,
+  onEdit,
+  onWarmEdit,
   conflicts,
 }: {
   file: ChangedFile;
@@ -1549,6 +1609,10 @@ function ChangesDiffHeader({
   hydrateOnMount: boolean;
   notice?: string;
   viewed: boolean;
+  /** Opens the file in the File tab's editable Diff view; absent when the
+   *  File tab can't edit it. */
+  onEdit?: (path: string) => void;
+  onWarmEdit: (path: string) => void;
   /** An expanded conflicted card's navigator. */
   conflicts?: {
     count: number;
@@ -1724,7 +1788,7 @@ function ChangesDiffHeader({
       <Tooltip label="Copy file">
         <IconButton
           size="standard"
-          className="pointer-events-none shrink-0 opacity-0 group-hover/diff-header:pointer-events-auto group-hover/diff-header:opacity-100 group-has-focus-visible/diff-header:pointer-events-auto group-has-focus-visible/diff-header:opacity-100 hover:bg-transparent [&_svg]:size-3"
+          className={HEADER_HOVER_ACTION}
           label={`Copy ${file.path}`}
           disabled={file.binary}
           onClick={() => {
@@ -1753,6 +1817,20 @@ function ChangesDiffHeader({
           {copied ? <Check /> : <Copy />}
         </IconButton>
       </Tooltip>
+      {onEdit && (
+        <Tooltip label="Edit file">
+          <IconButton
+            size="standard"
+            className={HEADER_HOVER_ACTION}
+            label={`Edit ${file.path}`}
+            onPointerEnter={() => onWarmEdit(file.path)}
+            onFocus={() => onWarmEdit(file.path)}
+            onClick={() => onEdit(file.path)}
+          >
+            <Pencil />
+          </IconButton>
+        </Tooltip>
+      )}
       {/* A modified file carries no tag; the others say what changed. */}
       {FILE_STATUS_TAG[file.status] && (
         <Badge
@@ -1763,7 +1841,10 @@ function ChangesDiffHeader({
         </Badge>
       )}
       {/* The checkbox alone; its name stays Viewed for screen readers. */}
-      <Tooltip label={viewed ? "Mark unviewed" : "Mark viewed"}>
+      <Tooltip
+        label={viewed ? "Mark unviewed" : "Mark viewed"}
+        shortcut={VIEWED_SHORTCUT}
+      >
         <label
           className={cn(
             "flex size-7 shrink-0 cursor-pointer items-center justify-center",
@@ -1773,14 +1854,7 @@ function ChangesDiffHeader({
           <Checkbox
             checked={viewed}
             aria-label={`Viewed ${file.path}`}
-            onChange={() =>
-              setFileViewed(
-                workspaceId,
-                file.path,
-                !viewed,
-                file.hash ?? hashString(file.patch),
-              )
-            }
+            onChange={() => toggleChangedFileViewed(workspaceId, file)}
           />
         </label>
       </Tooltip>

@@ -55,6 +55,7 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["next-side-tab", ["⌥⌘→"]],
       ["scroll-agent-panel-top", ["⇧⌘↑"]],
       ["scroll-agent-panel-bottom", ["⇧⌘↓"]],
+      ["copy-chat", ["⌥⌘C"]],
     ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
     for (const id of ["previous-message", "next-message"]) {
       expect(shortcuts.get(id)?.label).toContain("user message");
