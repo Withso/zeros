@@ -41,14 +41,27 @@ database("activation fences legacy credential delivery", () => {
     expect((await f.worker("activity", { idle: true })).status).toBe(200);
   });
 
-  it.each(["github", "mcp"])("discards a %s credential whose read was admitted before drain", async kind => {
+  it.each(["github", "github-worker", "mcp"])("discards a %s credential whose read was admitted before drain", async kind => {
     let entered!: () => void, release!: () => void;
     const held = new Promise<void>(resolve => { entered = resolve; }), barrier = new Promise<void>(resolve => { release = resolve; });
-    if (kind === "github") f.cp.workers.githubToken = async () => {
-      entered(); await barrier; return { token: "synthetic-github-secret", expiresAt: Date.now() + 60000 };
-    };
-    else f.cp.workers.mcpAuthorization = async () => { entered(); await barrier; return { headers: { authorization: "synthetic-mcp-secret" } }; };
-    const pending = f.worker(kind === "github" ? "github-token" : `mcp/${randomUUID()}/authorization`, {});
+    if (kind === "github") {
+      // The route's own path: the worker path is absent.
+      delete f.cp.workers.githubWorkerToken;
+      f.cp.workers.githubToken = async () => {
+        entered(); await barrier; return { token: "synthetic-github-secret", expiresAt: Date.now() + 60000 };
+      };
+    } else if (kind === "github-worker") {
+      // The worker path, held after its first session read admitted it and before any later one.
+      const worker = f.cp.workers.githubWorkerToken!;
+      f.cp.workers.githubWorkerToken = (session, purpose, holdMs) => {
+        let reads = 0;
+        return worker(async tx => {
+          if (reads++ === 1) { entered(); await barrier; }
+          return session(tx);
+        }, purpose, holdMs);
+      };
+    } else f.cp.workers.mcpAuthorization = async () => { entered(); await barrier; return { headers: { authorization: "synthetic-mcp-secret" } }; };
+    const pending = f.worker(kind === "mcp" ? `mcp/${randomUUID()}/authorization` : "github-token", {});
     await held;
     try { await run("activate"); } finally { release(); }
     const response = await pending;
