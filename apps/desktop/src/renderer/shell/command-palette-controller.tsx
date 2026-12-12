@@ -15,6 +15,7 @@ import {
 } from "../features/settings/experimental-features";
 import { requestUserSettingsSection } from "../features/settings/settings-navigation";
 import { canCreateWorkspaceIn, localWorkShowsEverywhere } from "../features/team/organization-capabilities";
+import { usableCloudOrganization } from "../features/team/cloud-owner";
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { unifiedOrganizationGeneralSections } from "../features/settings/organization-general";
 import { projectGroupLookup } from "../state/project-identity";
@@ -151,8 +152,8 @@ function CommandPaletteSession({
   const openBrowser = useOpenBrowserInWorkbench(revealWorkbench);
   const organization = useActiveOrganization();
   const ownerId = getActiveOrganizationIdSnapshot();
-  // A default organization keeps the Personal commands until Settings shows one list.
-  const localOwner = ownerId === null || organization?.isPersonal === true;
+  // Only the device entry is Personal; a default organization is an organization.
+  const localOwner = ownerId === null;
   const { projects } = useProjects();
   const live = useLiveWorkspaces();
   const archives = useArchivedWorkspaces();
@@ -213,7 +214,8 @@ function CommandPaletteSession({
     folder: active.folder,
     onWorkspacePage: page === "workspace",
     loading: active.loading,
-    localOwner,
+    // Customize serves every owner where device work shows everywhere.
+    localOwner: localOwner || localWorkShowsEverywhere(),
     native: isNativeRuntime(),
     cloudCanEdit: canEdit,
     cloudStatus,
@@ -233,6 +235,7 @@ function CommandPaletteSession({
         !!organization && hasCloudWorkspaceAccountAccess(organization.id),
       ).length > 0,
     local: localOwner,
+    organizationCloud: !localOwner && (!organization || !!usableCloudOrganization(organization)),
     cloudEnabled: isFeatureEnabled("cloud-workspaces"),
     terminalAgentsEnabled: terminalAgents,
     computerUseSectionActive,

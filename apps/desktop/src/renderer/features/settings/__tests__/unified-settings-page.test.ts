@@ -119,6 +119,9 @@ vi.mock("../local-commands-settings", () => ({
   AlwaysAllowLocalCommands: () => "local-commands-fixture",
 }));
 vi.mock("../migrate-legacy", () => ({ ensureSettingsTomlMigrated: vi.fn() }));
+vi.mock("../../team/members-panel", () => ({
+  MembersPanel: ({ settingsPage }: { settingsPage?: boolean }) => `members-panel-fixture:${settingsPage ? "settings" : "standalone"}`,
+}));
 vi.mock("../cloud-github-levels", () => ({
   evictCloudProject: () => {},
   useGithubLevels: () => ({ connections: state.githubLevels && { organization: [], personal: [], solo: state.githubLevels.solo },
@@ -151,6 +154,18 @@ const ORGANIZATION = {
   workspaceCapabilities: { cloud: true },
 } as unknown as OrganizationSummary;
 const ORGANIZATION_OWNER = JSON.stringify(["member", "org-a"]);
+/** The account's own default organization: one member, its owner, invitations
+ * waiting for team plans (D58), no cloud offered. */
+const DEFAULT_ORGANIZATION = {
+  id: "default-org",
+  name: "Acme",
+  role: "owner",
+  isPersonal: true,
+  isDefault: true,
+  invitations: { available: false },
+  workspaceCapabilities: { local: true, cloud: false },
+} as unknown as OrganizationSummary;
+const DEFAULT_OWNER = JSON.stringify(["member", "default-org"]);
 
 let container: HTMLDivElement;
 let root: Root | null = null;
@@ -357,6 +372,34 @@ describe("unified Settings rail", () => {
     expect(state.writes).toEqual([]);
   });
 
+  it("gives a default organization an organization's group, decided by its data, with its members in the app", () => {
+    state.organization = DEFAULT_ORGANIZATION;
+    state.cloudAccess = false;
+    state.openUrl.mockClear();
+    render();
+    // One rail as any organization's: no Cloud Computer without cloud, no
+    // General without rows of its own, Members here because invitations wait.
+    expect(rail()).toEqual(["Personal", expect.stringContaining("General"), "Acme", "Members"]);
+    const members = [...container.querySelectorAll('nav [role="tab"]')].find(
+      (node) => node.textContent === "Members",
+    ) as HTMLElement;
+    expect(members.getAttribute("aria-description")).toBeNull();
+    act(() => members.click());
+    expect(state.openUrl).not.toHaveBeenCalled();
+    expect(heading()).toBe("Members");
+    expect(container.textContent).toContain("members-panel-fixture:settings");
+    expect(state.saved.get(`${DEFAULT_OWNER}:section`)).toBe("user:org-members");
+  });
+
+  it("adds a default organization's Cloud Computer once its cloud is offered with Pro", () => {
+    state.organization = { ...DEFAULT_ORGANIZATION, seat: "pro", workspaceCapabilities: { local: true, cloud: true } } as OrganizationSummary;
+    render();
+    expect(rail()).toEqual(["Personal", expect.stringContaining("General"), "Acme", "MembersCloud Computer"]);
+    state.organization = { ...DEFAULT_ORGANIZATION, seat: "free", workspaceCapabilities: { local: true, cloud: true } } as OrganizationSummary;
+    render();
+    expect(rail()).toEqual(["Personal", expect.stringContaining("General"), "Acme", "Members"]);
+  });
+
   it("joins a repository on this Mac and in the cloud into one project, and old saved pages land on it", () => {
     state.organization = ORGANIZATION;
     state.projects = [{ id: "project-zeros", name: "Zeros", repoRoot: "/Users/me/zeros", originUrl: "git@github.com:withso/zeros.git", addedAt: 1 }];
@@ -436,8 +479,9 @@ describe("unified Settings rail", () => {
     state.saved.set(`${ORGANIZATION_OWNER}:section`, "user:integrations");
     render();
     expect(githubEntries()).toBe(0);
-    expect(container.textContent).toContain("github-levels-fixture:organization:Withso");
-    expect(container.textContent).toContain("github-levels-fixture:personal:Only you");
+    // One member: one list of connections, as a default organization of one shows it.
+    expect(container.textContent).toContain("github-levels-fixture:organization:Projects");
+    expect(container.textContent).not.toContain("github-levels-fixture:organization:Withso");
     // The identity controls are on this page, so the connections' identity action must lead there.
     expect(container.textContent).toContain("identity:function");
     state.githubLevels = null;

@@ -10,8 +10,12 @@ export interface SettingsSectionAvailability {
   localStorageSupported: boolean;
   /** `unified-workspaces`: Personal pages under every owner, organization pages in their own group. */
   unified?: boolean;
-  /** Unified only: the Personal entry has its own cloud (Personal cloud with Pro). */
-  personalCloud?: boolean;
+  /** Unified only: the organization may hold cloud work here. Absent counts
+   * as yes; a default organization's needs its cloud offered and Pro. */
+  organizationCloud?: boolean;
+  /** Unified only: the organization's members are listed here rather than on
+   * the web, because it takes no invitations yet (D58). */
+  organizationMembers?: boolean;
   /** Unified only: the organization has General rows of its own. */
   organizationGeneral?: boolean;
   /** Unified only: the control plane keeps GitHub at two levels and the
@@ -39,12 +43,13 @@ export const UNIFIED_PERSONAL_SECTIONS = [
 
 export const UNIFIED_ORGANIZATION_SECTIONS = [
   "org-general",
+  "org-members",
   "org-github",
   "cloud-computer",
 ] as const;
 
 /** Section IDs that exist only in the unified rail. */
-const UNIFIED_ONLY_SECTIONS = new Set<string>(["computer-use", "org-general", "org-github"]);
+const UNIFIED_ONLY_SECTIONS = new Set<string>(["computer-use", "org-general", "org-members", "org-github"]);
 
 /**
  * Saved selections and deep links keep their IDs whichever rail is showing;
@@ -89,9 +94,11 @@ export function isSettingsSectionAvailable(
   if (!context.unified) return legacySectionAvailable(id, context);
   switch (id) {
     case "cloud-computer":
-      return (!context.local || context.personalCloud === true) && context.cloudEnabled;
+      return !context.local && context.organizationCloud !== false && context.cloudEnabled;
     case "org-general":
       return !context.local && context.organizationGeneral === true;
+    case "org-members":
+      return !context.local && context.organizationMembers === true;
     case "org-github":
       return !context.local && context.cloudEnabled && context.organizationGithub === true;
     case "simulators":
