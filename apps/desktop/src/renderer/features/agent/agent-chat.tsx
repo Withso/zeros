@@ -298,6 +298,7 @@ import type { LocalQueuedPrompt } from "./local-prompt-admission";
 import { useStickyBottom } from "./use-sticky-bottom";
 import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavigation } from "../../shared/lib/navigation-shortcuts";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
+import { listenForStopTurnShortcut, STOP_TURN_ARIA_KEYSHORTCUTS } from "./stop-turn-shortcut";
 import {
   groupMessagesIntoTurns,
   isProviderTurnTail,
@@ -3659,6 +3660,27 @@ function AgentChatBody({
           : composerSubmit.followUpBehaviorOverride === "steer" ? "Steer agent" : "Send message";
   const composerSendShortcut = composerSubmit.primary === "queue" || sendPreparing ? undefined : "Enter";
 
+  // ⇧⌘⌫ follows the Stop button: attached only while it shows in this chat's
+  // visible, expanded composer, and it calls the same cancel (Local and cloud).
+  const stopShortcutLive = interactive && !askCollapsed && composerReplacement == null && composerSubmit.stop;
+  const cancelTurnRef = useRef(session.cancel);
+  cancelTurnRef.current = session.cancel;
+  useEffect(() => {
+    if (!stopShortcutLive) return;
+    return listenForStopTurnShortcut({
+      owner: () => {
+        const card = composerCardRef.current;
+        return card?.closest("[data-pane-root]") ?? card?.closest(".zeros-agent-surface") ?? null;
+      },
+      canStop: () => {
+        if (!chatId) return true;
+        const { activePage, activeChatId } = useWorkspaceStore.getState();
+        return activePage === "workspace" && activeChatId === chatId;
+      },
+      stop: () => void cancelTurnRef.current(),
+    });
+  }, [chatId, stopShortcutLive]);
+
   // Attach-time staging has normally completed already. Await the final
   // persistence check for every kind before publishing a reference to an agent.
   const encodeComposerAttachments = async (
@@ -5539,6 +5561,7 @@ function AgentChatBody({
                           type="button"
                           size="compact"
                           label="Stop agent"
+                          aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}
                           onClick={() => void session.cancel()}
                         >
                           <Square className="size-3" />

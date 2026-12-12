@@ -251,6 +251,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["submit", "queue", "flush"],
       },
       {
+        id: "stop-agent",
+        label: "Stop agent",
+        keys: ["⇧⌘⌫"],
+        keywords: ["cancel", "interrupt", "turn", "delete", "backspace"],
+      },
+      {
         id: "insert-line-break",
         label: "Insert line break",
         keys: ["⇧↵"],
