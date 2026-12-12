@@ -1843,6 +1843,11 @@ export async function ghMethodSelect(
   return nativeInvoke("gh_method_select", { method, ...(userId ? { userId } : {}) });
 }
 
+/** D67: start damaged GitHub settings fresh; "readable" when the file reads again and nothing changed. */
+export async function ghSettingsReset(userId?: string): Promise<{ result: "reset" | "readable" }> {
+  return nativeInvoke("gh_settings_reset", userId ? { userId } : {});
+}
+
 export async function ghAgentCredentialsUseOwn(
   userId?: string,
 ): Promise<GithubAuthSnapshot> {

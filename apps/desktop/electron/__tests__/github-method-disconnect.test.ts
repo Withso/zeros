@@ -21,7 +21,16 @@ const mocks = vi.hoisted(() => ({
   verifyGithubToken: vi.fn(),
   agentState: vi.fn(),
   useOwnLogin: vi.fn(),
+  resetSettings: vi.fn(),
+  emitEvent: vi.fn(),
 }));
+
+vi.mock("../github-settings-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../github-settings-store")>()),
+  resetGithubSettings: mocks.resetSettings,
+}));
+
+vi.mock("../ipc/events", () => ({ emitEvent: mocks.emitEvent }));
 
 vi.mock("../github-auth-runtime", () => ({
   agentGitCredentials: { state: mocks.agentState, useOwnLogin: mocks.useOwnLogin },
@@ -68,7 +77,11 @@ import {
   ghCredentialClear,
   ghMethodDisconnect,
   ghMethodSelect,
+  ghSettingsReset,
+  withNativeErrors,
 } from "../ipc/commands/github";
+import { GithubSettingsUnreadableError } from "../github-settings-store";
+import { parseNativeErrorMessage } from "@zeros/protocol/native-error";
 import { resetGithubAppRejectionForTests } from "../github-app-rejection";
 
 const patCredential = {
@@ -427,5 +440,48 @@ describe("GitHub App tokens from the Zeros account", () => {
     await ghCredentialClear({ method: "github-app", reason: "credential-invalid" }, {} as never);
     expect(mocks.refreshApp).toHaveBeenCalledWith({ force: true });
     expect(mocks.pushToEngine).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("damaged GitHub settings (D67)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.pushToEngine.mockResolvedValue(undefined);
+  });
+
+  it("tells the renderer the settings are unreadable by code, so Settings can offer Reset", async () => {
+    const failing = withNativeErrors(() => {
+      throw new GithubSettingsUnreadableError("not valid JSON");
+    });
+    let caught: unknown;
+    await failing({}, {} as never).catch((error: unknown) => (caught = error));
+    expect(parseNativeErrorMessage(`Error invoking remote method 'zeros:invoke': ${String(caught)}`)).toEqual({
+      code: "github_settings_unreadable",
+      message: "Can’t read your GitHub settings",
+    });
+  });
+
+  it("resets, then hands the engine the fresh choice and tells Settings to reread", async () => {
+    mocks.resetSettings.mockReturnValue("reset");
+    await expect(ghSettingsReset({}, {} as never)).resolves.toEqual({ result: "reset" });
+    expect(mocks.pushToEngine).toHaveBeenCalledTimes(1);
+    expect(mocks.emitEvent).toHaveBeenCalledWith("github-credential-store-changed", {});
+  });
+
+  it("changes nothing when the file reads again", async () => {
+    mocks.resetSettings.mockReturnValue("readable");
+    await expect(ghSettingsReset({}, {} as never)).resolves.toEqual({ result: "readable" });
+    expect(mocks.pushToEngine).not.toHaveBeenCalled();
+    expect(mocks.emitEvent).not.toHaveBeenCalled();
+  });
+
+  it("refuses a reset requested for another Zeros account", async () => {
+    mocks.account = "account-one";
+    try {
+      await expect(ghSettingsReset({ userId: "account-two" }, {} as never)).rejects.toThrow(/account changed/);
+      expect(mocks.resetSettings).not.toHaveBeenCalled();
+    } finally {
+      mocks.account = null;
+    }
   });
 });
