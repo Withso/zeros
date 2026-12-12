@@ -7,6 +7,13 @@ final class LaunchTests: XCTestCase {
         return app
     }
 
+    /// Home shows lists, not rows: rows live in All agents, as in the Mac sidebar's groups.
+    @MainActor private func openAllAgents(_ app: XCUIApplication) {
+        let all = app.buttons["list-all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+    }
+
     @MainActor
     func testPersonalExplainsTheSnapshotLimitWithoutOfferingAnotherPage() {
         let app = fixtureApp()
@@ -14,7 +21,9 @@ final class LaunchTests: XCTestCase {
         app.buttons["Organization"].tap()
         app.buttons["Personal"].tap()
         XCTAssertTrue(app.staticTexts["From the latest 200 workspaces, including archived."].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["workspace-50000000-0000-4000-8000-000000000001"].exists)
+        XCTAssertFalse(app.buttons["Load more"].exists)
+        openAllAgents(app)
+        XCTAssertTrue(app.buttons["workspace-50000000-0000-4000-8000-000000000001"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Load more"].exists)
     }
 
@@ -24,14 +33,19 @@ final class LaunchTests: XCTestCase {
         app.launch()
         let earlier = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
         let revisited = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
+        openAllAgents(app)
+        XCTAssertTrue(earlier.waitForExistence(timeout: 5))
         app.buttons["Load more"].tap()
         XCTAssertTrue(revisited.waitForExistence(timeout: 5))
         XCTAssertLessThan(revisited.frame.midY, earlier.frame.midY)
-        app.buttons["Sort and filter"].tap()
+        app.buttons["View options"].tap()
         app.buttons["Date created"].tap()
         XCTAssertLessThan(earlier.frame.midY, revisited.frame.midY)
-        app.buttons["Sort and filter"].tap()
-        app.buttons["Archived"].tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
+        let archived = app.buttons["archived-list"]
+        for _ in 0..<6 where !archived.exists { app.swipeUp() }
+        archived.tap()
         XCTAssertTrue(app.buttons["workspace-22222222-aaaa-4222-8222-222222222222"].waitForExistence(timeout: 5))
         XCTAssertFalse(earlier.exists)
     }
@@ -88,6 +102,7 @@ final class LaunchTests: XCTestCase {
     func testExpandToolsAndSwitchReadOnlyTranscripts() throws {
         let app = fixtureApp()
         app.launch()
+        openAllAgents(app)
         app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
         app.buttons["Planning session"].tap()
         let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "3 tools")).firstMatch
@@ -124,6 +139,7 @@ final class LaunchTests: XCTestCase {
     func testTwoMegabyteToolCanExpandAndCopyWithoutLayingOutFullOutput() {
         let app = fixtureApp()
         app.launch()
+        openAllAgents(app)
         app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
         app.buttons["Output sample"].tap()
         let tool = app.buttons["tool-large-tool"]
@@ -139,6 +155,7 @@ final class LaunchTests: XCTestCase {
         let app = fixtureApp()
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         app.launch()
+        openAllAgents(app)
         app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
         app.buttons["Planning session"].tap()
         let title = app.buttons["session-switcher"]
@@ -173,6 +190,7 @@ final class LaunchTests: XCTestCase {
         let app = fixtureApp()
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         app.launch()
+        openAllAgents(app)
         app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
         app.buttons["Planning session"].tap()
         let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "3 tools")).firstMatch
@@ -205,7 +223,7 @@ final class LaunchTests: XCTestCase {
         app.launch()
         app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/22222222-aaaa-4222-8222-222222222222")))
         app.buttons["Planning session"].tap()
-        XCTAssertTrue(app.staticTexts["This workspace is archived"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Archived"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Send"].exists)
         app.buttons["session-switcher"].tap()
         app.buttons["Copy transcript"].tap()
@@ -220,14 +238,16 @@ final class LaunchTests: XCTestCase {
     func testFixtureNavigationReturnsToInvokingWorkspace() throws {
         let app = fixtureApp()
         app.launch()
-        XCTAssertTrue(app.staticTexts["Zeros Alpha"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10))
+        try app.performAccessibilityAudit()
+        let home = XCTAttachment(screenshot: app.screenshot())
+        home.name = "Home with fixture data"
+        home.lifetime = .keepAlways
+        add(home)
+        openAllAgents(app)
         let workspace = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 10))
         try app.performAccessibilityAudit()
-        let home = XCTAttachment(screenshot: app.screenshot())
-        home.name = "Workspaces with fixture data"
-        home.lifetime = .keepAlways
-        add(home)
         workspace.tap()
         app.buttons["Planning session"].tap()
         XCTAssertTrue(app.buttons["session-switcher"].exists)
@@ -239,13 +259,15 @@ final class LaunchTests: XCTestCase {
         app.buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["Example workspace"].exists)
         app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["New Workspace"].tap()
         XCTAssertTrue(app.navigationBars["New Workspace"].exists)
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(workspace.exists)
+        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 5))
         app.buttons["Organization"].tap()
         app.buttons["Empty organization"].tap()
-        XCTAssertTrue(app.staticTexts["No workspaces"].waitForExistence(timeout: 5))
-        XCTAssertFalse(workspace.exists)
+        XCTAssertTrue(app.staticTexts["No workspaces yet"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["list-all"].exists)
     }
 }

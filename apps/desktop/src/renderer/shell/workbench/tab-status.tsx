@@ -36,6 +36,10 @@ import type { WorkbenchTab, WorkbenchTabType } from "./tab-model";
 import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import {
+  BrowserFrameStatusCard,
+  BrowserNoticeHostContext,
+} from "../../features/browser/browser-frame-notices";
 
 interface TabStatusContext {
   sources: WorkbenchStatusSources;
@@ -221,6 +225,11 @@ export function WorkbenchTabFrame({
   // directing users to a Retry button that this frame no longer displays.
   const emptyStatus = status ?? (availabilityStatus && { ...availabilityStatus, action: undefined });
   const blocked = emptyStatus !== null && !snapshot.hasContent;
+  // A Browser tab has no top banner: its status is one of its bottom cards,
+  // and a tab with nothing to show says it in the page area instead.
+  const browser = tab.type === "browser";
+  const shownStatus =
+    status ?? (notice ? { tone: notice.tone, message: notice.message } : null);
   const retry = useCallback(() => {
     if (!visible) return;
     void sources.retry(
@@ -245,7 +254,7 @@ export function WorkbenchTabFrame({
         className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       >
         <div ref={setToolbar} data-workbench-toolbar="" className="shrink-0" />
-        <WorkbenchTabBanner
+        {!browser && <WorkbenchTabBanner
           status={status ?? (notice ? { tone: notice.tone, message: notice.message } : null)}
           active={visible}
           busy={snapshot.busy || notice?.action?.busy === true}
@@ -257,7 +266,8 @@ export function WorkbenchTabFrame({
           retry={retry}
           type={tab.type}
           singleFile={!!tab.filePath}
-        />
+        />}
+        <BrowserNoticeHostContext.Provider value={browser ? { scope: folder, tabId: tab.id } : null}>
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div
             className={cn(
@@ -268,7 +278,27 @@ export function WorkbenchTabFrame({
           >
             {children}
           </div>
-          {blocked && (
+          {browser && (
+            <BrowserFrameStatusCard
+              scope={folder}
+              tab={tab}
+              status={shownStatus}
+              blocked={blocked}
+              visible={visible}
+              busy={snapshot.busy || notice?.action?.busy === true}
+              action={
+                status?.command
+                  ? { label: status.command.label, run: status.command.run }
+                  : notice?.action
+                    ? { label: notice.action.label, run: () => void notice.action?.run() }
+                    : status?.action === "Retry"
+                      ? { label: "Try again", run: retry }
+                      : null
+              }
+            />
+          )}
+          {/* A quiet cloud fallback has no status to show as a card. */}
+          {blocked && (!browser || !shownStatus) && (
             <div className="absolute inset-0 flex min-h-0 flex-col">
               <WorkbenchEmptyStateContent
                 type={tab.type}
@@ -283,6 +313,7 @@ export function WorkbenchTabFrame({
             </div>
           )}
         </div>
+        </BrowserNoticeHostContext.Provider>
       </div>
       </ActivityScope.Provider>
     </StatusContext.Provider>

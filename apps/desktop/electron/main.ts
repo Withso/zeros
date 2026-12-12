@@ -65,6 +65,7 @@ import { installDirectReads } from "./cloud-reads/install";
 import { installNotifyUser } from "./notify-user/install";
 import { installWorkspaceSync } from "./workspace-sync/install";
 import { registerIframeSessionCommands } from "./ipc/iframe-session";
+import { attachIframePageAsks } from "./ipc/iframe-page-asks";
 import { registerIframePickerCommands } from "./ipc/iframe-picker";
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
@@ -1348,6 +1349,25 @@ app.whenReady().then(async () => {
         emitEvent("browser-confirmation-request", request);
       });
     },
+    downloadsDir: () => app.getPath("downloads"),
+    onSessionNotice: (notice) => {
+      const noticeWindow = getMainWindow();
+      const noticeEpoch = browserRendererEpoch;
+      if (!noticeWindow) return;
+      void whenRendererReady().then(() => {
+        // A notice belongs to the renderer that hosts the tab; a sign-in or
+        // download card never moves into a replacement window.
+        if (
+          browserRendererEventIsCurrent({
+            capturedEpoch: noticeEpoch,
+            currentEpoch: browserRendererEpoch,
+            sameWindow: getMainWindow() === noticeWindow,
+          })
+        ) {
+          emitEvent("browser-session-notice", notice);
+        }
+      });
+    },
     onConfirmationSettled: (confirmationId) => {
       // Settlement is a revocation-only tombstone. It is safe to replay across
       // renderer lifecycles and prevents a just-resolved snapshot request from
@@ -1482,6 +1502,40 @@ app.whenReady().then(async () => {
       throw new Error("Invalid browser session close request.");
     }
     return (await readyBrowserService()).close(browserSessionId);
+  });
+  setCommand("browser_session_reveal_download", async (args, event) => {
+    trustedBrowserWindow(event);
+    const downloadId = args.downloadId;
+    if (!isBrowserProductId(downloadId)) {
+      throw new Error("Invalid browser download.");
+    }
+    return (await readyBrowserService()).revealDownload(downloadId);
+  });
+  setCommand("browser_session_sign_in", async (args, event) => {
+    trustedBrowserWindow(event);
+    const browserSessionId = args.browserSessionId;
+    if (!isBrowserProductId(browserSessionId) || typeof args.origin !== "string") {
+      throw new Error("Invalid browser sign-in.");
+    }
+    // Credentials are handed to the page's next sign-in challenge and never
+    // logged or kept past it.
+    return (await readyBrowserService()).signIn(
+      browserSessionId,
+      args.origin,
+      args.username,
+      args.password,
+    );
+  });
+  setCommand("browser_session_continue_certificate", async (args, event) => {
+    trustedBrowserWindow(event);
+    const browserSessionId = args.browserSessionId;
+    if (!isBrowserProductId(browserSessionId) || typeof args.url !== "string") {
+      throw new Error("Invalid browser certificate request.");
+    }
+    return (await readyBrowserService()).continueLocalCertificate(
+      browserSessionId,
+      args.url,
+    );
   });
   setCommand("browser_session_states", async (_args, event) => {
     trustedBrowserWindow(event);
@@ -1999,6 +2053,7 @@ app.whenReady().then(async () => {
   // these cache/cookie commands. Conversation-owned agent Browser tabs use the
   // separate isolated WebContentsView service registered above.
   registerIframeSessionCommands({ mainWindow: win });
+  attachIframePageAsks(win, isAppDocumentUrl);
   registerBrowserPreviewWindowCommands({ mainWindow: win, isAppUrl: isAppDocumentUrl });
   registerBrowserFrameDevToolsCommand({ mainWindow: win });
   // Element picker — install/uninstall via
@@ -2026,6 +2081,7 @@ app.whenReady().then(async () => {
       }
     });
     registerIframeSessionCommands({ mainWindow: next });
+    attachIframePageAsks(next, isAppDocumentUrl);
     registerBrowserPreviewWindowCommands({ mainWindow: next, isAppUrl: isAppDocumentUrl });
     registerBrowserFrameDevToolsCommand({ mainWindow: next });
     registerIframePickerCommands({ mainWindow: next });

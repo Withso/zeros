@@ -1,6 +1,7 @@
 import {
   BaseWindow,
   nativeImage,
+  shell,
   session,
   WebContentsView,
   type DownloadItem,
@@ -10,7 +11,7 @@ import {
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { browserError, browserErrorMessage } from "./errors";
 import { realpath, unlink } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import {
   createServer,
   type IncomingMessage,
@@ -32,6 +33,9 @@ import {
   type BrowserJsonValue,
   type BrowserRiskCategory,
   type BrowserSessionAcquireRequest,
+  type BrowserSessionCloseReason,
+  type BrowserSessionNotice,
+  type BrowserSessionNoticeEvent,
   type BrowserSessionAcquireResponse,
   type BrowserSessionOwner,
   type BrowserSessionReleaseRequest,
@@ -46,6 +50,17 @@ import {
 
 import type { AgentControlPresenter } from "../agent-control/overlay";
 import { rendererProcessOwners } from "../renderer-process-owners";
+import {
+  LocalCertificateAllowance,
+  NoticeThrottle,
+  SignInGate,
+  downloadNoticeId,
+  httpOrigin,
+  pageDialogReportScript,
+  pageDialogToken,
+  parsePageDialogReport,
+  popupNoticeUrl,
+} from "./page-notices";
 import { parseBrowserAnnotations, type BrowserAnnotation } from "./annotations";
 import {
   createBrowserAppearanceController,
@@ -68,6 +83,8 @@ import {
   clearStagedBrowserUploads,
   discardStagedBrowserUpload,
   pruneBrowserDownloads,
+  browserDownloadDisplayName,
+  saveBrowserDownloadCopy,
   stageBrowserUpload,
   type StagedBrowserUpload,
 } from "./files";
@@ -146,6 +163,7 @@ function executeBrowserDomScript(webContents: WebContents, code: string): Promis
 const BROWSER_TITLE_SETTLE_MS = 300;
 const MAX_FAVICON_BYTES = 192 * 1024;
 const MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+const DOWNLOAD_PROGRESS_MS = 1_000;
 const MAX_STAGED_UPLOADS = 10;
 const BROWSER_USE_CDP_TIMEOUT_MS = 30_000;
 const MIN_VIEWPORT = { width: 320, height: 320 };
@@ -242,6 +260,17 @@ interface BrowserLease {
   disposePermissionHandlers: () => void;
   disposeDownloadHandler: () => void;
   appearance: BrowserAppearanceController;
+  /** HTTP sign-in typed into the tab's card, for this page only. */
+  signIn: SignInGate;
+  /** The person's "Continue anyway" for local HTTPS certificates. */
+  certificates: LocalCertificateAllowance;
+  /** Console prefix the page's dialog wrapper reports under. */
+  dialogToken: string;
+  popupNotices: NoticeThrottle;
+  dialogNotices: NoticeThrottle;
+  signInNotices: NoticeThrottle;
+  /** Last main-frame document the page started loading. */
+  documentUrl: string;
 }
 
 /** Page decoration settings every page shares. */
@@ -273,6 +302,9 @@ interface BrowserSessionRecord {
   appearance: BrowserAppearance | null;
   /** The agent that last drove the page, named on its control bar. */
   agent: AgentControlFamily | null;
+  /** Set just before main closes the page on its own; cleared when a new
+   * page opens. */
+  closeReason: BrowserSessionCloseReason | null;
 }
 
 export interface ZerosBrowserServiceOptions {
@@ -280,6 +312,11 @@ export interface ZerosBrowserServiceOptions {
   onSessionState?: (state: BrowserSessionState) => void;
   onConfirmationRequest?: (request: BrowserConfirmationRequest) => void;
   onConfirmationSettled?: (confirmationId: string) => void;
+  /** Downloads, popups, dialogs, sign-in and approval timeouts the page's
+   * Browser tab tells the person about. */
+  onSessionNotice?: (event: BrowserSessionNoticeEvent) => void;
+  /** Where finished downloads are saved for the person. */
+  downloadsDir?: () => string;
   /** Prevent all browser work when no trusted product surface is available. */
   isTrustedSurfaceAvailable?: () => boolean;
   /** Shows which agent controls an attached page, with Stop. */
@@ -364,6 +401,19 @@ export interface ZerosBrowserServiceHandle {
     decision: BrowserConfirmationDecision,
   ): boolean;
   revokeConfirmationSurface(): Promise<number>;
+  /** Shows a download the tab reported as saved; ids only, never paths. */
+  revealDownload(downloadId: string): boolean;
+  /** Arms the person's credentials for the origin that just asked, then
+   * reloads the page so it can use them. */
+  signIn(
+    browserSessionId: string,
+    origin: string,
+    username: unknown,
+    password: unknown,
+  ): boolean;
+  /** "Continue anyway" for a local HTTPS page whose certificate just
+   * failed; reloads it. */
+  continueLocalCertificate(browserSessionId: string, url: string): boolean;
   stop(): Promise<void>;
 }
 
@@ -520,8 +570,19 @@ export async function startZerosBrowserService(
       }
       options.onConfirmationRequest?.(request);
     },
-    onSettled: options.onConfirmationSettled,
+    onSettled: (confirmationId, settled) => {
+      options.onConfirmationSettled?.(confirmationId);
+      if (settled.reason !== "timeout") return;
+      const record = records.get(settled.request.browserSessionId);
+      if (record) {
+        emitSessionNotice(options, record, {
+          kind: "approval-timed-out",
+          confirmationId,
+        });
+      }
+    },
   });
+  const savedDownloads = savedDownloadIndex(options);
 
   const scheduleLeaseCleanup = (lease: BrowserLease): Promise<void> => {
     const cleanup = destroyLease(lease).catch(() => undefined);
@@ -530,7 +591,11 @@ export async function startZerosBrowserService(
     return cleanup;
   };
 
-  const destroyRecord = (record: BrowserSessionRecord): void => {
+  const destroyRecord = (
+    record: BrowserSessionRecord,
+    reason: BrowserSessionCloseReason | null = null,
+  ): void => {
+    record.closeReason = reason;
     clearTimeout(record.expires);
     record.pause.release();
     confirmations.clearSession(record.id);
@@ -560,7 +625,7 @@ export async function startZerosBrowserService(
         touchRecord(record);
         return;
       }
-      destroyRecord(record);
+      destroyRecord(record, "idle");
     }, idleSessionMs);
     record.expires.unref?.();
   };
@@ -604,7 +669,7 @@ export async function startZerosBrowserService(
           "Every isolated browser session is currently busy or visible.",
         );
       }
-      destroyRecord(oldest);
+      destroyRecord(oldest, "evicted");
     }
     const id = `browser_${randomBytes(18).toString("base64url")}`;
     const expires = setTimeout(() => undefined, idleSessionMs);
@@ -624,6 +689,7 @@ export async function startZerosBrowserService(
       pause: new BrowserPauseGate(),
       appearance: null,
       agent: null,
+      closeReason: null,
     };
     records.set(id, record);
     ownerSessions.set(key, id);
@@ -644,7 +710,7 @@ export async function startZerosBrowserService(
     const id = ownerSessions.get(ownerIdentityKey(workspaceId, conversationId));
     const record = id ? records.get(id) : undefined;
     if (!record) return false;
-    destroyRecord(record);
+    destroyRecord(record, "chat-deleted");
     return true;
   };
 
@@ -1106,7 +1172,8 @@ export async function startZerosBrowserService(
       ) {
         const browserSessionId = decodeURIComponent(match[1]!);
         const record = records.get(browserSessionId);
-        if (record) destroyRecord(record);
+        // The engine releases a conversation's page when its chat is deleted.
+        if (record) destroyRecord(record, "chat-deleted");
         response.statusCode = 204;
         response.end();
         return;
@@ -1351,6 +1418,38 @@ export async function startZerosBrowserService(
       const record = records.get(browserSessionId);
       if (!record) return false;
       destroyRecord(record);
+      return true;
+    },
+    revealDownload(downloadId) {
+      const path = savedDownloads.get(downloadId);
+      if (!path) return false;
+      shell.showItemInFolder(path);
+      return true;
+    },
+    signIn(browserSessionId, origin, username, password) {
+      const lease = records.get(browserSessionId)?.lease;
+      if (
+        !lease ||
+        lease.view.webContents.isDestroyed() ||
+        httpOrigin(origin) !== origin ||
+        !lease.signIn.provide(origin, username, password)
+      ) {
+        return false;
+      }
+      lease.view.webContents.reload();
+      return true;
+    },
+    continueLocalCertificate(browserSessionId, url) {
+      const lease = records.get(browserSessionId)?.lease;
+      if (
+        !lease ||
+        lease.view.webContents.isDestroyed() ||
+        !lease.certificates.allow(url)
+      ) {
+        return false;
+      }
+      lease.loadError = null;
+      void lease.view.webContents.loadURL(url).catch(() => undefined);
       return true;
     },
     sessionStates() {
@@ -2286,6 +2385,7 @@ function createLease(
   },
 ): BrowserLease {
   const domMarkers = browserDomMarkers(randomBytes(12).toString("hex"));
+  record.closeReason = null;
   const partition = `zeros-browser-${createHash("sha256")
     .update(record.id)
     .digest("hex")
@@ -2318,7 +2418,6 @@ function createLease(
   // no background of their own, so a dark color left them black-on-black.
   view.setBounds({ x: 0, y: 0, width: 1_440, height: 1_000 });
   view.webContents.setAudioMuted(true);
-  view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   const lease: BrowserLease = {
     view,
     parkingWindow,
@@ -2376,8 +2475,16 @@ function createLease(
       debugger: view.webContents.debugger,
       isAlive: () => !view.webContents.isDestroyed(),
     }),
+    signIn: new SignInGate(),
+    certificates: new LocalCertificateAllowance(),
+    dialogToken: pageDialogToken(),
+    popupNotices: new NoticeThrottle(),
+    dialogNotices: new NoticeThrottle(),
+    signInNotices: new NoticeThrottle(),
+    documentUrl: "",
   };
   if (record.appearance) void lease.appearance.set(record.appearance);
+  installPageNoticeHandlers(record, lease, context.options);
 
   const navigationDetail = (
     event: Electron.Event & {
@@ -2713,6 +2820,7 @@ function createLease(
     // otherwise wait with no Resume anywhere.
     record.pause.release();
     record.lease = null;
+    record.closeReason = "crashed";
     publishState(context.options, record, "closed", "renderer-crash");
     void destroyLease(lease);
   });
@@ -2911,17 +3019,45 @@ async function handleBrowserDownload(
   });
   item.setSavePath(target.path);
   item.pause();
+  const downloadId = downloadNoticeId();
+  const fileName = browserDownloadDisplayName(item.getFilename());
+  const notify = (
+    state: "progress" | "done" | "failed" | "cancelled",
+    extra: { fileName?: string; failure?: "too-large" | "timed-out" | "interrupted" | "not-saved" } = {},
+  ) =>
+    emitSessionNotice(context.options, record, {
+      kind: "download",
+      downloadId,
+      state,
+      fileName: extra.fileName ?? fileName,
+      receivedBytes: Math.max(0, item.getReceivedBytes()),
+      totalBytes: Math.max(0, item.getTotalBytes()),
+      ...(extra.failure ? { failure: extra.failure } : {}),
+    });
   const advertisedBytes = item.getTotalBytes();
   if (advertisedBytes > MAX_DOWNLOAD_BYTES) {
     item.cancel();
     await unlink(target.path).catch(() => undefined);
+    notify("failed", { failure: "too-large" });
     return;
   }
   const origin = new URL(url).origin;
   let disposeCompletion = () => undefined;
+  let tooLarge = false;
+  let approved = false;
+  let progressAt = 0;
   const completed = new Promise<boolean>((resolve) => {
     const onUpdated = () => {
-      if (item.getReceivedBytes() > MAX_DOWNLOAD_BYTES) item.cancel();
+      if (item.getReceivedBytes() > MAX_DOWNLOAD_BYTES) {
+        tooLarge = true;
+        item.cancel();
+        return;
+      }
+      const now = Date.now();
+      if (approved && now - progressAt >= DOWNLOAD_PROGRESS_MS) {
+        progressAt = now;
+        notify("progress");
+      }
     };
     const onDone = (_event: Electron.Event, state: string) => {
       disposeCompletion();
@@ -2973,8 +3109,12 @@ async function handleBrowserDownload(
     disposeCompletion();
     return;
   }
+  approved = true;
+  progressAt = Date.now();
+  notify("progress");
   item.resume();
   let completedSuccessfully = false;
+  let timedOut = false;
   try {
     completedSuccessfully = await withTimeout(
       completed,
@@ -2982,6 +3122,7 @@ async function handleBrowserDownload(
       "Browser download timed out.",
     );
   } catch {
+    timedOut = true;
     item.cancel();
   } finally {
     disposeCompletion();
@@ -2993,6 +3134,18 @@ async function handleBrowserDownload(
   ) {
     item.cancel();
     await unlink(target.path).catch(() => undefined);
+    // Stop and a closed page cancel on purpose: the progress card just goes.
+    // Anything else is reported.
+    if (
+      record.lease === lease &&
+      record.interruptionGeneration === interruptionGeneration
+    ) {
+      notify("failed", {
+        failure: tooLarge ? "too-large" : timedOut ? "timed-out" : "interrupted",
+      });
+    } else {
+      notify("cancelled");
+    }
     publishState(context.options, record, "ready", "download");
     return;
   }
@@ -3012,6 +3165,20 @@ async function handleBrowserDownload(
   await pruneBrowserDownloads(context.options.artifactRoot, record.id).catch(
     () => undefined,
   );
+  // The progress card always ends: saved, or why not.
+  try {
+    const downloadsDir = context.options.downloadsDir?.();
+    if (!downloadsDir) throw new Error("No Downloads folder.");
+    const saved = await saveBrowserDownloadCopy({
+      source: target.path,
+      downloadsDir,
+      name: fileName,
+    });
+    rememberSavedDownload(context.options, downloadId, saved);
+    notify("done", { fileName: basename(saved) });
+  } catch {
+    notify("failed", { failure: "not-saved" });
+  }
   publishState(context.options, record, "ready", "download");
 }
 
@@ -4057,7 +4224,129 @@ function sessionState(
     ...(lease && record.pause.paused ? { paused: true } : {}),
     ...(record.agent ? { agent: record.agent } : {}),
     ...(tool ? { tool } : {}),
+    ...(status === "closed" && record.closeReason
+      ? { closeReason: record.closeReason }
+      : {}),
   };
+}
+
+const savedDownloadIndexes = new WeakMap<
+  ZerosBrowserServiceOptions,
+  Map<string, string>
+>();
+const MAX_SAVED_DOWNLOADS = 40;
+
+/** Download id → the copy in Downloads, per service. The tab's Show in
+ * Finder sends the id; a path never crosses IPC. */
+function savedDownloadIndex(
+  options: ZerosBrowserServiceOptions,
+): Map<string, string> {
+  let index = savedDownloadIndexes.get(options);
+  if (!index) {
+    index = new Map();
+    savedDownloadIndexes.set(options, index);
+  }
+  return index;
+}
+
+function rememberSavedDownload(
+  options: ZerosBrowserServiceOptions,
+  downloadId: string,
+  path: string,
+): void {
+  const index = savedDownloadIndex(options);
+  index.set(downloadId, path);
+  while (index.size > MAX_SAVED_DOWNLOADS) {
+    const oldest = index.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    index.delete(oldest);
+  }
+}
+
+function emitSessionNotice(
+  options: ZerosBrowserServiceOptions,
+  record: BrowserSessionRecord,
+  notice: BrowserSessionNotice,
+): void {
+  try {
+    options.onSessionNotice?.({
+      browserSessionId: record.id,
+      workspaceId: record.owner.workspaceId,
+      conversationId: record.owner.conversationId,
+      notice,
+    });
+  } catch {
+    // A notice is information for the tab; it never changes the page.
+  }
+}
+
+/** Popups, page dialogs, HTTP sign-in and local certificates: what the page
+ * asked for, reported to its tab. Every default stays as it was (popups and
+ * dialogs suppressed, sign-in cancelled, certificate errors rejected) until
+ * the person answers in the tab. */
+function installPageNoticeHandlers(
+  record: BrowserSessionRecord,
+  lease: BrowserLease,
+  options: ZerosBrowserServiceOptions,
+): void {
+  const contents = lease.view.webContents;
+  const current = () => record.lease === lease && !contents.isDestroyed();
+  contents.setWindowOpenHandler((details) => {
+    const url = popupNoticeUrl(details.url);
+    if (url && current() && lease.popupNotices.take()) {
+      emitSessionNotice(options, record, { kind: "popup", url });
+    }
+    return { action: "deny" };
+  });
+  contents.on("dom-ready", () => {
+    if (!current()) return;
+    void contents
+      .executeJavaScript(pageDialogReportScript(lease.dialogToken))
+      .catch(() => undefined);
+  });
+  contents.on("console-message", (details) => {
+    const report = parsePageDialogReport(lease.dialogToken, details.message);
+    if (!report || !current() || !lease.dialogNotices.take()) return;
+    emitSessionNotice(options, record, { kind: "dialog", ...report });
+  });
+  contents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      lease.documentUrl = details.url;
+    }
+  });
+  contents.on("login", (event, details, authInfo, callback) => {
+    const origin = httpOrigin(details.url);
+    // Proxies and other sites' subresources keep Chromium's cancel: a card
+    // names the page's own site only.
+    if (
+      authInfo.isProxy ||
+      !origin ||
+      !current() ||
+      (origin !== httpOrigin(lease.documentUrl) &&
+        origin !== httpOrigin(contents.getURL()))
+    ) {
+      return;
+    }
+    const credentials = lease.signIn.challenge(origin);
+    if (credentials) {
+      event.preventDefault();
+      callback(credentials.username, credentials.password);
+      return;
+    }
+    // A page polling a protected address can't flood its tab.
+    if (!lease.signInNotices.take()) return;
+    emitSessionNotice(options, record, { kind: "sign-in", origin });
+  });
+  contents.on(
+    "certificate-error",
+    (event, url, _error, certificate, callback, isMainFrame) => {
+      if (!isMainFrame || !current()) return;
+      if (lease.certificates.check(url, certificate.fingerprint)) {
+        event.preventDefault();
+        callback(true);
+      }
+    },
+  );
 }
 
 function resizeLease(
@@ -4108,6 +4397,9 @@ async function destroyLease(lease: BrowserLease): Promise<void> {
   lease.disposeNetworkHandlers();
   lease.disposePermissionHandlers();
   lease.disposeDownloadHandler();
+  // Armed sign-in credentials and certificate choices end with the page.
+  lease.signIn.clear();
+  lease.certificates.clear();
   for (const item of lease.activeDownloads) item.cancel();
   lease.activeDownloads.clear();
   lease.view.setVisible(false);

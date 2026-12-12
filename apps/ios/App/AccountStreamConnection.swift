@@ -1,0 +1,227 @@
+import Foundation
+import ZerosCore
+
+/// The account's one foreground WebSocket. It opens only while a scene is active and the security stream offers it,
+/// closes at once on backgrounding, and never polls. Notices only say what changed; the stores read it themselves.
+@MainActor
+final class AccountStreamConnection {
+    private let auth: AuthSession
+    private let config: NativeAuthConfig
+    private let session: URLSession
+    private let apply: @MainActor (AccountStreamEffect) -> Void
+    private var follower = AccountStreamFollower()
+    private var targets: [AccountStreamTarget] = []
+    private var url: URL?
+    private var active = false
+    private var socket: URLSessionWebSocketTask?
+    private var issued: AuthAccess?
+    private var generation = 0
+    private var attempt = 0
+    private var revoked = 0
+    private var reconnect: Task<Void, Never>?
+    private var followTimer: Task<Void, Never>?
+    private var stable: Task<Void, Never>?
+    /// The socket is open and the server says its notices are complete. Until then, returning to a chat reads it.
+    private(set) var isLive = false
+
+    init(auth: AuthSession, config: NativeAuthConfig, session: URLSession = .shared,
+         apply: @escaping @MainActor (AccountStreamEffect) -> Void) {
+        self.auth = auth
+        self.config = config
+        self.session = session
+        self.apply = apply
+    }
+
+    /// The security stream's latest offer. `nil` ends any socket: the server stopped offering one.
+    func offer(_ next: URL?) {
+        guard next != url else { return }
+        url = next
+        restart()
+    }
+
+    func visible(_ isActive: Bool) {
+        guard isActive != active else { return }
+        active = isActive
+        restart()
+    }
+
+    func follow(_ next: [AccountStreamTarget]) {
+        targets = next
+        handle(follower.follow(next, now: Date()))
+    }
+
+    func stop() {
+        url = nil
+        restart()
+    }
+
+    private func restart() {
+        drop()
+        attempt = 0
+        revoked = 0
+        if active, url != nil { connect(rejected: nil) }
+    }
+
+    private func drop() {
+        generation += 1
+        reconnect?.cancel()
+        followTimer?.cancel()
+        stable?.cancel()
+        reconnect = nil
+        followTimer = nil
+        socket?.cancel(with: .normalClosure, reason: nil)
+        socket = nil
+        issued = nil
+        if isLive || follower.ready { apply(.live([:])) }
+        isLive = false
+        follower = AccountStreamFollower()
+        _ = follower.follow(targets, now: Date())
+    }
+
+    private func connect(rejected: AuthAccess?) {
+        guard active, let url else { return }
+        let generation = generation
+        reconnect = Task { [weak self] in
+            guard let self else { return }
+            let access: AuthAccess
+            do {
+                if let rejected { access = try await self.auth.afterUnauthorized(rejected) }
+                else { access = try await self.auth.access() }
+            } catch { return }
+            guard generation == self.generation, !Task.isCancelled else { return }
+            var request = URLRequest(url: url)
+            request.setValue(self.config.header, forHTTPHeaderField: "X-Zeros-Client")
+            request.setValue("Bearer " + access.bearer, forHTTPHeaderField: "Authorization")
+            request.setValue(AccountStreamContract.subprotocol, forHTTPHeaderField: "Sec-WebSocket-Protocol")
+            let socket = self.session.webSocketTask(with: request)
+            self.socket = socket
+            self.issued = access
+            self.follower.opened()
+            socket.resume()
+            self.receive(socket, generation: generation)
+            self.ping(socket, generation: generation)
+        }
+    }
+
+    private func receive(_ socket: URLSessionWebSocketTask, generation: Int) {
+        Task { [weak self] in
+            while true {
+                let message: URLSessionWebSocketTask.Message
+                do { message = try await socket.receive() } catch {
+                    await self?.ended(socket, generation: generation)
+                    return
+                }
+                guard let self, generation == self.generation else { return }
+                let data: Data
+                switch message {
+                case .string(let text): data = Data(text.utf8)
+                case .data(let bytes): data = bytes
+                @unknown default: continue
+                }
+                guard let frame = try? AccountStreamServerFrame.parse(data) else {
+                    socket.cancel(with: .protocolError, reason: nil)
+                    return
+                }
+                if case .ready = frame { self.settled(generation) }
+                self.handle(self.follower.receive(frame, now: Date()))
+                self.isLive = self.follower.ready && self.follower.live
+            }
+        }
+    }
+
+    /// URLSession answers the server's pings without surfacing them, so the client checks the socket itself.
+    private func ping(_ socket: URLSessionWebSocketTask, generation: Int) {
+        Task { [weak self] in
+            while true {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard let self, generation == self.generation else { return }
+                let alive = await withCheckedContinuation { continuation in
+                    socket.sendPing { continuation.resume(returning: $0 == nil) }
+                }
+                guard generation == self.generation else { return }
+                if !alive {
+                    socket.cancel(with: .goingAway, reason: nil)
+                    return
+                }
+            }
+        }
+    }
+
+    private func settled(_ generation: Int) {
+        stable?.cancel()
+        stable = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(AccountStreamContract.stable)) } catch { return }
+            guard let self, generation == self.generation else { return }
+            self.attempt = 0
+            self.revoked = 0
+        }
+    }
+
+    private func ended(_ socket: URLSessionWebSocketTask, generation: Int) async {
+        guard generation == self.generation else { return }
+        let code = socket.closeCode.rawValue
+        let status = (socket.response as? HTTPURLResponse)?.statusCode
+        let issued = issued
+        drop()
+        guard active, url != nil else { return }
+        if status == 400 { return }
+        // 4001: the server refused this session. Check authority now instead of waiting for the next socket.
+        if code == 4001 || code == 4002 || code == AccountStreamContract.reauthRefused || status == 401 {
+            if let issued {
+                do { try await auth.socketClosed(code == AccountStreamContract.reauthRefused ? 4002 : code, using: issued) }
+                catch { return }
+            }
+            guard generation + 1 == self.generation else { return }
+            revoked += 1
+            if revoked == 1 {
+                connect(rejected: issued)
+                return
+            }
+        }
+        retry(rejected: code == 4002 || code == AccountStreamContract.reauthRefused ? issued : nil)
+    }
+
+    private func retry(rejected: AuthAccess?) {
+        let base = min(60, pow(2, Double(attempt)))
+        attempt = min(attempt + 1, 6)
+        let delay = base * Double.random(in: 0.75...1.25)
+        let generation = generation
+        reconnect = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, generation == self.generation else { return }
+            self.connect(rejected: rejected)
+        }
+    }
+
+    private func handle(_ effects: [AccountStreamEffect]) {
+        for effect in effects {
+            switch effect {
+            case .send(let text):
+                socket?.send(.string(text)) { _ in }
+            case .followAt(let date):
+                followTimer?.cancel()
+                let generation = generation
+                followTimer = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(max(0, date.timeIntervalSinceNow))) } catch { return }
+                    guard let self, generation == self.generation else { return }
+                    self.handle(self.follower.resumeFollow(now: Date()))
+                }
+            case .renew:
+                let generation = generation
+                Task { [weak self] in
+                    guard let self else { return }
+                    var token: String?
+                    if let issued = self.issued, let fresh = try? await self.auth.afterUnauthorized(issued),
+                       fresh.bearer != issued.bearer {
+                        token = fresh.bearer
+                        self.issued = fresh
+                    }
+                    guard generation == self.generation else { return }
+                    self.handle(self.follower.renew(token: token, now: Date()))
+                }
+            default:
+                apply(effect)
+            }
+        }
+    }
+}

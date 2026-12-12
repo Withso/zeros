@@ -83,6 +83,7 @@ import { ComputerUseController } from "./features/agent-control/computer-use-con
 import { SimulatorController } from "./features/simulators/simulator-controller";
 import { SimulatorAgentController } from "./features/simulators/simulator-agent-controller";
 import { BrowserSessionController } from "./features/browser/browser-session-controller";
+import { BrowserSessionNoticeController } from "./features/browser/browser-session-notices";
 import { KeepAwakeController } from "./features/settings/keep-awake-controller";
 import { AppSidebar } from "./shell/app-sidebar";
 import { useSidebarCollapsed } from "./shell/sidebar-collapsed";
@@ -760,6 +761,7 @@ function ShellRouter() {
         onRevealBrowser={revealWorkbench}
         workbenchCollapsed={workbenchCollapsed}
       />
+      <BrowserSessionNoticeController />
       <SimulatorAgentController onRevealWorkbench={revealWorkbench} />
       {/* AddProjectProvider wraps the shell so File → Open Folder and its
           dialogs stay available from every Home sub-page as well as the

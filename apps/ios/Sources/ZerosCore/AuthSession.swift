@@ -288,6 +288,7 @@ public actor AuthSession {
 
     public func monitorForeground(onFailure: @Sendable (AuthFailure) async -> Void = { _ in },
                                   onGap: @escaping @Sendable () async -> Void = {},
+                                  onOffer: @escaping @Sendable (URL?) async -> Void = { _ in },
                                   canConnect: @Sendable () async -> Bool = { true }) async {
         guard let events, current != nil else { return }
         let started = generation
@@ -305,9 +306,9 @@ public actor AuthSession {
                     if gap { await onGap() }
                 }
                 #if DEBUG
-                let observer = EventObserver(consumed: consumed, diagnostics: wire.diagnostics)
+                let observer = EventObserver(consumed: consumed, offered: onOffer, diagnostics: wire.diagnostics)
                 #else
-                let observer = EventObserver(consumed: consumed)
+                let observer = EventObserver(consumed: consumed, offered: onOffer)
                 #endif
                 let end = try await events(request, observer)
                 try Task.checkCancellation()
