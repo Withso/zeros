@@ -284,6 +284,22 @@ describe("secrets stay out of zeros.db", () => {
   });
 });
 
+describe("settings that have no screen yet stay out of zeros.db (D62)", () => {
+  it("imports the rest of a file and leaves those settings in it", () => {
+    const file = path.join(userDir, "settings.toml");
+    writeFileSync(file, 'env_files = [".env"]\ntool_approvals_enabled = true\n[git]\nremote = "file"\n[[design.style_builds]]\noutput = "a.css"\ncommand = "make"\n');
+    const before = snapshot(file);
+    expect(importUserSettingsToml()).toEqual({ status: "imported", source: file });
+    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { remote: "file" } });
+    expect(snapshot(file)).toEqual(before);
+
+    const repo = makeRepo("repo");
+    writeFileSync(path.join(repo, ".zeros/settings.local.toml"), '[scripts]\nsetup = "make"\narchive_required = true\n[prompts]\ncreate_pr = "Short."\n');
+    expect(importRepoLocalSettingsForRoot(repo)).toMatchObject({ status: "imported" });
+    expect(readSettingsLayer({ layer: "repo-local", repoRoot: repo }).doc).toEqual({ scripts: { setup: "make" } });
+  });
+});
+
 describe("one-time sweep of every known repository and workspace", () => {
   it("imports hidden repositories, workspace roots and archive backups, then sets the flag in the same commit", () => {
     const hidden = makeRepo("hidden");

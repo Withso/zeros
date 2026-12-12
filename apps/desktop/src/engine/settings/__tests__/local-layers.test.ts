@@ -21,6 +21,8 @@ import {
 import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
 import { readSettingsSnapshot, settingsSnapshotPath } from "../snapshot";
 import { readSettingsLayer, resetSettingsStoreForTesting, withSettingsTransaction } from "../store";
+import { FILE_HELD_UNTIL_SCREEN, SETTINGS_REGISTRY } from "../registry";
+import { readDesignStyleBuildPreferences } from "../../design/style-builds";
 
 let dir: string;
 const saved = { settingsDir: process.env.ZEROS_USER_SETTINGS_DIR, dataDir: process.env.ZEROS_DATA_DIR };
@@ -452,5 +454,88 @@ describe("settings in zeros.db", () => {
     publishSettingsSnapshot();
     expect(existsSync(settingsSnapshotPath())).toBe(true);
     expect(readSettingsSnapshot().doc).toEqual({ providers: { claude: { executable_path: "/opt/claude/bin/claude" } } });
+  });
+});
+
+describe("settings that have no screen yet stay in the file (D62)", () => {
+  const userFile = () => path.join(process.env.ZEROS_USER_SETTINGS_DIR!, "settings.toml");
+  const build = (output: string, command: string) => `[[design.style_builds]]\noutput = "${output}"\ncommand = "${command}"\n`;
+
+  it("lists only registered, current settings", () => {
+    const registered = new Map(SETTINGS_REGISTRY.map((entry) => [entry.path.join("."), entry]));
+    for (const key of FILE_HELD_UNTIL_SCREEN) {
+      expect(registered.get(key), key).toBeDefined();
+      expect(registered.get(key)?.deprecated, key).toBeUndefined();
+      expect(registered.get(key)?.owner, key).toBeUndefined();
+    }
+  });
+
+  it("picks up a personal style build added to settings.toml after the import, without keeping it in zeros.db", () => {
+    writeFileSync(userFile(), '[git]\nbase_branch = "develop"\n');
+    importLocalSettingsAtBoot();
+    const root = repo("styled");
+    expect(readDesignStyleBuildPreferences(root).personal.size).toBe(0);
+
+    writeFileSync(userFile(), `[git]\nbase_branch = "edited"\n${build(".zeros/design-styles/app.css", "pnpm styles")}`);
+    expect(opSettingsResolve(root).effective.design).toMatchObject({
+      style_builds: [{ output: ".zeros/design-styles/app.css", command: "pnpm styles" }],
+    });
+    expect(readDesignStyleBuildPreferences(root).personal.get(".zeros/design-styles/app.css")).toMatchObject({ command: "pnpm styles" });
+    // A setting with a screen still ignores the later edit.
+    expect(opSettingsResolve(root).effective.git).toMatchObject({ base_branch: "develop" });
+    expect(readSettingsLayer({ layer: "user" }).doc.design).toBeUndefined();
+
+    writeFileSync(userFile(), '[design]\nrepository_style_builds = false\n');
+    expect(readDesignStyleBuildPreferences(root)).toEqual({ personal: new Map(), repositoryBuilds: false });
+  });
+
+  it("writes a repository's setting without a screen into its personal file, and a screen-backed one into zeros.db", () => {
+    const root = repo("held", '[scripts]\nsetup = "make"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    expect(setup(root)).toBe("make");
+
+    opSettingsWrite("repo-local", { scripts: { archive_required: true, archive_timeout_seconds: 90 }, design: { style_builds: [{ output: "a.css", command: "make css" }] } }, root);
+    const text = readFileSync(file, "utf8");
+    expect(text).toContain("archive_required = true");
+    expect(text).toContain("archive_timeout_seconds = 90");
+    expect(text).toContain('command = "make css"');
+    expect(readSettingsLayer(ref).doc).toEqual({ scripts: { setup: "make" } });
+    expect(opSettingsRead("repo-local", root).doc).toMatchObject({
+      scripts: { setup: "make", archive_required: true, archive_timeout_seconds: 90 },
+      design: { style_builds: [{ output: "a.css", command: "make css" }] },
+    });
+
+    // The file is the live source: a hand edit wins at once, while the screen-backed setup keeps its stored value.
+    writeFileSync(file, readFileSync(file, "utf8").replace('setup = "make"', 'setup = "edited"').replace("archive_timeout_seconds = 90", "archive_timeout_seconds = 5"));
+    expect(opSettingsResolve(root).effective.scripts).toMatchObject({ setup: "make", archive_timeout_seconds: 5 });
+
+    opSettingsWrite("repo-local", { scripts: { archive_timeout_seconds: null }, design: { style_builds: null } }, root);
+    expect(readFileSync(file, "utf8")).not.toMatch(/archive_timeout_seconds|style_builds/);
+    expect(opSettingsResolve(root).effective.scripts).toMatchObject({ setup: "make", archive_required: true });
+  });
+
+  it("ignores a copy an earlier import put in zeros.db and reads the file", () => {
+    const root = repo("earlier", '[design]\nrepository_style_builds = false\n');
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    expect(readLocalLayer(ref).doc).toEqual({ design: { repository_style_builds: false } });
+    withSettingsTransaction((tx) => tx.writeLayer(ref, { design: { repository_style_builds: true }, scripts: { setup: "make" } }));
+    expect(readLocalLayer(ref).doc).toEqual({ design: { repository_style_builds: false }, scripts: { setup: "make" } });
+
+    patchLocalLayer(ref, { scripts: { setup: "npm ci" } });
+    expect(readSettingsLayer(ref).doc).toEqual({ scripts: { setup: "npm ci" } });
+    expect(readLocalLayer(ref).doc).toEqual({ design: { repository_style_builds: false }, scripts: { setup: "npm ci" } });
+  });
+
+  it("keeps a value the retired committed file supplies when a save versions the personal file", () => {
+    const root = repo("committed");
+    mkdirSync(path.join(root, ".zeros"), { recursive: true });
+    writeFileSync(path.join(root, ".zeros", "settings.toml"), '[prompts]\ncode_review = "Be brief."\n');
+    expect(opSettingsResolve(root).effective.prompts).toMatchObject({ code_review: "Be brief." });
+
+    opSettingsWrite("repo-local", { scripts: { setup: "make" } }, root);
+    expect(readFileSync(path.join(root, ".zeros", "settings.local.toml"), "utf8")).toContain('code_review = "Be brief."');
+    expect(opSettingsResolve(root).effective.prompts).toMatchObject({ code_review: "Be brief." });
+    expect(setup(root)).toBe("make");
   });
 });
