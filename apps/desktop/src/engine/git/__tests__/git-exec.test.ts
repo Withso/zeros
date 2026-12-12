@@ -43,6 +43,11 @@ import {
   withoutAgentGitCredentialBroker,
 } from "../credential-broker";
 import { cloneRepo } from "../init-clone";
+import {
+  answerGithubHttpsOffer,
+  setGithubHttpsBaseForTesting,
+  setGithubHttpsStorePathForTesting,
+} from "../github-https-fallback";
 
 const execFileAsync = promisify(execFile);
 
@@ -1788,6 +1793,112 @@ describe("runGit — transient lock retry", () => {
       expect(server.observed.length).toBeGreaterThan(0);
     } finally {
       await server.close();
+    }
+  });
+
+  it("offers HTTPS when GitHub SSH is blocked and pushes over HTTPS without changing Git config", async () => {
+    const remoteRoot = path.join(dir, "github-https-root");
+    const bareRemote = path.join(remoteRoot, "owner", "remote.git");
+    await mkdir(path.dirname(bareRemote), { recursive: true });
+    await execFileAsync("git", ["init", "-q", "--bare", bareRemote]);
+    await execFileAsync("git", ["--git-dir", bareRemote, "config", "http.receivepack", "true"]);
+    const blockedSsh = path.join(dir, "blocked-ssh");
+    const sshLog = path.join(dir, "blocked-ssh.log");
+    await writeFile(
+      blockedSsh,
+      [
+        "#!/bin/sh",
+        `printf '%s\\n' "$*" >> '${sshLog}'`,
+        "echo 'ssh: connect to host github.com port 22: Connection timed out' >&2",
+        "exit 255",
+        "",
+      ].join("\n"),
+    );
+    await chmod(blockedSsh, 0o700);
+    process.env.ZEROS_TEST_GIT_SSH_COMMAND = blockedSsh;
+    await execFileAsync("git", ["remote", "add", "origin", "git@github.com:owner/remote.git"], { cwd: repo });
+    let password = "broker-secret";
+    const server = await startAuthenticatedGitServer({ projectRoot: remoteRoot, password: "broker-secret" });
+    setGithubHttpsBaseForTesting(server.url.replace(/remote\.git$/, ""));
+    setGithubHttpsStorePathForTesting(path.join(dir, "github-https.json"));
+    setGitCredentialSourceForTesting({
+      supports: ({ protocol, host }) => protocol === "http" && host === "127.0.0.1",
+      getCredential: async () => ({ username: "x-access-token", password }),
+    });
+    const configPath = path.join(repo, ".git", "config");
+    const configBefore = await readFile(configPath, "utf8");
+    const transport = { timeoutMs: 10_000, mapErrorCode: classifyGitTransportError };
+    try {
+      const blocked = await runGit(repo, ["push", "origin", "main"], transport).catch((error: unknown) => error);
+      expect(blocked).toMatchObject({
+        code: "NETWORK_ERROR",
+        context: { githubHttpsOffer: expect.any(String) },
+      });
+      expect(await readFile(sshLog, "utf8")).toMatch(/-o ConnectTimeout=20/);
+      expect(server.observed).toEqual([]);
+
+      answerGithubHttpsOffer(
+        (blocked as { context: { githubHttpsOffer: string } }).context.githubHttpsOffer,
+        "https",
+      );
+      const sshCalls = (await readFile(sshLog, "utf8")).length;
+      await runGit(repo, ["push", "origin", "main"], transport);
+      expect(server.observed.length).toBeGreaterThan(0);
+      expect((await readFile(sshLog, "utf8")).length).toBe(sshCalls);
+      const { stdout: head } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repo });
+      const { stdout: pushed } = await execFileAsync("git", ["--git-dir", bareRemote, "rev-parse", "refs/heads/main"]);
+      expect(pushed.trim()).toBe(head.trim());
+      expect(await readFile(configPath, "utf8")).toBe(configBefore);
+      expect(await readFile(path.join(dir, "github-https.json"), "utf8")).not.toContain("broker-secret");
+
+      // A repository the sign-in cannot reach (a deploy-key-only one) shows the
+      // normal error and goes back to SSH.
+      password = "rejected";
+      await expect(runGit(repo, ["fetch", "origin"], transport)).rejects.toMatchObject({ code: "NOT_AUTHENTICATED" });
+      await expect(runGit(repo, ["fetch", "origin"], transport)).rejects.toMatchObject({
+        code: "NETWORK_ERROR",
+        context: { githubHttpsOffer: expect.any(String) },
+      });
+      expect((await readFile(sshLog, "utf8")).length).toBeGreaterThan(sshCalls);
+      expect(await readFile(configPath, "utf8")).toBe(configBefore);
+    } finally {
+      setGithubHttpsBaseForTesting(null);
+      setGithubHttpsStorePathForTesting(null);
+      await server.close();
+    }
+  });
+
+  it("offers no HTTPS fallback for other SSH hosts or SSH authentication failures", async () => {
+    const failingSsh = path.join(dir, "failing-ssh");
+    const stderrFile = path.join(dir, "failing-ssh.stderr");
+    await writeFile(failingSsh, `#!/bin/sh\ncat '${stderrFile}' >&2\nexit 255\n`);
+    await chmod(failingSsh, 0o700);
+    process.env.ZEROS_TEST_GIT_SSH_COMMAND = failingSsh;
+    setGithubHttpsStorePathForTesting(path.join(dir, "github-https.json"));
+    setGitCredentialSourceForTesting({
+      supports: ({ host }) => host === "github.com",
+      getCredential: async () => ({ username: "x-access-token", password: "token" }),
+    });
+    const offerOf = (error: unknown) =>
+      (error as { context?: Record<string, unknown> }).context?.githubHttpsOffer;
+    try {
+      await execFileAsync("git", ["remote", "add", "origin", "git@gitlab.com:owner/remote.git"], { cwd: repo });
+      await writeFile(stderrFile, "ssh: connect to host gitlab.com port 22: Connection timed out\n");
+      const otherHost = await runGit(repo, ["fetch", "origin"], { timeoutMs: 10_000 }).catch((error: unknown) => error);
+      expect(otherHost).toMatchObject({ code: "GIT_COMMAND_FAILED" });
+      expect(offerOf(otherHost)).toBeUndefined();
+
+      await execFileAsync("git", ["remote", "set-url", "origin", "git@github.com:owner/remote.git"], { cwd: repo });
+      await writeFile(stderrFile, "git@github.com: Permission denied (publickey).\n");
+      const denied = await runGit(repo, ["fetch", "origin"], { timeoutMs: 10_000 }).catch((error: unknown) => error);
+      expect(denied).toMatchObject({ code: "GIT_COMMAND_FAILED" });
+      expect(offerOf(denied)).toBeUndefined();
+
+      await writeFile(stderrFile, "ssh: connect to host github.com port 22: Connection refused\n");
+      const refused = await runGit(repo, ["fetch", "origin"], { timeoutMs: 10_000 }).catch((error: unknown) => error);
+      expect(offerOf(refused)).toEqual(expect.any(String));
+    } finally {
+      setGithubHttpsStorePathForTesting(null);
     }
   });
 

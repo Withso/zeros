@@ -5671,9 +5671,17 @@ describe("WorkspaceService", () => {
       "gh.publishRepo",
       "git.initInPlace",
       "workspace.adoptExisting",
+      "git.githubHttps",
     ]) {
       expect(svc.isRemoteAllowed(op)).toBe(false);
     }
+  });
+
+  it("answers a GitHub HTTPS offer only with a known offer and choice", async () => {
+    await expect(svc.handle("git.githubHttps", { offerId: "unknown", choice: "https" }))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED", message: expect.stringMatching(/expired/) });
+    await expect(svc.handle("git.githubHttps", { offerId: "unknown", choice: "always" }))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
   });
 
   it("only admits validated custom provider commands from the Local host", async () => {

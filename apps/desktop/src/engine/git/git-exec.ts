@@ -29,6 +29,16 @@ import {
   refreshGitCredentialAfterAuthenticationFailure,
   type GitCredentialRequest,
 } from "./credential-broker";
+import {
+  forgetGithubHttps,
+  GITHUB_SSH_CONNECT_TIMEOUT_SECONDS,
+  githubHttpsEffectiveUrl,
+  githubHttpsOffer,
+  githubHttpsRemembered,
+  githubHttpsRewriteArgs,
+  githubSshHttpsUrl,
+  isSshConnectBlocked,
+} from "./github-https-fallback";
 // Pure leaf module (node:path only) — no cycle back into git/.
 import { pruneLauncherScriptEnv } from "../env/launcher-env";
 import { gitProcessOptions } from "./git-process-options";
@@ -1470,9 +1480,11 @@ async function engineGitPolicyArgs(
   env: Record<string, string | undefined>,
   command: string,
   allowSsh: boolean,
+  boundSshConnect = false,
 ): Promise<string[]> {
   const dynamic = await dynamicEngineGitPolicy(cwd, callerGlobalArgs, env);
   const empty = engineGitEmptyDirectory();
+  const ssh = allowSsh ? engineSshBinary() : "";
   return configArgs([
     ...dynamic,
     ["commit.gpgSign", "false"],
@@ -1483,7 +1495,14 @@ async function engineGitPolicyArgs(
     ["core.gitProxy", "none"],
     ["core.hooksPath", empty],
     ["core.pager", "cat"],
-    ["core.sshCommand", allowSsh ? engineSshBinary() : "false"],
+    [
+      "core.sshCommand",
+      !allowSsh
+        ? "false"
+        : boundSshConnect
+          ? `'${ssh.replaceAll("'", `'\\''`)}' -o ConnectTimeout=${GITHUB_SSH_CONNECT_TIMEOUT_SECONDS}`
+          : ssh,
+    ],
     ["core.useReplaceRefs", "false"],
     ["credential.helper", ""],
     ["diff.external", ""],
@@ -1724,15 +1743,28 @@ function hasEmbeddedRemoteCredential(target: string): boolean {
   return ssh instanceof URL && Boolean(ssh.password || ssh.search || ssh.hash);
 }
 
-async function networkCredentialRequest(
-  cwd: string,
-  args: string[],
-): Promise<{
+/** Local runner for the HTTPS fallback's config probes. */
+const githubHttpsGit = (args: string[], cwd: string) =>
+  runFile("git", ["-C", cwd, ...args], {
+    timeoutMs: 5_000,
+    env: gitChildEnv(),
+  });
+
+interface NetworkTarget {
   network: boolean;
   transport: "http" | "ssh" | null;
   request: GitCredentialRequest | null;
   hasEmbeddedCredential: boolean;
-}> {
+  /** A github.com SSH remote: `remote` is the argument Git resolves. */
+  github?: { remote: string; sshUrl: string };
+  /** This repository chose HTTPS for that remote. */
+  githubHttps?: boolean;
+}
+
+async function networkCredentialRequest(
+  cwd: string,
+  args: string[],
+): Promise<NetworkTarget> {
   const candidateIndex = subcommandIndex(args);
   const commandIndex =
     candidateIndex >= 0 && NETWORK_GIT_COMMANDS.has(args[candidateIndex]!)
@@ -1760,6 +1792,7 @@ async function networkCredentialRequest(
       hasEmbeddedCredential: false,
     };
   }
+  const remoteArgument = target;
 
   if (command === "clone") {
     embeddedCredentialBeforeRewrite = hasEmbeddedRemoteCredential(target);
@@ -1784,6 +1817,19 @@ async function networkCredentialRequest(
 
   const hasEmbeddedCredential =
     embeddedCredentialBeforeRewrite || hasEmbeddedRemoteCredential(target);
+  // Clone runs before a repository exists, outside the engine's sign-in.
+  const github =
+    command !== "clone" && githubSshHttpsUrl(target)
+      ? { remote: remoteArgument, sshUrl: target }
+      : undefined;
+  let githubHttps = false;
+  if (github && (await githubHttpsRemembered(cwd, github.sshUrl, githubHttpsGit))) {
+    const effective = await githubHttpsEffectiveUrl(cwd, github.remote, githubHttpsGit);
+    if (effective) {
+      target = effective;
+      githubHttps = true;
+    }
+  }
   const parsed = parseHttpRemote(target);
   if (!parsed) {
     const ssh = parseSshRemote(target);
@@ -1792,6 +1838,7 @@ async function networkCredentialRequest(
       transport: ssh ? "ssh" : null,
       request: null,
       hasEmbeddedCredential,
+      ...(github ? { github } : {}),
     };
   }
   const protocol = parsed.protocol.slice(0, -1) as "http" | "https";
@@ -1805,6 +1852,7 @@ async function networkCredentialRequest(
     // broker answers with the selected credential. Rejecting it made push,
     // fetch, ls-remote, and Create PR all fail on those repositories.
     hasEmbeddedCredential,
+    ...(github ? { github, githubHttps } : {}),
     request: {
       contextId: `cwd:${cwd}`,
       protocol,
@@ -1925,11 +1973,13 @@ export async function runGit(
       baseChildEnv,
       parsedCommand.command,
       networkTarget.transport === "ssh",
+      networkTarget.transport === "ssh" && Boolean(networkTarget.github),
     );
     const childArgs = [
       ...parsedCommand.globalArgs,
       "--no-pager",
       ...policyArgs,
+      ...(networkTarget.githubHttps ? githubHttpsRewriteArgs() : []),
       ...(credentialInvocation?.gitConfigArgs ?? []),
       parsedCommand.command,
       ...safeDiffArgs(parsedCommand.command, parsedCommand.commandArgs),
@@ -2019,6 +2069,19 @@ export async function runGit(
             return { stdout, stderr, expectedError: category };
           }
         }
+        const github = networkTarget.github;
+        // A deploy-key-only repository cannot use the person's sign-in.
+        if (
+          github &&
+          networkTarget.githubHttps &&
+          classifyGitTransportError(stderr) === "NOT_AUTHENTICATED"
+        ) {
+          await forgetGithubHttps(cwd, github.sshUrl, githubHttpsGit);
+        }
+        const githubHttpsOfferId =
+          github && !networkTarget.githubHttps && isSshConnectBlocked(stderr)
+            ? await githubHttpsOffer(cwd, github, githubHttpsGit)
+            : null;
         const code = opts.mapErrorCode?.(stderr) ?? "GIT_COMMAND_FAILED";
         const remediation = gitTransportRemediation(code, stderr);
         throw new GitError({
@@ -2033,6 +2096,7 @@ export async function runGit(
           context: {
             stderr: redactSensitive(stderr.slice(0, 4000)),
             exitCode: e.code,
+            ...(githubHttpsOfferId ? { githubHttpsOffer: githubHttpsOfferId } : {}),
           },
         });
       }
