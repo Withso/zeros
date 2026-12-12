@@ -265,6 +265,22 @@ input.on("line", async (line) => {
       complete();
       return;
     }
+    case "thread/compact/start": {
+      // Codex runs compaction as its own turn and names it only in notifications.
+      if (params.threadId !== threadId) {
+        output({ id: frame.id, error: { code: -32602, message: "Unknown thread" } });
+        return;
+      }
+      turnId = `compact-${++nextTurn}`;
+      reply(frame.id, {});
+      notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress" } });
+      notify("item/started", { threadId, turnId, item: { type: "contextCompaction", id: "compaction" } });
+      if (mode === "hold-compaction") return;
+      notify("item/completed", { threadId, turnId, item: { type: "contextCompaction", id: "compaction" } });
+      notify("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: { total: { totalTokens: 900 }, last: { totalTokens: 120 }, modelContextWindow: 1000 } });
+      complete();
+      return;
+    }
     case "turn/settings/update":
       if (params.threadId !== threadId || params.turnId !== turnId) {
         output({ id: frame.id, error: { code: -32602, message: "Wrong native turn" } });

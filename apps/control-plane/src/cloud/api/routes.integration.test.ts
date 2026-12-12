@@ -185,7 +185,7 @@ database("cloud API through the assembled router and PostgreSQL", () => {
     expect((await command("workspace", "sessions", "--include-archived")).data).toHaveLength(2);
     const nextId = randomUUID();
     expect(await command("message", "send", "--session", sessionId, "--message-file", "-", "--message-id", nextId))
-      .toEqual({ message: { id: nextId, createdBySessionId: null } });
+      .toEqual({ message: { id: nextId, createdBySessionId: null, delivery: "queued" } });
     await store.writeHistory(workspaceId, { messages: { chatId: sessionId, rows: [
       { msgId: messageId, kind: "text", payload: JSON.stringify({ role: "user", text: "Next" }), createdAt: 123 },
       { msgId: nextId, kind: "text", payload: JSON.stringify({ role: "user", text: "A message from stdin" }), createdAt: 124 },
@@ -1148,7 +1148,7 @@ database("cloud API through the assembled router and PostgreSQL", () => {
       expect((await (await request(`/workspaces/${id}`)).json()).createdBySessionId).toBe(source.id);
       expect((await (await request("/workspaces")).json()).data.find((row: { id: string }) => row.id === id).createdBySessionId).toBe(source.id);
       const send = { message: "Follow up", messageId: randomUUID() }, path = `/sessions/${sessionId}/messages`;
-      const expected = { message: { id: send.messageId, createdBySessionId: source.id } };
+      const expected = { message: { id: send.messageId, createdBySessionId: source.id, delivery: "queued" } };
       const sent = await request(path, send, credential, headers);
       expect(sent.status).toBe(201); expect(await sent.json()).toEqual(expected);
       const replay = await request(path, send, credential, { "X-Zeros-Session-Id": alternate.id });
@@ -1336,6 +1336,29 @@ database("cloud API through the assembled router and PostgreSQL", () => {
     expect(await (await request(`/sessions/${session.id}/status`)).json()).toMatchObject({ status: "working" });
     expect((await request(`/sessions/${session.id}/cancel`, {})).status).toBe(200);
     expect(await (await request(`/sessions/${session.id}/status`)).json()).toMatchObject({ status: "idle" });
+  });
+
+  it("asks a running turn to take a message as a steer and queues it otherwise", async () => {
+    await store.transition(workspace.id, ["creating"], "stopped");
+    const { session, message: opening } = await (await request("/sessions", { workspaceId: workspace.id, agent: "codex", message: "First" })).json();
+    const path = `/sessions/${session.id}/messages`;
+    const mode = async (messageId: string) => (await pool.query("SELECT payload->>'mode' AS mode FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [messageId])).rows[0]!.mode;
+    const waiting = { message: "Behind a queued turn", messageId: randomUUID() };
+    expect(await (await request(path, waiting)).json()).toEqual({ message: { id: waiting.messageId, createdBySessionId: null, delivery: "queued" } });
+    expect(await mode(waiting.messageId)).toBeNull();
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET state='dispatching',dispatch_id=gen_random_uuid() WHERE user_message_id=$1", [opening.id]);
+    const steer = { message: "Mid-turn", messageId: randomUUID() };
+    const sent = await request(path, steer);
+    expect(sent.status).toBe(201);
+    expect(await sent.json()).toEqual({ message: { id: steer.messageId, createdBySessionId: null, delivery: "steering" } });
+    expect(await mode(steer.messageId)).toBe("steer");
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=clock_timestamp() WHERE workspace_id=$1", [workspace.id]);
+    const replay = await request(path, steer);
+    expect(replay.status).toBe(200);
+    expect((await replay.json()).message.delivery).toBe("steering");
+    const idle = { message: "After the turn", messageId: randomUUID() };
+    expect((await (await request(path, idle)).json()).message.delivery).toBe("queued");
+    expect(await mode(idle.messageId)).toBeNull();
   });
 
   it("reads ordered mirrored messages and after cursors without waking", async () => {
@@ -1623,7 +1646,7 @@ database("cloud API through the assembled router and PostgreSQL", () => {
       expect((await tool("get_session_status", { sessionId })).structuredContent.status).toBe("working");
       const send = { sessionId, messageId: randomUUID(), message: "Next" };
       const sent = await tool("send_message", send);
-      expect(sent.structuredContent).toEqual({ message: { id: send.messageId, createdBySessionId: null } });
+      expect(sent.structuredContent).toEqual({ message: { id: send.messageId, createdBySessionId: null, delivery: "queued" } });
       expect((await tool("send_message", send)).structuredContent).toEqual(sent.structuredContent);
       expect(await tool("send_message", { ...send, message: "Changed" })).toMatchObject({ isError: true, structuredContent: { error: { code: "prompt_conflict" } } });
       expect((await tool("cancel_session", { sessionId })).structuredContent.status).toBe("idle");

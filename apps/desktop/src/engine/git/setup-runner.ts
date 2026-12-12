@@ -538,10 +538,13 @@ export class SetupManager {
           resolvedCwd: cwd,
           command: args.command,
           recoverShellPath: boundary.status?.backend === "none",
+          // The Setup tab is a read-only log; Run keeps live input for dev-server keys.
+          noInput: true,
           env,
           cols: 120,
           rows: 30,
           scrubEnv: false, // env is supplied verbatim (already scrubbed)
+          repositoryScript: true,
           wrapSpawn: (request) => {
             const launch = boundary.wrapSpawn(request);
             if (launch.stdio !== "inherit") {

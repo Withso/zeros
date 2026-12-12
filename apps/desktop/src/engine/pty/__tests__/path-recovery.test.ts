@@ -22,6 +22,7 @@ import { closeState, setStateRootForTesting } from "../../git/state";
 import { SetupManager } from "../../git/setup-runner";
 import { RunManager } from "../../run/run-manager";
 import { PtyService, type PtyHandle, type PtySpawnRequest } from "../service";
+import { buildOneShotArgs } from "../shell-setup";
 
 let root: string;
 let bin: string;
@@ -59,7 +60,9 @@ async function installTool(
 }
 
 function processTerminal(request: PtySpawnRequest): PtyHandle {
-  const child = spawn("/bin/sh", ["-c", request.command!], {
+  // Use the production command text without -l, whose profile would rewrite the PATH under test.
+  const command = buildOneShotArgs("/bin/sh", request.command!, false, request.noInput === true).at(-1)!;
+  const child = spawn("/bin/sh", ["-c", command], {
     cwd: request.cwd,
     env: request.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -333,3 +336,47 @@ describe.each(["setup", "run"] as const)(
     });
   },
 );
+
+describe("setup and run input", () => {
+  const settle = (ended: Promise<void>) =>
+    Promise.race([
+      ended.then(() => "ended"),
+      new Promise((resolve) => setTimeout(() => resolve("waiting"), 2_000)),
+    ]);
+
+  it.each(["local-personal", "organization-local"])(
+    "ends a setup script that asks a question at once for %s",
+    async (owner) => {
+      const task = startCommand(
+        "setup",
+        'printf "Continue? [y/N] "; read answer || echo no-input',
+        owner,
+      );
+      await task.started;
+      expect(await settle(task.ended)).toBe("ended");
+      expect(task.exits).toEqual([0]);
+      expect(task.output.join("")).toContain("Continue? [y/N] no-input");
+    },
+  );
+
+  it("keeps setup input closed after a PATH recovery retry", async () => {
+    await installTool('read answer || printf "eof\\n" >> "$MARKER"\n');
+    const task = startCommand("setup", "zeros-new-tool", "local-personal");
+    await task.started;
+    expect(await settle(task.ended)).toBe("ended");
+    expect(task.launches).toHaveLength(2);
+    expect(await readFile(path.join(root, "effects"), "utf8")).toBe("eof\n");
+  });
+
+  it("keeps live input for run", async () => {
+    const task = startCommand(
+      "run",
+      'read answer; echo "got:$answer"',
+      "local-personal",
+    );
+    await task.started;
+    task.terminal.write(runSessionId(root, "local-personal"), "y\n");
+    expect(await settle(task.ended)).toBe("ended");
+    expect(task.output.join("")).toContain("got:y");
+  });
+});

@@ -3,6 +3,7 @@ import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
 import path from "node:path";
 import { withoutLocalDevelopment } from "../env/local-development";
 import { withLoopbackProxyBypass } from "../env/launcher-env";
+import { loginShellEnv } from "../env/login-shell-env";
 import { zerosSkillInstructions } from "../agents/zeros-skills";
 import { spawnEnvNameHazard, type SpawnEnvHazard } from "./env-names";
 import { opSettingsResolve } from "./ops";
@@ -217,7 +218,7 @@ export function resolveSpawnEnv(
   return { env: out, warnings };
 }
 
-/** Caller values override settings; strip the local-development admission flag from any returned environment. */
+/** Caller values override settings, which override login-shell variables; strip the local-development admission flag from any returned environment. */
 export function mergeSpawnEnv(
   cwd: string,
   callerEnv: Record<string, string> | undefined,
@@ -227,5 +228,5 @@ export function mergeSpawnEnv(
   for (const w of warnings)
     console.warn(`[agents] settings env (${cwd}): ${w}`);
   if (!callerEnv && Object.keys(env).length === 0) return undefined;
-  return withLoopbackProxyBypass(withoutLocalDevelopment({ ...env, ...callerEnv }));
+  return withLoopbackProxyBypass(withoutLocalDevelopment({ ...loginShellEnv(), ...env, ...callerEnv }));
 }

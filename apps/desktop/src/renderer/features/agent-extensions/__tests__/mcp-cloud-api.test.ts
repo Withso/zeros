@@ -32,6 +32,7 @@ import {
   readCloudMcp,
   readCloudMcpRepositories,
   setCloudMcpAccountRepository,
+  setCloudMcpRequired,
   setCloudMcpUse,
   setCloudMcpUsedIn,
   startCloudMcpAuth,
@@ -223,6 +224,17 @@ describe("MCP member choices", () => {
     cloudMcpCache.setData(key, [listed({ use: true, usedIn: { excluded: [] }, accountRepositories: [] })]);
     await setCloudMcpUsedIn(cloudMcpKey(organization, "cloud"), server, "acme/app", false);
     expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed(saved)]);
+  });
+  it("requires a server on its own route, without a GitHub placement, and lists it with the member's Use (D81)", async () => {
+    const key = cloudMcpKey(organization);
+    cloudMcpCache.setData(key, [listed({ use: false, usedIn: { excluded: [] }, accountRepositories: [] })]);
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) =>
+      schema.parse({ use: true, required: true, usedIn: { excluded: [] }, accountRepositories: [] }));
+    await expect(setCloudMcpRequired(cloudMcpKey(organization, "cloud"), server, true)).resolves.toMatchObject({ use: true, required: true });
+    const [path, , input] = mocks.request.mock.calls[0]!;
+    expect([path, (input as { method: string }).method, (input as { body: unknown }).body])
+      .toEqual([`/v1/organizations/${organization}/extensions/${server}/mcp/required`, "PUT", { required: true }]);
+    expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed({ use: true, required: true, usedIn: { excluded: [] }, accountRepositories: [] })]);
   });
   it("drops a reply for another account", async () => {
     mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => { mocks.generation += 2; return schema.parse(saved); });

@@ -130,7 +130,7 @@ import {
 } from "./prefetch-workspace-surface";
 import { ResourceMonitor } from "./resource-monitor";
 import { useAppSidebarResourceSlot, useAppSidebarWidthCss } from "./app-sidebar-width";
-import { useSidebarCollapsed } from "./sidebar-collapsed";
+import { sidebarCollapseAnimates, useSidebarCollapsed } from "./sidebar-collapsed";
 import { useShellSlots } from "./shell-frame";
 import { connectShellTabs, openNewShellTab } from "./shell-tabs-store";
 import {
@@ -681,10 +681,17 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     workspaces: historyWorkspaces,
     pendingCreates: listedItems.flatMap(item => item.kind === "pending" ? [item.pending] : []),
   }), [listedItems, historyWorkspaces, projects]);
-  // Workspace tabs open destinations the way this sidebar does.
+  // Workspace tabs open destinations the way this sidebar does, but a tab
+  // outlives the sidebar's filters: it resolves against every workspace the
+  // organization lists, and only a loaded list may close it.
+  const tabScope = useMemo<SidebarHistoryScope>(() => ({
+    projects,
+    workspaces: liveVisibleWorkspaces,
+    pendingCreates: historyScope.pendingCreates,
+  }), [historyScope.pendingCreates, liveVisibleWorkspaces, projects]);
   useEffect(() => {
-    connectShellTabs({ scope: historyScope, workspaces: navigableWorkspaces, navigator: { dispatch, openWorkspace } });
-  }, [historyScope, navigableWorkspaces, dispatch, openWorkspace]);
+    connectShellTabs({ scope: tabScope, workspaces: liveVisibleWorkspaces, loading: liveLoading, navigator: { dispatch, openWorkspace } });
+  }, [tabScope, liveVisibleWorkspaces, liveLoading, dispatch, openWorkspace]);
 
   // A cold repository switch is allowed to publish its remembered folder
   // before the workspace list settles. Only a completed exact-key snapshot may
@@ -1091,8 +1098,8 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         key={item.key}
         workspace={item.workspace}
         project={item.project}
-        repositoryName={unifiedPlacements && isCloudWorkspace(item.project.repoRoot)
-          ? projectDisplayName(item.project, projectGroupLookup(projects)) : undefined}
+        repositoryName={isCloudWorkspace(item.project.repoRoot)
+          ? projectDisplayName(item.project, unifiedPlacements ? projectGroupLookup(projects) : null) : undefined}
         grouped={grouped}
         active={active}
         surfaceActive={!hidden}
@@ -1169,12 +1176,12 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         <div
           data-tauri-drag-region
           data-window-controls=""
-          className="duration-slow ease-move flex h-full shrink-0 items-center gap-1 pr-3 transition-[min-width] motion-reduce:transition-none"
+          className={cn("flex h-full shrink-0 items-center gap-0.5 pr-1.5", sidebarCollapseAnimates() && "duration-slow ease-move transition-[min-width] motion-reduce:transition-none")}
           style={{ minWidth: collapsed ? 0 : sidebarWidthCss }}
         >
           <div className={TRAFFIC_LIGHT_RESERVE_CLS} aria-hidden="true" />
           <SidebarToggleButton collapsed={collapsed} />
-          <div className="ml-auto flex h-full shrink-0 items-center gap-1">
+          <div className="ml-auto flex h-full shrink-0 items-center gap-0.5">
             {!hidden && (
               <ResourceMonitor displayOnly={cachedResourceSlot && !resourceSummary} />
             )}

@@ -68,6 +68,7 @@ export interface PaletteCapabilities {
   browser: boolean;
   review: boolean;
   activeFile: boolean;
+  activeChat: boolean;
   revealFolder: boolean;
   feedback: boolean;
 }
@@ -84,6 +85,8 @@ export function paletteCapabilities(input: {
   createWorkspace: boolean;
   terminalAgents: boolean;
   activeFile: boolean;
+  /** A non-terminal chat is active; copying works in read-only history too. */
+  activeChat: boolean;
   feedback: boolean;
 }): PaletteCapabilities {
   const cloud = isCloudWorkspace(input.folder ?? undefined);
@@ -107,6 +110,7 @@ export function paletteCapabilities(input: {
     browser: workspace && !cloud,
     review: workspace && !!input.workspace?.prNumber,
     activeFile: workspace && input.activeFile,
+    activeChat: input.onWorkspacePage && input.activeChat,
     revealFolder: workspace && !cloud && input.native,
     feedback: input.feedback,
   };
@@ -118,6 +122,7 @@ const ACTIONS = [
     label: "Go to Dashboard",
     group: "Navigation",
     icon: "home",
+    shortcut: "⇧⌘H",
     keywords: ["home"],
   },
   {
@@ -197,6 +202,15 @@ const ACTIONS = [
     icon: "terminal",
     shortcut: "⇧⌘T",
     when: "terminalAgent",
+  },
+  {
+    id: "copy-chat",
+    label: "Copy chat as Markdown",
+    group: "Workspace actions",
+    icon: "copy",
+    shortcut: "⌥⌘C",
+    when: "activeChat",
+    keywords: ["transcript", "clipboard", "export", "share"],
   },
   {
     id: "files",

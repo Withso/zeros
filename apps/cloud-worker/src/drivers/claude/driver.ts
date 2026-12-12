@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import type { Options, Query, Settings, SDKUserMessage, PermissionResult, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
-import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
+import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
+import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
-import { CLOUD_MACHINE_INSTRUCTIONS, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { driverTiming } from "../../agent-timings";
@@ -29,6 +29,7 @@ interface NativeQuery extends AsyncIterable<unknown> {
   applyFlagSettings: Query["applyFlagSettings"];
   setPermissionMode?: Query["setPermissionMode"];
   getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
+  supportedCommands?: () => Promise<unknown[]>;
 }
 /** The SDK's 1.3 MB entry and its dependencies load once, on first use. */
 let sdkQuery: Promise<NonNullable<ClaudeOptions["query"]>> | undefined;
@@ -59,9 +60,25 @@ interface Process {
   query: NativeQuery; input: InputQueue<SDKUserMessage>;
   modeId: "plan" | "bypass"; planExitApproved?: boolean; abort: AbortController; questions: Map<string, { response: Promise<QuestionResponse>; tool: boolean }>;
   contextRead?: { revision: number; expired: boolean; timer?: ReturnType<typeof setTimeout> };
+  skills?: Set<string>; commandRevision?: number;
 }
 interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean }
 interface Receipt extends Deferred<SteerOutcome> { timer?: ReturnType<typeof setTimeout> }
+/** Local's edit family: the SDK suggests only a mode change for these, so the
+ * workspace choice saves one explicit allow rule per edit tool. Bash and other
+ * tools never get a synthesized tool-wide rule. */
+const EDIT_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"] as const;
+
+/** The rule "Allow for this workspace" saves, written to the checkout's
+ * `.claude/settings.local.json` in this VM only. */
+function claudeWorkspaceRules(name: string, suggestions: PermissionUpdate[] | undefined): { name: string; rules: PermissionUpdate[] } | undefined {
+  const scoped = (suggestions ?? []).filter(update => update.type === "addRules" && update.behavior === "allow")
+    .map(update => ({ ...update, destination: "localSettings" as const }));
+  if (scoped.length) return { name: "Allow for this workspace", rules: scoped };
+  if (!(EDIT_TOOLS as readonly string[]).includes(name)) return undefined;
+  return { name: "Allow all edits in this workspace",
+    rules: [{ type: "addRules", rules: EDIT_TOOLS.map(toolName => ({ toolName })), behavior: "allow", destination: "localSettings" }] };
+}
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 /** One persistent SDK query owns a conversation, including native background
@@ -91,6 +108,8 @@ export class ClaudeDriver implements Driver {
   private running = false;
   private contextUsageRevision = 0;
   private contextUsageModelControl?: { process: Process };
+  /** A turnless /compact: its result settles it, as Local's compactContext. */
+  private compaction?: { uuid: string; done: Deferred<void> };
 
   constructor(private readonly options: ClaudeOptions = {}) {}
 
@@ -158,7 +177,7 @@ export class ClaudeDriver implements Driver {
       if (this.disposed || this.interruptions !== interruptions) return { stopReason: "cancelled" };
     }
     this.ready();
-    if (this.active || this.stopping) throw new Error("Claude already has an active turn.");
+    if (this.active || this.stopping || this.compaction) throw new Error("Claude already has an active turn.");
     const message = nativeContent(content);
     const configured = this.input?.reviewModel;
     const reviewModel = content.length === 1 && content[0]?.type === "text" && content[0].text.trim() === "/review" && configured?.startsWith("claude-")
@@ -169,6 +188,26 @@ export class ClaudeDriver implements Driver {
     driverTiming(this.input, "turn_sent");
     process.input.push({ type: "user", uuid, session_id: this.nativeSessionId!, message: { role: "user", content: message }, parent_tool_use_id: null });
     return turn.promise;
+  }
+
+  /** Claude has no compact control: the CLI intercepts a literal "/compact"
+   * input. No turn exists, so no user message is recorded; the compaction
+   * narrates itself through status and compact_boundary. */
+  async compact(): Promise<{ settled: Promise<void> }> {
+    let start = this.options.query;
+    if (!start) {
+      const interruptions = this.interruptions;
+      start = await (this.options.loadQuery ?? loadClaudeQuery)();
+      if (this.disposed || this.interruptions !== interruptions) throw new Error("Claude stopped before compacting.");
+    }
+    this.ready();
+    if (this.active || this.stopping || this.compaction) throw new Error("Claude is busy. Compact when it finishes.");
+    const process = this.ensureQuery(start), uuid = randomUUID();
+    const compaction = { uuid, done: createDeferred<void>() };
+    this.compaction = compaction;
+    this.mapper!.expectManualCompaction();
+    process.input.push({ type: "user", uuid, session_id: this.nativeSessionId!, message: { role: "user", content: "/compact" }, parent_tool_use_id: null });
+    return { settled: compaction.done.promise };
   }
 
   async steer(content: ContentBlock[]): Promise<SteerOutcome> {
@@ -306,7 +345,7 @@ export class ClaudeDriver implements Driver {
         ...(session.onPermission ? { askWhenAutoModeCannotCheck: true } : {}),
       }),
       includePartialMessages: true, persistSession: true, settingSources: ["user", "project", "local"],
-      systemPrompt: { type: "preset", preset: "claude_code", append: CLOUD_MACHINE_INSTRUCTIONS },
+      systemPrompt: { type: "preset", preset: "claude_code", append: cloudAgentInstructions(session) },
       onUserDialog: (request, options) => process && this.process === process && !this.disposed
         ? this.dialog(process, request, options?.signal) : Promise.resolve({ behavior: "cancelled" }),
       onElicitation: async () => {
@@ -392,15 +431,30 @@ export class ClaudeDriver implements Driver {
     }
     const session = this.input!, nativeId = options.toolUseID ?? randomUUID();
     const signal = AbortSignal.any([process.abort.signal, options.signal]);
-    const request = { sessionId: session.sessionId, nativeRequestId: nativeId, allowLocalPolicies: false,
-      ...(claudeRequiresExplicitApproval(options) ? { requiresExplicitApproval: true } : {}), ...claudeAutoUncheckedGate(options),
+    const native = claudeRequiresExplicitApproval(options), unchecked = claudeAutoUncheckedGate(options);
+    // Like Local: a plan exit and an explicit native gate stay once-only.
+    // Otherwise the chat choice is the renderer's chat policy, and the
+    // workspace choice saves Claude's scoped rule in this VM's local settings.
+    const broad = !native && !unchecked.requiresExplicitApproval && name !== "ExitPlanMode";
+    const workspace = broad ? claudeWorkspaceRules(name, options.suggestions) : undefined;
+    const request = { sessionId: session.sessionId, nativeRequestId: nativeId, ...(broad ? {} : { allowLocalPolicies: false }),
+      ...(native ? { requiresExplicitApproval: true } : {}), ...unchecked,
       toolCall: { toolCallId: this.mapper!.toolCallIdFor(nativeId) ?? nativeId, nativeToolCallId: nativeId, title: name,
         kind: name === "ExitPlanMode" ? "switch_mode" as const : "other" as const, rawInput: payload, status: "pending" as const },
       options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" as const },
+        ...(broad ? [{ optionId: "allow_always", name: "Allow for this chat", kind: "allow_always" as const }] : []),
+        ...(workspace ? [{ optionId: "allow_project", name: workspace.name, kind: "allow_always_project" as const }] : []),
         { optionId: "reject_once", name: "Deny", kind: "reject_once" as const }] };
     const response = await nativeInputResponse(session.onPermission ? () => session.onPermission!(cleanInteraction(request, session), signal) : undefined,
       signal, { outcome: { outcome: "cancelled" } } as import("@zeros/protocol/agent-events").RequestPermissionResponse);
-    if (response.outcome.outcome === "selected" && response.outcome.optionId === "allow_once") {
+    const optionId = response.outcome.outcome === "selected" ? response.outcome.optionId : undefined;
+    // A stale choice must not grant more than this request offered.
+    if (!request.options.some(option => option.optionId === optionId)) return { behavior: "deny", message: "User denied this tool call." };
+    if (optionId === "allow_project" && workspace) {
+      this.mapper!.noteProjectRuleTool(options.toolUseID);
+      return { behavior: "allow", updatedInput: payload, updatedPermissions: workspace.rules };
+    }
+    if (optionId === "allow_once" || optionId === "allow_always") {
       if (name === "ExitPlanMode") process.planExitApproved = true;
       return { behavior: "allow", updatedInput: payload };
     }
@@ -418,6 +472,12 @@ export class ClaudeDriver implements Driver {
           if (frame.session_id !== this.nativeSessionId) throw new Error("Claude resumed a different native session.");
           driverTiming(this.input, "process_ready");
           if (!process.reviewModel && !this.model && typeof frame.model === "string") this.model = frame.model;
+          if (Array.isArray(frame.skills)) process.skills = new Set(frame.skills.filter((name): name is string => typeof name === "string"));
+          void this.readCommands(process);
+        }
+        if (frame.type === "system" && frame.subtype === "commands_changed" && Array.isArray(frame.commands)) {
+          process.commandRevision = (process.commandRevision ?? 0) + 1;
+          this.publishCommands(process, frame.commands);
         }
         if (root && frame.type === "system" && typeof frame.permissionMode === "string") {
           const modeId = frame.permissionMode === "plan" ? "plan" : "bypass";
@@ -437,6 +497,8 @@ export class ClaudeDriver implements Driver {
         const ids = [frame.user_message_uuid, ...(Array.isArray(frame.user_message_uuids) ? frame.user_message_uuids : [])].filter((id): id is string => typeof id === "string" && !!id);
         const acknowledgement = isResult && isClaudeBackgroundAcknowledgement(frame);
         const owned = !!this.active && isResult && !acknowledgement && (ids.length ? ids.some(id => this.active!.uuids.has(id)) : !isUnownedClaudeResult(frame));
+        const compacted = !!this.compaction && isResult && !acknowledgement && !owned &&
+          (ids.length ? ids.includes(this.compaction.uuid) : !this.active && !isUnownedClaudeResult(frame));
         const accepted = this.mapper!.feed(raw, { preserveTurnActivity: frame.type === "result" && !!this.active && !owned });
         if (accepted && root && this.active && !this.active.observed && (!isResult || owned)) {
           this.active.observed = true; driverTiming(this.input, "first_provider_event");
@@ -450,6 +512,8 @@ export class ClaudeDriver implements Driver {
         // Like Local, refresh after every accepted settled root run, including
         // turnless compaction/continuations. A control read never holds a turn.
         if (accepted && !acknowledgement) this.emitContextUsage(process);
+        // The compaction row already narrates its own failure.
+        if (compacted) { this.finishCompaction(); continue; }
         if (typeof frame.queued_turn_count === "number" && frame.queued_turn_count > 0) {
           for (const receipt of this.steers.values()) { clearTimeout(receipt.timer); receipt.timer = undefined; }
         } else if (!acknowledgement && (!this.active || owned)) this.boundSteering();
@@ -506,6 +570,21 @@ export class ClaudeDriver implements Driver {
         if (typeof id === "string") this.receipt(id, "delivered");
       }
     }
+  }
+  /** Like Local, list the session's own commands, skills and plugins in the
+   * composer. A later commands_changed push replaces an in-flight read. */
+  private async readCommands(process: Process): Promise<void> {
+    if (!process.query.supportedCommands) return;
+    const revision = process.commandRevision = (process.commandRevision ?? 0) + 1;
+    let commands: unknown[];
+    // Best-effort metadata; provider errors can contain account information.
+    try { commands = await process.query.supportedCommands(); } catch { return; }
+    if (Array.isArray(commands) && process.commandRevision === revision) this.publishCommands(process, commands);
+  }
+  private publishCommands(process: Process, commands: unknown[]): void {
+    if (this.process !== process || this.disposed) return;
+    this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "available_commands_update",
+      availableCommands: claudeAvailableCommands(commands, process.skills) } });
   }
   private async setQueryModel(process: Process, model: string): Promise<void> {
     const control = { process };
@@ -569,12 +648,17 @@ export class ClaudeDriver implements Driver {
     if (this.process !== process) return;
     clearTimeout(process.contextRead?.timer); process.contextRead = undefined;
     this.process = undefined;
+    this.finishCompaction();
     for (const message of process.input.discardPending()) if (message.uuid) this.receipt(message.uuid, "queued");
     process.input.end();
     for (const id of this.steers.keys()) this.receipt(id, "interrupted");
     this.mapper!.endActivity();
     // An unused or unauthenticated init never established resume authority.
     if (!this.resumed) this.nativeSessionId = randomUUID();
+  }
+  private finishCompaction(): void {
+    const compaction = this.compaction; this.compaction = undefined;
+    compaction?.done.resolve();
   }
   private settle(error?: Error, result?: PromptResponse): void {
     const turn = this.active; if (!turn) return; this.active = undefined;

@@ -8,7 +8,7 @@ import { CheckedFiles } from "./checked-files";
 import { githubRemoteRepository } from "./github-remote";
 import { githubSshAliasUrl } from "@zeros/protocol/github-ssh-alias";
 import { changesHistorySchema } from "@zeros/protocol/changes-history";
-import { hasIndependentHeadRoots, validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
+import { hasIndependentHeadRoots, configuredPullStrategy, validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
 
 type ConflictState = "merge" | "rebase" | "cherry-pick" | "revert" | null;
 interface GitOptions {
@@ -652,7 +652,8 @@ export class GitService {
       case "git.pull": {
         const remote = await this.remote(params.remote), branch = await this.requireBranch();
         if (params.strategy !== undefined && params.strategy !== "merge" && params.strategy !== "rebase") throw new WorkspaceError("VALIDATION_FAILED", "Invalid pull strategy.");
-        return this.integration(["pull", params.strategy === "merge" ? "--no-rebase" : "--rebase", ...(params.autoStash === true ? ["--autostash"] : []), remote, `refs/heads/${branch}`]);
+        const strategy = params.strategy ?? await configuredPullStrategy(branch, args => this.git(args, { readOnly: true }));
+        return this.integration(["pull", strategy === "merge" ? "--no-rebase" : "--rebase", ...(params.autoStash === true ? ["--autostash"] : []), remote, `refs/heads/${branch}`]);
       }
       case "git.rebase": return this.integration(["rebase", ...(params.autoStash === true ? ["--autostash"] : []), safeRef(params.ontoBranch)]);
       case "git.merge": return this.integration(["merge", "--no-edit", ...(params.noFF === true ? ["--no-ff"] : []), safeRef(params.branch)]);
@@ -678,7 +679,17 @@ export class GitService {
         }
         const slug = prefix && input.startsWith(prefix) ? input.slice(prefix.length) : input;
         if (!/^[a-zA-Z][a-zA-Z0-9-]{2,48}$/.test(slug)) throw new WorkspaceError("VALIDATION_FAILED", "Use 3–49 letters, numbers or hyphens, starting with a letter.");
-        const branch = await this.validBranch(prefix + slug); if (branch !== current) await this.git(["branch", "-m", "--", current, branch]);
+        const branch = await this.validBranch(prefix + slug);
+        // Naming a branch after its task never moves a branch GitHub, a pull request or another workspace already knows.
+        if (params.unpublishedOnly === true && branch !== current) {
+          const remotes = (await this.probe(["remote"]))?.split("\n").filter(Boolean) ?? [];
+          const known = async (name: string) => (await Promise.all(remotes.map(remote => this.probe(["show-ref", "--verify", `refs/remotes/${remote}/${name}`])))).some(Boolean);
+          if (await this.probe(["config", "--get", `branch.${current}.remote`]) || await known(current))
+            throw new WorkspaceError("VALIDATION_FAILED", "The branch is already pushed.");
+          if (await this.probe(["show-ref", "--verify", `refs/heads/${branch}`]) || await known(branch))
+            throw new WorkspaceError("VALIDATION_FAILED", "A branch with that name already exists.");
+        }
+        if (branch !== current) await this.git(["branch", "-m", "--", current, branch]);
         return { ok: true, branch };
       }
       case "git.changeTarget": {

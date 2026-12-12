@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { access } from "node:fs/promises";
-import type { QuestionRequest, QuestionResponse, SessionNotification } from "@zeros/protocol/agent-events";
+import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, SessionNotification } from "@zeros/protocol/agent-events";
 import { ClaudeDriver } from "../driver";
 import { ApplicationEnvironment } from "../../../credentials/application-environment";
 import { harness, input, nativeId, result, text, tick } from "./fake-query";
@@ -140,7 +140,8 @@ it("reserves a new UUID and only resumes after that native process has started",
   const first = driver.prompt(text("first")); const query = queries[0]; await query.read();
   expect(query.args.options.sessionId).toBe(opened.nativeSessionId); expect(query.args.options).not.toHaveProperty("resume");
   const systemPrompt = { type: "preset", preset: "claude_code",
-    append: "This Zeros Cloud workspace runs Linux. Use apt-get for system packages." };
+    append: "This Zeros Cloud workspace runs Linux. Use apt-get for system packages. If the person syncs this workspace to their Mac, " +
+      "that folder is a read-only mirror of this checkout: edit files here, never in the synced folder." };
   expect(query.args.options.systemPrompt).toEqual(systemPrompt);
   query.push({ type: "system", subtype: "init", session_id: opened.nativeSessionId });
   query.push(result(undefined, { session_id: opened.nativeSessionId })); await first;
@@ -148,6 +149,13 @@ it("reserves a new UUID and only resumes after that native process has started",
   const resumed = queries[1]; await resumed.read(); expect(resumed.args.options.resume).toBe(opened.nativeSessionId);
   resumed.push(result(undefined, { session_id: opened.nativeSessionId })); await next;
   expect(resumed.args.options.systemPrompt).toEqual(systemPrompt);
+});
+
+it("appends the workspace instructions after the machine line", async () => {
+  const { driver, queries } = setup(); await driver.open({ ...input, instructions: "The target branch for this workspace is origin/dev." });
+  const turn = driver.prompt(text("ok")), query = queries[0], sent = await query.read();
+  query.push(result(sent.uuid)); await turn;
+  expect(query.args.options.systemPrompt).toMatchObject({ type: "preset", append: expect.stringMatching(/^This Zeros Cloud workspace runs Linux\.[^\n]*\n\nThe target branch for this workspace is origin\/dev\.$/) });
 });
 
 it("resolves the pinned SDK's platform executable without a PATH fallback", async () => {
@@ -349,6 +357,73 @@ it("shows a call Auto mode couldn't check as an explicit Approve once gate witho
 });
 
 it.each([
+  { optionId: "allow_once", updatedPermissions: undefined },
+  { optionId: "allow_always", updatedPermissions: undefined },
+  { optionId: "allow_project", updatedPermissions: [{ type: "addRules", behavior: "allow", destination: "localSettings", rules: [{ toolName: "WebFetch", ruleContent: "domain:example.com" }] }] },
+])("offers the Local chat and workspace choices on an ordinary cloud gate: $optionId", async ({ optionId, updatedPermissions }) => {
+  const { driver, queries } = setup();
+  const onPermission = vi.fn(async () => ({ outcome: { outcome: "selected" as const, optionId } }));
+  await driver.open({ ...input, modeId: "plan", onPermission });
+  const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read();
+  try {
+    const decision = await query.args.options.canUseTool!("WebFetch", { url: "https://example.com" }, {
+      signal: new AbortController().signal, toolUseID: "fetch",
+      suggestions: [{ type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: "WebFetch", ruleContent: "domain:example.com" }] },
+        { type: "setMode", mode: "acceptEdits", destination: "session" }],
+    } as never);
+    const request = (onPermission.mock.calls[0] as unknown as [RequestPermissionRequest])[0];
+    expect(request.allowLocalPolicies).toBeUndefined();
+    expect(request.requiresExplicitApproval).toBeUndefined();
+    expect(request.options).toEqual([
+      { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+      { optionId: "allow_always", name: "Allow for this chat", kind: "allow_always" },
+      { optionId: "allow_project", name: "Allow for this workspace", kind: "allow_always_project" },
+      { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+    ]);
+    expect(decision).toEqual({ behavior: "allow", updatedInput: { url: "https://example.com" }, ...(updatedPermissions ? { updatedPermissions } : {}) });
+  } finally { query.push(result(sent.uuid)); await turn; }
+});
+
+it.each([
+  { tool: "Bash", project: undefined },
+  { tool: "Edit", project: "Allow all edits in this workspace" },
+])("never synthesizes a broad workspace rule except for edit tools: $tool", async ({ tool, project }) => {
+  const { driver, queries } = setup();
+  const onPermission = vi.fn(async () => ({ outcome: { outcome: "selected" as const, optionId: "allow_project" } }));
+  await driver.open({ ...input, modeId: "plan", onPermission });
+  const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read();
+  try {
+    const decision = await query.args.options.canUseTool!(tool, {}, { signal: new AbortController().signal, toolUseID: "tool",
+      suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }] } as never);
+    const request = (onPermission.mock.calls[0] as unknown as [RequestPermissionRequest])[0];
+    expect(request.options.find(option => option.kind === "allow_always_project")?.name).toBe(project);
+    expect(decision).toEqual(project
+      ? { behavior: "allow", updatedInput: {}, updatedPermissions: [{ type: "addRules", behavior: "allow", destination: "localSettings",
+        rules: ["Write", "Edit", "MultiEdit", "NotebookEdit"].map(toolName => ({ toolName })) }] }
+      : { behavior: "deny", message: "User denied this tool call." });
+  } finally { query.push(result(sent.uuid)); await turn; }
+});
+
+it.each([
+  { tool: "ExitPlanMode", flags: {} },
+  { tool: "WebFetch", flags: { defaultToNo: true } },
+  { tool: "WebFetch", flags: { autoModeUnchecked: true } },
+])("keeps a plan exit and an explicit gate once-only and refuses a broader stale choice: $tool $flags", async ({ tool, flags }) => {
+  const { driver, queries } = setup();
+  const onPermission = vi.fn(async () => ({ outcome: { outcome: "selected" as const, optionId: "allow_always" } }));
+  await driver.open({ ...input, modeId: "plan", onPermission });
+  const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read();
+  try {
+    const decision = await query.args.options.canUseTool!(tool, {}, { signal: new AbortController().signal, toolUseID: "once", ...flags,
+      suggestions: [{ type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: tool }] }] } as never);
+    const request = (onPermission.mock.calls[0] as unknown as [RequestPermissionRequest])[0];
+    expect(request.allowLocalPolicies).toBe(false);
+    expect(request.options.map(option => option.optionId)).toEqual(["allow_once", "reject_once"]);
+    expect(decision).toEqual({ behavior: "deny", message: "User denied this tool call." });
+  } finally { query.push(result(sent.uuid)); await turn; }
+});
+
+it.each([
   { modeId: "plan", person: true, asks: true },
   { modeId: "plan", person: false, asks: false },
   { modeId: "bypass", person: true, asks: false },
@@ -426,4 +501,39 @@ it("does not publish an older live mode reply over the user's later selection", 
   const modes = events.flatMap(event => event.update.sessionUpdate === "current_mode_update" ? [event.update.currentModeId] : []);
   expect(modes.at(-1)).toBe("bypass");
   query.push(result(sent.uuid)); await turn;
+});
+
+it("compacts without a turn through the native /compact input and settles on its own result", async () => {
+  const { driver, queries } = setup(), events: SessionNotification[] = [];
+  driver.onEvent(event => events.push(event));
+  await driver.open(input);
+  const { settled } = await driver.compact();
+  const query = queries[0], sent = await query.read();
+  expect(sent.message).toEqual({ role: "user", content: "/compact" });
+  await expect(driver.prompt(text("too early"))).rejects.toThrow("active turn");
+  let done = false; void settled.then(() => { done = true; });
+  query.push({ type: "system", subtype: "status", status: "compacting", session_id: nativeId });
+  query.push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 1000 }, session_id: nativeId });
+  await tick();
+  expect(done).toBe(false);
+  query.push(result(sent.uuid, { result: "Compacted" }));
+  await settled;
+  const rows = events.flatMap(({ update }) => update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update" ? [update] : []);
+  expect(rows[0]).toMatchObject({ sessionUpdate: "tool_call", kind: "compaction", rawInput: { trigger: "manual" } });
+  expect(rows.at(-1)).toMatchObject({ title: "Context compacted", status: "completed" });
+  expect(events.some(({ update }) => update.sessionUpdate === "error_notice")).toBe(false);
+  // The next turn runs on the same query after the compaction.
+  const turn = driver.prompt(text("next")), next = await query.read();
+  query.push(result(next.uuid)); await turn;
+  expect(queries).toHaveLength(1);
+});
+
+it("releases a compaction on Stop", async () => {
+  const { driver, queries } = setup();
+  await driver.open(input);
+  const { settled } = await driver.compact();
+  await queries[0].read();
+  await driver.interrupt();
+  await settled;
+  expect(queries[0].closed).toBe(true);
 });

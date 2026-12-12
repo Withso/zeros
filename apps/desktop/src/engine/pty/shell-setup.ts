@@ -88,6 +88,24 @@ export function pickShell(): string {
   return "/bin/bash";
 }
 
+/** Repository scripts use sh syntax that fish or nushell cannot parse, so those users get the platform shell. It runs without login or interactive startup so the PATH probed from their own login shell stays as-is; terminals keep the login shell. */
+export function buildRepositoryScriptLaunch(
+  command: string,
+  interactive = false,
+  noInput = false,
+  loginShell = pickShell(),
+): { shell: string; args: string[] } {
+  const name = path.basename(loginShell).replace(/^-/, "");
+  if (process.platform === "win32" || /^(?:zsh|bash)[-.\d]*$/.test(name)) {
+    return { shell: loginShell, args: buildOneShotArgs(loginShell, command, interactive, noInput) };
+  }
+  const fallback = process.platform === "darwin" ? "/bin/zsh" : "/bin/bash";
+  return {
+    shell: fs.existsSync(fallback) ? fallback : "/bin/sh",
+    args: ["-c", noInput ? `exec </dev/null\n${command}` : command],
+  };
+}
+
 export function buildLoginArgs(): string[] {
   return process.platform === "win32" ? [] : ["-l"];
 }
@@ -109,8 +127,13 @@ export function buildOneShotArgs(
   shell: string,
   command: string,
   interactive = false,
+  noInput = false,
 ): string[] {
   if (process.platform === "win32") return ["/c", command];
+  // Redirect inside the shell: launching through another program would change the executable the boundary records.
+  if (noInput && /^(?:bash|zsh|sh|dash|ksh|ash)[-.\d]*$/.test(path.basename(shell).replace(/^-/, ""))) {
+    command = `exec </dev/null\n${command}`;
+  }
   const login = buildLoginArgs();
   if (!interactive) return [...login, "-c", command];
   const name = path.basename(shell).replace(/^-/, "");

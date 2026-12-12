@@ -48,6 +48,22 @@ describe("tab factories", () => {
     expect(restored.find(tab => tab.fixed)?.skillSource).toBeUndefined();
     expect(blankFixedFilesTab(source).skillSource).toBeUndefined();
   });
+  it("restores a File tab's own Diff view request only as true on a file", () => {
+    const tab = createFilesTab("src/file.ts", { diffView: true });
+    const restore = (value: unknown) => normalizeWorkbenchTabs(
+      JSON.parse(JSON.stringify([{ ...tab, diffView: value }])),
+    ).find((item) => item.id === tab.id)?.diffView;
+    expect(restore(true)).toBe(true);
+    expect(restore("yes")).toBeUndefined();
+    expect(restore(false)).toBeUndefined();
+    expect(blankFixedFilesTab(tab).diffView).toBeUndefined();
+  });
+  it("never restores or blanks into a one-shot line reveal", () => {
+    const tab = { ...createFilesTab("src/app.ts"), fileReveal: { path: "src/app.ts", line: 4, nonce: 1 } };
+    expect(normalizeWorkbenchTabs(JSON.parse(JSON.stringify([tab]))).find(item => item.id === tab.id)?.fileReveal)
+      .toBeUndefined();
+    expect(blankFixedFilesTab(tab).fileReveal).toBeUndefined();
+  });
   it("retains and validates a historical comparison when a file tab is restored", () => {
     const diffHistory = {
       kind: "turn-range" as const,
@@ -451,6 +467,21 @@ describe("defaultTabs", () => {
     expect(tabs[0].fixed).toBe(true);
     expect(activeId).toBe(tabs[0].id);
     expect(recentBrowsers).toEqual([]);
+  });
+
+  it("lands on the Setup terminal when the owner last chose a terminal", () => {
+    const files = defaultTabs("files");
+    const terminal = defaultTabs("terminal");
+    expect(files.activeId).toBe(files.tabs[0].id);
+    expect(terminal.tabs.map((tab) => tab.title)).toEqual(
+      files.tabs.map((tab) => tab.title),
+    );
+    const active = terminal.tabs.find((tab) => tab.id === terminal.activeId);
+    expect(active).toMatchObject({
+      type: "terminal",
+      terminalId: "setup",
+      terminalPlacement: "tab",
+    });
   });
 
   it("generates unique default ids and stable per-scope defaults", () => {

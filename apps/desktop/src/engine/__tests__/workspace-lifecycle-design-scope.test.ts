@@ -124,6 +124,19 @@ describe("workspace lifecycle Design scope", () => {
     },
   );
 
+  it("delivers only a GitHub HTTPS offer id from a Git failure", async () => {
+    const state = engine(29_971);
+    const offer = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    vi.mocked(state.workspace.handle).mockRejectedValue(new GitError({
+      code: "NETWORK_ERROR", message: "git push failed", context: { githubHttpsOffer: offer, stderr: "private" },
+    }));
+    const receiver = client();
+    await state.handleWorkspaceMessage(request("git.push", managed.id), receiver);
+    expect(receiver.send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "WORKSPACE_ERROR", code: "NETWORK_ERROR", context: { githubHttpsOffer: offer },
+    }));
+  });
+
   it.each(LIFECYCLE_OPS)(
     "%s suspends only the managed workspace's Design grants",
     async (op) => {

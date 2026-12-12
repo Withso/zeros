@@ -279,7 +279,9 @@ function Harness() {
     void onLocalNavigation((link) =>
       setClicked(link.kind === "cloud-workspace"
         ? `${link.kind}:${link.workspaceId}`
-        : `${link.kind}:${link.id}`),
+        : link.kind === "create"
+          ? `${link.kind}:${link.repository}`
+          : `${link.kind}:${link.id}`),
     ).then((off) => {
       if (current) stop = off;
       else off();

@@ -323,6 +323,7 @@ import { withDesignWorkspaceMutation } from "../design/document-write-lock";
 import { initializeWorkspaceDesign } from "../git/design-mode";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { reconcileGithubRepository } from "../git/github-repository";
+import { answerGithubHttpsOffer } from "../git/github-https-fallback";
 import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
 import { unfenceDesignDirectory } from "../design/workspace-lock";
 
@@ -374,6 +375,7 @@ import {
   WINDOW_MAX_ROWS,
   windowChatMessagesPage,
   windowOlderChatMessages,
+  listChatPromptIndex,
   upsertChatMessagesBulk,
   searchMessages,
   clearChatMessages,
@@ -747,6 +749,22 @@ const LIFECYCLE_GATED_WORKSPACE_OPS = new Set<string>([
   "workspace.continueOnNewBranch",
   "workspace.proposeBranchName",
   "detach.start",
+]);
+
+/** Serialized ops that only touch their own worktree's index and files. They
+ * skip the repository lane, so they never wait for a push, fetch or commit in
+ * another workspace of the same repository. */
+const WORKTREE_ONLY_GIT_MUTATION_OPS = new Set<string>([
+  "design.stage",
+  "design.unstage",
+  "git.stage",
+  "git.unstage",
+  "git.discard",
+  "git.clean",
+  "git.restore",
+  "git.stageHunk",
+  "git.unstageHunk",
+  "git.discardHunk",
 ]);
 
 /** Zeros-owned operations that mutate a worktree's Git index or refs. Code and
@@ -1187,6 +1205,7 @@ const REMOTE_READABLE = new Set<string>([
   // Transcripts
   "messages.window",
   "messages.windowOlder",
+  "messages.prompts",
   "messages.search",
   // Files. `file.ignored` is deliberately NOT here — see its handler.
   "file.tree",
@@ -2714,8 +2733,14 @@ export class WorkspaceService {
         lifecycleMutationWorkspaceId,
         remote,
       );
-      return withWorkspaceGitMutation(workspacePath, () =>
-        this.handle(op, params, { ...opts, gitMutationAdmitted: true }),
+      return withWorkspaceGitMutation(
+        workspacePath,
+        () => this.handle(op, params, { ...opts, gitMutationAdmitted: true }),
+        {
+          scope: WORKTREE_ONLY_GIT_MUTATION_OPS.has(op)
+            ? "worktree"
+            : "repository",
+        },
       );
     }
     if (!opts.designDirectoryResolved && DESIGN_DOCUMENT_MUTATIONS.has(op)) {
@@ -4305,6 +4330,9 @@ export class WorkspaceService {
             : messages,
         };
       }
+      // The checkpoint rail's index of every prompt (id, time, opening text).
+      case "messages.prompts":
+        return { prompts: listChatPromptIndex(reqStr(params, "chatId")) };
       // Import legacy transcripts into the engine so the web sees a chat's full
       // history. The user's
       // own data; idempotent (upsert by msg_id). The messages.import op is
@@ -4869,9 +4897,10 @@ export class WorkspaceService {
       case "git.pull":
         return pull({
           workspaceId: reqStr(params, "workspaceId"),
-          strategy: (optStr(params, "strategy") ?? "rebase") as
+          strategy: optStr(params, "strategy") as
             | "rebase"
-            | "merge",
+            | "merge"
+            | undefined,
           autoStash: optBool(params, "autoStash") ?? false,
           remote: optStr(params, "remote"),
         });
@@ -4881,6 +4910,19 @@ export class WorkspaceService {
           ontoBranch: reqStr(params, "ontoBranch"),
           autoStash: optBool(params, "autoStash") ?? false,
         });
+      case "git.githubHttps": {
+        // Local only: deliberately absent from every remote allowlist.
+        const choice = reqStr(params, "choice");
+        if (choice !== "https" && choice !== "not-now") {
+          throw new GitError({ code: "VALIDATION_FAILED", message: "choice must be https or not-now" });
+        }
+        answerGithubHttpsOffer(
+          reqStr(params, "offerId"),
+          choice,
+          this.resolveReadCwd(reqStr(params, "workspaceId"), false),
+        );
+        return { ok: true };
+      }
       case "git.fetch":
         return fetch({
           workspaceId: reqStr(params, "workspaceId"),
@@ -5614,7 +5656,6 @@ export class WorkspaceService {
         return proposeBranchRename({
           workspaceId: reqStr(params, "workspaceId"),
           prompt: reqStr(params, "prompt"),
-          force: optBool(params, "force") ?? false,
         });
       // GitHub: list PRs (DB-free, but routed here so ALL PR ops live on the
       // bridge; auth ops stay in Electron main). Remote discovery is bound to

@@ -8,6 +8,7 @@ import { MENU_SURFACE_RADIUS } from "@/renderer/shared/ui/menu-surface";
 import { useNativeSurfaceOverlayIntent } from "@/renderer/shared/ui/native-surface-overlay";
 
 import { popoverBoundaryProps } from "@/renderer/shared/ui/popover-boundary";
+import { isDialogSubmitKey } from "./dialog-submit-key";
 function Dialog({
   onOpenChange,
   ...props
@@ -99,6 +100,11 @@ const DialogContent = React.forwardRef<
      *  for transient surfaces like the command palette, where click-away IS the
      *  expected close. */
     dismissable?: boolean;
+    /** Runs the dialog's main action on ⌘↩ / Ctrl-Enter from anywhere in the
+     *  dialog, after focused descendants have had the chance to handle it. */
+    onSubmitShortcut?: () => void;
+    /** Mirrors the main button's disabled state: ⌘↩ does nothing. */
+    submitDisabled?: boolean;
   }
 >(
   (
@@ -113,6 +119,8 @@ const DialogContent = React.forwardRef<
       onInteractOutside,
       onKeyDown,
       onEscapeKeyDown,
+      onSubmitShortcut,
+      submitDisabled = false,
       ...props
     },
     ref,
@@ -140,7 +148,14 @@ const DialogContent = React.forwardRef<
             // Bubble after focused descendants have had the chance to consume
             // Escape (comboboxes, editors, and other nested interaction state).
             onKeyDown?.(event);
-            if (event.defaultPrevented || event.key !== "Escape") return;
+            if (event.defaultPrevented) return;
+            if (onSubmitShortcut && isDialogSubmitKey(event)) {
+              if (submitDisabled) return;
+              event.preventDefault();
+              onSubmitShortcut();
+              return;
+            }
+            if (event.key !== "Escape") return;
 
             const nativeEvent = event.nativeEvent;
             if (radixEscapeEvents.current.has(nativeEvent)) return;

@@ -26,8 +26,9 @@ import { registerShellTabsActions } from "../shell-tabs-actions";
 const showTabNumber = vi.fn((digit: number) => digit <= 3);
 
 class Target {
-  constructor(readonly overlay = false, readonly composer = false) {}
+  constructor(readonly overlay = false, readonly composer = false, readonly terminal = false) {}
   closest(selector: string) {
+    if (this.terminal && selector === ".xterm") return this;
     return (this.composer ? selector.includes(".composer-pm") : this.overlay) ? this : null;
   }
 }
@@ -171,7 +172,9 @@ describe("arrow shortcut ownership", () => {
   ])("assigns Command%s+%s to one surface", (code, altKey, kind, direction) => {
     const event = { key: code, code, altKey, metaKey: true, ctrlKey: false, shiftKey: false, isComposing: false };
     expect(resolveNavigationShortcut(event)).toEqual({ kind, direction });
-    if (kind !== "message") expect(resolveNavigationShortcut({ ...event, shiftKey: true })).toBeNull();
+    if (kind !== "message" && kind !== "parent-session") {
+      expect(resolveNavigationShortcut({ ...event, shiftKey: true })).toBeNull();
+    }
     expect(resolveNavigationShortcut({ ...event, isComposing: true })).toBeNull();
   });
 
@@ -182,6 +185,32 @@ describe("arrow shortcut ownership", () => {
     expect(resolveNavigationShortcut({ ...event, ctrlKey: true })).toBeNull();
     expect(resolveNavigationShortcut({ ...event, metaKey: false, ctrlKey: true })).toBeNull();
     expect(resolveNavigationShortcut({ ...event, isComposing: true })).toBeNull();
+  });
+
+  it.each([["BracketLeft", "{", -1], ["BracketRight", "}", 1]] as const)(
+    "switches chat tabs with Shift+Command+%s, from the composer too, but not from a terminal",
+    (code, shifted, direction) => {
+      const event = { key: shifted, code, altKey: false, metaKey: true, ctrlKey: false, shiftKey: true, isComposing: false };
+      expect(resolveNavigationShortcut(event)).toEqual({ kind: "chat-tab", direction });
+      expect(resolveNavigationShortcut({ ...event, altKey: true })).toBeNull();
+      expect(resolveNavigationShortcut({ ...event, ctrlKey: true })).toBeNull();
+      expect(resolveNavigationShortcut({ ...event, metaKey: false })).toBeNull();
+      expect(resolveNavigationShortcut({ ...event, metaKey: false, ctrlKey: true })).toBeNull();
+      expect(resolveNavigationShortcut({ ...event, isComposing: true })).toBeNull();
+      expect(navigationShortcutBlocked(key(code, { key: shifted, shiftKey: true }, new Target(false, true)))).toBe(false);
+      expect(navigationShortcutBlocked(key(code, { key: shifted, shiftKey: true }))).toBe(false);
+      expect(navigationShortcutBlocked(key(code, { key: shifted, shiftKey: true }, new Target(false, false, true)))).toBe(true);
+      // Command+[/] (parent sessions) keeps working from a terminal.
+      expect(navigationShortcutBlocked(key(code, {}, new Target(false, false, true)))).toBe(false);
+    },
+  );
+
+  it("leaves Control+Tab to the workspace tab strip", () => {
+    for (const shiftKey of [false, true]) {
+      expect(resolveNavigationShortcut({
+        key: "Tab", code: "Tab", altKey: false, metaKey: false, ctrlKey: true, shiftKey, isComposing: false,
+      })).toBeNull();
+    }
   });
 
   it.each(["ArrowUp", "ArrowDown"])("leaves Shift+Command+%s to text selection in the composer", (code) => {

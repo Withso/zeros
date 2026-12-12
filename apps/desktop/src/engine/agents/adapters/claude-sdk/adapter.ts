@@ -4,7 +4,7 @@ import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/s
 
 import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitApproval } from "@zeros/protocol/agent-events";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
-import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
+import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
 import { TurnUsageLedger } from "../shared/turn-usage";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
@@ -90,7 +90,6 @@ import { isClaudeParentProgress } from "../claude/event-feedback";
 
 import type {
   AdvertisedModel,
-  AvailableCommand,
 } from "@zeros/protocol/agent-events";
 import type { AccountDetails } from "@zeros/protocol/messages";
 import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
@@ -2688,7 +2687,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       sessionId: state.zerosSessionId,
       update: {
         sessionUpdate: "available_commands_update",
-        availableCommands: mapSlashCommands(cmds, state.skillNames),
+        availableCommands: claudeAvailableCommands(cmds, state.skillNames),
       } as never,
     });
   }
@@ -4918,32 +4917,6 @@ function loadResponseWithModes(
     },
     ...(resumedFresh ? { resumedFresh: true } : {}),
   } as never as LoadSessionResponse;
-}
-
-/** SDK SlashCommand → Zeros AvailableCommand. `argumentHint` (always a
- *  string, often "") becomes input.hint only when non-empty, which drives
- *  the picker's "takes input" tag. Aliases are dropped — the user picks the
- *  canonical name. */
-function mapSlashCommands(
-  cmds: SlashCommand[],
-  skillNames?: ReadonlySet<string>,
-): AvailableCommand[] {
-  const out: AvailableCommand[] = [];
-  for (const c of cmds) {
-    if (!c || typeof c.name !== "string" || !c.name) continue;
-    const cmd: AvailableCommand = {
-      name: c.name,
-      description: typeof c.description === "string" ? c.description : "",
-      // The SDK merges skills + commands into one list. Use the skill-name
-      // subset from init or reloadSkills to classify entries.
-      kind: skillNames?.has(c.name) ? "skill" : "command",
-    };
-    const hint =
-      typeof c.argumentHint === "string" ? c.argumentHint.trim() : "";
-    if (hint) cmd.input = { hint };
-    out.push(cmd);
-  }
-  return out;
 }
 
 /** Parse the ZEROS_ADDITIONAL_DIRS env value (a JSON array of absolute paths

@@ -1,5 +1,6 @@
 import {
   LOCAL_COMMANDS,
+  LOCAL_WORKSPACE_STATUSES,
   LOCAL_MAX_MESSAGE_CHARS,
   LocalOrchestrationError,
   parseLocalCall,
@@ -32,6 +33,7 @@ const options = {
   "--repo": ["REPO", "Added repo ID or path; current selects your repo on create."],
   "--base": ["REF", "Worktree base branch or commit (default: your branch in your repo; the repo's default base elsewhere)."],
   "--name": ["NAME", "New workspace name."],
+  "--status": [LOCAL_WORKSPACE_STATUSES.join("|"), "Workspace status, as in the sidebar's Set status menu."],
   "--workspace": ["WORKSPACE", "Workspace ID or link; folder:<projectId> is a main/plain folder."],
   "--message": ["TEXT", "Message text, preserved verbatim."],
   "--message-file": ["PATH", "Read the message from a UTF-8 file, or - for stdin (CLI only)."],
@@ -44,7 +46,7 @@ const options = {
   "--last": ["", "Read the latest turn's final answer."],
   "--after": ["CURSOR", "Read the next transcript page after the returned cursor."],
   "--include-tools": ["", "Include tool calls and outputs in the full transcript."],
-  "--limit": ["N", "Transcript page size, 1–100."],
+  "--limit": ["N", "Transcript page size or search results, 1–100."],
   "--events": ["EVENTS", "Comma-separated done,question,permission (default: all three)."],
   "--steer": ["", "Deliver only to a running turn; never start a new turn."],
   "--new-turn": ["", "Start only when idle; never steer a running turn."],
@@ -77,7 +79,11 @@ const commands: Record<LocalCommand, CommandHelp> = {
   "workspace.list": { usage: "workspace list [--repo R]", description: "List visible Local workspaces.", flags: ["--repo"] },
   "workspace.status": { usage: "workspace status <workspace>", description: "Show workspace identity and setup readiness.", flags: [], operand: "workspace" },
   "workspace.create": { usage: "workspace create --repo <R|current> [options]", description: "Create a worktree, optionally with a chat and initial message.", flags: ["--repo", "--base", "--name", ...chatOptions, ...messageOptions] },
+  "workspace.rename": { usage: "workspace rename <workspace> --name NAME", description: "Rename a visible workspace in the sidebar. Its branch stays the same.", flags: ["--name"], operand: "workspace" },
+  "workspace.set-status": { usage: "workspace set-status <workspace> --status STATUS", description: "Set a visible workspace's status: backlog, in-progress, in-review, done or cancelled.", flags: ["--status"], operand: "workspace" },
+  "workspace.archive": { usage: "workspace archive <workspace>", description: "Archive another visible workspace. Its branch and changes are kept; the user can restore it.", flags: [], operand: "workspace" },
   "chat.list": { usage: "chat list [--workspace W] [--tree]", description: "List visible chat tabs, or the caller's family tree.", flags: ["--workspace", "--tree"] },
+  "chat.search": { usage: "chat search <query> [--workspace W] [--limit N]", description: "Search visible chats' messages; one result per chat with a snippet.", flags: ["--workspace", "--limit"], operand: "query", max: Infinity },
   "chat.create": { usage: "chat create [options] (--message TEXT | --message-file PATH)", description: "Start an ordinary chat tab; settings and workspace default to yours.", flags: ["--workspace", ...chatOptions, ...messageOptions] },
   "chat.status": { usage: "chat status <chat>", description: "Show live turn state and pending cards.", flags: [], operand: "chat" },
   "chat.wait": { usage: "chat wait <chat>... [options]", description: "Wait for turn activity without cancelling on timeout. Pin --turn when needed.", flags: ["--turn", "--any", "--until", "--timeout"], operand: "chat", max: Infinity },
@@ -182,13 +188,16 @@ export function parseLocalCliArgs(argv: readonly string[]): ParsedLocalCliArgs {
     usage(name.replace(".", " ") + " requires --message or --message-file.");
   }
   if (command === "workspace.create" && !flags.has("--repo")) usage("workspace create requires --repo <R|current>.");
+  if (command === "workspace.rename" && !flags.has("--name")) usage("workspace rename requires --name NAME.");
+  if (command === "workspace.set-status" && !flags.has("--status")) usage("workspace set-status requires --status STATUS.");
 
   const args: Record<string, unknown> = {};
-  if (spec.operand && words.length && command !== "chat.wait") args[spec.operand] = words[0];
+  if (command === "chat.search") args.query = words.join(" ");
+  else if (spec.operand && words.length && command !== "chat.wait") args[spec.operand] = words[0];
   const copy = (target: Record<string, unknown>, flag: Option, key: string) => {
     if (flags.has(flag)) target[key] = flags.get(flag);
   };
-  for (const key of ["repo", "base", "name", "workspace", "tree", "after", "limit", "events", "option", "text", "deny"] as const) copy(args, ("--" + key) as Option, key);
+  for (const key of ["repo", "base", "name", "status", "workspace", "tree", "after", "limit", "events", "option", "text", "deny"] as const) copy(args, ("--" + key) as Option, key);
   copy(args, "--include-tools", "includeTools");
   if (command === "chat.create" || command === "workspace.create" || command === "message.send") {
     const chat: Record<string, unknown> = command === "workspace.create" ? {} : args;

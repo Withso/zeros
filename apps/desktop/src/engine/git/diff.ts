@@ -214,7 +214,7 @@ function bucketPorcelain(entries: PorcelainEntry[]): {
 /** Filter the legacy in-tree `.zeros/` seed (pre-relocation worktrees only;
  *  the crash-recovery seed now lives in app-data) from the untracked list —
  *  it's an implementation detail, not user content. */
-function isInternal(p: string): boolean {
+export function isInternal(p: string): boolean {
   return p === ".zeros" || p.startsWith(".zeros/");
 }
 
@@ -1099,7 +1099,7 @@ function parseNumstatFiles(out: string): NumstatFile[] {
   return files;
 }
 
-async function diffFileSummary(
+export async function diffFileSummary(
   worktreePath: string,
   rangeArgs: readonly string[],
   filePaths: string[] = [],
@@ -1359,6 +1359,14 @@ async function forkPoint(
     }
   }
   return floor && floor !== head ? floor : null;
+}
+
+/** What the Changes view's All comparison diffs the working tree against:
+ * the fork point, or HEAD (or the empty tree) when the branch added nothing. */
+export async function allChangesFloor(ws: Workspace): Promise<string> {
+  const { remote } = resolveRepoGit(ws.repoRoot, ws);
+  return (await worktreeFloor(ws.path, await workspaceForkPoint(ws, ws.baseBranch, remote))) ??
+    (await headOrEmptyTree(ws.path));
 }
 
 function workspaceForkPoint(workspace: Workspace, base: string, remote: string, observed?: Pick<LocalStatus, "head" | "branch">): Promise<string | null | undefined> {

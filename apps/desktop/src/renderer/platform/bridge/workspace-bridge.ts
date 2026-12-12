@@ -875,6 +875,27 @@ function messageWindowSnapshot(bridge: RuntimeClient, chatId: string, r: Message
   return { messages: r?.messages ?? [], source, ...(historyState ? { historyState } : {}), ...(turnOpening ? { turnOpening } : {}) };
 }
 
+export interface ChatPromptIndexEntry {
+  msgId: string;
+  text: string;
+  createdAt: number;
+}
+
+/** Every prompt of a chat, oldest-first, as id, time and opening text. Rows
+ *  that do not have this shape are dropped. */
+export async function bridgeMessagePrompts(
+  bridge: RuntimeClient,
+  chatId: string,
+): Promise<ChatPromptIndexEntry[]> {
+  const r = (await workspaceOp(bridge, "messages.prompts", { chatId })) as { prompts?: unknown } | null;
+  if (!Array.isArray(r?.prompts)) throw new Error("Could not read the chat's prompts");
+  return r.prompts.filter((row): row is ChatPromptIndexEntry => {
+    const entry = row as Partial<ChatPromptIndexEntry> | null;
+    return typeof entry?.msgId === "string" && entry.msgId.length > 0 &&
+      typeof entry.text === "string" && Number.isFinite(entry.createdAt);
+  });
+}
+
 export async function bridgeMessageWindowSnapshot(
   bridge: RuntimeClient,
   chatId: string,
@@ -1397,11 +1418,20 @@ export async function bridgeGitPush(
   )) as { remoteRef: string; ahead: number; behind: number };
 }
 
+/** Local only: answer the engine's offer to use HTTPS for a repository whose
+ * GitHub SSH connection was blocked. */
+export async function bridgeGitGithubHttps(
+  bridge: RuntimeClient,
+  args: { workspaceId: string; offerId: string; choice: "https" | "not-now" },
+): Promise<void> {
+  await workspaceOp(bridge, "git.githubHttps", { ...args });
+}
+
 export async function bridgeGitPull(
   bridge: RuntimeClient,
   args: {
     workspaceId: string;
-    strategy: "rebase" | "merge";
+    strategy?: "rebase" | "merge";
     autoStash?: boolean;
     remote?: string;
   },
@@ -1497,12 +1527,13 @@ export async function bridgeGitCreateBranchFrom(
 /** Only the engine knows the retained branch prefix; an older engine's ok-only reply leaves the caller's optimistic guess. */
 export async function bridgeGitRenameBranch(
   bridge: RuntimeClient,
-  args: { workspaceId: string; newName: string; expectedBranch?: string },
+  args: { workspaceId: string; newName: string; expectedBranch?: string; unpublishedOnly?: true },
 ): Promise<string | null> {
   const result = (await workspaceOp(bridge, "git.renameBranch", {
     workspaceId: args.workspaceId,
     newName: args.newName,
     expectedBranch: args.expectedBranch,
+    ...(args.unpublishedOnly ? { unpublishedOnly: true } : {}),
   })) as { branch?: unknown } | null;
   return typeof result?.branch === "string" ? result.branch : null;
 }
@@ -2359,21 +2390,23 @@ export async function bridgeWorkspaceRunLog(
   })) as { log: string; truncated: boolean };
 }
 
+/** Why the engine kept a workspace's branch name. */
+export type ProposeBranchNameSkip =
+  | "already-renamed"
+  | "no-keywords"
+  | "validation-failed"
+  | "not-placeholder"
+  | "published"
+  | "taken";
+
+/** Names a Local workspace's numbered, unpushed branch after its first prompt; the engine refuses any other branch. */
 export async function bridgeWorkspaceProposeBranchName(
   bridge: RuntimeClient,
-  args: { workspaceId: string; prompt: string; force?: boolean },
-): Promise<{
-  renamed: boolean;
-  branch: string;
-  reason?: "already-renamed" | "no-keywords" | "validation-failed";
-}> {
+  args: { workspaceId: string; prompt: string },
+): Promise<{ renamed: boolean; branch: string; reason?: ProposeBranchNameSkip }> {
   return (await workspaceOp(bridge, "workspace.proposeBranchName", {
     ...args,
-  })) as {
-    renamed: boolean;
-    branch: string;
-    reason?: "already-renamed" | "no-keywords" | "validation-failed";
-  };
+  })) as { renamed: boolean; branch: string; reason?: ProposeBranchNameSkip };
 }
 
 export async function bridgeDetachStart(

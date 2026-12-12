@@ -243,6 +243,10 @@ const commandTable: Record<string, CommandHandler> = {
     "browser:frame-continue-certificate",
     0,
   ),
+  "browser:frame-permission-answer": notImpl(
+    "browser:frame-permission-answer",
+    0,
+  ),
   browser_ui_preferences_update: notImpl("browser_ui_preferences_update", 0),
 
   // ── Agent control: rollout, app approvals and computer use ─

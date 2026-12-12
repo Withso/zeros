@@ -63,6 +63,7 @@ import {
   useStickyTabStrip,
 } from "../use-sticky-tab-strip";
 import { useWorkspaceChangeCount } from "./tabs/changes-tab";
+import { freshWorkspaceChangesSwitchTarget } from "./fresh-workspace";
 import { useGitRefreshKey } from "../use-git-refresh-key";
 import { WorkbenchNewTabMenu } from "./new-tab-menu";
 import {
@@ -118,6 +119,10 @@ export function WorkbenchTabStrip({
   // (and refresh bus) the default Changes list reads, so the two always agree.
   const refreshKey = useGitRefreshKey(folderKey, workspaceId);
   const changeCount = useWorkspaceChangeCount(refreshKey);
+  React.useEffect(() => {
+    const id = freshWorkspaceChangesSwitchTarget({ scope, tabs, activeId, changeCount });
+    if (id) dispatch({ type: "ACTIVATE_WORKBENCH_TAB", id, scope });
+  }, [scope, tabs, activeId, changeCount, dispatch]);
   const dirtyEditors = useWorkbenchDirtyEditorIds();
   const { workspace } = useActiveWorkspace();
   const gitRoot = workspace && isLocalMainWorkspace(workspace) ? workspace.repoRoot : workspace?.path;
@@ -352,6 +357,12 @@ function TabPill({
         onActivate();
       }}
       onClick={onActivate}
+      // Middle click closes only where the ✕ is offered (not on fixed tabs, or
+      // while Stop replaces it on an agent-driven browser).
+      onAuxClick={(e) => {
+        if (e.button !== 1 || !canClose || browserWorking) return;
+        onClose(e, browserActivity?.browserSessionId);
+      }}
       onKeyDown={(e) => {
         if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
