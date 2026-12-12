@@ -459,20 +459,22 @@ export async function moveStoredMcpServerToCloud(
   });
   const uploaded = await cloud.save({ organizationId: input.organizationId, serverId: input.serverId, ...material });
   let credentials = false;
+  let result: McpStoredDeleteResult;
   try {
-    const result = await vault.exclusive(MCP_SETTINGS_LOCK, async () => {
+    result = await vault.exclusive(MCP_SETTINGS_LOCK, async () => {
       if (!mcpLocalStoreActive()) throw changed();
       // A save during the upload, even of a secret alone, means Zeros got stale values.
       const outcome = deleteStored({ layer: "user", previous: input.previous }, version);
       credentials = outcome.credentials;
       return outcome.result;
     });
-    store.afterWrite?.({ credentials });
-    return { ...result, extension: uploaded };
   } catch (error) {
     const rolledBack = await cloud.remove({ organizationId: input.organizationId, serverId: uploaded.id, expectedRevision: uploaded.revision })
       .then(() => true, () => false);
     if (!rolledBack) throw new Error("This server is now in Zeros and still on this computer. Remove one of them.");
     throw error;
   }
+  // Outside the rollback: the removal here has committed, so the Zeros copy is now the only one.
+  store.afterWrite?.({ credentials });
+  return { ...result, extension: uploaded };
 }

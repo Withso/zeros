@@ -442,6 +442,14 @@ describe("moving a This computer server to Zeros with the local store active", (
     expect(getMcpServer(FILES_ID)).not.toBeNull();
   });
 
+  it("keeps the Zeros copy once the server here is removed, even if the reload after it fails", async () => {
+    const { calls, upload } = cloud();
+    await expect(moveStoredMcpServerToCloud({ previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID },
+      store({ cloud: upload, afterWrite: () => { throw new Error("reload failed"); } }))).rejects.toThrow("reload failed");
+    expect(getMcpServer(FILES_ID)).toBeNull();
+    expect(calls.remove).toEqual([]);
+  });
+
   it("says both copies remain when the Zeros copy can’t be taken back out", async () => {
     const previous = entry("files");
     const { upload } = cloud({
