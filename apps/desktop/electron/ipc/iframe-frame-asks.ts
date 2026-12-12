@@ -22,7 +22,7 @@ import { emitEvent } from "./events";
 import { browserTabFrameName } from "./iframe-picker";
 import { setCommand } from "./router";
 import { isOwnedMainRendererFrame } from "../preview-frame-ipc-authority";
-import { FrameCrashWatch } from "../browser/frame-crashes";
+import { FrameCrashWatch, type ObservedBrowserFrame } from "../browser/frame-crashes";
 import {
   FramePermissionAsks,
   classifyFramePermission,
@@ -127,23 +127,33 @@ export function attachIframeFrameAsks(
     if (poll) clearInterval(poll);
     poll = null;
   };
+  // Every child of the main frame, including Browser frames whose renderer
+  // process died (frame-crashes.ts): those only keep their frame tree id.
+  const observeFrames = (): ObservedBrowserFrame[] =>
+    safely(() => {
+      const mainFrame = contents.mainFrame;
+      return mainFrame.frames.flatMap((frame): ObservedBrowserFrame[] =>
+        safely((): ObservedBrowserFrame[] => {
+          const id = frame.frameTreeNodeId;
+          if (safely(() => frame.isDestroyed(), true)) return [{ id, frameName: null, state: "gone" }];
+          const frameName = browserTabFrameName(frame, mainFrame);
+          if (!frameName) return [];
+          return [{ id, frameName, state: httpOrigin(frame.url) ? "web" : "other" }];
+        }, []),
+      );
+    }, []);
   const tick = () => {
     if (win.isDestroyed()) {
       stopPolling();
       return;
     }
-    const frames = browserFrames();
-    const observed = frames.flatMap(({ frame, frameName }) =>
-      safely(() => {
-        if (!httpOrigin(frame.url)) return [];
-        return [{ id: frame.frameTreeNodeId, frameName, osProcessId: frame.osProcessId }];
-      }, []),
-    );
-    for (const frameName of crashes.observe(observed)) {
+    for (const frameName of crashes.observe(observeFrames())) {
       emitEvent("browser-frame-crashed", { frameName });
     }
     if (asks.pendingCount > 0) asks.framesChanged(framesShowing);
-    if (frames.length === 0 && asks.pendingCount === 0) stopPolling();
+    // A crashed frame that is still in its tab keeps the poll going until it
+    // is reported, reloaded or closed.
+    if (crashes.size === 0 && asks.pendingCount === 0) stopPolling();
   };
   const startPolling = () => {
     if (poll || win.isDestroyed()) return;
@@ -158,8 +168,11 @@ export function attachIframeFrameAsks(
       const origin = httpOrigin(url);
       if (origin) asks.pageLoaded(origin);
       const frame = safely(() => webFrameMain.fromId(frameProcessId, frameRoutingId), undefined);
-      if (frame && safely(() => browserTabFrameName(frame, contents.mainFrame), null)) {
-        crashes.committed(frame.frameTreeNodeId);
+      const frameName = frame
+        ? safely(() => browserTabFrameName(frame, contents.mainFrame), null)
+        : null;
+      if (frame && frameName) {
+        crashes.committed(frame.frameTreeNodeId, frameName, origin !== null);
       }
       if (asks.pendingCount > 0) asks.framesChanged(framesShowing);
       startPolling();

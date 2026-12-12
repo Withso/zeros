@@ -102,10 +102,10 @@ describe("decideFramePopupSource", () => {
 });
 
 describe("FrameCrashWatch", () => {
-  const live = { id: 7, frameName: "zeros-browser-a", osProcessId: 4242 };
-  const dead = { ...live, osProcessId: 0 };
+  const live = { id: 7, frameName: "zeros-browser-a", state: "web" as const };
+  const dead = { id: 7, frameName: null, state: "gone" as const };
 
-  it("reports a frame whose process is gone on two polls in a row, once", () => {
+  it("reports a web page's frame that stays gone on two polls, once", () => {
     const watch = new FrameCrashWatch();
     expect(watch.observe([live])).toEqual([]);
     expect(watch.observe([dead])).toEqual([]);
@@ -113,22 +113,28 @@ describe("FrameCrashWatch", () => {
     expect(watch.observe([dead])).toEqual([]);
   });
 
-  it("ignores a single missing process (a page in between)", () => {
+  it("knows a frame from its last committed page when it dies before a poll", () => {
     const watch = new FrameCrashWatch();
-    expect(watch.observe([dead])).toEqual([]);
-    expect(watch.observe([live])).toEqual([]);
-    expect(watch.observe([dead])).toEqual([]);
-    expect(watch.observe([live])).toEqual([]);
-  });
-
-  it("stays reported when another tab relaunches the process, until the page loads", () => {
-    const watch = new FrameCrashWatch();
+    watch.committed(7, "zeros-browser-a", true);
     watch.observe([dead]);
     expect(watch.observe([dead])).toEqual(["zeros-browser-a"]);
-    expect(watch.observe([live])).toEqual([]);
+  });
+
+  it("ignores gone frames it never saw as a Browser frame's web page", () => {
+    const watch = new FrameCrashWatch();
     expect(watch.observe([dead])).toEqual([]);
     expect(watch.observe([dead])).toEqual([]);
-    watch.committed(live.id);
+    const blank = { id: 8, frameName: "zeros-browser-b", state: "other" as const };
+    watch.observe([blank]);
+    watch.observe([{ ...dead, id: 8 }]);
+    expect(watch.observe([{ ...dead, id: 8 }])).toEqual([]);
+  });
+
+  it("reports again after the frame came back and died again", () => {
+    const watch = new FrameCrashWatch();
+    watch.observe([live]);
+    watch.observe([dead]);
+    expect(watch.observe([dead])).toEqual(["zeros-browser-a"]);
     expect(watch.observe([live])).toEqual([]);
     watch.observe([dead]);
     expect(watch.observe([dead])).toEqual(["zeros-browser-a"]);
@@ -136,9 +142,10 @@ describe("FrameCrashWatch", () => {
 
   it("forgets closed tabs and keeps others apart", () => {
     const watch = new FrameCrashWatch();
-    const other = { id: 9, frameName: "zeros-browser-b", osProcessId: 0 };
+    const other = { id: 9, frameName: "zeros-browser-b", state: "web" as const };
     watch.observe([live, other]);
-    expect(watch.observe([live, other])).toEqual(["zeros-browser-b"]);
+    watch.observe([live, { ...dead, id: 9 }]);
+    expect(watch.observe([live, { ...dead, id: 9 }])).toEqual(["zeros-browser-b"]);
     watch.observe([live]);
     expect(watch.size).toBe(1);
   });

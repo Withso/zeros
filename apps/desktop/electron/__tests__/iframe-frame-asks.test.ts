@@ -4,13 +4,14 @@ const commands = vi.hoisted(
   () => new Map<string, (args: Record<string, unknown>, event: unknown) => unknown>(),
 );
 const emitted = vi.hoisted(() => [] as Array<{ name: string; payload: any }>);
+const navigated = vi.hoisted(() => ({ frame: undefined as unknown }));
 
 vi.mock("electron", () => ({
   systemPreferences: {
     getMediaAccessStatus: vi.fn(() => "granted"),
     askForMediaAccess: vi.fn(async () => true),
   },
-  webFrameMain: { fromId: vi.fn(() => undefined) },
+  webFrameMain: { fromId: vi.fn(() => navigated.frame) },
 }));
 vi.mock("../ipc/router", () => ({
   setCommand: (name: string, handler: (args: Record<string, unknown>, event: unknown) => unknown) => {
@@ -37,6 +38,7 @@ interface FakeFrame {
   parent: FakeFrame | null;
   frames: FakeFrame[];
   framesInSubtree: FakeFrame[];
+  isDestroyed: () => boolean;
 }
 
 let nextId = 1;
@@ -50,6 +52,7 @@ function frame(name: string, url: string, parent: FakeFrame | null): FakeFrame {
     parent,
     frames: [],
     framesInSubtree: [],
+    isDestroyed: () => false,
   };
   created.framesInSubtree = [created];
   if (parent) {
@@ -59,6 +62,19 @@ function frame(name: string, url: string, parent: FakeFrame | null): FakeFrame {
     }
   }
   return created;
+}
+
+/** What Electron 45 does to every frame of a renderer process that died: the
+ * WebFrameMain stays in its parent's `frames`, keeps its `frameTreeNodeId`,
+ * reports `isDestroyed()`, and throws on every other read. */
+function disposeLikeElectron(target: FakeFrame): void {
+  const gone = () => {
+    throw new Error("Render frame was disposed before WebFrameMain could be accessed");
+  };
+  for (const key of ["name", "url", "origin", "osProcessId", "parent", "frames", "framesInSubtree"]) {
+    Object.defineProperty(target, key, { get: gone, configurable: true });
+  }
+  target.isDestroyed = () => true;
 }
 
 const APP_URL = "file:///Applications/Zeros.app/Contents/Resources/app.asar/dist/index.html";
@@ -93,6 +109,7 @@ function setup() {
     navigate: (target: FakeFrame, url: string) => {
       target.url = url;
       target.origin = new URL(url).origin;
+      navigated.frame = target;
       listeners.get("did-frame-navigate")?.({}, url, 200, "OK", false, 1, 1);
     },
     close: () => {
@@ -256,13 +273,44 @@ describe("Browser preview frame popups", () => {
 });
 
 describe("Browser preview frame crashes", () => {
-  it("reports a preview frame whose process died, not other frames", () => {
+  it("reports a preview frame whose renderer process died, as Electron shows it", () => {
+    const { preview, navigate } = setup();
+    navigate(preview, "https://staging.acme.dev/");
+    vi.advanceTimersByTime(2_000);
+    disposeLikeElectron(preview);
+    vi.advanceTimersByTime(4_000);
+    expect(emitted.filter((event) => event.name === "browser-frame-crashed")).toEqual([
+      { name: "browser-frame-crashed", payload: { frameName: "zeros-browser-tab-1" } },
+    ]);
+    vi.advanceTimersByTime(10_000);
+    expect(emitted.filter((event) => event.name === "browser-frame-crashed")).toHaveLength(1);
+  });
+
+  it("reports a crash that comes before the first poll", () => {
+    const { preview, navigate } = setup();
+    navigate(preview, "https://staging.acme.dev/");
+    disposeLikeElectron(preview);
+    vi.advanceTimersByTime(4_000);
+    expect(emitted.filter((event) => event.name === "browser-frame-crashed")).toHaveLength(1);
+  });
+
+  it("says nothing when the whole window's renderer died", () => {
+    const { preview, mainFrame, navigate } = setup();
+    navigate(preview, "https://staging.acme.dev/");
+    vi.advanceTimersByTime(2_000);
+    disposeLikeElectron(preview);
+    disposeLikeElectron(mainFrame);
+    vi.advanceTimersByTime(6_000);
+    expect(emitted.filter((event) => event.name === "browser-frame-crashed")).toEqual([]);
+  });
+
+  it("reports only Browser frames, not the app's own frames", () => {
     const { preview, design, navigate } = setup();
     navigate(preview, "http://localhost:5173/");
-    design.osProcessId = 0;
-    vi.advanceTimersByTime(4_000);
+    disposeLikeElectron(design);
+    vi.advanceTimersByTime(6_000);
     expect(emitted.filter((event) => event.name === "browser-frame-crashed")).toEqual([]);
-    preview.osProcessId = 0;
+    disposeLikeElectron(preview);
     vi.advanceTimersByTime(2_000);
     expect(emitted.filter((event) => event.name === "browser-frame-crashed")).toEqual([]);
     vi.advanceTimersByTime(2_000);
