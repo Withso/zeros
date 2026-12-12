@@ -703,14 +703,13 @@ function properties(parent, block) {
 
 function progress(parent, block) {
   const { section } = card(parent, block.title);
-  const top = Math.max(...block.items.map(item => item.max ?? item.value), 1);
   for (const item of block.items) {
     const row = element(section, "div", undefined, "meter");
     row.dataset.tone = item.tone ?? "accent";
     element(row, "span", item.label);
     element(row, "b", format(item.value) + (item.max ? " / " + format(item.max) : ""));
     const track = element(row, "i");
-    track.style.setProperty("--fill", Math.min(100, item.value / (item.max ?? top) * 100) + "%");
+    track.style.setProperty("--fill", Math.min(100, item.value / (item.max ?? 100) * 100) + "%");
     track.setAttribute("role", "img");
     track.setAttribute("aria-label", item.label + " " + format(item.value));
   }
