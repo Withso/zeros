@@ -871,6 +871,36 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
   }
   check("review: a refused GitHub connection names its condition and opens GitHub settings for Local, organization-local and cloud", true);
 
+  // A cloud PR diff GitHub can't produce (406) is named, not a connection
+  // failure: the banner offers Retry and the pull request on GitHub.
+  for (const [category, message] of [
+    ["too_large", "Diff too large to show."],
+    ["diff_unavailable", "GitHub can't show this diff."],
+  ]) {
+    await page.goto(`${harnessBase}/harness-workbench-status.html`);
+    await page.waitForFunction(() => !!window.workbenchStatusFixture);
+    await page.evaluate((category) => {
+      const fixture = window.workbenchStatusFixture;
+      window.openedUrls = [];
+      window.open = (url) => { window.openedUrls.push(String(url)); return null; };
+      fixture.diffUnavailable(category);
+      fixture.render("review", { workspace: "a", target: `diff-${category}`, surface: "feature", sub: "changes", publishedDiff: true });
+      return fixture.refreshFeature();
+    }, category);
+    await page.clock.runFor(1_600);
+    await expect(banner()).toHaveCount(1);
+    await expect(banner()).toContainText(message);
+    await expect(banner()).not.toContainText("Couldn't load the review.");
+    await expect(empty()).toHaveText("View the changes on GitHub.");
+    await noToast();
+    await screenshot("review", `diff-${category}`);
+    await banner().getByRole("button", { name: "Open on GitHub", exact: true }).click();
+    expect(await page.evaluate(() => window.openedUrls)).toEqual(["https://github.com/example/fixture/pull/42"]);
+    await banner().getByRole("button", { name: "Retry loading the review", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.workbenchStatusFixture.retriedDiffs.length)).toBe(1);
+  }
+  check("review: a cloud diff GitHub can't produce is named, opens on GitHub and keeps Retry", true);
+
   // R11-3: while GitHub's read after a push is in flight, cloud Commits shows
   // one placeholder row at a commit row's height on top of the older rows.
   // Counts move with the real row only; nothing above the list moves. Local

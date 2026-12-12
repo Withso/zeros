@@ -479,7 +479,7 @@ export function ReviewView({
   const signedOut = snap.authed === false;
   const primaryError = useReviewGithubFailure(
     signedOut ? GITHUB_SIGNED_OUT : snap.error ?? filesError,
-    { workspaceId, active },
+    { workspaceId, active, prUrl: snap.pr?.url || prUrl },
   );
   const resourceError = useReviewGithubFailure(
     snap.resourceErrors.checks ??

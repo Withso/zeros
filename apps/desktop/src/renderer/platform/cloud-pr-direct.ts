@@ -76,10 +76,11 @@ export function resetCloudPrDirect(): void {
 
 /** Why GitHub cannot produce a PR's Review diff (406): `too_large` only when GitHub's own error says so. */
 export type CloudPrDiffUnavailable = "too_large" | "diff_unavailable";
-/** A Review diff GitHub cannot produce for this revision. It keeps the GitHub error's copy until the Review names this
- * condition itself; `category` is for that view. */
+/** A Review diff GitHub cannot produce for this revision. The Review names it by `category`; the message is diagnostic. */
 const diffUnavailable = (category: CloudPrDiffUnavailable) =>
-  Object.assign(new Error("GitHub could not be reached. Try again."), { code: "GITHUB_DIFF_UNAVAILABLE", category });
+  Object.assign(new Error(category === "too_large"
+    ? "GitHub reports this pull request's diff is too large."
+    : "GitHub can't produce this pull request's diff."), { code: "GITHUB_DIFF_UNAVAILABLE", category });
 const sha = (value: unknown): string | null => typeof value === "string" && /^[a-f0-9]{40}$/.test(value) ? value : null;
 /** Review diffs GitHub could not produce, by read key (account, connection, pin, checkout lifetime, PR), with the head
  * and base they were read at and when that read started. Not read again, on this Mac or through Zeros, until the head

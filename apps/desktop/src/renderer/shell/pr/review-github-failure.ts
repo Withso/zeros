@@ -5,7 +5,9 @@
 import { useMemo } from "react";
 import type { GithubCredentialSummary } from "@zeros/protocol/github-auth";
 
+import { shellOpenUrl } from "../../platform/app";
 import { ghAuthSnapshot } from "../../platform/git";
+import { toast } from "../../shared/ui/primitives/elements";
 import {
   isCloudWorkspace,
   parseCloudScopedId,
@@ -67,6 +69,26 @@ export function describeReviewGithubFailure(input: {
   }
 }
 
+/** Why GitHub can't produce a Review diff for this revision (GITHUB_DIFF_UNAVAILABLE, a cloud PR's 406); null for
+ *  any other failure. */
+export function reviewDiffUnavailable(error: unknown): "too_large" | "diff_unavailable" | null {
+  if (!error || typeof error !== "object") return null;
+  const { code, category } = error as { code?: unknown; category?: unknown };
+  if (code !== "GITHUB_DIFF_UNAVAILABLE") return null;
+  return category === "too_large" ? "too_large" : "diff_unavailable";
+}
+
+const DIFF_UNAVAILABLE_COPY = {
+  too_large: "Diff too large to show.",
+  diff_unavailable: "GitHub can't show this diff.",
+} as const;
+
+function openPullRequest(url: string): void {
+  void shellOpenUrl(url).catch(() => {
+    toast.error("Couldn’t open that link", { description: "Open it in your browser instead." });
+  });
+}
+
 function isCloudReviewWorkspace(workspaceId: string | null | undefined): boolean {
   try {
     return isCloudWorkspace(workspaceId) || parseCloudScopedId(workspaceId) !== null;
@@ -109,11 +131,14 @@ export async function localGithubDiagnosis(
 /** Replace a refused GitHub read with the condition to fix. Local sign-in
  *  refusals read the selected method's Settings summary, only while the tab is
  *  visible; cloud placements never consult the Mac's GitHub methods. Fixes
- *  that live in Settings offer it instead of Retry. */
+ *  that live in Settings offer it instead of Retry. A diff GitHub can't produce
+ *  offers the pull request on GitHub, keeping Retry. */
 export function useReviewGithubFailure(
   error: unknown,
-  options: { workspaceId: string | null | undefined; active: boolean },
+  options: { workspaceId: string | null | undefined; active: boolean; prUrl?: string | null },
 ): unknown {
+  const diff = reviewDiffUnavailable(error);
+  const prUrl = options.prUrl || null;
   const code = reviewGithubFailureCode(error);
   const cloud = isCloudReviewWorkspace(options.workspaceId);
   const probe = code === "NOT_AUTHENTICATED" && !cloud && options.active;
@@ -127,7 +152,14 @@ export function useReviewGithubFailure(
   const openGithubSettings = useOpenGithubSettings();
   return useMemo(
     () =>
-      code
+      diff
+        ? new WorkbenchConditionError(DIFF_UNAVAILABLE_COPY[diff], {
+            cause: error,
+            retry: true,
+            empty: "View the changes on GitHub.",
+            ...(prUrl ? { command: { label: "Open on GitHub", run: () => openPullRequest(prUrl) } } : {}),
+          })
+        : code
         ? new WorkbenchConditionError(
             describeReviewGithubFailure({ code, cloud, connection }),
             {
@@ -138,6 +170,6 @@ export function useReviewGithubFailure(
             },
           )
         : error,
-    [code, cloud, connection, error, openGithubSettings],
+    [diff, prUrl, code, cloud, connection, error, openGithubSettings],
   );
 }
