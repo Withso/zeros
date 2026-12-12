@@ -12,6 +12,7 @@ import {
   sanitizePickerBatch,
   sanitizePickerPicks,
   sanitizePickerPinEvent,
+  sanitizePickerPinRect,
   sanitizePickerPinsStatus,
   sanitizePickerSelection,
   sanitizePickerSpaceHeld,
@@ -352,6 +353,19 @@ describe("Annotate pick fields and messages", () => {
     // The control-character check is stateless across calls.
     expect(sanitizePickerPinEvent({ id: "a\u0007" })).toBeUndefined();
     expect(sanitizePickerPinEvent({ id: "a" })).toBe("a");
+
+    const viewport = { width: 800, height: 600 };
+    expect(sanitizePickerPinRect({ id: "n1", rect: { x: 10, y: 20, width: 20, height: 20 } }, viewport)).toEqual({
+      x: 10, y: 20, width: 20, height: 20,
+    });
+    // A forged box is clamped to the frame; a malformed one is dropped.
+    expect(sanitizePickerPinRect({ rect: { x: -50, y: 590, width: 100, height: 100 } }, viewport)).toEqual({
+      x: 0, y: 590, width: 50, height: 10,
+    });
+    for (const rect of [undefined, null, { x: "1", y: 0, width: 1, height: 1 }, { x: 0, y: 0, width: -1, height: 1 }, { x: Infinity, y: 0, width: 1, height: 1 }]) {
+      expect(sanitizePickerPinRect({ id: "n1", rect }, viewport)).toBeNull();
+    }
+    expect(sanitizePickerPinRect({ rect: { x: 0, y: 0, width: 1, height: 1 } }, { width: 0, height: 0 })).toBeNull();
 
     expect(sanitizePickerPinsStatus({ pins: [{ id: "n1", found: true }, { id: "n2", found: false }] })).toEqual([
       { id: "n1", found: true },

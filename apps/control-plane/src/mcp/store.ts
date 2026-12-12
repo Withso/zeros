@@ -39,6 +39,13 @@ export interface McpRuntimeDelivery {
    * is on; otherwise the own server hides the organization's, as before. */
   bothRun?: boolean;
 }
+/** Resolve for a turn already running: the servers it started with stay
+ * selected through the caller's turn-off and Used in choices made since, so
+ * the turn finishes with them and the next turn resolves without them (D71).
+ * A definition change or delete still ends the turn through its own fence. */
+export interface McpResolutionOptions extends McpRuntimeDelivery {
+  startedWith?: ReadonlySet<string>;
+}
 /** What resolve selected for one repository. `accounts` maps a server to the
  * caller's account chosen for this repository; a server absent from it uses
  * the Default account. `omitted` names the servers the caller's choices left
@@ -401,11 +408,11 @@ export class McpStore {
     });
   }
   async resolve(organizationId: string, userId: string, repository: string, admittedWorkspace?: CloudMcpRepositoryTarget, transaction?: Tx,
-    delivery: McpRuntimeDelivery = {}): Promise<RuntimeMcpServer[]> {
+    delivery: McpResolutionOptions = {}): Promise<RuntimeMcpServer[]> {
     return (await this.resolution(organizationId, userId, repository, admittedWorkspace, transaction, delivery)).servers;
   }
   async resolution(organizationId: string, userId: string, repository: string, admittedWorkspace?: CloudMcpRepositoryTarget, transaction?: Tx,
-    delivery: McpRuntimeDelivery = {}): Promise<McpResolution> {
+    delivery: McpResolutionOptions = {}): Promise<McpResolution> {
     if (!transaction) await this.requireMember(organizationId, userId);
     repository = McpRepositorySchema.parse(repository);
     // A cloud caller supplies its admitted workspace's immutable source ID.
@@ -443,7 +450,7 @@ export class McpStore {
         // here, so nothing writes organization_extensions or the member's
         // choices, and switching the copy on or removing it lets both run.
         const reason = row.turned_off || offByCopy.has(row.id) ? "turned_off" : row.excluded ? "excluded" : undefined;
-        if (reason) { result.omitted.push({ id: row.id, name: McpConfigSchema.parse(row.config).name, reason }); continue; }
+        if (reason && !delivery.startedWith?.has(row.id)) { result.omitted.push({ id: row.id, name: McpConfigSchema.parse(row.config).name, reason }); continue; }
         result.servers.push(this.runtime(row, delivery));
         owners.set(row.id, row.owner_user_id ? "user" : "organization");
         if (row.chosen_account_id) result.accounts.set(row.id, row.chosen_account_id);

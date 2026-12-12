@@ -29,7 +29,12 @@ import {
   isPickerSenderOrigin,
   sanitizePickerBatch,
   sanitizePickerPicks,
+  sanitizePickerPinEvent,
+  sanitizePickerPinRect,
+  sanitizePickerPinsStatus,
   sanitizePickerSelection,
+  sanitizePickerSpaceHeld,
+  type PickerCaptureRect,
   type PickerViewport,
 } from "./picker-message-guard";
 import {
@@ -148,6 +153,51 @@ interface UseIframeWebviewOptions {
   trustedPreviewOrigin?: string;
   /** Committed navigation from Electron's exact named-frame event channel. */
   onNavigation?: (url: string) => void;
+  /** Annotate keeps its note in step with every pick the page makes, so page
+   *  pick changes are mirrored even before a selection message opens a
+   *  review. Canvas's chip leaves this off. */
+  livePicks?: boolean;
+  /** The pointer entered (`id`) or left (null) a pin, or clicked one. */
+  onPinEvent?: (event: AnnotatePinEvent) => void;
+  /** Which pins the page can find. */
+  onPinsStatus?: (pins: Array<{ id: string; found: boolean }>) => void;
+}
+
+/** Why the pick list last changed: the page's own `picks-changed` reasons,
+ *  or a selection message, or the parent's own removal. */
+export type PicksChangeReason =
+  | "click"
+  | "toggle"
+  | "move"
+  | "add-related"
+  | "escape"
+  | "resolved"
+  | "single"
+  | "batch"
+  | "remove"
+  | "clear"
+  | "reset";
+
+export interface PickerPicksMeta {
+  reason: PicksChangeReason;
+  /** The pick ↑/↓ act on, or -1. */
+  activeIndex: number;
+}
+
+export interface AnnotatePinEvent {
+  type: "hover" | "click";
+  id: string | null;
+  /** The pin's box in iframe-viewport CSS px, when the page named it. */
+  rect: PickerCaptureRect | null;
+}
+
+/** What the page draws for one saved note: a numbered pin on its elements. */
+export interface AnnotatePinSpec {
+  id: string;
+  number: number;
+  targets: Array<{ selector: string; tag: string; text: string }>;
+  /** A region's box in page document CSS px, for a note without elements. */
+  rect?: { x: number; y: number; width: number; height: number };
 }
 
 export interface ForkSnapshotRequestResult {
@@ -192,6 +242,20 @@ export interface UseIframeWebviewResult {
   clearSelectedElements: () => void;
   removeSelectedElementAt: (index: number) => void;
   clearAltClickedElement: () => void;
+  /** Why `selectedElements` last changed. */
+  picksMeta: PickerPicksMeta;
+  /** Space is handing the page its clicks (held in the page or the chrome). */
+  pageSpaceHeld: boolean;
+  /** ↑/↓ from the app chrome: move the active pick, or with `add` keep it
+   *  and add its parent or child. */
+  movePick: (direction: "up" | "down", add: boolean) => void;
+  /** Space pressed or released in the app chrome. */
+  holdSpace: (held: boolean) => void;
+  /** Light one pick while its pill is hovered or selected; null clears. */
+  lightPick: (index: number | null) => void;
+  /** The pins this page should draw; kept and redrawn after each load. */
+  setPins: (pins: readonly AnnotatePinSpec[]) => void;
+  highlightPin: (id: string | null) => void;
   /** Ask the in-iframe picker to capture HTML+CSS for a selected element. */
   lastForkError: string | null;
   requestForkSnapshot: (
@@ -273,6 +337,12 @@ export function useIframeWebview(
   const nativeReady = useNativeRuntime().ready;
   const onNavigationRef = useRef(opts.onNavigation);
   onNavigationRef.current = opts.onNavigation;
+  const livePicksRef = useRef(opts.livePicks === true);
+  livePicksRef.current = opts.livePicks === true;
+  const onPinEventRef = useRef(opts.onPinEvent);
+  onPinEventRef.current = opts.onPinEvent;
+  const onPinsStatusRef = useRef(opts.onPinsStatus);
+  onPinsStatusRef.current = opts.onPinsStatus;
 
   // Typed nullable so the callback ref (setIframeNode) can assign
   // `ref.current` — an object ref initialized with null is otherwise
@@ -838,6 +908,12 @@ export function useIframeWebview(
   );
   const selectedElementsRef = useRef(selectedElements);
   selectedElementsRef.current = selectedElements;
+  const [picksMeta, setPicksMeta] = useState<PickerPicksMeta>({
+    reason: "reset",
+    activeIndex: -1,
+  });
+  const [pageSpaceHeld, setPageSpaceHeld] = useState(false);
+  const pinsRef = useRef<readonly AnnotatePinSpec[]>([]);
   const [altClickedElement, setAltClickedElement] =
     useState<SelectedElement | null>(null);
   const [forkPending, setForkPending] = useState(false);
@@ -870,6 +946,8 @@ export function useIframeWebview(
     if (!state.isLoading) return;
     selectionGenerationRef.current += 1;
     setSelectedElements([]);
+    setPicksMeta({ reason: "reset", activeIndex: -1 });
+    setPageSpaceHeld(false);
     setAltClickedElement(null);
     if (forkResolverRef.current) cancelPendingFork();
   }, [state.isLoading, cancelPendingFork]);
@@ -899,6 +977,8 @@ export function useIframeWebview(
       if (!active) {
         documentGenerationRef.current += 1;
         setSelectedElements([]);
+        setPicksMeta({ reason: "reset", activeIndex: -1 });
+        setPageSpaceHeld(false);
         setAltClickedElement(null);
         if (forkResolverRef.current) cancelPendingFork();
       }
@@ -928,6 +1008,14 @@ export function useIframeWebview(
     [],
   );
 
+  /** Activate the picker and redraw this page's pins: a fresh document's
+   *  picker starts with none, and deactivating clears them. */
+  const activatePicker = useCallback(() => {
+    postToPicker("activate");
+    if (pinsRef.current.length > 0)
+      postToPicker("set-pins", { pins: pinsRef.current });
+  }, [postToPicker]);
+
   // The handler refs are reassigned every render, so the stable listeners below
   // always see current state without re-attaching.
   const handleLoadRef = useRef<() => void>(() => {});
@@ -956,8 +1044,10 @@ export function useIframeWebview(
     // Fresh document: drop stale picker selection + overlays and re-arm
     // design mode (the picker re-injects dormant on every load).
     setSelectedElements([]);
+    setPicksMeta({ reason: "reset", activeIndex: -1 });
+    setPageSpaceHeld(false);
     setAltClickedElement(null);
-    if (designModeActive) postToPicker("activate");
+    if (designModeActive) activatePicker();
   };
 
   handleErrorRef.current = () => {
@@ -1102,11 +1192,11 @@ export function useIframeWebview(
           frameName,
         }).catch(() => {});
       }
-      postToPicker("activate");
+      activatePicker();
       return;
     }
     postToPicker("deactivate");
-  }, [designModeActive, frameName, state.isLoading, postToPicker]);
+  }, [designModeActive, frameName, state.isLoading, postToPicker, activatePicker]);
 
   /** Forward a Shift release to the picker. Keyboard events go to the focused
    *  window: after shift+clicking inside the iframe and moving to the React
@@ -1142,7 +1232,34 @@ export function useIframeWebview(
       if (op === "ready") {
         // Picker booted (initial inject or post-navigation re-inject).
         // If design mode is supposed to be on, tell it to activate.
-        if (designModeActive) postToPicker("activate");
+        if (designModeActive) activatePicker();
+        return;
+      }
+      if (op === "space-held") {
+        if (!designModeActiveRef.current) return;
+        const held = sanitizePickerSpaceHeld(msg);
+        if (held !== null) setPageSpaceHeld(held);
+        return;
+      }
+      if (op === "pin-hover" || op === "pin-click") {
+        if (!designModeActiveRef.current || !tabActiveRef.current) return;
+        const id = sanitizePickerPinEvent(msg);
+        if (id === undefined || (op === "pin-click" && id === null)) return;
+        // Only the pins this parent sent can be named.
+        if (id !== null && !pinsRef.current.some((pin) => pin.id === id)) return;
+        onPinEventRef.current?.({
+          type: op === "pin-hover" ? "hover" : "click",
+          id,
+          rect: id === null ? null : sanitizePickerPinRect(msg, pickerViewport()),
+        });
+        return;
+      }
+      if (op === "pins-status") {
+        if (!designModeActiveRef.current) return;
+        const pins = sanitizePickerPinsStatus(msg);
+        if (!pins) return;
+        const known = new Set(pinsRef.current.map((pin) => pin.id));
+        onPinsStatusRef.current?.(pins.filter((pin) => known.has(pin.id)));
         return;
       }
       if (op === "exited") {
@@ -1180,7 +1297,10 @@ export function useIframeWebview(
             : sanitized;
         const generation = documentGenerationRef.current;
         const selectionGeneration = ++selectionGenerationRef.current;
-        if (!payload.altKey) setSelectedElements([payload]);
+        if (!payload.altKey) {
+          setSelectedElements([payload]);
+          setPicksMeta({ reason: "single", activeIndex: 0 });
+        }
         const screenshot = await captureElementScreenshot(payload.rect);
         if (
           generation !== documentGenerationRef.current ||
@@ -1211,6 +1331,7 @@ export function useIframeWebview(
         const generation = documentGenerationRef.current;
         const selectionGeneration = ++selectionGenerationRef.current;
         setSelectedElements(valid);
+        setPicksMeta({ reason: "batch", activeIndex: valid.length - 1 });
         const enriched = await capturePickerSelection(valid, captureElementScreenshot, () =>
           selectionGeneration === selectionGenerationRef.current && generation === documentGenerationRef.current && designModeActiveRef.current && tabActiveRef.current);
         if (
@@ -1228,7 +1349,8 @@ export function useIframeWebview(
         // ↑/↓, a re-rendered or vanished element). The page posts it before
         // the message that opens the chip, so an unopened chip ignores it.
         if (!designModeActiveRef.current || !tabActiveRef.current) return;
-        if (selectedElementsRef.current.length === 0) return;
+        if (!livePicksRef.current && selectedElementsRef.current.length === 0)
+          return;
         if (!picksLimiterRef.current(performance.now())) return;
         const update = sanitizePickerPicks(msg, {
           origin: ev.origin,
@@ -1247,6 +1369,7 @@ export function useIframeWebview(
           update.picks,
         );
         setSelectedElements(next);
+        setPicksMeta({ reason: update.reason, activeIndex: update.activeIndex });
         if (next.every((element) => element.screenshot || element.missing))
           return;
         const enriched = await capturePickerSelection(
@@ -1308,6 +1431,7 @@ export function useIframeWebview(
     designModeActive,
     setDesignMode,
     postToPicker,
+    activatePicker,
     captureElementScreenshot,
     pickerViewport,
     cancelPendingFork,
@@ -1317,6 +1441,7 @@ export function useIframeWebview(
   const clearSelectedElements = useCallback(() => {
     selectionGenerationRef.current += 1;
     setSelectedElements([]);
+    setPicksMeta({ reason: "clear", activeIndex: -1 });
     postToPicker("clear-selections");
   }, [postToPicker]);
 
@@ -1330,6 +1455,7 @@ export function useIframeWebview(
       // a closure that hasn't observed our update yet.
       const willBeEmpty = selectedElements.length === 1;
       setSelectedElements((prev) => prev.filter((_, i) => i !== index));
+      setPicksMeta({ reason: willBeEmpty ? "clear" : "remove", activeIndex: -1 });
       if (willBeEmpty) {
         postToPicker("clear-selections");
       } else {
@@ -1337,6 +1463,44 @@ export function useIframeWebview(
       }
     },
     [selectedElements.length, postToPicker],
+  );
+
+  const movePick = useCallback(
+    (direction: "up" | "down", add: boolean) => {
+      if (!designModeActiveRef.current) return;
+      postToPicker("move-pick", { direction, add });
+    },
+    [postToPicker],
+  );
+
+  const holdSpace = useCallback(
+    (held: boolean) => {
+      if (!designModeActiveRef.current) return;
+      postToPicker("space-hold", { held });
+    },
+    [postToPicker],
+  );
+
+  const lightPick = useCallback(
+    (index: number | null) => {
+      postToPicker("light-pick", { index });
+    },
+    [postToPicker],
+  );
+
+  const setPins = useCallback(
+    (pins: readonly AnnotatePinSpec[]) => {
+      pinsRef.current = pins;
+      if (designModeActiveRef.current) postToPicker("set-pins", { pins });
+    },
+    [postToPicker],
+  );
+
+  const highlightPin = useCallback(
+    (id: string | null) => {
+      postToPicker("highlight-pin", { id });
+    },
+    [postToPicker],
   );
 
   const clearAltClickedElement = useCallback(() => {
@@ -1402,5 +1566,12 @@ export function useIframeWebview(
     requestForkSnapshot,
     forkPending,
     lastForkError,
+    picksMeta,
+    pageSpaceHeld,
+    movePick,
+    holdSpace,
+    lightPick,
+    setPins,
+    highlightPin,
   };
 }

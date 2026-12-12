@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearPendingFileDeliveriesForTesting,
   deliverFilesToChat,
+  focusLiveChatComposer,
   hasPendingFileDelivery,
   registerLiveChatFileStager,
 } from "../composer-file-attachment-delivery";
@@ -83,6 +84,16 @@ describe("chat-owned composer file delivery", () => {
     });
     deliverFilesToChat("chat-a", delivery("live"));
     expect(focusRequests).toEqual([false, true]);
+  });
+
+  it("focuses only the exact live composer and queues nothing", () => {
+    expect(focusLiveChatComposer("chat-a")).toBe(false);
+    expect(hasPendingFileDelivery("chat-a")).toBe(false);
+    const stage = vi.fn(() => true);
+    registerLiveChatFileStager("chat-a", stage);
+    expect(focusLiveChatComposer("chat-a")).toBe(true);
+    expect(stage).toHaveBeenCalledWith({ id: "focus", files: [] }, { focus: true });
+    expect(focusLiveChatComposer("chat-b")).toBe(false);
   });
 
   it("bounds the per-chat queue", () => {

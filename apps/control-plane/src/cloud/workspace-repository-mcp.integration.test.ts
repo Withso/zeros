@@ -113,6 +113,23 @@ d("MCP sign-in for a workspace of several repositories", () => {
     await expect(authorize(target, id)).rejects.toMatchObject({ code: "not_found" });
   });
 
+  it("signs in for a running turn that started with a server its member has turned off or excluded since (D71)", async () => {
+    const off = await signedIn(null), excluded = await signedIn(null, "excluded"), elsewhere = await signedIn("fixture/other", "elsewhere");
+    const target = await workspace("two"), startedWith = new Set([off, excluded, elsewhere]);
+    await mcp.store.setUse(org, owner, off, { use: false });
+    for (const repository of ["fixture/api", "fixture/web"]) await mcp.store.setUsedIn(org, owner, excluded, { repository, used: false });
+    const forRepository = vi.spyOn(mcp.oauth, "authorizationForRepository");
+    for (const id of [off, excluded])
+      expect((await authorizeWorkspaceMcpServer(mcp, target, owner, { repositoryId: "42" }, id, false, startedWith)).headers.Authorization).toBe("Bearer fixture-access");
+    // Through the repository that delivered it when the turn started.
+    expect(forRepository.mock.calls.map(call => call[2])).toEqual(["fixture/api", "fixture/api"]);
+    // Only choices are set aside: a server the workspace never delivers stays refused.
+    await expect(authorizeWorkspaceMcpServer(mcp, target, owner, { repositoryId: "42" }, elsewhere, false, startedWith)).rejects.toMatchObject({ code: "not_found" });
+    // Without the turn's servers (a new turn, or the creator path) the choices apply.
+    await expect(authorize(target, off)).rejects.toMatchObject({ code: "not_found" });
+    await expect(authorize(target, excluded)).rejects.toMatchObject({ code: "not_found" });
+  });
+
   it("signs in with the account the delivering repository uses", async () => {
     const id = await signedIn("fixture/web"), target = await workspace("two"), second = randomUUID();
     await pool.query("INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default) VALUES($1,$2,$3,$4,false)", [second, id, org, owner]);
