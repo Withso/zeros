@@ -454,7 +454,7 @@ describe("damaged GitHub settings (D67)", () => {
       throw new GithubSettingsUnreadableError("not valid JSON");
     });
     let caught: unknown;
-    await failing({}, {} as never).catch((error: unknown) => (caught = error));
+    await Promise.resolve(failing({}, {} as never)).catch((error: unknown) => (caught = error));
     expect(parseNativeErrorMessage(`Error invoking remote method 'zeros:invoke': ${String(caught)}`)).toEqual({
       code: "github_settings_unreadable",
       message: "Can’t read your GitHub settings",

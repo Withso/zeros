@@ -106,7 +106,7 @@ const byRoot: Record<string, Call> = {
 };
 /** Take no workspace: the account's GitHub connection, or a repository named outright. */
 const noWorkspace = new Set(["ghAuthSnapshot", "ghAgentCredentialsUseOwn", "ghMethodSelect", "ghPatConnect", "ghPatRestore", "ghAppConnect", "ghAppCancel",
-  "ghMethodDisconnect", "ghListOwners", "ghCheckRepoName", "ghBranchList", "gitErrorDescription"]);
+  "ghMethodDisconnect", "ghSettingsReset", "ghListOwners", "ghCheckRepoName", "ghBranchList", "gitErrorDescription"]);
 
 function sent() {
   return [
