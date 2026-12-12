@@ -13,6 +13,7 @@ import { mcpResourceHeaders, resolveMcpUrl } from "../../agents/gateway/resource
 import type { VaultSnapshot } from "../../agents/gateway/vault-persist";
 import { resolveMcpServers, resolveMcpServersForRepo, type ResolvedMcpRegistry } from "../../agents/mcp-registry";
 import { importMcpServersFromToml, type McpImportDeps } from "../mcp-import";
+import { isSecretQueryParamName } from "../mcp-import-secrets";
 import { MCP_LOCAL_STORE_FLAG, MCP_TOML_IMPORT_FLAG, mcpLocalStoreActive } from "../mcp-local-store";
 import {
   commitMcpCredentials,
@@ -831,6 +832,148 @@ OFF_SECRET = "${ENV_VALUE}"
     ]);
     expect(JSON.stringify(report)).not.toMatch(/fake-value/);
     expect(listMcpServers()).toEqual([]);
+  });
+
+  it("keeps two servers that differ only by their key, and runs both", async () => {
+    writeSettings(
+      userDir,
+      "settings.toml",
+      `[[mcp.servers]]\nname = "search-a"\ntransport = "http"\nurl = "https://search.example.test/mcp?api_key=${QUERY_VALUE}"\n` +
+        `[[mcp.servers]]\nname = "search-b"\ntransport = "http"\nurl = "https://search.example.test/mcp?api_key=${ENV_VALUE}"\n` +
+        `[[mcp.servers]]\nname = "alice"\ntransport = "http"\nurl = "https://alice:${USERINFO_PASSWORD}@basic.example.test/mcp"\n` +
+        `[[mcp.servers]]\nname = "bob"\ntransport = "http"\nurl = "https://bob:${QUERY_VALUE}@basic.example.test/mcp"\n`,
+    );
+    const vault = seededVault();
+    expect((await importMcpServersFromToml(deps(vault))).status).toBe("imported");
+    expect(row("search-a").url).toBe(row("search-b").url);
+    expect(row("alice").url).toBe(row("bob").url);
+    const registry = await resolveMcpServersForRepo(app);
+    const backend = (name: string) => registry.gatewayBackends.find((entry) => entry.name === name)!;
+    for (const name of ["search-a", "search-b", "alice", "bob"]) expect(backend(name)).toMatchObject({ credentialKey: accountKeyOf(name) });
+    expect(resolveMcpUrl(backend("search-a").url, vault.readEntry(accountKeyOf("search-a")))).toContain(`api_key=${QUERY_VALUE}`);
+    expect(resolveMcpUrl(backend("search-b").url, vault.readEntry(accountKeyOf("search-b")))).toContain(`api_key=${ENV_VALUE}`);
+    expect(vault.readEntry(accountKeyOf("bob"))?.headers).toEqual({ Authorization: `Basic ${Buffer.from(`bob:${QUERY_VALUE}`).toString("base64")}` });
+  });
+
+  it("leaves values that only refer to variables where they are, as the settings file runs them", async () => {
+    writeSettings(
+      userDir,
+      "settings.toml",
+      `[[mcp.servers]]\nname = "gh"\ntransport = "http"\nurl = "https://gh.example.test/mcp"\n[mcp.servers.headers]\nAuthorization = "Bearer \${GITHUB_TOKEN}"\n` +
+        `[[mcp.servers]]\nname = "cli"\ntransport = "stdio"\ncommand = "cli-mcp"\n[mcp.servers.env]\nTOKEN = "\${TOKEN}"\nLOG_LEVEL = "info"\n` +
+        `[[mcp.servers]]\nname = "mixed"\ntransport = "http"\nurl = "https://mixed.example.test/mcp"\n[mcp.servers.env]\nAPI_TOKEN = "${ENV_VALUE}"\n[mcp.servers.headers]\nAuthorization = "Bearer \${env:API_TOKEN}"\nX-Team = "${HEADER_VALUE}"\n`,
+    );
+    const fromFiles = resolveMcpServers();
+    const vault = seededVault();
+    const report = await importMcpServersFromToml(deps(vault));
+    expect(report.status).toBe("imported");
+    expect(report.movedKeys).not.toContainEqual(expect.objectContaining({ server: "gh" }));
+    expect(report.movedKeys).not.toContainEqual(expect.objectContaining({ key: "TOKEN" }));
+    expect(row("gh")).toMatchObject({ auth: "none", headers: { Authorization: "Bearer ${GITHUB_TOKEN}" } });
+    expect(row("cli").env).toEqual({ TOKEN: "${TOKEN}", LOG_LEVEL: SECRET });
+    // The agents get the references as before and expand them from their own environment.
+    const registry = resolveMcpServers();
+    expect(registry.servers.find((server) => server.name === "gh")).toEqual(fromFiles.servers.find((server) => server.name === "gh"));
+    expect(started(registry.servers.find((server) => server.name === "cli")!, vault)).toMatchObject({ env: { TOKEN: "${TOKEN}", LOG_LEVEL: "info" } });
+    // A reference to the server's own variable resolves through the gateway once a literal moved.
+    const mixed = registry.gatewayBackends.find((entry) => entry.name === "mixed")!;
+    expect(mixed).toMatchObject({ headerNames: ["X-Team"], headers: { Authorization: "Bearer ${env:API_TOKEN}" } });
+    const raw = { ...mixed.headers, ...Object.fromEntries((mixed.sealedHeaders ?? []).map((h) => [h, SECRET])) };
+    expect(mcpResourceHeaders({ env: mixed.variables, headers: raw }, vault.readEntry(mixed.credentialKey!))).toEqual({
+      Authorization: `Bearer ${ENV_VALUE}`,
+      "X-Team": HEADER_VALUE,
+    });
+  });
+
+  it("waits for a header reference the gateway could not expand once a literal moves", async () => {
+    writeSettings(
+      userDir,
+      "settings.toml",
+      `[[mcp.servers]]\nname = "half"\ntransport = "http"\nurl = "https://half.example.test/mcp"\n[mcp.servers.headers]\nAuthorization = "Bearer \${GITHUB_TOKEN}"\nX-Team = "${HEADER_VALUE}"\n`,
+    );
+    const report = await importMcpServersFromToml(deps(seededVault()));
+    expect(report.status).toBe("blocked");
+    expect(report.secretNames).toEqual([{ layer: "user", server: "half", kind: "header", key: "Authorization" }]);
+  });
+
+  it("imports an OAuth server whose URL has parameters that only look like credentials", async () => {
+    writeSettings(
+      userDir,
+      "settings.toml",
+      `[[mcp.servers]]\nname = "wiki"\ntransport = "http"\nurl = "https://wiki.example.test/mcp?author=sam&keyword=mcp&monkey=1&auth_mode=sso"\nauth = "oauth"\n`,
+    );
+    const report = await importMcpServersFromToml(deps(seededVault()));
+    expect(report).toMatchObject({ status: "imported", blocked: [], secretNames: [] });
+    expect(row("wiki").url).toBe("https://wiki.example.test/mcp?author=sam&keyword=mcp&monkey=1&auth_mode=sso");
+  });
+
+  it("treats whole credential words in a parameter name as credentials", () => {
+    for (const name of ["api_key", "apiKey", "X-Api-Key", "apikey", "access_token", "accessToken", "client_secret", "password", "pwd", "sig", "signature", "x_auth", "auth"])
+      expect(isSecretQueryParamName(name), name).toBe(true);
+    for (const name of ["author", "keyword", "monkey", "auth_mode", "authority", "tokens_used", "mode"])
+      expect(isSecretQueryParamName(name), name).toBe(false);
+  });
+
+  it("restores a query value byte for byte, + and escapes included", async () => {
+    const written = "https://plus.example.test/mcp?api_key=fake+value%2Fone%20two&mode=a+b";
+    writeSettings(userDir, "settings.toml", `[[mcp.servers]]\nname = "plus"\ntransport = "http"\nurl = "${written}"\n`);
+    const vault = seededVault();
+    expect((await importMcpServersFromToml(deps(vault))).status).toBe("imported");
+    expect(vault.readEntry(accountKeyOf("plus"))?.query).toEqual({ api_key: "fake+value%2Fone%20two" });
+    expect(resolveMcpUrl(row("plus").url!, vault.readEntry(accountKeyOf("plus")))).toBe(written);
+  });
+
+  it("refuses a URL it cannot read when it seems to hold a key, and keeps other unreadable URLs as before", async () => {
+    writeSettings(
+      userDir,
+      "settings.toml",
+      `[[mcp.servers]]\nname = "broken"\ntransport = "http"\nurl = "https://alice:${USERINFO_PASSWORD}@[bad/mcp?api_key=${QUERY_VALUE}"\n`,
+    );
+    const report = await importMcpServersFromToml(deps(seededVault()));
+    expect(report.status).toBe("blocked");
+    expect(report.secretNames).toEqual([
+      { layer: "user", server: "broken", kind: "url", key: "userinfo" },
+      { layer: "user", server: "broken", kind: "url", key: "api_key" },
+    ]);
+    expect(JSON.stringify(report)).not.toMatch(/fake-value/);
+    expect(listMcpServers()).toEqual([]);
+
+    writeSettings(userDir, "settings.toml", `[[mcp.servers]]\nname = "odd"\ntransport = "http"\nurl = "https://[bad/mcp?mode=fast"\n`);
+    expect((await importMcpServersFromToml(deps(seededVault()))).status).toBe("imported");
+    expect(row("odd").url).toBe("https://[bad/mcp?mode=fast");
+  });
+
+  it("writes the confirmed vault back when another run imported after the keys were written", async () => {
+    const vault = seededVault();
+    const keys = (snapshot: VaultSnapshot) => Object.keys(snapshot).filter((key) => key.startsWith('["mcp-account"'));
+    const run = deps(vault, {
+      persist: async (snapshot) => {
+        // Another run finishes the import while this one waits for the vault.
+        if (!run.persisted.length) setFlag(MCP_TOML_IMPORT_FLAG, "1");
+        run.persisted.push(snapshot);
+      },
+    });
+    expect((await importMcpServersFromToml(run)).status).toBe("already");
+    expect(run.persisted).toHaveLength(2);
+    expect(keys(run.persisted[0]!).length).toBeGreaterThan(0);
+    expect(keys(run.persisted[1]!)).toEqual([]);
+    expect(keys(vault.snapshot())).toEqual([]);
+  });
+
+  it("throws why the rows failed even when restoring the vault fails too", async () => {
+    const vault = seededVault();
+    const run = deps(vault, {
+      persist: async (snapshot) => {
+        run.persisted.push(snapshot);
+        if (run.persisted.length > 1) throw new Error("vault unavailable");
+      },
+    });
+    const spy = vi.spyOn(openZerosDb(), "transaction").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    await expect(importMcpServersFromToml(run)).rejects.toThrow("disk full");
+    spy.mockRestore();
+    expect(run.persisted).toHaveLength(2);
   });
 
   it("serves This computer servers to every owner's Local repository from the same rows", async () => {

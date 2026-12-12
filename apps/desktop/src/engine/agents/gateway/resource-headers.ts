@@ -25,6 +25,17 @@ export function mcpResourceHeaders(config: { env?: Record<string, string>; heade
   }));
 }
 
+/** A `${VAR}` or `${env:VAR}` reference, as headers and agents expand them. */
+const ENV_REFERENCE_RE = /\$\{(?:env[:.])?([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+/** The variables a value refers to when it holds no literal secret: only references, optionally after an auth
+ *  scheme word (`Bearer ${GITHUB_TOKEN}`, `${TOKEN}`). Null for any other value. */
+export function mcpReferenceOnlyNames(value: string): string[] | null {
+  const names = [...value.matchAll(ENV_REFERENCE_RE)].map((match) => match[1]!);
+  if (!names.length) return null;
+  return /^(?:[A-Za-z][A-Za-z-]{0,31} +)?$/.test(value.replace(ENV_REFERENCE_RE, "")) ? names : null;
+}
+
 interface QueryPair {
   raw: string;
   name: string;
@@ -72,7 +83,8 @@ export function resolveMcpUrl(raw: string, saved: BackendCredentials = {}): stri
       if (pair.value !== SECRET) return pair.raw;
       const value = saved.query?.[pair.name];
       if (typeof value !== "string") throw new Error("A saved MCP value is missing. Edit the server to restore it.");
-      return `${pair.raw.slice(0, pair.raw.indexOf("="))}=${encodeURIComponent(value)}`;
+      // Saved as written in the URL, still encoded; only a separator that would split the pair is escaped.
+      return `${pair.raw.slice(0, pair.raw.indexOf("="))}=${value.replace(/[&#]/g, encodeURIComponent)}`;
     })
     .join("&");
   return url.toString();

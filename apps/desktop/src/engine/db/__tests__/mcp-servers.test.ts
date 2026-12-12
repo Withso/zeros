@@ -142,6 +142,15 @@ describe("This computer MCP servers", () => {
 });
 
 describe("MCP secret guard", () => {
+  it("accepts values that only refer to variables, except under a brokered header name", () => {
+    freshDb();
+    insertMcpServer(http("refs", { headers: { Authorization: "Bearer ${GITHUB_TOKEN}" }, env: { TOKEN: "${TOKEN}" } }));
+    expect(errorCode(() => insertMcpServer(http("mixed", { env: { TOKEN: "x${TOKEN}" } })))).toBe("SECRET_VALUE");
+    expect(
+      errorCode(() => insertMcpServer(http("brokered", { headerNames: ["Authorization"], headers: { Authorization: "Bearer ${TOKEN}" } }))),
+    ).toBe("SECRET_VALUE");
+  });
+
   it("rejects literal values for secret-looking env and header names", () => {
     freshDb();
     expect(errorCode(() => insertMcpServer(http("a", { headers: { Authorization: "Bearer abc" } })))).toBe("SECRET_VALUE");

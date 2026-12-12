@@ -1,10 +1,53 @@
 import { MCP_SECRET_SENTINEL } from "../agents/mcp-registry";
-import { mcpUrlQueryPairs } from "../agents/gateway/resource-headers";
+import { mcpReferenceOnlyNames, mcpUrlQueryPairs } from "../agents/gateway/resource-headers";
 import type { BackendCredentials } from "../agents/gateway/oauth-provider";
 import type { McpSettingsServer } from "./schema";
 
-/** Query parameter names treated as credentials when they sit in a server URL. Deliberately broad. */
-const SECRET_PARAM_RE = /token|key|secret|auth|passw(?:or)?d/i;
+/** Name parts (split on `_`, `-`, `.` and camelCase) that mark a URL query parameter as a credential. */
+const SECRET_PARAM_PARTS = new Set([
+  "token",
+  "key",
+  "apikey",
+  "secret",
+  "authorization",
+  "password",
+  "passwd",
+  "pwd",
+  "sig",
+  "signature",
+  "accesstoken",
+  "authtoken",
+  "apitoken",
+  "clientsecret",
+]);
+
+/** True when a query parameter name holds a credential part as a whole word: `api_key`, `accessToken`, `X-Auth`,
+ *  `sig`; never `author`, `keyword` or `monkey`. `auth` counts only as the last part, so `auth_mode` is a setting. */
+export function isSecretQueryParamName(name: string): boolean {
+  const parts = name
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[_\-.\s]+/)
+    .filter(Boolean);
+  return parts.some((part) => SECRET_PARAM_PARTS.has(part)) || parts.at(-1) === "auth";
+}
+
+/** A URL `new URL` cannot read, checked as text: credentials before the host or a credential-named parameter. */
+function unreadableUrlSecrets(raw: string): McpSealedKey[] {
+  const found: McpSealedKey[] = [];
+  if (/^[^:/?#]*:\/\/[^/?#]*@/.test(raw)) found.push({ kind: "url", key: "userinfo" });
+  const query = raw.split("#", 1)[0]!.split("?").slice(1).join("?");
+  for (const part of query.split("&")) {
+    const at = part.indexOf("=");
+    if (at <= 0 || at === part.length - 1) continue;
+    const name = decoded(part.slice(0, at));
+    if (part.slice(at + 1) !== MCP_SECRET_SENTINEL && isSecretQueryParamName(name) && !found.some((key) => key.key === name))
+      found.push({ kind: "url", key: name });
+  }
+  return found;
+}
+
 /** The names an environment reference can carry (mcpSecretEnvAlias, header `${env:NAME}`). */
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
@@ -66,11 +109,15 @@ export function sealImportedServer(s: McpSettingsServer): McpImportSealing {
     try {
       url = new URL(remote.url);
     } catch {
-      url = null; // nothing to read a credential from; the server fails to connect as it does today
+      // Nothing to move a credential out of; a URL that seems to hold one is refused rather than saved as text.
+      for (const key of unreadableUrlSecrets(remote.url))
+        refused.push({ ...key, reason: "is part of a URL that can't be read; fix the URL" });
+      if (refused.length) return { server: s, values, moved, refused };
+      url = null; // the server fails to connect as it does today
     }
   }
   const userinfo = !!url && (url.username !== "" || url.password !== "");
-  const params = url ? mcpUrlQueryPairs(url).filter((pair) => SECRET_PARAM_RE.test(pair.name) && pair.value !== "" && pair.value !== MCP_SECRET_SENTINEL) : [];
+  const params = url ? mcpUrlQueryPairs(url).filter((pair) => isSecretQueryParamName(pair.name) && pair.value !== "" && pair.value !== MCP_SECRET_SENTINEL) : [];
 
   if (keychain) {
     if (userinfo) refused.push({ kind: "url", key: "userinfo", reason: "is part of the URL; save the server once in Customize first" });
@@ -80,7 +127,8 @@ export function sealImportedServer(s: McpSettingsServer): McpImportSealing {
 
   const env = { ...s.env };
   for (const [name, value] of Object.entries(s.env ?? {})) {
-    if (value === MCP_SECRET_SENTINEL) continue;
+    // Only references to variables: nothing secret to move, and the agent expands them as before.
+    if (value === MCP_SECRET_SENTINEL || mcpReferenceOnlyNames(value)) continue;
     if (!ENV_NAME_RE.test(name) || value.includes("\0")) {
       refused.push({ kind: "env", key: name, reason: "can't be stored securely as written; rename it or fix its value" });
       continue;
@@ -94,8 +142,15 @@ export function sealImportedServer(s: McpSettingsServer): McpImportSealing {
   }
 
   const headers = { ...remote.headers };
+  /** Headers left as written because they only refer to variables. */
+  const references = new Map<string, string[]>();
   for (const [name, value] of Object.entries(remote.headers ?? {})) {
     if (value === MCP_SECRET_SENTINEL) continue;
+    const referenced = mcpReferenceOnlyNames(value);
+    if (referenced) {
+      references.set(name, referenced);
+      continue;
+    }
     if (!HEADER_NAME_RE.test(name) || /[\r\n\0]/.test(value)) {
       refused.push({ kind: "header", key: name, reason: "can't be stored securely as written; fix its name or value" });
       continue;
@@ -129,7 +184,8 @@ export function sealImportedServer(s: McpSettingsServer): McpImportSealing {
       else if (repeated.has(pair.name)) refused.push({ kind: "url", key: pair.name, reason: "appears more than once in the URL" });
       else {
         sealed.add(pair.name);
-        values.query[pair.name] = pair.value;
+        // As written, still encoded, so the URL the gateway opens is byte-for-byte the one in the file.
+        values.query[pair.name] = pair.raw.slice(pair.raw.indexOf("=") + 1);
         moved.push({ kind: "url", key: pair.name });
       }
     }
@@ -147,11 +203,18 @@ export function sealImportedServer(s: McpSettingsServer): McpImportSealing {
     ...(remote.env ? { env } : {}),
     ...(remote.headers || sealedHeaders ? { headers } : {}),
   };
+  const markedHeaders = Object.values(headers).includes(MCP_SECRET_SENTINEL);
+  // Once the gateway fronts the server, it expands a header's references only from the server's own variables,
+  // not from the agent's environment as before.
+  if ((remote.auth ?? "none") === "none" && (markedHeaders || Object.keys(values.query).length > 0))
+    for (const [name, referenced] of references)
+      if (referenced.some((variable) => !(variable in (remote.env ?? {}))))
+        refused.push({ kind: "header", key: name, reason: "refers to a variable the server doesn't set; add it to the server's env" });
   // A server without its own sign-in sends sealed headers only through the gateway, as a Customize save sets it up.
-  if ((remote.auth ?? "none") === "none" && sealedHeaders && Object.values(headers).includes(MCP_SECRET_SENTINEL)) {
+  if ((remote.auth ?? "none") === "none" && sealedHeaders && markedHeaders) {
     const { header_name: _unused, ...rest } = server as typeof remote;
     return {
-      server: { ...rest, auth: "header", header_names: Object.keys(headers) },
+      server: { ...rest, auth: "header", header_names: Object.keys(headers).filter((name) => headers[name] === MCP_SECRET_SENTINEL) },
       values,
       moved,
       refused,

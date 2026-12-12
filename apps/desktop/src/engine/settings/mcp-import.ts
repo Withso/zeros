@@ -518,11 +518,16 @@ export async function importMcpServersFromToml(deps: McpImportDeps): Promise<Mcp
               return true;
             })();
           } catch (error) {
-            // Restore the confirmed vault, so no moved key outlives a refused commit.
-            if (planned.length) await deps.persist(vault.snapshot());
+            // Restore the confirmed vault, so no moved key outlives a refused commit. A failed restore never
+            // hides why the commit failed.
+            if (planned.length) await deps.persist(vault.snapshot()).catch(() => undefined);
             throw error;
           }
-          if (!done) return emptyReport("already");
+          if (!done) {
+            // Another run imported first: these staged entries belong to no row, so write the confirmed vault back.
+            if (planned.length) await deps.persist(vault.snapshot());
+            return emptyReport("already");
+          }
           for (const { accountKey, written } of planned) vault.replaceEntry(accountKey, written);
           copies.push(...planned);
           return {
