@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSystemTx } from "../db.js";
 import type { CloudV2MessageRow } from "./contract.js";
 import { readAccountStreamDelta } from "./account-stream-delta.js";
@@ -239,12 +239,14 @@ suite("history positions of a long chat, read from either end of the position in
     const definition = "CREATE INDEX cloud_v2_messages_position ON public.cloud_v2_messages USING btree (workspace_id, chat_id, ord, msg_id)";
     const directory = new URL("../../migrations/", import.meta.url);
     const migration = readFileSync(new URL(readdirSync(directory).find(name => name.endsWith("_cloud_v2_message_positions.sql"))!, directory), "utf8");
-    /** Runs `before` and then the migration in one transaction, as the runner does, and rolls both back. */
-    const apply = async (before: string[] = []) => {
+    /** Runs `before` and then the migration in one transaction, as the runner does, and rolls both back. `started`
+     * receives the applying session's PID just before the migration runs. */
+    const apply = async (before: string[] = [], started?: (pid: number) => void) => {
       const client = await pool.connect();
       try {
         await client.query("BEGIN");
         for (const statement of before) await client.query(statement);
+        started?.((await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid);
         await client.query(migration);
         return (await client.query<{ definition: string | null }>("SELECT pg_get_indexdef(to_regclass('cloud_v2_messages_position')) AS definition")).rows[0]!.definition;
       } finally { await client.query("ROLLBACK"); client.release(); }
@@ -275,17 +277,27 @@ suite("history positions of a long chat, read from either end of the position in
       "refuses as contention when another session's lock %s", async (_name, cancel) => {
       await pool.query("DROP INDEX cloud_v2_messages_position");
       const blocker = await pool.connect();
+      let applying: Promise<unknown> | undefined;
       try {
         await blocker.query("BEGIN; LOCK TABLE cloud_v2_messages IN ACCESS EXCLUSIVE MODE");
-        const applying = apply();
+        const blockerPid = (await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
+        let pid: number | undefined, began = 0;
+        applying = apply([], started => { pid = started; began = Date.now(); }).catch((error: unknown) => error);
+        // The migration's own session, and nothing else, waits on this test's blocker.
+        await vi.waitFor(async () => {
+          expect(pid).toBeDefined();
+          expect((await pool.query<{ blockers: number[] }>("SELECT pg_blocking_pids($1) AS blockers", [pid])).rows[0]!.blockers).toEqual([blockerPid]);
+        }, { timeout: 3_000, interval: 20 });
         if (cancel) {
-          // The migration's text starts with its phase header; the statement waits on the blocker's lock.
-          for (let cancelled = 0, deadline = Date.now() + 3_000; !cancelled && Date.now() < deadline;)
-            cancelled = (await pool.query(`SELECT count(pg_cancel_backend(pid))::int AS n FROM pg_stat_activity
-              WHERE wait_event_type='Lock' AND query LIKE '-- zeros-migration: expand%' AND pid<>pg_backend_pid()`)).rows[0].n;
+          expect((await pool.query<{ cancelled: boolean }>("SELECT pg_cancel_backend($1) AS cancelled", [pid])).rows[0]!.cancelled).toBe(true);
+          expect(Date.now() - began).toBeLessThan(4_000);
         }
-        await expect(applying).rejects.toEqual(contended);
+        expect(await applying).toEqual(contended);
+        // Cancelled well before the migration's own 4 s, or failed at it.
+        if (cancel) expect(Date.now() - began).toBeLessThan(3_500);
+        else expect(Date.now() - began).toBeGreaterThanOrEqual(3_900);
       } finally {
+        await applying;
         await blocker.query("ROLLBACK"); blocker.release();
         await pool.query("CREATE INDEX IF NOT EXISTS cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id)");
       }
