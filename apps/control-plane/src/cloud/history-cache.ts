@@ -17,20 +17,44 @@ export function cacheCounter(value: string): number {
   return number;
 }
 
+/** Chats up to this many rows have their stored count checked against their rows on every read. */
+export const HISTORY_COUNT_CHECK_ROWS = 1000;
+let countMismatches = 0, countMismatchWarned = 0;
+
 /**
- * The chat's counters, read first in each history read's transaction. It also turns off sorting for the transaction's
- * later statements: they read cloud_v2_messages in (ord,msg_id) order, which cloud_v2_messages_position gives without a
- * sort. RLS's row estimate puts a chat at a small fraction of its rows, so the planner would otherwise sort a whole
- * chat, read on any index, rather than stop at an OFFSET or LIMIT. A sort no plan can avoid still runs.
+ * Positions come from the stored count, so a count that disagrees with the chat's rows would shift every index the
+ * reply carries. Refuse the read instead. The read transaction cannot repair the count: only the cache triggers write it.
+ */
+function historyCountMismatch(): HttpError {
+  countMismatches++;
+  if (Date.now() - countMismatchWarned > 60_000) {
+    countMismatchWarned = Date.now();
+    console.warn(`[cloud-v2] a chat's stored message count disagrees with its rows; its history reads refuse (${countMismatches} so far)`);
+  }
+  return new HttpError(503, "history_unavailable", "History is temporarily unavailable");
+}
+
+/**
+ * The chat's counters, read first in each history read's transaction. A chat of at most HISTORY_COUNT_CHECK_ROWS stored
+ * rows has its count checked against at most one more row than that (`checked`).
+ *
+ * It also turns off sorting, and JIT, for the transaction's later statements: they read cloud_v2_messages in
+ * (ord,msg_id) order, which cloud_v2_messages_position gives without a sort. RLS's row estimate puts a chat at a small
+ * fraction of its rows, so the planner would otherwise sort a whole chat, read on any index, rather than stop at an
+ * OFFSET or LIMIT. A sort no plan can avoid still runs; before PostgreSQL 18 its disabled cost could cross the JIT
+ * thresholds. Without that index the reads are the same, only slower.
  */
 async function snapshot(tx: Tx, workspaceId: string, chatId: string) {
-  const row = (await tx.query<{ revision: string; resync_revision: string; message_count: string; history_state: unknown }>(`
+  const row = (await tx.query<{ revision: string; resync_revision: string; message_count: string; checked: string | null; history_state: unknown }>(`
     SELECT coalesce(s.revision,0)::text AS revision,coalesce(s.resync_revision,0)::text AS resync_revision,
       coalesce(s.message_count,(SELECT count(*) FROM cloud_v2_messages m WHERE m.workspace_id=h.workspace_id AND m.chat_id=h.chat_id))::text AS message_count,
-      h.row->'historyState' AS history_state,set_config('enable_sort','off',true) AS sort
+      CASE WHEN s.message_count<=$3 THEN (SELECT count(*) FROM (SELECT 1 FROM cloud_v2_messages m
+        WHERE m.workspace_id=h.workspace_id AND m.chat_id=h.chat_id LIMIT $3+1) v)::text END AS checked,
+      h.row->'historyState' AS history_state,set_config('enable_sort','off',true) AS sort,set_config('jit','off',true) AS jit
     FROM cloud_v2_chats h LEFT JOIN cloud_v2_history_cache s USING(workspace_id,chat_id)
-    WHERE h.workspace_id=$1 AND h.chat_id=$2 AND h.deleted_at IS NULL`, [workspaceId, chatId])).rows[0];
+    WHERE h.workspace_id=$1 AND h.chat_id=$2 AND h.deleted_at IS NULL`, [workspaceId, chatId, HISTORY_COUNT_CHECK_ROWS])).rows[0];
   if (!row) throw new HttpError(404, "chat_not_found", "Conversation not found");
+  if (row.checked !== null && row.checked !== row.message_count) throw historyCountMismatch();
   const state = CloudV2HistoryStateSchema.safeParse(row.history_state);
   return { revision: cacheCounter(row.revision), resyncRevision: cacheCounter(row.resync_revision),
     messageCount: cacheCounter(row.message_count), ...(state.success ? { historyState: state.data } : {}) };
@@ -52,7 +76,7 @@ async function mirrorMessagePage(tx: Tx, workspaceId: string, chatId: string, bo
   // Positions are dense in (ord,msg_id) order, the key of cloud_v2_messages_position. The page's keys are an index-only
   // OFFSET from whichever end of the chat is nearer, and its rows are read between the first and last key, so the read
   // never scans the whole chat. That needs the snapshot's count to equal this chat's rows in the same snapshot, which
-  // the count trigger keeps.
+  // the count trigger keeps; a page cut short by the chat's end says it does not.
   const backward = messageCount - toIndex < fromIndex;
   const rows = toIndex === fromIndex ? [] : (await tx.query<Message>(`WITH k AS (SELECT ord,msg_id FROM cloud_v2_messages
       WHERE workspace_id=$1 AND chat_id=$2 ORDER BY ${backward ? "ord DESC,msg_id DESC" : "ord,msg_id"} OFFSET $3 LIMIT $4)
@@ -60,6 +84,7 @@ async function mirrorMessagePage(tx: Tx, workspaceId: string, chatId: string, bo
       AND (ord,msg_id)>=(SELECT ord,msg_id FROM k ORDER BY ord,msg_id LIMIT 1)
       AND (ord,msg_id)<=(SELECT ord,msg_id FROM k ORDER BY ord DESC,msg_id DESC LIMIT 1)
     ORDER BY ord,msg_id`, [workspaceId, chatId, backward ? messageCount - toIndex : fromIndex, toIndex - fromIndex])).rows;
+  if (rows.length !== toIndex - fromIndex) throw historyCountMismatch();
   const first = rows[0], opening = first && !isUserMessage(first) ? await mirrorTurnOpening(tx, workspaceId, chatId, first.ord) : undefined;
   const messages = rows.map((row, index) => indexed(row, fromIndex + index));
   const ids = [...messages, ...(opening ? [opening] : [])].filter(row => isUserMessage(row)).map(row => row.msgId);
@@ -91,6 +116,8 @@ export async function mirrorMessageDelta(tx: Tx, workspaceId: string, chatId: st
   const rows = fromRevision === revision ? []
     : (await tx.query<Message & { changes: string; index: string | null }>(DELTA, [workspaceId, chatId, fromRevision, messageCount])).rows;
   if (rows[0] && cacheCounter(rows[0].changes) > 500) return resync;
+  // A count below the rows at or after the earliest change puts that change before the chat's first row.
+  if (rows.some(row => row.index !== null && Number(row.index) < 0)) throw historyCountMismatch();
   const messages = rows.flatMap(row => row.index === null ? [] : [indexed(row, cacheCounter(row.index))]);
   return { resync: false, fromRevision, revision, messageCount, rows: messages,
     ...(historyState ? { historyState } : {}),

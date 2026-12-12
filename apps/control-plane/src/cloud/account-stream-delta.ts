@@ -3,12 +3,12 @@ import { withSystemStatement } from "../db.js";
 import { SqlFragment, sql } from "../sql-fragment.js";
 import { ACCOUNT_STREAM_DELTA_LIMITS, type AccountStreamDelta } from "./account-stream-contract.js";
 import { CloudV2HistoryStateSchema } from "./contract.js";
-import { cacheCounter } from "./history-cache.js";
+import { cacheCounter, HISTORY_COUNT_CHECK_ROWS } from "./history-cache.js";
 import { isUserMessage } from "./history.js";
 
 /** Cancels the read in PostgreSQL well inside the stream's own deadline (`deltaReadTimeoutMs`). */
 export const ACCOUNT_STREAM_DELTA_STATEMENT_TIMEOUT_MS = 1_500;
-type Row = { revision: string; resync_revision: string; message_count: string; history_state: unknown; changes: string; payload_bytes: string;
+type Row = { revision: string; resync_revision: string; message_count: string; checked: string | null; history_state: unknown; changes: string; payload_bytes: string;
   rows: Array<{ idx: string; msg_id: string; kind: string; payload: string; created_at_ms: string; sender: string | null }> };
 
 /**
@@ -26,9 +26,12 @@ export async function readAccountStreamDelta(pool: pg.Pool, workspaceId: string,
   const chat = sql`(convert_from(decode(${SqlFragment.text(Buffer.from(chatId, "utf8").toString("hex"), /^[0-9a-f]+$/)},'hex'),'UTF8') COLLATE "default")`;
   const from = SqlFragment.integer(fromRevision, 0, Number.MAX_SAFE_INTEGER);
   const limit = SqlFragment.integer(maxBytes, 0, Number.MAX_SAFE_INTEGER);
+  const check = SqlFragment.integer(HISTORY_COUNT_CHECK_ROWS, 0, Number.MAX_SAFE_INTEGER);
   const { rows } = await withSystemStatement<Row>(pool, sql`WITH s AS (
       SELECT coalesce(c.revision,0) AS revision,coalesce(c.resync_revision,0) AS resync_revision,
         coalesce(c.message_count,(SELECT count(*) FROM cloud_v2_messages m WHERE m.workspace_id=h.workspace_id AND m.chat_id=h.chat_id)) AS message_count,
+        CASE WHEN c.message_count<=${check} THEN (SELECT count(*) FROM (SELECT 1 FROM cloud_v2_messages m
+          WHERE m.workspace_id=h.workspace_id AND m.chat_id=h.chat_id LIMIT ${check}+1) v) END AS checked,
         h.row->'historyState' AS history_state
       FROM cloud_v2_chats h LEFT JOIN cloud_v2_history_cache c USING (workspace_id,chat_id)
       WHERE h.workspace_id=${workspace} AND h.chat_id=${chat} AND h.deleted_at IS NULL),
@@ -47,7 +50,7 @@ export async function readAccountStreamDelta(pool: pg.Pool, workspaceId: string,
       LEFT JOIN cloud_v2_prompt_outbox o ON ${SqlFragment.boolean(senders)} AND o.workspace_id=${workspace} AND o.chat_id=${chat}
         AND o.user_message_id=m.msg_id
       WHERE p.msg_id IN (SELECT msg_id FROM ch))
-    SELECT s.revision::text,s.resync_revision::text,s.message_count::text,s.history_state,(SELECT count(*) FROM ch)::text AS changes,
+    SELECT s.revision::text,s.resync_revision::text,s.message_count::text,s.checked::text,s.history_state,(SELECT count(*) FROM ch)::text AS changes,
       (SELECT bytes FROM sz)::text AS payload_bytes,
       (SELECT coalesce(json_agg(json_build_object('idx',r.idx::text,'msg_id',r.msg_id,'kind',r.kind,'payload',r.payload,
         'created_at_ms',r.created_at_ms::text,'sender',r.sender::text) ORDER BY r.idx),'[]'::json) FROM r) AS rows
@@ -57,6 +60,8 @@ export async function readAccountStreamDelta(pool: pg.Pool, workspaceId: string,
   const revision = cacheCounter(row.revision), resyncRevision = cacheCounter(row.resync_revision);
   if (fromRevision > revision || fromRevision < resyncRevision || cacheCounter(row.changes) > 500) return null;
   if (cacheCounter(row.payload_bytes) > maxBytes) return "too_large";
+  // As `messages.since`, which refuses these reads: a stored count that disagrees with the chat's rows.
+  if ((row.checked !== null && row.checked !== row.message_count) || row.rows.some(item => Number(item.idx) < 0)) return null;
   const messages = row.rows.map(item => ({ index: cacheCounter(item.idx), msgId: item.msg_id, kind: item.kind, payload: item.payload,
     createdAt: Number(item.created_at_ms) }));
   const state = CloudV2HistoryStateSchema.safeParse(row.history_state);

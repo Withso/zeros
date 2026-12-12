@@ -1,8 +1,10 @@
+import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { withSystemTx } from "../db.js";
 import type { CloudV2MessageRow } from "./contract.js";
-import { mirrorMessageDelta, mirrorMessageRange, mirrorMessageTail, type IndexedMessage } from "./history-cache.js";
+import { readAccountStreamDelta } from "./account-stream-delta.js";
+import { HISTORY_COUNT_CHECK_ROWS, mirrorMessageDelta, mirrorMessageRange, mirrorMessageTail, type IndexedMessage } from "./history-cache.js";
 import { teamSharingFixture, type TeamSharingFixture } from "./team-sharing/test-fixture.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -169,11 +171,72 @@ suite("history positions of a long chat, read from either end of the position in
       expect(rows, node).toBeLessThanOrEqual(401);
   }, 60_000);
 
-  it("refuses positions the snapshot's count cannot hold rather than return them shifted", async () => {
+  const refused = { status: 503, code: "history_unavailable" };
+  const miscount = (by: number) => pool.query("UPDATE cloud_v2_history_cache SET message_count=message_count+$2 WHERE workspace_id=$1 AND chat_id='chat'",
+    [f.workspace.id, by]);
+  const history = (op: string, params: object) => f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/history`, "POST", { op, params: { chatId: "chat", ...params } });
+
+  it.each([-1, 1, -21])("refuses every read of a short chat whose stored count is off by %i, rather than shift its positions", async by => {
     await bulk(1, 20);
     const current = await head();
     await mirror([row("next")]);
-    await pool.query("UPDATE cloud_v2_history_cache SET message_count=0 WHERE workspace_id=$1 AND chat_id='chat'", [f.workspace.id]);
-    await expect(since(current)).rejects.toMatchObject({ status: 503, code: "history_unavailable" });
+    await miscount(by);
+    for (const read of [() => range(0, 0), () => range(0, 5), () => range(16, 21), () => range(0, 500), () => tail(1), () => tail(5), () => tail(200),
+      () => since(current), () => since(current, true)]) await expect(read()).rejects.toMatchObject(refused);
+    for (const [op, params] of [["messages.range", { fromIndex: 16, toIndex: 21 }], ["messages.since", { revision: current }]] as const) {
+      const response = await history(op, params);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error: { code: "history_unavailable" } });
+    }
+    expect(await readAccountStreamDelta(pool, f.workspace.id, "chat", current, false)).toBeNull();
+    await miscount(-by);
+    expect((await tail(1)).rows).toMatchObject([{ index: 20, msgId: "next" }]);
+  });
+
+  it("refuses a long chat's reads that reach past its stored count, from either end", async () => {
+    await bulk(1, HISTORY_COUNT_CHECK_ROWS + 200);
+    const count = HISTORY_COUNT_CHECK_ROWS + 200, current = await head();
+    await mirror([row("b000001", "edited")]);
+    // One too many: a page running to the stored end comes up short.
+    await miscount(1);
+    await expect(range(0, count + 1)).rejects.toMatchObject(refused);
+    await expect(range(count - 499, count + 1)).resolves.toMatchObject({ rows: expect.any(Array) });
+    // One too few: the edited first row would sit before the chat's start.
+    await miscount(-2);
+    await expect(since(current)).rejects.toMatchObject(refused);
+    expect(await readAccountStreamDelta(pool, f.workspace.id, "chat", current, false)).toBeNull();
+  }, 60_000);
+
+  it("reads the same rows and positions without the position index, only slower", async () => {
+    await mirror([row("u0", "u0", "user")]);
+    await bulk(1, 1200);
+    const current = await head();
+    await mirror([row("b000600", "edited"), row("tail")]);
+    await pool.query("DROP INDEX cloud_v2_messages_position");
+    try {
+      const all = await oracle(), count = all.length;
+      for (const [from, to] of [[0, 5], [598, 607], [count - 300, count - 100], [count - 1, count]] as const)
+        expect((await range(from, to)).rows).toEqual(all.slice(from, to));
+      expect((await tail(200)).rows).toEqual(all.slice(count - 200));
+      const delta = await since(current);
+      expect(delta.resync ? [] : delta.rows.map(each => [each.index, each.msgId])).toEqual([[600, "b000600"], [1201, "tail"]]);
+    } finally { await pool.query("CREATE INDEX cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id)"); }
+  }, 60_000);
+
+  it("leaves an index built beforehand in place, and refuses one a failed concurrent build left invalid", async () => {
+    const directory = new URL("../../migrations/", import.meta.url);
+    const file = readdirSync(directory).find(name => name.endsWith("_cloud_v2_message_positions.sql"))!;
+    const migration = readFileSync(new URL(file, directory), "utf8");
+    const apply = async () => {
+      const client = await pool.connect();
+      try { await client.query("BEGIN"); await client.query(migration); }
+      finally { await client.query("ROLLBACK"); client.release(); }
+    };
+    const oid = (await pool.query("SELECT 'cloud_v2_messages_position'::regclass::oid AS oid")).rows[0].oid;
+    await apply();
+    expect((await pool.query("SELECT 'cloud_v2_messages_position'::regclass::oid AS oid")).rows[0].oid).toBe(oid);
+    await pool.query("UPDATE pg_index SET indisvalid=false WHERE indexrelid='cloud_v2_messages_position'::regclass");
+    try { await expect(apply()).rejects.toThrow(/cloud_v2_messages_position is invalid/); }
+    finally { await pool.query("UPDATE pg_index SET indisvalid=true WHERE indexrelid='cloud_v2_messages_position'::regclass"); }
   });
 });
