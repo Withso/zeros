@@ -355,8 +355,42 @@ describe('remote operation registry', () => {
       .toMatchObject({ action: 'execute', target: TARGET });
   });
 
+  it.each([
+    [[]], [['']], [[1]], [[null]], [['/abs/file']], [['C:/x']], [['\\\\share\\x']], [['../x']], [['a/../../x']],
+    [['a\\..\\..\\x']], [['.']], [['./']], [['./.']], [['a\u0000b']], [['ok.txt', '../escape']], [['ok.txt', 1]],
+    [['ok.txt', '']], ['ok.txt'], [{ 0: 'ok.txt', length: 1 }],
+  ] as const)('refuses git.clean paths %j before any claim', async paths => {
+    const params = { paths };
+    expect(remoteOperationParamsAllowed('git.clean', params)).toBe(false);
+    const { ledger, rows, inserts } = memoryLedger();
+    const grantEdit = () => grant({ repositories: { web: ['edit'] } });
+    expect(await accept(ledger, { input: signed({ operation: 'git.clean' }, params), params, grant: grantEdit }))
+      .toEqual({ action: 'reject', reason: 'invalid-request' });
+    expect(rows.size).toBe(0);
+    expect(inserts()).toBe(0);
+  });
+
+  it('admits literal repository-relative clean paths', () => {
+    for (const paths of [['tmp.txt'], ['dir/sub/file.ts', 'a/./b'], ['-leading-dash'], ['a..b', '..hidden'], ['remote:notes.md']])
+      expect(remoteOperationParamsAllowed('git.clean', { paths })).toBe(true);
+  });
+
+  it('admits only the soft and mixed reset modes', () => {
+    for (const mode of ['soft', 'mixed']) expect(remoteOperationParamsAllowed('git.reset', { mode })).toBe(true);
+    for (const mode of ['hard', 'keep', 'merge', 'HARD', 'Soft', '', undefined, null, 1, ['soft'], { soft: true }])
+      expect(remoteOperationParamsAllowed('git.reset', { mode })).toBe(false);
+  });
+
+  it('refuses null params, which no engine handler accepts', async () => {
+    for (const operation of ['AGENT_PROMPT', 'git.status', 'git.reset', 'git.clean', 'PTY_LIST'])
+      expect(remoteOperationParamsAllowed(operation, null)).toBe(false);
+    const { ledger, rows } = memoryLedger();
+    expect(await accept(ledger, { input: signed({}, null), params: null })).toEqual({ action: 'reject', reason: 'invalid-request' });
+    expect(rows.size).toBe(0);
+  });
+
   it('refuses params that are not an object for any operation', () => {
-    for (const params of ['x', 1, [], true]) expect(remoteOperationParamsAllowed('AGENT_PROMPT', params)).toBe(false);
+    for (const params of ['x', 1, [], true, null]) expect(remoteOperationParamsAllowed('AGENT_PROMPT', params)).toBe(false);
     expect(remoteOperationParamsAllowed('AGENT_PROMPT', undefined)).toBe(true);
     expect(remoteOperationParamsAllowed('fs.listDir', { path: '/' })).toBe(false);
   });

@@ -22,6 +22,12 @@ const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", WS = "22222222-2222-4222-82
 const ORG = "11111111-1111-4111-8111-111111111111";
 const remoteKey = remoteWorkspaceKey({ hostId: HOST, workspaceId: WS });
 const REMOTE = [remoteKey, `${remoteKey}/src/app.ts`, remoteScopedId({ hostId: HOST, workspaceId: WS }, "chat"), "REMOTE:x"];
+/** Values that name another machine even where a workspace-relative file name is expected. */
+const REMOTE_FILE_NAMES = [
+  remoteKey, `${remoteKey}/src/app.ts`, "remote://not-a-host/x", remoteScopedId({ hostId: HOST, workspaceId: WS }, "chat"),
+  `cloud:${ORG}:${WS}:${encodeURIComponent(remoteScopedId({ hostId: HOST, workspaceId: WS }, "chat"))}`,
+];
+const CLOUD_KEY = `cloud://${ORG}/${WS}`;
 
 let invoke: ReturnType<typeof vi.fn>;
 let fetches: ReturnType<typeof vi.fn>;
@@ -48,7 +54,6 @@ const refused = (work: () => unknown) => expect(Promise.resolve().then(work)).re
 describe("native file, Git, skill and Finder calls refuse remote values", () => {
   it.each(REMOTE)("%s never reaches native IPC", async value => {
     await refused(() => readWorkspaceFile(value, "a.ts"));
-    await refused(() => readWorkspaceFile("/Users/me/web", value));
     await refused(() => readWorkspaceImageThumbnail(value, "a.png"));
     await refused(() => writeWorkspaceFile(value, "a.ts", "x"));
     await refused(() => createWorkspaceMediaReader(value));
@@ -65,6 +70,40 @@ describe("native file, Git, skill and Finder calls refuse remote values", () => 
     expect(canOpenPathLocally(value)).toBe(false);
     for (const app of ["finder", "terminal", "editor"]) await openPathWithApp(app, value);
     untouched();
+  });
+
+  it.each(REMOTE_FILE_NAMES)("refuses the file name %s for Local and Cloud workspaces", async value => {
+    for (const cwd of ["/Users/me/web", CLOUD_KEY]) {
+      await refused(() => readWorkspaceFile(cwd, value));
+      await refused(() => readWorkspaceImageThumbnail(cwd, value));
+      await refused(() => writeWorkspaceFile(cwd, value, "x"));
+    }
+    untouched();
+  });
+
+  it.each(["remote:notes.md", "REMOTE:x", "docs/remote:plan.md"])(
+    "treats %s as an ordinary file name in a Local workspace", async name => {
+      await readWorkspaceFile("/Users/me/web", name);
+      await readWorkspaceImageThumbnail("/Users/me/web", name);
+      await writeWorkspaceFile("/Users/me/web", name, "x");
+      expect(invoke.mock.calls.map(([cmd, args]) => [cmd, (args as { path?: string }).path])).toEqual([
+        ["read_file", name], ["read_image_thumbnail", name], ["write_file", name],
+      ]);
+    });
+
+  it.each(["remote:notes.md", "REMOTE:x"])("treats %s as an ordinary file name in a Cloud workspace", async name => {
+    mocks.bridge.request.mockImplementation(async (message: { op?: string }) => ({
+      type: "WORKSPACE_RESPONSE", ok: true,
+      result: message.op === "file.write" ? { ok: true } : { kind: "text", path: name, bytes: 1, content: "x" },
+    }));
+    await readWorkspaceFile(CLOUD_KEY, name);
+    await readWorkspaceImageThumbnail(CLOUD_KEY, name);
+    await writeWorkspaceFile(CLOUD_KEY, name, "x");
+    const sent = mocks.bridge.request.mock.calls.map(([message]) => message as { op?: string; params?: { path?: string } });
+    expect(sent.map((message) => [message.op, message.params?.path])).toEqual([
+      ["file.read", name], ["file.read", name], ["file.write", name],
+    ]);
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("keeps Local native calls unchanged", async () => {

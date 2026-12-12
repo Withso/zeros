@@ -22,7 +22,8 @@ import {
 } from "../agent-update-flush-scheduler";
 import { cloudReplyOwnership } from "../../../platform/bridge/cloud-runtime-wire";
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
-import { isRemoteSession } from "../remote-session";
+import { executionIdentities, isRemoteSession, slotIdentities } from "../remote-session";
+import { remoteScopedId } from "@zeros/protocol/remote-host";
 import { claudeSessionWritesLostToast } from "../claude-session-writes-lost";
 
 const ast = ts.createSourceFile(
@@ -96,11 +97,12 @@ function harness() {
   const activity = new Map<string, () => void>();
   const producedOutput = new Map<string, true>();
   const toast = { info: vi.fn(), error: vi.fn() };
+  const trackAgentPermissionDecided = vi.fn();
   const context: Record<string, unknown> = {
     cloudPrompts: { observe: vi.fn() },
-    bridge, document, flushLocalNotificationsRef, isCloudWorkspace, isRemoteSession, useSessionsStore, canBatchLocalTranscriptUpdate, permissionPolicyOption, cloudReplyOwnership, agentUpdateFlushMode, isQuietProviderUpdate, HARNESS_SWITCH_TOOL_KIND,
+    bridge, document, flushLocalNotificationsRef, isCloudWorkspace, isRemoteSession, executionIdentities, slotIdentities, useSessionsStore, canBatchLocalTranscriptUpdate, permissionPolicyOption, cloudReplyOwnership, agentUpdateFlushMode, isQuietProviderUpdate, HARNESS_SWITCH_TOOL_KIND,
     takePrebindDirty, markPrebindDirty, createAgentUpdateFlushScheduler, AGENT_UPDATE_BACKLOG_LIMIT,
-    markPrebindGoalSnapshot: vi.fn(), trackAgentPermissionDecided: vi.fn(), trackAgentPromptFinished: vi.fn(),
+    markPrebindGoalSnapshot: vi.fn(), trackAgentPermissionDecided, trackAgentPromptFinished: vi.fn(),
     trackAgentFirstResponse: vi.fn(), finishCloudFirstText: vi.fn(), peekAgentPromptId: () => undefined,
     notifyAgentCapabilityNotice: vi.fn(), useWorkspaceStore: { getState: () => ({ chats: [] }) },
     startTransition: (callback: () => void) => callback(),
@@ -135,7 +137,7 @@ function harness() {
     stopLocal: (chatId: string) => flushLocalNotificationsRef.current(chatId),
     visibility(value: string) { document.visibilityState = value; for (const listener of visibilityListeners) listener(); },
     onSend(callback: (message: Record<string, unknown>) => void) { onSend = callback; },
-    toast,
+    toast, trackAgentPermissionDecided,
     stop() { stop(); unsubscribe(); },
   };
 }
@@ -244,6 +246,41 @@ describe("agent notifications while animation frames are suspended", () => {
     h.emit("AGENT_PERMISSION_REQUEST", permission(remote, "permission-1"));
     expect(h.send).not.toHaveBeenCalled();
     expect(slot(remote.chat).pendingPermission).toBeNull();
+  });
+
+  const REMOTE_EXECUTION = remoteScopedId({
+    hostId: "44444444-4444-4444-8444-444444444444", workspaceId: "55555555-5555-4555-8555-555555555555",
+  }, "execution-1");
+
+  it.each(placements.filter((placement) => placement.owner !== "cloud"))(
+    "never auto-answers a remote execution behind a $owner-looking slot",
+    (placement) => {
+      open(placement);
+      allowShell(placement);
+      const h = start();
+      const request = permission(placement, "permission-1");
+      h.emit("AGENT_PERMISSION_REQUEST", { ...request, request: { ...request.request, executionId: REMOTE_EXECUTION } });
+      h.emit("AGENT_PERMISSION_REQUEST", { ...permission(placement, "permission-2"),
+        request: { ...permission(placement, "permission-2").request, executionId: REMOTE_EXECUTION, autoResolution: "allow" } });
+      h.emit("AGENT_PERMISSION_SETTLED", { permissionId: "permission-1", sessionId: REMOTE_EXECUTION });
+      expect(h.send).not.toHaveBeenCalled();
+      expect(h.trackAgentPermissionDecided).not.toHaveBeenCalled();
+      expect(h.activity.size).toBe(0);
+      expect(slot(placement.chat).pendingPermission).toBeNull();
+    },
+  );
+
+  it("never auto-answers when the Local-looking slot itself runs a remote execution", () => {
+    const [local] = placements;
+    open(local);
+    useSessionsStore.getState().setSession(local.chat, { ...slot(local.chat), executionId: REMOTE_EXECUTION });
+    allowShell(local);
+    const h = start();
+    expect(useSessionsStore.getState().executionToChatId[REMOTE_EXECUTION]).toBe(local.chat);
+    h.emit("AGENT_PERMISSION_REQUEST", permission({ ...local, route: REMOTE_EXECUTION }, "permission-1"));
+    expect(h.send).not.toHaveBeenCalled();
+    expect(h.trackAgentPermissionDecided).not.toHaveBeenCalled();
+    expect(slot(local.chat).pendingPermission).toBeNull();
   });
 
   it.each(placements)("$owner raises one error toast when Claude couldn't save its session", (placement) => {

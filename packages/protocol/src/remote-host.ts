@@ -361,9 +361,24 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
   } satisfies Record<string, RemoteCapability>,
 ));
 
+/** Absent params mean none. `null` is refused: every engine handler reads
+ * an object. */
 const paramsRecord = (params: unknown): Record<string, unknown> | null =>
-  params === undefined || params === null ? {}
-    : typeof params === 'object' && !Array.isArray(params) ? params as Record<string, unknown> : null;
+  params === undefined ? {}
+    : params !== null && typeof params === 'object' && !Array.isArray(params) ? params as Record<string, unknown> : null;
+
+/** A single path inside the repository. The engine drops non-string entries
+ * and treats an empty list as a pathless clean, and `.` names the whole
+ * checkout, so each entry must name something below the root. */
+const repositoryRelativePath = (value: unknown): boolean => {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 4096 || value.includes('\0')) return false;
+  if (value.startsWith('/') || value.startsWith('\\') || /^[A-Za-z]:/.test(value)) return false;
+  const segments = value.split(/[\\/]/);
+  if (segments.includes('..')) return false;
+  return segments.some(segment => segment !== '' && segment !== '.');
+};
+
+const RESET_MODES: ReadonlySet<unknown> = new Set(['soft', 'mixed']);
 
 /** Parameter limits for registered operations whose engine handler has a
  * broader mode than its capability covers: a first-push probe that contacts
@@ -374,8 +389,8 @@ const REMOTE_OPERATION_PARAMS: Readonly<Record<string, ParamsLimit>> = Object.fr
   Object.create(null) as Record<string, ParamsLimit>,
   {
     'git.status': params => params.includeFirstPush === undefined || params.includeFirstPush === false,
-    'git.reset': params => typeof params.mode === 'string' && params.mode !== 'hard',
-    'git.clean': params => Array.isArray(params.paths) && params.paths.length > 0,
+    'git.reset': params => RESET_MODES.has(params.mode),
+    'git.clean': params => Array.isArray(params.paths) && params.paths.length > 0 && params.paths.every(repositoryRelativePath),
     'git.deleteBranch': params => params.force === undefined || params.force === false,
   } satisfies Record<string, ParamsLimit>,
 ));

@@ -1,5 +1,5 @@
 import { remoteUnavailableError } from "../../../platform/bridge/cloud-runtime-wire";
-import { executionIdentities, isRemoteSession } from "../remote-session";
+import { executionIdentities, isRemoteSession, slotIdentities } from "../remote-session";
 
 type Notify = (chatId: string) => void;
 
@@ -11,6 +11,7 @@ export function remoteGuardGlobals(context: Record<string, unknown>, notify: Not
   return {
     isRemoteSession,
     executionIdentities,
+    slotIdentities,
     remoteUnavailableError,
     notifyRemoteUnavailable: notify,
     refuseRemoteSession: (chatId: string | undefined, ...cwds: Array<string | null | undefined>) => {

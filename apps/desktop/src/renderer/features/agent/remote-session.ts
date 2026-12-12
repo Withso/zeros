@@ -10,11 +10,12 @@ import { useWorkspaceStore } from "../../state/workspace-store";
  * preparation or the Local queue journal through an envelope that carries only
  * execution ids.
  *
- * Ownership is read from both sides: the session itself (its chat id and cwd)
- * and the stored chat row (id, folder, source, parent, root). A remote folder
- * behind an ordinary execution id is still remote. */
-export function isRemoteSession(chatId: string | undefined, ...cwds: Array<string | null | undefined>): boolean {
-  if (namesRemote(chatId) || cwds.some(namesRemote)) return true;
+ * Ownership is read from every side: the values the caller passes (the
+ * slot's cwd and execution ids via slotIdentities, any explicit cwd, a pending
+ * request's ids) and the stored chat row (id, folder, source, parent, root). A
+ * remote folder or execution behind an ordinary chat id is still remote. */
+export function isRemoteSession(chatId: string | undefined, ...values: Array<string | null | undefined>): boolean {
+  if (namesRemote(chatId) || values.some(namesRemote)) return true;
   if (!chatId) return false;
   const row = useWorkspaceStore.getState().chats.find((chat) => chat.id === chatId);
   return row ? isRemoteChatRow(row) : false;
@@ -51,4 +52,9 @@ export function executionIdentities(...owners: unknown[]): Array<string | undefi
       if (typeof row[key] === "string") values.push(row[key] as string);
   }
   return values;
+}
+
+/** A live slot's ownership values: its cwd and execution identities. */
+export function slotIdentities(slot: { cwd?: string | null } | null | undefined): Array<string | null | undefined> {
+  return slot ? [slot.cwd, ...executionIdentities(slot)] : [];
 }

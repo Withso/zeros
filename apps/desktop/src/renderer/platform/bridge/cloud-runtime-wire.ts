@@ -10,7 +10,7 @@ import {
 import { runSessionId } from "@zeros/protocol/run-actions";
 import { turnIdentitySchema } from "@zeros/protocol/changes-history";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
-import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { isRemoteDestinationValue, parseRemoteScopedId } from "@zeros/protocol/remote-host";
 import { isRemoteUnavailableError, remoteUnavailableError } from "./remote-unavailable";
 
 export type WireRecord = Record<string, unknown>;
@@ -138,6 +138,26 @@ export function namesRemote(value: unknown): boolean {
   } catch (error) {
     return isRemoteUnavailableError(error);
   }
+}
+
+/** A workspace-relative file name is data, so `remote:notes.md` is an
+ * ordinary file. Only a remote workspace key (any `remote://` form), a remote
+ * scoped id, or a Cloud id wrapping one names another machine. */
+export function fileNameNamesRemote(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  if (/^remote:\/\//i.test(value)) return true;
+  try {
+    if (parseRemoteScopedId(value)) return true;
+  } catch {
+    return true;
+  }
+  return !isRemoteDestinationValue(value) && namesRemote(value);
+}
+
+/** Refuses a file call whose workspace is remote or whose file name is itself
+ * a remote destination. */
+export function refuseRemoteFile(cwd: unknown, ...fileNames: unknown[]): void {
+  if (namesRemote(cwd) || fileNames.some(fileNameNamesRemote)) throw remoteUnavailableError();
 }
 
 /** Refuses the whole envelope when any identity in it names a remote host. */

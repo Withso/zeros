@@ -11,7 +11,7 @@ import {
 import { resolveBridgeWorkspaceIdForCwd, resolveExactBridgeWorkspaceIdForCwd } from "./bridge/workspace-id-resolver";
 import { isKnownProjectRoot } from "../state/projects-store";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
-import { refuseRemoteValues } from "./bridge/cloud-runtime-wire";
+import { refuseRemoteFile, refuseRemoteValues } from "./bridge/cloud-runtime-wire";
 
 export type ReadFileKind = "text" | "image" | "video" | "binary" | "too-large" | "error";
 
@@ -89,8 +89,8 @@ export async function readWorkspaceFile(
   options?: { includeVideo?: boolean; streamMedia?: boolean },
 ): Promise<ReadFileResult | null> {
   if (!cwd || !relPath) return null;
-  // A remote path is never a native file on this machine.
-  refuseRemoteValues(cwd, relPath);
+  // A remote workspace is never a native folder on this machine.
+  refuseRemoteFile(cwd, relPath);
   const readOverBridge = (bridge: ReturnType<typeof requireBridge>, workspaceId: string) =>
     options?.streamMedia
       ? bridgeFileRead(bridge, workspaceId, relPath, options.includeVideo, true)
@@ -193,8 +193,8 @@ export async function readWorkspaceImageThumbnail(
   maxDimension: 64 | 128 | 256 | 512 | 1024 | 1536 = 256,
 ): Promise<ReadImageThumbnailResult | null> {
   if (!cwd || !relPath) return null;
-  // A remote path is never a native file on this machine.
-  refuseRemoteValues(cwd, relPath);
+  // A remote workspace is never a native folder on this machine.
+  refuseRemoteFile(cwd, relPath);
   if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
     return fileReadAsThumbnail(await readWorkspaceFile(cwd, relPath));
   }
@@ -247,8 +247,8 @@ export async function writeWorkspaceFile(
   },
 ): Promise<WriteFileResult | null> {
   if (!cwd || !relPath) return null;
-  // A remote path is never a native file on this machine.
-  refuseRemoteValues(cwd, relPath);
+  // A remote workspace is never a native folder on this machine.
+  refuseRemoteFile(cwd, relPath);
   const expectedContent = options?.expectedContent;
   if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
     const { bridge, workspaceId } = await resolveBridgeFileTarget(

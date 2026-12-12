@@ -5,7 +5,7 @@ import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-cli
 import { cloudIncoming, cloudOutgoing, cloudRequestTarget, REMOTE_UNAVAILABLE_MESSAGE } from "../cloud-runtime-wire";
 import { cloudScopedId, cloudWorkspaceKey, type CloudWorkspaceTarget } from "../cloud-workspace-key";
 import { resolveBridgeWorkspaceIdForCwd } from "../workspace-id-resolver";
-import { bridgeChatTitleSeedsByOwner, bridgeListDir, bridgeMcpValidateWorkingDirectory, bridgeWorkspaceLocate } from "../workspace-bridge";
+import { bridgeChatTitleSeedsByOwner, bridgeFileRead, bridgeListDir, bridgeMcpValidateWorkingDirectory, bridgeWorkspaceLocate } from "../workspace-bridge";
 import type { BridgeMessage } from "../messages";
 
 const HOST_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -303,8 +303,9 @@ describe("host paths naming a remote host never reach the Local folder picker", 
     try {
       expect(await bridgeListDir(client, "/Users/me")).toMatchObject({ path: "/Users/me" });
       await bridgeWorkspaceLocate(client, { workspaceId: "w1", path: "/Users/me/web" });
-      await client.request({ type: "WORKSPACE_REQUEST", op: "file.read", params: { workspaceId: "w1", path: "remote:notes.md" } } as never);
+      await bridgeFileRead(client, "w1", "remote:notes.md");
       expect(localRequest).toHaveBeenCalledTimes(3);
+      expect(localRequest.mock.calls[2]![0]).toMatchObject({ op: "file.read", params: { path: "remote:notes.md" } });
       expect(open).not.toHaveBeenCalled();
     } finally { client.dispose(); }
   });

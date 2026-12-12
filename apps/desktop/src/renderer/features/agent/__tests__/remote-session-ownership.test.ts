@@ -20,7 +20,7 @@ const ast = ts.createSourceFile("provider.tsx", source, ts.ScriptTarget.Latest, 
 const callbackNames = [
   "setMode", "setModel", "compactContext", "stopBackgroundTask", "updateConfig", "setConfigOption", "setGoal", "clearGoal",
   "retrySafetyReview", "openBoundaryPort", "listSessionsFor", "ensureSession", "loadIntoChat", "refreshProviderCapabilities",
-  "hydrateChat", "refreshModelCatalog", "respondToPermission", "respondToQuestion",
+  "hydrateChat", "refreshModelCatalog", "respondToPermission", "respondToQuestion", "sendPrompt", "cancel", "isLocalQueueChat",
 ] as const;
 type CallbackName = (typeof callbackNames)[number];
 const pieces: string[] = [];
@@ -57,7 +57,8 @@ function harness(cwd: string) {
     cloudReplyOwnership: () => ({}), answerCloudInteraction: vi.fn(), trackAgentPermissionDecided: vi.fn(),
     trackAgentQuestionAnswered: vi.fn(), promptActivityRef: { current: new Map() }, shellOpenUrl: vi.fn(async () => {}),
     externalUrlsForQuestionResponse: () => ["https://example.com/authorize"], deliverOptionalAnswer: vi.fn(async () => {}),
-    questionFallbackPrompt: () => "answer", sendQueueRef: { current: new Map() }, sendPromptRef: { current: null }, steerQueuedRef: { current: null },
+    questionFallbackPrompt: () => "answer", bumpCancelGeneration: vi.fn(), cancelGenerationsRef: { current: new Map() },
+    parseCloudScopedId: () => null, flushLocalNotificationsRef: { current: vi.fn() }, sendQueueRef: { current: new Map() }, sendPromptRef: { current: null }, steerQueuedRef: { current: null },
   };
   Object.assign(context, remoteGuardGlobals(context, vi.fn()));
   vm.runInNewContext(code, context);
@@ -223,6 +224,31 @@ describe("a remote execution behind a Local-looking slot", () => {
       expect(h.notify).not.toHaveBeenCalled();
       h.nothingCrossed();
     });
+
+  it("refuses Send before queue admission, the optimistic bubble or credential preparation", async () => {
+    const h = harness("/repo");
+    Object.assign(h.slot, { executionId: REMOTE_EXECUTION });
+    await expect(h.action<Promise<unknown>>("sendPrompt")("chat", "hello")).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    expect(h.notify).toHaveBeenCalledExactlyOnceWith("chat");
+    h.nothingCrossed();
+  });
+
+  it("ends Stop at the guard, before any Local notification flush or bridge cancel", async () => {
+    const h = harness("/repo");
+    Object.assign(h.slot, { sessionId: WRAPPED_EXECUTION });
+    await h.action<Promise<void>>("cancel")("chat");
+    expect(h.notify).toHaveBeenCalledExactlyOnceWith("chat");
+    expect((h.context.flushLocalNotificationsRef as { current: ReturnType<typeof vi.fn> }).current).not.toHaveBeenCalled();
+    h.nothingCrossed();
+  });
+
+  it("never admits a remote execution to the Local queue journal", () => {
+    const h = harness("/repo");
+    expect(h.action<boolean>("isLocalQueueChat")("chat")).toBe(true);
+    Object.assign(h.slot, { executionId: REMOTE_EXECUTION });
+    expect(h.action<boolean>("isLocalQueueChat")("chat")).toBe(false);
+    expect(h.notify).not.toHaveBeenCalled();
+  });
 
   it("still answers a Local permission and refreshes a Local model catalog (control)", () => {
     const h = harness("/repo");
