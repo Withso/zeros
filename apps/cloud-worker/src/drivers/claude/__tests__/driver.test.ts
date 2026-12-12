@@ -537,3 +537,30 @@ it("releases a compaction on Stop", async () => {
   await settled;
   expect(queries[0].closed).toBe(true);
 });
+
+it("reports the live query's MCP servers and waits for the next message without one", async () => {
+  const { driver, queries } = setup();
+  await driver.open(input);
+  expect(await driver.toolsInventory()).toMatchObject({ state: "partial", entries: [], groups: [{ kind: "mcp", state: "partial", entries: [] }] });
+  const turn = driver.prompt(text("hello")), query = queries[0]!, sent = await query.read();
+  const status = vi.fn(async () => [
+    { name: "docs", status: "connected" }, { name: "broken", status: "failed", error: "PRIVATE_UPSTREAM_DIAGNOSTIC" },
+    { name: "login", status: "needs-auth" }, { name: "slow", status: "pending" }, { name: "off", status: "disabled" },
+  ]);
+  Object.assign(query, { mcpServerStatus: status });
+  const snapshot = await driver.toolsInventory();
+  expect(snapshot.groups![0]!.entries).toEqual([
+    { id: "docs", name: "docs", status: "connected" },
+    { id: "broken", name: "broken", status: "error", detail: "Claude could not connect to this server." },
+    { id: "login", name: "login", status: "needs-auth", detail: "This server needs sign-in." },
+    { id: "slow", name: "slow", status: "connecting" },
+  ]);
+  expect(JSON.stringify(snapshot)).not.toContain("PRIVATE_UPSTREAM_DIAGNOSTIC");
+  query.push(result(sent.uuid)); await turn;
+  status.mockImplementationOnce(() => new Promise(() => {}));
+  vi.useFakeTimers();
+  const pending = driver.toolsInventory();
+  const rejected = expect(pending).rejects.toThrow("Could not read this chat's tool connections. Refresh to retry.");
+  await vi.advanceTimersByTimeAsync(5_000);
+  await rejected;
+});

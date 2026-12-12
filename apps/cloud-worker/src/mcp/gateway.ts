@@ -19,7 +19,14 @@ export type McpAuthorizationRequest = (id: string, force?: boolean, signal?: Abo
 /** Native providers receive only a worker-local capability, never upstream
  * OAuth refresh tokens, API headers or environment secrets. */
 export type DriverMcpServers = Record<string, { type: "http"; url: string; headers: Record<string, string> }>;
-interface Options { workspaceRoot: string; authorization?: McpAuthorizationRequest; fetch?: FetchLike; onFailure?: (executionId: string, failure: CloudMcpFailure) => void; admit?: () => Promise<() => void>; toolListTimeoutMs?: number }
+/** How one execution's latest connection to a server ended. */
+export type McpConnectionOutcome = "connected" | CloudMcpFailure;
+interface Options { workspaceRoot: string; authorization?: McpAuthorizationRequest; fetch?: FetchLike; onFailure?: (executionId: string, failure: CloudMcpFailure) => void;
+  onConnection?: (executionId: string, serverId: string, outcome: McpConnectionOutcome) => void; admit?: () => Promise<() => void>; toolListTimeoutMs?: number }
+/** The name a native provider knows a gateway server by. */
+export function driverMcpKey(server: { id: string; name: string }): string {
+  return `${server.name.replace(/[^A-Za-z0-9_-]/g, "_").slice(0,80)}_${server.id.replaceAll("-", "")}`;
+}
 // Matches Local tool discovery. Some providers wait for every server's tool
 // list before a turn starts, so one silent server must not hold it for the
 // two minutes a tool call may take.
@@ -143,7 +150,7 @@ export class McpGateway {
     await this.listening;
     if (this.disposed) throw new Error("MCP gateway is closed.");
     return Object.fromEntries([...this.entries.values()].filter(entry => !this.kept.has(entry)).map(entry => [
-      `${entry.config.name.replace(/[^A-Za-z0-9_-]/g, "_").slice(0,80)}_${entry.config.id.replaceAll("-", "")}`,
+      driverMcpKey(entry.config),
       { type: "http" as const, url: `${this.origin}/mcp/${entry.config.id}`, headers: { Authorization: `Bearer ${entry.credential}`,
         ...(executionId ? { "X-Zeros-Mcp-Execution": executionId } : {}) } },
     ]));
@@ -224,8 +231,11 @@ export class McpGateway {
       await server.connect(transport);
       await transport.handleRequest(req, res, body);
       if (!transport.sessionId) await this.closeSession(session);
+      else this.connection(session, "connected");
     } catch (error) {
       const failure = this.failure(session, error);
+      const cloud = (failure.data as { cloud?: CloudMcpFailure } | undefined)?.cloud;
+      if (cloud) this.connection(session, cloud);
       await this.closeSession(session);
       if (!res.headersSent) res.writeHead(502, { "Content-Type": "application/json" });
       const id = body && typeof body === "object" && "id" in body && (typeof body.id === "string" || typeof body.id === "number") ? body.id : null;
@@ -249,9 +259,16 @@ export class McpGateway {
 
   private failure(session: Session, error: unknown): McpError {
     const cloud = mcpFailure(session.entry.config.id, error);
-    if (!this.disposed && !session.entry.controller.signal.aborted && this.entries.get(cloud.serverId) === session.entry && session.executionId)
-      this.options.onFailure?.(session.executionId, cloud);
+    if (this.owned(session)) this.options.onFailure?.(session.executionId!, cloud);
     return new McpError(-32603, cloudFailureMessage(cloud), { cloud });
+  }
+
+  private connection(session: Session, outcome: McpConnectionOutcome): void {
+    if (this.owned(session)) this.options.onConnection?.(session.executionId!, session.entry.config.id, outcome);
+  }
+
+  private owned(session: Session): boolean {
+    return !this.disposed && !session.entry.controller.signal.aborted && this.entries.get(session.entry.config.id) === session.entry && !!session.executionId;
   }
 
   private async body(req: IncomingMessage): Promise<unknown> {
