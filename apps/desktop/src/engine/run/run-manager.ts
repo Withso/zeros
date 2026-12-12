@@ -827,6 +827,11 @@ export class RunManager {
     return { log: entry?.log ?? "", truncated: entry?.truncated ?? false };
   }
 
+  /** When the run under `sessionId` ended; null while it runs or is unknown. */
+  endedAt(sessionId: string): number | null {
+    return this.entries.get(sessionId)?.endedAt ?? null;
+  }
+
   /** Statuses for the given session ids, merged over the workspace's durable
    *  last-run map: live in-memory entries win; durable rows fill the rest
    *  (with any orphaned "running" read back — and repaired — as "stopped"). */

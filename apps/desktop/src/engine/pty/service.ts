@@ -118,6 +118,7 @@ export interface PtyMirror {
   resize(cols: number, rows: number): void;
   snapshot(maxBytes?: number): Promise<PtyMirrorSnapshot>;
   historyText?(): Promise<string>;
+  lines?(maxLines: number, maxBytes: number): Promise<{ lines: string[]; truncated: boolean }>;
   dispose(): void;
 }
 export type PtyMirrorFactory = (cols: number, rows: number) => PtyMirror;
@@ -423,6 +424,19 @@ export class PtyService {
     const text = await session.mirror.historyText();
     if (this.sessions.get(sessionId) !== session) return null;
     return { pid: session.proc.pid, folder: session.cwd, text, observedAt: session.lastOutputAt };
+  }
+
+  /** When this live session last printed, for picking the most recent one. */
+  outputAt(sessionId: string): number | null {
+    return this.sessions.get(sessionId)?.lastOutputAt ?? null;
+  }
+
+  /** The newest lines of a live session's screen and scrollback, as text. */
+  async outputLines(sessionId: string, maxLines: number, maxBytes: number): Promise<{ lines: string[]; truncated: boolean } | null> {
+    const session = this.sessions.get(sessionId);
+    if (!session?.mirror?.lines) return null;
+    const result = await session.mirror.lines(maxLines, maxBytes);
+    return this.sessions.get(sessionId) === session ? result : null;
   }
 
   write(sessionId: string, data: string): void {
