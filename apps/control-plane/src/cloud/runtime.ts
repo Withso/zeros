@@ -69,8 +69,8 @@ WantedBy=multi-user.target
 // Agents' login shells use the same git and gh wrappers as the service.
 const PROFILE = `export PATH="${CURRENT}/bin:$PATH"\n`;
 
-const WATCHDOG_SERVICE_PATH = "/etc/systemd/system/zeros-worker-watchdog.service";
-const WATCHDOG_TIMER_PATH = "/etc/systemd/system/zeros-worker-watchdog.timer";
+export const WATCHDOG_SERVICE_PATH = "/etc/systemd/system/zeros-worker-watchdog.service";
+export const WATCHDOG_TIMER_PATH = "/etc/systemd/system/zeros-worker-watchdog.timer";
 const WATCHDOG_STATE = "/run/zeros-worker-watchdog";
 /** Restarts a worker whose event loop stopped (apps/cloud-worker/src/heartbeat.ts). The heartbeat is the
  * workspace user's file, so root reads it only as that user, bounded, and parses it strictly. Boat's resume
@@ -102,9 +102,12 @@ const WATCHDOG_SCRIPT = [
   `if [ "$runs" -lt 4 ]; then echo "$main $seq $runs $up" > "$st"; exit 0; fi;`,
   // Token delivery, installs and activation restart the unit holding the install lock, and a crash restarts it
   // at any time: under the lock, the stalled process must still be the unit's main process with the same beat,
-  // and only that process is signalled. Restart=always restarts it; the start limit still applies.
+  // and only that process is signalled. A stop that began during the observation's reads (each up to 5 s) leaves
+  // the same main process deactivating, so the unit is checked again just before the signal.
+  // Restart=always restarts it; the start limit still applies.
   `fire() { flock -n 9 || exit 0; pid=$main; old=$seq; observe || exit 0; [ "$main" = "$pid" ] && [ "$seq" = "$old" ] || exit 0;`
-  + ` [ -d "/proc/$pid" ] && [ "$(systemctl show -p MainPID --value zeros-worker.service 2>/dev/null)" = "$pid" ] || exit 0;`
+  + ` [ -d "/proc/$pid" ] && [ "$(systemctl is-active zeros-worker.service 2>/dev/null)" = active ]`
+  + ` && [ "$(systemctl show -p MainPID --value zeros-worker.service 2>/dev/null)" = "$pid" ] || exit 0;`
   + ` rm -f "$st"; kill -KILL "$pid" || exit 1; echo "zeros-worker-watchdog: restarted stalled worker runs=$runs"; };`,
   `[ -f "$lock" ] || exit 0;`,
   `fire 9< "$lock"`,

@@ -11,6 +11,7 @@ import { z } from "zod";
 import { openCredentialBytes, sealCredentialBytes, type CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
 import { presignCloudStorage, type CloudStorage, type PreviewCloudStorage } from "./storage-credentials.js";
 import { runtimeObjectMissing } from "./runtime-source.js";
+import { WATCHDOG_SERVICE_PATH, WATCHDOG_TIMER_PATH } from "./runtime.js";
 import { ENVIRONMENT_CHECKPOINT_SCRIPT } from "./checkpoint-environment.js";
 import { activeRestoreFetchSteps, CLOUD_V2_RESTORE_AUTH_PREFIX } from "./checkpoint-active-restore.js";
 
@@ -692,11 +693,14 @@ export const CHECKPOINT_SAVED_REPORT = "report \"zeros-checkpoint-saved bytes=$b
  * which would run the worker on its stale credential until token delivery
  * restarts it; delivery re-enables it. Assumes a disabled unit stays off across
  * stop and resume (boat-fake.ts BOAT_FAKE_ASSUMPTIONS, "worker unit stays
- * disabled"). The install lock keeps the VM's worker watchdog (runtime.ts)
- * from killing a worker during its shutdown; the worker goes off anyway when the
- * lock is missing or still held after a bounded wait. */
+ * disabled"). Where the worker watchdog (runtime.ts) is installed, the install
+ * lock keeps it from killing a worker during its shutdown; the worker goes off
+ * anyway when the lock is missing or still held after a bounded wait. Without
+ * the watchdog's units the lock is never taken, so its wait never spends the
+ * command's budget: a watchdog installed after that check counts at least 80 s
+ * of runs before it may kill, and its removal clears its count. */
 export const WORKER_SERVICE_OFF = [
-  "exec 8</opt/zeros/runtime/.install.lock 2>/dev/null && flock -w 5 -x 8 || true",
+  `if [ -e ${WATCHDOG_TIMER_PATH} ] || [ -e ${WATCHDOG_SERVICE_PATH} ]; then { exec 8</opt/zeros/runtime/.install.lock; } 2>/dev/null && flock -w 5 -x 8 || true; fi`,
   "sudo -n systemctl stop zeros-worker.service >/dev/null 2>&1 || true",
   "sudo -n systemctl disable zeros-worker.service >/dev/null 2>&1 || true",
   "exec 8<&-",

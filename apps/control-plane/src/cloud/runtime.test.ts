@@ -203,7 +203,8 @@ describe("cloud v2 worker watchdog", () => {
   });
 
   /** `beats`: what successive heartbeat reads in this run return, the last repeating. */
-  type Run = { active?: string; mains?: number[]; beat?: string | null; beats?: string[]; uptime: number };
+  /** `active`: successive is-active answers in this run, the last repeating. */
+  type Run = { active?: string | string[]; mains?: number[]; beat?: string | null; beats?: string[]; uptime: number };
   const children: ChildProcess[] = [];
   afterEach(() => { for (const child of children.splice(0)) child.kill("SIGKILL"); });
   const sleeper = () => { const child = spawn("sleep", ["600"], { stdio: "ignore" }); children.push(child); return child; };
@@ -218,7 +219,7 @@ describe("cloud v2 worker watchdog", () => {
     const stub = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\nPATH=/usr/bin:/bin\n${body}\n`, { mode: 0o755 });
     stub("systemctl", [
       'case "$1" in',
-      `  is-active) cat ${root}/active ;;`,
+      `  is-active) n=$(($(cat ${root}/actives) + 1)); echo $n > ${root}/actives; line=$(sed -n "\${n}p" ${root}/active); [ -n "$line" ] || line=$(tail -n 1 ${root}/active); echo "$line" ;;`,
       `  show) n=$(($(cat ${root}/shows) + 1)); echo $n > ${root}/shows; line=$(sed -n "\${n}p" ${root}/mains); [ -n "$line" ] || line=$(tail -n 1 ${root}/mains); echo "$line" ;;`,
       `  kill) echo "$*" >> ${root}/unit-kills ;;`,
       "  *) exit 1 ;;",
@@ -237,7 +238,7 @@ describe("cloud v2 worker watchdog", () => {
       .replaceAll(heartbeat, join(root, "heartbeat")).replaceAll("/proc/uptime", join(root, "uptime")).replaceAll("/opt/zeros/runtime/.install.lock", lock)}`;
     const worker = sleeper();
     const run = ({ active = "active", mains = [worker.pid!], beat, beats = [], uptime }: Run) => {
-      writeFileSync(join(root, "active"), `${active}\n`); writeFileSync(join(root, "heads"), "0\n");
+      writeFileSync(join(root, "active"), `${[active].flat().join("\n")}\n`); writeFileSync(join(root, "actives"), "0\n"); writeFileSync(join(root, "heads"), "0\n");
       for (const name of readdirSync(root).filter(name => /^beat\.\d+$/.test(name))) rmSync(join(root, name));
       beats.forEach((text, index) => writeFileSync(join(root, `beat.${index + 1}`), text));
       writeFileSync(join(root, "mains"), `${mains.join("\n")}\n`); writeFileSync(join(root, "shows"), "0\n");
@@ -287,6 +288,19 @@ describe("cloud v2 worker watchdog", () => {
       expect(vm.kills()).toEqual([]);
       expect(vm.unitKills()).toEqual([]);
       expect([vm.worker.exitCode, replacement.exitCode, replacement.signalCode]).toEqual([null, null, null]);
+    } finally { vm.close(); }
+  });
+
+  it("never kills a worker that began stopping while its heartbeat was read under the lock", () => {
+    const vm = watchdog();
+    try {
+      stall(vm);
+      // The first observation, the one under the lock, then the check just before the signal.
+      expect(vm.run({ active: ["active", "active", "deactivating"], uptime: 180 })).toBe("");
+      expect(vm.kills()).toEqual([]);
+      expect([vm.worker.exitCode, vm.worker.signalCode]).toEqual([null, null]);
+      expect(vm.run({ uptime: 210 })).toContain("runs=4");
+      expect(vm.kills()).toEqual([`-KILL ${vm.worker.pid}`]);
     } finally { vm.close(); }
   });
 
