@@ -49,7 +49,7 @@ export class McpHostControl {
     return this.request({ ...admission, action: "authorization", accountId, serverId, force }, signal) as Promise<z.infer<typeof authorized>>;
   }
   /** Creates a Myself server in `organizationId` with these secret values (move to Zeros). */
-  saveServer(input: { organizationId: string; serverId: string; config: Record<string, unknown>; secrets: Record<string, unknown> }, signal?: AbortSignal): Promise<{ id: string; revision: number }> {
+  saveServer(input: { organizationId: string; serverId: string; config: Record<string, unknown>; secrets: { env?: Record<string, string>; headers?: Record<string, string>; oauthClientSecret?: string } }, signal?: AbortSignal): Promise<{ id: string; revision: number }> {
     return (this.request({ ...input, action: "put" }, signal) as Promise<z.infer<typeof saved>>).then((result) => {
       if (result.id !== input.serverId) throw failed();
       return { id: result.id, revision: result.revision };
