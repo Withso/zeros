@@ -155,6 +155,40 @@ database("execution material ownership and pins", () => {
       .toEqual({ state: "revoked", material: null });
   });
 
+  it("leaves a server out of the cloud turns of the member who turned it off, and of a repository it is not used in", async () => {
+    const mcp = new McpStore(pool, f.keys, async () => [{ repository: "example/project", repositoryId: "42" }, { repository: "example/other", repositoryId: "77" }]);
+    const shared = async (name: string) => (await mcp.put(f.organizationId, f.creator.id, randomUUID(), { kind: "mcp", owner: "organization", repository: null,
+      expectedRevision: null, config: { name, transport: "stdio", command: "fixture-server" } })).id;
+    const off = await shared("off"), excluded = await shared("excluded"), elsewhere = await shared("elsewhere");
+    await shared("kept");
+    await mcp.setUse(f.organizationId, f.viewer.id, off, { use: false });
+    await mcp.setUsedIn(f.organizationId, f.creator.id, excluded, { repository: "example/project", used: false });
+    await mcp.setUsedIn(f.organizationId, f.creator.id, elsewhere, { repository: "example/other", used: false });
+    await ready();
+    const delivered = async (user: typeof f.viewer) => {
+      const active = await f.dispatch(f.prompt(randomUUID(), { chatId: `chat-${user.id}` }), user), response = await f.worker("turn-lease", active.lease);
+      expect(response.status).toBe(200);
+      return ((await response.json()).mcpServers as { name: string }[]).map(server => server.name).sort();
+    };
+    expect(await delivered(f.viewer)).toEqual(["elsewhere", "kept"]);
+    // The viewer's turn-off is theirs alone.
+    expect(await delivered(f.creator)).toEqual(["elsewhere", "kept", "off"]);
+  });
+
+  it("applies the creator's turn-off and the repository's exclusions to a creator workspace's servers", async () => {
+    const mcp = new McpStore(pool, f.keys, async () => [{ repository: "example/project", repositoryId: "42" }]);
+    const shared = async (name: string) => (await mcp.put(f.organizationId, f.creator.id, randomUUID(), { kind: "mcp", owner: "organization", repository: null,
+      expectedRevision: null, config: { name, transport: "stdio", command: "fixture-server" } })).id;
+    const off = await shared("off"), excluded = await shared("excluded");
+    await shared("kept");
+    await mcp.setUse(f.organizationId, f.creator.id, off, { use: false });
+    await mcp.setUsedIn(f.organizationId, f.creator.id, excluded, { repository: "example/project", used: false });
+    const features = f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",");
+    const response = await f.hello(features);
+    expect(response.status).toBe(200);
+    expect(((await response.json()).config.mcpServers as { name: string }[]).map(server => server.name)).toEqual(["kept"]);
+  });
+
   it("selects a configured shared key first and never falls back when that configured key is unreadable", async () => {
     const selected = { selection: { source: "shared" as const, credentialId: randomUUID(), credentialRevision: "1", connectionRevision: "1" },
       material: { kind: "claude-api-key" as const, apiKey: "synthetic-shared" } };

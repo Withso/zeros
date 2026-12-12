@@ -1,0 +1,267 @@
+// A member's turn-off (D5), Used in exclusions (D45) and the account each
+// repository uses (D21, D22), as Local resolve, the list and sign-in see them.
+import { randomBytes, randomUUID } from "node:crypto";
+import pg from "pg";
+import { Hono } from "hono";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { resetMigratedTestDatabase } from "../test-database.js";
+import { withUserTx } from "../db.js";
+import { HttpError } from "../authz.js";
+import { McpStore } from "./store.js";
+import { McpOAuth } from "./oauth.js";
+import { createMcpRoutes, MCP_RESOLVE_FEATURES_HEADER } from "./routes.js";
+
+const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+const tools = { name: "tools", transport: "stdio" as const, command: "server" };
+const service = { name: "service", transport: "http" as const, url: "https://mcp.example.test/mcp", auth: "oauth" as const };
+
+d("organization MCP member choices", () => {
+  let pool: pg.Pool, store: McpStore, oauth: McpOAuth, org: string, admin: string, member: string, other: string;
+  const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
+  // org/renamed is org/a's later name: the same GitHub repository.
+  let catalog: { repository: string; repositoryId: string }[];
+  const fetcher: FetchLike = async (input, init) => {
+    const request = new Request(input, init), url = new URL(request.url);
+    if (url.hostname === "mcp.example.test" && url.pathname === "/mcp") return new Response(null, { status: 401 });
+    if (url.hostname === "mcp.example.test" && url.pathname.includes("oauth-protected-resource"))
+      return Response.json({ resource: service.url, authorization_servers: ["https://auth.example.test"] });
+    if (url.hostname === "auth.example.test" && url.pathname.includes(".well-known/")) return Response.json({
+      issuer: "https://auth.example.test", authorization_endpoint: "https://auth.example.test/authorize",
+      token_endpoint: "https://auth.example.test/token", response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"],
+      code_challenge_methods_supported: ["S256"], client_id_metadata_document_supported: true, token_endpoint_auth_methods_supported: ["none"],
+    });
+    if (url.href === "https://auth.example.test/token")
+      return Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", token_type: "Bearer", expires_in: 3600 });
+    throw new Error("Unexpected fixture OAuth endpoint");
+  };
+  const shared = async (config: object = tools, repository: string | null = null) => {
+    const id = randomUUID();
+    await store.put(org, admin, id, { kind: "mcp", owner: "organization", repository, expectedRevision: null, config });
+    return id;
+  };
+  const ids = async (user: string, repository: string, admitted?: { repositoryId: string }) =>
+    (await store.resolve(org, user, repository, admitted)).map(server => server.id);
+  const listed = async (user: string, id: string) => (await store.list(org, user)).find(row => row.id === id)!;
+  async function signedIn(user: string, id: string) {
+    const attempt = await oauth.start(org, user, { config: service, extensionId: id, expectedRevision: 1 });
+    await oauth.callback(new URL(attempt.authorizationUrl).searchParams.get("state")!, "fixture-code");
+  }
+  function routes(user: string) {
+    const app = new Hono();
+    app.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status as 400) : c.json({ error: "internal" }, 500));
+    app.use("*", async (c, next) => { c.set("user", { id: user } as never); await next(); });
+    app.route("/", createMcpRoutes(store, oauth));
+    return (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+      app.request(`/v1/organizations/${org}/extensions${path}`, { method, headers: { "content-type": "application/json", ...headers },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  }
+
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 4 }); });
+  afterAll(async () => pool.end());
+  beforeEach(async () => {
+    await resetMigratedTestDatabase(pool);
+    [org, admin, member, other] = Array.from({ length: 4 }, () => randomUUID());
+    for (const id of [admin, member, other]) await pool.query("INSERT INTO users(id,email,display_name) VALUES($1,$2,'Fixture')", [id, `${id}@example.test`]);
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal) VALUES($1,$2,'Fixture',$3,false)", [org, `org-${org}`, admin]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'member'),($1,$4,'member')", [org, admin, member, other]);
+    catalog = [{ repository: "org/a", repositoryId: "42" }, { repository: "org/b", repositoryId: "43" }];
+    store = new McpStore(pool, keys, async () => catalog);
+    oauth = new McpOAuth(store, "https://api.example.test", fetcher);
+  });
+
+  describe("member turn-off (D5)", () => {
+    it("turns a shared server off for one member only, in every repository, and back on", async () => {
+      const id = await shared();
+      expect(await store.setUse(org, member, id, { use: false })).toEqual({ use: false, usedIn: { excluded: [] }, accountRepositories: [] });
+      expect(await ids(member, "org/a")).toEqual([]);
+      expect(await ids(member, "org/b")).toEqual([]);
+      expect(await ids(other, "org/a")).toEqual([id]);
+      expect(await ids(admin, "org/a")).toEqual([id]);
+      expect((await listed(member, id)).use).toBe(false);
+      expect((await listed(other, id)).use).toBe(true);
+      // Repeating a choice is harmless.
+      await store.setUse(org, member, id, { use: false });
+      expect((await store.setUse(org, member, id, { use: true })).use).toBe(true);
+      expect(await ids(member, "org/a")).toEqual([id]);
+    });
+
+    it("refuses a personal server, another member's server and a malformed request, and keeps the choice private", async () => {
+      const mine = randomUUID();
+      await store.put(org, member, mine, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: tools });
+      await expect(store.setUse(org, member, mine, { use: false })).rejects.toMatchObject({ status: 422, code: "mcp_use_unsupported" });
+      await expect(store.setUse(org, other, mine, { use: false })).rejects.toMatchObject({ status: 404 });
+      const id = await shared();
+      await expect(store.setUse(org, member, id, { use: "off" })).rejects.toMatchObject({ status: 422 });
+      await expect(store.setUse(org, randomUUID(), id, { use: false })).rejects.toMatchObject({ status: 404 });
+      await store.setUse(org, member, id, { use: false });
+      expect(await withUserTx(pool, member, tx => tx.query("SELECT * FROM organization_mcp_member_off"))).toMatchObject({ rowCount: 0 });
+    });
+
+    it("keeps a turned-off override's name, as a disabled one does, so the server it overrides stays out too", async () => {
+      const id = await shared(), override = randomUUID();
+      await store.put(org, admin, override, { kind: "mcp", owner: "organization", repository: "org/a", expectedRevision: null, config: { ...tools, command: "other" } });
+      expect(await ids(member, "org/a")).toEqual([override]);
+      await store.setUse(org, member, override, { use: false });
+      expect(await ids(member, "org/a")).toEqual([]);
+      expect(await ids(member, "org/b")).toEqual([id]);
+    });
+
+    it("forgets the choice when the member leaves the organization", async () => {
+      const id = await shared();
+      await store.setUse(org, member, id, { use: false });
+      await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [org, member]);
+      expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_member_off")).rows[0].n).toBe(0);
+    });
+  });
+
+  describe("Used in exclusions (D45)", () => {
+    it("excludes a shared server from repository A and keeps it in B, for every member, Local and cloud", async () => {
+      const id = await shared();
+      expect(await store.setUsedIn(org, admin, id, { repository: "Org/A", used: false })).toEqual({ use: true, usedIn: { excluded: ["org/a"] }, accountRepositories: [] });
+      for (const user of [admin, member]) {
+        expect(await ids(user, "org/a")).toEqual([]);
+        expect(await ids(user, "org/b")).toEqual([id]);
+        expect(await ids(user, "org/a", { repositoryId: "42" })).toEqual([]);
+        expect(await ids(user, "org/b", { repositoryId: "43" })).toEqual([id]);
+      }
+      expect((await listed(member, id)).usedIn).toEqual({ excluded: ["org/a"] });
+      expect((await pool.query("SELECT repository,repository_id::text FROM organization_mcp_repository_exclusions")).rows).toEqual([{ repository: "org/a", repository_id: "42" }]);
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: true });
+      expect(await ids(member, "org/a")).toEqual([id]);
+    });
+
+    it("lets only those who can edit a server change where it is used", async () => {
+      const id = await shared();
+      await expect(store.setUsedIn(org, member, id, { repository: "org/a", used: false })).rejects.toMatchObject({ status: 403 });
+      const mine = randomUUID();
+      await store.put(org, member, mine, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: tools });
+      await store.setUsedIn(org, member, mine, { repository: "org/a", used: false });
+      expect(await ids(member, "org/a")).toEqual([]);
+      expect(await ids(member, "org/b")).toEqual([mine]);
+      await expect(store.setUsedIn(org, admin, mine, { repository: "org/a", used: true })).rejects.toMatchObject({ status: 404 });
+      await expect(store.setUsedIn(org, admin, id, { repository: "not a repository", used: false })).rejects.toMatchObject({ status: 422 });
+      // A new exclusion records an admitted repository.
+      await expect(store.setUsedIn(org, admin, id, { repository: "org/unknown", used: false })).rejects.toMatchObject({ code: "repository_not_found" });
+    });
+
+    it("keeps a renamed repository excluded and includes it again under its new name", async () => {
+      const id = await shared();
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+      catalog = [{ repository: "org/renamed", repositoryId: "42" }, { repository: "org/b", repositoryId: "43" }];
+      expect(await ids(member, "org/renamed")).toEqual([]);
+      expect(await ids(member, "org/renamed", { repositoryId: "42" })).toEqual([]);
+      await store.setUsedIn(org, admin, id, { repository: "org/renamed", used: true });
+      expect(await ids(member, "org/renamed")).toEqual([id]);
+      expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_repository_exclusions")).rows[0].n).toBe(0);
+    });
+
+    it("includes a repository again that is no longer available, by its name", async () => {
+      const id = await shared();
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+      catalog = [];
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: true });
+      expect((await listed(admin, id)).usedIn).toEqual({ excluded: [] });
+    });
+  });
+
+  describe("account per repository (D21, D22)", () => {
+    /** The admin's Default account, signed in, and a second account of theirs.
+     * Until the grant key moves to account_id a member has one sign-in per
+     * server, so the fixture moves that sign-in to the second account. */
+    async function twoAccounts() {
+      const id = await shared(service);
+      await signedIn(admin, id);
+      const fallback = (await pool.query("SELECT account_id FROM organization_mcp_oauth WHERE extension_id=$1", [id])).rows[0].account_id as string;
+      const second = randomUUID();
+      await pool.query("INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default,label) VALUES($1,$2,$3,$4,false,'Work')",
+        [second, id, org, admin]);
+      return { id, fallback, second };
+    }
+    const authorize = (repository: string, id: string, user = admin) => oauth.authorizationForRepository(org, user, repository, id);
+
+    it("signs in with the account a repository uses, and with the Default account elsewhere", async () => {
+      const { id, fallback, second } = await twoAccounts();
+      expect((await authorize("org/a", id)).headers.Authorization).toBe("Bearer fixture-access");
+      await pool.query("UPDATE organization_mcp_oauth SET account_id=$2 WHERE extension_id=$1", [id, second]);
+      // The sign-in is now the second account's; the Default has none.
+      await expect(authorize("org/a", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
+      expect(await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second }))
+        .toEqual({ use: true, usedIn: { excluded: [] }, accountRepositories: [{ repository: "org/a", accountId: second }] });
+      expect((await authorize("org/a", id)).headers.Authorization).toBe("Bearer fixture-access");
+      expect((await oauth.authorizationForRepository(org, admin, "org/a", id, false, { repositoryId: "42" })).headers.Authorization).toBe("Bearer fixture-access");
+      await expect(authorize("org/b", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
+      await store.setAccountRepository(org, admin, id, { repository: "org/b", accountId: fallback });
+      await expect(authorize("org/b", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
+      expect((await listed(admin, id)).accountRepositories).toEqual([{ repository: "org/a", accountId: second }, { repository: "org/b", accountId: fallback }]);
+      await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: null });
+      await expect(authorize("org/a", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
+    });
+
+    it("keeps a renamed repository's account and does not give it to a different repository that takes the name", async () => {
+      const { id, second } = await twoAccounts();
+      await pool.query("UPDATE organization_mcp_oauth SET account_id=$2 WHERE extension_id=$1", [id, second]);
+      await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+      catalog = [{ repository: "org/renamed", repositoryId: "42" }, { repository: "org/a", repositoryId: "99" }];
+      expect((await authorize("org/renamed", id)).headers.Authorization).toBe("Bearer fixture-access");
+      await expect(authorize("org/a", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
+    });
+
+    it("chooses only the caller's own account on that server, and removes the choice with the account", async () => {
+      const { id, second } = await twoAccounts();
+      const elsewhere = await shared({ ...service, name: "elsewhere" });
+      const theirs = (await store.addAccount(org, member, id, {})).id;
+      for (const accountId of [theirs, randomUUID()])
+        await expect(store.setAccountRepository(org, admin, id, { repository: "org/a", accountId })).rejects.toMatchObject({ status: 404, code: "mcp_account_not_found" });
+      await expect(store.setAccountRepository(org, admin, elsewhere, { repository: "org/a", accountId: second })).rejects.toMatchObject({ code: "mcp_account_not_found" });
+      await expect(store.setAccountRepository(org, admin, id, { repository: "org/a" })).rejects.toMatchObject({ status: 422 });
+      await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+      expect((await listed(member, id)).accountRepositories).toEqual([]);
+      await pool.query("DELETE FROM organization_mcp_accounts WHERE id=$1", [second]);
+      expect((await listed(admin, id)).accountRepositories).toEqual([]);
+      expect((await authorize("org/a", id)).headers.Authorization).toBe("Bearer fixture-access");
+    });
+  });
+
+  describe("resolve over HTTP", () => {
+    const resolveBody = { repository: "org/a", runtime: { kind: "local", id: randomUUID(), admitted: true } };
+
+    it("answers a client that did not opt in with the same shape as before, without the servers its choices leave out", async () => {
+      const kept = await shared(), off = await shared({ ...tools, name: "off" }), excluded = await shared({ ...tools, name: "excluded" });
+      await store.setUse(org, member, off, { use: false });
+      await store.setUsedIn(org, admin, excluded, { repository: "org/a", used: false });
+      const response = await routes(member)("POST", "/mcp/resolve", resolveBody);
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(Object.keys(body)).toEqual(["servers"]);
+      expect(body.servers).toEqual([{ id: kept, name: "tools", transport: "stdio", command: "server" }]);
+      // Another member's turn-off changes nothing for this one.
+      expect((await (await routes(other)("POST", "/mcp/resolve", resolveBody)).json()).servers.map((server: { id: string }) => server.id).sort())
+        .toEqual([kept, off].sort());
+    });
+
+    it("names what was left out, and why, for a client that opts in", async () => {
+      const kept = await shared(), off = await shared({ ...tools, name: "off" }), excluded = await shared({ ...tools, name: "excluded" });
+      const request = routes(member);
+      expect((await request("PUT", `/${off}/mcp/use`, { use: false })).status).toBe(200);
+      expect((await routes(admin)("PUT", `/${excluded}/mcp/used-in`, { repository: "org/a", used: false })).status).toBe(200);
+      const body = await (await request("POST", "/mcp/resolve", resolveBody, { [MCP_RESOLVE_FEATURES_HEADER]: "future-v9, member-choices-v1" })).json();
+      expect(body).toEqual({ servers: [{ id: kept, name: "tools", transport: "stdio", command: "server" }],
+        omitted: [{ id: excluded, name: "excluded", reason: "excluded" }, { id: off, name: "off", reason: "turned_off" }].sort((a, b) => a.id.localeCompare(b.id)) });
+      expect(await (await request("POST", "/mcp/resolve", resolveBody, { [MCP_RESOLVE_FEATURES_HEADER]: "future-v9" })).json()).toEqual({ servers: body.servers });
+    });
+
+    it("saves each choice through its route and lists it", async () => {
+      const id = await shared(service), request = routes(admin);
+      await signedIn(admin, id);
+      const account = (await store.list(org, admin))[0]!.accounts[0]!.id;
+      expect(await (await request("PUT", `/${id}/mcp/use`, { use: false })).json()).toMatchObject({ use: false });
+      expect(await (await request("PUT", `/${id}/mcp/used-in`, { repository: "org/b", used: false })).json()).toMatchObject({ usedIn: { excluded: ["org/b"] } });
+      expect(await (await request("PUT", `/${id}/mcp/account-repositories`, { repository: "org/a", accountId: account })).json())
+        .toEqual({ use: false, usedIn: { excluded: ["org/b"] }, accountRepositories: [{ repository: "org/a", accountId: account }] });
+      expect((await request("PUT", `/${id}/mcp/used-in?githubPlacement=elsewhere`, { repository: "org/b", used: true })).status).toBe(422);
+      const [extension] = (await (await request("GET", "")).json()).extensions;
+      expect(extension).toMatchObject({ id, use: false, usedIn: { excluded: ["org/b"] }, accountRepositories: [{ repository: "org/a", accountId: account }] });
+    });
+  });
+});

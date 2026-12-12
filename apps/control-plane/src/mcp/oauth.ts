@@ -240,39 +240,49 @@ export class McpOAuth {
     });
   }
 
-  async authorization(org: string, user: string, id: string, force = false): Promise<McpAuthorization> {
-    const key = `${uuid(org)}:${uuid(user)}:${uuid(id)}`;
+  /** `account`: the caller's account a repository chose for this server; none
+   * is the Default account. */
+  async authorization(org: string, user: string, id: string, force = false, account: string | null = null): Promise<McpAuthorization> {
+    const key = `${uuid(org)}:${uuid(user)}:${uuid(id)}:${account ?? "default"}`;
     const active = this.refreshes.get(key);
     if (active) {
       // A 401 must not join a simultaneous cached read and return the token
       // that was just rejected. Join an actual refresh, or refresh after read.
-      if (force && !active.force) { await active.promise; return this.authorization(org, user, id, true); }
+      if (force && !active.force) { await active.promise; return this.authorization(org, user, id, true, account); }
       return active.promise;
     }
     if (this.refreshes.size >= 128) throw authBusy();
-    const flight = this.authorize(org, user, id, force).finally(() => { if (this.refreshes.get(key)?.promise === flight) this.refreshes.delete(key); });
+    const flight = this.authorize(org, user, id, force, account).finally(() => { if (this.refreshes.get(key)?.promise === flight) this.refreshes.delete(key); });
     this.refreshes.set(key, { force, promise: flight });
     return flight;
   }
   async authorizationForRepository(org: string, user: string, repository: string, id: string, force = false,
     admittedWorkspace?: Parameters<McpStore["resolve"]>[3]): Promise<McpAuthorization> {
     id = uuid(id);
+    // The server must still be this repository's, for the same account, after sign-in.
     const selected = async () => {
-      if (!(await this.store.resolve(org, user, repository, admittedWorkspace)).some(server => server.id === id)) throw mcpNotFound();
+      const resolution = await this.store.resolution(org, user, repository, admittedWorkspace);
+      if (!resolution.servers.some(server => server.id === id)) throw mcpNotFound();
+      return resolution.accounts.get(id) ?? null;
     };
-    await selected();
-    const result = await this.authorization(org, user, id, force);
-    await selected();
+    const account = await selected();
+    const result = await this.authorization(org, user, id, force, account);
+    if (await selected() !== account) throw mcpConflict();
     return result;
   }
-  private async authorize(org: string, user: string, id: string, force: boolean): Promise<McpAuthorization> {
+  private async authorize(org: string, user: string, id: string, force: boolean, account: string | null): Promise<McpAuthorization> {
     const row = await this.store.get(org, user, id), runtime = this.store.runtime(row);
     if (runtime.transport === "stdio") throw mcpNotFound();
     if (runtime.auth !== "oauth") return { headers: runtime.headers ?? {} };
     const claim = randomUUID();
     const state = await withSystemTx(this.store.pool, async tx => {
       await this.store.member(tx, org, user);
-      const grant = (await tx.query<Grant>("SELECT * FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND org_id=$3 AND binding=$4", [id, user, org, row.oauth_binding])).rows[0];
+      // A repository's chosen account signs in with that account's grant only.
+      // Otherwise the Default's: a grant without an account is an older
+      // replica's, which is the Default.
+      const grant = (await tx.query<Grant>(`SELECT g.* FROM organization_mcp_oauth g WHERE g.extension_id=$1 AND g.owner_user_id=$2 AND g.org_id=$3 AND g.binding=$4
+        AND CASE WHEN $5::uuid IS NULL THEN g.account_id IS NULL OR EXISTS(SELECT 1 FROM organization_mcp_accounts a WHERE a.id=g.account_id AND a.is_default)
+          ELSE g.account_id=$5::uuid END`, [id, user, org, row.oauth_binding, account])).rows[0];
       if (!grant) throw authRequired();
       const material = this.openGrant(grant);
       const usable = !force && material.tokens?.access_token && (material.expiresAt === undefined || material.expiresAt > Date.now() + 60_000);

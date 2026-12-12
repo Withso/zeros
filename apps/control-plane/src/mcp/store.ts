@@ -7,6 +7,7 @@ import { McpUuidSchema, type RuntimeMcpServer } from "../cloud/contract.js";
 import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } from "./envelope.js";
 import type { McpRepository } from "./repositories.js";
 import { defaultMcpAccount, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
+import { mcpAccountRepository, mcpChoices, mcpExcluded, type McpChoices, type McpOmission } from "./choices.js";
 import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
   materializeMcp, mergeMcpSecrets, newOAuthBinding, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
   unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
@@ -15,6 +16,8 @@ export interface McpRow {
   id: string; org_id: string; owner_user_id: string | null; kind: "mcp"; repository: string | null; repository_id: string | null; repository_identity_revision: number | null; revision: number;
   config: McpConfig; secret_names: { env: string[]; headers: string[]; oauthClientSecret: boolean };
   secret_envelope: McpEnvelope; oauth_binding: string; updated_at: Date; connected?: boolean; legacy_grant?: boolean;
+  /** Resolve only: the caller's choices for the repository resolved. */
+  turned_off?: boolean; excluded?: boolean; chosen_account_id?: string | null;
 }
 export interface McpExtension {
   id: string; kind: "mcp"; owner: "organization" | "user"; repository: string | null; revision: number; config: McpConfig;
@@ -22,11 +25,21 @@ export interface McpExtension {
   /** The caller's accounts on this server. Clients in the field parse this
    * response loosely and ignore it; `oauth.status` stays the Default's. */
   accounts: McpAccount[];
+  /** Ignored by clients in the field like `accounts`. See McpChoices. */
+  use: McpChoices["use"]; usedIn: McpChoices["usedIn"]; accountRepositories: McpChoices["accountRepositories"];
 }
 /** `toolPermissions` sends `tool_permissions`. Desktops and workers in the
  * field parse runtime servers strictly and cannot prompt, so by default they
  * receive only `disabled_tools`, with Ask projected to Off. */
 export interface McpRuntimeDelivery { toolPermissions?: boolean }
+/** What resolve selected for one repository. `accounts` maps a server to the
+ * caller's account chosen for this repository; a server absent from it uses
+ * the Default account. `omitted` names the servers the caller's choices left
+ * out; only a client that opts in receives it. */
+export interface McpResolution {
+  servers: RuntimeMcpServer[]; accounts: Map<string, string>;
+  omitted: { id: string; name: string; reason: McpOmission }[];
+}
 export type AttachOAuth = (tx: Tx, organizationId: string, userId: string, attemptId: string, row: McpRow) => Promise<void>;
 export type CloudMcpRepositoryTarget = { repositoryId: string };
 export type CloudMcpRepositoryAdmission = (organizationId: string, userId: string, repository: string) => Promise<
@@ -40,11 +53,12 @@ export function uuid(value: string): string {
   if (!result.success) throw mcpNotFound();
   return result.data.toLowerCase();
 }
-const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts: McpAccount[]): McpExtension => ({
+const noChoices = (): McpChoices => ({ use: true, usedIn: { excluded: [] }, accountRepositories: [] });
+const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts: McpAccount[], choices: McpChoices): McpExtension => ({
   id: row.id, kind: row.kind, owner: row.owner_user_id ? "user" : "organization", repository: row.repository,
   revision: row.revision, config: withToolPermissions(McpConfigSchema.parse(row.config)), secrets: row.secret_names,
   canEdit: row.owner_user_id === userId || (row.owner_user_id === null && roleAtLeast(role, "admin")),
-  updatedAt: row.updated_at.toISOString(), oauth: { status: row.connected ? "connected" : "needs-auth" }, accounts,
+  updatedAt: row.updated_at.toISOString(), oauth: { status: row.connected ? "connected" : "needs-auth" }, accounts, ...choices,
 });
 const connected = MCP_GRANT_CONNECTED;
 /** Until the grant key moves to account_id, a member has one account per server. */
@@ -138,8 +152,8 @@ export class McpStore {
       if (result.rows.length > 128) throw new HttpError(409, "mcp_limit", "Too many MCP configurations");
       // A sign-in an older replica saved has no account yet: it is the Default.
       for (const row of result.rows) if (row.legacy_grant) await defaultMcpAccount(tx, row.id, row.org_id, userId);
-      const accounts = await mcpAccounts(tx, userId, result.rows.map(row => row.id));
-      return result.rows.map(row => publicRow(row, userId, role, accounts.get(row.id) ?? []));
+      const ids = result.rows.map(row => row.id), accounts = await mcpAccounts(tx, userId, ids), choices = await mcpChoices(tx, userId, ids);
+      return result.rows.map(row => publicRow(row, userId, role, accounts.get(row.id) ?? [], choices.get(row.id) ?? noChoices()));
     });
   }
 
@@ -212,7 +226,7 @@ export class McpStore {
         // As in list: a sign-in an older replica saved has no account yet.
         if ((await tx.query("SELECT 1 FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND account_id IS NULL", [id, userId])).rowCount)
           await defaultMcpAccount(tx, id, organizationId, userId);
-        return publicRow(row, userId, role, (await mcpAccounts(tx, userId, [id])).get(id) ?? []);
+        return publicRow(row, userId, role, (await mcpAccounts(tx, userId, [id])).get(id) ?? [], (await mcpChoices(tx, userId, [id])).get(id) ?? noChoices());
       });
     } catch (error) {
       if (error && typeof error === "object" && "code" in error && error.code === "23505")
@@ -239,6 +253,88 @@ export class McpStore {
       if (parsed.data.label !== undefined) await tx.query("UPDATE organization_mcp_accounts SET label=$2 WHERE id=$1", [account, parsed.data.label]);
       return (await mcpAccounts(tx, userId, [row.id])).get(row.id)!.find(value => value.id === account)!;
     });
+  }
+  /** D5: the caller turns an organization-shared server off, or back on, for
+   * themselves alone. A personal server is changed or removed instead. */
+  async setUse(organizationId: string, userId: string, id: string, raw: unknown): Promise<McpChoices> {
+    const parsed = z.object({ use: z.boolean() }).strict().safeParse(raw);
+    if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
+    return withSystemTx(this.pool, async tx => {
+      await this.mutation(tx, organizationId, userId);
+      const row = await this.read(tx, organizationId, userId, id);
+      if (row.owner_user_id !== null) throw new HttpError(422, "mcp_use_unsupported", "Only a server your organization shares can be turned off for yourself");
+      userId = uuid(userId);
+      if (parsed.data.use) await tx.query("DELETE FROM organization_mcp_member_off WHERE extension_id=$1 AND user_id=$2", [row.id, userId]);
+      else await tx.query("INSERT INTO organization_mcp_member_off(extension_id,org_id,user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [row.id, row.org_id, userId]);
+      return (await mcpChoices(tx, userId, [row.id])).get(row.id)!;
+    });
+  }
+  /** D45 Used in: whoever can edit the server includes it in, or excludes it
+   * from, one repository for everyone it reaches. */
+  async setUsedIn(organizationId: string, userId: string, id: string, raw: unknown, githubPlacement: "local" | "cloud" = "local"): Promise<McpChoices> {
+    const parsed = z.object({ repository: McpRepositorySchema, used: z.boolean() }).strict().safeParse(raw);
+    if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
+    const { repository, used } = parsed.data;
+    await this.requireMember(organizationId, userId);
+    const target = await this.choiceRepository(organizationId, userId, repository, githubPlacement, used);
+    return withSystemTx(this.pool, async tx => {
+      const role = await this.mutation(tx, organizationId, userId), row = await this.read(tx, organizationId, userId, id);
+      if (row.owner_user_id === null && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
+      const admitted = await target(tx);
+      // Including again removes every row for this repository, by name and by
+      // ID, so a repository excluded under a former name is included too.
+      await tx.query(`DELETE FROM organization_mcp_repository_exclusions x WHERE x.extension_id=$1 AND (${mcpExcluded("x", "$2", "$3")}
+        OR x.repository_id IN (SELECT repository_id FROM organization_mcp_repository_exclusions WHERE extension_id=$1 AND repository=$2))`,
+      [row.id, repository, admitted.repositoryId]);
+      if (!used) await tx.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository,repository_id) VALUES($1,$2,$3)",
+        [row.id, repository, admitted.repositoryId]);
+      return (await mcpChoices(tx, uuid(userId), [row.id])).get(row.id)!;
+    });
+  }
+  /** D21/D22 Use for repositories: the caller's account that signs in to this
+   * server in one repository. `accountId: null` returns it to the Default. */
+  async setAccountRepository(organizationId: string, userId: string, id: string, raw: unknown, githubPlacement: "local" | "cloud" = "local"): Promise<McpChoices> {
+    const parsed = z.object({ repository: McpRepositorySchema, accountId: McpUuidSchema.nullable() }).strict().safeParse(raw);
+    if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
+    const { repository } = parsed.data, accountId = parsed.data.accountId?.toLowerCase() ?? null;
+    await this.requireMember(organizationId, userId);
+    const target = await this.choiceRepository(organizationId, userId, repository, githubPlacement, accountId === null);
+    return withSystemTx(this.pool, async tx => {
+      await this.mutation(tx, organizationId, userId);
+      const row = await this.read(tx, organizationId, userId, id);
+      userId = uuid(userId);
+      if (accountId && !(await tx.query("SELECT 1 FROM organization_mcp_accounts WHERE id=$1 AND extension_id=$2 AND owner_user_id=$3",
+        [accountId, row.id, userId])).rowCount) throw new HttpError(404, "mcp_account_not_found", "MCP account not found");
+      const admitted = await target(tx);
+      await tx.query(`DELETE FROM organization_mcp_account_repositories m WHERE m.extension_id=$1 AND m.owner_user_id=$2
+        AND (m.repository=$3 OR (m.repository_id IS NOT NULL AND m.repository_id=$4::bigint))`, [row.id, userId, repository, admitted.repositoryId]);
+      if (accountId) await tx.query(`INSERT INTO organization_mcp_account_repositories(extension_id,owner_user_id,repository,repository_id,account_id)
+        VALUES($1,$2,$3,$4,$5)`, [row.id, userId, repository, admitted.repositoryId, accountId]);
+      return (await mcpChoices(tx, userId, [row.id])).get(row.id)!;
+    });
+  }
+  /** A repository a choice names, admitted as `put` admits one so its
+   * immutable ID is recorded. Provider I/O finishes before the mutation
+   * transaction. Clearing a choice (`clearing`) needs no admission: an
+   * unavailable repository falls back to its name alone. */
+  private async choiceRepository(organizationId: string, userId: string, repository: string, githubPlacement: "local" | "cloud", clearing: boolean):
+    Promise<(tx: Tx) => Promise<{ repositoryId: string | null }>> {
+    const unavailable = (error: unknown) => { if (clearing && error instanceof HttpError) return { repositoryId: null }; throw error; };
+    if (githubPlacement === "cloud") {
+      if (!this.cloudRepositoryAdmission) return async () => unavailable(new HttpError(503, "cloud_github_unavailable", "Cloud GitHub is unavailable."));
+      const admission = await this.cloudRepositoryAdmission(organizationId, userId, repository).catch(error => { unavailable(error); return undefined; });
+      return async tx => {
+        if (!admission) return { repositoryId: null };
+        try { await admission.assertCurrent(tx); } catch (error) { return unavailable(error); }
+        return { repositoryId: McpRepositoryIdSchema.parse(admission.repositoryId) };
+      };
+    }
+    return async tx => {
+      try {
+        const admitted = await this.requireRepository(organizationId, userId, repository, tx);
+        return { repositoryId: admitted.repositoryId ? McpRepositoryIdSchema.parse(admitted.repositoryId) : null };
+      } catch (error) { return unavailable(error); }
+    };
   }
   async remove(organizationId: string, userId: string, id: string, revision: number): Promise<void> {
     await withSystemTx(this.pool, async tx => {
@@ -269,6 +365,10 @@ export class McpStore {
   }
   async resolve(organizationId: string, userId: string, repository: string, admittedWorkspace?: CloudMcpRepositoryTarget, transaction?: Tx,
     delivery: McpRuntimeDelivery = {}): Promise<RuntimeMcpServer[]> {
+    return (await this.resolution(organizationId, userId, repository, admittedWorkspace, transaction, delivery)).servers;
+  }
+  async resolution(organizationId: string, userId: string, repository: string, admittedWorkspace?: CloudMcpRepositoryTarget, transaction?: Tx,
+    delivery: McpRuntimeDelivery = {}): Promise<McpResolution> {
     if (!transaction) await this.requireMember(organizationId, userId);
     repository = McpRepositorySchema.parse(repository);
     // A cloud caller supplies its admitted workspace's immutable source ID.
@@ -280,15 +380,31 @@ export class McpStore {
       const repositoryId = admitted.repositoryId ? McpRepositoryIdSchema.parse(admitted.repositoryId) : null;
       if (admittedWorkspace && !repositoryId)
         throw new HttpError(409, "mcp_repository_identity_required", "Verify this workspace's original repository before loading its tools.");
-      const rows = (await tx.query<McpRow>(`SELECT * FROM organization_extensions WHERE org_id=$1
-        AND (owner_user_id IS NULL OR owner_user_id=$2) AND (repository IS NULL OR (repository_id=$4::bigint AND repository_identity_revision=revision)
-          OR ($5::boolean AND repository_id IS NULL AND repository=$3))
-        ORDER BY id LIMIT 129`, [organizationId, userId, repository, repositoryId, !admittedWorkspace])).rows;
+      const rows = (await tx.query<McpRow>(`SELECT e.*,
+          (e.owner_user_id IS NULL AND EXISTS(SELECT 1 FROM organization_mcp_member_off o WHERE o.extension_id=e.id AND o.user_id=$2)) AS turned_off,
+          EXISTS(SELECT 1 FROM organization_mcp_repository_exclusions x WHERE x.extension_id=e.id AND ${mcpExcluded("x", "$3", "$4")}) AS excluded,
+          (SELECT m.account_id FROM organization_mcp_account_repositories m WHERE m.extension_id=e.id AND m.owner_user_id=$2
+            AND ${mcpAccountRepository("m", "$3", "$4")} ORDER BY m.repository=$3 DESC,m.created_at DESC LIMIT 1) AS chosen_account_id
+        FROM organization_extensions e WHERE e.org_id=$1
+        AND (e.owner_user_id IS NULL OR e.owner_user_id=$2) AND (e.repository IS NULL OR (e.repository_id=$4::bigint AND e.repository_identity_revision=e.revision)
+          OR ($5::boolean AND e.repository_id IS NULL AND e.repository=$3))
+        ORDER BY e.id LIMIT 129`, [organizationId, userId, repository, repositoryId, !admittedWorkspace])).rows;
       if (rows.length > 128) throw new HttpError(409, "mcp_limit", "Too many MCP configurations");
       // All scoped rows above already match the admitted identity. Normalize
       // only this selection view so renamed repositories retain override order.
-      return selectMcpEntries(rows.map(row => ({ ...row, ownerUserId: row.owner_user_id,
-        repository: row.repository === null ? null : repository })), userId, repository).map(row => this.runtime(row, delivery));
+      // A server the caller's choices leave out still takes its name, as a
+      // disabled one does: turning off an override never brings back the
+      // server it overrides.
+      const selected = selectMcpEntries(rows.map(row => ({ ...row, ownerUserId: row.owner_user_id,
+        repository: row.repository === null ? null : repository })), userId, repository);
+      const result: McpResolution = { servers: [], accounts: new Map(), omitted: [] };
+      for (const row of selected) {
+        const reason = row.turned_off ? "turned_off" : row.excluded ? "excluded" : undefined;
+        if (reason) { result.omitted.push({ id: row.id, name: McpConfigSchema.parse(row.config).name, reason }); continue; }
+        result.servers.push(this.runtime(row, delivery));
+        if (row.chosen_account_id) result.accounts.set(row.id, row.chosen_account_id);
+      }
+      return result;
     };
     return transaction ? read(transaction) : withSystemTx(this.pool, read);
   }
