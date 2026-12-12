@@ -28,7 +28,7 @@ const bindingOf = (row: BindingRow): RemoteWorkspaceBinding | undefined => {
 };
 
 const isUniqueViolation = (error: unknown) =>
-  error instanceof Error && /UNIQUE constraint failed/.test(error.message);
+  error instanceof Error && /UNIQUE constraint failed|binding cannot be replaced|another binding's worktree/.test(error.message);
 
 /**
  * The host's only source of native workspace identity for a remote workspace

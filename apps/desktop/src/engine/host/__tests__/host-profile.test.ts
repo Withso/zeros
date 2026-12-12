@@ -9,7 +9,7 @@ import { latestSchemaVersion, MIGRATIONS } from "../../db/migrations";
 import { zerosDataDir, zerosDbPath, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../../db/paths";
 import { userSettingsDir } from "../../settings/files";
 import { applyHostProfile, assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, captureDesktopRoots, HostProfileError, hostLedgerMarkerFile, hostProfileEnv, hostProfileLayout } from "../profile";
-import { HostLedgerMissingError } from "../host-db";
+import { HostLedgerMismatchError, HostLedgerMissingError } from "../host-db";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { openHostProfile } from "../start";
 
@@ -317,7 +317,7 @@ describe("opening a host profile", () => {
     const root = path.join(temp(), "profile");
     const first = openHostProfile({ root });
     const marker = hostLedgerMarkerFile(first.layout);
-    expect(JSON.parse(fs.readFileSync(marker, "utf8"))).toMatchObject({ version: 1, initializedBy: first.bootId });
+    expect(JSON.parse(fs.readFileSync(marker, "utf8"))).toMatchObject({ version: 1, initializedBy: first.bootId, ledgerId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
     expect(fs.statSync(marker).mode & 0o777).toBe(0o600);
     first.hostDb.prepare(`INSERT INTO remote_receipts (operation_id, controller_id, host_id, profile_id, payload_digest,
       target_kind, repository_id, state, boot_id, accepted_at, recorded_at)
@@ -344,6 +344,63 @@ describe("opening a host profile", () => {
     openHostProfile({ root }).release();
     fs.rmSync(path.join(root, "data"), { recursive: true, force: true });
     expect(() => openHostProfile({ root })).toThrow(HostLedgerMissingError);
+    // Refused before data/ or zeros.db is recreated.
+    expect(fs.existsSync(path.join(root, "data"))).toBe(false);
+    expect(isZerosDbOpen()).toBe(false);
+  });
+
+  it("refuses two profiles whose ledgers were exchanged, without writing either ledger", () => {
+    const a = path.join(temp(), "a"), b = path.join(temp(), "b");
+    openHostProfile({ root: a }).release();
+    openHostProfile({ root: b }).release();
+    const db = (root: string) => path.join(root, "data", "host.db");
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const fromA = `${db(a)}${suffix}`, fromB = `${db(b)}${suffix}`, swap = `${fromA}.swap`;
+      if (!fs.existsSync(fromA) && !fs.existsSync(fromB)) continue;
+      fs.renameSync(fromA, swap);
+      fs.renameSync(fromB, fromA);
+      fs.renameSync(swap, fromB);
+    }
+    const bytes = (file: string) => fs.readFileSync(file).toString("base64");
+    const before = [bytes(db(a)), bytes(db(b))];
+    expect(() => openHostProfile({ root: a })).toThrow(HostLedgerMismatchError);
+    expect(() => openHostProfile({ root: b })).toThrow(HostLedgerMismatchError);
+    expect([bytes(db(a)), bytes(db(b))]).toEqual(before);
+    expect(isZerosDbOpen()).toBe(false);
+    acquireHostProfileLock(hostProfileLayout(a)).release();
+  });
+
+  it("refuses a ledger marker that names no ledger", () => {
+    const root = path.join(temp(), "profile");
+    openHostProfile({ root }).release();
+    const marker = hostLedgerMarkerFile(hostProfileLayout(root));
+    fs.writeFileSync(marker, JSON.stringify({ version: 1, initializedBy: "x" }));
+    expect(() => openHostProfile({ root })).toThrow(HostLedgerMismatchError);
+    expect(fs.readFileSync(marker, "utf8")).toContain("initializedBy");
+  });
+
+  it("keeps the profile owned when the marker fails to publish and host.db fails to close", () => {
+    const root = path.join(temp(), "profile");
+    let handle: { close(): void } | undefined;
+    const stuck = (db: { close(): void }) => { handle = db; throw new Error("close failed"); };
+    const failWrite = () => { throw new Error("marker write failed"); };
+    expect(() => openHostProfile({ root }, { writeMarker: failWrite, closeHostDb: stuck })).toThrow(DatabaseCloseUncertainError);
+    expect(() => acquireHostProfileLock(hostProfileLayout(root))).toThrow(HostProfileBusyError);
+    expect(process.env.ZEROS_HOST_PROFILE).toBe(hostProfileLayout(root).root);
+    expect(fs.existsSync(hostLedgerMarkerFile(hostProfileLayout(root)))).toBe(false);
+    handle?.close();
+  });
+
+  it("releases the profile when only the marker fails to publish, and the next start finishes", () => {
+    const root = path.join(temp(), "profile");
+    const failWrite = () => { throw new Error("marker write failed"); };
+    expect(() => openHostProfile({ root }, { writeMarker: failWrite })).toThrow("marker write failed");
+    expect(isZerosDbOpen()).toBe(false);
+    acquireHostProfileLock(hostProfileLayout(root)).release();
+    const next = openHostProfile({ root });
+    const marker = JSON.parse(fs.readFileSync(hostLedgerMarkerFile(next.layout), "utf8"));
+    expect(marker.ledgerId).toBe((next.hostDb.prepare("SELECT ledger_id FROM host_ledger_identity").get() as { ledger_id: string }).ledger_id);
+    next.release();
   });
 
   it("finishes an initialization that stopped before its marker was written", () => {

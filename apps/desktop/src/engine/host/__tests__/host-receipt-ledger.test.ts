@@ -133,6 +133,46 @@ describe("host receipt ledger", () => {
     expect(host.db.prepare("SELECT * FROM remote_receipts WHERE operation_id = ?").get(OP)).toEqual(before);
   });
 
+  it("refuses a REPLACE of a settled receipt or a binding, from any connection", () => {
+    const file = tempFile();
+    const host = open(file);
+    bound(host.bindings);
+    host.bindings.create({ workspaceId: uuid(7), hostId: HOST, profileId: PROFILE, repositoryId: "web", nativeWorkspaceId: NATIVE_B });
+    host.ledger.claim(receipt());
+    host.ledger.settle(OP, "succeeded", NOW + 1, { result: { turnId: "t1" } });
+    const receipts = () => host.db.prepare("SELECT * FROM remote_receipts").all();
+    const bindings = () => host.db.prepare("SELECT * FROM remote_workspace_bindings ORDER BY workspace_id").all();
+    const before = [receipts(), bindings()];
+    const forge = (db: Database.Database) => db.prepare(`INSERT OR REPLACE INTO remote_receipts (operation_id, controller_id, host_id,
+      profile_id, payload_digest, target_kind, repository_id, state, boot_id, accepted_at, recorded_at)
+      VALUES (?, ?, ?, ?, ?, 'repository', 'web', 'accepted', ?, 1, 1)`).run(OP, ME, HOST, PROFILE, "b".repeat(64), uuid(9));
+    expect(() => forge(host.db)).toThrow(/cannot be replaced/);
+    // A plain connection without recursive triggers is refused by the insert trigger too.
+    const plain = openSqlite(file);
+    handles.push(plain);
+    expect(plain.pragma("recursive_triggers", { simple: true })).toBe(0);
+    expect(() => forge(plain)).toThrow(/cannot be replaced/);
+    expect(() => plain.prepare(`REPLACE INTO remote_workspace_bindings (workspace_id, host_id, profile_id, repository_id,
+      native_workspace_id, generation, created_at, updated_at) VALUES (?, ?, ?, 'web', ?, 1, 1, 1)`).run(uuid(8), HOST, PROFILE, NATIVE))
+      .toThrow(/cannot be replaced/);
+    expect(() => plain.prepare("UPDATE OR REPLACE remote_workspace_bindings SET native_workspace_id = ?, generation = generation + 1 WHERE workspace_id = ?")
+      .run(NATIVE, uuid(7))).toThrow(/another binding's worktree/);
+    expect([receipts(), bindings()]).toEqual(before);
+  });
+
+  it("records one ledger identity that cannot change, be removed or be added twice", () => {
+    const file = tempFile();
+    const host = open(file);
+    const id = (host.db.prepare("SELECT ledger_id FROM host_ledger_identity").get() as { ledger_id: string }).ledger_id;
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(() => host.db.prepare("UPDATE host_ledger_identity SET ledger_id = ?").run(uuid(30))).toThrow(/cannot change/);
+    expect(() => host.db.prepare("DELETE FROM host_ledger_identity").run()).toThrow(/cannot be removed/);
+    expect(() => host.db.prepare("INSERT OR REPLACE INTO host_ledger_identity (singleton, ledger_id, created_at) VALUES (1, ?, 1)").run(uuid(30)))
+      .toThrow(/already recorded/);
+    host.db.close();
+    expect((open(file).db.prepare("SELECT ledger_id FROM host_ledger_identity").get() as { ledger_id: string }).ledger_id).toBe(id);
+  });
+
   it("refuses uppercase ids in stored bindings", () => {
     const host = open(tempFile());
     const upper = "ABCDEF01-2345-4678-89AB-CDEF01234567";

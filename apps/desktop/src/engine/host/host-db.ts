@@ -2,6 +2,7 @@
 // database so the desktop's zeros.db schema and migration chain never change.
 
 import type Database from "better-sqlite3";
+import { randomUUID } from "node:crypto";
 import { DatabaseCloseUncertainError, MigrationBackupRequiredError, UnsupportedDatabaseSchemaError } from "../db/database";
 import { classifyDatabaseSchema, prepareMigrationBackup, type DatabaseSchema } from "../db/migration-backup";
 import { openSqlite } from "../db/sqlite";
@@ -46,6 +47,12 @@ const HOST_MIGRATIONS: readonly HostMigration[] = [
       CREATE TRIGGER remote_receipts_kept
         BEFORE DELETE ON remote_receipts
         BEGIN SELECT RAISE(ABORT, 'A remote receipt cannot be removed'); END;
+      -- REPLACE deletes the conflicting row without firing delete triggers
+      -- unless recursive triggers are on, so a duplicate key is refused here.
+      CREATE TRIGGER remote_receipts_not_replaced
+        BEFORE INSERT ON remote_receipts
+        WHEN EXISTS (SELECT 1 FROM remote_receipts WHERE operation_id = NEW.operation_id)
+        BEGIN SELECT RAISE(ABORT, 'A remote receipt cannot be replaced'); END;
       CREATE TABLE remote_workspace_bindings (
         workspace_id        TEXT PRIMARY KEY CHECK (workspace_id = lower(workspace_id)),
         host_id             TEXT NOT NULL CHECK (host_id = lower(host_id)),
@@ -61,6 +68,33 @@ const HOST_MIGRATIONS: readonly HostMigration[] = [
         WHEN NEW.workspace_id <> OLD.workspace_id OR NEW.host_id <> OLD.host_id OR NEW.profile_id <> OLD.profile_id
           OR NEW.generation <> OLD.generation + 1
         BEGIN SELECT RAISE(ABORT, 'A workspace binding changes only by a new generation'); END;
+      CREATE TRIGGER remote_workspace_bindings_not_replaced
+        BEFORE INSERT ON remote_workspace_bindings
+        WHEN EXISTS (SELECT 1 FROM remote_workspace_bindings
+          WHERE workspace_id = NEW.workspace_id OR native_workspace_id = NEW.native_workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'A workspace binding cannot be replaced'); END;
+      CREATE TRIGGER remote_workspace_bindings_native_unique
+        BEFORE UPDATE OF native_workspace_id ON remote_workspace_bindings
+        WHEN EXISTS (SELECT 1 FROM remote_workspace_bindings
+          WHERE native_workspace_id = NEW.native_workspace_id AND workspace_id <> OLD.workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'A workspace binding cannot take another binding''s worktree'); END;
+      -- One ledger identity per database, recorded in the profile's marker, so a
+      -- swapped or replaced host.db is never mistaken for this profile's ledger.
+      CREATE TABLE host_ledger_identity (
+        singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+        ledger_id  TEXT NOT NULL CHECK (ledger_id = lower(ledger_id) AND length(ledger_id) = 36),
+        created_at INTEGER NOT NULL
+      );
+      CREATE TRIGGER host_ledger_identity_once
+        BEFORE INSERT ON host_ledger_identity
+        WHEN EXISTS (SELECT 1 FROM host_ledger_identity)
+        BEGIN SELECT RAISE(ABORT, 'The ledger identity is already recorded'); END;
+      CREATE TRIGGER host_ledger_identity_fixed
+        BEFORE UPDATE ON host_ledger_identity
+        BEGIN SELECT RAISE(ABORT, 'The ledger identity cannot change'); END;
+      CREATE TRIGGER host_ledger_identity_kept
+        BEFORE DELETE ON host_ledger_identity
+        BEGIN SELECT RAISE(ABORT, 'The ledger identity cannot be removed'); END;
     `,
   },
 ];
@@ -118,6 +152,23 @@ export class HostLedgerMissingError extends Error {
   }
 }
 
+/** The profile's marker names a different ledger than this database: it was
+ * swapped or replaced, so its receipts are not this profile's history. */
+export class HostLedgerMismatchError extends Error {
+  readonly code = "HOST_LEDGER_MISMATCH";
+  constructor(file: string, detail?: string) {
+    super(detail ?? `The host database at ${file} is not the ledger this profile initialized. Restore the profile's own host.db; the host will not adopt another ledger.`);
+  }
+}
+
+/** Read-only: the ledger id a migrated host database recorded, or null. */
+export function readHostLedgerId(db: Database.Database): string | null {
+  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'host_ledger_identity'").get();
+  if (!table) return null;
+  const row = db.prepare("SELECT ledger_id FROM host_ledger_identity WHERE singleton = 1").get() as { ledger_id: string } | undefined;
+  return row?.ledger_id ?? null;
+}
+
 function unsupportedHostSchema(schema: Extract<DatabaseSchema, { kind: "unrecognized" }>, latest: number): UnsupportedDatabaseSchemaError {
   return new UnsupportedDatabaseSchemaError(
     schema.reason === "newer"
@@ -138,25 +189,37 @@ function unsupportedHostSchema(schema: Extract<DatabaseSchema, { kind: "unrecogn
  */
 export function openHostStateDb(
   file: string,
-  { bootId, initialized = false, now = Date.now, open = openSqlite }:
-    { bootId: string; initialized?: boolean; now?: () => number; open?: typeof openSqlite },
+  { bootId, ledgerId, now = Date.now, open = openSqlite }:
+    { bootId: string; ledgerId?: string; now?: () => number; open?: typeof openSqlite },
 ): Database.Database {
   const handle = open(file);
   try {
     const latest = latestHostSchemaVersion();
     const schema = classifyDatabaseSchema(handle, latest);
     if (schema.kind === "unrecognized") throw unsupportedHostSchema(schema, latest);
-    if (initialized && schema.kind === "empty") throw new HostLedgerMissingError(file);
+    if (ledgerId !== undefined) {
+      if (schema.kind === "empty") throw new HostLedgerMissingError(file);
+      // Checked before any journal change or receipt recovery, so a foreign
+      // ledger is refused without being written.
+      if (readHostLedgerId(handle) !== ledgerId) throw new HostLedgerMismatchError(file);
+    }
     handle.pragma("journal_mode = WAL");
     // A receipt must survive a power loss once claimed, or a retry could run the work twice.
     handle.pragma("synchronous = FULL");
     handle.pragma("foreign_keys = ON");
     handle.pragma("busy_timeout = 5000");
+    // REPLACE then fires the delete triggers that keep receipts.
+    handle.pragma("recursive_triggers = ON");
     const backup = prepareMigrationBackup(handle, file, latest);
     if (backup.outcome === "failed")
       throw new MigrationBackupRequiredError(`The host database was not migrated because its backup failed: ${backup.error.message}`);
     if (backup.outcome === "unrecognized") throw unsupportedHostSchema({ kind: "unrecognized", reason: backup.reason, version: backup.version }, latest);
     runHostMigrations(handle);
+    withImmediate(handle, () => {
+      if (readHostLedgerId(handle) === null)
+        handle.prepare("INSERT INTO host_ledger_identity (singleton, ledger_id, created_at) VALUES (1, ?, ?)").run(randomUUID(), now());
+    });
+    if (ledgerId !== undefined && readHostLedgerId(handle) !== ledgerId) throw new HostLedgerMismatchError(file);
     recoverInterruptedReceipts(handle, bootId, now());
   } catch (error) {
     try {
