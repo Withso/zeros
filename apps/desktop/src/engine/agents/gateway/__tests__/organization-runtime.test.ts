@@ -48,7 +48,6 @@ describe("organisation MCP admission on Local", () => {
     expect(backends().map(backend => [backend.name, backend.disabledTools])).toEqual([["linear", undefined], ["linear-org", ["delete"]]]);
     for (const backend of backends()) await backend.authorization!(false);
     expect(host.authorize.mock.calls.map(call => (call as unknown[])[1])).toEqual([one, two]);
-    // Agents see two tool namespaces.
     const tools = aggregateTools(backends().map(backend => ({ server: backend.name, tools: [{ name: "search" }] })));
     expect(tools.tools.map(tool => tool.name)).toEqual(["linear__search", "linear-org__search"]);
     await runtime.reset();

@@ -264,12 +264,18 @@ export function mcpBothRunNames(servers: readonly { id: string; name: string; ow
   const result = new Map<string, string>();
   for (const server of renamed) {
     const hex = server.id.replaceAll("-", "").toLowerCase();
-    const names = [MCP_ORGANIZATION_NAME_SUFFIX, `${MCP_ORGANIZATION_NAME_SUFFIX}-${hex.slice(0, 8)}`, `${MCP_ORGANIZATION_NAME_SUFFIX}-${hex}`].map(suffix => {
+    const withSuffix = (suffix: string) => {
       let base = server.name.slice(0, MCP_NAME_MAX - suffix.length);
       if (/[\uD800-\uDBFF]$/.test(base)) base = base.slice(0, -1);
       return `${base}${suffix}`;
-    });
-    const name = names.find(candidate => !taken.has(mcpNamespace(candidate))) ?? names.at(-1)!;
+    };
+    const names = [MCP_ORGANIZATION_NAME_SUFFIX, `${MCP_ORGANIZATION_NAME_SUFFIX}-${hex.slice(0, 8)}`, `${MCP_ORGANIZATION_NAME_SUFFIX}-${hex}`].map(withSuffix);
+    let name = names.find(candidate => !taken.has(mcpNamespace(candidate)));
+    // Every candidate taken by other delivered names: count up after the whole ID.
+    for (let n = 2; !name; n++) {
+      const candidate = withSuffix(`${MCP_ORGANIZATION_NAME_SUFFIX}-${hex}-${n}`);
+      if (!taken.has(mcpNamespace(candidate))) name = candidate;
+    }
     taken.add(mcpNamespace(name));
     result.set(server.id, name);
   }

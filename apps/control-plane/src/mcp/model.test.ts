@@ -80,6 +80,11 @@ describe("organization MCP configuration", () => {
     expect(mcpBothRunNames([{ id: id(1), name: "a", owner: "user" }, { id: id(2), name: "a", owner: "organization" },
       { id: id(3), name: "a-org", owner: "user" }, { id: id(4), name: "a-org-00000000", owner: "user" }]).get(id(2)))
       .toBe("a-org-00000000000040008000000000000002");
+    // Every candidate taken: count up after the whole ID instead of reusing a taken name.
+    expect(mcpBothRunNames([{ id: id(1), name: "a", owner: "user" }, { id: id(2), name: "a", owner: "organization" },
+      { id: id(3), name: "a-org", owner: "user" }, { id: id(4), name: "a-org-00000000", owner: "user" },
+      { id: id(5), name: "a-org-00000000000040008000000000000002", owner: "user" }]).get(id(2)))
+      .toBe("a-org-00000000000040008000000000000002-2");
     // Within 128 characters, never splitting a character.
     const long = `${"x".repeat(124)}\u{1F600}`;
     const named = mcpBothRunNames([{ id: id(1), name: long, owner: "user" }, { id: id(2), name: long, owner: "organization" }]).get(id(2))!;
