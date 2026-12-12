@@ -5,7 +5,7 @@ import { HttpError } from "../authz.js";
 import { localDeviceHeaders } from "./local-commands/routes.js";
 import type { CloudV2PromptOutbox } from "./prompt-outbox.js";
 import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptSchema, CloudV2PromptStopSchema } from "./prompt-contract.js";
-import { promptStartFailedWanted, promptStatusQuery } from "./prompt-status-query.js";
+import { promptStatusFields, promptStatusQuery } from "./prompt-status-query.js";
 
 /** Admission precedes durable enqueue; returning a receipt never waits for
  * the worker to connect or execute the message. */
@@ -38,7 +38,7 @@ export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorize
     const workspaceId = id(c.req.param("id")), userId = c.get("user").id;
     if (cache) await authorizeSource?.(workspaceId, userId);
     const result = await outbox.list(workspaceId, userId, query.chatId, query.after, query.limit, query.includePayload === "true",
-      cache ? { queueRevision: query.queueRevision } : undefined, promptStartFailedWanted(c.req.header("X-Zeros-Client-Features")));
+      cache ? { queueRevision: query.queueRevision } : undefined, promptStatusFields(c.req.header("X-Zeros-Client-Features")));
     if (cache) await authorizeSource?.(workspaceId, userId);
     return c.json(result);
   });

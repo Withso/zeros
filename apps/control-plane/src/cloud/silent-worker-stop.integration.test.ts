@@ -117,6 +117,26 @@ database("a running workspace whose worker went silent with work pending", () =>
     expect(await shown()).toEqual(automatic);
   });
 
+  it("names itself as the cause of what it cancels, through the next boot, where a person's Stop names none", async () => {
+    const causes = async () => (await system("SELECT state,cancel_cause FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY sequence",
+      [f.workspace.id])).rows;
+    await pend("accepted");
+    await silentFor();
+    await lifecycle(true).lifecycle.run();
+    expect(await causes()).toEqual([{ state: "accepted", cancel_cause: "worker_silent" }, { state: "cancelled", cancel_cause: "worker_silent" }]);
+    await system("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
+    const token = await f.cp.store.rotateWorkerToken(f.workspace.id), boot = randomUUID();
+    await system("UPDATE cloud_v2_workspaces SET worker_boot_id=$2 WHERE id=$1", [f.workspace.id, boot]);
+    await f.cp.store.prompts.pull(token, boot);
+    expect(await causes()).toEqual([{ state: "cancelled", cancel_cause: "worker_silent" }, { state: "cancelled", cancel_cause: "worker_silent" }]);
+    await f.close();
+    f = await executionFixture(pool); await f.login(f.creator); await f.activate(); expect((await f.hello()).status).toBe(200);
+    await pend("accepted");
+    await silentFor();
+    await personStop();
+    expect(await causes()).toEqual([{ state: "accepted", cancel_cause: null }, { state: "cancelled", cancel_cause: null }]);
+  });
+
   it("ends a stopped turn as cancelled on the next boot, as after a person's Stop", async () => {
     await pend("accepted");
     await silentFor();

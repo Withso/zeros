@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { HttpError } from "../authz.js";
-import { CLOUD_PROMPT_START_FAILED_FEATURE, CloudV2PromptCounterSchema, CloudV2PromptIdSchema } from "./prompt-contract.js";
+import { CLOUD_PROMPT_CANCEL_CAUSE_FEATURE, CLOUD_PROMPT_START_FAILED_FEATURE, CloudV2PromptCounterSchema, CloudV2PromptIdSchema } from "./prompt-contract.js";
 
 const base = z.object({ chatId: CloudV2PromptIdSchema, after: CloudV2PromptCounterSchema.default("0"),
   limit: z.coerce.number().int().min(1).max(100).default(100), includePayload: z.enum(["true", "false"]).default("true") }).strict();
@@ -16,5 +16,9 @@ export function promptStatusQuery(input: unknown, cache: boolean): {
   return parsed.data;
 }
 
-export const promptStartFailedWanted = (features: string | undefined) =>
-  (features ?? "").split(",").some(value => value.trim() === CLOUD_PROMPT_START_FAILED_FEATURE);
+/** The optional status fields a reader opted in to (X-Zeros-Client-Features); released strict decoders refuse them. */
+export type PromptStatusFields = { startFailed?: boolean; cancelCause?: boolean };
+export function promptStatusFields(header: string | undefined): PromptStatusFields {
+  const features = new Set((header ?? "").split(",").map(value => value.trim()));
+  return { startFailed: features.has(CLOUD_PROMPT_START_FAILED_FEATURE), cancelCause: features.has(CLOUD_PROMPT_CANCEL_CAUSE_FEATURE) };
+}

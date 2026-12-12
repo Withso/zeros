@@ -111,6 +111,8 @@ export interface TranscriptTurnProps {
   receiptState?: CloudV2PromptState;
   presentation?: CloudTurnEnding;
   startedAt?: number;
+  /** A cloud message the running workspace has not begun: when it was sent. */
+  cloudWaitingSince?: number;
   isActiveProviderSegment: boolean;
   ownsProviderFooter: boolean;
   turnIsPendingLocal: boolean;
@@ -136,6 +138,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
   receiptState,
   presentation,
   startedAt,
+  cloudWaitingSince,
   isActiveProviderSegment,
   ownsProviderFooter,
   turnIsPendingLocal,
@@ -338,6 +341,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                   : null,
               )}
               workflow={tail?.workflow ?? null}
+              cloudWaitingSince={cloudWaitingSince}
               onStopWorkflow={shared.transcriptReadOnly ? undefined : actions.stopWorkflow}
               ctx={eventCtx}
               footer={

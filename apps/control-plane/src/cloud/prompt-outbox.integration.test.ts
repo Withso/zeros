@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError } from "../authz.js";
+import { withSystemTx } from "../db.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
@@ -301,6 +302,37 @@ suite("durable cloud prompt delivery", () => {
     expect((await read()).map(item => [item.state, item.startFailed])).toEqual([["cancelled", undefined], ["cancelled", undefined]]);
     expect((await read("other-v1, prompt-start-failed-v1")).map(item => [item.state, item.startFailed]))
       .toEqual([["cancelled", undefined], ["cancelled", true]]);
+  });
+
+  it("names a stop's cause only to a reader that opted in: a person's Stop, and the idle stop's", async () => {
+    expect((await submit()).status).toBe(201);
+    await stop();
+    expect((await submit()).status).toBe(201);
+    // The machine-person cap stops a running workspace with work pending.
+    await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '13 hours',machine_person_activity_at=NULL WHERE id=$1", [workspace.id]);
+    await store.stopIdle(workspace.id, new Date(Date.now() - 60_000));
+    expect((await store.get(workspace.id, creator)).state).toBe("stopping");
+    const read = async (features?: string) => (await (await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts?chatId=native-chat`,
+      features ? { headers: { "X-Zeros-Client-Features": features } } : {})).json()).items as Record<string, unknown>[];
+    expect((await read("prompt-start-failed-v1")).map(item => [item.state, item.cancelCause])).toEqual([["cancelled", undefined], ["cancelled", undefined]]);
+    expect((await read("prompt-start-failed-v1, prompt-cancel-cause-v1")).map(item => [item.state, item.cancelCause]))
+      .toEqual([["cancelled", "user"], ["cancelled", "idle_stop"]]);
+  });
+
+  it("keeps the first cause of a cancellation, and names none for a Stop the worker relays", async () => {
+    expect((await submit()).status).toBe(201);
+    expect((await worker("stop", { chatId: "native-chat", throughEpoch: "0" })).status).toBe(200);
+    expect((await submit()).status).toBe(201);
+    const item = await inbox();
+    expect((await worker("begin", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() })).status).toBe(200);
+    await stop("1");
+    // The automatic stop that follows leaves the person's Stop as the cause.
+    await withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.prompt_cancel_cause','worker_silent',true)");
+      await tx.query("UPDATE cloud_v2_workspaces SET state='stopping' WHERE id=$1", [workspace.id]);
+    });
+    expect((await pool.query("SELECT state,cancel_cause FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY sequence", [workspace.id])).rows)
+      .toEqual([{ state: "cancelled", cancel_cause: null }, { state: "dispatching", cancel_cause: "user" }]);
   });
 
   it.each([

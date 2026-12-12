@@ -1542,6 +1542,14 @@
                 "startFailed": {
                   "type": "boolean",
                   "const": true
+                },
+                "cancelCause": {
+                  "type": "string",
+                  "enum": [
+                    "user",
+                    "worker_silent",
+                    "idle_stop"
+                  ]
                 }
               },
               "required": [
