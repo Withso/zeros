@@ -630,6 +630,23 @@ d("durable organization MCP OAuth", () => {
     } finally { await locker.query("ROLLBACK"); locker.release(); }
   });
 
+  it("shares one refresh between a repository that names the Default account and one that uses it implicitly", async () => {
+    const id = await signedIn(0), held = gate(), account = (await grantRow(id)).account_id as string;
+    const refresh = vi.fn(async () => {
+      held.enter(); await held.waiting;
+      return Response.json({ access_token: "shared-renewal", refresh_token: "new-fixture", token_type: "Bearer", expires_in: 3600 });
+    });
+    onToken = refresh;
+    await store.setAccountRepository(org, admin, id, { repository: "org/repo", accountId: account });
+    const explicit = oauth.authorizationForRepository(org, admin, "org/repo", id);
+    await held.entered;
+    const implicit = oauth.authorization(org, admin, id).then(value => value, error => error);
+    held.release();
+    expect(await explicit).toMatchObject({ headers: { Authorization: "Bearer shared-renewal" } });
+    expect(await implicit).toEqual(await explicit);
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
   it.each(["membership", "edit", "ambiguous"])("never delivers or replays a refresh after %s", async change => {
     const id = await signedIn(0), held = gate(), refresh = vi.fn(async () => {
       held.enter(); await held.waiting;

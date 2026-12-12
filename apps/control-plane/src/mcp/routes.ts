@@ -12,6 +12,17 @@ import { probeMcp } from "./probe.js";
 import { McpStore } from "./store.js";
 
 const runtime = z.object({ kind: z.literal("local"), id: McpUuidSchema, admitted: z.literal(true) }).strict();
+/** Desktops in the field parse the resolve answer strictly, so its new fields
+ * go only to a client that names them in this header (a comma-separated list;
+ * unknown names are ignored). `member-choices-v1`: `omitted` lists the servers
+ * the caller's turn-off and Used in choices left out for the repository. */
+export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
+const resolveFeatures = (c: Context) => new Set((c.req.header(MCP_RESOLVE_FEATURES_HEADER) ?? "").split(",").map(value => value.trim()).filter(Boolean));
+const githubPlacement = (c: Context) => {
+  const placement = z.enum(["local", "cloud"]).default("local").safeParse(c.req.query("githubPlacement"));
+  if (!placement.success) throw new HttpError(422, "invalid_mcp_request", "Choose a GitHub connection.");
+  return placement.data;
+};
 async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
   const result = schema.safeParse(await c.req.json().catch(() => null));
   if (!result.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
@@ -31,7 +42,8 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
   app.get(`${base}/mcp/repositories`, async c => c.json({ repositories: await store.listRepositories(c.req.param("organization"), c.get("user").id) }));
   app.post(`${base}/mcp/resolve`, async c => {
     const input = await body(c, z.object({ repository: McpRepositorySchema, runtime }).strict());
-    return c.json({ servers: await store.resolve(c.req.param("organization"), c.get("user").id, input.repository) });
+    const resolution = await store.resolution(c.req.param("organization"), c.get("user").id, input.repository);
+    return c.json({ servers: resolution.servers, ...(resolveFeatures(c).has("member-choices-v1") ? { omitted: resolution.omitted } : {}) });
   });
   app.post(`${base}/mcp/probe`, rateLimit("mcp-probe", 10, 60_000), async c =>
     c.json(await probeMcp(store, oauth, c.req.param("organization"), c.get("user").id, await c.req.json().catch(() => null), c.req.raw.signal)));
@@ -46,10 +58,19 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
   });
   app.post(`${base}/:id/mcp/accounts`, async c =>
     c.json({ account: await store.addAccount(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null)) }, 201));
+  app.put(`${base}/:id/mcp/use`, async c =>
+    c.json(await store.setUse(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
+  app.put(`${base}/:id/mcp/used-in`, async c => {
+    const placement = githubPlacement(c);
+    return c.json(await store.setUsedIn(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null), placement));
+  });
+  app.put(`${base}/:id/mcp/account-repositories`, async c => {
+    const placement = githubPlacement(c);
+    return c.json(await store.setAccountRepository(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null), placement));
+  });
   app.put(`${base}/:id`, async c => {
-    const placement = z.enum(["local", "cloud"]).default("local").safeParse(c.req.query("githubPlacement"));
-    if (!placement.success) throw new HttpError(422, "invalid_mcp_request", "Choose a GitHub connection.");
-    return c.json({ extension: await store.put(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null), placement.data) });
+    const placement = githubPlacement(c);
+    return c.json({ extension: await store.put(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null), placement) });
   });
   app.delete(`${base}/:id`, async c => {
     const input = await body(c, z.object({ expectedRevision: z.number().int().positive().safe() }).strict());

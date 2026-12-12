@@ -401,6 +401,71 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
     expect(await withUserTx(pool, owner.userId, tx => tx.query("SELECT id FROM organization_mcp_accounts"))).toMatchObject({ rowCount: 0 });
   });
 
+  it("adds member MCP choices beside existing servers without rewriting them, ending a turn or reloading a computer", async () => {
+    await reset();
+    const boundary = LADDER.indexOf("0312_mcp_member_choices.sql");
+    expect(boundary).toBeGreaterThan(0);
+    await applyThrough(boundary);
+    const owner = await seedCredentialOwner(pool), other = await seedCredentialOwner(pool), id = randomUUID(), workspace = randomUUID();
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [owner.organizationId, other.userId]);
+    await pool.query(`INSERT INTO organization_extensions(id,org_id,owner_user_id,kind,repository,revision,config,secret_names,secret_envelope,oauth_binding)
+      VALUES($1,$2,NULL,'mcp',NULL,1,$3,$4,'{}',$5)`, [id, owner.organizationId,
+      { name: "service", transport: "http", url: "https://mcp.example.test/mcp", auth: "oauth" }, { env: [], headers: [], oauthClientSecret: false }, "ab".repeat(32)]);
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+      VALUES($1,$2,$3,'Fixture','org/project','work','main','stopped')`, [workspace, owner.organizationId, owner.userId]);
+    const turn = randomUUID(), seeder = await pool.connect();
+    try {
+      await seeder.query("BEGIN; SET LOCAL session_replication_role=replica");
+      await seeder.query(`INSERT INTO cloud_v2_execution_contexts(id,workspace_id,org_id,user_id,kind,chat_id,user_message_id,dispatch_id,generation,chat_epoch,
+      agent,selection,access_epoch,stop_generation,worker_boot_id,worker_token_hash,authority,expires_at)
+      VALUES($1,$2,$3,$4,'turn','chat','message',gen_random_uuid(),1,0,'claude','{}',0,0,gen_random_uuid(),decode(repeat('ab',32),'hex'),'{}',now()+interval '1 hour')`,
+      [turn, workspace, owner.organizationId, owner.userId]);
+      await seeder.query("COMMIT");
+    } finally { seeder.release(); }
+    const observed = async () => (await pool.query(`SELECT (SELECT to_jsonb(e) FROM organization_extensions e WHERE id=$1) AS server,
+      (SELECT login_revision::int FROM cloud_v2_workspaces WHERE id=$2) AS login_revision,
+      (SELECT state FROM cloud_v2_execution_contexts WHERE id=$3) AS state`, [id, workspace, turn])).rows[0];
+    const before = await observed(), listener = await pool.connect(), notices: string[] = [], mine = randomUUID(), theirs = randomUUID();
+    try {
+      listener.on("notification", message => notices.push(message.channel));
+      await listener.query("LISTEN zeros_cloud_v2_logins");
+      await applyAndRecord(LADDER[boundary]!);
+      // Choices are written to their own tables: no server row changes, so no turn ends and no computer reloads.
+      await pool.query("INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default) VALUES($1,$3,$4,$5,true),($2,$3,$4,$6,true)",
+        [mine, theirs, id, owner.organizationId, owner.userId, other.userId]);
+      await pool.query("INSERT INTO organization_mcp_member_off(extension_id,org_id,user_id) VALUES($1,$2,$3)", [id, owner.organizationId, owner.userId]);
+      await pool.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository,repository_id) VALUES($1,'org/project',42)", [id]);
+      await pool.query("INSERT INTO organization_mcp_account_repositories(extension_id,owner_user_id,repository,account_id) VALUES($1,$2,'org/project',$3)",
+        [id, owner.userId, mine]);
+      await listener.query("SELECT 1");
+      expect(notices).toEqual([]);
+      expect(await observed()).toEqual(before);
+    } finally { listener.release(); }
+    // A repository uses only the member's own account on the same server, by its lowercase name.
+    await expect(pool.query("INSERT INTO organization_mcp_account_repositories(extension_id,owner_user_id,repository,account_id) VALUES($1,$2,'org/other',$3)",
+      [id, owner.userId, theirs])).rejects.toMatchObject({ code: "23503" });
+    await expect(pool.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository) VALUES($1,'Org/Other')", [id]))
+      .rejects.toMatchObject({ code: "23514" });
+    // A different repository that takes a name keeps its own row; one repository, or one name without an ID, has one row.
+    await pool.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository,repository_id) VALUES($1,'org/project',99)", [id]);
+    await expect(pool.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository,repository_id) VALUES($1,'org/renamed',42)", [id]))
+      .rejects.toMatchObject({ code: "23505" });
+    await pool.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository) VALUES($1,'org/local')", [id]);
+    await expect(pool.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository) VALUES($1,'org/local')", [id]))
+      .rejects.toMatchObject({ code: "23505" });
+    // Removing the account returns the repository to the Default; leaving the organization forgets a turn-off.
+    await pool.query("DELETE FROM organization_mcp_accounts WHERE id=$1", [mine]);
+    await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [owner.organizationId, owner.userId]);
+    expect((await pool.query(`SELECT (SELECT count(*) FROM organization_mcp_account_repositories)::int AS accounts,
+      (SELECT count(*) FROM organization_mcp_member_off)::int AS off, (SELECT count(*) FROM organization_mcp_repository_exclusions)::int AS excluded`)).rows[0])
+      .toEqual({ accounts: 0, off: 0, excluded: 3 });
+    for (const table of ["organization_mcp_member_off", "organization_mcp_repository_exclusions", "organization_mcp_account_repositories"]) {
+      expect((await pool.query("SELECT relrowsecurity AS rls, relforcerowsecurity AS forced FROM pg_class WHERE relname=$1", [table])).rows[0])
+        .toEqual({ rls: true, forced: true });
+      expect(await withUserTx(pool, other.userId, tx => tx.query(`SELECT 1 FROM ${table}`))).toMatchObject({ rowCount: 0 });
+    }
+  });
+
   const runLegacyMigrations = async () => {
     await pool.query("CREATE TABLE IF NOT EXISTS schema_migrations(name text PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now())");
     const applied = new Set((await pool.query<{name:string}>("SELECT name FROM schema_migrations")).rows.map(row=>row.name));
