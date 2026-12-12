@@ -26,6 +26,7 @@ import {
   WORKBENCH_STATUS_ADAPTERS,
   workbenchSourcesFor,
   workbenchStatusKey,
+  workbenchTabUsesWorkspaceRuntime,
   type WorkbenchStatusSources,
   type WorkbenchSource,
   type WorkbenchStatus,
@@ -180,22 +181,26 @@ export function WorkbenchTabFrame({
     sources.snapshot,
   );
   const {
-    status: availabilityStatus,
+    status: workspaceStatus,
     availability,
     visible,
   } = useWorkbenchAvailability(folder, active);
+  const usesRuntime = workbenchTabUsesWorkspaceRuntime(tab);
+  const availabilityStatus = usesRuntime ? workspaceStatus : null;
   useLayoutEffect(() => {
     if (visible && !cloud) return registerWorkbenchFrameVisibility(folder);
   }, [cloud, folder, visible]);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
-  const connected = availability.connection === "connected";
+  // A tab that doesn't use the runtime reports and retries its own reads
+  // whatever the connection does.
+  const connected = !usesRuntime || availability.connection === "connected";
   const context = useMemo(
     () => ({ sources, toolbar, active: visible, connected, type: tab.type }),
     [sources, toolbar, visible, connected, tab.type],
   );
   const nextStatus =
     (cloud ? null : availabilityStatus) ??
-    (availability.connection === "connected" && snapshot.failure
+    (connected && snapshot.failure
       ? describeWorkbenchFailure(tab.type, snapshot.failure, !!tab.filePath)
       : null);
   const lastStatus = useRef<{ key: string; status: WorkbenchStatus | null }>({
@@ -219,14 +224,13 @@ export function WorkbenchTabFrame({
   const retry = useCallback(() => {
     if (!visible) return;
     void sources.retry(
-      availability.connection !== "connected" ||
-        availabilityStatus?.action === "Retry"
+      !connected || availabilityStatus?.action === "Retry"
         ? () => reconnectWorkbenchWorkspace(folder)
         : undefined,
     );
   }, [
     visible,
-    availability.connection,
+    connected,
     availabilityStatus?.action,
     folder,
     sources,
