@@ -562,8 +562,9 @@ export class CloudV2Lifecycle {
   /** Silent candidates whose probe gave no proof of absence (an answer, a timeout or an error), until when they are
    * left alone. */
   private readonly answered = new Map<string, number>();
-  /** Where the next silent-worker scan continues (CloudV2Store.silentWorkers `after`). */
-  private silentCursor: string | undefined;
+  /** Where the next silent-worker scan continues (CloudV2Store.silentWorkers `after`), and the silence bound its
+   * traversal began with, so workers that go silent later wait for the next traversal instead of extending this one. */
+  private silentCursor: { after: string; before: Date } | undefined;
   /** When this process's current run of clean sweeps began: its first sweep, or the last failed or late one. */
   private cleanSince: number | null = null;
   private lastSweepAt: number | null = null;
@@ -753,11 +754,13 @@ export class CloudV2Lifecycle {
     if (!silentWorkers || !stopSilentWorker) return;
     for (const [id, until] of this.answered) if (until <= now) this.answered.delete(id);
     const before = new Date(now - CLOUD_V2_SILENT_WORKER_MS);
-    // Each scan continues past the last candidate it took and a short batch starts the next from the oldest, so every
-    // candidate is probed within a bounded number of scans however many stay inconclusive.
-    const candidates = (await silentWorkers.call(store, before, SILENT_WORKER_BATCH, [...this.answered.keys()], this.silentCursor))
+    // Each scan continues past the last candidate it took, within the population silent when its traversal began; a
+    // short batch starts the next from the oldest. Every candidate is probed within a bounded number of scans however
+    // many stay inconclusive or keep arriving.
+    const bound = this.silentCursor?.before ?? before;
+    const candidates = (await silentWorkers.call(store, bound, SILENT_WORKER_BATCH, [...this.answered.keys()], this.silentCursor?.after))
       .filter(candidate => !this.answered.has(candidate.id));
-    this.silentCursor = candidates.length < SILENT_WORKER_BATCH ? undefined : candidates.at(-1)!.cursor;
+    this.silentCursor = candidates.length < SILENT_WORKER_BATCH ? undefined : { after: candidates.at(-1)!.cursor, before: bound };
     await Promise.all(candidates.map(async candidate => {
       if (!await absent(candidate.id).catch(() => false)) {
         if (this.answered.size < 1024) this.answered.set(candidate.id, now + SILENT_WORKER_ANSWERED_MS);

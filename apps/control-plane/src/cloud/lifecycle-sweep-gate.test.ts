@@ -480,6 +480,36 @@ describe("lifecycle sweep gate", () => {
       } finally { await stop(); }
     });
 
+    it("returns to inconclusive candidates while newer silent workers keep arriving", async () => {
+      vi.useFakeTimers();
+      const minute = 60_000, rows: { id: string; since: number }[] = [], stopped = new Set<string>();
+      const originals = Array.from({ length: 4 }, (_, n) => `0d1f5e2a-8c3b-4d6e-9f70-${n.toString(16).padStart(12, "0")}`);
+      for (const id of originals) rows.push({ id, since: Date.now() - 21 * minute });
+      let arrivals = 0;
+      const probed = new Map<string, number>();
+      // The originals answer once, then go silent; every newer worker is gone when probed.
+      const f = silent(vi.fn(async (candidate: string) => {
+        probed.set(candidate, (probed.get(candidate) ?? 0) + 1);
+        return !originals.includes(candidate) || probed.get(candidate)! > 1;
+      }));
+      f.store.stopSilentWorker.mockImplementation(async (candidate: string) => { stopped.add(candidate); return true; });
+      f.store.silentWorkers.mockImplementation(async (before: Date, limit: number, exclude: readonly string[] = [], after?: string) => {
+        for (let n = 0; n < 4; n++) rows.push({ id: `1d1f5e2a-8c3b-4d6e-9f70-${(arrivals++).toString(16).padStart(12, "0")}`, since: Date.now() - 20 * minute - 1_000 });
+        const key = (row: { id: string; since: number }) => `${new Date(row.since).toISOString()}|${row.id}`;
+        return rows.filter(row => row.since < before.getTime() && !stopped.has(row.id) && !exclude.includes(row.id) && (after === undefined || key(row) > after))
+          .sort((a, b) => key(a) < key(b) ? -1 : 1).slice(0, limit)
+          .map(row => ({ id: row.id, silentSince: new Date(row.since).toISOString(), pending: "message" as const, cursor: key(row) }));
+      });
+      const stop = f.lifecycle.start();
+      try {
+        await vi.advanceTimersByTimeAsync(20 * minute + 15 * minute);
+        for (const id of originals) {
+          expect(probed.get(id)).toBe(2);
+          expect(stopped.has(id)).toBe(true);
+        }
+      } finally { await stop(); }
+    });
+
     it("stops nothing without the probe, and a failing probe stops nothing", async () => {
       vi.useFakeTimers();
       for (const f of [silent(vi.fn(async (_id: string) => true), { silentWorkerAbsent: undefined }), silent(vi.fn(async (_id: string): Promise<boolean> => { throw new Error("boom"); }))]) {
