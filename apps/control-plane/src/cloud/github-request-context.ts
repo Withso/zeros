@@ -13,7 +13,8 @@ import type { PostgresGithubVerificationStore } from "./github-verification-stor
 const expired = () => new HttpError(503, "github_verification_expired", "Repository verification took too long. Try again.");
 const authorityChanged = () => new HttpError(409, "github_authorization_changed", "GitHub authorization changed. Try again.");
 
-/** The caller's own authority (a worker session), read as the first statement of the opening read and of every recheck.
+/** The caller's own authority (a worker session), read as the first statement of the opening read and as the first and
+ * last statements of every recheck.
  * It names the workspace and person the request acts for; null on the opening read declines the one-transaction open. */
 export type CloudGithubRequestFence = (tx: Tx) => Promise<{ workspaceId: string; userId: string } | null>;
 
@@ -57,6 +58,10 @@ export function cloudGithubRequestContext(deps: {
       }
       if (expected) assertCloudGithubPrContext(expected.context, context, options.checkout);
       await deps.actions.assertCurrent(workspaceId, tx);
+      // Read committed: a drain or revocation that committed after the first fence read is seen only by a later
+      // statement, and the reads above do not compare the caller's access epoch or transition. The last statement
+      // fences again, as the route's own session read after the credential did.
+      if (expected && recheck) await recheck(tx);
       return { context, scope, credential, admission };
     };
     return { read, bind: (initial: Awaited<ReturnType<typeof read>>) => bind(read, workspaceId, initial) };

@@ -51,13 +51,15 @@ database("activation fences legacy credential delivery", () => {
         entered(); await barrier; return { token: "synthetic-github-secret", expiresAt: Date.now() + 60000 };
       };
     } else if (kind === "github-worker") {
-      // The worker path, held after its first session read admitted it and before any later one.
+      // The worker path, held just after the session read that opens its final recheck: the authority read, its retry
+      // after the source lease, then the recheck. The drain commits there, before the rest of that transaction.
       const worker = f.cp.workers.githubWorkerToken!;
       f.cp.workers.githubWorkerToken = (session, purpose, holdMs) => {
         let reads = 0;
         return worker(async tx => {
-          if (reads++ === 1) { entered(); await barrier; }
-          return session(tx);
+          const current = await session(tx);
+          if (++reads === 3) { entered(); await barrier; }
+          return current;
         }, purpose, holdMs);
       };
     } else f.cp.workers.mcpAuthorization = async () => { entered(); await barrier; return { headers: { authorization: "synthetic-mcp-secret" } }; };
