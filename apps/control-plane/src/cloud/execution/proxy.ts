@@ -16,6 +16,8 @@ export function zerosProxyFailure(status: 400 | 401 | 404 | 413 | 503, code: str
   codes.set(response, code);
   return response;
 }
+/** The closed code of a reply built by zerosProxyFailure, read without its body. */
+export const zerosProxyFailureCode = (response: Response): string | undefined => codes.get(response);
 export const loginExpired = () => zerosProxyFailure(401, "agent_login_expired", "Reconnect Codex in Settings → Agents");
 /** Only a vault refusal asks for a reconnect; any other renewal failure may pass on a retry. */
 export const renewalRefused = (error: unknown) => error instanceof CodexRenewalRefused ||
