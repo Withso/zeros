@@ -683,7 +683,8 @@ export function requestTiming(options: {
       const client = requestClient(c.get("user" as never), c.req.header("X-Zeros-Client"));
       if (timing.spans) emitTiming(Object.freeze({ version: 1, scope: "transaction-helpers-and-provider-locks",
         method: /^[A-Z]{3,7}$/.test(c.req.method) ? c.req.method : "OTHER", route, ...(operation ? { operation } : {}),
-        status: !failed && c.finalized ? c.res.status : "error", client, spans: Object.freeze(timing.spans), droppedSpans: timing.droppedSpans }));
+        status: !failed && c.finalized ? c.res.status : "error", client, spans: Object.freeze(timing.spans), droppedSpans: timing.droppedSpans,
+        transactions: timing.transactions }));
       if (timing.cost) {
         timing.cost.closed = true;
         const summary = costSummary(timing.cost, /^[A-Z]{3,7}$/.test(c.req.method) ? c.req.method : "OTHER",

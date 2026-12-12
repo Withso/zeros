@@ -150,6 +150,7 @@ describe("request database spans", () => {
 });
 
 describe("database histogram reporting", () => {
+  const timingLines = (log: ReturnType<typeof vi.fn>) => log.mock.calls.map(call => call[0] as string).filter(line => line.startsWith("[database] timing "));
   const request = (route = "/v1/items/:id"): RequestDatabaseTiming => ({ version: 1, scope: "transaction-helpers-and-provider-locks",
     method: "GET", route, status: 200, droppedSpans: 0,
     spans: [{ kind: "pool-wait", offsetMs: 0, durationMs: 12, purpose: null, failed: false }] });
@@ -164,13 +165,14 @@ describe("database histogram reporting", () => {
       vi.advanceTimersByTime(999);
       expect(log).not.toHaveBeenCalled();
       vi.advanceTimersByTime(1);
-      expect(log).toHaveBeenCalledOnce();
-      const report = JSON.parse(log.mock.calls[0]![0].slice("[database] timing ".length));
+      expect(timingLines(log)).toHaveLength(1);
+      const report = JSON.parse(timingLines(log)[0]!.slice("[database] timing ".length));
       expect(report.series).toEqual([expect.objectContaining({ route: "/v1/items/:id", count: 2, sumMs: 24, maxMs: 12 })]);
       expect(report.series[0].buckets.reduce((total: number, count: number) => total + count, 0)).toBe(2);
       expect(report.series[0].buckets[report.bucketUpperBoundsMs.indexOf(20)]).toBe(2);
+      const reported = log.mock.calls.length;
       vi.advanceTimersByTime(10_000);
-      expect(log).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalledTimes(reported);
     } finally { vi.useRealTimers(); }
   });
 
@@ -179,21 +181,22 @@ describe("database histogram reporting", () => {
     reporter.observe(request()); reporter.observe(request("/v1/another"));
     reporter.observe({ ...request(), droppedSpans: 3 });
     reporter.flush();
-    const report = JSON.parse(log.mock.calls[0]![0].slice("[database] timing ".length));
+    const report = JSON.parse(timingLines(log)[0]!.slice("[database] timing ".length));
     expect(report.series).toHaveLength(1);
     expect(report.droppedSpans).toBe(4);
     log.mockImplementationOnce(() => { throw new Error("private logger failure"); });
     reporter.observe(request());
     expect(() => reporter.flush()).not.toThrow();
+    const after = log.mock.calls.length;
     reporter.flush();
-    expect(log).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledTimes(after);
   });
 
   it("splits a busy window into whole lines under the log line limit, counting loss once", () => {
     const log = vi.fn(), reporter = createDatabaseTimingReporter({ log, maxLineBytes: 2_000 });
     for (let index = 0; index < 40; index++) reporter.observe({ ...request(`/v1/route-${index}/:id`), droppedSpans: index === 0 ? 2 : 0 });
     reporter.flush();
-    const lines = log.mock.calls.map(call => call[0] as string);
+    const lines = timingLines(log);
     expect(lines.length).toBeGreaterThan(1);
     const reports = lines.map(line => {
       expect(Buffer.byteLength(line)).toBeLessThanOrEqual(2_000);
@@ -203,6 +206,61 @@ describe("database histogram reporting", () => {
     expect(reports.map(report => [report.part, report.parts])).toEqual(reports.map((_report, index) => [index + 1, reports.length]));
     expect(reports.map(report => report.droppedSpans)).toEqual(reports.map((_report, index) => index === 0 ? 2 : 0));
     expect(new Set(reports.map(report => report.windowMs)).size).toBe(1);
+  });
+
+  it("keeps the first line under the limit with the window's dropped count on it, for both reports", () => {
+    for (let pad = 0; pad < 120; pad++) {
+      const log = vi.fn(), reporter = createDatabaseTimingReporter({ log, maxLineBytes: 1_000, maxRequestSeries: 12 });
+      for (let index = 0; index < 12; index++)
+        reporter.observe({ ...request(`/v1/${"r".repeat(pad)}-${index}`), droppedSpans: index === 0 ? 1e12 : 0 });
+      for (let index = 0; index < 100_000; index += 997) reporter.observe({ ...request(`/v1/extra-${index}`), spans: [] });
+      reporter.flush();
+      const lines = log.mock.calls.map(call => call[0] as string);
+      for (const line of lines) expect(Buffer.byteLength(line), line.slice(0, 40)).toBeLessThanOrEqual(1_000);
+      expect(lines.filter(line => line.startsWith("[http] requests ")).map(line => JSON.parse(line.slice(16)).droppedRequests)[0]).toBe(101);
+    }
+  });
+
+  it("counts every completed request once per window, with or without database work, by route, client and status class", () => {
+    const log = vi.fn(), reporter = createDatabaseTimingReporter({ log });
+    const transaction = { kind: "transaction", offsetMs: 0, durationMs: 3, purpose: null, failed: false } as const;
+    reporter.observe({ ...request(), spans: [] });
+    reporter.observe({ ...request(), spans: [] });
+    reporter.observe({ ...request("/v1/other"), status: 503, client: "desktop", spans: [transaction, transaction] });
+    reporter.observe({ ...request("/v1/failed"), status: "error", spans: [] });
+    reporter.observe({ ...request("cloud/lifecycle.ts"), method: "BACKGROUND", status: "background", spans: [transaction] });
+    reporter.flush();
+    const lines = log.mock.calls.map(call => call[0] as string), counted = lines.filter(line => line.startsWith("[http] requests "));
+    expect(counted).toHaveLength(1);
+    const report = JSON.parse(counted[0]!.slice("[http] requests ".length));
+    expect(report).toEqual(expect.objectContaining({ version: 1, part: 1, parts: 1, droppedRequests: 0 }));
+    expect(report.series).toEqual([
+      { method: "GET", route: "/v1/items/:id", client: "other", status: "2xx", count: 2, transactions: 0 },
+      { method: "GET", route: "/v1/other", client: "desktop", status: "5xx", count: 1, transactions: 2 },
+      { method: "GET", route: "/v1/failed", client: "other", status: "error", count: 1, transactions: 0 },
+    ]);
+    // The transaction histogram still reports only spans, background work included.
+    const timing = JSON.parse(lines.find(line => line.startsWith("[database] timing "))!.slice("[database] timing ".length));
+    expect(timing.series.map((series: { route: string }) => series.route)).toEqual(["/v1/other", "cloud/lifecycle.ts"]);
+  });
+
+  it("bounds request series, counting what it could not keep", () => {
+    const log = vi.fn(), reporter = createDatabaseTimingReporter({ log, maxRequestSeries: 2 });
+    for (const route of ["/v1/a", "/v1/b", "/v1/c", "/v1/c"]) reporter.observe({ ...request(route), spans: [] });
+    reporter.flush();
+    const report = JSON.parse(log.mock.calls.map(call => call[0] as string).find(line => line.startsWith("[http] requests "))!.slice("[http] requests ".length));
+    expect(report.series).toHaveLength(2);
+    expect(report.droppedRequests).toBe(2);
+  });
+
+  it("keeps a busy minute's distinct series by default", () => {
+    const log = vi.fn(), reporter = createDatabaseTimingReporter({ log });
+    for (let index = 0; index < 200; index++) reporter.observe(request(`/v1/route-${index}/:id`));
+    reporter.flush();
+    const reports = log.mock.calls.map(call => call[0] as string).filter(line => line.startsWith("[database] timing "))
+      .map(line => JSON.parse(line.slice("[database] timing ".length)));
+    expect(reports.flatMap(report => report.series)).toHaveLength(200);
+    expect(reports[0].droppedSpans).toBe(0);
   });
 
   it("reads only registered static tags and never invokes query or argument getters", () => {
