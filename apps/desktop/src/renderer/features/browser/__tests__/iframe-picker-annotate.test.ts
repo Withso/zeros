@@ -621,3 +621,122 @@ describe("Annotate parent controls", () => {
     ]);
   });
 });
+
+describe("Annotate on hostile or busy pages", () => {
+  it("leaves Escape to a focused page text field and to an input method", async () => {
+    click($("button"));
+    await flush();
+    parent.postMessage.mockClear();
+    const input = $("input") as HTMLInputElement;
+    input.focus();
+    expect(key("keydown", "Escape", {}, input).defaultPrevented).toBe(false);
+    input.blur();
+    // Escape that cancels a composition is the input method's.
+    expect(key("keydown", "Escape", { isComposing: true }).defaultPrevented).toBe(false);
+    await flush();
+    expect(sent("picks-changed")).toHaveLength(0);
+    expect(sent("exited")).toHaveLength(0);
+    expect(visibleLayers("2")).toHaveLength(1);
+  });
+
+  it("never reads script or style text into a pick", async () => {
+    const box = document.createElement("section");
+    box.innerHTML = '<script>window.state = { token: "abc123" }</script><style>.x{}</style><b>Plan</b> details';
+    document.body.append(box);
+    setRect(box, 0, 520, 200, 40);
+    click(box);
+    expect((lastSent("single-selected").payload as Pick).text).toBe("Plan details");
+  });
+
+  it("bounds the text search for many gone pin targets", async () => {
+    const extra = Array.from({ length: 100 }, (_, i) => `<p>Para ${i}</p>`).join("");
+    document.body.insertAdjacentHTML("beforeend", extra);
+    const walkers = vi.spyOn(document, "createTreeWalker");
+    const targets = Array.from({ length: 10 }, (_, i) => ({ selector: `#gone-${i}`, tag: "p", text: `Nothing ${i}` }));
+    fromParent("set-pins", {
+      pins: Array.from({ length: 10 }, (_, i) => ({ id: `n${i}`, number: i + 1, targets })),
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    // 100 targets x 100 paragraphs would be 10,000 comparisons a round.
+    expect(walkers.mock.calls.length).toBeLessThanOrEqual(2000);
+    walkers.mockClear();
+    await vi.advanceTimersByTimeAsync(20_000);
+    // Later rounds back off instead of rescanning every 500 ms.
+    expect(walkers.mock.calls.length).toBeLessThan(20 * 2000);
+    expect(lastSent("pins-status").pins).toHaveLength(10);
+  });
+
+  it("clips a frame's shield to the scroll pane around it", async () => {
+    const pane = document.createElement("div");
+    pane.style.setProperty("overflow-x", "auto");
+    pane.style.setProperty("overflow-y", "auto");
+    const frame = document.createElement("iframe");
+    pane.append(frame);
+    document.body.append(pane);
+    setRect(pane, 0, 300, 800, 200);
+    // Scrolled half out of the pane, over the header above it.
+    setRect(frame, 100, 200, 300, 200);
+    await flush();
+    let [shield] = visibleLayers("1");
+    expect(shield.style.getPropertyValue("top")).toBe("300px");
+    expect(shield.style.getPropertyValue("height")).toBe("100px");
+    // Scrolled fully out: nothing is shielded.
+    setRect(frame, 100, 0, 300, 150);
+    pane.dispatchEvent(new Event("scroll"));
+    await flush();
+    expect(visibleLayers("1")).toHaveLength(0);
+    // An absolute frame whose containing block is outside the pane escapes it.
+    frame.style.setProperty("position", "absolute");
+    pane.dispatchEvent(new Event("scroll"));
+    await flush();
+    [shield] = visibleLayers("1");
+    expect(shield.style.getPropertyValue("top")).toBe("0px");
+  });
+
+  it("keeps a press with whoever had it when Space changed mid-press", async () => {
+    const seen: string[] = [];
+    for (const type of ["mouseup", "click"]) {
+      $("button").addEventListener(type, () => seen.push(type));
+    }
+    // Pressed while Space is held, released after Space: the page's press.
+    key("keydown", " ");
+    mouse("mousedown", $("button"), 60, 210);
+    key("keyup", " ");
+    mouse("mouseup", $("button"), 60, 210);
+    mouse("click", $("button"), 60, 210);
+    expect(seen).toEqual(["mouseup", "click"]);
+    expect(sent("single-selected")).toHaveLength(0);
+    // Pressed while picking, released with Space held: still Annotate's, and
+    // not a pick either.
+    seen.length = 0;
+    mouse("mousedown", $("button"), 60, 210);
+    key("keydown", " ");
+    mouse("mouseup", $("button"), 60, 210);
+    expect(mouse("click", $("button"), 60, 210).defaultPrevented).toBe(true);
+    key("keyup", " ");
+    expect(seen).toEqual([]);
+    expect(sent("single-selected")).toHaveLength(0);
+  });
+
+  it("keeps presses on its own pins and shields from the page", async () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    setRect(frame, 100, 320, 300, 150);
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector: "form#login", tag: "form", text: "" }] }] });
+    await flush();
+    const seen: string[] = [];
+    for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+      document.addEventListener(type, () => seen.push(type));
+      window.addEventListener(type, () => seen.push(`window-${type}`));
+    }
+    const [shield] = visibleLayers("1");
+    const [pin] = visibleLayers("6");
+    for (const target of [shield, pin]) {
+      for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+        mouse(type, target, 150, 350);
+      }
+    }
+    expect(seen).toEqual([]);
+    expect(lastSent("pin-click").id).toBe("n1");
+  });
+});

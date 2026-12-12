@@ -92,7 +92,7 @@ export const PICKER_SCRIPT = `
   var spaceHeld = false;
   // Ordered picks. The order is the parent's selectedElements order, so
   // remove-selection-at and fork indices address the same pick. Each pick is
-  // { el, click, colorIndex, payload, selector, tag, text, missing, lastTry, box }.
+  // { el, click, colorIndex, payload, selector, tag, text, missing, lastTry, misses, box }.
   var picks = [];
   // The pick ↑/↓ act on: the last one added or moved.
   var activePick = -1;
@@ -114,7 +114,12 @@ export const PICKER_SCRIPT = `
   var DRAG_THRESHOLD = 8;
   // Gone elements are looked up again at most this often.
   var RESOLVE_RETRY_MS = 500;
+  // A target that stays gone is looked up less and less often, up to this.
+  var RESOLVE_RETRY_MAX_MS = 8000;
   var TEXT_SCAN_MAX = 2000;
+  // Text comparisons shared by every pick and pin per retry window, so many
+  // gone targets on a large page cannot stall it.
+  var TEXT_SCAN_BUDGET = 2000;
   var FINGERPRINT_MAX = 120;
   var FRAME_SHIELD_MAX = 32;
   var PIN_MAX = 200;
@@ -155,6 +160,12 @@ export const PICKER_SCRIPT = `
   // the re-render its own mutation triggers, every frame.
   var REATTACH_MAX = 10;
   var reattachTimes = [];
+  var HOST_PRESS_EVENTS = [
+    "pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu"
+  ];
+  function stopAtHost(e) {
+    e.stopPropagation();
+  }
   function ensureRoot() {
     var docEl = document.documentElement;
     if (!docEl) return null;
@@ -176,6 +187,12 @@ export const PICKER_SCRIPT = `
           "pointer-events": "none"
         });
         hostRoot = host.attachShadow({ mode: "closed" });
+        // Presses on pins and frame shields are Zeros' own: the page's
+        // document and window listeners ("click outside" closers among them)
+        // must not see them, or a menu opened with Space would close.
+        for (var h = 0; h < HOST_PRESS_EVENTS.length; h++) {
+          host.addEventListener(HOST_PRESS_EVENTS[h], stopAtHost);
+        }
         hostEl = host;
       }
       if (hostEl.parentNode !== docEl) {
@@ -403,11 +420,21 @@ export const PICKER_SCRIPT = `
     return crossOrigin ? "Can't pick inside another site" : "Can't pick inside a frame";
   }
 
+  // Script, style and template text is not what the page shows, and inline
+  // scripts often carry state or tokens that must not leave the page.
+  var visibleTextFilter = {
+    acceptNode: function(node) {
+      var parent = node.parentNode;
+      var tag = parent && parent.nodeType === 1 ? parent.tagName.toLowerCase() : "";
+      return SKIP_CHILD_TAGS[tag] ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+    }
+  };
+
   // Whitespace-collapsed leading text, read from at most a few text nodes so a
   // large container costs no more than a small one.
   function textFingerprint(el) {
     try {
-      var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, visibleTextFilter);
       var out = "";
       var node;
       var nodes = 0;
@@ -419,6 +446,24 @@ export const PICKER_SCRIPT = `
     } catch (e) {
       return "";
     }
+  }
+
+  var scanWindowStart = 0;
+  var scanLeft = TEXT_SCAN_BUDGET;
+  function takeTextScan() {
+    var now = Date.now();
+    if (now - scanWindowStart >= RESOLVE_RETRY_MS) {
+      scanWindowStart = now;
+      scanLeft = TEXT_SCAN_BUDGET;
+    }
+    if (scanLeft <= 0) return false;
+    scanLeft -= 1;
+    return true;
+  }
+
+  // 500 ms for the first few misses, then doubling.
+  function retryDelay(misses) {
+    return Math.min(RESOLVE_RETRY_MAX_MS, RESOLVE_RETRY_MS * Math.pow(2, Math.max(0, (misses || 0) - 2)));
   }
 
   // Find an element again after a reload or re-render: by selector first,
@@ -434,6 +479,7 @@ export const PICKER_SCRIPT = `
     try { list = document.getElementsByTagName(t.tag); } catch (e) { return null; }
     var max = Math.min(list.length, TEXT_SCAN_MAX);
     for (var i = 0; i < max; i++) {
+      if (!takeTextScan()) return null;
       if (!isOwnNode(list[i]) && textFingerprint(list[i]) === t.text) return list[i];
     }
     return null;
@@ -762,6 +808,7 @@ export const PICKER_SCRIPT = `
     p.text = p.payload.text;
     p.missing = false;
     p.lastTry = 0;
+    p.misses = 0;
   }
 
   function addPick(el, point, colorIndex) {
@@ -776,6 +823,7 @@ export const PICKER_SCRIPT = `
       text: "",
       missing: false,
       lastTry: 0,
+      misses: 0,
       box: null
     };
     setPickElement(p, el);
@@ -942,14 +990,16 @@ export const PICKER_SCRIPT = `
       p.missing = false;
       return true;
     }
-    if (p.missing && now - p.lastTry < RESOLVE_RETRY_MS) return false;
+    if (p.missing && now - p.lastTry < retryDelay(p.misses)) return false;
     p.lastTry = now;
     var found = resolveTarget(p);
     if (found && pickIndexOf(found) === -1) {
       p.el = found;
       p.missing = false;
+      p.misses = 0;
       return true;
     }
+    p.misses += 1;
     if (p.missing) return false;
     p.missing = true;
     return true;
@@ -989,6 +1039,47 @@ export const PICKER_SCRIPT = `
     return rec;
   }
 
+  // The part of an element that its clipping ancestors (scroll panes,
+  // overflow:hidden boxes) leave on screen, or null when none is. An absolute
+  // element escapes the ancestors below its containing block and a fixed one
+  // escapes them all, as in layout.
+  var CLIP_DEPTH_MAX = 64;
+  function clippedRect(el, r) {
+    var left = r.left;
+    var top = r.top;
+    var right = r.left + r.width;
+    var bottom = r.top + r.height;
+    var own = "static";
+    try { own = window.getComputedStyle(el).position || "static"; } catch (e) { own = "static"; }
+    if (own === "fixed") return r;
+    var needsPositioned = own === "absolute";
+    var cur = el;
+    for (var depth = 0; depth < CLIP_DEPTH_MAX; depth++) {
+      cur = parentOf(cur);
+      if (!cur || cur === document.body || cur === document.documentElement) break;
+      var cs;
+      try { cs = window.getComputedStyle(cur); } catch (e) { break; }
+      var position = cs.position || "static";
+      var transform = cs.transform || "none";
+      var containing = position !== "static" || transform !== "none";
+      if (!needsPositioned || containing) {
+        var clipX = (cs.overflowX || "visible") !== "visible";
+        var clipY = (cs.overflowY || "visible") !== "visible";
+        if (clipX || clipY) {
+          var a = cur.getBoundingClientRect();
+          if (clipX) { left = Math.max(left, a.left); right = Math.min(right, a.right); }
+          if (clipY) { top = Math.max(top, a.top); bottom = Math.min(bottom, a.bottom); }
+        }
+      }
+      if (containing) {
+        if (position === "fixed") break;
+        needsPositioned = position === "absolute";
+      }
+    }
+    if (right - left < 1 || bottom - top < 1) return null;
+    return { left: left, top: top, width: right - left, height: bottom - top };
+  }
+
   function syncShields() {
     var used = 0;
     if (!spaceHeld) {
@@ -997,6 +1088,9 @@ export const PICKER_SCRIPT = `
       for (var i = 0; i < frames.length && used < FRAME_SHIELD_MAX; i++) {
         var r = visibleRect(frames[i]);
         if (!r || r.width < 1 || r.height < 1) continue;
+        // A frame scrolled out of its pane must not block what is there now.
+        r = clippedRect(frames[i], r);
+        if (!r) continue;
         var rec = shields[used];
         if (!rec || !ownLayer(rec.node)) {
           rec = createShield();
@@ -1051,6 +1145,7 @@ export const PICKER_SCRIPT = `
         rect: rect,
         els: [],
         lastTry: 0,
+        misses: 0,
         node: null
       });
     }
@@ -1126,7 +1221,7 @@ export const PICKER_SCRIPT = `
           height: pin.rect.height
         });
       } else {
-        var retry = now - pin.lastTry >= RESOLVE_RETRY_MS;
+        var retry = now - pin.lastTry >= retryDelay(pin.misses);
         var tried = false;
         for (var j = 0; j < pin.targets.length; j++) {
           var el = pin.els[j];
@@ -1141,7 +1236,10 @@ export const PICKER_SCRIPT = `
             if (r) rects.push(r);
           }
         }
-        if (tried) pin.lastTry = now;
+        if (tried) {
+          pin.lastTry = now;
+          pin.misses = found ? 0 : pin.misses + 1;
+        }
       }
       status.push({ id: pin.id, found: found });
       var node = ensurePinNode(pin);
@@ -1252,8 +1350,18 @@ export const PICKER_SCRIPT = `
   // Listeners sit on window in the capture phase so page handlers on window,
   // document or elements never see a pick. Events on Zeros' own pins and
   // shields (retargeted to the host) are left to reach them.
+  // A press belongs to whoever had it when it went down: Space pressed or
+  // released mid-press must not hand the page a release (or a click) whose
+  // press it never saw, nor swallow the release of a press it did see.
+  var pressOwner = "";
+  function pressIsPage() {
+    return pressOwner ? pressOwner === "page" : spaceHeld;
+  }
+
   function onPointerGuard(e) {
-    if (!active || spaceHeld || e.button !== 0) return;
+    if (!active || e.button !== 0) return;
+    if (e.type === "pointerdown") pressOwner = spaceHeld ? "page" : "picker";
+    if (pressIsPage()) return;
     if (e.target === hostEl) return;
     // Not prevented: cancelling pointerdown would suppress the mousedown that
     // blocks focus and text selection below.
@@ -1261,7 +1369,9 @@ export const PICKER_SCRIPT = `
   }
 
   function onMouseDown(e) {
-    if (!active || spaceHeld || e.button !== 0) return;
+    if (!active || e.button !== 0) return;
+    pressOwner = spaceHeld ? "page" : "picker";
+    if (spaceHeld) return;
     e.preventDefault();
     if (e.target !== hostEl) {
       e.stopPropagation();
@@ -1274,7 +1384,7 @@ export const PICKER_SCRIPT = `
   }
 
   function onMouseUp(e) {
-    if (!active || spaceHeld || e.button !== 0) return;
+    if (!active || e.button !== 0 || pressIsPage()) return;
     if (e.target !== hostEl) {
       e.preventDefault();
       e.stopPropagation();
@@ -1282,7 +1392,7 @@ export const PICKER_SCRIPT = `
     }
     var start = pointerStart;
     pointerStart = null;
-    if (!start) return;
+    if (!start || spaceHeld) return;
     var dx = e.clientX - start.x;
     var dy = e.clientY - start.y;
     // A real drag is a region capture, never a pick.
@@ -1292,7 +1402,7 @@ export const PICKER_SCRIPT = `
   }
 
   function onClick(e) {
-    if (!active || spaceHeld || e.button !== 0) return;
+    if (!active || e.button !== 0 || pressIsPage()) return;
     if (e.target === hostEl) return;
     e.preventDefault();
     e.stopPropagation();
@@ -1335,6 +1445,9 @@ export const PICKER_SCRIPT = `
 
   function onKeyDown(e) {
     if (!active) return;
+    // A key that confirms or cancels an input-method composition is the
+    // composition's, never Annotate's.
+    if (e.isComposing || e.keyCode === 229) return;
     if (isSpace(e)) {
       if (spaceHeld) { consume(e); return; }
       // Chords stay with the page and app; a focused page field types it.
@@ -1346,6 +1459,9 @@ export const PICKER_SCRIPT = `
     }
     // While Space is held every other key belongs to the page.
     if (spaceHeld) return;
+    // A focused page text field keeps Escape too (it closes the field's own
+    // suggestions); picking elsewhere hands the keys back.
+    if (pageOwnsTyping(deepActiveElement())) return;
     if (e.key === "Escape") {
       consume(e);
       if (picks.length > 0) {
@@ -1360,13 +1476,12 @@ export const PICKER_SCRIPT = `
       return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (pageOwnsTyping(deepActiveElement())) return;
     if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       var direction = e.key === "ArrowUp" ? "up" : "down";
       if (stepSelection(direction, e.shiftKey, -1, e.shiftKey)) consume(e);
       return;
     }
-    if (e.key === "Enter" && !e.isComposing) {
+    if (e.key === "Enter") {
       var target = hoverFrame ? null : hoverEl;
       if (!target || !target.isConnected) return;
       consume(e);
@@ -1503,6 +1618,7 @@ export const PICKER_SCRIPT = `
     hoverFrame = null;
     hoverFromKeys = false;
     pointerStart = null;
+    pressOwner = "";
     spaceHeld = false;
     if (hostEl) applyStyles(hostEl, { "opacity": "1" });
     restoreCursor();
