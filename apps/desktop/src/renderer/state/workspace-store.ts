@@ -2261,6 +2261,14 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       ) {
         updatedTarget.viewerMode = undefined;
       }
+      if (
+        target.type === "files" &&
+        Object.prototype.hasOwnProperty.call(action.updates, "filePath") &&
+        action.updates.filePath !== target.filePath &&
+        !Object.prototype.hasOwnProperty.call(action.updates, "diffView")
+      ) {
+        updatedTarget.diffView = undefined;
+      }
       if (target.type === "browser") {
         const url =
           typeof updatedTarget.url === "string"

@@ -428,6 +428,11 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
             isNewFile={tab.isNewFile ?? false}
             contentRevision={tab.contentRevision ?? 0}
             viewerMode={tab.viewerMode}
+            diffView={tab.diffView === true}
+            onDiffViewChange={() => {
+              if (tab.diffView)
+                dispatch({ type: "UPDATE_WORKBENCH_TAB", id: tab.id, scope, updates: { diffView: undefined } });
+            }}
             headerBorder
             denseHeader
             headerTrailing={sidebarActions}

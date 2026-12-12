@@ -144,7 +144,7 @@ describe("app shell navigation", () => {
     expect(buttons).toContain('label="Go back"');
     expect(buttons).toContain('label="Go forward"');
     expect(classConstant(buttons, "HISTORY_BUTTON_CLS")).toMatch(
-      /^h-7 w-7 shrink-0 rounded-md text-fg2 hover:bg-bg1-raised-hover hover:text-fg1 /,
+      /^shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1 /,
     );
     // A disabled button drops pointer events, which would hand a quick second
     // click to the title band's double-click zoom.

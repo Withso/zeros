@@ -95,6 +95,11 @@ import {
 } from "../../../features/browser/browser-clear-data-dialog";
 import { describeBrowserLoadFailure } from "../../../features/browser/browser-load-failure";
 import { useBrowserTabNoticeHost } from "../../../features/browser/browser-frame-notices";
+import {
+  browserElementCardName,
+  showElementAddedToChat,
+  showElementWithoutChat,
+} from "../../../features/browser/browser-element-chat-notice";
 import { useBrowserNoticeLayout } from "../../../features/browser/browser-notice-store";
 import {
   describeNativeBrowserLoadFailure,
@@ -1231,6 +1236,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     retry: webview.reload,
   });
   const feedback = useBrowserTabFeedback();
+  const noticeHost = useBrowserTabNoticeHost();
   useWorkbenchStatusSource(
     {
       error: failureCopy ? null : webview.state.loadError,
@@ -1478,7 +1484,8 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
 
   // ⌥+click lands in a one-shot slot (`altClickedElement`), never the chip.
   // Format it as one compact block and append it to the active chat's composer
-  // via pendingComposerAppend. No active chat → a card; never spawn one.
+  // via pendingComposerAppend; a card confirms it (D15). No active chat → a
+  // card; never spawn one.
   useEffect(() => {
     if (!active) return;
     const el = webview.altClickedElement;
@@ -1489,10 +1496,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     }
     const activeChatId = useWorkspaceStore.getState().activeChatId;
     if (!activeChatId) {
-      feedback.error(
-        "No active chat to append this element to",
-        "Open or create a chat first",
-      );
+      showElementWithoutChat(noticeHost);
       webview.clearAltClickedElement();
       return;
     }
@@ -1503,6 +1507,11 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
       source: "element-picker",
     };
     dispatch({ type: "ENQUEUE_COMPOSER_APPEND", append });
+    showElementAddedToChat(noticeHost, {
+      chatId: activeChatId,
+      elementName: browserElementCardName(el),
+      dispatch,
+    });
     webview.clearAltClickedElement();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, webview.altClickedElement]);

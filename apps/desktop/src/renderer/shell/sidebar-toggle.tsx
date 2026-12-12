@@ -24,7 +24,7 @@ export const APP_SIDEBAR_ID = "app-sidebar";
 export const TRAFFIC_LIGHT_RESERVE_CLS = "h-full w-[var(--traffic-light-reserve,80px)] shrink-0";
 
 const TOGGLE_CLS =
-  "-translate-y-px h-7 w-7 shrink-0 rounded-md text-fg2 hover:bg-bg1-raised-hover hover:text-fg1";
+  "-translate-y-px shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1";
 
 export function SidebarToggleButton({ collapsed }: { collapsed: boolean }) {
   const label = collapsed ? "Show sidebar" : "Hide sidebar";
@@ -32,14 +32,14 @@ export function SidebarToggleButton({ collapsed }: { collapsed: boolean }) {
     <Tooltip label={label} side="bottom">
       <IconButton
         type="button"
-        size="standard"
+        size="dense"
         className={TOGGLE_CLS}
         label={label}
         aria-expanded={!collapsed}
         aria-controls={APP_SIDEBAR_ID}
         onClick={toggleSidebarCollapsed}
       >
-        <PanelLeft className="size-4" strokeWidth={1.5} />
+        <PanelLeft strokeWidth={1.75} />
       </IconButton>
     </Tooltip>
   );

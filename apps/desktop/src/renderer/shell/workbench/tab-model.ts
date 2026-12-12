@@ -142,6 +142,10 @@ export interface WorkbenchTab {
   changesRequestNonce?: number;
   /** Explicit Files-tab viewer choice. Changes is a diff-only surface. */
   viewerMode?: ViewerMode;
+  /** File tab only: show the editable Diff view whatever the shared Diff view
+   *  preference says. Set by a Changes card's Edit file; another file or the
+   *  Diff view switch clears it, so the preference itself never changes. */
+  diffView?: boolean;
   /** File tab only: whether this tab's workspace tree is visible beside its
    * viewer. Owned by the individual tab so A → B → A restores independently.
    * Blank tabs are always visible/tree-only; direct path tabs start collapsed. */
@@ -291,6 +295,7 @@ export function createFilesTab(
     turnId?: string;
     discardable?: boolean;
     isNewFile?: boolean;
+    diffView?: boolean;
   },
 ): WorkbenchTab {
   if (!filePath.trim()) {
@@ -310,6 +315,7 @@ export function createFilesTab(
     ...(opts?.turnId ? { turnId: opts.turnId } : {}),
     ...(opts?.discardable ? { discardable: true } : {}),
     ...(opts?.isNewFile ? { isNewFile: true } : {}),
+    ...(opts?.diffView ? { diffView: true } : {}),
   };
 }
 
@@ -362,6 +368,7 @@ export function blankFixedFilesTab(tab: WorkbenchTab): WorkbenchTab {
     discardable: false,
     isNewFile: false,
     viewerMode: undefined,
+    diffView: undefined,
     contentRevision: undefined,
   };
 }
@@ -887,6 +894,7 @@ export function normalizeWorkbenchTabs(parsed: WorkbenchTab[]): WorkbenchTab[] {
                 : false
             : true,
           viewerMode: filePath ? validViewerMode(tab.viewerMode) : undefined,
+          diffView: filePath && tab.diffView === true ? true : undefined,
           title: filePath
             ? tab.title.trim().slice(0, 512) || baseName(filePath)
             : "Open file",

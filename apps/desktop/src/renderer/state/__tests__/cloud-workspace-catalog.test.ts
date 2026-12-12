@@ -12,6 +12,7 @@ import { cloudRepositoryLayout } from "../../platform/bridge/cloud-repository-ro
 import { githubReviewCache, githubReviewKey } from "../../features/code-review/github-review-cache";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
 import { useTerminalPanelLayoutStore } from "../../shell/terminal/terminal-panel-layout";
+import { peekLastRunAction, recordLastRunAction } from "../../shell/terminal/last-run-action";
 const api = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), lifecycle: vi.fn(), forget: vi.fn(), projects: vi.fn(() => [] as unknown[]), rollout: false, complete: true }));
 vi.mock("../../platform/cloud-workspace-access", async importOriginal => ({
   ...await importOriginal<typeof import("../../platform/cloud-workspace-access")>(), forgetCloudWorkspacePortForwarding:api.forget,
@@ -64,6 +65,35 @@ it("keeps Viewed marks across account retirement and clears them on a cloud tomb
   acceptCloudWorkspaceDocument(doc(2, "deleted"));
   expect(isFileViewed(key, "file.md")).toBe(false);
   expect(isFileViewed(repositoryKey, "file.md")).toBe(false);
+});
+
+it("keeps the last run script through account retirement and partial snapshots, then forgets a deleted Cloud workspace", async () => {
+  const key = `cloud://${target.organizationId}/${target.workspaceId}`;
+  const otherOrganization = "33333333-3333-4333-8333-333333333333";
+  try {
+    acceptCloudWorkspaceDocument(doc(1));
+    recordLastRunAction(key, "test");
+    recordLastRunAction("ws_local_last_run", "test");
+    clearCloudWorkspaceCatalog();
+    expect(peekLastRunAction(key)).toBe("test");
+    acceptCloudWorkspaceDocument(doc(2));
+    api.complete = false;
+    api.list.mockResolvedValueOnce([]);
+    await refreshCloudWorkspaceCatalog();
+    expect(cloudWorkspaceDocument(target)).toBeDefined();
+    expect(peekLastRunAction(key)).toBe("test");
+    api.complete = true;
+    api.list.mockResolvedValueOnce([]);
+    await refreshCloudWorkspaceCatalog([otherOrganization]);
+    expect(cloudWorkspaceDocument(target)).toBeDefined();
+    expect(peekLastRunAction(key)).toBe("test");
+    acceptCloudWorkspaceDocument(doc(3, "deleted"));
+    expect(peekLastRunAction(key)).toBeNull();
+    expect(peekLastRunAction("ws_local_last_run")).toBe("test");
+  } finally {
+    api.complete = true;
+    api.list.mockReset();
+  }
 });
 
 it("keeps terminal layouts across archive and account retirement, then prunes a deleted Cloud workspace", () => {

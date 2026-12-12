@@ -11,6 +11,7 @@ import {
 } from "../../shared/ui/primitives";
 import { DynamicIcon } from "../../shared/ui/icon-registry";
 import { useRunControl } from "../terminal/use-run-control";
+import { useRunMenuActions } from "../terminal/last-run-action";
 import { SETUP_SUBTAB } from "../terminal/use-setup-control";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import {
@@ -169,16 +170,17 @@ function useEnvironmentEntries(terminalFolder: string, cwd?: string) {
     cwd,
   );
   const { workspace } = useActiveWorkspace();
+  const menuActions = useRunMenuActions(workspace?.id, actions);
   const entries = useMemo<QuickOpenEnvironmentEntry[]>(
     () => [
       { terminalId: SETUP_SUBTAB, title: "Setup", icon: "settings" },
-      ...actions.map((action) => ({
+      ...menuActions.map((action) => ({
         terminalId: runIdFor(action.id),
         title: action.name,
         icon: action.icon ?? "play",
       })),
     ],
-    [actions, runIdFor],
+    [menuActions, runIdFor],
   );
   return { entries, ready: actionsReady || !cwd || !workspace };
 }
