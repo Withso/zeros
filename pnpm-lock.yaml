@@ -84,8 +84,8 @@ importers:
         specifier: ^6.43.1
         version: 6.43.1
       '@cursor/sdk':
-        specifier: 1.5.6
-        version: 1.5.6(zod@4.6.7)
+        specifier: 1.5.7
+        version: 1.5.7(zod@4.6.7)
       '@decimalturn/toml-patch':
         specifier: ^3.3.2
         version: 3.3.2
@@ -476,8 +476,8 @@ importers:
         specifier: 0.3.341
         version: 0.3.341(@anthropic-ai/sdk@0.100.1(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.1(zod@4.6.7))(zod@4.6.7)
       '@cursor/sdk':
-        specifier: 1.5.6
-        version: 1.5.6(zod@4.6.7)
+        specifier: 1.5.7
+        version: 1.5.7(zod@4.6.7)
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.0
         version: 1.32.1(zod@4.6.7)
@@ -916,38 +916,38 @@ packages:
     resolution: {integrity: sha512-Vd/9EVDiu6PPJt9yAh6roZP6El1xHrdvIVGjyBsHR0RYwNHgL7FJPyIIW4fANJNG6FtyZfvlRPpFI4ZM/lubvw==}
     engines: {node: '>=18'}
 
-  '@cursor/sdk-darwin-arm64@1.5.6':
-    resolution: {integrity: sha512-Eg1ltOSFrgScQBB+D9uzjfzerLyW5W+Q5y59EQP7xeuJeM+LHN0cisXGxwkPvsEvcWQfKi5m22ojMYB3FZYtVw==}
+  '@cursor/sdk-darwin-arm64@1.5.7':
+    resolution: {integrity: sha512-VWHBYFwPBOHf8Ny9qfmHmi9BPh9gvSzEP48N/NRGux2ISZp5TI9oWJqNcqyTht83CbtdBXFtaw+BDidaPKNZGQ==}
     cpu: [arm64]
     os: [darwin]
     hasBin: true
 
-  '@cursor/sdk-darwin-x64@1.5.6':
-    resolution: {integrity: sha512-zoAHMVmPHpIl2nmRVY3Hv/ifgjD8VeMR1HTUCO5nSBYngyAa7BIppklzhds4yBWE3h1CMnpNu1BqSnNenBKEqA==}
+  '@cursor/sdk-darwin-x64@1.5.7':
+    resolution: {integrity: sha512-EuRAesebpaxEsANyPunc5f6iO9W79kFnzj0mYblq8QEo1bSo8vuU4S0BDq+U2SUUMyw7GnfmITCLVxv1hAddNA==}
     cpu: [x64]
     os: [darwin]
     hasBin: true
 
-  '@cursor/sdk-linux-arm64@1.5.6':
-    resolution: {integrity: sha512-KqRuinxYHKy+ySxtrBd+q2DLtc7HwkMYly++2q/6eD4YRDkeclTYfxGh8EiocsPQ/ICTK3xGxDdVmcoYl5w3/w==}
+  '@cursor/sdk-linux-arm64@1.5.7':
+    resolution: {integrity: sha512-bAzCnxkQMgR/ZfSSNWv76rW0pULVJhRKEPoeKFk/6fzeNp8fHvY/sF02LVgu08G7+ZEZVlmCM3xHaiB8RNBt2g==}
     cpu: [arm64]
     os: [linux]
     hasBin: true
 
-  '@cursor/sdk-linux-x64@1.5.6':
-    resolution: {integrity: sha512-QRp+621PbrGCvhTFtvw0JgiJQcWfzI+MRQ+E5pjbEbUo6wEb2/yzFbHbF2HzORXZvoXJHEzTfLfhH8HfF7Nu5w==}
+  '@cursor/sdk-linux-x64@1.5.7':
+    resolution: {integrity: sha512-nYaeevEQwwfbZpgCWm59McOnS8ZD/Zt/NEtIC68EPjd8GU6zAew+65iVYnrynh6SEH8FbpTsLtOOWsNzJfTCvA==}
     cpu: [x64]
     os: [linux]
     hasBin: true
 
-  '@cursor/sdk-win32-x64@1.5.6':
-    resolution: {integrity: sha512-RRuCY9fXblI4gX7WSbXlSdzhLBWnIoyUeXbEftjuLFJ2kutVs2ncIJNDjXxdXrpt0XCrCxKWo/hEi3nETkLf4g==}
+  '@cursor/sdk-win32-x64@1.5.7':
+    resolution: {integrity: sha512-jgSlwkPwFEaxl+JKkyjJLv1ISy6brfhVjz2xFWXpiAjRjdOXLseGFm769GxZViPYXxsgCJ80BOOiXnifWUoj0w==}
     cpu: [x64]
     os: [win32]
     hasBin: true
 
-  '@cursor/sdk@1.5.6':
-    resolution: {integrity: sha512-AujVw2MY0teE04BZ3/dGmkN+eBXCezQNbsOovX9CZqxufutiWSdV1G2sieM0GFZvPno4BDQhDo5czsS/yJRmvw==}
+  '@cursor/sdk@1.5.7':
+    resolution: {integrity: sha512-940JqquS1INIbL2bAKiUQqm9pElP2KQxfHKOL5jZD5yHXNHqtc9HO1cJ0+xlpdn3fT9BxzKEHbyr3uCwz/iwVg==}
     engines: {node: '>=22.13'}
     peerDependencies:
       zod: ^3.25.0 || ^4.0.0
@@ -6947,31 +6947,31 @@ snapshots:
 
   '@csstools/css-tokenizer@3.0.4': {}
 
-  '@cursor/sdk-darwin-arm64@1.5.6':
+  '@cursor/sdk-darwin-arm64@1.5.7':
     optional: true
 
-  '@cursor/sdk-darwin-x64@1.5.6':
+  '@cursor/sdk-darwin-x64@1.5.7':
     optional: true
 
-  '@cursor/sdk-linux-arm64@1.5.6':
+  '@cursor/sdk-linux-arm64@1.5.7':
     optional: true
 
-  '@cursor/sdk-linux-x64@1.5.6':
+  '@cursor/sdk-linux-x64@1.5.7':
     optional: true
 
-  '@cursor/sdk-win32-x64@1.5.6':
+  '@cursor/sdk-win32-x64@1.5.7':
     optional: true
 
-  '@cursor/sdk@1.5.6(zod@4.6.7)':
+  '@cursor/sdk@1.5.7(zod@4.6.7)':
     dependencies:
       '@statsig/js-client': 3.31.0
       zod: 4.6.7
     optionalDependencies:
-      '@cursor/sdk-darwin-arm64': 1.5.6
-      '@cursor/sdk-darwin-x64': 1.5.6
-      '@cursor/sdk-linux-arm64': 1.5.6
-      '@cursor/sdk-linux-x64': 1.5.6
-      '@cursor/sdk-win32-x64': 1.5.6
+      '@cursor/sdk-darwin-arm64': 1.5.7
+      '@cursor/sdk-darwin-x64': 1.5.7
+      '@cursor/sdk-linux-arm64': 1.5.7
+      '@cursor/sdk-linux-x64': 1.5.7
+      '@cursor/sdk-win32-x64': 1.5.7
 
   '@decimalturn/toml-patch@3.3.2': {}
 
