@@ -292,6 +292,33 @@ describe("cloud v2 relay", () => {
       expect(dead.dials()).toBe(2);
     });
 
+    it("gives an open that joins a connect its own deadline", async () => {
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, connectWindowMs: 600, dialBackoff: new WorkerDialBackoff({ now: () => now }) });
+      ticketWake = false;
+      const started = Date.now();
+      const first = closed(await app());
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, started + 250 - Date.now())));
+      const joined = Date.now();
+      const late = closed(await app());
+      expect(await first).toEqual([1013, "workspace_starting"]);
+      expect(Date.now() - started).toBeLessThan(800);
+      expect(await late).toEqual([1013, "workspace_starting"]);
+      expect(Date.now() - joined).toBeGreaterThanOrEqual(550);
+    });
+
+    it("keeps proof of life that arrived during the failing dial, however many other workspaces prove themselves", async () => {
+      const backoff = new WorkerDialBackoff({ now: () => now });
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 300, dialBackoff: backoff });
+      ticketWake = false;
+      const client = closed(await app());
+      await expect.poll(() => dead.dials()).toBe(1);
+      relay.workerActive(workspaceId);
+      for (let i = 0; i < 2_000; i++) relay.workerActive(`other-${i}`);
+      expect(await client).toEqual([1013, "workspace_starting"]);
+      expect(backoff.blocked({ workspace: workspace(state), accessEpoch, url: dead.url, token: "synthetic-port-token", bootId })).toBe(false);
+    });
+
     it("does not hold back a route whose connect was abandoned before its window ended", async () => {
       const port = await new Promise<number>(resolve => {
         const tcp = createTcpServer().listen(0, "127.0.0.1", () => { const { port } = tcp.address() as AddressInfo; tcp.close(() => resolve(port)); });
@@ -339,6 +366,34 @@ describe("cloud v2 relay", () => {
       expect(Date.now() - started).toBeLessThan(1_200);
       expect(seen).toEqual([]);
       expect(dials).toBe(2);
+    });
+
+    it("lets Stop end a hold that opens are already waiting on", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 5_000, dialBackoff: backoff });
+      healthy = true;
+      workerServer.on("connection", socket => socket.on("message", raw => {
+        const frame = JSON.parse(String(raw));
+        if (frame.t === "stop") socket.send(JSON.stringify({ t: "stop-ack", id: frame.id }));
+      }));
+      await app();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(dials).toBe(0);
+      expect(await relay.stopWorkspace(workspace("running"), 1_000)).toBe(true);
+      expect(dials).toBe(1);
+    });
+
+    it("ends a hold once its last open leaves", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, idleMs: 10_000, connectWindowMs: 5_000, dialBackoff: backoff });
+      const rooms = (relay as unknown as { rooms: Map<string, { dialing?: Promise<void> }> }).rooms;
+      const passive = await app();
+      await expect.poll(() => !!rooms.get(workspaceId)?.dialing).toBe(true);
+      passive.close();
+      await expect.poll(() => !!rooms.get(workspaceId)?.dialing, { timeout: 300 }).toBe(false);
+      expect(dials).toBe(0);
     });
 
     it("ends a hold for an explicit open that joins it", async () => {

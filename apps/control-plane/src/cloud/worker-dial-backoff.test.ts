@@ -42,16 +42,6 @@ describe("worker dial backoff", () => {
     expect(backoff.blocked({ ...failed, ...change })).toBe(false);
   });
 
-  it("drops a failure observed before a later proof of life", () => {
-    const backoff = new WorkerDialBackoff({ now: () => 0 });
-    const beforeDial = backoff.mark();
-    backoff.clear("w");
-    expect(backoff.failed(route("w"), beforeDial)).toBe(0);
-    expect(backoff.blocked(route("w"))).toBe(false);
-    expect(backoff.failed(route("w"), backoff.mark())).toBeGreaterThan(0);
-    expect(backoff.blocked(route("w"))).toBe(true);
-  });
-
   it("scales its window from configured bounds and reports what remains", () => {
     let now = 0;
     const backoff = new WorkerDialBackoff({ now: () => now, random: () => 1, baseMs: 20, maxMs: 300 });

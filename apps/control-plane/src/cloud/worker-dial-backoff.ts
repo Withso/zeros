@@ -14,9 +14,6 @@ function routeKey(route: WorkerRoute): string {
  * that never saw the failure dials as before. Only the same workspace's same boot and route is held back. */
 export class WorkerDialBackoff {
   private readonly entries = new Map<string, Entry>();
-  /** The proof sequence number of each workspace's latest proof of life, so an older failure cannot follow it. */
-  private readonly proofs = new Map<string, number>();
-  private sequence = 0;
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly maxEntries: number;
@@ -35,14 +32,9 @@ export class WorkerDialBackoff {
   }
   blocked(route: WorkerRoute): boolean { return this.remaining(route) > 0; }
 
-  /** Taken before a dial; that dial's failure is dropped if proof of life arrived after it. */
-  mark(): number { return this.sequence; }
-
-  /** Records a connect window that ended without a carrier; returns the backoff it starts (0 when superseded). */
-  failed(route: WorkerRoute, since = this.sequence): number {
-    const id = route.workspace.id;
-    if ((this.proofs.get(id) ?? 0) > since) return 0;
-    const now = this.now(), failures = (this.current(id, route)?.failures ?? 0) + 1;
+  /** Records a connect window that ended without a carrier; returns the backoff it starts. */
+  failed(route: WorkerRoute): number {
+    const id = route.workspace.id, now = this.now(), failures = (this.current(id, route)?.failures ?? 0) + 1;
     const ceiling = Math.min(this.maxMs, this.baseMs * 2 ** Math.min(failures - 1, 16));
     // Replicas that saw the same failure do not all redial at the same instant.
     const delay = Math.round(ceiling * (0.8 + 0.2 * this.random()));
@@ -53,11 +45,7 @@ export class WorkerDialBackoff {
   }
 
   /** Proof of life: a carrier, worker outbound activity, readiness or a wake. */
-  clear(workspaceId: string): void {
-    this.entries.delete(workspaceId);
-    this.proofs.delete(workspaceId); this.proofs.set(workspaceId, ++this.sequence);
-    while (this.proofs.size > this.maxEntries) this.proofs.delete(this.proofs.keys().next().value!);
-  }
+  clear(workspaceId: string): void { this.entries.delete(workspaceId); }
 
   private current(id: string, route: WorkerRoute): Entry | undefined {
     const entry = this.entries.get(id);
