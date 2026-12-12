@@ -1681,9 +1681,12 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
       { kind: "connect", provider_session_id: "session-b" },
       { kind: "proxy", provider_session_id: null },
     ]);
-    // Later migrations may add columns; every value this row already had is unchanged.
+    // Later migrations may add columns; every value this row already had is unchanged, except the login revision the
+    // creator's own sign-out advances (0312), once.
     const after = (await pool.query("SELECT * FROM cloud_v2_workspaces WHERE id=$1", [id])).rows;
-    expect(JSON.stringify(after.map(row => Object.fromEntries(Object.keys(before[0]).map(key => [key, row[key]]))))).toBe(JSON.stringify(before));
+    expect(after[0].login_revision).toBe(String(BigInt(before[0].login_revision) + 1n));
+    const kept = (rows: Record<string, unknown>[]) => rows.map(row => Object.fromEntries(Object.keys(before[0]).filter(key => key !== "login_revision").map(key => [key, row[key]])));
+    expect(JSON.stringify(kept(after))).toBe(JSON.stringify(kept(before)));
   });
 
   it("preserves issued security cursors even after every historical event was erased", async () => {
