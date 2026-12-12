@@ -1,3 +1,4 @@
+import { expandVisualize } from "@zeros/protocol/visualize-tools";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle, type ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { cursorCommitCreditFromEnv } from "@zeros/protocol/cursor-commit-credit";
 import type { SessionToolQuery, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
@@ -1283,6 +1284,7 @@ export class Agents {
 
   /** Wire "Personal env files in shared mode": one line, for the driver only, naming where the repository's expected env files are. */
   private withEnvNotice<T extends { type: string }>(route: Runtime, content: T[]): Array<T | { type: "text"; text: string }> {
+    content = expandVisualize(content);
     const files = route.context?.env ? route.context.lease.environment?.files ?? [] : [];
     if (!files.length) return content;
     const names = files.map(file => file.path).join(", ");
@@ -1653,7 +1655,7 @@ export class Agents {
             let outcome: SteerOutcome = "queued";
             if (route.closed) outcome = "interrupted";
             else if (accepting && route.active === accepting && route.stopping === stopping && route.driver) {
-              try { outcome = await route.driver.steer(message.prompt); } catch { outcome = "interrupted"; }
+              try { outcome = await route.driver.steer(expandVisualize(message.prompt)); } catch { outcome = "interrupted"; }
             }
             await this.store.update(route.chatId, (draft) => {
               draft.steers.find((value) => value.executionId === route.id && value.attemptId === attemptId)!.outcome = outcome;

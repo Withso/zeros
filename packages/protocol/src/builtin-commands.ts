@@ -121,6 +121,8 @@ export function composerCommandsFor(
   discovered: readonly AvailableCommand[] = [],
 ): AvailableCommand[] {
   const builtins = getBuiltinCommands(agentId);
+  if (agentId === "claude" || agentId === "codex" || agentId === "cursor")
+    builtins.push({ name: "visualize", kind: "skill", description: "Build interactive charts, diagrams and reports" });
   // Retired native commands are absent from the curated floor. Provider and
   // project discovery can still supply a user-owned skill with the same name.
   const curated = new Map(builtins.map((c) => [c.name, c]));

@@ -1,5 +1,7 @@
 import { defineConfig, loadEnv } from "vite";
 import path from "path";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { developmentFileBoundary, developmentServerOptions } from "./scripts/dev-server-policy.mjs";
@@ -28,6 +30,20 @@ const rendererServeRoots = [
 // The control-plane origin is derived from VITE_CONTROL_PLANE_URL so local and
 // Railway-provided domains work as well as the custom *.zeros.build domains.
 // Organizations and feedback now share this one authenticated backend.
+// Sandboxed srcdoc frames inherit the renderer CSP. Permit only the exact
+// bundled scripts, never the document data or arbitrary inline code.
+function visualizationScriptHashes() {
+  return [
+    "node_modules/echarts/dist/echarts.min.js",
+    "node_modules/mermaid/dist/mermaid.min.js",
+    "apps/desktop/src/renderer/shared/visualize/charts.js",
+    "apps/desktop/src/renderer/shared/visualize/kit.js",
+  ].map(file => {
+    const script = readFileSync(path.resolve(__dirname, file), "utf8").replace(/<\/script/gi, "<\\/script").replace(/\r\n?/g, "\n");
+    return "'sha256-" + createHash("sha256").update(script).digest("base64") + "'";
+  }).join(" ");
+}
+
 export function buildElectronRendererCsp(controlPlaneOrigin: string): string {
   const controlPlaneWebSocketOrigin = controlPlaneOrigin
     ? controlPlaneOrigin.replace(/^https:/, "wss:").replace(/^http:/, "ws:")
@@ -63,7 +79,7 @@ export function buildElectronRendererCsp(controlPlaneOrigin: string): string {
     "object-src 'none'",
     // NB: frame-ancestors is intentionally omitted — it's ignored when delivered
     // via <meta> (header-only), and the Electron window is never framed anyway.
-    "script-src 'self' 'wasm-unsafe-eval'",
+    `script-src 'self' 'wasm-unsafe-eval' ${visualizationScriptHashes()}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https: zeros-media:",
     "font-src 'self' data:",

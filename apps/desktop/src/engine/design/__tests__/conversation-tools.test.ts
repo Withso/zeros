@@ -95,6 +95,13 @@ describe("shared conversation Design tools over MCP", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it("presents a visualization without a Design directory", async () => {
+    const { document } = await call("visualize_create", { template: "diagram" });
+    const { revision } = await call("visualize_compile", { document });
+    const result = await client.callTool({ name: "visualize_present", arguments: { revision } });
+    expect(result.content).toEqual([{ type: "text", text: "zeros-visualization-v1\n" + JSON.stringify(document) }]);
+  });
+
   it("creates a directory and canvas frame in the same MCP session without a proposal", async () => {
     const catalog = await client.listTools();
     expect(catalog.tools.map((tool) => tool.name)).not.toContain(

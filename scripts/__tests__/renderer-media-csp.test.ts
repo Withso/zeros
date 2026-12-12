@@ -1,8 +1,28 @@
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { visualizationHtml } from "../../apps/desktop/src/renderer/shared/visualize/html";
 import { describe, expect, it } from "vitest";
 import { buildElectronRendererCsp } from "../../vite.config";
 
 describe("packaged file preview policy", () => {
+  it("allows only bundled visualization scripts in an inherited srcdoc policy", async () => {
+    const policy = buildElectronRendererCsp("").split("; ").find(rule => rule.startsWith("script-src"))!;
+    expect(policy).not.toContain("unsafe-inline");
+    const html = await visualizationHtml({
+      version: 1, title: "Kit", columns: ["x", "y"], rows: [["A", 1]],
+      blocks: [
+        { kind: "chart", chart: "bar", x: "x", y: ["y"], title: "Chart" },
+        { kind: "mermaid", source: "flowchart LR\nA --> B" },
+      ],
+    }, true);
+    const scripts = [...html.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)];
+    expect(scripts).toHaveLength(4);
+    for (const [, body] of scripts) {
+      const hash = createHash("sha256").update(body.replace(/\r\n?/g, "\n")).digest("base64");
+      expect(policy).toContain("'sha256-" + hash + "'");
+    }
+  });
+
   it("permits native media sources without enabling executable embeds", () => {
     const directives = new Map(
       buildElectronRendererCsp("")

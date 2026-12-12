@@ -1,3 +1,4 @@
+import { VisualizationTools, visualizeDefinitions } from "@zeros/protocol/visualize-tools";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -135,6 +136,7 @@ export interface WorkspaceAgentToolOptions {
 /** The product tools every native execution receives over `zeros_workspace`.
  * Review tools join only while review is enabled for that execution. */
 export class WorkspaceAgentTools implements AgentToolSet {
+  private readonly visualizations = new VisualizationTools();
   readonly instructions = WORKSPACE_TOOL_INSTRUCTIONS;
   readonly includesReview: boolean;
   private review?: CodeReviewAgentToolsCore;
@@ -147,13 +149,15 @@ export class WorkspaceAgentTools implements AgentToolSet {
 
   listTools(): ToolDefinition[] {
     this.assertCurrent();
-    return [...definitions, ...(this.options.localCommands ? [localCommandDefinition(!!this.options.localCommands.reason)] : []), ...(this.options.notifyUser ? [notifyUserDefinition] : []),
+    return [...definitions, ...visualizeDefinitions, ...(this.options.localCommands ? [localCommandDefinition(!!this.options.localCommands.reason)] : []), ...(this.options.notifyUser ? [notifyUserDefinition] : []),
       ...(this.review?.listTools() ?? [])];
   }
 
   async callTool(name: string, raw: unknown, signal: AbortSignal): Promise<ToolResult> {
     this.assertCurrent();
     signal.throwIfAborted();
+    const visualization = this.visualizations.call(name, raw);
+    if (visualization) return visualization;
     if (name === "RunLocalCommand" && this.options.localCommands) return this.runLocalCommand(this.options.localCommands, raw, signal);
     if (name === "NotifyUser" && this.options.notifyUser) return this.notifyUser(this.options.notifyUser, raw, signal);
     if (name !== "GetTerminalOutput" && name !== "GetWorkspaceDiff") {

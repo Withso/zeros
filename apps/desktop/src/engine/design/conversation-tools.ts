@@ -20,6 +20,7 @@ import { designSkillFile } from "./design-skill";
 import { openDesignVerification } from "./verification-service";
 import { readDesignPageContext } from "./page-selection";
 import { DesignTargetError } from "./target-error";
+import { VisualizationTools, visualizeDefinitions } from "@zeros/protocol/visualize-tools";
 import type { AgentWorkspaceTools } from "../agents/session-tools";
 
 /** Registration migration is an explicit Design authoring action. Merely
@@ -151,6 +152,7 @@ function resumeWaiter(): { promise: Promise<void>; resolve: () => void } {
 }
 
 export class ConversationDesignTools implements DesignMcpToolHandler {
+  private readonly visualizations = new VisualizationTools();
   readonly token = randomBytes(32).toString("hex");
   private readonly abort = new AbortController();
   private turn = new AbortController();
@@ -289,6 +291,7 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
   listTools(): Tool[] {
     return [
       ...(this.options.workspaceTools?.listTools() ?? []),
+      ...visualizeDefinitions,
       ...designCodeToolDefinitions(!!this.options.renderer).filter(
         (tool) => !deferred.has(tool.name),
       ),
@@ -336,6 +339,8 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
       this.document.signal,
     ]);
     joined.throwIfAborted();
+    const visualization = this.visualizations.call(name, raw);
+    if (visualization) return visualization;
     if (!this.listTools().some((tool) => tool.name === name))
       throw new Error("This Design tool is unavailable.");
     if (this.options.workspaceTools?.listTools().some((tool) => tool.name === name))

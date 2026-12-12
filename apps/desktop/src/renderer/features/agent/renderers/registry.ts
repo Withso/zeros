@@ -16,6 +16,8 @@ import type {
 } from "../use-agent-session";
 import type { RendererRegistry } from "./types";
 import { TextMessage } from "./text-message";
+import { isVisualization } from "./visualization-result";
+import { VisualizationCard } from "./visualization-card";
 import { UnknownMessage } from "./unknown-message";
 import { matchSubagent } from "./subagent";
 import { CompactionRecordCard } from "./compaction-card";
@@ -57,6 +59,7 @@ export const defaultRegistry: RendererRegistry = {
   },
   textFallback: TextMessage,
   toolMatchers: [
+    { match: isVisualization, render: VisualizationCard },
     { match: isAcpTaskList, render: TaskToolRecord },
     // Subagent custom matcher catches agents whose translator hasn't
     // taught itself to emit kind="subagent" yet. Routes to the

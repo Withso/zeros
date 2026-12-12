@@ -166,7 +166,7 @@ describe("slashCommandKind (Claude command behavior)", () => {
     expect(slashCommandKind("claude", "model")).toBe("text");
   });
   it("codex: only supported commands appear, with model and MCP routing inline", () => {
-    expect(composerCommandsFor("codex").map(command => command.name)).toEqual(["compact", "goal", "mcp", "model", "review"]);
+    expect(composerCommandsFor("codex").map(command => command.name)).toEqual(["compact", "goal", "mcp", "model", "review", "visualize"]);
     expect(slashCommandKind("codex", "compact")).toBe("inline");
     expect(slashCommandKind("openai-codex", "compact")).toBe("inline");
     expect(slashCommandKind("codex", "goal")).toBe("inline");

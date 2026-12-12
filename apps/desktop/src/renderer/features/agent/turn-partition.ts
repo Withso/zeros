@@ -8,6 +8,7 @@ import { isLegacyAuthenticationNotice, isProviderWorkEvent, isUsageNotice, usage
 
 import type { AgentMessage, AgentToolMessage } from "./use-agent-session";
 import { localCliPresentation } from "./renderers/local-cli-presentation";
+import { isVisualization } from "./renderers/visualization-result";
 
 export interface TurnPartition {
   /** Tools, thinking, in-between narration, sub-agents — the reasoning
@@ -178,7 +179,8 @@ function partitionVisible(
       finalOutputIndexes.add(index);
     }
     // Switches and unreadable rows stay discoverable even in a collapsed turn.
-    if (event.kind === "unknown" || isHarnessSwitchMessage(event)) finalOutputIndexes.add(index);
+    if (event.kind === "unknown" || isHarnessSwitchMessage(event) ||
+        (event.kind === "tool" && isVisualization(event as AgentToolMessage))) finalOutputIndexes.add(index);
   });
   // Legacy providers have no phase. Keep their settled trailing-answer
   // convention, while explicit answers survive further work and bookkeeping.
