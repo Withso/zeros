@@ -16,7 +16,6 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "../../shared/ui/primitives";
-import { cn } from "../../shared/ui/cn";
 import { DesignColorField } from "./design-color-picker";
 import {
   InspectorIconButton,
@@ -502,14 +501,6 @@ function EffectRow({
     entry.property === "text-shadow" && !textLayer
       ? [{ value: "drop-shadow" as const, label: "Text shadow" }]
       : EFFECT_KINDS.filter((kind) => designEffectGroup(kind.value) === group);
-  const currentValue =
-    entry.property === "box-shadow"
-      ? state.boxShadow
-      : entry.property === "text-shadow"
-        ? state.textShadow
-        : entry.property === "filter"
-          ? state.filter
-          : state.backdropFilter;
   const blur = entry.kind === "layer-blur" || entry.kind === "background-blur";
 
   const previewShadow = (shadow: DesignShadowValue) =>

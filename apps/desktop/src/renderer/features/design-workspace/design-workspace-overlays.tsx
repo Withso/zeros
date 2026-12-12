@@ -12,7 +12,7 @@ import {
 // --- IMPORTS ---
 
 import { Component as ComponentGlyph, Diamond } from "lucide-react";
-import React, { useLayoutEffect, useMemo, useRef } from "react";
+import React, { useLayoutEffect, useRef } from "react";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
