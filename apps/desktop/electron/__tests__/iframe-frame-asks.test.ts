@@ -233,14 +233,21 @@ describe("Browser preview frame permission asks", () => {
 });
 
 describe("Browser preview frame popups", () => {
-  it("turns a preview page's popup into a card and keeps app links external", () => {
-    const { asks, preview, contents } = setup();
-    // The app's own `noreferrer` link while the app has focus.
-    expect(asks.popup({ url: "https://github.com/", referrer: { url: "", policy: "no-referrer" } })).toBe(false);
+  it("drops a popup it cannot place, and opens nothing for the app", () => {
+    const { asks } = setup();
+    // A preview page's timer popup with `noreferrer` while the person is in
+    // the app: no referrer, no focused Browser frame. Nothing opens, no card.
+    asks.popup({ url: "https://evil.example/", referrer: { url: "", policy: "no-referrer" } });
+    // The app's own document: its links open from the renderer.
+    asks.popup({ url: "https://github.com/", referrer: { url: APP_URL, policy: "strict-origin-when-cross-origin" } });
+    expect(emitted).toEqual([]);
+  });
 
+  it("turns a preview page's popup into a card", () => {
+    const { asks, preview, contents } = setup();
     // A page's `rel=noreferrer` link: its frame has focus.
     contents.focusedFrame = preview;
-    expect(asks.popup({ url: "https://accounts.acme.dev/oauth", referrer: { url: "", policy: "no-referrer" } })).toBe(true);
+    asks.popup({ url: "https://accounts.acme.dev/oauth", referrer: { url: "", policy: "no-referrer" } });
     expect(emitted.at(-1)).toEqual({
       name: "browser-frame-popup",
       payload: { frameNames: ["zeros-browser-tab-1"], url: "https://accounts.acme.dev/oauth" },
@@ -248,9 +255,7 @@ describe("Browser preview frame popups", () => {
 
     // A timer popup while the person types in the app: the referrer names it.
     contents.focusedFrame = null;
-    expect(
-      asks.popup({ url: "https://ads.example/", referrer: { url: "http://localhost:5173/", policy: "strict-origin-when-cross-origin" } }),
-    ).toBe(true);
+    asks.popup({ url: "https://ads.example/", referrer: { url: "http://localhost:5173/", policy: "strict-origin-when-cross-origin" } });
     expect(emitted.at(-1)?.payload.frameNames).toEqual(["zeros-browser-tab-1"]);
   });
 
@@ -258,7 +263,7 @@ describe("Browser preview frame popups", () => {
     const { asks, preview, contents } = setup();
     contents.focusedFrame = preview;
     for (const url of ["javascript:alert(1)", "data:text/html,hi", "file:///etc/hosts", "zeros://chat/1", "about:blank"]) {
-      expect(asks.popup({ url, referrer: { url: "", policy: "default" } })).toBe(true);
+      asks.popup({ url, referrer: { url: "", policy: "default" } });
     }
     expect(emitted).toEqual([]);
   });
@@ -267,7 +272,7 @@ describe("Browser preview frame popups", () => {
     const { asks, preview, contents } = setup();
     const nested = frame("", "https://embed.example/player", preview);
     contents.focusedFrame = nested;
-    expect(asks.popup({ url: "https://embed.example/watch", referrer: { url: "", policy: "no-referrer" } })).toBe(true);
+    asks.popup({ url: "https://embed.example/watch", referrer: { url: "", policy: "no-referrer" } });
     expect(emitted.at(-1)?.payload.frameNames).toEqual(["zeros-browser-tab-1"]);
   });
 });

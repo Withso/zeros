@@ -52,8 +52,9 @@ export interface IframeFrameAsks {
     callback: (granted: boolean) => void,
   ): boolean;
   check(permission: string, requestingOrigin: string, details: FramePermissionDetails): boolean;
-  /** True when a page asked for the window: the caller opens nothing. */
-  popup(details: Pick<HandlerDetails, "url" | "referrer">): boolean;
+  /** Shows a preview page's popup as its tab's card, or drops it. Never
+   * opens anything: the caller denies every window. */
+  popup(details: Pick<HandlerDetails, "url" | "referrer">): void;
 }
 
 function macMediaAccess(): FrameMediaSystemAccess | null {
@@ -193,6 +194,7 @@ export function attachIframeFrameAsks(
   });
 
   const popups = new NoticeThrottle();
+  const popupDrops = new NoticeThrottle();
   win.on("closed", () => {
     stopPolling();
     asks.dispose();
@@ -250,14 +252,24 @@ export function attachIframeFrameAsks(
         focusedFrameName,
         frames: frameOrigins(),
       });
-      if (decision.source === "app") return false;
+      if (decision.source !== "frame") {
+        // The app's links never get here (renderer/platform/external-links.ts),
+        // and a page popup no tab owns has no card to show.
+        if (popupDrops.take()) {
+          console.warn(
+            decision.source === "app"
+              ? "[Zeros] dropped a window.open from the app document; open app links with shellOpenUrl"
+              : "[Zeros] dropped a popup no Browser tab owns",
+          );
+        }
+        return;
+      }
       // Only http(s) addresses become a card; javascript:, data:, file: and
       // app schemes from a page are dropped.
       const url = popupNoticeUrl(details.url);
-      if (decision.source === "frame" && url && popups.take()) {
+      if (url && popups.take()) {
         emitEvent("browser-frame-popup", { frameNames: decision.frameNames, url });
       }
-      return true;
     },
   };
 }

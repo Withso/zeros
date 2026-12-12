@@ -944,10 +944,12 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   // spawn new windows. A vetted external http(s) link from the app's own UI
   // opens in the real browser via shell.openExternal; a Browser preview page's
   // popup becomes a card in its tab instead; everything else is denied.
+  // A preview page's popup can look exactly like an app link (no referrer,
+  // the app focused), so no window opens here and nothing reaches the
+  // person's browser: a page's popup becomes its tab's card, and the app's
+  // own links open from the renderer (renderer/platform/external-links.ts).
   win.webContents.setWindowOpenHandler((details) => {
-    if (frameAsks.popup(details)) return { action: "deny" };
-    const externalUrl = normalizeExternalHttpUrl(details.url);
-    if (externalUrl) void shell.openExternal(externalUrl);
+    frameAsks.popup(details);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {

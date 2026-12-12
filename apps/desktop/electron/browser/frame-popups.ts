@@ -1,13 +1,16 @@
-// Who asked the main window for a new window: the app's own UI (its links
-// open in the person's browser) or a page in a Browser preview frame (the tab
-// shows "<site> tried to open a new window" instead).
+// Which Browser preview tab asked the main window for a new window (the tab
+// shows "<site> tried to open a new window"). Nothing that reaches the
+// window-open handler opens in the person's browser: the app opens its own
+// links from the renderer (renderer/platform/external-links.ts).
 //
 // Electron's window-open handler names no frame. It gives the referrer, which
-// a page in a frame sets to its own URL or origin, and which is empty for the
-// app's links (`noreferrer`, or the packaged file:// document) and for a page
-// link with `rel="noreferrer"`. Chromium focuses a frame on the click or key
-// press that follows a link or calls window.open, so the focused frame tells
-// those empty-referrer cases apart.
+// a page in a frame sets to its own URL or origin, and which is empty for a
+// page link with `rel="noreferrer"`, a `noreferrer` window.open, a page sent
+// with Referrer-Policy: no-referrer, and the packaged app's file:// document.
+// Chromium focuses a frame on the click or key press that follows a link or
+// calls window.open, so a focused Browser frame owns an empty-referrer popup;
+// one with no referrer and no focused Browser frame (a timer while the person
+// is in the app) cannot be placed and is dropped.
 
 export interface BrowserFrameOrigins {
   frameName: string;
@@ -16,6 +19,7 @@ export interface BrowserFrameOrigins {
 }
 
 export type FramePopupSource =
+  /** The app's own document: dropped, the renderer opens app links. */
   | { source: "app" }
   | { source: "frame"; frameNames: string[] }
   /** A page that is in no Browser tab: dropped without a card. */
@@ -41,7 +45,7 @@ export function decideFramePopupSource(input: {
   if (!referrerUrl) {
     return focusedFrameName
       ? { source: "frame", frameNames: [focusedFrameName] }
-      : { source: "app" };
+      : { source: "unknown-frame" };
   }
   if (input.isAppDocumentUrl(referrerUrl)) return { source: "app" };
   // Any other referrer is a page, never the app.

@@ -11,12 +11,17 @@ const frames = [
 ];
 
 describe("decideFramePopupSource", () => {
-  it("keeps the app's own links going to the person's browser", () => {
-    // Packaged file:// documents and `noreferrer` links send no referrer.
+  it("never takes a popup with no referrer and no focused frame for the app's", () => {
+    // A preview page's timer `window.open(url, "_blank", "noreferrer")`, or one
+    // sent with Referrer-Policy: no-referrer, while the person is in the app's
+    // UI looks exactly like a packaged app link. App links never come here
+    // (renderer/platform/external-links.ts), so it is dropped.
     expect(
       decideFramePopupSource({ referrerUrl: "", isAppDocumentUrl, focusedFrameName: null, frames }),
-    ).toEqual({ source: "app" });
-    // The dev renderer's own origin.
+    ).toEqual({ source: "unknown-frame" });
+  });
+
+  it("knows the dev renderer's own document", () => {
     expect(
       decideFramePopupSource({
         referrerUrl: `${APP_DEV}/`,
