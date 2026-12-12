@@ -63,7 +63,9 @@ describe("preview-free cloud UI", () => {
     const markup = renderToStaticMarkup(
       createElement(BrowserTab, { tab, active: true, scope: folder }),
     );
-    expect(markup).toContain("Cloud preview URLs are not configured");
+    expect(markup).toContain("Previews aren’t available in cloud workspaces yet");
+    // Nothing to retry: a plain state, not an error banner.
+    expect(markup).not.toContain("Retry");
     expect(markup).not.toContain("<iframe");
   });
   it("does not suggest VM-local previews in an empty cloud Browser", async () => {
@@ -109,7 +111,7 @@ describe("preview-free cloud UI", () => {
         createElement(BrowserTab, { tab, active: false, scope: folder }),
       ),
     );
-    expect(markup).not.toContain("Cloud preview URLs are not configured");
+    expect(markup).not.toContain("Previews aren’t available in cloud workspaces yet");
     expect(markup).not.toContain("<iframe");
   });
 });

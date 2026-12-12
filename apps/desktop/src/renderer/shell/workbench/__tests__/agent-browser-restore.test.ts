@@ -497,4 +497,37 @@ describe("taking over a conversation's Browser tab without a live page", () => {
     );
     expect(currentBrowserSessionActivity(restored.browserSessionId)).toBeNull();
   });
+
+  it("stops the person's own load in Reload's place, but not the agent's", async () => {
+    const conversation = conversationId();
+    const tab = agentTab(conversation);
+    await seedConversation(conversation, tab);
+    const loading = liveState(conversation, { loading: true, actor: "user" });
+    const { publishBrowserSessionActivity } = await import(
+      "../../../features/browser/browser-session-activity-store"
+    );
+    publishBrowserSessionActivity(loading);
+    native.invoke.mockImplementation(async (command) => {
+      if (command === "browser_session_attach") return loading;
+      if (command === "browser_session_capture") return { dataUrl: null };
+      return true;
+    });
+
+    await render(tab, true);
+    await runFrames(() => attachCalls(loading.browserSessionId) > 0);
+    expect(host.querySelector('button[aria-label="Reload"]')).toBeNull();
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="Stop"]')!.click();
+    });
+    expect(native.invoke).toHaveBeenCalledWith("browser_session_stop", {
+      browserSessionId: loading.browserSessionId,
+    });
+
+    await act(async () => {
+      publishBrowserSessionActivity({ ...loading, actor: "agent", status: "working" });
+    });
+    expect(host.querySelector('button[aria-label="Stop"]')).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="Reload"]')?.disabled).toBe(true);
+  });
 });
+

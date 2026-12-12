@@ -19,13 +19,22 @@ import { workspacePreviewAvailable } from "../../../platform/cloud-workspace-acc
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { useCloudWorkspaceAccountAccess } from "../../../features/team/cloud-workspace-account-access";
 import {
+  AppWindow,
+  Check,
   ChevronLeft,
   ChevronRight,
+  CloudOff,
+  Code,
+  Cookie,
+  Database,
   MoreHorizontal,
   MousePointer2,
   Palette,
   PictureInPicture2,
   RotateCw,
+  RotateCwSquare,
+  ServerOff,
+  Smartphone,
   Globe,
   GitFork,
   X,
@@ -53,6 +62,7 @@ import {
   useBrowserTabFloating,
 } from "../../../features/browser/browser-float-store";
 import {
+  browserDeviceToolbarUnavailableReason,
   browserDevToolsUnavailableReason,
   browserWindowUnavailableReason,
   inspectBrowserFrame,
@@ -80,6 +90,17 @@ import {
 import { applyForkManifestFields } from "../../../features/browser/variant-artifact";
 import { BrowserAppearanceMenu } from "../../../features/browser/browser-appearance-menu";
 import {
+  BrowserClearDataDialog,
+  type BrowserClearDataKind,
+} from "../../../features/browser/browser-clear-data-dialog";
+import { describeBrowserLoadFailure } from "../../../features/browser/browser-load-failure";
+import {
+  browserEscapeExitsDesignMode,
+  browserShortcutAllowed,
+} from "../../../features/browser/browser-shortcuts";
+import { publishBrowserTabLoading } from "../../../features/browser/browser-tab-loading-store";
+import { EmptyState } from "../../../shared/ui/layout/empty-state";
+import {
   useWorkspaceStore,
   useWorkspaceDispatch,
   type PendingComposerAppend,
@@ -103,10 +124,8 @@ import {
 } from "./localhost-url";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   Tooltip,
@@ -145,7 +164,6 @@ import {
 import { listenForNativeSurfaceOverlayIntent } from "@/renderer/shared/ui/native-surface-overlay";
 import { PanelHeader } from "@/renderer/shared/ui/primitives/panel-header";
 import {
-  WorkbenchEmptyState,
   WorkbenchTabToolbar,
   useWorkbenchStatusSource,
 } from "../tab-status";
@@ -191,17 +209,17 @@ export function BrowserTab(props: BrowserTabProps) {
   );
 }
 
+/** A local page or preview in a cloud workspace: nothing to retry, so a
+ * plain state, not an error. Public sites still open in cloud tabs. */
+const CLOUD_PREVIEW_UNAVAILABLE = "Previews aren’t available in cloud workspaces yet";
+
 function UnavailableBrowser() {
-  const message = "Cloud preview URLs are not configured for this build.";
-  const managed = useWorkbenchStatusSource({
-    error: message,
-    pending: false,
-    primary: true,
-  });
-  return managed ? (
-    <WorkbenchEmptyState type="browser" />
-  ) : (
-    <p className="text-fg2 p-4 text-sm">{message}</p>
+  return (
+    <div className="bg-bg1 flex min-h-0 flex-1 flex-col">
+      <EmptyState icon={CloudOff} title={CLOUD_PREVIEW_UNAVAILABLE}>
+        Local pages open in a Local workspace.
+      </EmptyState>
+    </div>
   );
 }
 
@@ -642,7 +660,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const navigate = useCallback(() => {
     const url = resolveBrowserAddressInput(address);
     if (!url) {
-      toast.error("Enter a search or valid http(s) URL");
+      toast.error("Enter a web address or search");
       return;
     }
     const sequence = ++navigationSequenceRef.current;
@@ -691,6 +709,15 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
     : !restoreUrl || restorePending;
   const reload = () =>
     void (browserSessionId ? control("reload") : restorePage(restoreUrl));
+  // Stop takes Reload's place while the person's own load runs; the agent's
+  // loads stop with the agent. Main's stop also cancels the page's downloads.
+  const stoppable = Boolean(browserSessionId && activity?.loading && !browserLocked);
+  const stop = () => {
+    if (!browserSessionId) return;
+    void nativeInvoke("browser_session_stop", { browserSessionId }).catch(
+      () => undefined,
+    );
+  };
   const visibleError = surfaceError ?? conditionError;
   const placeholder = blockingOverlayOpen
     ? null
@@ -718,42 +745,52 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
     <div className="bg-bg1 flex min-h-0 flex-1 flex-col overflow-hidden">
       <WorkbenchTabToolbar>
         <PanelHeader size="window" className="px-1.5">
-          <IconButton
-            size="standard"
-            disabled={
-              !browserSessionId ||
-              browserLocked ||
-              activity?.canGoBack === false
-            }
-            onClick={() => void control("back")}
-            label="Back"
-          >
-            <ChevronLeft size={14} />
-          </IconButton>
-          <IconButton
-            size="standard"
-            disabled={
-              !browserSessionId ||
-              browserLocked ||
-              activity?.canGoForward === false
-            }
-            onClick={() => void control("forward")}
-            label="Forward"
-          >
-            <ChevronRight size={14} />
-          </IconButton>
-          <IconButton
-            size="standard"
-            disabled={reloadDisabled}
-            onClick={reload}
-            label="Reload"
-          >
-            {activity?.loading ? (
-              <ZerosSpinner size={16} />
-            ) : (
-              <RotateCw size={14} />
-            )}
-          </IconButton>
+          <Tooltip label="Back">
+            <IconButton
+              size="standard"
+              disabled={
+                !browserSessionId ||
+                browserLocked ||
+                activity?.canGoBack === false
+              }
+              onClick={() => void control("back")}
+              label="Back"
+            >
+              <ChevronLeft size={14} />
+            </IconButton>
+          </Tooltip>
+          <Tooltip label="Forward">
+            <IconButton
+              size="standard"
+              disabled={
+                !browserSessionId ||
+                browserLocked ||
+                activity?.canGoForward === false
+              }
+              onClick={() => void control("forward")}
+              label="Forward"
+            >
+              <ChevronRight size={14} />
+            </IconButton>
+          </Tooltip>
+          {stoppable ? (
+            <Tooltip label="Stop">
+              <IconButton size="standard" onClick={stop} label="Stop">
+                <X size={14} />
+              </IconButton>
+            </Tooltip>
+          ) : (
+            <Tooltip label="Reload">
+              <IconButton
+                size="standard"
+                disabled={reloadDisabled}
+                onClick={reload}
+                label="Reload"
+              >
+                <RotateCw size={14} />
+              </IconButton>
+            </Tooltip>
+          )}
           <form
             className="min-w-0 flex-1"
             onSubmit={(event) => {
@@ -796,16 +833,19 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
           {/* Appearance is a tab preference, so the menu stays available while
               the agent drives or before it opens a page. */}
           <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <IconButton
-                size="standard"
-                label="More browser actions"
-              >
-                <MoreHorizontal size={14} />
-              </IconButton>
-            </DropdownMenuTrigger>
+            <Tooltip label="More">
+              <DropdownMenuTrigger asChild>
+                <IconButton
+                  size="standard"
+                  label="More browser actions"
+                >
+                  <MoreHorizontal size={14} />
+                </IconButton>
+              </DropdownMenuTrigger>
+            </Tooltip>
             <DropdownMenuContent align="end" className="min-w-[180px]">
               <DropdownMenuItem onClick={reload} disabled={reloadDisabled}>
+                <RotateCw aria-hidden="true" />
                 Reload
               </DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -967,9 +1007,17 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
         updateTab({ url, previewSource: undefined });
     },
   });
+  // A local server that is down or slow, or a site that can't be found, gets
+  // the tab's own state over the page instead of Chromium's error page; the
+  // banner then has nothing to repeat. Anything else keeps today's banner.
+  const loadFailure = webview.state.loadFailure;
+  const failureCopy =
+    electron && loadFailure && loadFailure.url === webview.state.currentUrl
+      ? describeBrowserLoadFailure(loadFailure)
+      : null;
   useWorkbenchStatusSource(
     {
-      error: webview.state.loadError,
+      error: failureCopy ? null : webview.state.loadError,
       pending: webview.state.isLoading,
       primary: true,
       hasContent:
@@ -990,6 +1038,14 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     },
     "preview-renewal",
   );
+  // The tab pill shows this frame's spinner; a closed tab stops loading.
+  const pageLoading = webview.state.isLoading;
+  useEffect(() => {
+    publishBrowserTabLoading(frameName, pageLoading);
+  }, [frameName, pageLoading]);
+  useEffect(() => () => publishBrowserTabLoading(frameName, false), [frameName]);
+  const tabRootRef = useRef<HTMLDivElement | null>(null);
+  const [clearRequest, setClearRequest] = useState<BrowserClearDataKind | null>(null);
   const previewFrameRef = useRef<HTMLIFrameElement | null>(null);
   const attachWebviewFrame = webview.ref;
   const attachPreviewFrame = useCallback((node: HTMLIFrameElement | null) => {
@@ -1299,6 +1355,8 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     if (!active || !designModeEnabled) return;
     const handler = (e: KeyboardEvent) => {
       if (e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey && matchesShortcutLetter(e, "d")) {
+        // Text fields keep the chord.
+        if (!browserShortcutAllowed(e)) return;
         e.preventDefault();
         webview.setDesignMode(!webview.designModeActive);
       }
@@ -1309,11 +1367,14 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
 
   // The first Escape dismisses the chip (ElementChip stops propagation); the next
   // exits Design Mode. The picker handles Escape inside the iframe; this covers
-  // focus left in the React shell.
+  // focus left in the React shell, but only on this tab: Esc in a text field,
+  // another pane, or one that closed a menu leaves Design Mode on.
   useEffect(() => {
     if (!active || !designModeEnabled || !webview.designModeActive) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      const root = tabRootRef.current;
+      const tabFrame = root?.closest("[data-workbench-frame]") ?? root;
+      if (browserEscapeExitsDesignMode(e, tabFrame ?? null)) {
         // ElementChip stops propagation on its own Escape, so if
         // this fires the chip is already gone (or was never up).
         e.preventDefault();
@@ -1729,6 +1790,8 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     if (!active || !localToolsEnabled || floating) return;
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+        // Text fields keep the chord.
+        if (!browserShortcutAllowed(e)) return;
         e.preventDefault();
         setCanvasMode(!canvasMode);
       }
@@ -2011,16 +2074,23 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   };
 
   return (
-    <div className="bg-bg1 flex h-full min-h-0 flex-col">
+    <div ref={tabRootRef} className="bg-bg1 flex h-full min-h-0 flex-col">
+      <BrowserClearDataDialog
+        kind={clearRequest}
+        onOpenChange={(open) => {
+          if (!open) setClearRequest(null);
+        }}
+        clear={(kind) =>
+          kind === "cookies" ? webview.clearCookies() : webview.clearCache()
+        }
+      />
       <WorkbenchTabToolbar>
         <BrowserChrome
           webview={chromeWebview}
           displayUrl={effectiveUrl}
           onNavigate={(url) => {
             if (!previewAvailable && isLoopbackUrl(url)) {
-              toast.error(
-                "Cloud preview URLs are not configured for this build.",
-              );
+              toast.error(CLOUD_PREVIEW_UNAVAILABLE);
               return;
             }
             navigateAddress(url);
@@ -2034,7 +2104,10 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
           canFloat={electron && hasUrl}
           onToggleFloat={toggleFloat}
           deviceToolbar={tab.deviceToolbar === true && !canvasMode}
-          canShowDeviceToolbar={electron && hasUrl && !floatRequested}
+          deviceToolbarUnavailable={browserDeviceToolbarUnavailableReason({
+            hasPage: hasUrl,
+            floating: floatRequested,
+          })}
           onToggleDeviceToolbar={setDeviceToolbar}
           windowUnavailable={windowUnavailable}
           onOpenWindow={openWindow}
@@ -2042,6 +2115,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
           onOpenDevTools={openDevTools}
           appearance={tab.appearance}
           onAppearanceChange={(appearance) => updateTab({ appearance })}
+          onRequestClear={setClearRequest}
         />
         {deviceMode && (
           <BrowserDeviceToolbar
@@ -2191,6 +2265,13 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   // handler denies them anyway. Keep only low-risk features.
                   allow="clipboard-write; fullscreen"
                 />
+                {failureCopy && (
+                  <BrowserLoadFailureState
+                    copy={failureCopy}
+                    retrying={loadFailure?.retrying === true}
+                    onRetry={webview.reload}
+                  />
+                )}
                 {chipVisible && (
                   <ElementChip
                     elements={webview.selectedElements}
@@ -2312,6 +2393,38 @@ function FloatingPreviewPlaceholder({ onDock }: { onDock: () => void }) {
   );
 }
 
+/** Covers Chromium's error page for a local server that is down or slow, or a
+ * site that can't be found, with one way forward. It sits over the frame in
+ * every layout, so a floating or Canvas page shows it too. */
+function BrowserLoadFailureState({
+  copy,
+  retrying,
+  onRetry,
+}: {
+  copy: NonNullable<ReturnType<typeof describeBrowserLoadFailure>>;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div
+      data-browser-load-failure={copy.kind}
+      className="bg-bg1 absolute inset-0 flex flex-col"
+    >
+      <EmptyState
+        icon={copy.kind === "not-found" ? Globe : ServerOff}
+        title={copy.title}
+        action={
+          <Button variant="secondary" loading={retrying} onClick={onRetry}>
+            Try again
+          </Button>
+        }
+      >
+        {copy.detail}
+      </EmptyState>
+    </div>
+  );
+}
+
 interface BrowserChromeProps {
   webview: ReturnType<typeof useIframeWebview>;
   displayUrl: string;
@@ -2327,7 +2440,8 @@ interface BrowserChromeProps {
   canFloat: boolean;
   onToggleFloat: () => void;
   deviceToolbar: boolean;
-  canShowDeviceToolbar: boolean;
+  /** Why the device toolbar can't show, or null when it can. */
+  deviceToolbarUnavailable: string | null;
   onToggleDeviceToolbar: (next: boolean) => void;
   /** Why the page cannot open in its own window, or null when it can. */
   windowUnavailable: string | null;
@@ -2339,6 +2453,8 @@ interface BrowserChromeProps {
   /** The page's color scheme; undefined follows Zeros. */
   appearance: BrowserAppearance | undefined;
   onAppearanceChange: (appearance: BrowserAppearance | undefined) => void;
+  /** Ask before clearing the shared session's cookies or cache. */
+  onRequestClear: (kind: BrowserClearDataKind) => void;
 }
 
 function BrowserChrome({
@@ -2354,7 +2470,7 @@ function BrowserChrome({
   canFloat,
   onToggleFloat,
   deviceToolbar,
-  canShowDeviceToolbar,
+  deviceToolbarUnavailable,
   onToggleDeviceToolbar,
   windowUnavailable,
   onOpenWindow,
@@ -2362,15 +2478,15 @@ function BrowserChrome({
   onOpenDevTools,
   appearance,
   onAppearanceChange,
+  onRequestClear,
 }: BrowserChromeProps) {
   const {
     state,
     back,
     forward,
     reload,
+    stop,
     hardReload,
-    clearCache,
-    clearCookies,
     designModeActive,
     setDesignMode,
   } = webview;
@@ -2390,7 +2506,7 @@ function BrowserChrome({
       e.preventDefault();
       const url = resolveBrowserAddressInput(address);
       if (!url) {
-        toast.error("Enter a search or valid http(s) URL");
+        toast.error("Enter a web address or search");
         return;
       }
       setAddress(url);
@@ -2403,33 +2519,41 @@ function BrowserChrome({
 
   return (
     <PanelHeader size="window" className="px-1.5">
-      <IconButton
-        size="standard"
-        disabled={!state.canGoBack}
-        onClick={back}
-        label="Back"
-      >
-        <ChevronLeft size={14} />
-      </IconButton>
-      <IconButton
-        size="standard"
-        disabled={!state.canGoForward}
-        onClick={forward}
-        label="Forward"
-      >
-        <ChevronRight size={14} />
-      </IconButton>
-      <IconButton
-        size="standard"
-        onClick={reload}
-        label="Reload"
-      >
-        {state.isLoading ? (
-          <ZerosSpinner size={16} />
-        ) : (
-          <RotateCw size={14} />
-        )}
-      </IconButton>
+      <Tooltip label="Back">
+        <IconButton
+          size="standard"
+          disabled={!state.canGoBack}
+          onClick={back}
+          label="Back"
+        >
+          <ChevronLeft size={14} />
+        </IconButton>
+      </Tooltip>
+      <Tooltip label="Forward">
+        <IconButton
+          size="standard"
+          disabled={!state.canGoForward}
+          onClick={forward}
+          label="Forward"
+        >
+          <ChevronRight size={14} />
+        </IconButton>
+      </Tooltip>
+      {/* Stop takes Reload's place while the page loads; the tab pill shows
+          the spinner, so the toolbar has no progress of its own. */}
+      {state.isLoading && electron ? (
+        <Tooltip label="Stop">
+          <IconButton size="standard" onClick={stop} label="Stop">
+            <X size={14} />
+          </IconButton>
+        </Tooltip>
+      ) : (
+        <Tooltip label="Reload">
+          <IconButton size="standard" onClick={reload} label="Reload">
+            <RotateCw size={14} />
+          </IconButton>
+        </Tooltip>
+      )}
 
       {/* URL omnibox — accepts canonical or scheme-less http(s) addresses. */}
       <form onSubmit={handleSubmit} className="min-w-0 flex-1">
@@ -2484,7 +2608,7 @@ function BrowserChrome({
       {/* Both toggles stay in place (disabled) while the page floats, so the float
           button does not shift. */}
       {designModeAvailable && (
-        <Tooltip label="Design mode" shortcut="⌘⇧D">
+        <Tooltip label="Design mode" shortcut="⇧⌘D">
           <IconButton
             size="standard"
             // Design/Canvas are plain toggles over the live iframe (pressed is
@@ -2526,60 +2650,72 @@ function BrowserChrome({
         </IconButton>
       </Tooltip>
 
+      {/* The whole menu needs the Mac app, so outside it the trigger is
+          disabled instead of every row. Unavailable rows stay in place, dimmed,
+          and give their reason only as a tooltip. */}
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <IconButton
-            size="standard"
-            disabled={!electron}
-            label="More browser actions"
-          >
-            <MoreHorizontal size={14} />
-          </IconButton>
-        </DropdownMenuTrigger>
+        <Tooltip label="More">
+          <DropdownMenuTrigger asChild>
+            <IconButton
+              size="standard"
+              disabled={!electron}
+              label="More browser actions"
+            >
+              <MoreHorizontal size={14} />
+            </IconButton>
+          </DropdownMenuTrigger>
+        </Tooltip>
         <DropdownMenuContent align="end" className="min-w-[220px]">
-          <DropdownMenuItem onClick={hardReload} disabled={!electron}>
+          <DropdownMenuItem onClick={reload}>
+            <RotateCw aria-hidden="true" />
+            Reload
+          </DropdownMenuItem>
+          {/* Clears the cache every Browser tab shares, then reloads this
+              tab: a frame can't bypass the cache on its own. */}
+          <DropdownMenuItem onClick={hardReload}>
+            <RotateCwSquare aria-hidden="true" />
             Hard reload
           </DropdownMenuItem>
+          <DropdownMenuSeparator />
           <DropdownMenuItem
             onClick={onOpenDevTools}
-            disabled={!electron || devToolsUnavailable !== null}
+            disabledReason={devToolsUnavailable}
           >
+            <Code aria-hidden="true" />
             Open DevTools
           </DropdownMenuItem>
           <DropdownMenuItem
             onClick={onOpenWindow}
-            disabled={!electron || windowUnavailable !== null}
+            disabledReason={windowUnavailable}
           >
-            Open separate preview window
+            <AppWindow aria-hidden="true" />
+            Open in a separate window
           </DropdownMenuItem>
-          {electron && windowUnavailable !== null && (
-            <DropdownMenuLabel className="text-fg3 text-3xxs pt-0 font-normal">
-              {windowUnavailable}
-            </DropdownMenuLabel>
-          )}
-          <DropdownMenuCheckboxItem
-            checked={deviceToolbar}
-            disabled={!canShowDeviceToolbar}
-            onCheckedChange={(checked) => onToggleDeviceToolbar(checked === true)}
+          <DropdownMenuSeparator />
+          {/* A toggle among icon rows: its icon keeps the icon column and the
+              check sits at the end, the row's one thing on the right. */}
+          <DropdownMenuItem
+            role="menuitemcheckbox"
+            aria-checked={deviceToolbar}
+            disabledReason={deviceToolbarUnavailable}
+            onSelect={() => onToggleDeviceToolbar(!deviceToolbar)}
           >
-            Show device toolbar
-          </DropdownMenuCheckboxItem>
+            <Smartphone aria-hidden="true" />
+            <span className="flex-1">Device toolbar</span>
+            {deviceToolbar ? <Check className="text-fg1" aria-hidden="true" /> : null}
+          </DropdownMenuItem>
           <BrowserAppearanceMenu
             appearance={appearance}
             onAppearanceChange={onAppearanceChange}
           />
           <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onClick={() => void clearCookies()}
-            disabled={!electron}
-          >
-            Clear cookies
+          <DropdownMenuItem onSelect={() => onRequestClear("cookies")}>
+            <Cookie aria-hidden="true" />
+            Clear cookies…
           </DropdownMenuItem>
-          <DropdownMenuItem
-            onClick={() => void clearCache()}
-            disabled={!electron}
-          >
-            Clear cache
+          <DropdownMenuItem onSelect={() => onRequestClear("cache")}>
+            <Database aria-hidden="true" />
+            Clear cache…
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

@@ -19,6 +19,7 @@ import { suppressPointerRefocus } from "@/renderer/shared/ui/overlay-focus";
 import { useOverlayEscape } from "@/renderer/shared/ui/overlay-escape";
 import { useNativeSurfaceOverlayIntent } from "@/renderer/shared/ui/native-surface-overlay";
 import { KbdKeys } from "./kbd";
+import { Tooltip } from "./tooltip";
 
 const DropdownMenuOpenContext = React.createContext<
   ((open: boolean) => void) | null
@@ -287,23 +288,44 @@ const DropdownMenuItem = React.forwardRef<
     inset?: boolean;
     /** destructive: red-text text and icon; place it last. */
     variant?: "default" | "destructive";
+    /** Why the row can't run right now. The row stays in place, dimmed and
+     * reachable, with the reason only as its tooltip; selecting it does
+     * nothing and keeps the menu open. A plain `disabled` row has no reason. */
+    disabledReason?: string | null;
   }
->(({ className, inset, variant = "default", ...props }, ref) => (
-  <DropdownMenuPrimitive.Item
-    ref={ref}
-    data-variant={variant}
-    className={cn(
-      ROW,
-      MENU_ITEM_BOX,
-      MENU_ITEM_RADIUS,
-      MENU_ITEM_ICON,
-      variant === "destructive" && MENU_ITEM_DESTRUCTIVE,
-      inset && "pl-8",
-      className,
-    )}
-    {...props}
-  />
-));
+>(({ className, inset, variant = "default", disabledReason, ...props }, ref) => {
+  const row = (
+    <DropdownMenuPrimitive.Item
+      ref={ref}
+      data-variant={variant}
+      className={cn(
+        ROW,
+        MENU_ITEM_BOX,
+        MENU_ITEM_RADIUS,
+        MENU_ITEM_ICON,
+        variant === "destructive" && MENU_ITEM_DESTRUCTIVE,
+        inset && "pl-8",
+        className,
+      )}
+      {...props}
+      {...(disabledReason
+        ? {
+            "aria-disabled": true,
+            "data-unavailable": "",
+            onClick: undefined,
+            onSelect: (event: Event) => event.preventDefault(),
+          }
+        : {})}
+    />
+  );
+  return disabledReason ? (
+    <Tooltip label={disabledReason} side="left">
+      {row}
+    </Tooltip>
+  ) : (
+    row
+  );
+});
 DropdownMenuItem.displayName = DropdownMenuPrimitive.Item.displayName;
 
 /** One of several choices (filters, view options): a check column on the
