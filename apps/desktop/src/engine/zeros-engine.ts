@@ -1042,7 +1042,7 @@ export class ZerosEngine {
   } | null;
   /** PATH directory with the `zeros` launcher, once prepared at start. */
   private localCliBinDir: string | null = null;
-  private readonly releaseWorkspaceLinkResolver: () => void;
+  private releaseWorkspaceLinkResolver?: () => void;
   /** Workspaces the Local CLI is creating: setup runs, run-on-create doesn't. */
   private readonly localOrchestrationWorkspaces = new Set<string>();
   /** Accepted prompts whose terminal turn state has been published, before the
@@ -3175,7 +3175,7 @@ export class ZerosEngine {
     this.startupMaintenance = undefined;
     // Abort immediately, then join before the engine releases its resources.
     const maintenanceStopped = maintenance?.stop();
-    this.releaseWorkspaceLinkResolver();
+    this.releaseWorkspaceLinkResolver?.();
     if (this.localOrchestration) {
       this.localOrchestration.registry.clear();
       await settle(() => this.localOrchestration?.server.stop());
