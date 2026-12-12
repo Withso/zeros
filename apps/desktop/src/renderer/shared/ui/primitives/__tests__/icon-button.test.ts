@@ -157,5 +157,17 @@ describe("IconButton accent tone", () => {
     expect(set).not.toContain("text-fg2");
     expect(set).not.toContain("hover:bg-selected-bg");
   });
+
+  it("fills a pressed tool with the accent button on an accent row", () => {
+    const set = classes(render({ tone: "accent", "aria-pressed": true }));
+    for (const cls of [
+      "aria-pressed:bg-accent-button-bg",
+      "aria-pressed:text-accent-fg",
+      "aria-pressed:hover:bg-accent-button-hover",
+    ]) {
+      expect(set, cls).toContain(cls);
+    }
+    expect(set).not.toContain("aria-pressed:bg-selected-bg");
+  });
 });
 });

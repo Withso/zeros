@@ -72,7 +72,16 @@ export function elementScreenshotFile(
   el: SelectedElement,
   index: number,
 ): File | null {
-  const match = el.screenshot?.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+  return imageFileFromDataUrl(el.screenshot, el.tag, index);
+}
+
+/** Decode a `data:image/…;base64` URL into a File named `<base>-<n>.<ext>`. */
+export function imageFileFromDataUrl(
+  dataUrl: string | undefined,
+  baseName: string,
+  index: number,
+): File | null {
+  const match = dataUrl?.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
   if (!match) return null;
   const mimeType = match[1].toLowerCase();
   const extension = IMAGE_EXTENSIONS[mimeType];
@@ -86,7 +95,7 @@ export function elementScreenshotFile(
   if (bytes.length === 0) return null;
   return new File(
     [bytes as BlobPart],
-    `${fileNameSegment(el.tag)}-${index + 1}.${extension}`,
+    `${fileNameSegment(baseName)}-${index + 1}.${extension}`,
     { type: mimeType },
   );
 }

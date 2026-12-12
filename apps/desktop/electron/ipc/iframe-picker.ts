@@ -32,7 +32,10 @@ import { setCommand } from "./router";
 import { emitEvent } from "./events";
 import { PICKER_SCRIPT } from "../iframe-picker-script";
 import {
+  CAPTURE_FIT_PIXELS_MAX,
   browserFrameBoundsScript,
+  captureFitScale,
+  captureFitSize,
   clampCaptureRegion,
   isBrowserFrameName,
   parseCaptureRegionArgs,
@@ -546,6 +549,7 @@ function attachAutoInject(win: BrowserWindow): void {
 // Capture region — renderer-driven, for picker chip thumbnails
 // ──────────────────────────────────────────────────────────
 
+const CAPTURE_OUTPUT_BYTES_MAX = 2 * 1024 * 1024;
 const captureBudgets = new WeakMap<BrowserWindow, { busy: boolean; windowStart: number; captures: number; pixels: number }>();
 
 async function handleCaptureRegion(win: BrowserWindow, args: unknown): Promise<{ ok: true; dataUrl: string } | { ok: false; error: string }> {
@@ -606,13 +610,32 @@ async function performCaptureRegion(
   }
   const scale = Math.max(1, ...(screen?.getAllDisplays() ?? []).map(display => display.scaleFactor)) * Math.max(1, win.webContents.getZoomFactor?.() ?? 1);
   const pixels = Math.ceil(region.width * scale) * Math.ceil(region.height * scale);
-  if (!Number.isSafeInteger(pixels) || pixels > 4_000_000 || budget.pixels + pixels > 16_000_000)
+  const fitScale = captureFitScale(pixels, request.fit === true);
+  if (fitScale === null || budget.pixels + pixels > CAPTURE_FIT_PIXELS_MAX)
     return { ok: false, error: "capture pixel budget exceeded" };
   budget.pixels += pixels;
   try {
-    const img = await win.webContents.capturePage(region);
-    const dataUrl = img.toDataURL();
-    if (dataUrl.length > 2 * 1024 * 1024) return { ok: false, error: "capture output budget exceeded" };
+    let img = await win.webContents.capturePage(region);
+    if (request.fit !== true) {
+      const dataUrl = img.toDataURL();
+      if (dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX) return { ok: false, error: "capture output budget exceeded" };
+      return { ok: true, dataUrl };
+    }
+    // A region: scaled to the output budget, then JPEG and smaller steps
+    // when a busy page's PNG is still too large.
+    const size = img.getSize();
+    let { width, height } = captureFitSize(size);
+    if (width < size.width) img = img.resize({ width, height, quality: "good" });
+    let dataUrl = img.toDataURL();
+    for (let step = 0; dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX && step < 4; step += 1) {
+      if (step > 0) {
+        width = Math.max(1, Math.floor(width * 0.75));
+        height = Math.max(1, Math.floor(height * 0.75));
+        img = img.resize({ width, height, quality: "good" });
+      }
+      dataUrl = `data:image/jpeg;base64,${img.toJPEG(85).toString("base64")}`;
+    }
+    if (dataUrl.length > CAPTURE_OUTPUT_BYTES_MAX) return { ok: false, error: "capture output budget exceeded" };
     return { ok: true, dataUrl };
   } catch (err) {
     return {

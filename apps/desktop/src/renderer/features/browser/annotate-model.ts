@@ -6,6 +6,7 @@
 // in save order; the page draws a numbered pin on each saved note.
 
 import { ANNOTATE_PICK_COLOR_COUNT } from "../../../../shared/annotate-colors";
+import type { PickerRegionElement } from "./picker-message-guard";
 import type { AnnotatePinSpec, SelectedElement } from "./use-iframe-webview";
 
 export interface AnnotateRect {
@@ -36,9 +37,9 @@ export interface AnnotateElementItem {
   missing?: boolean;
 }
 
-/** A captured area of the page with what the user drew on it. Regions are the
- * next step for Annotate; the model already carries them so notes, pins and
- * the chat payload need no new shape. */
+/** A captured area of the page. Its screenshot and the user's drawings stay
+ * in memory (annotate-region-media.ts); the note keeps where it was and what
+ * was under it. */
 export interface AnnotateRegionItem {
   kind: "region";
   id: string;
@@ -46,7 +47,11 @@ export interface AnnotateRegionItem {
   /** In page document CSS px, as the page draws region pins. */
   rect: AnnotateRect;
   href: string;
+  /** The elements under it when it was last captured (A14). */
+  elements?: AnnotateRegionElement[];
 }
+
+export type AnnotateRegionElement = PickerRegionElement;
 
 export type AnnotateItem = AnnotateElementItem | AnnotateRegionItem;
 
@@ -127,7 +132,12 @@ export function annotateItemLabel(item: AnnotateItem): string {
 /** Tooltip for a pill: the component when the page names one, and the
  * selector. */
 export function annotateItemDetail(item: AnnotateItem): string {
-  if (item.kind === "region") return annotateItemLabel(item);
+  if (item.kind === "region") {
+    const count = item.elements?.length ?? 0;
+    return count === 0
+      ? annotateItemLabel(item)
+      : `${annotateItemLabel(item)} · ${count === 1 ? "1 element" : `${count} elements`}`;
+  }
   return item.componentName ? `${item.componentName} · ${item.selector}` : item.selector;
 }
 

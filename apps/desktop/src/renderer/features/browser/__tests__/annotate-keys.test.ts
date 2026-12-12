@@ -86,6 +86,38 @@ describe("annotateKeyDownAction", () => {
   });
 });
 
+describe("annotateKeyDownAction with regions", () => {
+  const regions = { regions: true };
+
+  it("picks a drawing tool with P O R A while a region is on the page", () => {
+    const { tab, $ } = layout();
+    expect(annotateKeyDownAction(press("p", $("page")), tab, regions)).toEqual({ type: "tool", tool: "pen" });
+    expect(annotateKeyDownAction(press("O", $("hint")), tab, regions)).toEqual({ type: "tool", tool: "ellipse" });
+    expect(annotateKeyDownAction(press("r", document.body), tab, regions)).toEqual({ type: "tool", tool: "rect" });
+    expect(annotateKeyDownAction(press("a", $("leave")), tab, regions)).toEqual({ type: "tool", tool: "arrow" });
+    expect(annotateKeyDownAction(press("p", $("page")), tab)).toBeNull();
+  });
+
+  it("takes back a mark with ⌘Z or Ctrl+Z, not ⇧⌘Z", () => {
+    const { tab, $ } = layout();
+    expect(annotateKeyDownAction(press("z", $("page"), { metaKey: true }), tab, regions)).toEqual({ type: "undo" });
+    expect(annotateKeyDownAction(press("z", $("page"), { ctrlKey: true }), tab, regions)).toEqual({ type: "undo" });
+    expect(annotateKeyDownAction(press("z", $("page"), { metaKey: true, shiftKey: true }), tab, regions)).toBeNull();
+    expect(annotateKeyDownAction(press("z", $("page"), { metaKey: true }), tab)).toBeNull();
+  });
+
+  it("leaves tool keys to text fields, held modifiers, repeats and the chat", () => {
+    const { tab, $ } = layout();
+    expect(annotateKeyDownAction(press("p", $("note")), tab, regions)).toBeNull();
+    expect(annotateKeyDownAction(press("z", $("note"), { metaKey: true }), tab, regions)).toBeNull();
+    expect(annotateKeyDownAction(press("p", $("address")), tab, regions)).toBeNull();
+    expect(annotateKeyDownAction(press("p", $("page"), { metaKey: true }), tab, regions)).toBeNull();
+    expect(annotateKeyDownAction(press("p", $("page"), { shiftKey: true }), tab, regions)).toBeNull();
+    expect(annotateKeyDownAction(press("p", $("page"), { repeat: true }), tab, regions)).toBeNull();
+    expect(annotateKeyDownAction(press("p", $("chat-area")), tab, regions)).toBeNull();
+  });
+});
+
 describe("annotateKeyUpAction", () => {
   it("always releases a held Space, wherever focus is", () => {
     expect(annotateKeyUpAction({ key: " " })).toEqual({ type: "space", held: false });

@@ -28,8 +28,14 @@ import {
   resetBrowserNoticesForTests,
   runBrowserNoticeAction,
 } from "../browser-notice-store";
-import { useAnnotateSession, type AnnotateSession, type AnnotateWebview } from "../use-annotate-session";
-import type { PicksChangeReason, SelectedElement } from "../use-iframe-webview";
+import {
+  annotateRegionPictureOf,
+  useAnnotateSession,
+  type AnnotateSession,
+  type AnnotateWebview,
+} from "../use-annotate-session";
+import type { PicksChangeReason, RegionCaptureResult, SelectedElement } from "../use-iframe-webview";
+import { addRegionMark, regionMedia, resetRegionMediaForTesting } from "../annotate-region-media";
 
 const SCOPE = "/Users/dev/app";
 const PAGE = "http://localhost:3000/login";
@@ -53,6 +59,9 @@ let session: AnnotateSession;
 let webview: AnnotateWebview;
 let pageUrl = PAGE;
 let annotating = true;
+let pageLoading = false;
+const SHOT = "data:image/png;base64,AAAA";
+let capture: () => Promise<RegionCaptureResult | null>;
 
 function makeWebview(selectedElements: SelectedElement[], reason: PicksChangeReason): AnnotateWebview {
   return {
@@ -70,6 +79,9 @@ function makeWebview(selectedElements: SelectedElement[], reason: PicksChangeRea
     lightPick: vi.fn(),
     setPins: vi.fn(),
     highlightPin: vi.fn(),
+    state: { isLoading: pageLoading },
+    setRegions: vi.fn(),
+    captureRegion: vi.fn(() => capture()),
   };
 }
 
@@ -153,9 +165,21 @@ function itemIds(): string[] {
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  // The note's editor scrolls its caret into view when a region opens it.
+  for (const proto of [Range.prototype, Text.prototype] as unknown as Array<Record<string, unknown>>) {
+    proto.getClientRects ??= () => [];
+    proto.getBoundingClientRect ??= () => new DOMRect();
+  }
   resetAnnotateNotesForTesting();
+  resetRegionMediaForTesting();
   resetBrowserNoticesForTests();
   clearPendingFileDeliveriesForTesting();
+  pageLoading = false;
+  capture = async () => ({
+    screenshot: SHOT,
+    box: { x: 20, y: 30, width: 100, height: 60 },
+    elements: [{ selector: "#card", tag: "div", componentName: null, text: "Card", hasShadowRoot: false }],
+  });
   useWorkspaceStore.setState({ activeChatId: "chat-1" } as never);
   pageUrl = PAGE;
   annotating = true;
@@ -385,3 +409,299 @@ describe("Annotate session", () => {
     expect(annotateCards()).toHaveLength(1);
   });
 });
+
+const BOX = { x: 20, y: 30, width: 100, height: 60 };
+
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  draw();
+}
+
+async function dragRegion(rect = BOX, scroll = { x: 0, y: 40 }) {
+  act(() => session.onRegionDrag({ phase: "end", rect, scroll }));
+  await settle();
+}
+
+function regionItemIds(): string[] {
+  return itemIds().filter((id) => id.startsWith("region"));
+}
+
+function deferredCapture() {
+  let release: () => void = () => {};
+  capture = () =>
+    new Promise((resolve) => {
+      release = () =>
+        resolve({ screenshot: SHOT, box: BOX, elements: [] });
+    });
+  return () => release();
+}
+
+describe("Annotate session regions", () => {
+  it("draws a region on drop and opens its note once the screenshot is in", async () => {
+    const release = deferredCapture();
+    act(() => session.onRegionDrag({ phase: "move", rect: BOX, scroll: { x: 0, y: 40 } }));
+    act(() => session.onRegionDrag({ phase: "end", rect: BOX, scroll: { x: 0, y: 40 } }));
+    draw();
+    expect(session.regions).toHaveLength(1);
+    expect(session.note?.open).toBe(false);
+    expect(webview.captureRegion).toHaveBeenCalledWith(BOX);
+    release();
+    await settle();
+    expect(session.note?.open).toBe(true);
+    const [id] = regionItemIds();
+    const item = session.note?.baseItems.find((entry) => entry.id === id);
+    expect(item).toMatchObject({ kind: "region", rect: { x: 20, y: 70, width: 100, height: 60 } });
+    expect(regionMedia(id)).toMatchObject({ snapshot: SHOT, capturing: false, box: { x: 0, y: 0 } });
+    expect(webview.setRegions).toHaveBeenLastCalledWith(1, [item!.colorIndex]);
+  });
+
+  it("keeps what is under the region on its item", async () => {
+    await dragRegion();
+    const item = session.note?.baseItems[0];
+    expect(item?.kind === "region" ? item.elements?.[0]?.selector : null).toBe("#card");
+  });
+
+  it("gives a region a colour no pick holds", async () => {
+    picksNow([pick("#h2", 0)], "click");
+    await dragRegion();
+    const region = session.regions[0];
+    expect(region.colorIndex).toBe(1);
+  });
+
+  it("puts several regions in one note", async () => {
+    await dragRegion();
+    await dragRegion({ x: 200, y: 30, width: 40, height: 40 });
+    expect(regionItemIds()).toHaveLength(2);
+    expect(new Set(session.regions.map((region) => region.colorIndex)).size).toBe(2);
+  });
+
+  it("makes no region from a cancelled drag", () => {
+    act(() => session.onRegionDrag({ phase: "move", rect: BOX, scroll: { x: 0, y: 0 } }));
+    act(() => session.onRegionDrag({ phase: "cancel", rect: BOX, scroll: { x: 0, y: 0 } }));
+    draw();
+    expect(session.regions).toHaveLength(0);
+    expect(session.regionDrag.get()).toBeNull();
+    expect(session.note).toBeNull();
+  });
+
+  it("steps back with Esc: note, then regions, then the mode", async () => {
+    await dragRegion();
+    type("Tighten this ");
+    act(() => session.escape());
+    expect(session.note?.open).toBe(false);
+    act(() => session.escape());
+    draw();
+    expect(session.regions).toHaveLength(0);
+    expect(session.note).toBeNull();
+    // The words use the region, so it stays in the draft as its screenshot.
+    expect(annotateDraftFor(SCOPE, PAGE)?.items.map((item) => item.kind)).toEqual(["region"]);
+    act(() => session.escape());
+    expect(webview.setDesignMode).toHaveBeenCalledWith(false);
+  });
+
+  it("lets a region no words use go with Esc", async () => {
+    await dragRegion();
+    const [id] = regionItemIds();
+    act(() => session.escape());
+    act(() => session.escape());
+    draw();
+    expect(session.regions).toHaveLength(0);
+    expect(annotateDraftFor(SCOPE, PAGE)).toBeNull();
+    expect(regionMedia(id)).toBeUndefined();
+  });
+
+  it("clears the regions with the page's Esc", async () => {
+    await dragRegion();
+    act(() => session.onRegionsEscape());
+    draw();
+    expect(session.regions).toHaveLength(0);
+    expect(session.note).toBeNull();
+  });
+
+  it("takes the box and drawings away when the Region pill is deleted", async () => {
+    await dragRegion();
+    const [id] = regionItemIds();
+    act(() => session.onItemsRemoved([id]));
+    draw();
+    expect(session.regions).toHaveLength(0);
+    expect(regionMedia(id)).toBeUndefined();
+    expect(session.note?.baseItems).toHaveLength(0);
+  });
+
+  it("keeps a region in the note as a screenshot when the page reloads", async () => {
+    await dragRegion();
+    const [id] = regionItemIds();
+    type("Spacing ");
+    pageLoading = true;
+    picksNow([], "reset");
+    expect(session.regions).toHaveLength(0);
+    expect(webview.setRegions).toHaveBeenLastCalledWith(0, []);
+    expect(annotateDraftFor(SCOPE, PAGE)?.items.map((item) => item.id)).toEqual([id]);
+    expect(regionMedia(id)?.snapshot).toBe(SHOT);
+    pageLoading = false;
+    picksNow([pick("#h2", 0)], "click");
+    expect(regionItemIds()).toEqual([id]);
+    expect(session.regions).toHaveLength(0);
+  });
+
+  it("toggles tools with their keys while a region is drawn", async () => {
+    act(() => session.onRegionKey("pen"));
+    draw();
+    expect(session.tool).toBeNull();
+    await dragRegion();
+    act(() => session.onRegionKey("pen"));
+    draw();
+    expect(session.tool).toBe("pen");
+    act(() => session.toggleTool("rect"));
+    draw();
+    expect(session.tool).toBe("rect");
+    act(() => session.onRegionKey("rect"));
+    draw();
+    expect(session.tool).toBeNull();
+  });
+
+  it("undoes the last mark of the region drawn on", async () => {
+    await dragRegion();
+    await dragRegion({ x: 200, y: 30, width: 40, height: 40 });
+    const [first, second] = session.regions.map((region) => region.id);
+    act(() => session.addMark(first, { kind: "rect", x: 1, y: 1, width: 5, height: 5 }));
+    act(() => session.addMark(second, { kind: "rect", x: 2, y: 2, width: 5, height: 5 }));
+    act(() => session.addMark(first, { kind: "ellipse", x: 1, y: 1, width: 5, height: 5 }));
+    draw();
+    expect(session.canUndo).toBe(true);
+    act(() => session.onRegionKey("undo"));
+    draw();
+    expect(regionMedia(first)?.marks.map((mark) => mark.kind)).toEqual(["rect"]);
+    expect(regionMedia(second)?.marks).toHaveLength(1);
+    act(() => {
+      session.undoMark();
+    });
+    draw();
+    expect(regionMedia(first)?.marks).toHaveLength(0);
+    expect(session.canUndo).toBe(false);
+  });
+
+  it("retakes the screenshot where a moved region lands", async () => {
+    await dragRegion();
+    const [id] = regionItemIds();
+    act(() => session.moveRegion(id, { x: 60, y: 30, width: 100, height: 60 }));
+    await settle();
+    expect(webview.captureRegion).toHaveBeenLastCalledWith({ x: 60, y: 30, width: 100, height: 60 });
+    const item = session.note?.baseItems.find((entry) => entry.id === id);
+    expect(item?.rect).toEqual({ x: 60, y: 70, width: 100, height: 60 });
+  });
+
+  it("sends a note right after a move once the new screenshot is in", async () => {
+    await dragRegion();
+    const [id] = regionItemIds();
+    type("Here ");
+    const release = deferredCapture();
+    act(() => session.moveRegion(id, { x: 60, y: 30, width: 100, height: 60 }));
+    act(() => session.submitNote());
+    expect(hasPendingFileDelivery("chat-1")).toBe(false);
+    release();
+    await settle();
+    expect(hasPendingFileDelivery("chat-1")).toBe(true);
+    expect(session.note).toBeNull();
+  });
+
+  it("takes one screenshot at a time, so a second region keeps its picture", async () => {
+    // Main refuses a capture while another is in flight.
+    let busy = false;
+    const releases: Array<() => void> = [];
+    capture = () => {
+      if (busy) return Promise.resolve({ screenshot: undefined, box: undefined, elements: [] });
+      busy = true;
+      return new Promise((resolve) => {
+        releases.push(() => {
+          busy = false;
+          resolve({ screenshot: SHOT, box: BOX, elements: [] });
+        });
+      });
+    };
+    act(() => session.onRegionDrag({ phase: "end", rect: BOX, scroll: { x: 0, y: 0 } }));
+    act(() => session.onRegionDrag({ phase: "end", rect: { x: 200, y: 30, width: 40, height: 40 }, scroll: { x: 0, y: 0 } }));
+    draw();
+    expect(webview.captureRegion).toHaveBeenCalledTimes(1);
+    releases.shift()?.();
+    await settle();
+    expect(webview.captureRegion).toHaveBeenCalledTimes(2);
+    releases.shift()?.();
+    await settle();
+    const [first, second] = session.regions.map((region) => region.id);
+    expect(regionMedia(first)?.snapshot).toBe(SHOT);
+    expect(regionMedia(second)?.snapshot).toBe(SHOT);
+  });
+
+  it("settles a queued screenshot whose region left the page", async () => {
+    const release = deferredCapture();
+    act(() => session.onRegionDrag({ phase: "end", rect: BOX, scroll: { x: 0, y: 0 } }));
+    type("Gap ");
+    const [first] = regionItemIds();
+    act(() => session.moveRegion(first, { x: 60, y: 30, width: 100, height: 60 }));
+    const captureBefore = webview.captureRegion;
+    // The page reloads while the move's screenshot waits for the first.
+    pageLoading = true;
+    picksNow([], "reset");
+    release();
+    await settle();
+    expect(captureBefore).toHaveBeenCalledTimes(1);
+    expect(webview.captureRegion).not.toHaveBeenCalled();
+    expect(regionMedia(first)?.capturing).toBe(false);
+  });
+
+  it("does not claim red marks on a picture they could not be drawn on", async () => {
+    await dragRegion();
+    const [id] = regionItemIds();
+    addRegionMark(id, { kind: "rect", x: 1, y: 1, width: 5, height: 5 });
+    // No decoded image here, so the screenshot goes alone.
+    expect(annotateRegionPictureOf(id)).toEqual({ dataUrl: SHOT, drawn: false });
+  });
+
+  it("draws a mark with the lit tool, kept inside the region", async () => {
+    await dragRegion();
+    act(() => session.toggleTool("rect"));
+    draw();
+    const box = host.querySelector<HTMLElement>("[data-annotate-region]")!;
+    expect(box.className).toContain("cursor-crosshair");
+    pointer("pointerdown", box, 10, 10);
+    pointer("pointermove", box, 70, 500);
+    pointer("pointerup", box, 70, 500);
+    draw();
+    expect(regionMedia(session.regions[0].id)?.marks).toEqual([
+      { kind: "rect", x: 10, y: 10, width: 60, height: 50 },
+    ]);
+  });
+
+  it("moves a region by hand when no tool is lit, and Esc drops the move", async () => {
+    await dragRegion();
+    const box = () => host.querySelector<HTMLElement>("[data-annotate-region]")!;
+    expect(box().className).toContain("cursor-grab");
+    pointer("pointerdown", box(), 30, 40);
+    pointer("pointermove", box(), 60, 40);
+    expect(session.regionMoving).toBe(true);
+    expect(box().className).toContain("cursor-grabbing");
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    draw();
+    expect(session.regionMoving).toBe(false);
+    expect(session.note?.open).toBe(true);
+    pointer("pointerdown", box(), 30, 40);
+    pointer("pointermove", box(), 60, 40);
+    pointer("pointerup", box(), 60, 40);
+    await settle();
+    expect(webview.captureRegion).toHaveBeenLastCalledWith({ x: 50, y: 30, width: 100, height: 60 });
+  });
+});
+
+function pointer(type: string, target: Element, x: number, y: number) {
+  act(() => {
+    target.dispatchEvent(
+      new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: 1 }),
+    );
+  });
+}
+

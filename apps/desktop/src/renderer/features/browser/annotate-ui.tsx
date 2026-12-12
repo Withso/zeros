@@ -5,7 +5,9 @@
 import * as React from "react";
 import {
   ArrowUp,
+  ArrowUpRight,
   Check,
+  Circle,
   MoreHorizontal,
   Palette,
   Pencil,
@@ -13,10 +15,13 @@ import {
   Plus,
   RotateCw,
   Smartphone,
+  Square,
   SquareMousePointer,
   Trash2,
+  Undo2,
   Unlink,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import type { BrowserAppearance } from "@zeros/protocol/browser-tools";
 
@@ -52,6 +57,8 @@ import {
   type AnnotateRect,
 } from "./annotate-model";
 import { AnnotateNoteEditor } from "./annotate-note-editor";
+import type { AnnotateTool } from "./annotate-region";
+import { AnnotateRegionLayer } from "./annotate-region-layer";
 import { annotatePillClasses } from "./annotate-pill-classes";
 import { setAnnotateMultiEdit } from "./annotate-notes-store";
 import type { AnnotateSession } from "./use-annotate-session";
@@ -201,6 +208,57 @@ function AnnotateNotesMenu({ session, pageUrl }: { session: AnnotateSession; pag
   );
 }
 
+// ── Drawing tools ──────────────────────────────────────────
+
+const DRAWING_TOOLS: ReadonlyArray<{
+  tool: AnnotateTool;
+  label: string;
+  shortcut: string;
+  Icon: LucideIcon;
+}> = [
+  { tool: "pen", label: "Pen", shortcut: "P", Icon: Pencil },
+  { tool: "ellipse", label: "Ellipse", shortcut: "O", Icon: Circle },
+  { tool: "rect", label: "Rectangle", shortcut: "R", Icon: Square },
+  { tool: "arrow", label: "Arrow", shortcut: "A", Icon: ArrowUpRight },
+];
+
+/** Pen, ellipse, rectangle, arrow and undo: in the hint's place while a
+ * region is on the page. Tools toggle; none on gives the hand that moves a
+ * region. */
+function AnnotateDrawingTools({ session }: { session: AnnotateSession }) {
+  return (
+    <div
+      role="toolbar"
+      aria-label="Drawing tools"
+      className="flex min-w-0 flex-1 items-center justify-center gap-0.5"
+    >
+      {DRAWING_TOOLS.map(({ tool, label, shortcut, Icon }) => (
+        <Tooltip key={tool} label={label} shortcut={shortcut}>
+          <IconButton
+            tone="accent"
+            aria-pressed={session.tool === tool}
+            onClick={() => session.toggleTool(tool)}
+            label={label}
+          >
+            <Icon size={14} />
+          </IconButton>
+        </Tooltip>
+      ))}
+      <span aria-hidden="true" className="bg-accent/40 mx-1 h-3.5 w-px shrink-0" />
+      <Tooltip label="Undo" shortcut="⌘Z">
+        <IconButton
+          tone="accent"
+          disabled={!session.canUndo}
+          onClick={() => session.undoMark()}
+          label="Undo"
+        >
+          <Undo2 size={14} />
+        </IconButton>
+      </Tooltip>
+    </div>
+  );
+}
+
 // ── The Annotate row ───────────────────────────────────────
 
 export interface AnnotateToolbarProps {
@@ -257,6 +315,9 @@ export function AnnotateToolbar({
           <X size={14} />
         </IconButton>
       </Tooltip>
+      {!held && session.regions.length > 0 ? (
+        <AnnotateDrawingTools session={session} />
+      ) : (
       <p className="min-w-0 flex-1 truncate px-1 text-xs leading-4.5" aria-live="polite">
         {held ? (
           "Release Space to annotate"
@@ -274,6 +335,7 @@ export function AnnotateToolbar({
           </>
         )}
       </p>
+      )}
       {count > 0 ? (
           <SplitButton
             variant="accent"
@@ -396,10 +458,12 @@ function NotePopover({ session, size }: { session: AnnotateSession; size: { widt
         "border-border2 pointer-events-auto absolute flex flex-col gap-1 border pt-2 pr-2 pb-1.5 pl-2.5 shadow-[var(--shadow-dropdown)]",
         FLOATING_SURFACE,
         MENU_SURFACE_RADIUS,
-        !open && "hidden",
+        // Out of the way while a region moves; it comes back under it.
+        (!open || session.regionMoving) && "hidden",
       )}
       aria-hidden={!open || undefined}
       style={position}
+      data-moving={session.regionMoving || undefined}
       onPointerDown={(event) => event.stopPropagation()}
     >
       <div className="flex min-w-0 items-start gap-1.5">
@@ -529,7 +593,14 @@ export function AnnotateFrameLayer({ session }: { session: AnnotateSession }) {
   const ref = React.useRef<HTMLDivElement>(null);
   const size = useLayerSize(ref);
   return (
-    <div ref={ref} data-annotate-layer="" className="pointer-events-none absolute inset-0 z-dropdown">
+    <div
+      ref={ref}
+      data-annotate-layer=""
+      data-capturing={session.capturing || undefined}
+      // A region screenshot shows the page alone: everything here steps
+      // aside for its few frames (opacity, so the note keeps focus).
+      className={cn("pointer-events-none absolute inset-0 z-dropdown", session.capturing && "opacity-0")}
+    >
       <div
         aria-hidden="true"
         className={cn(
@@ -537,6 +608,7 @@ export function AnnotateFrameLayer({ session }: { session: AnnotateSession }) {
           session.spaceHeld && "opacity-35",
         )}
       />
+      <AnnotateRegionLayer session={session} viewport={size} />
       <NotePopover session={session} size={size} />
       <PinPreview session={session} size={size} />
     </div>

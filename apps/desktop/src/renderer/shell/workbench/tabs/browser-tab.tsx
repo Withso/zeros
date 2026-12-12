@@ -114,7 +114,10 @@ import {
   AnnotateToolbar,
   useAnnotateCardNotice,
 } from "../../../features/browser/annotate-ui";
-import { useAnnotateSession } from "../../../features/browser/use-annotate-session";
+import {
+  useAnnotateSession,
+  type AnnotateRegionHandlers,
+} from "../../../features/browser/use-annotate-session";
 import type { AnnotatePinEvent } from "../../../features/browser/use-iframe-webview";
 import { EmptyState } from "../../../shared/ui/layout/empty-state";
 import {
@@ -1092,6 +1095,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const annotateLiveRef = useRef(false);
   const annotatePinRef = useRef<(event: AnnotatePinEvent) => void>(() => {});
   const annotatePinsStatusRef = useRef<(pins: Array<{ id: string; found: boolean }>) => void>(() => {});
+  const annotateRegionRef = useRef<AnnotateRegionHandlers | null>(null);
   const webview = useIframeWebview({
     initialUrl: initialFrameUrl,
     active: live,
@@ -1100,6 +1104,10 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     livePicks: annotateLiveRef.current,
     onPinEvent: (event) => annotatePinRef.current(event),
     onPinsStatus: (pins) => annotatePinsStatusRef.current(pins),
+    onRegionDrag: (drag) => annotateRegionRef.current?.onRegionDrag(drag),
+    onPageScroll: (scroll) => annotateRegionRef.current?.onPageScroll(scroll),
+    onRegionsEscape: () => annotateRegionRef.current?.onRegionsEscape(),
+    onRegionKey: (key) => annotateRegionRef.current?.onRegionKey(key),
     onNavigation: (url) => {
       if (!cloudBrowser) return;
       const current = logicalHistory.current.entries[logicalHistory.current.index];
@@ -2229,6 +2237,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   });
   annotatePinRef.current = annotate.onPinEvent;
   annotatePinsStatusRef.current = annotate.onPinsStatus;
+  annotateRegionRef.current = annotate;
   annotateEscapeRef.current = annotate.escape;
   useAnnotateCardNotice(annotate);
   // Turning Canvas on or off leaves picking; Annotate's notes stay.

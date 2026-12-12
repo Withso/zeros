@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { capturePickerSelection, reusePickerScreenshots } from "../picker-capture";
+import {
+  REGION_CAPTURE_RETRIES,
+  REGION_CAPTURE_TIMEOUT_MS,
+  capturePickerSelection,
+  captureRegionShot,
+  reusePickerScreenshots,
+} from "../picker-capture";
 import type { SelectedElement } from "../use-iframe-webview";
 
 const element = (x = 0): SelectedElement => ({
@@ -54,5 +60,43 @@ describe("pick list screenshot reuse", () => {
     ]);
     expect(next.map((value) => value.screenshot)).toEqual(["b", "a", undefined, undefined]);
     expect(next.map((value) => value.colorIndex)).toEqual([1, 0, 2, 3]);
+  });
+});
+
+describe("region capture retries", () => {
+  const noWait = async () => {};
+
+  it("tries a busy or over-budget capture again", async () => {
+    const shoot = vi
+      .fn()
+      .mockResolvedValueOnce({ error: "capture already in progress" })
+      .mockResolvedValueOnce({ error: "capture pixel budget exceeded" })
+      .mockResolvedValueOnce({ dataUrl: "data:image/png;base64,AA", box: 1 });
+    const shot = await captureRegionShot(shoot, () => true, noWait);
+    expect(shot).toEqual({ dataUrl: "data:image/png;base64,AA", box: 1 });
+    expect(shoot).toHaveBeenCalledTimes(3);
+  });
+
+  it("gives up after its retries, on other errors, and once the page changed", async () => {
+    const busy = vi.fn(async () => ({ error: "capture budget exceeded" }));
+    expect(await captureRegionShot(busy, () => true, noWait)).toEqual({ error: "capture budget exceeded" });
+    expect(busy).toHaveBeenCalledTimes(REGION_CAPTURE_RETRIES + 1);
+    const gone = vi.fn(async () => ({ error: "browser frame not visible" }));
+    await captureRegionShot(gone, () => true, noWait);
+    expect(gone).toHaveBeenCalledTimes(1);
+    const stale = vi.fn(async () => ({ error: "capture already in progress" }));
+    await captureRegionShot(stale, () => false, noWait);
+    expect(stale).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a capture that never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const shot = captureRegionShot(() => new Promise<never>(() => {}), () => true, noWait);
+      await vi.advanceTimersByTimeAsync(REGION_CAPTURE_TIMEOUT_MS);
+      expect(await shot).toEqual({ error: "capture timed out" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -34,6 +34,7 @@ import {
   type AnnotateSegment,
 } from "./annotate-model";
 import { annotatePillClasses } from "./annotate-pill-classes";
+import { AnnotateRegionThumb } from "./annotate-region-layer";
 
 const PILL_NODE = "annotateItem";
 
@@ -67,6 +68,12 @@ function AnnotatePillView({ node, selected }: ReactNodeViewProps) {
       : annotateItemDetail(item);
   return (
     <NodeViewWrapper as="span" contentEditable={false} data-annotate-pill="">
+      {item.kind === "region" ? (
+        // The snapshot sits before its pill; hovering it lights the region too.
+        <span onMouseEnter={() => onHoverItem(itemId)} onMouseLeave={() => onHoverItem(null)}>
+          <AnnotateRegionThumb itemId={itemId} />
+        </span>
+      ) : null}
       <Tooltip label={detail}>
         <span
           onMouseEnter={() => onHoverItem(itemId)}
