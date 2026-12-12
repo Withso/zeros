@@ -308,8 +308,6 @@ describe("cloud v2 relay", () => {
     });
 
     it("bounds each shared connect window while passive opens keep arriving, carrying later opens with their own deadlines", async () => {
-      // Reviewer reproduction: opens arriving inside every window kept extending one connect, so the route was read
-      // once, the dead worker was redialed all along, and neither the hold nor live recovery's exhaustion ever ran.
       const backoff = new WorkerDialBackoff();
       const recovery = { failed: vi.fn(), connected: vi.fn(async () => {}), exhausted: vi.fn(async () => {}) };
       relay.close(); relay = new CloudV2Relay({ ...deps, liveRecovery: recovery, connectWindowMs: 300, dialBackoff: backoff });
@@ -333,6 +331,61 @@ describe("cloud v2 relay", () => {
         expect(lived).toBeGreaterThanOrEqual(280);
         expect(lived).toBeLessThan(700);
       }
+    });
+
+    it("bounds a carried open's readiness wait by the time left in its window", async () => {
+      // The first wait finds the worker ready; a later boot has said hello but not applied its configuration.
+      let waits = 0;
+      const waitReady = vi.fn((_workspace: CloudV2Workspace, signal: AbortSignal, ms: number) => waits++ === 0 ? Promise.resolve()
+        : new Promise<void>(resolve => { const timer = setTimeout(resolve, Math.min(ms, 2_000)); signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }); }));
+      relay.close(); relay = new CloudV2Relay({ ...deps, waitReady, connectWindowMs: 300, dialBackoff: new WorkerDialBackoff() });
+      ticketWake = false;
+      const first = closed(await app());
+      await new Promise(resolve => setTimeout(resolve, 150));
+      const joined = Date.now();
+      const carried = closed(await app());
+      expect(await first).toEqual([1013, "workspace_starting"]);
+      expect(await carried).toEqual([1013, "workspace_starting"]);
+      expect(Date.now() - joined).toBeLessThan(700);
+      expect(waitReady).toHaveBeenCalledTimes(2);
+      expect(waitReady.mock.calls[1]![2]).toBeLessThanOrEqual(300);
+    });
+
+    it("lets only the first joining Stop extend a window, ending each later Stop at its own deadline", async () => {
+      const waitReady = vi.fn(async () => {});
+      relay.close(); relay = new CloudV2Relay({ ...deps, waitReady, connectWindowMs: 300, dialBackoff: new WorkerDialBackoff() });
+      ticketWake = false;
+      const passive = closed(await app());
+      await expect.poll(() => dead.dials()).toBe(1);
+      const stops: Array<Promise<[boolean, number]>> = [];
+      const started = Date.now();
+      while (Date.now() - started < 1_000) {
+        const at = Date.now();
+        stops.push(relay.stopWorkspace(workspace("running"), 5_000).then(ok => [ok, Date.now() - at]));
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      expect(await passive).toEqual([1013, "workspace_starting"]);
+      const ended = await Promise.all(stops);
+      expect(ended.length).toBeGreaterThanOrEqual(8);
+      for (const [ok, lived] of ended) {
+        expect(ok).toBe(false);
+        expect(lived).toBeLessThan(650);
+      }
+      // The open's window ended once its first Stop's deadline passed; later windows read the route again.
+      expect(vi.mocked(deps.workerRoute).mock.calls.length).toBeGreaterThan(2);
+    });
+
+    it("keeps an explicit open's dial through the hold when it joins a failing dial and is carried", async () => {
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 300, dialBackoff: new WorkerDialBackoff() });
+      ticketWake = false;
+      const passive = closed(await app());
+      await expect.poll(() => dead.dials()).toBe(1);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      ticketWake = true;
+      const explicit = closed(await app());
+      expect(await passive).toEqual([1013, "workspace_starting"]);
+      await expect.poll(() => dead.dials(), { timeout: 250, interval: 10 }).toBe(2);
+      expect(await explicit).toEqual([1013, "workspace_starting"]);
     });
 
     it("keeps proof of life that arrived during the failing dial, however many other workspaces prove themselves", async () => {

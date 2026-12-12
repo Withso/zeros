@@ -140,15 +140,16 @@ type Room = {
   authorityEntry?: WorkerSessionCacheEntry; authoritySessions?: ReadonlySet<string>; authoritySparedUntil?: number;
   /** Ends a connect retry wait early; a hint that lands outside the wait is kept. */
   retryNow?: () => void; readyHinted?: boolean;
-  /** An explicit open (a wake ticket) dials once through the worker dial backoff. */
-  dialBypass?: boolean;
+  /** Explicit opens (wake tickets) whose one dial through the worker dial backoff is still unused; it survives a
+   * carried window and ends once used or when its open leaves. */
+  dialBypass?: Set<string>;
   /** Waiting out a dial hold; proof of life, an explicit open, Stop or the last open leaving ends the wait early. */
   holding?: boolean;
   /** Counts proof of life seen by this room; a failed dial started before a later proof is not recorded. */
   proofs?: number;
   /** End of the current connect window: fixed when it starts from the deadlines of the opens and Stops it serves,
-   * or one window for a redial of attached clients. Later opens do not extend it; a joining Stop does. */
-  connectUntil?: number;
+   * or one window for a redial of attached clients. Later opens do not extend it; only the first Stop to join does. */
+  connectUntil?: number; connectExtended?: boolean;
   /** Each pending Stop's own connect deadline; it outlives the Mac clients a transition to stopping closes. */
   stopBy?: Map<string, number>;
   readyWaitAbort?: AbortController;
@@ -381,11 +382,15 @@ export class CloudV2Relay implements PromptReceiptSink {
     return new Promise(resolve => {
       const id = randomUUID();
       const timer = setTimeout(() => finish(false), timeoutMs);
-      const finish = (ok: boolean) => { clearTimeout(timer); room.stops.delete(id); room.stopBy?.delete(id); room.archiveStops?.delete(id); this.idle(room); resolve(ok); };
+      const window = this.deps.connectWindowMs ?? CONNECT_WINDOW_MS, stopBy = Date.now() + window;
+      // A Stop the connect window outlives ends at its own deadline, as an open does; the last one the window ends.
+      const due = setTimeout(() => { if (!room.ready && room.dialing && (room.connectUntil ?? 0) > stopBy) finish(false); }, window);
+      due.unref();
+      const finish = (ok: boolean) => { clearTimeout(timer); clearTimeout(due); room.stops.delete(id); room.stopBy?.delete(id); room.archiveStops?.delete(id); this.idle(room); resolve(ok); };
       room.stops.set(id, finish);
-      const stopBy = Date.now() + (this.deps.connectWindowMs ?? CONNECT_WINDOW_MS);
       (room.stopBy ??= new Map()).set(id, stopBy);
-      if (room.dialing) room.connectUntil = Math.max(room.connectUntil ?? 0, stopBy);
+      // Only the first Stop to join a window extends it; later ones carry into the next window with their own deadlines.
+      if (room.dialing && !room.connectExtended && stopBy > (room.connectUntil ?? 0)) { room.connectUntil = stopBy; room.connectExtended = true; }
       if (workspace.archivedAt) (room.archiveStops ??= new Set()).add(id);
       if (room.ready) send(room.worker, { t: "stop", id, ...(room.worker && workspace.archivedAt && workerSupportsRepositoryBehavior(room.worker) ? { archive: true } : {}) });
       else { if (room.holding) room.retryNow?.(); this.ensureConnected(room); }
@@ -592,7 +597,7 @@ export class CloudV2Relay implements PromptReceiptSink {
   private ensureConnected(room: Room): void {
     if (room.dialing || room.ready || !this.wanted(room)) return;
     // A window that ran out hands opens and Stops with time left to the next window, which reads the route afresh.
-    room.dialing = this.connect(room).finally(() => { delete room.dialing; delete room.dialBypass; })
+    room.dialing = this.connect(room).finally(() => { delete room.dialing; })
       .then(carry => { if (carry) this.ensureConnected(room); });
   }
   /** Resolves true when its window ran out while opens or Stops it does not close still have time left. */
@@ -604,7 +609,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     let until = 0;
     for (const client of room.clients.values()) until = Math.max(until, client.connectBy ?? 0);
     for (const by of room.stopBy?.values() ?? []) until = Math.max(until, by);
-    room.connectUntil = until > opened ? until : opened + (this.deps.connectWindowMs ?? CONNECT_WINDOW_MS);
+    room.connectUntil = until > opened ? until : opened + (this.deps.connectWindowMs ?? CONNECT_WINDOW_MS); delete room.connectExtended;
     const deadline = () => room.connectUntil ?? 0;
     const boundedRoute = Boolean(this.deps.waitReady) && room.stops.size === 0;
     let snapshot: WorkerRoute | undefined;
@@ -613,7 +618,8 @@ export class CloudV2Relay implements PromptReceiptSink {
     if (boundedRoute) {
       if (room.wakeAllowed) this.wake(room);
       const abort = new AbortController(); room.readyWaitAbort = abort;
-      try { await this.deps.waitReady!(room.workspace, AbortSignal.any([room.abort.signal, abort.signal]), 50_000); }
+      // Never past the window: a carried open may have only moments of its own deadline left.
+      try { await this.deps.waitReady!(room.workspace, AbortSignal.any([room.abort.signal, abort.signal]), Math.min(50_000, Math.max(0, deadline() - Date.now()))); }
       catch { this.revoke(room); return; }
       finally { if (room.readyWaitAbort === abort) delete room.readyWaitAbort; }
     }
@@ -650,16 +656,14 @@ export class CloudV2Relay implements PromptReceiptSink {
           // closes only at its own deadline, as today. Retries inside a connect window are not held.
           if (!backoffChecked && !room.stops.size) {
             backoffChecked = true;
-            const bypass = room.dialBypass; delete room.dialBypass;
-            let hold = bypass ? 0 : this.dialBackoff.remaining(route);
+            let hold = this.takeBypass(room) ? 0 : this.dialBackoff.remaining(route);
             if (hold > 0) {
               this.metrics.count(room.workspace.id, "dialsHeldBack");
               while (hold > 0 && !room.stops.size && this.wanted(room) && Date.now() < deadline()) {
                 room.holding = true;
                 try { await this.retryWait(room, Math.min(hold, Math.max(0, deadline() - Date.now()))); }
                 finally { delete room.holding; }
-                if (room.dialBypass) { delete room.dialBypass; hold = 0; }
-                else hold = this.dialBackoff.remaining(route);
+                hold = this.takeBypass(room) ? 0 : this.dialBackoff.remaining(route);
               }
               // Re-read: the proof may have come from a new boot or route.
               reread = boundedRoute; attempt = -1;
@@ -715,7 +719,7 @@ export class CloudV2Relay implements PromptReceiptSink {
           this.attachWorker(room, ws);
           const controlOnly = !room.clients.size && room.stops.size > 0;
           if ((controlOnly || await this.refreshConfig(room, ws, true)) && room.worker === ws && ws.readyState === WebSocket.OPEN) {
-            room.ready = true; room.wakeAllowed = false; delete room.readyHinted;
+            room.ready = true; room.wakeAllowed = false; delete room.readyHinted; delete room.dialBypass;
             for (const client of room.clients.values()) { clearTimeout(client.connectTimer); delete client.connectTimer; delete client.connectBy; }
             if (!controlOnly) this.offerPush(room);
             const at = this.deps.now?.() ?? Date.now();
@@ -768,6 +772,10 @@ export class CloudV2Relay implements PromptReceiptSink {
       }
       return carry && !this.closed;
     }
+  }
+  /** Uses an explicit open's dial through the hold, if one is waiting. */
+  private takeBypass(room: Room): boolean {
+    const used = Boolean(room.dialBypass?.size); delete room.dialBypass; return used;
   }
   /** Resolves true when a ready hint, not the delay, ended the wait. */
   private retryWait(room: Room, ms: number): Promise<boolean> {
@@ -1149,7 +1157,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       if (room.ready && room.worker) await this.openClient(room, room.worker, clientId);
       else {
         if (wake && !explicitWake(ws)) { room.wakeAllowed = true; this.wake(room); }
-        if (wake) { room.dialBypass = true; if (room.holding) room.retryNow?.(); }
+        if (wake) { (room.dialBypass ??= new Set()).add(clientId); if (room.holding) room.retryNow?.(); }
         this.connectBy(room, clientId, client);
         this.ensureConnected(room);
       }
@@ -1332,7 +1340,7 @@ export class CloudV2Relay implements PromptReceiptSink {
   private detachApp(room: Room, clientId: string): void {
     room.admitting.delete(clientId);
     void this.deps.runtimeAdmission?.releaseClient(room.workspace.id, clientId).catch(() => {});
-    const client = room.clients.get(clientId); clearTimeout(client?.tokenTimer); clearTimeout(client?.connectTimer);
+    const client = room.clients.get(clientId); clearTimeout(client?.tokenTimer); clearTimeout(client?.connectTimer); room.dialBypass?.delete(clientId);
     if (client?.grant?.execution) void this.deps.execution?.clients.close(room.workspace.id, clientId).catch(() => {});
     const attached = room.clients.delete(clientId); room.queued.delete(clientId); room.delivered.delete(clientId);
     if (attached && room.ready) send(room.worker, { t: "close", clientId });
