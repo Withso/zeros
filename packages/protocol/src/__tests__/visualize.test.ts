@@ -82,6 +82,11 @@ describe("visualize", () => {
     expect(mermaid("flowchart LR\n A[<img src=x>]-->B")).toMatch(/plain Mermaid/i);
   });
 
+  it("keeps the second dimension of a heatmap shortcut when it is also the filter", () => {
+    expect(shown({ title: "Load", chart: "heatmap", filter: "Day", columns: ["Hour", "Day", "Requests"], rows: [["9", "Mon", 4]] }))
+      .toMatchObject({ blocks: [{ chart: "heatmap", x: "Hour", group: "Day", y: ["Requests"] }] });
+  });
+
   it("restores line breaks a model escaped twice in Mermaid", () => {
     expect(shown({ title: "Flow", mermaid: "sequenceDiagram\\n A->>B: Hi" })).toMatchObject({
       blocks: [{ kind: "mermaid", source: "sequenceDiagram\n A->>B: Hi" }],

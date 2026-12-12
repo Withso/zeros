@@ -181,10 +181,10 @@ function directDocument(input: unknown): Visualization {
   }
   const { chart, ...metadata } = quick.parse(input);
   const [x, ...rest] = metadata.columns;
-  const measures = rest.filter(name => name !== metadata.filter && name !== metadata.group);
+  const grouped = ["graph", "sankey", "heatmap"].includes(chart);
+  const measures = rest.filter(name => (grouped || name !== metadata.filter) && name !== metadata.group);
   const series = metadata.group && !["graph", "sankey", "heatmap"].includes(chart) ? { group: metadata.group } : {};
   delete metadata.group;
-  const grouped = ["graph", "sankey", "heatmap"].includes(chart);
   const y = grouped ? measures.slice(1) : measures;
   const blocks: Visualization["blocks"] = [];
   const summary = chart === "report" || chart === "dashboard";
