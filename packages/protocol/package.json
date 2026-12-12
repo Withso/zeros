@@ -10,6 +10,7 @@
     "./design-relocation": "./src/design-relocation.ts",
     "./cloud-runtime-connection": "./src/cloud-runtime-connection.ts",
     "./cloud-workspace-link": "./src/cloud-workspace-link.ts",
+    "./create-link": "./src/create-link.ts",
     "./composer-mode": "./src/composer-mode.ts",
     "./attachment-policy": "./src/attachment-policy.ts",
     "./file-media": "./src/file-media.ts",

@@ -3,6 +3,7 @@ import type { Branch, RepoBranchCatalog } from "../../../platform/git";
 import {
   branchBase,
   defaultDispatcherBase,
+  linkedBranchBase,
   localSourceForCloud,
   sourceForProject,
 } from "../dispatcher-source";
@@ -133,5 +134,35 @@ describe("a Local pick when the draft switches to Cloud", () => {
     expect(cloudSourceBaseBranch(carried!.base).reason).toBe(
       "Choose a branch from Remote to create it in Cloud. Push local-only work to GitHub first.",
     );
+  });
+});
+
+describe("a branch a Create link names", () => {
+  const listed = { ...catalog, branches: [...catalog.branches, { name: "feature/x", lastCommitDate: 2 }] };
+  const sources = { catalogs: [catalog, undefined], fetched: false, localBranches: local, localKnown: true };
+
+  it("takes a listed remote branch at once, as the Remote tab picks it", () => {
+    expect(linkedBranchBase("feature/x", { ...sources, catalogs: [listed, undefined] })).toMatchObject({
+      branch: "refs/remotes/upstream/feature/x",
+      source: "github",
+    });
+    expect(linkedBranchBase("feature/x", { ...sources, catalogs: [catalog, listed], fetched: true })).toMatchObject({
+      branch: "refs/remotes/upstream/feature/x",
+    });
+  });
+
+  it("waits for the fetched remote list before a local branch or a miss", () => {
+    expect(linkedBranchBase("topic/local", sources)).toBe("wait");
+    expect(linkedBranchBase("topic/local", { ...sources, fetched: true, localKnown: false, localBranches: undefined })).toBe("wait");
+    expect(linkedBranchBase("topic/local", { ...sources, fetched: true })).toMatchObject({
+      branch: "refs/heads/topic/local",
+      source: "local",
+    });
+    expect(linkedBranchBase("missing", { ...sources, fetched: true })).toBeNull();
+  });
+
+  it("never treats a local catalog's branches as remote", () => {
+    const localCatalog: RepoBranchCatalog = { ...listed, listedRemote: null, branchSource: "local" };
+    expect(linkedBranchBase("feature/x", { ...sources, catalogs: [localCatalog, localCatalog], fetched: true })).toBeNull();
   });
 });

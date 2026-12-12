@@ -13,6 +13,11 @@ import {
   formatCloudWorkspaceLink,
   parseCloudWorkspaceLink,
 } from "@zeros/protocol/cloud-workspace-link";
+import {
+  CREATE_LINK_ACTION,
+  formatCreateLink,
+  parseCreateLink,
+} from "@zeros/protocol/create-link";
 import { IS_LOCAL_DEVELOPMENT } from "./runtime-mode";
 import { holdSingleInstanceLock } from "./single-instance-lock";
 import {
@@ -104,6 +109,16 @@ export async function handleUrl(rawUrl: string): Promise<void> {
       return;
     }
     emitLocalNavigation(formatLocalLink(link.scheme, link.kind, link.id));
+    return;
+  }
+  if (action === CREATE_LINK_ACTION) {
+    // Pre-fills Create only; the renderer never creates from a link.
+    const link = parseCreateLink(rawUrl);
+    if (!link || link.scheme !== scheme()) {
+      console.warn("[Zeros] deep-link: invalid Create link");
+      return;
+    }
+    emitLocalNavigation(formatCreateLink(link.scheme, link));
     return;
   }
   if (IS_LOCAL_DEVELOPMENT) return;
