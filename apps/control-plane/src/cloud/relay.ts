@@ -146,8 +146,11 @@ type Room = {
   holding?: boolean;
   /** Counts proof of life seen by this room; a failed dial started before a later proof is not recorded. */
   proofs?: number;
-  /** The connect window of a redial or Stop that no open's own deadline covers. */
-  connectFloor?: number;
+  /** End of the current connect window: fixed when it starts from the deadlines of the opens and Stops it serves,
+   * or one window for a redial of attached clients. Later opens do not extend it; a joining Stop does. */
+  connectUntil?: number;
+  /** Each pending Stop's own connect deadline; it outlives the Mac clients a transition to stopping closes. */
+  stopBy?: Map<string, number>;
   readyWaitAbort?: AbortController;
   clients: Map<string, RelayClient>; queued: Map<string, unknown[]>;
   admitting: Map<string, WebSocket>;
@@ -378,8 +381,11 @@ export class CloudV2Relay implements PromptReceiptSink {
     return new Promise(resolve => {
       const id = randomUUID();
       const timer = setTimeout(() => finish(false), timeoutMs);
-      const finish = (ok: boolean) => { clearTimeout(timer); room.stops.delete(id); room.archiveStops?.delete(id); this.idle(room); resolve(ok); };
+      const finish = (ok: boolean) => { clearTimeout(timer); room.stops.delete(id); room.stopBy?.delete(id); room.archiveStops?.delete(id); this.idle(room); resolve(ok); };
       room.stops.set(id, finish);
+      const stopBy = Date.now() + (this.deps.connectWindowMs ?? CONNECT_WINDOW_MS);
+      (room.stopBy ??= new Map()).set(id, stopBy);
+      if (room.dialing) room.connectUntil = Math.max(room.connectUntil ?? 0, stopBy);
       if (workspace.archivedAt) (room.archiveStops ??= new Set()).add(id);
       if (room.ready) send(room.worker, { t: "stop", id, ...(room.worker && workspace.archivedAt && workerSupportsRepositoryBehavior(room.worker) ? { archive: true } : {}) });
       else { if (room.holding) room.retryNow?.(); this.ensureConnected(room); }
@@ -585,19 +591,21 @@ export class CloudV2Relay implements PromptReceiptSink {
   }
   private ensureConnected(room: Room): void {
     if (room.dialing || room.ready || !this.wanted(room)) return;
-    room.dialing = this.connect(room).finally(() => { delete room.dialing; delete room.dialBypass; });
+    // A window that ran out hands opens and Stops with time left to the next window, which reads the route afresh.
+    room.dialing = this.connect(room).finally(() => { delete room.dialing; delete room.dialBypass; })
+      .then(carry => { if (carry) this.ensureConnected(room); });
   }
-  private async connect(room: Room): Promise<void> {
+  /** Resolves true when its window ran out while opens or Stops it does not close still have time left. */
+  private async connect(room: Room): Promise<boolean | undefined> {
     const started = this.deps.now?.() ?? Date.now();
-    // Opens bring their own deadlines; a redial for attached clients or a Stop gets one window.
+    // Opens and Stops bring their own deadlines; a redial for attached clients gets one window. The window is fixed
+    // here so opens that keep arriving cannot stretch it: each ends, records its outcome and reads the route again.
     const opened = Date.now();
-    room.connectFloor = [...room.clients.values()].some(client => (client.connectBy ?? 0) > opened) ? 0
-      : opened + (this.deps.connectWindowMs ?? CONNECT_WINDOW_MS);
-    const deadline = () => {
-      let until = room.connectFloor ?? 0;
-      for (const client of room.clients.values()) until = Math.max(until, client.connectBy ?? 0);
-      return until;
-    };
+    let until = 0;
+    for (const client of room.clients.values()) until = Math.max(until, client.connectBy ?? 0);
+    for (const by of room.stopBy?.values() ?? []) until = Math.max(until, by);
+    room.connectUntil = until > opened ? until : opened + (this.deps.connectWindowMs ?? CONNECT_WINDOW_MS);
+    const deadline = () => room.connectUntil ?? 0;
     const boundedRoute = Boolean(this.deps.waitReady) && room.stops.size === 0;
     let snapshot: WorkerRoute | undefined;
     let routeReads = 0, gatewayFailures = 0, gatewayStarted: number | undefined, reroutes = 0, reread = false;
@@ -747,9 +755,18 @@ export class CloudV2Relay implements PromptReceiptSink {
         BACKOFF_REASONS.has(lastFailure.error.reason)) this.dialBackoff.failed(lastFailure.route);
     if (!room.revoked && this.wanted(room)) {
       if (lastFailure && room.clients.size) void this.deps.liveRecovery?.exhausted(lastFailure.route, lastFailure.error).catch(() => {});
-      const reason = this.unavailable(room);
-      for (const { ws: client } of room.clients.values()) this.closeApp(client, 1013, reason);
-      for (const finish of room.stops.values()) finish(false);
+      // A window that ran out ends only what its own deadline ended; any other exit ends everyone, as before.
+      const reason = this.unavailable(room), now = Date.now(), expired = now >= deadline();
+      let carry = false;
+      for (const client of room.clients.values()) {
+        if (expired && (client.connectBy ?? 0) > now) carry = true;
+        else this.closeApp(client.ws, 1013, reason);
+      }
+      for (const [id, finish] of room.stops) {
+        if (expired && (room.stopBy?.get(id) ?? 0) > now) carry = true;
+        else finish(false);
+      }
+      return carry && !this.closed;
     }
   }
   /** Resolves true when a ready hint, not the delay, ended the wait. */
@@ -1209,7 +1226,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     client.connectTimer = setTimeout(() => {
       delete client.connectTimer;
       if (room.ready || !room.dialing || room.clients.get(clientId) !== client) return;
-      if ((room.connectFloor ?? 0) > until || [...room.clients.values()].some(other => (other.connectBy ?? 0) > until))
+      if ((room.connectUntil ?? 0) > until || [...room.clients.values()].some(other => (other.connectBy ?? 0) > until))
         this.closeApp(client.ws, 1013, this.unavailable(room));
     }, window);
     client.connectTimer.unref();
