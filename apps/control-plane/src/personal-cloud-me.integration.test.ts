@@ -37,8 +37,9 @@ d("the Personal row in /v1/me", () => {
     configureCloudPersonal(pool, false);
     const org = (await pool.query(`SELECT o.id,o.slug,o.name,o.logo,t.id AS team FROM organizations o
       LEFT JOIN teams t ON t.org_id=o.id AND t.is_default AND t.deleted_at IS NULL WHERE o.created_by=$1 AND o.is_personal`, [user.id])).rows[0];
-    // The row as main writes it: no seat, cloud false.
-    const before = JSON.stringify({ id: org.id, slug: org.slug, name: org.name, logo: org.logo, role: "owner", isPersonal: true, defaultTeamId: org.team,
+    // The row as main writes it: no seat, cloud false. isDefault and invitations are additive (B12).
+    const before = JSON.stringify({ id: org.id, slug: org.slug, name: org.name, logo: org.logo, role: "owner", isPersonal: true,
+      isDefault: true, invitations: { available: false, reason: "personal_organization_invitations_unavailable" }, defaultTeamId: org.team,
       workspaceCapabilities: { local: true, cloud: false }, teamCapabilities: { multiple: false, canCreate: false } });
     expect(JSON.stringify(await personal())).toBe(before);
     await grantTestPro(pool, user.id);
