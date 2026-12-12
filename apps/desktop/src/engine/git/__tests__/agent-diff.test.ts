@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { closeState, createWorkspace, setStateRootForTesting } from "..";
@@ -67,6 +67,14 @@ describe("Local GetWorkspaceDiff", () => {
     expect(one.text).toContain("+edited");
     expect(one.text).not.toContain("committed.ts");
     expect((await agentDiff(workspaceId, { file: path.join(worktree, "new.txt") })).text).toContain("+one");
+  });
+
+  it("shows an untracked symlink's target without reading what it points to", async () => {
+    await writeFile(path.join(workdir, "secret.txt"), "outside content\n");
+    await symlink(path.join(workdir, "secret.txt"), path.join(worktree, "link"));
+    const { text } = await agentDiff(workspaceId, { file: "link" });
+    expect(text).toContain(`new file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+${path.join(workdir, "secret.txt")}\n`);
+    expect(text).not.toContain("outside content");
   });
 
   it("refuses a path outside the workspace", async () => {

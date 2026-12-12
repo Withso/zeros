@@ -1,4 +1,5 @@
-import { lstat, readFile, readlink } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, readlink, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { WORKSPACE_READ_TOOL_LIMITS } from "@zeros/protocol/workspace-read-tools";
 import { allChangesFloor, diffFileSummary, isInternal } from "./diff";
@@ -29,16 +30,28 @@ const tooLarge = (error: unknown) =>
  * `git diff --no-index` (whose exit status 1 means "differs"). */
 async function untrackedPatch(root: string, file: string, gitBytes: number): Promise<string> {
   const absolute = path.join(root, file);
-  const info = await lstat(absolute);
   const header = (mode: string) => `diff --git a/${file} b/${file}\nnew file mode ${mode}\n`;
-  if (info.isSymbolicLink()) {
+  let handle: FileHandle;
+  try {
+    // One handle for the type check and the read, so a swap to a symlink
+    // after listing is never followed; O_NONBLOCK keeps a FIFO from blocking.
+    handle = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ELOOP") throw error;
     const target = await readlink(absolute);
     return `${header("120000")}--- /dev/null\n+++ b/${file}\n@@ -0,0 +1 @@\n+${target}\n\\ No newline at end of file\n`;
   }
-  if (!info.isFile()) return "";
-  const mode = info.mode & 0o111 ? "100755" : "100644";
-  if (info.size > gitBytes) return `${header(mode)}[${info.size} bytes, too large to show]\n`;
-  const bytes = await readFile(absolute);
+  let bytes: Buffer;
+  let mode: string;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) return "";
+    mode = info.mode & 0o111 ? "100755" : "100644";
+    if (info.size > gitBytes) return `${header(mode)}[${info.size} bytes, too large to show]\n`;
+    bytes = await handle.readFile();
+  } finally {
+    await handle.close();
+  }
   if (bytes.subarray(0, BINARY_PROBE_BYTES).includes(0))
     return `${header(mode)}Binary files /dev/null and b/${file} differ\n`;
   if (bytes.length === 0) return header(mode);
