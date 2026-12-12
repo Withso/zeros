@@ -109,6 +109,22 @@ export function peekPersonalSettings(): ResolvedSettingsWire | null {
   return resolvedSettingsCache.peekSnapshot(resolvedSettingsKey()).data ?? null;
 }
 
+/** A background read of the same keyed snapshot `useResolvedSettings` shows;
+ * null while the Local engine is not connected. */
+export function loadResolvedSettings(
+  repoRoot?: string,
+  mainRepoRoot?: string,
+  ownerOrganizationId?: string,
+): Promise<ResolvedSettingsWire | null> {
+  const bridge = getActiveBridge();
+  if (!bridge || bridge.status !== "connected") return Promise.resolve(null);
+  return resolvedSettingsCache.load(
+    resolvedSettingsKey(repoRoot, mainRepoRoot, ownerOrganizationId),
+    () => bridgeSettingsResolve(bridge, repoRoot, mainRepoRoot, ownerOrganizationId),
+    { maxAgeMs: SETTINGS_CACHE_MAX_AGE_MS },
+  );
+}
+
 export function usePrefetchSettings(repoRoots: readonly string[]): void {
   useEffect(() => {
     let cancelWarm = () => {};
