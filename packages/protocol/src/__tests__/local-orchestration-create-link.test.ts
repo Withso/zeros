@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatCreateLink, parseCreateLink } from "../create-link";
+import { formatCreateLink, parseCreateLink } from "../local-orchestration";
 
 describe("Create links", () => {
   it.each(["zeros", "zeros-alpha", "zeros-dev"] as const)("round-trips a %s link", (scheme) => {

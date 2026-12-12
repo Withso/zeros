@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { requestNavigationFocus } from "../shared/ui/navigation-focus";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
-import type { LocalLink } from "@zeros/protocol/local-orchestration";
 import { isCloudNavigationLink } from "@zeros/protocol/cloud-workspace-link";
-import { CREATE_LINK_ACTION, type CreateLink } from "@zeros/protocol/create-link";
+import { CREATE_LINK_ACTION, type CreateLink, type LocalLink } from "@zeros/protocol/local-orchestration";
 import { agentControlUnavailableReason } from "@zeros/protocol/agent-control-rollout";
 import type { ChatRowWire } from "../features/agent/agent-history-client";
 import {

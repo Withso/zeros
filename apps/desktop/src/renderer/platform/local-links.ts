@@ -2,9 +2,10 @@ import {
   parseCloudWorkspaceLink,
   type CloudWorkspaceLink,
 } from "@zeros/protocol/cloud-workspace-link";
-import { parseCreateLink, type CreateLink } from "@zeros/protocol/create-link";
 import {
+  parseCreateLink,
   parseLocalLink,
+  type CreateLink,
   type LocalLink,
   type LocalLinkScheme,
 } from "@zeros/protocol/local-orchestration";

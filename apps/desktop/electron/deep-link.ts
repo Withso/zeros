@@ -4,8 +4,11 @@
 
 import { app, shell } from "electron";
 import {
+  CREATE_LINK_ACTION,
+  formatCreateLink,
   formatLocalLink,
   formatParsedLocalLink,
+  parseCreateLink,
   parseLocalLink,
 } from "@zeros/protocol/local-orchestration";
 import {
@@ -13,11 +16,6 @@ import {
   formatCloudWorkspaceLink,
   parseCloudWorkspaceLink,
 } from "@zeros/protocol/cloud-workspace-link";
-import {
-  CREATE_LINK_ACTION,
-  formatCreateLink,
-  parseCreateLink,
-} from "@zeros/protocol/create-link";
 import { IS_LOCAL_DEVELOPMENT } from "./runtime-mode";
 import { holdSingleInstanceLock } from "./single-instance-lock";
 import {
