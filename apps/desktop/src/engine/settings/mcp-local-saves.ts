@@ -42,6 +42,7 @@ import { mcpLocalStoreActive, mcpLocalStoreEnabled } from "./mcp-local-store";
 import { opSettingsRead, type SettingsReadOpResult } from "./ops";
 import { personalRepoRoot } from "./personal-repo";
 import { mcpServerSchema, type McpSettingsServer, type RawSettingsDoc } from "./schema";
+import { mcpMacOnlyCommand, type McpMacOnlyCommand } from "../../../shared/mcp-mac-only-command";
 
 /** Undo keeps a removed server restorable for this long; its vault entry is kept as well. */
 export const MCP_RESTORE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
@@ -406,6 +407,11 @@ export async function restoreStoredMcpServer(
 }
 
 const MOVE_TOOLS_UNSUPPORTED = "This server’s tool permissions can’t move to Zeros yet.";
+/** The renderer locks these moves too; this refuses one from a stale view (D77). */
+export const MCP_MAC_ONLY_MOVE_ERROR: Record<McpMacOnlyCommand, string> = {
+  command: "This server’s command is a file on this Mac, so it stays on this computer.",
+  cwd: "This server’s working folder is on this Mac, so it stays on this computer.",
+};
 
 function headerValue(saved: BackendCredentials | undefined, name: string): string | undefined {
   const lower = name.toLowerCase();
@@ -461,6 +467,8 @@ export async function moveStoredMcpServerToCloud(
   const { version, material } = await vault.exclusive(MCP_SETTINGS_LOCK, async () => {
     if (!mcpLocalStoreActive()) throw new Error("This server can’t move to Zeros from here.");
     const current = matchPrevious(scopeRows(null), input.previous);
+    const macOnly = mcpMacOnlyCommand(current);
+    if (macOnly) throw new Error(MCP_MAC_ONLY_MOVE_ERROR[macOnly]);
     const account = defaultAccount(current.id);
     return { version: current.version, material: mcpCloudMaterial(current, account ? vault.readEntry(mcpAccountKey(account.id)) : undefined) };
   });

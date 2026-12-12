@@ -201,7 +201,7 @@ describe("the server drawer", () => {
     expect(button("Move")).toBeUndefined();
     await act(async () => section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
     await act(async () => button("Move")!.click());
-    expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(false);
+    expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(false, undefined);
     expect(button("Move")).toBeUndefined();
   });
 
@@ -211,6 +211,60 @@ describe("the server drawer", () => {
     expect(section("Storage")!.textContent).toContain("Its address only works on this Mac.");
     await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp" }));
     expect(section("Storage")).toBeUndefined();
+  });
+
+  it("asks for a Myself server's keys again before moving it here, and Move waits for every one (D76)", async () => {
+    const row = cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "crm", transport: "http", url: "https://crm.example/mcp", auth: "header", header_name: "X-Key", env: { TENANT: "${zeros.secret}" }, headers: { "X-Key": "${zeros.secret}" } },
+      secrets: { env: ["TENANT"], headers: ["X-Key"], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!;
+    await render(row, { placement: { checked: false, lock: null } });
+    const storage = () => section("Storage")!;
+    expect(storage().querySelector("input[type=password]")).toBeNull();
+    await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    const confirm = storage().querySelector<HTMLElement>('[role="group"]')!;
+    expect(confirm.getAttribute("aria-label")).toBe("Keep on this computer only?");
+    expect(confirm.textContent).toContain("Enter its API keys again; Zeros never sends stored keys back.");
+    const fields = [...confirm.querySelectorAll<HTMLInputElement>("input[type=password]")];
+    expect(fields.map((field) => host.querySelector(`label[for="${field.id}"]`)!.textContent)).toEqual(["TENANT", "X-Key"]);
+    expect(fields.every((field) => field.value === "")).toBe(true);
+    expect(button("Move")!.disabled).toBe(true);
+    await type(fields[0]!, "acme");
+    expect(button("Move")!.disabled).toBe(true);
+    await type(fields[1]!, "key-1");
+    expect(button("Move")!.disabled).toBe(false);
+    await act(async () => button("Move")!.click());
+    expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, { env: { TENANT: "acme" }, headers: { "X-Key": "key-1" } });
+    // Typed keys don't outlive the confirm.
+    await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    expect([...storage().querySelectorAll<HTMLInputElement>("input[type=password]")].map((field) => field.value)).toEqual(["", ""]);
+    await act(async () => button("Cancel")!.click());
+    expect(storage().querySelector("input[type=password]")).toBeNull();
+  });
+
+  it("moves a Myself server without keys as before, with no fields", async () => {
+    const row = cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "docs", transport: "http", url: "https://docs.example/mcp" },
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!;
+    await render(row, { placement: { checked: false, lock: null } });
+    await act(async () => section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    expect(section("Storage")!.textContent).toContain("It moves out of Zeros and stops running in cloud chats.");
+    expect(section("Storage")!.querySelector("input[type=password]")).toBeNull();
+    await act(async () => button("Move")!.click());
+    expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, undefined);
+  });
+
+  it("keeps a command server whose command is a file on this Mac here, ticked, with the reason (D77)", async () => {
+    await render(localRow({ name: "fs", transport: "stdio", command: "/usr/local/bin/fs-mcp" }), { placement: { checked: true, lock: "Its command is a file on this Mac." } });
+    const box = section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    expect(box.checked).toBe(true);
+    expect(box.disabled).toBe(true);
+    expect(section("Storage")!.textContent).toContain("Its command is a file on this Mac.");
+    await act(async () => box.click());
+    expect(button("Move")).toBeUndefined();
   });
 
   describe("an organization server", () => {

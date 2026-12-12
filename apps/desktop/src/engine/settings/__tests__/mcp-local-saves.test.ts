@@ -499,6 +499,21 @@ describe("moving a This computer server to Zeros with the local store active", (
     expect(calls.save).toEqual([]);
   });
 
+  it.each([
+    ["a command that is a file on this Mac", { command: "/usr/local/bin/files-server" }, "command is a file on this Mac"],
+    ["a relative command", { command: "./files-server" }, "command is a file on this Mac"],
+    ["a working folder", { cwd: "/Users/me/files" }, "working folder is on this Mac"],
+  ])("refuses %s before uploading, so a stale view can't move it (D77)", async (_case, change, message) => {
+    const row = getMcpServer(FILES_ID)!;
+    updateMcpServer(row.id, row.version, change);
+    const { calls, upload } = cloud();
+    await expect(moveStoredMcpServerToCloud({ previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID }, store({ cloud: upload })))
+      .rejects.toThrow(message);
+    expect(calls.save).toEqual([]);
+    expect(getMcpServer(FILES_ID)).not.toBeNull();
+    expect(reloads).toEqual([]);
+  });
+
   it("keeps mcp.moveToCloud on this device", async () => {
     const service = new WorkspaceService(root);
     const { upload } = cloud();
