@@ -156,6 +156,10 @@ final class LaunchTests: XCTestCase {
         composer.typeText("Then open a PR")
         app.buttons["send"].tap()
         expect(card, label: "1 queued")
+        // Scrolling the chat puts the keyboard away.
+        let timeline = app.scrollViews["transcript-timeline"]
+        timeline.swipeUp()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         try app.performAccessibilityAudit()
 
         app.buttons["stop"].tap()
@@ -171,7 +175,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertFalse(resume.exists)
 
         // A read that shows the turn ended lets the chat take the next message.
-        app.scrollViews["transcript-timeline"].swipeDown()
+        timeline.swipeDown()
         XCTAssertTrue(card.waitForNonExistence(timeout: 5))
     }
 

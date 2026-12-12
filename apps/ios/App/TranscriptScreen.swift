@@ -204,6 +204,7 @@ struct TranscriptScreen: View {
                 }.buttonStyle(.borderedProminent).buttonBorderShape(.circle).padding()
             }
         }
+        .scrollDismissesKeyboard(.immediately)
         .refreshable {
             await store.open()
             await store.sender.refreshDelivered()

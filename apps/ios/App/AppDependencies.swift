@@ -204,7 +204,7 @@ final class OrganizationStores {
         self.generation = generation
         let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now)
         self.workspaces = workspaces
-        chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session, now: now)
+        chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session)
     }
 
     func authorizes(_ route: Route) -> Bool {
