@@ -84,6 +84,12 @@ describe("region capture retries", () => {
     const gone = vi.fn(async () => ({ error: "browser frame not visible" }));
     await captureRegionShot(gone, () => true, noWait);
     expect(gone).toHaveBeenCalledTimes(1);
+    // Main's own deadline passed: another try would hang the same way.
+    for (const error of ["capture timed out", "capture unavailable"]) {
+      const hung = vi.fn(async () => ({ error }));
+      expect(await captureRegionShot(hung, () => true, noWait)).toEqual({ error });
+      expect(hung).toHaveBeenCalledTimes(1);
+    }
     const stale = vi.fn(async () => ({ error: "capture already in progress" }));
     await captureRegionShot(stale, () => false, noWait);
     expect(stale).toHaveBeenCalledTimes(1);
