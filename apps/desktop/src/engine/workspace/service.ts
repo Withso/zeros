@@ -750,6 +750,22 @@ const LIFECYCLE_GATED_WORKSPACE_OPS = new Set<string>([
   "detach.start",
 ]);
 
+/** Serialized ops that only touch their own worktree's index and files. They
+ * skip the repository lane, so they never wait for a push, fetch or commit in
+ * another workspace of the same repository. */
+const WORKTREE_ONLY_GIT_MUTATION_OPS = new Set<string>([
+  "design.stage",
+  "design.unstage",
+  "git.stage",
+  "git.unstage",
+  "git.discard",
+  "git.clean",
+  "git.restore",
+  "git.stageHunk",
+  "git.unstageHunk",
+  "git.discardHunk",
+]);
+
 /** Zeros-owned operations that mutate a worktree's Git index or refs. Code and
  * Design editing remain fully concurrent; only these short history/index
  * transitions share a per-physical-worktree FIFO lane. Raw Git commands from
@@ -2715,8 +2731,14 @@ export class WorkspaceService {
         lifecycleMutationWorkspaceId,
         remote,
       );
-      return withWorkspaceGitMutation(workspacePath, () =>
-        this.handle(op, params, { ...opts, gitMutationAdmitted: true }),
+      return withWorkspaceGitMutation(
+        workspacePath,
+        () => this.handle(op, params, { ...opts, gitMutationAdmitted: true }),
+        {
+          scope: WORKTREE_ONLY_GIT_MUTATION_OPS.has(op)
+            ? "worktree"
+            : "repository",
+        },
       );
     }
     if (!opts.designDirectoryResolved && DESIGN_DOCUMENT_MUTATIONS.has(op)) {
