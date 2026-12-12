@@ -28,7 +28,7 @@ const markup = (element: ReturnType<typeof createElement>) => {
   return html;
 };
 
-describe("a frame's findings on its title", () => {
+describe("a frame's findings in the panel header", () => {
   it("shows nothing on a frame without findings", () => {
     expect(markup(createElement(DesignFrameLintBadge, { title: "Home", violations: [], onSelectLayer: () => {} }))).toBe("");
   });

@@ -4287,8 +4287,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
   const motionPanelWidth = (await floatingPanel.boundingBox()).width;
   for (const width of [560, 720, 800, 900]) {
-    // The timeline keeps an 8px left inset and an 8px gap beside the panel.
-    await page.setViewportSize({ width: width + motionPanelWidth + 16, height: 900 });
+    // The timeline keeps an 8px left inset and an 8px gap beside the panel,
+    // which floats 8px inside the canvas.
+    await page.setViewportSize({ width: width + motionPanelWidth + 24, height: 900 });
     check(
       `motion controls fit a ${width}px timeline container`,
       await motionTimeline.evaluate((element, expectedWidth) => {

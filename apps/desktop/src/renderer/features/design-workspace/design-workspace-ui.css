@@ -922,8 +922,10 @@
 }
 
 /* Bottom centre of the space beside the panel, above an open Motion
- * timeline. */
+ * timeline. One layer above the agent chip, so open Frame presets are never
+ * covered by it. */
 .zd-design-tools-rail {
+  z-index: calc(var(--z-chrome) + 1);
   bottom: 8px;
   left: calc((100% - var(--zd-design-panel-inset)) / 2);
   max-width: calc(100% - var(--zd-design-panel-inset) - 16px);
@@ -1110,7 +1112,9 @@
 }
 
 .zd-canvas-tool[data-tool][aria-pressed="true"],
-.zd-canvas-tool[data-tool][aria-pressed="true"]:hover {
+.zd-canvas-tool[data-tool][aria-pressed="true"]:hover,
+.zd-canvas-tool[data-tool][data-active],
+.zd-canvas-tool[data-tool][data-active]:hover {
   border-color: transparent;
   background-color: var(--design-selection-label-bg);
   color: var(--design-selection-label-fg);

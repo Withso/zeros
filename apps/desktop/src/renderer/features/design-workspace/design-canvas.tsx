@@ -1188,7 +1188,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const confirmedSelectedItemId = useDesignCanvasItemSelection(canvasDocumentOwner);
   const selectedItemId = itemsHistoryPreview ? historySelection.selectedItemId ?? null : confirmedSelectedItemId;
   // The theme matrix is a persistent non-modal tool window launched from the
-  // canvas toolbar, so it may coexist with canvas and inspector work.
+  // Design toolbar, so it may coexist with canvas and inspector work.
   const [themeEditorOpen, setThemeEditorOpen] = useState(false);
   const motionOverlayOwner = `${workspaceId ?? ""}\u0000${snapshot?.directoryId ?? view.directoryId ?? ""}\u0000${selectedFrame?.file ?? ""}\u0000${motionNodeDetails?.oid ?? ""}`;
   const [motionOverlayState, setMotionOverlayState] =
@@ -10468,14 +10468,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                       label="More tools"
                       tooltipSide="top"
                       tool
-                      aria-pressed={activeTool === "section" || activeTool === "link"}
+                      data-active={activeTool === "section" || activeTool === "link" ? "" : undefined}
                       onPointerEnter={() => warmWorkspaceFiles(folder ?? undefined)}
                       onFocus={() => warmWorkspaceFiles(folder ?? undefined)}
                     >
                       <Ellipsis />
                     </DesignToolbarButton>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent side="top" align="center" className="w-44">
+                  {/* Portalled, but React still bubbles its events to the
+                      viewport, whose pointerdown would place the active tool. */}
+                  <DropdownMenuContent side="top" align="center" className="w-44" data-design-controls="" onPointerDown={(event) => event.stopPropagation()}>
                     <DropdownMenuItem aria-label="Section tool" onSelect={() => activateTool("section")}>
                       <Heading />
                       <span>Section</span>
