@@ -132,15 +132,15 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Copy loaded transcript"].exists)
         app.buttons["Empty session"].tap()
         XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Send"].exists)
+        XCTAssertTrue(app.staticTexts["View only"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["composer"].exists)
     }
 
     @MainActor
     func testSendQueuesBehindTheTurnAndStopKeepsTheQueue() throws {
         let app = fixtureApp()
         app.launch()
-        openAllAgents(app)
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
         app.buttons["Planning session"].tap()
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
