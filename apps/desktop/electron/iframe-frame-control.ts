@@ -2,6 +2,7 @@ export type BrowserIframeControl =
   | { action: "back" }
   | { action: "forward" }
   | { action: "reload" }
+  | { action: "stop" }
   | { action: "navigate" | "replace"; url: string };
 
 export type BrowserIframeControlRequest =
@@ -32,6 +33,7 @@ export function parseBrowserIframeControl(
     (action !== "back" &&
       action !== "forward" &&
       action !== "reload" &&
+      action !== "stop" &&
       action !== "navigate" &&
       action !== "replace")
   ) {
@@ -61,6 +63,12 @@ export async function controlBrowserIframe(
   if (frame.isDestroyed()) return false;
   try {
     if (control.action === "reload") return frame.reload();
+    // Run in the frame's current document: Chromium lets it abort the frame's
+    // own pending navigation, and a committed page stops loading resources.
+    if (control.action === "stop") {
+      await frame.executeJavaScript("window.stop()", false);
+      return true;
+    }
     const code =
       control.action === "back"
         ? "history.back()"

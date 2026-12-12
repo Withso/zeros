@@ -36,6 +36,7 @@
 //   simulator-recording-end { deviceId, reason, capture | error } (a recording the tab didn't stop)
 //   browser-frame-navigated { frameName, url, title, loading, inPage?, cancelled?, cancelledUrl? }
 //   browser-frame-favicon { frameName, pageUrl, faviconDataUrl }
+//   browser-frame-load-failed { frameName, url, errorCode } (net error behind a failed Browser iframe load)
 // ──────────────────────────────────────────────────────────
 
 import type { BrowserWindow } from "electron";

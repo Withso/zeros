@@ -38,6 +38,11 @@ import {
   type IframeHistorySnapshot,
 } from "./iframe-history";
 import {
+  nextIframeLoadFailure,
+  type IframeLoadFailure,
+  type IframeLoadFailureEvent,
+} from "./browser-load-failure";
+import {
   beginBrowserTabFaviconNavigation,
   publishBrowserTabFavicon,
   useBrowserTabFavicon,
@@ -51,6 +56,9 @@ export interface IframeWebviewState {
   canGoForward: boolean;
   isLoading: boolean;
   loadError?: string | null;
+  /** The current address's failed load, shown as a Zeros state when it has
+   * one (browser-load-failure.ts). */
+  loadFailure?: IframeLoadFailure | null;
   loadedUrl?: string;
 }
 
@@ -165,6 +173,8 @@ export interface UseIframeWebviewResult {
   back: () => void;
   forward: () => void;
   reload: () => void;
+  /** End the current load; a pending navigation keeps the committed page. */
+  stop: () => void;
   reloadAndWait: () => Promise<void>;
   /** Clear the shared iframe HTTP cache, then reload the current page. */
   hardReload: () => void;
@@ -307,6 +317,8 @@ export function useIframeWebview(
     isLoading: Boolean(initialUrl),
   }));
   const faviconDataUrl = useBrowserTabFavicon(frameName);
+  const currentUrlRef = useRef(state.currentUrl);
+  currentUrlRef.current = state.currentUrl;
 
   const loadWaiters = useRef(new Set<() => void>());
   const updateState = useCallback((patch: Partial<IframeWebviewState>) => {
@@ -322,6 +334,16 @@ export function useIframeWebview(
       loadWaiters.current.clear();
     },
     [],
+  );
+  const loadFailureRef = useRef<IframeLoadFailure | null>(null);
+  const updateLoadFailure = useCallback(
+    (event: IframeLoadFailureEvent) => {
+      const next = nextIframeLoadFailure(loadFailureRef.current, event);
+      if (next === loadFailureRef.current) return;
+      loadFailureRef.current = next;
+      updateState({ loadFailure: next });
+    },
+    [updateState],
   );
 
   const recomputeNav = useCallback(() => {
@@ -394,6 +416,12 @@ export function useIframeWebview(
           title: restoredTitle,
           isLoading: false,
         });
+        updateLoadFailure({
+          type: "navigated",
+          url: restoredUrl,
+          loading: false,
+          cancelled: true,
+        });
         recomputeNav();
 
         // Browser-only fallback address/back/forward navigation remounts the
@@ -436,11 +464,20 @@ export function useIframeWebview(
         indexRef.current = reconciled.index;
         pendingFrameNavigationRef.current = null;
       }
+      updateLoadFailure({ type: "navigated", url, loading });
+      // Chromium's error page has its own title; a failed address keeps
+      // naming its host.
+      const failedHere = loadFailureRef.current?.url === url;
       const rawTitle =
-        typeof payload.title === "string" ? payload.title.trim() : "";
+        typeof payload.title === "string" && !failedHere
+          ? payload.title.trim()
+          : "";
       updateState({
         currentUrl: url,
-        title: rawTitle.slice(0, 512) || parsed.hostname || "Browser",
+        title:
+          rawTitle.slice(0, 512) ||
+          (failedHere ? parsed.host : parsed.hostname) ||
+          "Browser",
         isLoading: loading,
       });
       recomputeNav();
@@ -465,11 +502,38 @@ export function useIframeWebview(
         payload.faviconDataUrl,
       );
     };
-    // Install both subscriptions before asking main for a catch-up snapshot;
+    const onLoadFailed = (payload: {
+      frameName?: unknown;
+      url?: unknown;
+      errorCode?: unknown;
+    }) => {
+      if (
+        disposed ||
+        payload?.frameName !== frameName ||
+        typeof payload.url !== "string" ||
+        typeof payload.errorCode !== "number" ||
+        !Number.isInteger(payload.errorCode)
+      ) {
+        return;
+      }
+      let url: string;
+      try {
+        const parsed = new URL(payload.url);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+        parsed.username = "";
+        parsed.password = "";
+        url = parsed.href;
+      } catch {
+        return;
+      }
+      updateLoadFailure({ type: "failed", url, errorCode: payload.errorCode });
+    };
+    // Install every subscription before asking main for a catch-up snapshot;
     // otherwise a cached iframe can publish its favicon between two effects.
     void Promise.all([
       nativeListen("browser-frame-navigated", onNavigation),
       nativeListen("browser-frame-favicon", onFavicon),
+      nativeListen("browser-frame-load-failed", onLoadFailed),
     ]).then((off) => {
       if (disposed) {
         for (const unsubscribe of off) unsubscribe();
@@ -484,7 +548,7 @@ export function useIframeWebview(
       disposed = true;
       for (const unsubscribe of unsubscribers) unsubscribe();
     };
-  }, [frameName, nativeReady, updateState, recomputeNav]);
+  }, [frameName, nativeReady, updateState, updateLoadFailure, recomputeNav]);
 
   // Load and error listeners attach through the `setIframeNode` callback ref, not
   // an effect: a fresh tab's iframe mounts later, an effect keyed on stable deps
@@ -511,7 +575,7 @@ export function useIframeWebview(
 
   const controlNativeFrame = useCallback(
     (
-      action: "navigate" | "back" | "forward" | "reload",
+      action: "navigate" | "back" | "forward" | "reload" | "stop",
       url?: string,
       fallback?: () => void,
     ): boolean => {
@@ -555,6 +619,7 @@ export function useIframeWebview(
       }
       documentGenerationRef.current += 1;
       if (frameName) beginBrowserTabFaviconNavigation(frameName, url);
+      updateLoadFailure({ type: "navigate" });
       pendingFrameNavigationRef.current = {
         requestedUrl: url,
         previousHistory,
@@ -579,6 +644,7 @@ export function useIframeWebview(
       frameName,
       requestFrameNavigation,
       updateState,
+      updateLoadFailure,
       recomputeNav,
     ],
   );
@@ -597,6 +663,7 @@ export function useIframeWebview(
         historyRef.current[indexRef.current] = url;
       }
       documentGenerationRef.current += 1;
+      updateLoadFailure({ type: "navigate" });
       let completion: Promise<void> | undefined;
       if (options?.preserveFrame) {
         pendingFrameNavigationRef.current = { requestedUrl: url, previousHistory, replaceFrameOnCancel: false };
@@ -608,7 +675,7 @@ export function useIframeWebview(
       recomputeNav();
       return completion;
     },
-    [frameName, requestFrameNavigation, updateState, recomputeNav],
+    [frameName, requestFrameNavigation, updateState, updateLoadFailure, recomputeNav],
   );
 
   const back = useCallback(() => {
@@ -621,6 +688,7 @@ export function useIframeWebview(
     const url = historyRef.current[indexRef.current];
     documentGenerationRef.current += 1;
     if (frameName) beginBrowserTabFaviconNavigation(frameName, url);
+    updateLoadFailure({ type: "navigate" });
     pendingFrameNavigationRef.current = {
       requestedUrl: url,
       previousHistory,
@@ -643,6 +711,7 @@ export function useIframeWebview(
     frameName,
     requestFrameNavigation,
     updateState,
+    updateLoadFailure,
     recomputeNav,
   ]);
 
@@ -656,6 +725,7 @@ export function useIframeWebview(
     const url = historyRef.current[indexRef.current];
     documentGenerationRef.current += 1;
     if (frameName) beginBrowserTabFaviconNavigation(frameName, url);
+    updateLoadFailure({ type: "navigate" });
     pendingFrameNavigationRef.current = {
       requestedUrl: url,
       previousHistory,
@@ -678,6 +748,7 @@ export function useIframeWebview(
     frameName,
     requestFrameNavigation,
     updateState,
+    updateLoadFailure,
     recomputeNav,
   ]);
 
@@ -686,6 +757,7 @@ export function useIframeWebview(
     if (!iframe) return;
     documentGenerationRef.current += 1;
     updateState({ isLoading: true });
+    updateLoadFailure({ type: "retry" });
     if (controlNativeFrame("reload")) return;
     // Same-origin: reload() preserves form state; cross-origin
     // falls back to re-setting src (forces a fresh load).
@@ -704,7 +776,16 @@ export function useIframeWebview(
         }, 0);
       }
     }
-  }, [controlNativeFrame, updateState]);
+  }, [controlNativeFrame, updateState, updateLoadFailure]);
+
+  const stop = useCallback(() => {
+    // A pending navigation's cancel event restores the committed URL; the
+    // browser-only fallback has nothing to stop but the spinner.
+    controlNativeFrame("stop", undefined, () => undefined);
+    updateState({ isLoading: false });
+    updateLoadFailure({ type: "stopped" });
+  }, [controlNativeFrame, updateState, updateLoadFailure]);
+
   const reloadAndWait = useCallback(() => {
     if (!ref.current) return Promise.resolve();
     const promise = new Promise<void>((resolve) =>
@@ -920,13 +1001,15 @@ export function useIframeWebview(
   // cleared the moment it ends.
   useEffect(() => {
     if (!state.isLoading || opts.active === false) return;
-    const id = setTimeout(
-      () =>
-        updateState({ isLoading: false, loadError: "Preview load timed out" }),
-      30_000,
-    );
+    const id = setTimeout(() => {
+      updateState({ isLoading: false, loadError: "Preview load timed out" });
+      updateLoadFailure({
+        type: "timed-out",
+        url: currentUrlRef.current,
+      });
+    }, 30_000);
     return () => clearTimeout(id);
-  }, [state.isLoading, updateState, opts.active]);
+  }, [state.isLoading, updateState, updateLoadFailure, opts.active]);
 
   /** Capture a screenshot of the picked element via main process.
    *  Element rect comes from the picker in iframe-viewport CSS
@@ -1305,6 +1388,7 @@ export function useIframeWebview(
     forward,
     reload,
     reloadAndWait,
+    stop,
     hardReload,
     clearCache,
     clearCookies,

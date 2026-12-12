@@ -16,6 +16,7 @@ import {
   CloudRuntimeAccessError,
 } from "../../platform/bridge/cloud-runtime-access-error";
 import type { WorkbenchTab, WorkbenchTabType } from "./tab-model";
+import { isLoopbackUrl, normalizeBrowserUrl } from "./tabs/localhost-url";
 import {
   describeConnectionRejection,
   type ConnectionRejection,
@@ -386,6 +387,17 @@ export function describeWorkbenchFailure(
     diagnostic,
     action: "Retry",
   };
+}
+
+/** Whether the workspace's engine or machine state concerns this tab. A
+ * Browser tab needs it for a local page, a preview, or its start page (which
+ * lists the workspace's local servers); a public site loads the same whether
+ * or not the engine is reachable. */
+export function workbenchTabUsesWorkspaceRuntime(tab: WorkbenchTab): boolean {
+  if (tab.type !== "browser") return true;
+  if (tab.previewSource) return true;
+  const url = normalizeBrowserUrl(tab.url ?? "");
+  return !url || isLoopbackUrl(url);
 }
 
 export function workbenchStatusKey(
