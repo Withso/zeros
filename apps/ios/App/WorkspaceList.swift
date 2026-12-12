@@ -36,6 +36,8 @@ struct WorkspaceList: View {
             }
             if page?.value?.nextCursor != nil && page?.failed != true {
                 Button("Load more") { Task { await store.load(next: true, filter: filter) } }
+                    .buttonStyle(.bordered)
+                    .tint(Color(uiColor: .label))
             }
         }
         .overlay {
@@ -128,7 +130,7 @@ struct WorkspaceRowLink: View {
                 Spacer(minLength: 8)
                 if let date = row.activityDate {
                     Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
-                        .font(.footnote).monospacedDigit()
+                        .font(.footnote)
                 }
             }
             .padding(.vertical, 2)

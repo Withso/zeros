@@ -225,11 +225,10 @@ struct SignInScreen: View {
                     .accessibilityIdentifier("continue")
                 }
                 if let notice = account.notice { Text(notice).font(.subheadline) }
-                HStack(spacing: 0) {
+                HStack(spacing: 8) {
                     Link(destination: URL(string: "https://zeros.build/terms")!) {
                         Text("Terms").padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
                     }
-                    Text(verbatim: "·").accessibilityHidden(true)
                     Link(destination: URL(string: "https://zeros.build/privacy")!) {
                         Text("Privacy").padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
                     }

@@ -50,7 +50,7 @@ struct WorkspaceHome: View {
                                 RepositoryLogo(repository: group.repository)
                                 Text(group.repository.repositoryName)
                                 Spacer()
-                                Text(group.rows.count.formatted()).monospacedDigit()
+                                Text(group.rows.count.formatted())
                             }
                         }
                         .accessibilityIdentifier("repository-" + group.repository)
@@ -119,7 +119,7 @@ struct WorkspaceHome: View {
                     Image(systemName: "archivebox").frame(minWidth: 22)
                     Text("Archived")
                     Spacer()
-                    if let count = store.archivedCount { Text(count.formatted()).monospacedDigit() }
+                    if let count = store.archivedCount { Text(count.formatted()) }
                 }
             }
             .accessibilityIdentifier("archived-list")
@@ -128,6 +128,8 @@ struct WorkspaceHome: View {
 
     private func loadMore(_ store: WorkspaceStore) -> some View {
         Button("Load more") { Task { await store.load(next: true) } }
+            .buttonStyle(.bordered)
+            .tint(Color(uiColor: .label))
     }
 
     private var organizationMenu: some View {
@@ -167,7 +169,7 @@ private struct SmartListCard: View {
                 HStack {
                     list.icon(active: count > 0)
                     Spacer()
-                    Text(count.formatted()).font(.title3.weight(.semibold)).monospacedDigit()
+                    Text(count.formatted()).font(.title3.weight(.semibold))
                 }
                 Text(list.title).font(.subheadline)
             }
