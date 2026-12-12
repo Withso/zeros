@@ -239,8 +239,16 @@ function gitIndexSignature(checkout: string): string {
     const dotGit = path.join(checkout, ".git");
     let gitDir = dotGit;
     let kind = "dir";
-    if (lstatSync(dotGit).isFile()) {
-      kind = readFileSync(dotGit, "utf8").trim();
+    // Read without a prior stat so nothing can swap the path in between: a
+    // directory answers EISDIR, a worktree's .git file holds its gitdir line.
+    let pointer: string | undefined;
+    try {
+      pointer = readFileSync(dotGit, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EISDIR") return "";
+    }
+    if (pointer !== undefined) {
+      kind = pointer.trim();
       if (!kind.startsWith("gitdir: ")) return "";
       gitDir = path.resolve(checkout, kind.slice(8));
     }
