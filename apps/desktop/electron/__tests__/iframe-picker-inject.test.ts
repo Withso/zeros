@@ -22,11 +22,10 @@ vi.mock("../iframe-favicon", () => ({
 }));
 
 import {
-  CAPTURE_ABANDONED_MAX,
   registerIframePickerCommands,
   reinjectBrowserPicker,
 } from "../ipc/iframe-picker";
-import { CAPTURE_PAGE_TIMEOUT_MS } from "../capture-page-timeout";
+import { CAPTURE_ABANDONED_MAX, CAPTURE_PAGE_TIMEOUT_MS } from "../capture-page-timeout";
 import { PICKER_SCRIPT } from "../iframe-picker-script";
 import { screen } from "electron";
 

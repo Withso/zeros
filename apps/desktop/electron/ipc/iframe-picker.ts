@@ -32,7 +32,11 @@ import { screen, webFrameMain, type BrowserWindow, type WebFrameMain } from "ele
 import { setCommand } from "./router";
 import { emitEvent } from "./events";
 import { PICKER_SCRIPT } from "../iframe-picker-script";
-import { CapturePageTimeoutError, captureWithin } from "../capture-page-timeout";
+import {
+  CAPTURE_ABANDONED_MAX,
+  CapturePageTimeoutError,
+  captureWithin,
+} from "../capture-page-timeout";
 import {
   CAPTURE_FIT_PIXELS_MAX,
   browserFrameBoundsScript,
@@ -552,9 +556,6 @@ function attachAutoInject(win: BrowserWindow): void {
 // ──────────────────────────────────────────────────────────
 
 const CAPTURE_OUTPUT_BYTES_MAX = 2 * 1024 * 1024;
-/** Captures that passed their deadline but may still be running in Chromium.
- * Past this many, new captures are refused until one of them settles. */
-export const CAPTURE_ABANDONED_MAX = 2;
 interface CaptureBudget { busy: boolean; windowStart: number; captures: number; pixels: number; abandoned: number }
 const captureBudgets = new WeakMap<BrowserWindow, CaptureBudget>();
 

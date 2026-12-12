@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  CAPTURE_ABANDONED_MAX,
   CAPTURE_PAGE_TIMEOUT_MS,
   CapturePageTimeoutError,
+  CapturePageUnavailableError,
+  capturePageWithin,
   captureWithin,
 } from "../capture-page-timeout";
 
@@ -56,4 +59,38 @@ describe("captureWithin", () => {
     await expect(result).rejects.toBeInstanceOf(CapturePageTimeoutError);
   });
 
+});
+
+describe("capturePageWithin", () => {
+  it("refuses to start a page's capture while its hung ones are at the cap", async () => {
+    vi.useFakeTimers();
+    const page = {};
+    const releases: Array<(value: string) => void> = [];
+    const capture = vi.fn(() => new Promise<string>((resolve) => { releases.push(resolve); }));
+    for (let index = 0; index < CAPTURE_ABANDONED_MAX; index += 1) {
+      const pending = capturePageWithin(page, capture).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(CAPTURE_PAGE_TIMEOUT_MS);
+      expect(await pending).toBeInstanceOf(CapturePageTimeoutError);
+    }
+    await expect(capturePageWithin(page, capture)).rejects.toBeInstanceOf(
+      CapturePageUnavailableError,
+    );
+    expect(capture).toHaveBeenCalledTimes(CAPTURE_ABANDONED_MAX);
+    // A late failure settles a hung capture as much as a late picture does.
+    releases.shift()!("late");
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(capturePageWithin(page, async () => "next")).resolves.toBe("next");
+    await expect(capturePageWithin({}, async () => "other page")).resolves.toBe("other page");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not count a capture that failed on its own", async () => {
+    const page = {};
+    for (let index = 0; index <= CAPTURE_ABANDONED_MAX; index += 1) {
+      await expect(
+        capturePageWithin(page, async () => { throw new Error("UnknownVizError"); }),
+      ).rejects.toThrow("UnknownVizError");
+    }
+    await expect(capturePageWithin(page, async () => "ok")).resolves.toBe("ok");
+  });
 });

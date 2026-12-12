@@ -10,7 +10,11 @@ import {
 } from "electron";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { browserError, browserErrorMessage } from "./errors";
-import { CapturePageTimeoutError, captureWithin } from "../capture-page-timeout";
+import {
+  CapturePageTimeoutError,
+  CapturePageUnavailableError,
+  capturePageWithin,
+} from "../capture-page-timeout";
 import { realpath, unlink } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
 import {
@@ -3461,9 +3465,13 @@ async function screenshotResult(
       }
     }
     await waitForPageFrame(lease.view.webContents);
-    const image = await captureWithin(lease.view.webContents.capturePage()).catch(
+    const contents = lease.view.webContents;
+    const image = await capturePageWithin(contents, () => contents.capturePage()).catch(
       (error: unknown) => {
-        if (error instanceof CapturePageTimeoutError) {
+        if (
+          error instanceof CapturePageTimeoutError ||
+          error instanceof CapturePageUnavailableError
+        ) {
           throw browserError("The page did not finish the screenshot. Try again.");
         }
         throw error;

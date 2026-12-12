@@ -8,7 +8,7 @@ import {
 } from "@zeros/protocol/browser-tools";
 
 import { browserError } from "./errors";
-import { captureWithin } from "../capture-page-timeout";
+import { capturePageWithin } from "../capture-page-timeout";
 
 export interface BrowserViewBounds {
   x: number;
@@ -816,7 +816,7 @@ export async function captureBrowserSurface(
   contents: BrowserSurfaceCapturable,
   maximumBytes: number,
 ): Promise<string | null> {
-  const image = await captureWithin(
+  const image = await capturePageWithin(contents, () =>
     contents.capturePage(undefined, { stayHidden: true, stayAwake: true }),
   ).catch(() => null);
   return image ? browserSurfaceCaptureDataUrl(image, maximumBytes) : null;

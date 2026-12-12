@@ -47,7 +47,7 @@ import {
   parseBrowserKeyChord,
   safeBrowserSvgFavicon,
 } from "../browser/surface";
-import { CAPTURE_PAGE_TIMEOUT_MS } from "../capture-page-timeout";
+import { CAPTURE_ABANDONED_MAX, CAPTURE_PAGE_TIMEOUT_MS } from "../capture-page-timeout";
 import {
   browserControlBarCopy,
   canonicalBrowserOriginGrantKey,
@@ -343,6 +343,47 @@ describe("Zeros native browser surface", () => {
       expect(vi.getTimerCount()).toBe(0);
       release({ toDataURL: () => "data:image/png;base64,LATE", toJPEG: () => Buffer.from("") });
       await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops starting page snapshots while hung ones pile up, until one answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const releases: Array<() => void> = [];
+      const contents = {
+        capturePage: vi.fn(
+          () =>
+            new Promise<{ toDataURL(): string; toJPEG(): Buffer }>((resolve) => {
+              releases.push(() =>
+                resolve({ toDataURL: () => "data:image/png;base64,AAAA", toJPEG: () => Buffer.from("") }),
+              );
+            }),
+        ),
+      };
+      for (let index = 0; index < CAPTURE_ABANDONED_MAX; index += 1) {
+        const pending = captureBrowserSurface(contents, 1_000);
+        await vi.advanceTimersByTimeAsync(CAPTURE_PAGE_TIMEOUT_MS);
+        expect(await pending).toBeNull();
+      }
+      expect(await captureBrowserSurface(contents, 1_000)).toBeNull();
+      expect(contents.capturePage).toHaveBeenCalledTimes(CAPTURE_ABANDONED_MAX);
+      // Another page is not held up by this one.
+      const other = {
+        capturePage: vi.fn(async () => ({
+          toDataURL: () => "data:image/png;base64,BBBB",
+          toJPEG: () => Buffer.from(""),
+        })),
+      };
+      expect(await captureBrowserSurface(other, 1_000)).toBe("data:image/png;base64,BBBB");
+      releases.shift()!();
+      await vi.advanceTimersByTimeAsync(0);
+      const next = captureBrowserSurface(contents, 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(contents.capturePage).toHaveBeenCalledTimes(CAPTURE_ABANDONED_MAX + 1);
+      releases.at(-1)!();
+      expect(await next).toBe("data:image/png;base64,AAAA");
     } finally {
       vi.useRealTimers();
     }
