@@ -9,7 +9,7 @@ struct SendTests {
                                           organizationID: "22222222-2222-4222-8222-222222222222",
                                           workspaceID: "44444444-4444-4444-8444-444444444444", chatID: "chat")
 
-    private func sender(_ transport: SendScript, journal: GRDBChatCache) -> ChatSender {
+    private func sender(_ transport: SendScript, journal: any SendJournal) -> ChatSender {
         var counter: UInt8 = 0
         return ChatSender(key: Self.key, transport: transport, journal: journal, now: { Date(timeIntervalSince1970: 1) },
                           uuid: {
@@ -116,6 +116,125 @@ struct SendTests {
         await transport.release()
     }
 
+    @Test func aStopTheServerTookBeforeTheAppClosedKeepsTheQueuePausedAfterRelaunch() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let first = sender(transport, journal: journal)
+        try await first.send("first", options: SendOptions())
+        try await waitUntil { first.queue.delivered != nil }
+        try await first.send("second", options: SendOptions())
+        // The server takes the Stop, and the app is killed before the answer arrives.
+        await transport.holdStops()
+        Task { await first.stopTurn() }
+        try await waitUntil { await transport.stops.count == 1 }
+        #expect(await transport.stopSaved == ["0"])
+        first.invalidate()
+
+        let relaunched = sender(transport, journal: journal)
+        await relaunched.load()
+        await relaunched.drain()
+        #expect(await transport.posts.count == 1)
+        #expect(await transport.stops.count == 1)
+        #expect(relaunched.queue.pausedAfterStop && relaunched.queue.delivered == nil && relaunched.stop == .idle)
+        #expect(relaunched.queue.entries.map(\.text) == ["second"])
+
+        await relaunched.resume()
+        try await waitUntil { await transport.posts.count == 2 }
+        await transport.releaseStops()
+    }
+
+    @Test func aStopThatNeverArrivedPausesTheQueueWithoutStoppingAgain() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let first = sender(transport, journal: journal)
+        try await first.send("first", options: SendOptions())
+        try await waitUntil { first.queue.delivered != nil }
+        try await first.send("second", options: SendOptions())
+        await transport.loseStops()
+        await first.stopTurn()
+        #expect(first.stop == .unconfirmed(throughEpoch: "0"))
+        await first.drain()
+        #expect(await transport.posts.count == 1)
+        first.invalidate()
+
+        // Offline after the relaunch: the Stop stays unsettled and nothing is posted.
+        await transport.failReads(true)
+        let relaunched = sender(transport, journal: journal)
+        await relaunched.load()
+        await relaunched.drain()
+        #expect(relaunched.stop == .unconfirmed(throughEpoch: "0"))
+        #expect(await transport.posts.count == 1)
+
+        // Back online, a read shows the turn was never stopped. A newer turn may be running, so nothing stops again.
+        await transport.failReads(false)
+        await relaunched.connectivityReturned()
+        #expect(relaunched.stop == .idle && relaunched.queue.pausedAfterStop)
+        #expect(await transport.stopAttempts == 1)
+        #expect(await transport.posts.count == 1)
+    }
+
+    @Test func aStopFromAnotherDeviceHoldsTheQueueUntilResume() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        try await sender.send("first", options: SendOptions())
+        try await waitUntil { sender.queue.delivered != nil }
+        try await sender.send("second", options: SendOptions())
+        await transport.stopElsewhere()
+        await sender.receiptsChanged()
+        #expect(sender.queue.delivered == nil && sender.queue.pausedAfterStop)
+        #expect(await transport.posts.count == 1)
+        await sender.resume()
+        try await waitUntil { await transport.posts.count == 2 }
+    }
+
+    @Test func aStopOfAnotherDevicesTurnHoldsWhatThisPhoneQueuedBehindIt() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("after the Mac's turn", options: SendOptions())
+        sender.live = .stopping
+        sender.live = nil
+        await sender.drain()
+        #expect(sender.queue.pausedAfterStop)
+        #expect(await transport.posts.isEmpty)
+        try await waitUntil { (try? await journal.sendQueue(Self.key).pausedAfterStop) == true }
+        await sender.resume()
+        try await waitUntil { await transport.posts.count == 1 }
+    }
+
+    @Test func rapidTapsWhileTheMessageSavesQueueItOnce() async throws {
+        let journal = GatedJournal(GRDBChatCache.inMemory())
+        let transport = SendScript(journal: GRDBChatCache.inMemory(), key: Self.key)
+        let sender = sender(transport, journal: journal)
+        await journal.hold()
+        let tap = Task { try await sender.send("Run the tests", options: SendOptions()) }
+        try await waitUntil { sender.submitting }
+        await #expect(throws: SendError.inProgress) { try await sender.send("Run the tests", options: SendOptions()) }
+        await journal.release()
+        try await tap.value
+        #expect(!sender.submitting)
+        try await waitUntil { await transport.posts.count == 1 }
+        // A message sent on purpose after the first was saved is its own message.
+        try await sender.send("Run the tests", options: SendOptions())
+        #expect(sender.queue.entries.count + (sender.queue.delivered == nil ? 0 : 1) == 2)
+    }
+
+    @Test func aMessageThatCouldNotBeSavedIsNotQueuedAndCanBeSentAgain() async throws {
+        let journal = GatedJournal(GRDBChatCache.inMemory())
+        let transport = SendScript(journal: GRDBChatCache.inMemory(), key: Self.key)
+        let sender = sender(transport, journal: journal)
+        await sender.load()
+        await journal.fail(true)
+        await #expect(throws: SendError.notSaved) { try await sender.send("hello", options: SendOptions()) }
+        #expect(sender.queue.isEmpty && !sender.submitting)
+        #expect(await transport.posts.isEmpty)
+        await journal.fail(false)
+        try await sender.send("hello", options: SendOptions())
+        try await waitUntil { await transport.posts.count == 1 }
+    }
+
     private func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
         for _ in 0..<200 {
             if await condition() { return }
@@ -131,7 +250,15 @@ private actor SendScript: ShellTransport {
     private let key: ChatCacheKey
     private(set) var posts: [Post] = []
     private(set) var stops: [CloudPromptStopRequest] = []
+    /// What the phone had saved as its pending Stop when each Stop arrived.
+    private(set) var stopSaved: [String?] = []
+    private(set) var stopAttempts = 0
     private(set) var listReads = 0
+    private var otherStops = 0
+    private var readsFail = false
+    private var stopsLost = false
+    private var stopsHeld = false
+    private var heldStop: CheckedContinuation<Void, Never>?
     private var receipts: [CloudPromptReceipt] = []
     private var next: CloudSendOutcome?
     private var saveLost = false
@@ -150,6 +277,15 @@ private actor SendScript: ShellTransport {
 
     func hold() { holding = true }
     func release() { held?.resume(); held = nil }
+    /// The server takes each Stop but its answer never comes back.
+    func holdStops() { stopsHeld = true }
+    func releaseStops() { heldStop?.resume(); heldStop = nil }
+    /// Stops never reach the server.
+    func loseStops() { stopsLost = true }
+    func failReads(_ failing: Bool) { readsFail = failing }
+    /// Another device stops the chat's turn.
+    func stopElsewhere() { otherStops += 1 }
+    private var epoch: String { String(stops.count + otherStops) }
 
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
         let saved = try? await journal.sendQueue(key)
@@ -159,7 +295,7 @@ private actor SendScript: ShellTransport {
         if holding { await withCheckedContinuation { held = $0 } }
         let receipt = try! JSONDecoder().decode(CloudPromptReceipt.self, from: JSONSerialization.data(withJSONObject: [
             "workspaceId": key.workspace.workspaceID, "chatId": key.chatID, "userMessageId": id,
-            "sequence": String(receipts.count + 1), "epoch": "0", "acceptedAt": "2026-01-01T00:00:00.000Z",
+            "sequence": String(receipts.count + 1), "epoch": epoch, "acceptedAt": "2026-01-01T00:00:00.000Z",
             "workspaceState": "running",
         ]))
         if let next {
@@ -171,18 +307,23 @@ private actor SendScript: ShellTransport {
     }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
+        if readsFail { throw URLError(.notConnectedToInternet) }
         listReads += 1
         let after = Int(query.after) ?? 0
         let items = try receipts.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
             ["receipt": try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)), "state": "queued",
              "payload": NSNull(), "cancelRequested": false] as [String: Any]
         }
-        let page: [String: Any] = ["epoch": String(stops.count), "items": items, "nextAfter": NSNull(), "queueRevision": 1]
+        let page: [String: Any] = ["epoch": epoch, "items": items, "nextAfter": NSNull(), "queueRevision": 1]
         return try JSONDecoder().decode(CloudPromptListResponse.self, from: JSONSerialization.data(withJSONObject: page))
     }
 
-    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
+        stopAttempts += 1
+        if stopsLost { throw URLError(.timedOut) }
+        stopSaved.append(try? await journal.sendQueue(key).pendingStop)
         stops.append(stop)
+        if stopsHeld { await withCheckedContinuation { heldStop = $0 } }
         return .epochAdvanced
     }
 
@@ -200,5 +341,33 @@ private actor SendScript: ShellTransport {
     }
     func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
         throw ShellError.missingFixture
+    }
+}
+
+/// A journal whose saves can be held or made to fail, like a slow or full disk.
+private actor GatedJournal: SendJournal {
+    private let base: any SendJournal
+    private var holding = false
+    private var failing = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    init(_ base: any SendJournal) { self.base = base }
+
+    func hold() { holding = true }
+    func release() {
+        holding = false
+        for saver in waiting { saver.resume() }
+        waiting = []
+    }
+    func fail(_ on: Bool) { failing = on }
+
+    func sendQueue(_ chat: ChatCacheKey) async throws -> ChatSendQueue { try await base.sendQueue(chat) }
+    func save(_ queue: ChatSendQueue, for chat: ChatCacheKey) async throws {
+        if holding { await withCheckedContinuation { waiting.append($0) } }
+        if failing { throw CocoaError(.fileWriteOutOfSpace) }
+        try await base.save(queue, for: chat)
+    }
+    func chatsWithSends(_ account: ChatCacheKey.Account) async throws -> [ChatCacheKey] {
+        try await base.chatsWithSends(account)
     }
 }

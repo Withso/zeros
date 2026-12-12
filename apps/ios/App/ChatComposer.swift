@@ -70,7 +70,7 @@ struct ChatComposerArea: View {
             do {
                 try await sender.send(text, options: options)
                 if store.draft == text { store.draft = "" }
-            } catch SendError.empty {
+            } catch SendError.empty, SendError.inProgress {
             } catch {
                 sendFailed = true
             }
@@ -111,6 +111,7 @@ private struct ChatComposer: View {
                 Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 32, height: 32)
             }
             .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
+            .disabled(sender.submitting)
             .accessibilityLabel("Send").accessibilityIdentifier("send")
         } else if sender.stop == .stopping {
             ProgressView().frame(width: 44, height: 44).accessibilityLabel("Stopping")

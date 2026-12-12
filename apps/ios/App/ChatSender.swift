@@ -29,7 +29,11 @@ nonisolated struct SendOptions: Equatable, Sendable {
     }
 }
 
-nonisolated enum SendError: Error, Equatable { case empty, notSaved }
+nonisolated enum SendError: Error, Equatable {
+    case empty, notSaved
+    /// A message is still being saved; a second tap meanwhile would queue it twice.
+    case inProgress
+}
 
 /// One chat's messages on their way from this phone. Every change is saved before anything is posted, so a relaunch
 /// or a lost signal never loses a message or sends it twice. Nothing here polls: reads happen on a notice, on opening
@@ -57,6 +61,8 @@ final class ChatSender {
     /// The phone has a network path.
     var pathOnline = true
     private(set) var checking = false
+    /// A message is being saved. Set before the first suspension, so a second tap can't queue the same text again.
+    private(set) var submitting = false
     private let transport: any ShellTransport
     private let journal: any SendJournal
     private let now: () -> Date
@@ -106,6 +112,10 @@ final class ChatSender {
         queue = saved
         loaded = true
         try? await persist()
+        if let pending = queue.pendingStop {
+            stop = .unconfirmed(throughEpoch: pending)
+            await checkStop()
+        }
         if queue.entries.contains(where: { $0.state == .unconfirmed }) { await check() }
         await refreshDelivered()
         await drain()
@@ -115,6 +125,9 @@ final class ChatSender {
     func send(_ text: String, options: SendOptions) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw SendError.empty }
+        guard !submitting else { throw SendError.inProgress }
+        submitting = true
+        defer { submitting = false }
         if !loaded { await load() }
         guard loaded, valid else { throw SendError.notSaved }
         let id = uuid().uuidString.lowercased()
@@ -201,12 +214,21 @@ final class ChatSender {
 
     /// Ends the running turn at once. Queued messages stay, paused until Resume.
     func stopTurn() async {
-        guard valid, stop == .idle || stop == .failed else { return }
+        if !loaded { await load() }
+        guard valid, loaded, stop == .idle || stop == .failed, queue.pendingStop == nil else { return }
         stop = .stopping
         let epoch: String
         do {
             epoch = try await transport.prompts(key, query: .init(chatId: key.chatID, limit: 1, includePayload: .omitted)).epoch
         } catch {
+            stop = .failed
+            return
+        }
+        guard valid else { return }
+        let previous = queue
+        queue.requestStop(through: epoch)
+        do { try await persist() } catch {
+            queue = previous
             stop = .failed
             return
         }
@@ -219,14 +241,11 @@ final class ChatSender {
         stop = .stopping
         guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, limit: 1, includePayload: .omitted)),
               valid else {
-            stop = .unconfirmed(throughEpoch: sent)
+            if valid { stop = .unconfirmed(throughEpoch: sent) }
             return
         }
-        if let observed = Int64(page.epoch), let through = Int64(sent), observed > through {
-            stopped(through: sent)
-        } else {
-            stop = .idle
-        }
+        queue.settleStop(epoch: page.epoch)
+        stop = .idle
         try? await persist()
     }
 
@@ -235,19 +254,16 @@ final class ChatSender {
             let outcome = try await transport.stop(key, CloudPromptStopRequest(chatId: key.chatID, throughEpoch: epoch))
             guard valid else { return }
             switch outcome {
-            case .epochAdvanced: stopped(through: epoch)
-            case .readEpochAndOfferStop: stop = .idle
+            case .epochAdvanced: queue.stopped(through: epoch)
+            // The epoch the Stop named is not the chat's now: settle it as one that never arrived and offer Stop again.
+            case .readEpochAndOfferStop: queue.settleStop(epoch: epoch)
             }
+            stop = .idle
         } catch {
             guard valid else { return }
             stop = .unconfirmed(throughEpoch: epoch)
         }
         try? await persist()
-    }
-
-    private func stopped(through epoch: String) {
-        queue.stopped(through: epoch)
-        stop = .idle
     }
 
     func resume() async {
@@ -284,10 +300,15 @@ final class ChatSender {
 
     func connectivityReturned() async {
         unreachable = false
+        await checkStop()
         await drain()
     }
 
     private func liveChanged(from old: AccountStreamLiveState?) {
+        if live == .stopping, !queue.pausedAfterStop, queue.entries.contains(where: { $0.state == .waiting }) {
+            queue.stopSeen()
+            Task { try? await persist() }
+        }
         guard !busy else { return }
         Task {
             await refreshDelivered()

@@ -142,6 +142,64 @@ struct ChatSendQueueTests {
         #expect(queue.delivered == nil && queue.pausedAfterStop)
     }
 
+    @Test func aStopIsSavedBeforeItLeavesAndHoldsTheQueueUntilAReadSettlesIt() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.begin("a")
+        queue.settle("a", .accepted(try receipt("a", epoch: "3")), at: now)
+        queue.enqueue(try send("b"))
+        queue.requestStop(through: "3")
+        // The app may close now: the saved queue still knows a Stop is out.
+        var saved = try JSONDecoder().decode(ChatSendQueue.self, from: JSONEncoder().encode(queue))
+        #expect(saved.pendingStop == "3" && !saved.isEmpty)
+        saved.observe(epoch: "4")
+        #expect(saved.next(busy: false) == nil)
+        // The read shows the Stop took: the turn is over and what waits stays for Resume.
+        saved.settleStop(epoch: "4")
+        #expect(saved.pendingStop == nil && saved.delivered == nil && saved.pausedAfterStop)
+        #expect(saved.next(busy: false) == nil)
+        saved.resume()
+        #expect(saved.next(busy: false)?.id == "b")
+    }
+
+    @Test func aStopTheServerNeverTookPausesTheQueueAndIsNotSentAgain() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.begin("a")
+        queue.settle("a", .accepted(try receipt("a", epoch: "3")), at: now)
+        queue.enqueue(try send("b"))
+        queue.requestStop(through: "3")
+        queue.settleStop(epoch: "3")
+        // The turn may still run, or a newer one may have started: nothing stops it again on its own.
+        #expect(queue.pendingStop == nil && queue.delivered?.id == "a" && queue.pausedAfterStop)
+        #expect(queue.next(busy: false) == nil)
+    }
+
+    @Test func aStopFromAnotherDeviceHoldsWhatWaitsBehindTheTurn() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.begin("a")
+        queue.settle("a", .accepted(try receipt("a", epoch: "3")), at: now)
+        queue.enqueue(try send("b"))
+        queue.observe(epoch: "4")
+        #expect(queue.delivered == nil && queue.pausedAfterStop && queue.next(busy: false) == nil)
+    }
+
+    @Test func aStopSeenOnTheStreamHoldsWhatWaitsBehindAnotherDevicesTurn() throws {
+        var queue = ChatSendQueue()
+        queue.stopSeen()
+        #expect(!queue.pausedAfterStop)
+        queue.enqueue(try send("a"))
+        queue.stopSeen()
+        #expect(queue.pausedAfterStop && queue.next(busy: false) == nil)
+    }
+
+    @Test func aQueueSavedBeforeStopsWereSavedStillOpens() throws {
+        let old = Data(#"{"entries":[],"pausedAfterStop":true}"#.utf8)
+        let queue = try JSONDecoder().decode(ChatSendQueue.self, from: old)
+        #expect(queue.pendingStop == nil && queue.pausedAfterStop)
+    }
+
     @Test func aRelaunchTurnsAnUnansweredPostIntoAQuestion() throws {
         var queue = ChatSendQueue()
         queue.enqueue(try send("a"))

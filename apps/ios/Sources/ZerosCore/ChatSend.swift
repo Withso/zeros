@@ -93,14 +93,18 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     public private(set) var entries: [QueuedSend] = []
     public private(set) var pausedAfterStop = false
     public private(set) var delivered: Delivered?
+    /// The epoch of a Stop this phone sent and has no answer for. It is saved before the Stop leaves, so a Stop the
+    /// server took just before the app closed still holds the queue after a relaunch, until a read settles it.
+    public private(set) var pendingStop: String?
 
     public init() {}
 
-    public var isEmpty: Bool { entries.isEmpty && delivered == nil }
+    public var isEmpty: Bool { entries.isEmpty && delivered == nil && pendingStop == nil }
 
     /// The message to post now, if any. `busy`: the chat has a turn running or waiting that this phone did not start.
     public func next(busy: Bool) -> QueuedSend? {
-        guard !busy, !pausedAfterStop, delivered == nil, let head = entries.first, head.state == .waiting else { return nil }
+        guard !busy, !pausedAfterStop, pendingStop == nil, delivered == nil, let head = entries.first,
+              head.state == .waiting else { return nil }
         return head
     }
 
@@ -160,12 +164,30 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         entries.insert(entries.remove(at: index), at: 0)
     }
 
+    /// Persist this before the Stop request leaves.
+    public mutating func requestStop(through epoch: String) { pendingStop = epoch }
+
     /// Stop ended every turn through `epoch`; queued messages stay and wait for Resume.
     public mutating func stopped(through epoch: String) {
         if let delivered, let ended = Int64(epoch), let started = Int64(delivered.epoch), started <= ended {
             self.delivered = nil
         }
+        if let pendingStop, let asked = Int64(pendingStop), let ended = Int64(epoch), asked <= ended { self.pendingStop = nil }
         pausedAfterStop = entries.contains { $0.state == .waiting }
+    }
+
+    /// Settles the pending Stop from the chat's current epoch. If the epoch moved past it, the Stop took. If not, it never
+    /// arrived: it is not sent again, because a newer turn may be running by now, and what waits stays for Resume.
+    public mutating func settleStop(epoch: String) {
+        observe(epoch: epoch)
+        guard pendingStop != nil else { return }
+        pendingStop = nil
+        pausedAfterStop = entries.contains { $0.state == .waiting }
+    }
+
+    /// The stream shows a Stop under way in this chat, from any device: what waits waits for Resume.
+    public mutating func stopSeen() {
+        if entries.contains(where: { $0.state == .waiting }) { pausedAfterStop = true }
     }
 
     public mutating func resume() { pausedAfterStop = false }
@@ -176,11 +198,14 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         delivered = nil
     }
 
-    /// The chat's current epoch from a read. A Stop from any device ends every turn of an older epoch, the delivered one
-    /// included, even when its receipt no longer says so.
+    /// The chat's current epoch from a read. Only a Stop moves it, from this phone or another device, and it ends every
+    /// turn of an older epoch, the delivered one included, even when its receipt no longer says so. Messages waiting
+    /// behind that turn then wait for Resume, as after this phone's own Stop.
     public mutating func observe(epoch: String) {
-        guard let delivered, let current = Int64(epoch), let started = Int64(delivered.epoch), current > started else { return }
-        self.delivered = nil
+        guard let current = Int64(epoch) else { return }
+        if let pendingStop, let asked = Int64(pendingStop), current > asked { stopped(through: pendingStop) }
+        guard let delivered, let started = Int64(delivered.epoch), current > started else { return }
+        stopped(through: delivered.epoch)
     }
 
     /// After a relaunch nothing is in flight: a post that had no answer may have arrived.
