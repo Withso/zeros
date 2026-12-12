@@ -1,6 +1,7 @@
 import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex-providers";
 import { ProviderDeviceSession } from "./adapters/codex/provider-device";
-import { gatewayRegistration, type McpGatewayEndpoint } from "./gateway/capability";
+import { gatewayRegistration, MCP_GATEWAY_SERVER_NAME, type McpGatewayEndpoint } from "./gateway/capability";
+import type { OrganizationMcpLocalServers } from "./gateway/organization-runtime";
 import { McpWorkingDirectoryError, validateMcpWorkingDirectory } from "./mcp-working-directory";
 import { unavailableMcpServer, type UnavailableMcpServer } from "./mcp-registration";
 import {
@@ -159,7 +160,7 @@ import {
   advertiseAgentCapabilities,
   resolveAgentCapabilityPorts,
 } from "./capabilities";
-import { dedupeMcpServers, resolveMcpServersForRepo } from "./mcp-registry";
+import { dedupeMcpServers, resolveMcpServersForRepo, type GatewayBackend } from "./mcp-registry";
 import { AgentSessionToolRegistry } from "./session-tools";
 import {
   coerceProviderBinding,
@@ -4159,7 +4160,7 @@ export class AgentGateway {
   private readonly gatewayCatalogs = new Map<string, () => string>();
   private scopedMcpGateway?: (root: string, backends: import("./mcp-registry").GatewayBackend[]) => Promise<McpGatewayEndpoint | null>;
   setScopedMcpGateway(resolve: NonNullable<AgentGateway["scopedMcpGateway"]>): void { this.scopedMcpGateway = resolve; }
-  private organizationMcpResolver?: (workspaceId: string, env: Record<string, string>, signal?: AbortSignal) => Promise<McpServerRegistration[]>;
+  private organizationMcpResolver?: (workspaceId: string, env: Record<string, string>, signal?: AbortSignal, local?: OrganizationMcpLocalServers) => Promise<McpServerRegistration[]>;
   setOrganizationMcpResolver(resolve: NonNullable<AgentGateway["organizationMcpResolver"]>): void { this.organizationMcpResolver = resolve; }
   private mcpLauncher?: (servers: McpServerRegistration[], cwd: string, env: Record<string, string>, workspaceId?: string, signal?: AbortSignal) => Promise<{ servers: McpServerRegistration[]; unavailable: UnavailableMcpServer[] }>;
   setMcpLauncher(launch: NonNullable<AgentGateway["mcpLauncher"]>): void { this.mcpLauncher = launch; }
@@ -4235,7 +4236,8 @@ export class AgentGateway {
    *  whole engine per spawn). Registry read failures fall back to the global
    *  view. A server that cannot start (missing saved variable, folder or
    *  launch failure) is left out and recorded in `unavailable`; the chat
-   *  starts with the rest. */
+   *  starts with the rest. A Local workspace an organization owns gets these
+   *  This computer servers too (D91), with the organization's and Myself. */
   private async resolveSessionMcp(
     agentId: string,
     cwd: string,
@@ -4254,13 +4256,20 @@ export class AgentGateway {
     const workspace = workspaceId ? getWorkspaceById(workspaceId) : undefined;
     if (workspace?.organizationId) {
       if (!this.organizationMcpResolver || workspace.placement === "cloud") throw new Error("Organisation MCP configuration is unavailable in this runtime.");
-      return launch(await this.validateSessionMcp(await this.organizationMcpResolver(workspaceId!, env ?? {}, signal), cwd, unavailable));
+      const local = await this.resolveLocalSessionMcp(agentId, mainRepoRoot ?? cwd, unavailable);
+      // This computer servers are the person's own: as in the local registry,
+      // where the more specific and personal entry is first and wins, one of
+      // them keeps its name and an organization or Myself server of that name
+      // is left out. Its sign-in servers share the workspace's one gateway.
+      const names = new Set([...local.servers, ...local.gatewayBackends, ...unavailable].map((server) => server.name));
+      const delivered = await this.organizationMcpResolver(workspaceId!, env ?? {}, signal, { backends: local.gatewayBackends, names });
+      const gateway = delivered.filter((server) => server.name === MCP_GATEWAY_SERVER_NAME);
+      const organization = delivered.filter((server) => server.name !== MCP_GATEWAY_SERVER_NAME);
+      const own = this.withSavedMcpValues(this.withoutReservedMcpNames(agentId, local.servers, gateway), env, unavailable);
+      return launch(await this.validateSessionMcp(dedupeMcpServers([...gateway, ...own, ...organization]), cwd, unavailable));
     }
     try {
-      const { servers, gatewayBackends, unavailable: unusable, warnings } =
-        await resolveMcpServersForRepo(mainRepoRoot ?? cwd);
-      for (const w of warnings) console.warn(`[agents] ${agentId} MCP: ${w}`);
-      unavailable.push(...unusable);
+      const { servers, gatewayBackends } = await this.resolveLocalSessionMcp(agentId, mainRepoRoot ?? cwd, unavailable);
       const injected: McpServerRegistration[] = [];
       // The gateway endpoint fronting the auth:"oauth"/"header" backends.
       const gateway = this.scopedMcpGateway
@@ -4279,28 +4288,8 @@ export class AgentGateway {
             `[${gatewayBackends.map((b) => b.name).join(", ")}] pending the MCP gateway (not yet available).`,
         );
       }
-      // Reserve the injected gateway name: drop any resolved server that would
-      // collide with "zeros-gateway" (a name clash would overwrite the gateway
-      // entry in the adapters' name-keyed MCP maps).
-      const reserved = new Set(injected.map((s) => s.name));
-      const safeServers = servers.filter((s) => {
-        if (!reserved.has(s.name)) return true;
-        console.warn(
-          `[agents] ${agentId} MCP: server "${s.name}" uses a reserved gateway name — ignored.`,
-        );
-        return false;
-      });
-      const resolver = this.mcpSecretResolver;
-      const withSecrets = env && resolver ? safeServers.filter((server) => {
-        try {
-          resolver([server], env);
-          return true;
-        } catch (error) {
-          unavailable.push(unavailableMcpServer(server.name, error));
-          return false;
-        }
-      }) : safeServers;
-      return await launch(await this.validateSessionMcp([...injected, ...withSecrets], cwd, unavailable));
+      const own = this.withSavedMcpValues(this.withoutReservedMcpNames(agentId, servers, injected), env, unavailable);
+      return await launch(await this.validateSessionMcp([...injected, ...own], cwd, unavailable));
     } catch (err) {
       if (err instanceof McpWorkingDirectoryError || this.scopedMcpGateway || this.mcpSecretResolver) throw err;
       console.warn(
@@ -4310,6 +4299,53 @@ export class AgentGateway {
       unavailable.length = 0;
       return await this.validateSessionMcp(this.mcpServersView, cwd, unavailable);
     }
+  }
+
+  /** Reserve the injected gateway name: drop any resolved server that would
+   *  collide with "zeros-gateway" (a name clash would overwrite the gateway
+   *  entry in the adapters' name-keyed MCP maps). */
+  private withoutReservedMcpNames(agentId: string, servers: McpServerRegistration[], injected: readonly McpServerRegistration[]): McpServerRegistration[] {
+    const reserved = new Set(injected.map((s) => s.name));
+    return servers.filter((s) => {
+      if (!reserved.has(s.name)) return true;
+      console.warn(
+        `[agents] ${agentId} MCP: server "${s.name}" uses a reserved gateway name — ignored.`,
+      );
+      return false;
+    });
+  }
+
+  /** This computer's servers for one checkout: direct servers, and the
+   *  sign-in servers a gateway fronts. */
+  private async resolveLocalSessionMcp(
+    agentId: string,
+    root: string,
+    unavailable: UnavailableMcpServer[],
+  ): Promise<{ servers: McpServerRegistration[]; gatewayBackends: GatewayBackend[] }> {
+    const { servers, gatewayBackends, unavailable: unusable, warnings } =
+      await resolveMcpServersForRepo(root);
+    for (const w of warnings) console.warn(`[agents] ${agentId} MCP: ${w}`);
+    unavailable.push(...unusable);
+    return { servers, gatewayBackends };
+  }
+
+  /** Fill each direct server's saved values into `env`; one whose values are
+   *  gone is left out and recorded. */
+  private withSavedMcpValues(
+    servers: McpServerRegistration[],
+    env: Record<string, string> | undefined,
+    unavailable: UnavailableMcpServer[],
+  ): McpServerRegistration[] {
+    const resolver = this.mcpSecretResolver;
+    return env && resolver ? servers.filter((server) => {
+      try {
+        resolver([server], env);
+        return true;
+      } catch (error) {
+        unavailable.push(unavailableMcpServer(server.name, error));
+        return false;
+      }
+    }) : servers;
   }
 
   private recordUnavailableMcp(agentId: string, executionId: string, unavailable: readonly UnavailableMcpServer[]): void {

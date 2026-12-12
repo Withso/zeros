@@ -28,12 +28,20 @@ export function organizationRepositoryOfOrigin(originUrl: string): string {
   return `${repository.owner}/${repository.repo}`;
 }
 
-/** Definitions and per-user authorizations come only from the admitted
- * workspace's organisation. Personal device settings never enter this path. */
+/** This computer's servers for the same chat (D91): its sign-in servers join
+ * the workspace's gateway, and every name it holds is its own. */
+export interface OrganizationMcpLocalServers {
+  backends: readonly GatewayBackend[];
+  names: ReadonlySet<string>;
+}
+
+/** Organisation definitions and per-user authorizations come only from the
+ * admitted workspace's organisation; the caller's This computer servers
+ * arrive already resolved and are never sent to the control plane. */
 export class OrganizationMcpRuntime {
   private readonly admissions = new Map<string, { id: string; controller: AbortController; identity: string }>();
   constructor(private readonly deps: Dependencies) {}
-  async resolve(workspaceId: string, env: Record<string, string>, signal?: AbortSignal): Promise<McpServerRegistration[]> {
+  async resolve(workspaceId: string, env: Record<string, string>, signal?: AbortSignal, local?: OrganizationMcpLocalServers): Promise<McpServerRegistration[]> {
     const workspace = this.deps.workspace(workspaceId);
     if (!workspace?.organizationId || workspace.placement === "cloud") throw new Error("This MCP runtime requires a Local organisation workspace.");
     const identity = JSON.stringify(workspace);
@@ -59,6 +67,7 @@ export class OrganizationMcpRuntime {
     const backends: GatewayBackend[] = [];
     const variables: Record<string, string> = {};
     for (const server of resolved.servers) {
+      if (local?.names.has(server.name)) continue;
       if (server.transport === "stdio") {
         const envFromEnv: Record<string, string> = {};
         for (const [name, value] of Object.entries(server.env ?? {})) {
@@ -87,6 +96,7 @@ export class OrganizationMcpRuntime {
       }
     }
     const key = `organization:${workspaceId}`;
+    backends.unshift(...(local?.backends ?? []));
     if (backends.length) {
       const endpoint = await this.deps.gateway(key, backends);
       servers.unshift(gatewayRegistration(endpoint, variables));
