@@ -375,6 +375,32 @@ export function sanitizePickerPinEvent(value: unknown): string | null | undefine
   return pinId(id) ?? undefined;
 }
 
+/** The viewport box a `pin-hover` / `pin-click` names, clamped to the
+ *  iframe. Null when it is missing or malformed; the parent then places the
+ *  note without it. */
+export function sanitizePickerPinRect(
+  value: unknown,
+  viewport: PickerViewport,
+): PickerCaptureRect | null {
+  if (!value || typeof value !== "object" || !validViewport(viewport)) return null;
+  const rect = (value as { rect?: unknown }).rect as Record<string, unknown> | null | undefined;
+  if (
+    !rect ||
+    typeof rect !== "object" ||
+    !finite(rect.x) ||
+    !finite(rect.y) ||
+    !finite(rect.width) ||
+    !finite(rect.height) ||
+    rect.width < 0 ||
+    rect.height < 0
+  )
+    return null;
+  return clampPickerRect(
+    { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+    viewport,
+  );
+}
+
 /** `pins-status`: which pins the page could find. */
 export function sanitizePickerPinsStatus(
   value: unknown,

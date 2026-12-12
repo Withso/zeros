@@ -9,6 +9,9 @@ export interface PanelHeaderProps extends React.HTMLAttributes<HTMLElement> {
   /** The bottom border1 rule. Off where the row's own fill and the row below
    * already separate them (the workspace header above the chat strips). */
   divider?: boolean;
+  /** A mode the row is in: `accent` (Annotate: accent-bg with accent-on-bg words,
+   * an accent rule under it), `muted` (the page has the pointer for now). */
+  tone?: "default" | "accent" | "muted";
 }
 
 const HEADER_CLASSES = {
@@ -16,6 +19,11 @@ const HEADER_CLASSES = {
   panel: "flex h-10 shrink-0 items-center gap-2 pr-1.5 pl-3",
 } as const;
 const HEADER_DIVIDER_CLS = "border-border1 border-b";
+const HEADER_TONE_CLASSES = {
+  default: "",
+  accent: "bg-accent-bg text-accent-on-bg border-accent/40",
+  muted: "bg-bg2 text-fg2 border-border2",
+} as const;
 
 /** Window chrome and panel headings are both 40px (P7), so every column's
  * header lines up: text starts 12px in, and a trailing 28px icon button ends
@@ -24,12 +32,17 @@ const HEADER_DIVIDER_CLS = "border-border1 border-b";
  * Legacy geometry overrides in className (window h-9 or gap-2) are
  * `@deprecated`: preserves a pre-existing recipe; unify during the UI iteration. */
 const PanelHeader = React.forwardRef<HTMLElement, PanelHeaderProps>(
-  ({ as = "div", size, divider = true, className, ...props }, ref) => (
+  ({ as = "div", size, divider = true, tone = "default", className, ...props }, ref) => (
     <IconButtonSizeContext.Provider value="standard">
       {React.createElement(as, {
         ...props,
         ref,
-        className: cn(HEADER_CLASSES[size], divider && HEADER_DIVIDER_CLS, className),
+        className: cn(
+          HEADER_CLASSES[size],
+          divider && HEADER_DIVIDER_CLS,
+          HEADER_TONE_CLASSES[tone],
+          className,
+        ),
       })}
     </IconButtonSizeContext.Provider>
   ),

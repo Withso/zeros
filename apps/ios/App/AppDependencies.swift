@@ -11,8 +11,18 @@ nonisolated struct OrganizationKey: Codable, Hashable, Sendable {
     }
 }
 
+/// A list Home opens: a status like the Mac sidebar's groups, one repository, or the archived workspaces.
+nonisolated enum HomeList: Hashable, Codable {
+    case status(WorkspaceSmartList)
+    case repository(String)
+    case archived
+}
+
 nonisolated enum Route: Hashable, Codable {
+    #if DEBUG
     case newWorkspace(OrganizationKey)
+    #endif
+    case list(OrganizationKey, HomeList)
     case workspace(ChatCacheKey.Workspace)
     case chat(ChatCacheKey)
 }
@@ -195,8 +205,12 @@ final class OrganizationStores {
     func authorizes(_ route: Route) -> Bool {
         guard valid else { return false }
         switch route {
+        #if DEBUG
         case .newWorkspace(let owner): return owner == key
-        case .workspace(let workspace): return key.workspace(workspace.workspaceID) == workspace
+        #endif
+        case .list(let owner, _): return owner == key
+        case .workspace(let workspace):
+            return key.workspace(workspace.workspaceID) == workspace && !workspaces.isRevoked(workspace.workspaceID)
         case .chat(let chat): return workspaces.session(chat) != nil
         }
     }
@@ -205,5 +219,30 @@ final class OrganizationStores {
         valid = false
         workspaces.invalidate()
         chats.invalidate()
+    }
+
+    /// Account-stream notices for this organization. Each names only what changed; reads stay with the stores.
+    func apply(_ effect: AccountStreamEffect, visibleChat: ChatStore?) {
+        guard valid else { return }
+        switch effect {
+        case let .messages(target, chatID, revision):
+            guard target.organizationId == key.organizationID.lowercased(),
+                  let workspaceID = workspaces.workspaceID(matching: target.workspaceId),
+                  let chat = chats.existing(ChatCacheKey(workspace: key.workspace(workspaceID), chatID: chatID)) else { return }
+            Task { await chat.noticed(revision: revision) }
+        case .live(let snapshot):
+            workspaces.setLive(snapshot)
+        case .removed(let workspaceID):
+            guard let id = workspaces.workspaceID(matching: workspaceID) else {
+                workspaces.revoke(workspaceID)
+                return
+            }
+            workspaces.revoke(id)
+            chats.invalidate(workspace: key.workspace(id))
+        case .resynced:
+            if let visibleChat { Task { await visibleChat.open() } }
+        case .receipt, .send, .renew, .followAt:
+            break
+        }
     }
 }

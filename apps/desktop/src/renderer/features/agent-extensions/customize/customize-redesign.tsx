@@ -75,7 +75,12 @@ import {
   moveCloudServerToLocal,
   moveLocalServerToCloud,
   prepareLocalConnectionSave,
+  repositoryViewRows,
   restoreLocalServer,
+  rowOrigin,
+  setMemberUse,
+  setRepositoryAccount,
+  setServerUsedIn,
   useCloudMcpSource,
   useCloudRepositories,
   useLocalExtraRows,
@@ -166,11 +171,14 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const githubPlacement: GithubPlacement = placementChoice ? decodeGithubPlacement(rawPlacement) : "local";
 
   const mcpActive = surfaceActive && category === "mcp";
+  const [opened, setOpened] = useState<Opened | null>(null);
   const cloud = useCloudMcpSource({ organizationId: signedIn ? cloudOrganization?.id ?? null : null, githubPlacement, active: mcpActive, editable: online });
   const offline = !online || (!!cloud.error && !!cloud.data);
   const [warmRepos, setWarmRepos] = useState(false);
   const rawGithub = typeof raw === "string" && raw.startsWith("gh:");
-  const repositories = useCloudRepositories(cloud.repositoryKey, mcpActive && (warmRepos || rawGithub));
+  // An open organization server lists its Used in repositories.
+  const usedInOpen = opened?.kind === "server" && cloud.rows.some((row) => row.key === opened.key && row.owner === "organization" && !row.repository);
+  const repositories = useCloudRepositories(cloud.repositoryKey, mcpActive && (warmRepos || rawGithub || usedInOpen));
   const githubRepos = useMemo(() => repositories.data ? new Set(repositories.data.map((row) => row.value.toLowerCase())) : null, [repositories.data]);
   const localRepoIds = useMemo(() => new Set(projects.map((project) => project.id)), [projects]);
   const sawProjects = useRef(allProjects.length > 0);
@@ -181,7 +189,6 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     localRepoIds, localReposConfirmed: sawProjects.current, githubRepos: cloud.repositoryKey ? githubRepos : null,
   });
 
-  const [opened, setOpened] = useState<Opened | null>(null);
   const rememberOwner = useCallback(() => {
     const remembered = rememberViewOwner(getSetting<unknown>(CUSTOMIZE_VIEW_OWNERS_KEY, []), viewOwner);
     setSetting(CUSTOMIZE_VIEW_OWNERS_KEY, remembered.owners);
@@ -236,9 +243,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       { title: "Found in other tools", rows: extras.found },
     ] };
     if (view === "user" || view === "org") return { own: cloudRows.filter((row) => row.views.includes(view)), groups: [] };
-    if (githubRepo) return { own: cloudRows.filter((row) => row.repository?.toLowerCase() === githubRepo.toLowerCase()), groups: [
-      { title: "Also here", rows: cloudRows.filter((row) => !row.repository) },
-    ] };
+    if (githubRepo) {
+      const rows = repositoryViewRows(githubRepo, cloudRows, local.rows);
+      return { own: rows.own, groups: [{ title: "From your views", rows: rows.also }] };
+    }
     return { own: repoProject ? repoLocal.rows : [], groups: [{ title: "Also here", rows: local.rows }] };
   }, [view, local.rows, extras.inherited, extras.found, cloudRows, githubRepo, repoProject, repoLocal.rows]);
   const attentionRows = lists.own.filter((row) => row.needsAttention);
@@ -287,7 +295,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   }, [vanished, surfaceActive]);
   const skillDrawerOpen = category === "skills" && skills.drawer !== null;
   const drawerOpen = (!!openRow || addOpen) && category === "mcp" || skillDrawerOpen;
-  const openAdd = () => { lastOpenKey.current = null; setOpened({ kind: "add", owner: (cloudView ? cloud.key : localOwner) ?? "", view }); };
+  // Adding in a repository view: Myself, or the organization for those who share (D44).
+  const [addOwner, setAddOwner] = useState<"organization" | "user">("user");
+  const openAdd = () => { lastOpenKey.current = null; setAddOwner("user"); setOpened({ kind: "add", owner: (cloudView ? cloud.key : localOwner) ?? "", view }); };
   const covered = drawerOpen && mode === "full";
 
   // ── Sign-in, one at a time ──
@@ -391,6 +401,20 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     } });
     toast.success("MCP server saved");
   }, "Couldn’t save this MCP server.");
+  // Organization servers: the person's own Use (D5), Used in (D45) and, in a
+  // repository view, the account that repository signs in with (D21, D22).
+  const changeUse = (row: McpRow, use: boolean) => void run(async () => {
+    if (!cloud.key) throw new Error("Sign in to change this server.");
+    await setMemberUse(cloud.key, row, use);
+  }, "Couldn’t update this MCP server.");
+  const changeUsedIn = (row: McpRow, repository: string, used: boolean) => void run(async () => {
+    if (!cloud.repositoryKey) throw new Error("Sign in to change this server.");
+    await setServerUsedIn(cloud.repositoryKey, row, repository, used);
+  }, "Couldn’t update where this MCP server is used.");
+  const changeRepositoryAccount = (row: McpRow, accountId: string) => void run(async () => {
+    if (!cloud.repositoryKey || !githubRepo) throw new Error("Sign in to change this server.");
+    await setRepositoryAccount(cloud.repositoryKey, row, githubRepo, accountId);
+  }, "Couldn’t change the account for this repository.");
   const addToMine = (row: McpRow) => void run(async () => {
     if (!local.bridge) throw new Error("Connect to the local engine to add this server.");
     const entry = row.storage === "found" ? foundServerEntry(row) : { server: row.server, secrets: undefined };
@@ -401,8 +425,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   }, "Couldn’t add this MCP server.");
 
   // ── Add (into the current view's storage) ──
+  const addTargetOwner = view === "org" ? "organization" : githubRepo && canAdmin ? addOwner : "user";
   const addTargetRows = cloudView
-    ? cloudRows.filter((row) => (view === "org" ? row.owner === "organization" : row.owner === "user") && (row.repository ?? null) === (githubRepo ?? null))
+    ? cloudRows.filter((row) => row.owner === addTargetOwner && (row.repository ?? null) === (githubRepo ?? null))
     : view === "local" ? local.rows : repoLocal.rows;
   const addressEntries = useMemo((): McpAddressEntry[] => [
     ...local.rows.map((row) => ({ view: "local" as const, viewLabel: "This computer", server: row.server })),
@@ -416,7 +441,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(addTargetRows), persist: async (server, secrets) => {
       if (cloudView) {
         if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to add a server here.");
-        await writeCloudServer(githubRepo ? cloud.repositoryKey : cloud.key, { row: null, owner: view === "org" ? "organization" : "user", repository: githubRepo, config: server, secrets });
+        await writeCloudServer(githubRepo ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: githubRepo, config: server, secrets });
         cloud.refresh();
         return;
       }
@@ -578,6 +603,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const renderRow = (row: McpRow) => {
     const name = asString(row.server.name) || "(unnamed)";
     const selected = !!openRow && openRow.key === row.key;
+    const origin = githubRepo && row.storage !== "found" && row.storage !== "inherited" ? `${rowOrigin(row, organizationName)} · ` : "";
     return (
       <div key={row.key} className="flex items-center">
         <ListRow
@@ -597,7 +623,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-fg1 truncate text-xs leading-4.5 font-medium">{name}</span>
             <span className={cn("truncate text-3xxs leading-4", TONE_TEXT[row.tone])}>
-              {signIn.signingIn === row.key ? "Waiting for the browser…" : row.storage === "found" ? row.source : statusLine(row)}
+              {signIn.signingIn === row.key ? "Waiting for the browser…" : row.storage === "found" ? row.source : `${origin}${statusLine(row)}`}
             </span>
           </span>
         </ListRow>
@@ -764,6 +790,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             tools={openRow.tools ?? lastCheck?.tools}
             checking={checking === openRow.key}
             placement={thisComputerOnly(openRow, placementContext)}
+            repository={githubRepo}
+            repositories={{ data: repositories.data, error: repositories.error?.message ?? null }}
             actions={{
               onToggle: (enabled) => toggle(openRow, enabled),
               onToolChange: (tool, allow) => setTool(openRow, tool, allow),
@@ -784,6 +812,11 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               ...(localCheckable ? { onCheck: () => void checkLocal(openRow) } : {}),
               ...(openRow.storage === "found" || openRow.storage === "inherited" ? { onAddToMine: () => addToMine(openRow) } : {}),
               onMove: (toThisComputer) => move(openRow, toThisComputer),
+              ...(openRow.storage === "cloud" && openRow.owner === "organization" ? {
+                onUse: (use: boolean) => changeUse(openRow, use),
+                onUsedIn: (repository: string, used: boolean) => changeUsedIn(openRow, repository, used),
+              } : {}),
+              ...(openRow.storage === "cloud" && githubRepo ? { onRepositoryAccount: (accountId: string) => changeRepositoryAccount(openRow, accountId) } : {}),
             }}
           />
         ) : addOpen ? (
@@ -791,6 +824,11 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             key={`${view}:${opened?.owner ?? ""}`}
             targetLabel={currentLabel}
             takenNames={takenNamesFor(addTargetRows)}
+            {...(githubRepo && canAdmin && organizationName ? {
+              owner: addOwner,
+              owners: [{ value: "user" as const, label: "Myself" }, { value: "organization" as const, label: organizationName }],
+              onOwnerChange: setAddOwner,
+            } : {})}
             canImport={view === "local"}
             onImport={() => setImporting(true)}
             findDuplicate={(server) => findDuplicateAddress(server, addressEntries, view)}

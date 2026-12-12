@@ -37,6 +37,8 @@
 //   browser-frame-navigated { frameName, url, title, loading, inPage?, cancelled?, cancelledUrl? }
 //   browser-frame-favicon { frameName, pageUrl, faviconDataUrl }
 //   browser-frame-load-failed { frameName, url, errorCode } (net error behind a failed Browser iframe load)
+//   browser-frame-sign-in { origin } (a Browser iframe's site asked for HTTP sign-in)
+//   browser-session-notice { browserSessionId, workspaceId, conversationId, notice } (download, popup, dialog, sign-in, approval timeout)
 // ──────────────────────────────────────────────────────────
 
 import type { BrowserWindow } from "electron";

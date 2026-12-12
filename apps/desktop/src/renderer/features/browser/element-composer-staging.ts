@@ -9,7 +9,7 @@ import type { SelectedElement } from "./use-iframe-webview";
 
 /** Format one element as the multi-line block an agent can turn into concrete
  * diffs: identity, selector, URL, shadow-DOM note and computed styles. */
-function elementBlock(el: SelectedElement, fallbackUrl: string): string {
+export function elementBlock(el: SelectedElement, fallbackUrl: string): string {
   const styleLines = el.styles
     ? Object.entries(el.styles)
         .filter(([, v]) => v && v !== "auto" && v !== "normal" && v !== "none")

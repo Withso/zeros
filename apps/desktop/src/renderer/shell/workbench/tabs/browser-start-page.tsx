@@ -18,6 +18,8 @@ import {
 } from "../../../features/browser/local-dev-servers";
 import { useBrowserOriginFavicon } from "../../../features/browser/browser-tab-favicon-store";
 import { BrowserBottomCard, BrowserBottomCardLayer } from "../../../features/browser/browser-bottom-card";
+import { useBrowserTabNoticeHost } from "../../../features/browser/browser-frame-notices";
+import { useBrowserNotice } from "../../../features/browser/browser-notice-store";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { useWorkspaceStore } from "../../../state/store";
 import { workbenchScopeKey } from "../../../state/workspace-store";
@@ -154,11 +156,14 @@ function StartPageColumn({
   intro,
   children,
   footer,
+  cardRoom = false,
   focus,
 }: {
   intro: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
+  /** The tab's card stack shows a card over the column. */
+  cardRoom?: boolean;
   /** Watches focus across the column and its bottom card. */
   focus?: StartPageFocusHandlers;
 }) {
@@ -169,7 +174,7 @@ function StartPageColumn({
           {intro}
           {children}
           {/* Room to scroll the last row clear of the bottom card. */}
-          {footer ? <div aria-hidden className="h-16 shrink-0" /> : null}
+          {footer || cardRoom ? <div aria-hidden className="h-16 shrink-0" /> : null}
         </div>
       </div>
       {footer ? <BrowserBottomCardLayer>{footer}</BrowserBottomCardLayer> : null}
@@ -368,6 +373,9 @@ function SkeletonRows() {
   );
 }
 
+const CHECK_FAILED_TITLE = "Couldn’t check for local servers";
+const CHECK_FAILED_DESCRIPTION = "Zeros will keep checking every few seconds.";
+
 function LocalServers({ scope, active, onOpen, agent }: BrowserStartPageProps) {
   const {
     available,
@@ -399,6 +407,23 @@ function LocalServers({ scope, active, onOpen, agent }: BrowserStartPageProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const keepFocus = useKeepStartPageFocus(listRef);
   const intro = <StartPageIntro agent={agent} />;
+  const error = available && state.error && state.error !== dismissedError ? state.error : null;
+  // In a Browser tab the failure joins the tab's card stack; elsewhere the
+  // page shows its own card.
+  const noticeHost = useBrowserTabNoticeHost();
+  useBrowserNotice(
+    noticeHost,
+    error
+      ? {
+          id: "local-servers-check",
+          tone: "error",
+          title: CHECK_FAILED_TITLE,
+          description: CHECK_FAILED_DESCRIPTION,
+          actions: [{ label: "Try again", onClick: retry, loading: retrying }],
+          onClose: () => setDismissedError(error),
+        }
+      : null,
+  );
 
   if (!available) {
     return (
@@ -412,7 +437,6 @@ function LocalServers({ scope, active, onOpen, agent }: BrowserStartPageProps) {
   }
 
   const root = state.probe?.root ?? scope;
-  const error = state.error && state.error !== dismissedError ? state.error : null;
   const running = list.running.filter((row) => row.status === "online").length;
   const rows = (items: LocalDevServerRow[], dim?: boolean) => (
     <ul className={CARD}>
@@ -445,12 +469,13 @@ function LocalServers({ scope, active, onOpen, agent }: BrowserStartPageProps) {
     <StartPageColumn
       intro={intro}
       focus={keepFocus}
+      cardRoom={Boolean(error && noticeHost)}
       footer={
-        error ? (
+        error && !noticeHost ? (
           <BrowserBottomCard
             tone="error"
-            title="Couldn’t check for local servers"
-            description="Zeros will keep checking every few seconds."
+            title={CHECK_FAILED_TITLE}
+            description={CHECK_FAILED_DESCRIPTION}
             actions={[{ label: "Try again", onClick: retry, loading: retrying }]}
             onClose={() => setDismissedError(state.error)}
           />

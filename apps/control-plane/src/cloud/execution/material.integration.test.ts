@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSystemTx } from "../../db.js";
+import { McpOAuth } from "../../mcp/oauth.js";
 import { McpStore } from "../../mcp/store.js";
 import { pinCloudEnvironment } from "../environment-store.js";
 import { CloudExecutionLogins } from "./logins.js";
@@ -173,6 +174,60 @@ database("execution material ownership and pins", () => {
     expect(await delivered(f.viewer)).toEqual(["elsewhere", "kept"]);
     // The viewer's turn-off is theirs alone.
     expect(await delivered(f.creator)).toEqual(["elsewhere", "kept", "off"]);
+  });
+
+  describe("a choice made during a turn applies from the next turn (D71)", () => {
+    const service = (name: string) => ({ name, transport: "http" as const, url: `https://${name}.example.test/mcp`, auth: "oauth" as const });
+    const setup = async () => {
+      const mcp = new McpStore(pool, f.keys, async () => [{ repository: "example/project", repositoryId: "42" }]);
+      const shared = async (name: string) => (await mcp.put(f.organizationId, f.creator.id, randomUUID(), { kind: "mcp", owner: "organization", repository: null,
+        expectedRevision: null, config: service(name) })).id;
+      const off = await shared("off"), excluded = await shared("excluded");
+      // Sign-in itself is the OAuth suites' concern; this checks which servers a turn may sign in to.
+      vi.spyOn(McpOAuth.prototype, "authorization").mockResolvedValue({ headers: { Authorization: "Bearer fixture-access" } });
+      await ready();
+      return { mcp, off, excluded };
+    };
+    const started = async (chatId: string) => {
+      const active = await f.dispatch(f.prompt(randomUUID(), { chatId }), f.viewer), response = await f.worker("turn-lease", active.lease);
+      expect(response.status).toBe(200);
+      return { contextId: active.begun.contextId, servers: ((await response.json()).mcpServers as { name: string }[]).map(server => server.name).sort() };
+    };
+    const authorize = (contextId: string, id: string) => f.worker(`mcp/${id}/authorization`, { contextId, force: true });
+    const state = async (id: string) => (await pool.query("SELECT state FROM cloud_v2_execution_contexts WHERE id=$1", [id])).rows[0].state;
+
+    it("keeps a running turn's server through its member's turn-off and the admin's Used in, and leaves it out of the next turn", async () => {
+      const { mcp, off, excluded } = await setup();
+      const running = await started("running");
+      expect(running.servers).toEqual(["excluded", "off"]);
+      for (const id of [off, excluded]) expect((await authorize(running.contextId, id)).status).toBe(200);
+      await mcp.setUse(f.organizationId, f.viewer.id, off, { use: false });
+      await mcp.setUsedIn(f.organizationId, f.creator.id, excluded, { repository: "example/project", used: false });
+      for (const id of [off, excluded]) {
+        const response = await authorize(running.contextId, id);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ headers: { Authorization: "Bearer fixture-access" } });
+      }
+      expect(await state(running.contextId)).toBe("active");
+      const next = await started("next");
+      expect(next.servers).toEqual([]);
+      for (const id of [off, excluded]) expect((await authorize(next.contextId, id)).status).toBe(409);
+    });
+
+    it("still ends a running turn at once when an admin turns the server off for everyone or deletes it", async () => {
+      const { mcp, off, excluded } = await setup();
+      const running = await started("running");
+      const row = await mcp.get(f.organizationId, f.creator.id, off);
+      await mcp.put(f.organizationId, f.creator.id, off, { kind: "mcp", owner: "organization", repository: null, expectedRevision: row.revision,
+        config: { ...service("off"), enabled: false } });
+      expect(await state(running.contextId)).toBe("revoked");
+      expect((await authorize(running.contextId, off)).status).not.toBe(200);
+      const again = await started("again");
+      expect(again.servers).toEqual(["excluded"]);
+      await mcp.remove(f.organizationId, f.creator.id, excluded, 1);
+      expect(await state(again.contextId)).toBe("revoked");
+      expect((await authorize(again.contextId, excluded)).status).not.toBe(200);
+    });
   });
 
   it("applies the creator's turn-off and the repository's exclusions to a creator workspace's servers", async () => {

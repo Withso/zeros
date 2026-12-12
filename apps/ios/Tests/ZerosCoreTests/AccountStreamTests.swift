@@ -1,0 +1,162 @@
+import Foundation
+import Testing
+@testable import ZerosCore
+
+struct AccountStreamTests {
+    private let org = "22222222-2222-4222-8222-222222222222"
+    private let one = "44444444-4444-4444-8444-444444444444"
+    private let two = "66666666-6666-4666-8666-666666666666"
+    private let start = Date(timeIntervalSince1970: 1_000)
+
+    private func frame(_ json: String) throws -> AccountStreamServerFrame {
+        try AccountStreamServerFrame.parse(Data(json.utf8))
+    }
+
+    private func sent(_ effects: [AccountStreamEffect]) throws -> [[String: CloudJSONValue]] {
+        try effects.compactMap {
+            guard case .send(let text) = $0 else { return nil }
+            return try JSONDecoder().decode([String: CloudJSONValue].self, from: Data(text.utf8))
+        }
+    }
+
+    private func readyFollower(features: String = #"["live-v1"]"#) throws -> (AccountStreamFollower, [AccountStreamEffect]) {
+        var follower = AccountStreamFollower()
+        #expect(follower.follow([AccountStreamTarget(organizationId: org, workspaceId: one)], now: start).isEmpty)
+        let effects = follower.receive(try frame(#"{"type":"ready","state":"live","features":\#(features)}"#), now: start)
+        return (follower, effects)
+    }
+
+    @Test func offeredURLMustBeTheAccountStreamOnAZerosTLSHost() {
+        #expect(AccountStreamContract.offered("wss://realtime-alpha.zeros.build/v2/cloud/account-stream") != nil)
+        #expect(AccountStreamContract.offered("ws://realtime-alpha.zeros.build/v2/cloud/account-stream") == nil)
+        #expect(AccountStreamContract.offered("wss://zeros.build.example.test/v2/cloud/account-stream") == nil)
+        #expect(AccountStreamContract.offered("wss://user:secret@realtime.zeros.build/v2/cloud/account-stream") == nil)
+        #expect(AccountStreamContract.offered("wss://realtime.zeros.build/v1/other") == nil)
+        #expect(AccountStreamContract.offered(nil) == nil)
+    }
+
+    @Test func securityReadyNamesTheOfferedAccountStreamOnlyWhenItIsSafe() {
+        var offered = SecurityEventParser()
+        for line in ["event: ready", #"data: {"cursor":3,"accountStreamUrl":"wss://realtime-alpha.zeros.build/v2/cloud/account-stream"}"#, ""] {
+            offered.consume(line)
+        }
+        #expect(offered.end.ready && offered.end.accountStream?.host == "realtime-alpha.zeros.build")
+        var foreign = SecurityEventParser()
+        for line in ["event: ready", #"data: {"cursor":3,"accountStreamUrl":"wss://example.test/v2/cloud/account-stream"}"#, ""] {
+            foreign.consume(line)
+        }
+        #expect(foreign.end.ready && foreign.end.accountStream == nil)
+    }
+
+    @Test func nothingIsAskedBeforeReadyAndLiveIsRequestedOnlyWhenOffered() throws {
+        let (_, effects) = try readyFollower()
+        let frames = try sent(effects)
+        #expect(frames == [["type": .string("subscribe"), "id": .string("s1"), "workspaces": .array([.string(one)]),
+                            "live": .bool(true)]])
+        let (_, plain) = try readyFollower(features: "[]")
+        #expect(try sent(plain).first?["live"] == nil)
+    }
+
+    @Test func pagedAnswerWaitsForTheLastPageThenForwardsRevisionsAndLiveStates() throws {
+        var (follower, _) = try readyFollower()
+        let first = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s1","more":true,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":true,
+             "receipts":true,"chats":[{"chatId":"a","revision":4,"queueRevision":2,"live":{"revision":7,"state":"working"}}]}]}
+            """#), now: start)
+        #expect(first.isEmpty)
+        let early = follower.receive(try frame(#"{"type":"live","workspaceId":"\#(one)","chatId":"b","revision":3,"state":"waiting"}"#),
+                                     now: start)
+        #expect(early.isEmpty)
+        let last = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s1","more":false,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":true,
+             "receipts":true,"chats":[{"chatId":"b","revision":0,"queueRevision":1},{"chatId":"c","revision":2,"queueRevision":null}]}]}
+            """#), now: start)
+        let target = AccountStreamTarget(organizationId: org, workspaceId: one)
+        #expect(last == [.messages(target, chatId: "a", revision: 4), .messages(target, chatId: "c", revision: 2),
+                         .live([one: ["a": .working, "b": .waiting]])])
+        let stale = follower.receive(try frame(#"{"type":"live","workspaceId":"\#(one)","chatId":"a","revision":6,"state":"idle"}"#),
+                                     now: start)
+        #expect(stale.isEmpty)
+        let idle = follower.receive(try frame(#"{"type":"live","workspaceId":"\#(one)","chatId":"a","revision":8,"state":"idle"}"#),
+                                    now: start)
+        #expect(idle == [.live([one: ["b": .waiting]])])
+    }
+
+    @Test func historyWithoutAGrantOrAnUnnamedChatListForwardsNoRevisions() throws {
+        var (follower, _) = try readyFollower()
+        let effects = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s1","more":false,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":false,
+             "receipts":true,"chats":[{"chatId":"a","revision":4,"queueRevision":2}]}]}
+            """#), now: start)
+        #expect(!effects.contains { if case .messages = $0 { true } else { false } })
+        var (other, _) = try readyFollower()
+        let unnamed = other.receive(try frame(#"""
+            {"type":"subscribed","id":"s1","more":false,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":true,
+             "receipts":true,"chats":null}]}
+            """#), now: start)
+        #expect(unnamed.isEmpty)
+    }
+
+    @Test func noticesForUnfollowedOrRefusedWorkspacesAreDropped() throws {
+        var (follower, _) = try readyFollower()
+        _ = follower.receive(try frame(#"{"type":"subscribed","id":"s1","more":false,"refused":["\#(one)"],"workspaces":[]}"#), now: start)
+        #expect(follower.receive(try frame(#"{"type":"messages","workspaceId":"\#(one)","chatId":"a","revision":9}"#), now: start).isEmpty)
+        #expect(follower.receive(try frame(#"{"type":"messages","workspaceId":"\#(two)","chatId":"a","revision":9}"#), now: start).isEmpty)
+    }
+
+    @Test func removalHidesTheWorkspaceAndStopsItsNotices() throws {
+        var (follower, _) = try readyFollower()
+        _ = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s1","more":false,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":true,
+             "receipts":true,"chats":[{"chatId":"a","revision":0,"queueRevision":0,"live":{"revision":1,"state":"working"}}]}]}
+            """#), now: start)
+        let removed = follower.receive(try frame(#"{"type":"removed","workspaceId":"\#(one.uppercased())"}"#), now: start)
+        #expect(removed == [.removed(workspaceId: one), .live([:])])
+        #expect(follower.receive(try frame(#"{"type":"messages","workspaceId":"\#(one)","chatId":"a","revision":9}"#), now: start).isEmpty)
+    }
+
+    @Test func pausedProvesNothingAndResyncAsksAgainAndReconcilesTheOpenChat() throws {
+        var (follower, _) = try readyFollower()
+        _ = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s1","more":false,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":true,
+             "receipts":true,"chats":[{"chatId":"a","revision":0,"queueRevision":0,"live":{"revision":1,"state":"working"}}]}]}
+            """#), now: start)
+        #expect(follower.receive(try frame(#"{"type":"state","state":"paused"}"#), now: start) == [.live([:])])
+        let resync = follower.receive(try frame(#"{"type":"state","state":"resync"}"#), now: start.addingTimeInterval(1))
+        #expect(resync.first == .resynced)
+        #expect(try sent(resync).map { $0["type"] } == [.string("subscribe")])
+    }
+
+    @Test func followChangesAreSpacedAndBatchedWithinTheRequestBudget() throws {
+        var (follower, _) = try readyFollower()
+        let many = (0..<600).map { AccountStreamTarget(organizationId: org, workspaceId: String(format: "00000000-0000-4000-8000-%012d", $0)) }
+        #expect(follower.follow(many, now: start.addingTimeInterval(1)) == [.followAt(start.addingTimeInterval(3))])
+        let effects = follower.resumeFollow(now: start.addingTimeInterval(3))
+        let frames = try sent(effects)
+        #expect(frames.map { $0["type"] } == [.string("unsubscribe"), .string("subscribe"), .string("subscribe")])
+        let counts = frames.compactMap { frame -> Int? in
+            if case .array(let ids) = frame["workspaces"] { return ids.count }
+            return nil
+        }
+        #expect(counts == [1, 256, 256])
+    }
+
+    @Test func expiringRenewsOnlyWhenOfferedAndOnlyWithAFreshToken() throws {
+        var (plain, _) = try readyFollower()
+        #expect(plain.receive(.expiring, now: start).isEmpty)
+        var (follower, _) = try readyFollower(features: #"["reauth-v1"]"#)
+        #expect(follower.receive(.expiring, now: start) == [.renew])
+        #expect(follower.receive(.expiring, now: start).isEmpty)
+        let renewal = try sent(follower.renew(token: "fresh", now: start))
+        #expect(renewal == [["type": .string("reauthenticate"), "id": .string("r2"), "token": .string("fresh")]])
+        _ = follower.receive(try frame(#"{"type":"reauthenticated","id":"r2","closesAt":5}"#), now: start)
+        #expect(follower.receive(.expiring, now: start) == [.renew])
+        #expect(follower.renew(token: nil, now: start).isEmpty)
+    }
+
+    @Test func unknownFramesAreIgnoredAndMalformedKnownFramesThrow() throws {
+        #expect(try frame(#"{"type":"topic.message","topic":"security","event":"x","data":{}}"#) == .ignored)
+        #expect(throws: (any Error).self) { try frame(#"{"type":"messages","workspaceId":"x"}"#) }
+        #expect(throws: (any Error).self) { try frame("not json") }
+    }
+}

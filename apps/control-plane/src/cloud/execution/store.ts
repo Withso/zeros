@@ -60,7 +60,9 @@ export type ExecutionDeps = {
     proxy: () => Promise<{ token: string; expiresAt: number }>): Promise<Config["agents"]>;
   /** `repository`: one of the workspace's repositories (workspace-repositories-v1); the first without one. */
   githubToken?(context: ExecutionContext, check: (tx?: Tx) => Promise<void>, purpose: "git" | "gh", failedTokenSha256?: string, repository?: string): Promise<{ token: string; expiresAt: number }>;
-  mcpAuthorization?(context: ExecutionContext, check: (tx?: Tx) => Promise<void>, id: string, force: boolean): Promise<{ headers: Record<string, string>; expiresAt?: number }>;
+  /** `startedWith`: the IDs of the servers the turn's material delivered. */
+  mcpAuthorization?(context: ExecutionContext, check: (tx?: Tx) => Promise<void>, id: string, force: boolean,
+    startedWith: ReadonlySet<string>): Promise<{ headers: Record<string, string>; expiresAt?: number }>;
 };
 type PromptRow = { user_message_id: string; chat_id: string; creator_user_id: string; sequence: string; epoch: string; access_epoch: string;
   state: CloudV2PromptState; cancel_requested: boolean; payload: CloudV2Prompt | null; delivery_id: string; dispatch_id: string | null;
@@ -162,7 +164,8 @@ export class CloudExecutionContexts {
     if (senderEnded(context)) throw new HttpError(403, "mcp_access_denied", "The person who sent this message no longer has access");
     const material = context.material ? openExecution(context.material, envelopeBinding(context), this.deps.keys) as { mcpServers?: RuntimeMcpServer[] } : null;
     if (!material?.mcpServers?.some(server => server.id === id) || !this.deps.mcpAuthorization) throw actorChanged();
-    try { const result = await this.deps.mcpAuthorization(context, check, id, force); await check(); return result; }
+    const startedWith = new Set(material.mcpServers.map(server => server.id));
+    try { const result = await this.deps.mcpAuthorization(context, check, id, force, startedWith); await check(); return result; }
     catch (error) { await check(); throw error; }
   }
 

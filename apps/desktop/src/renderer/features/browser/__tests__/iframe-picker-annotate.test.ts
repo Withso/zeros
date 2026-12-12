@@ -622,6 +622,38 @@ describe("Annotate parent controls", () => {
   });
 });
 
+describe("Annotate shortcut and pin anchors", () => {
+  // D13: ⇧⌘D typed into a page field stays with the field, active or not.
+  it("leaves ⇧⌘D to a focused page text field and to an input method", async () => {
+    const chord = { key: "D", code: "KeyD", metaKey: true, shiftKey: true };
+    const input = $("input") as HTMLInputElement;
+    input.focus();
+    expect(key("keydown", "D", chord, input).defaultPrevented).toBe(false);
+    input.blur();
+    expect(key("keydown", "D", { ...chord, isComposing: true }).defaultPrevented).toBe(false);
+    expect(sent("toggle-request")).toHaveLength(0);
+    fromParent("deactivate");
+    input.focus();
+    expect(key("keydown", "D", chord, input).defaultPrevented).toBe(false);
+    input.blur();
+    expect(key("keydown", "D", chord).defaultPrevented).toBe(true);
+    expect(sent("toggle-request")).toHaveLength(1);
+  });
+
+  it("names where a hovered or clicked pin sits", async () => {
+    fromParent("set-pins", {
+      pins: [{ id: "n1", number: 1, targets: [{ selector: "form#login", tag: "form", text: "" }] }],
+    });
+    await flush();
+    const [pin] = visibleLayers("6");
+    setRect(pin, 25, 85, 20, 20);
+    pin.dispatchEvent(new MouseEvent("mouseenter"));
+    expect(lastSent("pin-hover")).toMatchObject({ id: "n1", rect: { x: 25, y: 85, width: 20, height: 20 } });
+    pin.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(lastSent("pin-click")).toMatchObject({ id: "n1", rect: { x: 25, y: 85, width: 20, height: 20 } });
+  });
+});
+
 describe("Annotate on hostile or busy pages", () => {
   it("leaves Escape to a focused page text field and to an input method", async () => {
     click($("button"));

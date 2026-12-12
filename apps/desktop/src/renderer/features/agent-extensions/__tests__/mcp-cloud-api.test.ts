@@ -24,7 +24,19 @@ vi.mock("../../../platform/cloud-github-connection", () => ({
   readSelectedCloudRepositories: mocks.cloudRepositories,
 }));
 
-import { cloudMcpKey, cloudMcpAuthStatus, probeCloudMcp, readCloudMcp, readCloudMcpRepositories, startCloudMcpAuth, type CloudMcpExtension } from "../mcp-cloud-api";
+import {
+  cloudMcpAuthStatus,
+  cloudMcpCache,
+  cloudMcpKey,
+  probeCloudMcp,
+  readCloudMcp,
+  readCloudMcpRepositories,
+  setCloudMcpAccountRepository,
+  setCloudMcpUse,
+  setCloudMcpUsedIn,
+  startCloudMcpAuth,
+  type CloudMcpExtension,
+} from "../mcp-cloud-api";
 
 const organization = "11111111-1111-4111-8111-111111111111";
 const installation = (id: string, connected = true, suspendedAt: string | null = null) => ({ id, connected, suspendedAt });
@@ -163,14 +175,61 @@ describe("MCP organization project admission", () => {
 });
 
 describe("MCP list compatibility", () => {
-  it("reads a list whose servers also carry accounts, which this release ignores", async () => {
-    mocks.account = "account-a"; mocks.generation = 1;
-    const server = { id: organization, kind: "mcp", owner: "organization", repository: null, revision: 1,
-      config: { name: "service", transport: "http", url: "https://mcp.example.test/mcp", auth: "oauth" },
-      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-12-10T00:00:00.000Z",
-      oauth: { status: "connected" } };
-    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ extensions: [{ ...server,
-      accounts: [{ id: "22222222-2222-4222-8222-222222222222", label: null, identity: null, isDefault: true, status: "connected" }] }] }));
+  const server = { id: organization, kind: "mcp", owner: "organization", repository: null, revision: 1,
+    config: { name: "service", transport: "http", url: "https://mcp.example.test/mcp", auth: "oauth" },
+    secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-12-10T00:00:00.000Z",
+    oauth: { status: "connected" } };
+  beforeEach(() => { vi.clearAllMocks(); mocks.account = "account-a"; mocks.generation = 1; });
+  it("reads the accounts and member choices a server carries", async () => {
+    const choices = {
+      accounts: [{ id: "22222222-2222-4222-8222-222222222222", label: null, identity: null, isDefault: true, status: "connected" }],
+      use: false, usedIn: { excluded: ["acme/old"] }, accountRepositories: [{ repository: "acme/app", accountId: "22222222-2222-4222-8222-222222222222" }],
+    };
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ extensions: [{ ...server, ...choices }] }));
+    await expect(readCloudMcp(cloudMcpKey(organization))).resolves.toEqual([{ ...server, ...choices }]);
+  });
+  it("reads a list from a control plane without them", async () => {
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ extensions: [server] }));
     await expect(readCloudMcp(cloudMcpKey(organization))).resolves.toEqual([server]);
+  });
+});
+
+describe("MCP member choices", () => {
+  const server = "33333333-3333-4333-8333-333333333333";
+  const account = "22222222-2222-4222-8222-222222222222";
+  const listed = (extra: Partial<CloudMcpExtension> = {}): CloudMcpExtension => ({ id: server, kind: "mcp", owner: "organization", repository: null, revision: 1,
+    config: { name: "service" }, secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: false, updatedAt: "2026-12-10T00:00:00.000Z", ...extra });
+  const saved = { use: false, usedIn: { excluded: ["acme/app"] }, accountRepositories: [] };
+  beforeEach(() => {
+    vi.clearAllMocks(); mocks.account = "account-a"; mocks.generation = 1;
+    cloudMcpCache.clear();
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse(saved));
+  });
+  it("puts each choice on its route, with the GitHub placement only where a repository is admitted", async () => {
+    await setCloudMcpUse(cloudMcpKey(organization, "cloud"), server, false);
+    await setCloudMcpUsedIn(cloudMcpKey(organization, "cloud"), server, "acme/app", false);
+    await setCloudMcpAccountRepository(cloudMcpKey(organization), server, "acme/app", null);
+    await setCloudMcpAccountRepository(cloudMcpKey(organization), server, "acme/app", account);
+    const base = `/v1/organizations/${organization}/extensions/${server}/mcp`;
+    expect(mocks.request.mock.calls.map(([path, , input]) => [path, (input as { method: string }).method, (input as { body: unknown }).body])).toEqual([
+      [`${base}/use`, "PUT", { use: false }],
+      [`${base}/used-in?githubPlacement=cloud`, "PUT", { repository: "acme/app", used: false }],
+      [`${base}/account-repositories`, "PUT", { repository: "acme/app", accountId: null }],
+      [`${base}/account-repositories`, "PUT", { repository: "acme/app", accountId: account }],
+    ]);
+  });
+  it("gives the listed server the saved choices without another read", async () => {
+    const key = cloudMcpKey(organization);
+    cloudMcpCache.setData(key, [listed({ use: true, usedIn: { excluded: [] }, accountRepositories: [] })]);
+    await setCloudMcpUsedIn(cloudMcpKey(organization, "cloud"), server, "acme/app", false);
+    expect(cloudMcpCache.getSnapshot(key).data).toEqual([listed(saved)]);
+  });
+  it("drops a reply for another account", async () => {
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => { mocks.generation += 2; return schema.parse(saved); });
+    await expect(setCloudMcpUse(cloudMcpKey(organization), server, false)).rejects.toThrow("account changed");
+  });
+  it("refuses a malformed reply", async () => {
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ use: "off" }));
+    await expect(setCloudMcpUse(cloudMcpKey(organization), server, false)).rejects.toThrow();
   });
 });

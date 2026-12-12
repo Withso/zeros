@@ -1,7 +1,7 @@
-// The server drawer: Use, the one account, Tools (Off / Allow where the
-// runtime enforces it, otherwise a list), the connection for servers you can
-// edit, Remove, and Metadata last. Changes save as you go; only the
-// connection fields wait for Save.
+// The server drawer: Use, the one account, Used in for organization servers,
+// Tools (Off / Allow where the runtime enforces it, otherwise a list), the
+// connection for servers you can edit, Remove, and Metadata last. Changes save
+// as you go; only the connection fields wait for Save.
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
@@ -12,11 +12,21 @@ import { Switch } from "../../../shared/ui/primitives/switch";
 import { Checkbox } from "../../../shared/ui/primitives/checkbox";
 import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/primitives/select";
+import { SkeletonLine } from "../../../shared/ui/primitives/skeleton";
 import { SideDrawerBody, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
 import { mcpDraftError } from "../mcp-form-save";
 import { asString, disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
-import { mcpServerMetadata, moveConfirmText, toolAccessEnforced, type ThisComputerOnly } from "./mcp-drawer-model";
+import {
+  mcpServerMetadata,
+  moveConfirmText,
+  repositoryAccountChoice,
+  toolAccessEnforced,
+  usedInChoices,
+  usedInSummary,
+  type ThisComputerOnly,
+} from "./mcp-drawer-model";
 import type { McpRow } from "./mcp-view-sources";
 
 const STATUS_TEXT: Record<McpRow["tone"], string> = {
@@ -33,7 +43,9 @@ const TOOL_OPTIONS = [
   { value: "allow", label: "Allow" },
 ] as const;
 
-export function statusLine(row: Pick<McpRow, "status" | "toolCount">): string {
+export function statusLine(row: Pick<McpRow, "status" | "toolCount" | "server" | "memberOff" | "notUsedHere">): string {
+  if (row.notUsedHere) return "Not used in this repository";
+  if (row.memberOff && isEnabled(row.server)) return "Off for you";
   return row.toolCount ? `${row.status.label} · ${row.toolCount} ${row.toolCount === 1 ? "tool" : "tools"}` : row.status.label;
 }
 
@@ -70,9 +82,21 @@ export interface McpServerDrawerActions {
   onAddToMine?: () => void;
   /** Move between This computer and Myself, after the inline confirm. */
   onMove?: (toThisComputer: boolean) => Promise<boolean>;
+  /** An organization server: the person's own Use switch (D5). */
+  onUse?: (use: boolean) => void;
+  /** An organization server: include or exclude one repository (D45). */
+  onUsedIn?: (repository: string, used: boolean) => void;
+  /** A repository view: the account this repository signs in with. */
+  onRepositoryAccount?: (accountId: string) => void;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, placement = null, actions }: {
+/** The organization's repositories for Used in; `data` is undefined until read. */
+export interface McpDrawerRepositories {
+  data: readonly { value: string; label: string }[] | undefined;
+  error: string | null;
+}
+
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, placement = null, repository = null, repositories, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -87,6 +111,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   tools?: readonly string[];
   /** The "This computer only" choice, where it applies (D18). */
   placement?: ThisComputerOnly | null;
+  /** The repository view the drawer opened from, if any. */
+  repository?: string | null;
+  repositories?: McpDrawerRepositories;
   actions: McpServerDrawerActions;
 }) {
   const name = asString(row.server.name) || "(unnamed)";
@@ -109,6 +136,18 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const [toolLimit, setToolLimit] = useState(TOOL_PAGE);
   const matchingTools = toolQuery.trim() ? toolList.filter((tool) => tool.toLowerCase().includes(toolQuery.trim().toLowerCase())) : toolList;
   const shownTools = matchingTools.slice(0, toolLimit);
+  // An organization server: each member's own Use (D5), and Used in (D45),
+  // which only those who can edit it change. Control planes before these
+  // choices send neither.
+  const shared = row.storage === "cloud" && row.owner === "organization";
+  const memberUse = shared && row.cloud?.use !== undefined && !!actions.onUse;
+  const usedIn = shared && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
+  const usedInEditable = editable && !!actions.onUsedIn;
+  const [repoQuery, setRepoQuery] = useState("");
+  const [repoLimit, setRepoLimit] = useState(TOOL_PAGE);
+  const repoChoices = useMemo(() => usedIn && repositories?.data ? usedInChoices(repositories.data, usedIn) : [], [usedIn, repositories?.data]);
+  const matchingRepos = repoQuery.trim() ? repoChoices.filter((choice) => choice.label.toLowerCase().includes(repoQuery.trim().toLowerCase())) : repoChoices;
+  const account = oauth && repository && row.storage === "cloud" ? repositoryAccountChoice(row.cloud, repository) : null;
   // The move waits for an inline confirm; null when none is open.
   const [confirmMove, setConfirmMove] = useState<boolean | null>(null);
   const [moving, setMoving] = useState(false);
@@ -167,6 +206,25 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               {actions.onAddToMine ? <Button variant="secondary" size="compact" disabled={busy} onClick={actions.onAddToMine}>Add to mine</Button> : null}
             </div>
           </Section>
+        ) : memberUse ? (
+          <Section title="Use">
+            <div className="flex items-center justify-between gap-4">
+              <label htmlFor={`use-${row.key}`} className="text-fg2 text-xs leading-4.5">
+                {row.memberOff ? "Off for you" : "On for your agents"}
+              </label>
+              <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled}
+                onCheckedChange={actions.onUse} />
+            </div>
+            {row.canEdit ? (
+              <div className="flex items-center justify-between gap-4">
+                <label htmlFor={`share-${row.key}`} className="text-fg2 text-xs leading-4.5">
+                  {enabled ? `On for everyone in ${organizationName ?? "your organization"}` : "Off for everyone"}
+                </label>
+                <Switch id={`share-${row.key}`} aria-label={`Share ${name} with everyone`} checked={enabled} disabled={!editable || busy || signingIn}
+                  onCheckedChange={actions.onToggle} />
+              </div>
+            ) : !enabled ? <p className="text-fg3 m-0 text-3xxs leading-4">An admin turned it off for everyone.</p> : null}
+          </Section>
         ) : (
           <Section title="Use">
             <div className="flex items-center justify-between gap-4">
@@ -215,6 +273,55 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                 {accountAction}
               </div>
             </div>
+            {account && repository ? (
+              <div className="flex items-center justify-between gap-4">
+                <label htmlFor={`account-${row.key}`} className="text-fg2 min-w-0 truncate text-xs leading-4.5">{`In ${repository}`}</label>
+                <Select value={account.selected} disabled={!!locked || busy || signingIn || !actions.onRepositoryAccount}
+                  onValueChange={(value) => { if (value !== account.selected) actions.onRepositoryAccount?.(value); }}>
+                  <SelectTrigger id={`account-${row.key}`} size="compact" aria-label={`Account in ${repository}`}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {account.accounts.map((option) => <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            ) : null}
+          </Section>
+        ) : null}
+
+        {usedIn ? (
+          <Section title="Used in">
+            <p className="text-fg3 m-0 text-3xxs leading-4">{usedInSummary(usedIn)}</p>
+            {repositories?.error && !repositories.data ? <MessageRow tone="error" role="alert" flush>{repositories.error}</MessageRow>
+              : !repositories?.data ? (
+                <div aria-busy="true" className="flex flex-col">
+                  {["46%", "34%"].map((width) => (
+                    <div key={width} aria-hidden className="flex h-8 items-center"><SkeletonLine style={{ width }} /></div>
+                  ))}
+                </div>
+              ) : (
+                <>
+                  {repoChoices.length >= TOOL_SEARCH_FROM ? (
+                    <Input aria-label="Search repositories" placeholder="Search repositories" value={repoQuery}
+                      onChange={(event) => { setRepoQuery(event.target.value); setRepoLimit(TOOL_PAGE); }}
+                      className="text-fg1 font-sans text-xs" spellCheck={false} />
+                  ) : null}
+                  <ul aria-label={`Use ${name} in`} className="m-0 flex list-none flex-col p-0">
+                    {matchingRepos.slice(0, repoLimit).map((choice) => (
+                      <li key={choice.repository} className="flex min-h-8 items-center">
+                        <Checkbox checked={choice.used} disabled={!usedInEditable || busy}
+                          onChange={() => actions.onUsedIn?.(choice.repository, !choice.used)} label={choice.label} />
+                      </li>
+                    ))}
+                    {repoChoices.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories yet.</li>
+                      : matchingRepos.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories match.</li> : null}
+                  </ul>
+                  {matchingRepos.length > repoLimit ? (
+                    <Button variant="ghost" size="compact" className="self-start" onClick={() => setRepoLimit((limit) => limit + TOOL_PAGE)}>
+                      {`Show ${Math.min(TOOL_PAGE, matchingRepos.length - repoLimit)} more`}
+                    </Button>
+                  ) : null}
+                </>
+              )}
           </Section>
         ) : null}
 

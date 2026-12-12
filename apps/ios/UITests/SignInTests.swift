@@ -5,26 +5,26 @@ final class SignInTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in", "-scripted-upgrade"]
         app.launch()
-        app.buttons["Sign in"].tap()
+        app.buttons["continue"].tap()
         XCTAssertTrue(app.staticTexts["Update required"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["Open TestFlight"].exists)
-        XCTAssertFalse(app.buttons["Sign in"].exists)
+        XCTAssertFalse(app.buttons["continue"].exists)
         app.buttons["Sign out"].tap()
-        XCTAssertTrue(app.buttons["Sign in"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["continue"].waitForExistence(timeout: 5))
     }
 
     @MainActor func testUnconfiguredBuildDoesNotOfferSignIn() {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.staticTexts["Sign-in isn't available in this build"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["Sign in"].exists)
+        XCTAssertFalse(app.buttons["continue"].exists)
     }
 
     @MainActor func testSignInOutcomesAndSignOutClearsBoundIdentity() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in"]
         app.launch()
-        let signIn = app.buttons["Sign in"]
+        let signIn = app.buttons["continue"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         signIn.tap()
         XCTAssertTrue(signIn.exists)
@@ -53,7 +53,7 @@ final class SignInTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in", "-scripted-client-disabled"]
         app.launch()
-        let signIn = app.buttons["Sign in"]
+        let signIn = app.buttons["continue"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         signIn.tap()
         XCTAssertTrue(app.staticTexts["Sign-in isn't available yet"].waitForExistence(timeout: 5))
