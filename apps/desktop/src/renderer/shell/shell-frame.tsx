@@ -1,12 +1,12 @@
 // ============================================
 // COMPONENT: ShellFrame
-// PURPOSE: The window's frame: a 38px title bar on the ground, the sidebar
+// PURPOSE: The window's frame: a 38pt title bar on the ground, the sidebar
 //          column, and the island panel that holds the page.
 // USED IN: MainShellBody (app-shell.tsx) and the app sidebar harness
 // ============================================
 //
 //   ┌──────────────────────────────────────────────────────┐
-//   │ ● ● ● [▯]          [←][→] │ (workspace tabs)          │  title bar, 38px, --nav-bg
+//   │ ● ● ● [▯]          [←][→] │ (workspace tabs)          │  title bar, 38pt, --nav-bg
 //   │ sidebar (or Settings nav) ┃ ╭──────────────────────╮  │
 //   │                           ┃ │ island panel          │  │  --bg1, --border1
 //   │                           ┃ ╰──────────────────────╯  │  6px inset right + bottom
@@ -127,7 +127,7 @@ export function ShellFrame({
         <div
           data-tauri-drag-region
           data-title-bar=""
-          className="flex h-[38px] shrink-0 items-center"
+          className="flex h-[var(--title-bar-height,38px)] shrink-0 items-center"
         >
           <div ref={setWindowControls} className="flex h-full shrink-0" data-window-controls-slot="" />
           {tabStrip}
