@@ -49,6 +49,7 @@ import type { CloudTeamSharing } from "./team-sharing/store.js";
 import { TEAM_SHARING_HEADER, TEAM_OWNERSHIP_HEADER, teamOwnershipRequired } from "./team-sharing/contract.js";
 import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "./workspace-display-name.js";
 import { createDevChatWriteProbeRoutes, type DevChatWriteProbe } from "./dev-chat-write-probe.js";
+import type { CloudAgentOptions } from "./agent-options.js";
 
 export type CloudGithubWorkspaceDocument = CloudV2Workspace & {
   checkoutPath?: string;
@@ -89,6 +90,8 @@ export type CloudV2RouteDeps = {
    * runs both and reports a disagreement to `promptGateMismatch`. */
   promptGate?: "shadow" | "on";
   promptGateMismatch?: (workspaceId: string, reason: string) => void;
+  /** The agents, models and permission modes a send to this workspace may name (agent-options.ts); database only. */
+  agentOptions?: (workspace: CloudV2Workspace) => Promise<CloudAgentOptions>;
   devChatWrites?: { lease: string; probe: DevChatWriteProbe };
   connectReady?: boolean;
   actingUserDefault?: boolean;
@@ -345,6 +348,17 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
         await deps.teamSharing?.requireOwnershipAfterHiddenRead(c.get("user"), { id: id.data });
       throw error;
     }
+  });
+
+  if (deps.agentOptions) app.get("/v1/cloud-v2/workspaces/:id/agent-options", async c => {
+    const id = uuid.safeParse(c.req.param("id"));
+    if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
+    c.header("Cache-Control", "no-store");
+    // Who may send may read: shared execution admits members; otherwise only the creator (the API's owned()).
+    const user = c.get("user"), execution = deps.execution;
+    const workspace = execution && await execution.active(id.data, undefined, user.id)
+      ? (await execution.workspace(id.data, user.id, user)).workspace : await deps.store.get(id.data, user.id);
+    return c.json(await deps.agentOptions!(workspace));
   });
 
   app.post("/v1/cloud-v2/workspaces/:id/rename", (c, next) => {

@@ -112,6 +112,7 @@ import { CloudExecutionAuthority } from "./execution/authority.js";
 import { AuthorityBarrier } from "./execution/authority-barrier.js";
 import { AuthorityPull } from "./execution/authority-pull.js";
 import { CloudExecutionLogins } from "./execution/logins.js";
+import { readCloudAgentOptions } from "./agent-options.js";
 import { startWorkerSessionCache } from "./worker-session-cache.js";
 import { activityLoginRefresh } from "./activity-logins.js";
 
@@ -606,6 +607,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       ...(presenceLease && v2.deviceHeldHeartbeat ? { heldHeartbeat: true } : {}), ...(deployDrain ? { drain: deployDrain } : {}) },
     workspaceSync,
     workspaceGithubReadTokens,
+    agentOptions: workspace => readCloudAgentOptions(pool, execution.deps.logins, workspace),
   };
   const proxy: CloudV2ProxyDeps = { store: proxyTokenVerifier(pool, store, authorityRevisions?.cache), execution, logins, authorizeSource, continueSource, ...(keys ? { refreshCodex: createCloudV2CodexRefresh(pool, keys) } : {}) };
   const api = { credentials: apiCredentials,
