@@ -1,8 +1,7 @@
 import Foundation
 
-/// account-stream-v1: one WebSocket per signed-in device carrying change notices, never content. Mirrors
-/// `apps/control-plane/src/cloud/account-stream-contract.ts` and the Mac's client in
-/// `apps/desktop/electron/cloud-account-stream/client.ts` without importing either.
+/// account-stream-v1: one WebSocket per signed-in device carrying change notices, never content. Mirrors the
+/// control plane's account-stream contract and the Mac's account-stream client without importing either.
 public enum AccountStreamContract {
     public static let feature = "account-stream-v1"
     public static let path = "/v2/cloud/account-stream"
