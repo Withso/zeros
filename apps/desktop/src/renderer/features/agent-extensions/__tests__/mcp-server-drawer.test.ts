@@ -42,7 +42,7 @@ beforeEach(() => {
   actions = {
     onToggle: vi.fn(), onToolChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
     onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onSignOut: vi.fn(), onAddToMine: vi.fn(),
-    onMove: vi.fn(async () => true), onUse: vi.fn(), onUsedIn: vi.fn(), onRepositoryAccount: vi.fn(),
+    onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onRepositoryAccount: vi.fn(),
   };
   host = document.createElement("div");
   document.body.append(host);
@@ -251,6 +251,32 @@ describe("the server drawer", () => {
       await act(async () => boxes()[0]!.click());
       await act(async () => boxes()[1]!.click());
       expect(actions.onUsedIn.mock.calls).toEqual([["acme/app", false], ["acme/old", true]]);
+    });
+
+    it("locks a member's Use on while admins require it (D81)", async () => {
+      await render(shared({ required: true }), { repositories });
+      expect(switches().map((node) => [node.getAttribute("aria-label"), node.getAttribute("aria-checked"), node.disabled])).toEqual([["Use notion", "true", true]]);
+      expect(section("Use")!.textContent).toContain("Required by Acme admins");
+      expect(section("Use")!.textContent).toContain("On for your agents");
+      await render(shared({ required: false }), { repositories });
+      expect(switches()[0]!.disabled).toBe(false);
+      expect(section("Use")!.textContent).not.toContain("Required by");
+    });
+
+    it("lets an admin choose whether members can turn it off, under its switch for everyone (D81)", async () => {
+      await render(shared({ canEdit: true, required: false }), { repositories });
+      expect(switches().map((node) => [node.getAttribute("aria-label"), node.getAttribute("aria-checked")])).toEqual([
+        ["Use notion", "true"], ["Share notion with everyone", "true"], ["Members can turn notion off", "true"]]);
+      await act(async () => switches()[2]!.click());
+      expect(actions.onRequired).toHaveBeenCalledExactlyOnceWith(true);
+      await render(shared({ canEdit: true, required: true }), { repositories });
+      expect(switches().map((node) => [node.getAttribute("aria-checked"), node.disabled])).toEqual([["true", true], ["true", false], ["false", false]]);
+      expect(section("Use")!.textContent).not.toContain("Required by");
+      await act(async () => switches()[2]!.click());
+      expect(actions.onRequired).toHaveBeenLastCalledWith(false);
+      // A control plane before this choice sends no `required`: no switch.
+      await render(shared({ canEdit: true }), { repositories });
+      expect(switches()).toHaveLength(2);
     });
 
     it("waits for the repositories quietly, and says when they can't load", async () => {

@@ -10,9 +10,12 @@ import type { McpSecretChanges } from "./mcp-form-save";
 import { joinBasePath } from "../../../../shared/base-url";
 
 const uuid = z.string().uuid();
-/** A member's turn-off, Used in exclusions and the account each repository uses. */
+/** A member's turn-off, Used in exclusions and the account each repository uses.
+ * `required` (D81): admins require the shared server, so `use` stays true;
+ * control planes before migration 0313 don't send it. */
 const choicesSchema = z.object({
   use: z.boolean(),
+  required: z.boolean().optional(),
   usedIn: z.object({ excluded: z.array(z.string()).max(10000) }),
   accountRepositories: z.array(z.object({ repository: z.string(), accountId: uuid })).max(10000),
 });
@@ -69,12 +72,12 @@ export async function removeCloudMcp(key: string, extension: CloudMcpExtension):
   assertMcpOwnerKey(key); cloudMcpCache.invalidate(key);
 }
 /** A member's and an owner's choices about one server (control plane
- * `PUT …/:id/mcp/use|used-in|account-repositories`). `key` carries the GitHub
+ * `PUT …/:id/mcp/use|required|used-in|account-repositories`). `key` carries the GitHub
  * placement a repository is admitted against; the list read keeps its own key,
  * whose cached row takes the saved choices. */
-async function saveCloudMcpChoice(key: string, id: string, route: "use" | "used-in" | "account-repositories", body: object): Promise<CloudMcpChoices> {
+async function saveCloudMcpChoice(key: string, id: string, route: "use" | "required" | "used-in" | "account-repositories", body: object): Promise<CloudMcpChoices> {
   const organizationId = assertMcpOwnerKey(key);
-  const placement = route !== "use" && githubPlacement(key) === "cloud" ? "?githubPlacement=cloud" : "";
+  const placement = route !== "use" && route !== "required" && githubPlacement(key) === "cloud" ? "?githubPlacement=cloud" : "";
   const choices = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(id)}/mcp/${route}${placement}`, choicesSchema, {
     method: "PUT", idempotencyKey: crypto.randomUUID(), body,
   });
@@ -89,6 +92,8 @@ async function saveCloudMcpChoice(key: string, id: string, route: "use" | "used-
 }
 /** Turns an organization server off, or back on, for the caller alone. */
 export const setCloudMcpUse = (key: string, id: string, use: boolean) => saveCloudMcpChoice(key, id, "use", { use });
+/** An admin requires an organization server, so members can't turn it off (D81), or lets them again. */
+export const setCloudMcpRequired = (key: string, id: string, required: boolean) => saveCloudMcpChoice(key, id, "required", { required });
 /** Includes a server in, or excludes it from, one repository for everyone it reaches. */
 export const setCloudMcpUsedIn = (key: string, id: string, repository: string, used: boolean) =>
   saveCloudMcpChoice(key, id, "used-in", { repository, used });
