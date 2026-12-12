@@ -17,7 +17,11 @@ export function cacheCounter(value: string): number {
   return number;
 }
 
-/** Chats up to this many rows have their stored count checked against their rows on every read. */
+/**
+ * Every read counts the chat's rows up to one more than this and checks its stored count against them: exactly for a
+ * chat of at most this many rows, and as "more than this" for a longer one, whose count only the page and delta reads'
+ * own bounds check. The check follows the rows, so a stored count past it never lets a shorter chat skip it.
+ */
 export const HISTORY_COUNT_CHECK_ROWS = 1000;
 let countMismatches = 0, countMismatchWarned = 0;
 
@@ -34,9 +38,15 @@ function historyCountMismatch(): HttpError {
   return new HttpError(503, "history_unavailable", "History is temporarily unavailable");
 }
 
+/** `checked`: the chat's rows counted up to HISTORY_COUNT_CHECK_ROWS + 1, which the stored count must match as far. */
+export function countMismatch(messageCount: string, checked: string): boolean {
+  return Math.min(cacheCounter(messageCount), HISTORY_COUNT_CHECK_ROWS + 1) !== cacheCounter(checked);
+}
+
 /**
- * The chat's counters, read first in each history read's transaction. A chat of at most HISTORY_COUNT_CHECK_ROWS stored
- * rows has its count checked against at most one more row than that (`checked`).
+ * The chat's counters, read first in each history read's transaction. Its stored count is checked against its rows,
+ * counted up to HISTORY_COUNT_CHECK_ROWS + 1 (`checked`): equal for a chat of at most that many rows, and both past it
+ * otherwise.
  *
  * It also turns off sorting, and JIT, for the transaction's later statements: they read cloud_v2_messages in
  * (ord,msg_id) order, which cloud_v2_messages_position gives without a sort. RLS's row estimate puts a chat at a small
@@ -45,16 +55,16 @@ function historyCountMismatch(): HttpError {
  * thresholds. Without that index the reads are the same, only slower.
  */
 async function snapshot(tx: Tx, workspaceId: string, chatId: string) {
-  const row = (await tx.query<{ revision: string; resync_revision: string; message_count: string; checked: string | null; history_state: unknown }>(`
+  const row = (await tx.query<{ revision: string; resync_revision: string; message_count: string; checked: string; history_state: unknown }>(`
     SELECT coalesce(s.revision,0)::text AS revision,coalesce(s.resync_revision,0)::text AS resync_revision,
       coalesce(s.message_count,(SELECT count(*) FROM cloud_v2_messages m WHERE m.workspace_id=h.workspace_id AND m.chat_id=h.chat_id))::text AS message_count,
-      CASE WHEN s.message_count<=$3 THEN (SELECT count(*) FROM (SELECT 1 FROM cloud_v2_messages m
-        WHERE m.workspace_id=h.workspace_id AND m.chat_id=h.chat_id LIMIT $3+1) v)::text END AS checked,
+      (SELECT count(*) FROM (SELECT 1 FROM cloud_v2_messages m WHERE m.workspace_id=h.workspace_id AND m.chat_id=h.chat_id
+        LIMIT $3+1) v)::text AS checked,
       h.row->'historyState' AS history_state,set_config('enable_sort','off',true) AS sort,set_config('jit','off',true) AS jit
     FROM cloud_v2_chats h LEFT JOIN cloud_v2_history_cache s USING(workspace_id,chat_id)
     WHERE h.workspace_id=$1 AND h.chat_id=$2 AND h.deleted_at IS NULL`, [workspaceId, chatId, HISTORY_COUNT_CHECK_ROWS])).rows[0];
   if (!row) throw new HttpError(404, "chat_not_found", "Conversation not found");
-  if (row.checked !== null && row.checked !== row.message_count) throw historyCountMismatch();
+  if (countMismatch(row.message_count, row.checked)) throw historyCountMismatch();
   const state = CloudV2HistoryStateSchema.safeParse(row.history_state);
   return { revision: cacheCounter(row.revision), resyncRevision: cacheCounter(row.resync_revision),
     messageCount: cacheCounter(row.message_count), ...(state.success ? { historyState: state.data } : {}) };

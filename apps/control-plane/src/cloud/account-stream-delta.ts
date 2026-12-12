@@ -3,12 +3,12 @@ import { withSystemStatement } from "../db.js";
 import { SqlFragment, sql } from "../sql-fragment.js";
 import { ACCOUNT_STREAM_DELTA_LIMITS, type AccountStreamDelta } from "./account-stream-contract.js";
 import { CloudV2HistoryStateSchema } from "./contract.js";
-import { cacheCounter, HISTORY_COUNT_CHECK_ROWS } from "./history-cache.js";
+import { cacheCounter, countMismatch, HISTORY_COUNT_CHECK_ROWS } from "./history-cache.js";
 import { isUserMessage } from "./history.js";
 
 /** Cancels the read in PostgreSQL well inside the stream's own deadline (`deltaReadTimeoutMs`). */
 export const ACCOUNT_STREAM_DELTA_STATEMENT_TIMEOUT_MS = 1_500;
-type Row = { revision: string; resync_revision: string; message_count: string; checked: string | null; history_state: unknown; changes: string; payload_bytes: string;
+type Row = { revision: string; resync_revision: string; message_count: string; checked: string; history_state: unknown; changes: string; payload_bytes: string;
   rows: Array<{ idx: string; msg_id: string; kind: string; payload: string; created_at_ms: string; sender: string | null }> };
 
 /**
@@ -30,8 +30,8 @@ export async function readAccountStreamDelta(pool: pg.Pool, workspaceId: string,
   const { rows } = await withSystemStatement<Row>(pool, sql`WITH s AS (
       SELECT coalesce(c.revision,0) AS revision,coalesce(c.resync_revision,0) AS resync_revision,
         coalesce(c.message_count,(SELECT count(*) FROM cloud_v2_messages m WHERE m.workspace_id=h.workspace_id AND m.chat_id=h.chat_id)) AS message_count,
-        CASE WHEN c.message_count<=${check} THEN (SELECT count(*) FROM (SELECT 1 FROM cloud_v2_messages m
-          WHERE m.workspace_id=h.workspace_id AND m.chat_id=h.chat_id LIMIT ${check}+1) v) END AS checked,
+        (SELECT count(*) FROM (SELECT 1 FROM cloud_v2_messages m WHERE m.workspace_id=h.workspace_id AND m.chat_id=h.chat_id
+          LIMIT ${check}+1) v) AS checked,
         h.row->'historyState' AS history_state
       FROM cloud_v2_chats h LEFT JOIN cloud_v2_history_cache c USING (workspace_id,chat_id)
       WHERE h.workspace_id=${workspace} AND h.chat_id=${chat} AND h.deleted_at IS NULL),
@@ -61,7 +61,7 @@ export async function readAccountStreamDelta(pool: pg.Pool, workspaceId: string,
   if (fromRevision > revision || fromRevision < resyncRevision || cacheCounter(row.changes) > 500) return null;
   if (cacheCounter(row.payload_bytes) > maxBytes) return "too_large";
   // As `messages.since`, which refuses these reads: a stored count that disagrees with the chat's rows.
-  if ((row.checked !== null && row.checked !== row.message_count) || row.rows.some(item => Number(item.idx) < 0)) return null;
+  if (countMismatch(row.message_count, row.checked) || row.rows.some(item => Number(item.idx) < 0)) return null;
   const messages = row.rows.map(item => ({ index: cacheCounter(item.idx), msgId: item.msg_id, kind: item.kind, payload: item.payload,
     createdAt: Number(item.created_at_ms) }));
   const state = CloudV2HistoryStateSchema.safeParse(row.history_state);

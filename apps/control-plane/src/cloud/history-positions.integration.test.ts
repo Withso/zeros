@@ -193,6 +193,18 @@ suite("history positions of a long chat, read from either end of the position in
     expect((await tail(1)).rows).toMatchObject([{ index: 20, msgId: "next" }]);
   });
 
+  it.each([1, 101])("refuses a chat at the checked size whose stored count is %i too many, rather than count it as a long chat", async by => {
+    await bulk(1, HISTORY_COUNT_CHECK_ROWS - 1);
+    const current = await head();
+    await mirror([row("next")]);
+    // The chat's rows are checked, not its stored count: the stored count alone would put it past the check.
+    await miscount(by);
+    for (const read of [() => range(0, 0), () => tail(1), () => tail(200), () => since(current)]) await expect(read()).rejects.toMatchObject(refused);
+    expect(await readAccountStreamDelta(pool, f.workspace.id, "chat", current, false)).toBeNull();
+    await miscount(-by);
+    expect((await tail(1)).rows).toMatchObject([{ index: HISTORY_COUNT_CHECK_ROWS - 1, msgId: "next" }]);
+  }, 60_000);
+
   it("refuses a long chat's reads that reach past its stored count, from either end", async () => {
     await bulk(1, HISTORY_COUNT_CHECK_ROWS + 200);
     const count = HISTORY_COUNT_CHECK_ROWS + 200, current = await head();
@@ -223,20 +235,51 @@ suite("history positions of a long chat, read from either end of the position in
     } finally { await pool.query("CREATE INDEX cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id)"); }
   }, 60_000);
 
-  it("leaves an index built beforehand in place, and refuses one a failed concurrent build left invalid", async () => {
+  describe("the migration that adds the position index", () => {
+    const definition = "CREATE INDEX cloud_v2_messages_position ON public.cloud_v2_messages USING btree (workspace_id, chat_id, ord, msg_id)";
     const directory = new URL("../../migrations/", import.meta.url);
-    const file = readdirSync(directory).find(name => name.endsWith("_cloud_v2_message_positions.sql"))!;
-    const migration = readFileSync(new URL(file, directory), "utf8");
-    const apply = async () => {
+    const migration = readFileSync(new URL(readdirSync(directory).find(name => name.endsWith("_cloud_v2_message_positions.sql"))!, directory), "utf8");
+    /** Runs `before` and then the migration in one transaction, as the runner does, and rolls both back. */
+    const apply = async (before: string[] = []) => {
       const client = await pool.connect();
-      try { await client.query("BEGIN"); await client.query(migration); }
-      finally { await client.query("ROLLBACK"); client.release(); }
+      try {
+        await client.query("BEGIN");
+        for (const statement of before) await client.query(statement);
+        await client.query(migration);
+        return (await client.query<{ definition: string | null }>("SELECT pg_get_indexdef(to_regclass('cloud_v2_messages_position')) AS definition")).rows[0]!.definition;
+      } finally { await client.query("ROLLBACK"); client.release(); }
     };
-    const oid = (await pool.query("SELECT 'cloud_v2_messages_position'::regclass::oid AS oid")).rows[0].oid;
-    await apply();
-    expect((await pool.query("SELECT 'cloud_v2_messages_position'::regclass::oid AS oid")).rows[0].oid).toBe(oid);
-    await pool.query("UPDATE pg_index SET indisvalid=false WHERE indexrelid='cloud_v2_messages_position'::regclass");
-    try { await expect(apply()).rejects.toThrow(/cloud_v2_messages_position is invalid/); }
-    finally { await pool.query("UPDATE pg_index SET indisvalid=true WHERE indexrelid='cloud_v2_messages_position'::regclass"); }
+    const refusal = (message: RegExp) => expect.objectContaining({ code: "55000", message: expect.stringMatching(message),
+      hint: expect.stringContaining("CREATE INDEX CONCURRENTLY IF NOT EXISTS cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id)") });
+    // Rows the size check counts; their history triggers play no part in it.
+    const rows = (count: number) => `SET LOCAL session_replication_role = replica; INSERT INTO cloud_v2_messages(workspace_id,chat_id,msg_id,kind,payload,created_at_ms)
+      SELECT '${f.workspace.id}','chat','b'||n,'text','{}',n FROM generate_series(1,${count}) n; SET LOCAL session_replication_role = origin`;
+    const system = "SELECT set_config('app.system','on',true)";
+
+    it("leaves an index built beforehand in place", async () => {
+      const oid = (await pool.query("SELECT 'cloud_v2_messages_position'::regclass::oid AS oid")).rows[0].oid;
+      expect(await apply()).toBe(definition);
+      expect((await pool.query("SELECT 'cloud_v2_messages_position'::regclass::oid AS oid")).rows[0].oid).toBe(oid);
+    });
+
+    it("builds the index on a table of up to 50,000 rows, and refuses a larger one, naming the concurrent build", async () => {
+      expect(await apply(["DROP INDEX cloud_v2_messages_position", system, rows(50_000)])).toBe(definition);
+      await expect(apply(["DROP INDEX cloud_v2_messages_position", system, rows(50_001)])).rejects.toEqual(refusal(/more than 50,000 rows/));
+    }, 60_000);
+
+    it.each([
+      ["another column order", "(workspace_id, chat_id, msg_id, ord)"], ["fewer columns", "(workspace_id, chat_id, ord)"],
+      ["a descending column", "(workspace_id, chat_id, ord DESC, msg_id)"], ["a predicate", "(workspace_id, chat_id, ord, msg_id) WHERE ord > 0"],
+      ["an included column", "(workspace_id, chat_id, ord, msg_id) INCLUDE (kind)"], ["another table", null],
+    ])("refuses an index of the same name with %s", async (_name, key) => {
+      const create = key ? `CREATE INDEX cloud_v2_messages_position ON cloud_v2_messages ${key}`
+        : "CREATE INDEX cloud_v2_messages_position ON cloud_v2_history_changes (workspace_id, chat_id, msg_id)";
+      await expect(apply(["DROP INDEX cloud_v2_messages_position", create])).rejects.toEqual(refusal(/invalid or not CREATE INDEX/));
+    });
+
+    it("refuses one a failed concurrent build left invalid", async () => {
+      await expect(apply(["UPDATE pg_index SET indisvalid=false WHERE indexrelid='cloud_v2_messages_position'::regclass"]))
+        .rejects.toEqual(refusal(/invalid or not CREATE INDEX/));
+    });
   });
 });
