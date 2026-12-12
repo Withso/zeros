@@ -108,6 +108,17 @@ d("organization MCP member choices", () => {
       expect(await ids(member, "org/b")).toEqual([id]);
     });
 
+    it("lists a turn-off only while the server is shared, as resolve applies it", async () => {
+      const id = await shared();
+      await store.setUse(org, admin, id, { use: false });
+      expect((await listed(admin, id)).use).toBe(false);
+      // The admin saves the server as their own: resolve no longer applies the turn-off.
+      const saved = await store.put(org, admin, id, { kind: "mcp", owner: "user", repository: null, expectedRevision: 1, config: tools });
+      expect(await ids(admin, "org/a")).toEqual([id]);
+      expect(saved.use).toBe(true);
+      expect((await listed(admin, id)).use).toBe(true);
+    });
+
     it("forgets the choice when the member leaves the organization", async () => {
       const id = await shared();
       await store.setUse(org, member, id, { use: false });
@@ -155,6 +166,22 @@ d("organization MCP member choices", () => {
       await store.setUsedIn(org, admin, id, { repository: "org/renamed", used: true });
       expect(await ids(member, "org/renamed")).toEqual([id]);
       expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_repository_exclusions")).rows[0].n).toBe(0);
+    });
+
+    it("keeps a renamed repository excluded when a different repository takes its name and is excluded or included", async () => {
+      const id = await shared();
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+      catalog = [{ repository: "org/renamed", repositoryId: "42" }, { repository: "org/a", repositoryId: "99" }];
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+      expect(await ids(member, "org/renamed")).toEqual([]);
+      expect(await ids(member, "org/a")).toEqual([]);
+      expect((await listed(member, id)).usedIn).toEqual({ excluded: ["org/a"] });
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: true });
+      expect(await ids(member, "org/a")).toEqual([id]);
+      expect(await ids(member, "org/a", { repositoryId: "99" })).toEqual([id]);
+      expect(await ids(member, "org/renamed")).toEqual([]);
+      expect(await ids(member, "org/renamed", { repositoryId: "42" })).toEqual([]);
+      expect((await pool.query("SELECT repository,repository_id::text FROM organization_mcp_repository_exclusions")).rows).toEqual([{ repository: "org/a", repository_id: "42" }]);
     });
 
     it("includes a repository again that is no longer available, by its name", async () => {
@@ -216,6 +243,20 @@ d("organization MCP member choices", () => {
       catalog = [{ repository: "org/renamed", repositoryId: "42" }, { repository: "org/a", repositoryId: "99" }];
       expect((await authorize("org/renamed", id)).headers.Authorization).toBe("Bearer fixture-access");
       await expect(authorize("org/a", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
+    });
+
+    it("keeps a renamed repository's account when a different repository takes its name and chooses another", async () => {
+      const { id, fallback, second } = await twoAccounts();
+      await pool.query("UPDATE organization_mcp_oauth SET account_id=$2 WHERE extension_id=$1", [id, second]);
+      await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+      catalog = [{ repository: "org/renamed", repositoryId: "42" }, { repository: "org/a", repositoryId: "99" }];
+      await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: fallback });
+      expect((await authorize("org/renamed", id)).headers.Authorization).toBe("Bearer fixture-access");
+      await expect(authorize("org/a", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
+      await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: null });
+      expect((await authorize("org/renamed", id)).headers.Authorization).toBe("Bearer fixture-access");
+      expect((await pool.query("SELECT repository,repository_id::text,account_id FROM organization_mcp_account_repositories")).rows)
+        .toEqual([{ repository: "org/a", repository_id: "42", account_id: second }]);
     });
 
     it("never claims a renewal on, or deletes, a grant that moved to another account meanwhile", async () => {
