@@ -14,7 +14,7 @@ import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 // takes layers drawn or dropped into it, and Reset to default removes them;
 // a main kept in components/ moves to the canvas, and is then Edit main; an
 // instance's older overrides (`?olderOverrides`) reset in one write, and its
-// host offers no spacing handles or motion timeline.
+// host offers no spacing handles.
 export async function runDesignComponentInstancesSmoke({ page, check }) {
   await page.clock.resume().catch(() => {});
   const origin = new URL(page.url()).origin;

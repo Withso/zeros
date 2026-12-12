@@ -1073,7 +1073,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     workspaceId,
   ]);
 
-
   // DOM owner for viewport bounds, focus scoping, and pointer-relative zoom.
   const viewportRef = useRef<HTMLDivElement | null>(null);
   // Direct transform target keeps panning gesture paints out of React.

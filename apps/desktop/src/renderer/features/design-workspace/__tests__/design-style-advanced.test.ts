@@ -68,6 +68,14 @@ describe("More styles rows", () => {
     expect(DESIGN_STYLE_FIELD_PROPERTIES.has("clip-path")).toBe(false);
   });
 
+  it("lists an authored animation, which no Style section shows", () => {
+    const rows = designAdvancedStyleRows({
+      authoredStyleProperties: ["animation-name", "animation-duration"],
+      styles: { animationName: "wash", animationDuration: "18s" },
+    });
+    expect(rows.map((row) => row.property)).toEqual(["animation-name", "animation-duration"]);
+  });
+
   it("lists a zero margin, which Layout's Margin group does not show", () => {
     const zero = designAdvancedStyleRows({
       authoredStyleProperties: ["margin-top"],

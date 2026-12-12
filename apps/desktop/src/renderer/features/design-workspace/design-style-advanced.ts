@@ -45,10 +45,9 @@ export const DESIGN_STYLE_FIELD_PROPERTIES: ReadonlySet<string> = new Set([
   "text-indent", "text-overflow", "text-wrap", "white-space", "word-break",
   "overflow-wrap", "vertical-align", "writing-mode", "align-content",
   "-webkit-font-smoothing",
-  // Transition and motion.
+  // Transition.
   "transition", "transition-property", "transition-duration",
-  "transition-timing-function", "transition-delay", "animation",
-  "animation-name", "animation-duration",
+  "transition-timing-function", "transition-delay",
 ]);
 
 const MARGIN_PROPERTIES: ReadonlySet<string> = new Set([

@@ -804,8 +804,8 @@
 }
 
 /* ── Canvas chrome ──────────────────────────────────────────────────────
- * The secondary toolbar sits above the canvas. The tools, the properties
- * panel and Motion all float 8px inside it. */
+ * The secondary toolbar sits above the canvas. The tools and the properties
+ * panel float 8px inside it. */
 
 /* The panel's resolved width, and the distance from the surface's right edge
  * to the floating panel's left edge, shared with the chrome that must end
@@ -848,16 +848,14 @@
   background-color: var(--border2);
 }
 
-/* Bottom centre of the space beside the panel, above an open Motion
- * timeline. One layer above the agent chip, so open Frame presets are never
- * covered by it. */
+/* Bottom centre of the space beside the panel. One layer above the agent
+ * chip, so open Frame presets are never covered by it. */
 .zd-design-tools-rail {
   z-index: calc(var(--z-chrome) + 1);
   bottom: 8px;
   left: calc((100% - var(--zd-design-panel-inset)) / 2);
   max-width: calc(100% - var(--zd-design-panel-inset) - 16px);
   transform: translateX(-50%);
-  transition: bottom var(--duration-slow) ease-out;
 }
 
 /* Frame presets open above the Frame tool, outside the toolbar's flow, so
@@ -931,7 +929,6 @@
   padding: calc(var(--spacing) * 0.75);
   border-radius: var(--radius-xl);
   transform: translateX(-50%);
-  transition: bottom var(--duration-slow) ease-out;
 }
 
 .zd-design-agent-activity-status {
@@ -983,8 +980,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .zd-design-tools-rail,
-  .zd-design-agent-activity,
   .zd-design-directory-trigger {
     transition: none;
   }
@@ -2163,7 +2158,7 @@
 
 /* The Style inspector is the dense column: 24px controls, 12px values and a
  * 32px section header, so more of a layer's properties fit without scrolling.
- * Popovers, Motion and Theme keep the standard 28px geometry. */
+ * Popovers and Theme keep the standard 28px geometry. */
 [data-design-inspector] .zd-field {
   height: 24px;
   font-size: 12px;

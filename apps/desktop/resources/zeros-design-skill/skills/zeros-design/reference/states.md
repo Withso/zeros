@@ -22,7 +22,7 @@ A component's interaction states are its **state variants**: `<zd-variant name="
 ## Interaction and motion
 
 - A drawn hover, pressed or focus state appears in captures and on the canvas. `:hover` and `:focus-visible` rules apply only while someone actually hovers or focuses the element, except on a main showing its state variant.
-- Animate state changes with CSS transitions and `@keyframes`. The motion timeline edits and previews keyframes from source, and captures stop animations.
+- Animate state changes with CSS transitions and `@keyframes`. A frame plays them with its Play button, and captures stop animations.
 
 ## Themes
 
