@@ -29,7 +29,7 @@ export function createNodePtyShell(req: PtySpawnRequest): PtyHandle {
   const shell = pickShell();
   const oneShot = typeof req.command === "string" && req.command.length > 0;
   const args = oneShot
-    ? buildOneShotArgs(shell, req.command as string, req.interactive === true)
+    ? buildOneShotArgs(shell, req.command as string, req.interactive === true, req.noInput === true)
     : buildLoginArgs();
   const env = req.env ? { ...req.env } : buildPtyEnv({ scrub: req.scrubEnv === true, cwd: req.cwd });
   if (!oneShot) configureInteractiveShell(shell, args, env);
