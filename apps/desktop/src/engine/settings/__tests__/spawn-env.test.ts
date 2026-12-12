@@ -12,6 +12,9 @@ import {
   setTeamContext,
 } from "../team-context";
 import { mergeSpawnEnv, parseDotenv, resolveSpawnEnv } from "../spawn-env";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
+
+setupFreshSettingsDb();
 
 const providerEnvironmentNames = [
   "AGY_ADC_AUTH",
@@ -340,16 +343,13 @@ describe("resolveSpawnEnv", () => {
     expect(result.doc).toMatchObject({ env: { APP_VALUE: "ok", CLAUDE_CONFIG_DIR: "legacy-dir" }, env_files: ["workspace.env"] });
     expect(result.doc.env).not.toHaveProperty("OPENCODE_CONFIG_CONTENT");
     expect(JSON.stringify(result.doc)).not.toContain("fixture-hidden-config");
-    // The raw editor saves whole files, so it must load the complete file rather than an empty draft.
-    expect(result.text).toBe(original);
+    // Settings are stored in zeros.db, so a read carries no file text.
+    expect(result.text).toBeUndefined();
     const resolved = projectResolvedSettingsForClient(opSettingsResolve(dir));
     expect(resolved.effective).toMatchObject({ env: { APP_VALUE: "ok", CLAUDE_CONFIG_DIR: "legacy-dir" }, env_files: ["workspace.env"] });
     expect(resolved.sources).not.toHaveProperty(["env.OPENCODE_CONFIG_CONTENT"]);
     expect(JSON.stringify(resolved)).not.toContain("fixture-hidden-config");
     expect(readFileSync(path.join(userDir, "settings.toml"), "utf8")).toBe(original);
-    const clean = 'env_files = ["workspace.env"]\n[env]\nAPP_VALUE = "ok"\n';
-    writeUserToml(clean);
-    expect(opSettingsRead("user").text).toBe(clean);
   });
 
   it("projects stored Antigravity selectors out of a Local settings read and refuses new assignments", () => {
@@ -357,7 +357,7 @@ describe("resolveSpawnEnv", () => {
     writeUserToml(original);
     const result = opSettingsRead("user");
     expect(result.doc.env).toEqual({ GOOGLE_CLOUD_PROJECT: "fixture-project" });
-    expect(result.text).toBe(original);
+    expect(result.text).toBeUndefined();
     const resolved = projectResolvedSettingsForClient(opSettingsResolve(dir));
     expect(resolved.effective).toMatchObject({ env: { GOOGLE_CLOUD_PROJECT: "fixture-project" } });
     expect(JSON.stringify(resolved)).not.toContain("fixture-hidden");

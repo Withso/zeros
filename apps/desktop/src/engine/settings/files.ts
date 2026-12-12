@@ -1,10 +1,11 @@
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   constants,
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -13,7 +14,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { patch as tomlPatch } from "@decimalturn/toml-patch";
-import { legacySharedStateRoot, zerosDotDirName, zerosStateRoot } from "../db/paths";
+import { legacySharedStateRoot, zerosDataDir, zerosDotDirName, zerosStateRoot } from "../db/paths";
 import { isLocalDevelopmentRuntime } from "../runtime";
 import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
 import {
@@ -93,13 +94,32 @@ export interface ReadSettingsResult {
 }
 
 export function readSettingsFile(filePath: string): ReadSettingsResult {
+  return readSettingsFileAt(filePath);
+}
+
+/** The state of the file a read was based on (`absent`, or `sha256:<hex>` of its bytes), when it is known. */
+interface ReadBase {
+  base?: string;
+}
+
+function readSettingsFileAt(filePath: string, read: ReadBase = {}): ReadSettingsResult {
+  let pending: string | null;
+  try {
+    pending = takePendingText(filePath, read);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code ?? "error";
+    return { doc: {}, exists: true, error: `the saved copy waiting for ${filePath} could not be read (${code})` };
+  }
+  if (pending !== null) return parseSettingsText(pending);
   let text: string;
   try {
     text = readBoundedUtf8FileSync(filePath, 4 * 1024 * 1024, { noFollow: true });
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR")
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      read.base = "absent";
       return { doc: {}, exists: false };
+    }
     if (code === "EISDIR") {
       return {
         doc: {},
@@ -113,8 +133,13 @@ export function readSettingsFile(filePath: string): ReadSettingsResult {
       error: String((err as Error).message ?? err),
     };
   }
+  read.base = textDigest(text);
+  return parseSettingsText(text);
+}
+
+function parseSettingsText(source: string): ReadSettingsResult {
   // Strip a Windows editor BOM before smol-toml parses the file.
-  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  const text = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
   try {
     return { doc: parseToml(text) as RawSettingsDoc, exists: true, text };
   } catch (err) {
@@ -218,11 +243,7 @@ export interface WriteSettingsOptions {
   existingText?: string;
 }
 
-export function writeSettingsFile(
-  filePath: string,
-  doc: RawSettingsDoc,
-  opts: WriteSettingsOptions = {},
-): void {
+function settingsFileText(doc: RawSettingsDoc, opts: WriteSettingsOptions): string {
   const { schemaUrl, existingText } = opts;
   const pruned = prune(doc) as RawSettingsDoc;
   const ordered: RawSettingsDoc = {};
@@ -232,12 +253,134 @@ export function writeSettingsFile(
     if (k === "$schema") continue;
     ordered[k] = v;
   }
-  const text = withFinalNewline(serializeSettings(ordered, existingText));
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
+  return withFinalNewline(serializeSettings(ordered, existingText));
+}
+
+/** A file written beside its target, put in place by `commit` (one rename) or removed by `discard`. */
+export interface StagedSettingsFile {
+  commit(): void;
+  discard(): void;
+}
+
+/** Windows reports a file another process holds open (an editor, antivirus, the indexer) as busy, briefly. */
+const TRANSIENT_RENAME_ERRORS = new Set(["EPERM", "EBUSY", "EACCES"]);
+const RENAME_RETRY_DELAYS_MS = [50, 100, 200];
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Injected by tests to simulate a held file; production renames with fs.renameSync. */
+let renameFile: (from: string, to: string) => void = renameSync;
+
+export function setSettingsFileRenameForTesting(rename: ((from: string, to: string) => void) | null): void {
+  renameFile = rename ?? renameSync;
+}
+
+function renameWithRetry(from: string, to: string, delays: readonly number[] = RENAME_RETRY_DELAYS_MS): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameFile(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const delay = delays[attempt];
+      if (delay === undefined || !code || !TRANSIENT_RENAME_ERRORS.has(code)) throw err;
+      sleepSync(delay);
+    }
+  }
+}
+
+/**
+ * Text a committed save could not put in place (the file stayed held after the retries) waits in a pending copy:
+ * what the file should say. It records the file it was based on; while the file is unchanged, reads prefer the copy
+ * and the engine's next read or write of the file puts it in place first, also after a restart. A file changed since
+ * (an editor saved it) wins: the copy is kept aside, never written over that edit. The copy may hold MCP servers and
+ * env values that never go to zeros.db, so it is owner-only and kept in this app's data folder, never in a checkout
+ * where `git add -A` could pick it up.
+ */
+export function pendingSettingsFilePath(filePath: string): string {
+  const name = createHash("sha256").update(path.resolve(filePath)).digest("hex");
+  return path.join(zerosDataDir(), "settings-pending", `${name}.toml`);
+}
+
+/** Only the engine puts a pending copy in place; another process (Electron) only reads it. */
+let replayPending = false;
+
+export function enablePendingSettingsReplay(): void {
+  replayPending = true;
+}
+
+export function pendingSettingsFileCount(): number {
   try {
-    writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-    renameSync(tmp, filePath);
+    return readdirSync(path.join(zerosDataDir(), "settings-pending")).filter((name) => name.endsWith(".toml")).length;
+  } catch {
+    return 0;
+  }
+}
+
+export function resetPendingSettingsFilesForTesting(): void {
+  replayPending = false;
+  rmSync(path.join(zerosDataDir(), "settings-pending"), { recursive: true, force: true });
+}
+
+function errorCode(error: unknown): string {
+  return (error as NodeJS.ErrnoException | null)?.code ?? "error";
+}
+
+/** The first line of a pending copy: the state of the file the save was based on (`absent`, or `sha256:<hex>`). */
+const PENDING_BASE_PREFIX = "# zeros-pending-base: ";
+
+function textDigest(text: string): string {
+  return `sha256:${createHash("sha256").update(text).digest("hex")}`;
+}
+
+/** The file's current text, null when it does not exist; other read errors are thrown. */
+function currentFileText(filePath: string): string | null {
+  try {
+    return readBoundedUtf8FileSync(filePath, 4 * 1024 * 1024, { noFollow: true });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw err;
+  }
+}
+
+function fileBase(filePath: string): string {
+  const text = currentFileText(filePath);
+  return text === null ? "absent" : textDigest(text);
+}
+
+interface PendingCopy {
+  /** The file state the save was based on; null for a copy that does not record one. */
+  base: string | null;
+  text: string;
+}
+
+function readPendingCopy(filePath: string): PendingCopy | null {
+  const pending = pendingSettingsFilePath(filePath);
+  if (!existsSync(pending)) return null;
+  let raw: string;
+  try {
+    raw = readBoundedUtf8FileSync(pending, 4 * 1024 * 1024, { noFollow: true });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw err;
+  }
+  if (!raw.startsWith(PENDING_BASE_PREFIX)) return { base: null, text: raw };
+  const end = raw.indexOf("\n");
+  if (end < 0) return { base: null, text: raw };
+  return { base: raw.slice(PENDING_BASE_PREFIX.length, end), text: raw.slice(end + 1) };
+}
+
+function writePendingText(filePath: string, text: string, base: string): void {
+  const pending = pendingSettingsFilePath(filePath);
+  mkdirSync(path.dirname(pending), { recursive: true, mode: 0o700 });
+  const tmp = `${pending}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    writeFileSync(tmp, `${PENDING_BASE_PREFIX}${base}\n${text}`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    renameSync(tmp, pending);
   } catch (err) {
     try {
       rmSync(tmp, { force: true });
@@ -247,13 +390,34 @@ export function writeSettingsFile(
   }
 }
 
-/** The raw write bypasses serialization; the caller must validate the TOML. */
-export function writeSettingsFileRaw(filePath: string, text: string): void {
+/**
+ * The file now says `text`, which holds what its pending copy held, or more; a copy left behind would replace it on
+ * the next read. When the copy cannot be removed, it is replaced by `text`; when neither works, this throws, so the
+ * save is not reported as done while its older values would come back.
+ */
+function retirePendingText(filePath: string, text: string): void {
+  try {
+    rmSync(pendingSettingsFilePath(filePath), { force: true });
+    return;
+  } catch (err) {
+    const code = errorCode(err);
+    try {
+      writePendingText(filePath, text, textDigest(text));
+    } catch (replaceErr) {
+      console.warn(`[Zeros] could not remove the older copy waiting for ${filePath} (${code}) or replace it (${errorCode(replaceErr)})`);
+      throw new Error(
+        `Settings were saved to ${filePath}, but an older copy of it waiting in the Zeros data folder could not be removed (${code}), so its earlier values could come back. Check that Zeros can write its data folder, then save again.`,
+      );
+    }
+  }
+}
+
+function writeText(filePath: string, text: string, delays?: readonly number[]): void {
   mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
   try {
     writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-    renameSync(tmp, filePath);
+    renameWithRetry(tmp, filePath, delays);
   } catch (err) {
     try {
       rmSync(tmp, { force: true });
@@ -261,6 +425,130 @@ export function writeSettingsFileRaw(filePath: string, text: string): void {
     }
     throw err;
   }
+  retirePendingText(filePath, text);
+}
+
+/** A file edited after the save its pending copy holds: the edit stays, and the copy is kept aside rather than lost. */
+function setPendingCopyAside(filePath: string): void {
+  const pending = pendingSettingsFilePath(filePath);
+  try {
+    renameSync(pending, `${pending}.conflict-${Date.now()}`);
+    console.warn(
+      `[Zeros] ${filePath} changed after a save that was waiting to be written to it; the file was kept, and the save's copy was set aside in the Zeros data folder (settings-pending)`,
+    );
+  } catch (err) {
+    console.warn(`[Zeros] ${filePath} changed after a save that was waiting to be written to it; its copy could not be set aside (${errorCode(err)})`);
+  }
+}
+
+/**
+ * The text reads use in place of the file: its pending copy while the file is as the save found it. In the engine,
+ * one attempt (no waiting) to put that copy in place first. Null when there is none, or the file changed since.
+ */
+function takePendingText(filePath: string, read: ReadBase = {}): string | null {
+  const pending = readPendingCopy(filePath);
+  if (pending === null) return null;
+  let current: string | null | undefined;
+  try {
+    current = currentFileText(filePath);
+  } catch {
+    // The file cannot be read now: the copy is what it should say, and nothing is put in place.
+    if (pending.base !== null) read.base = pending.base;
+    return pending.text;
+  }
+  const currentBase = current === null ? "absent" : textDigest(current);
+  if (current === pending.text) {
+    if (replayPending) retirePendingQuietly(filePath, pending.text);
+    read.base = currentBase;
+    return pending.text;
+  }
+  if (pending.base === null || pending.base !== currentBase) {
+    if (replayPending) setPendingCopyAside(filePath);
+    return null;
+  }
+  read.base = currentBase;
+  // Never recreate a folder that is gone (a removed checkout): the copy waits until it is back.
+  if (replayPending && existsSync(path.dirname(filePath))) {
+    try {
+      writeText(filePath, pending.text, []);
+      read.base = textDigest(pending.text);
+    } catch {
+      // Still held: reads keep using the pending copy.
+    }
+  }
+  return pending.text;
+}
+
+/**
+ * The file's text as reads see it, invalid TOML included: the save still waiting for a held file, else the file's
+ * own bytes; null when neither exists. A waiting copy that cannot be read is an error, not the older file.
+ */
+export function readSettingsFileText(filePath: string): string | null {
+  return takePendingText(filePath) ?? currentFileText(filePath);
+}
+
+function retirePendingQuietly(filePath: string, text: string): void {
+  try {
+    retirePendingText(filePath, text);
+  } catch {
+    // The copy says what the file says: reading it changes nothing.
+  }
+}
+
+/** `base`: the state of the file `text` was built from, as the save read it; a pending copy records it. */
+function stageText(filePath: string, text: string, base: string | undefined): StagedSettingsFile {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
+  const discard = () => {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+    }
+  };
+  try {
+    writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
+  } catch (err) {
+    discard();
+    throw err;
+  }
+  return {
+    // Runs after zeros.db committed. A held file keeps a pending copy and the save stands; if even that copy cannot
+    // be written, the error reaches the caller (zeros.db keeps its commit) rather than claiming the file's values.
+    commit() {
+      try {
+        renameWithRetry(tmp, filePath);
+      } catch (err) {
+        discard();
+        const code = errorCode(err);
+        try {
+          // The file as the save read it, not as it is now: an edit made since must not become the copy's base.
+          writePendingText(filePath, text, base ?? fileBase(filePath));
+        } catch (pendingErr) {
+          console.warn(`[Zeros] could not replace ${filePath} (${code}) or keep a pending copy (${errorCode(pendingErr)})`);
+          throw new Error(
+            `Settings were saved, but ${filePath} could not be updated (${code}), so its MCP servers and environment values were not saved. Close any program using it and save again.`,
+          );
+        }
+        console.warn(`[Zeros] could not replace ${filePath} (${code}); a pending copy will be written on its next read or save`);
+        return;
+      }
+      retirePendingText(filePath, text);
+    },
+    discard,
+  };
+}
+
+export function writeSettingsFile(
+  filePath: string,
+  doc: RawSettingsDoc,
+  opts: WriteSettingsOptions = {},
+): void {
+  writeText(filePath, settingsFileText(doc, opts));
+}
+
+/** The raw write bypasses serialization; the caller must validate the TOML. */
+export function writeSettingsFileRaw(filePath: string, text: string): void {
+  writeText(filePath, text);
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -312,6 +600,23 @@ export function updateSettingsFile(
   const next = applySettingsPatch(current.doc, patch);
   writeSettingsFile(filePath, next, { ...opts, existingText: current.text });
   return next;
+}
+
+/** updateSettingsFile, staged: the file changes only when the caller commits, so it can wait for a database commit. */
+export function stageSettingsFileUpdate(
+  filePath: string,
+  patch: RawSettingsDoc,
+  opts: WriteSettingsOptions = {},
+): StagedSettingsFile {
+  const read: ReadBase = {};
+  const current = readSettingsFileAt(filePath, read);
+  if (current.error) {
+    throw new Error(
+      `refusing to overwrite malformed settings file ${filePath}: ${current.error}`,
+    );
+  }
+  const next = applySettingsPatch(current.doc, patch);
+  return stageText(filePath, settingsFileText(next, { ...opts, existingText: current.text }), read.base);
 }
 
 export function schemaUrlForLayer(layer: "user" | "repo"): string {

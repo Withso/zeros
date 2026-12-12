@@ -21,8 +21,8 @@ and forks; the maintainer does not currently review external pull requests. See
   an agent, and compare visual variants.
 - **Workspace automation:** keep setup and run commands, terminal sessions, and
   agent conversations attached to each workspace.
-- **Durable local state:** store workspaces and conversations in the local
-  engine database and preferences in `~/.zeros/settings.toml`.
+- **Durable local state:** store workspaces, conversations and settings in the
+  local engine database (settings files from earlier versions are imported once).
 
 ## Platform status
 

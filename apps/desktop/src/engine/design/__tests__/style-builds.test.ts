@@ -24,6 +24,10 @@ import {
   resolveDesignStyleSource,
   type DesignStyleSourceDeclaration,
 } from "../style-sources";
+import { opSettingsWriteRaw } from "../../settings/ops";
+import { setupFreshSettingsDb } from "../../settings/__tests__/helpers/fresh-settings-db";
+
+setupFreshSettingsDb();
 
 // A one-shot build: counts its runs and writes the output.
 const ONE_SHOT = `const fs = require("node:fs");
@@ -51,7 +55,7 @@ describe("live build-command style sources", () => {
   const lines = (file: string) =>
     existsSync(path.join(root, file)) ? readFileSync(path.join(root, file), "utf8").trim().split("\n").length : 0;
   const setUp = (entry: string) =>
-    writeFileSync(path.join(settings, "settings.toml"), `[[design.style_builds]]\noutput = ${JSON.stringify(output)}\n${entry}\n`);
+    opSettingsWriteRaw("user", `[[design.style_builds]]\noutput = ${JSON.stringify(output)}\n${entry}\n`);
   const open = () => setDesignStyleBuildPresence(root, true, designStyleBuildSettings(root, canvas));
   const leave = () => setDesignStyleBuildPresence(root, false, []);
   const status = () => resolveDesignStyleSource(root, declaration);
@@ -110,7 +114,7 @@ describe("live build-command style sources", () => {
     await settleDesignStyleBuildRunsForTests();
     expect([lines("runs.log"), lines("mine.log")]).toEqual([0, 1]);
     await resetDesignStyleBuildsForTests();
-    writeFileSync(path.join(settings, "settings.toml"), "[design]\nrepository_style_builds = false\n");
+    opSettingsWriteRaw("user", "[design]\nrepository_style_builds = false\n");
     rmSync(path.join(root, output));
     await open();
     await settleDesignStyleBuildRunsForTests();

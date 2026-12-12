@@ -1,7 +1,6 @@
 // Repository settings sections on the repo page; `RepoDetail` renders one at a
-// time. Values live in the engine-owned, personal
-// `<repo>/.zeros/settings.local.toml` (Environment is Keychain-backed,
-// env-vault.ts). Each section reads the resolved tree (effective value plus
+// time. Values live in this Mac's engine-owned settings database, personal to
+// the repository (Environment is Keychain-backed, env-vault.ts). Each section reads the resolved tree (effective value plus
 // per-leaf provenance) and the raw repo layer, so it can show inheritance and
 // offer Override / Reset; external edits arrive via DB_CHANGED { kinds:
 // ["settings"] }.
@@ -36,7 +35,6 @@ import {
 import { Button, Input, Textarea } from "../../shared/ui";
 import { CodeTextarea, Tooltip } from "@/renderer/shared/ui/primitives";
 import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
-import { HighlightedCode } from "../agent/renderers/highlighted-code";
 import { toast } from "../../shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
 import { removeProject, type Project } from "../../state/projects-store";
@@ -51,10 +49,7 @@ import {
   useSettingsLayer,
   useSyncedDraft,
 } from "../settings/use-settings";
-import type {
-  ResolvedSettingsWire,
-  SettingsLayer,
-} from "../../platform/bridge/workspace-bridge";
+import type { ResolvedSettingsWire } from "../../platform/bridge/workspace-bridge";
 
 /** Mask the engine sends for a secret-shaped env value over the relay. */
 const REDACTED = "<redacted>";
@@ -235,144 +230,11 @@ async function resetKey(
   }
 }
 
-/** Repository forms all edit the main checkout's personal, ignored file. */
+/** Repository forms all edit this Mac's personal settings for the repository. */
 export type EditableRepoLayer = "repo-local";
 
-/** A highlighted TOML editor: a transparent textarea over a Shiki layer, with
- *  a line-number gutter. Auto-height, so the pane scrolls and no scroll sync can
- *  drift; all three layers share font, leading and padding so the caret sits
- *  over the glyphs (mirrors CodeWithGutter). */
-function TomlSourceEditor({
-  value,
-  onChange,
-  placeholder,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  placeholder?: string;
-}) {
-  const lines = value.length === 0 ? 1 : value.split("\n").length;
-  const TEXT = "font-mono text-sm leading-[1.6]";
-  return (
-    <div className="border-border1 bg-bg2/60 flex min-h-[360px] overflow-hidden rounded-lg border">
-      <div
-        aria-hidden
-        className={cn(
-          "border-border1 text-fg3 shrink-0 border-r px-2 py-2 text-right tabular-nums select-none",
-          TEXT,
-        )}
-      >
-        {Array.from({ length: lines }, (_, i) => (
-          <div key={i}>{i + 1}</div>
-        ))}
-      </div>
-      <div className="relative min-w-0 flex-1">
-        <HighlightedCode
-          code={value.length ? value : " "}
-          lang="toml"
-          className={cn(
-            "text-fg1 px-3 py-2",
-            TEXT,
-            "[&_.line]:!leading-[1.6] [&_code]:!whitespace-pre-wrap [&_pre]:!leading-[1.6] [&_pre]:!break-words [&_pre]:!whitespace-pre-wrap",
-          )}
-        />
-        <textarea
-          aria-label="settings.toml"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          spellCheck={false}
-          autoComplete="off"
-          autoCapitalize="off"
-          placeholder={placeholder}
-          className={cn(
-            "caret-fg1 placeholder:text-fg3 absolute inset-0 resize-none overflow-hidden border-0 bg-transparent px-3 py-2 break-words whitespace-pre-wrap text-transparent outline-none",
-            TEXT,
-          )}
-        />
-      </div>
-    </div>
-  );
-}
-
-/** Basename of a settings-file path, for the raw editor header. */
-function settingsFileName(path?: string): string {
-  if (!path) return "settings.toml";
-  return path.split("/").pop() || "settings.toml";
-}
-
-/** Full-file raw TOML editor for one layer ("Edit settings.toml"). The textarea
- *  is the source of truth; Save validates server-side (an unparseable file is
- *  rejected with a banner, never written) and writes the bytes verbatim — so
- *  comments + layout survive. Each retained repo/layer view owns its own editor
- *  instance. Desktop-only (the engine refuses raw writes from a remote client). */
-export function RawTomlEditor({
-  layer,
-  root,
-}: {
-  layer: SettingsLayer;
-  root?: string;
-}) {
-  const { layer: read, loading, writeRaw } = useSettingsLayer(layer, root);
-  const savedText = read?.text ?? "";
-  const [draft, setDraft] = useSyncedDraft(savedText);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const dirty = draft !== savedText;
-
-  const handleSave = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      await writeRaw(draft);
-      toast.success(`${settingsFileName(read?.path)} saved`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      toast.error("Couldn't save — check the TOML");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col">
-          <p className="text-fg1 truncate text-xs leading-4.5 font-medium">
-            {settingsFileName(read?.path)}
-          </p>
-          <Tooltip label={read?.path}>
-            <p className="text-fg2 min-w-0 truncate font-mono text-xs">
-              {read?.path ?? ""}
-            </p>
-          </Tooltip>
-        </div>
-        <Button
-          variant="secondary"
-          onClick={() => void handleSave()}
-          disabled={loading || saving || !dirty}
-        >
-          {saving ? "Saving…" : "Save"}
-        </Button>
-      </div>
-      {error && (
-        <div className="bg-red-bg text-red-on-bg rounded-md px-3 py-2 font-mono text-xs">
-          {error}
-        </div>
-      )}
-      <TomlSourceEditor
-        value={draft}
-        onChange={setDraft}
-        placeholder={
-          '# Edit this layer\'s settings.toml directly.\n# Comments and formatting are preserved.\n\n[env]\n# MY_VAR = "value"\n'
-        }
-      />
-    </div>
-  );
-}
-
-/** The body of one repo settings section against `layer` (the personal
- *  `.zeros/settings.local.toml`); the settings-page shell owns the nav and the
- *  raw toggle. Paths manages its own scope and ignores `layer`. */
+/** The body of one repo settings section against `layer` (this Mac's personal
+ *  repository settings); the settings-page shell owns the nav. Paths manages its own scope and ignores `layer`. */
 export function RepoDetail({
   project,
   section,
@@ -397,7 +259,7 @@ export function RepoDetail({
     case "paths":
       return <PathsSection project={project} />;
     case "files":
-      // Saves only this project's `.zeros/settings.local.toml`. Gated on
+      // Saves only this project's personal settings. Gated on
       // surfaceActive so a retained hidden copy never scans the repo.
       return (
         <FilesToCopySection
@@ -1016,7 +878,7 @@ export function EnvironmentSection({
 }
 
 /** The User-scope Environment section (Settings → Environment) — the same editor
- *  as the per-repo layers, bound to the global user layer (~/.zeros/settings.local.toml)
+ *  as the per-repo layers, bound to this Mac's user layer
  *  that every project inherits. A no-props Panel for the Settings page. */
 export function UserEnvironmentPanel({ ownerOrganizationId }: { ownerOrganizationId?: string } = {}) {
   return <EnvironmentSection layer="user" ownerOrganizationId={ownerOrganizationId} />;
@@ -1793,7 +1655,7 @@ function PathsSection({ project }: { project: Project }) {
       {project.isGitRepository !== false && !isCloudWorkspace(project.repoRoot) && (
         <SettingsSection
           title="Workspaces"
-          description="Where new worktrees are created. Personal to this Mac (.zeros/settings.local.toml, kept out of git)."
+          description="Where new worktrees are created. Personal to this Mac and never committed to Git."
         >
           <SettingsField
             htmlFor={`workspaces-${project.id}`}

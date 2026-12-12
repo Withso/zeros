@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -12,7 +12,10 @@ import {
   writeSettingsFile,
 } from "../files";
 import { SCHEMA_URL_REPO } from "../schema";
-import { opSettingsWriteRaw } from "../ops";
+import { opSettingsRead, opSettingsWriteRaw } from "../ops";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
+
+setupFreshSettingsDb();
 
 let dir: string;
 beforeEach(() => {
@@ -519,20 +522,15 @@ describe("updateSettingsFile", () => {
   });
 });
 
-describe("opSettingsWriteRaw (the raw 'Edit settings.toml' editor)", () => {
-  it("writes valid TOML VERBATIM — comments + layout preserved", () => {
+describe("opSettingsWriteRaw (replace a layer from TOML text)", () => {
+  it("stores the parsed document without creating a settings file", () => {
     const text = `# my note\n[git]\nremote = "upstream"  # inline\n`;
     const r = opSettingsWriteRaw("repo", text, dir);
     expect((r.doc as { git?: { remote?: string } }).git).toEqual({
       remote: "upstream",
     });
-    const onDisk = readFileSync(
-      path.join(dir, ".zeros", "settings.local.toml"),
-      "utf8",
-    );
-    expect(onDisk).toBe(`settings_version = 2\n${text}`);
-    expect(onDisk).toContain("# my note");
-    expect(onDisk).toContain("# inline");
+    expect(opSettingsRead("repo-local", dir).doc).toEqual({ git: { remote: "upstream" } });
+    expect(existsSync(path.join(dir, ".zeros", "settings.local.toml"))).toBe(false);
   });
 
   it("rejects unparseable TOML and does NOT write the file", () => {

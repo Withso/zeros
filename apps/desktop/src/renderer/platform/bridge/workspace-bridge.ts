@@ -2429,11 +2429,17 @@ export interface ResolvedSettingsWire {
 
 export interface SettingsReadWire {
   layer: SettingsLayer;
+  /** The managed file's path; for the other layers, where in zeros.db the layer lives (not a file). */
   path: string;
   doc: SettingsDoc;
   exists: boolean;
   error?: string;
-  /** Raw TOML stays on desktop because it can carry unmasked secret-shaped values. */
+  /** The layer's file (its literal env values, settings without a screen and, without `mcpServersInLocalStore`, its MCP
+   *  servers) could not be read, so `doc` lacks them; it holds everything else. */
+  fileError?: string;
+  /** The layer's MCP servers come from zeros.db, not its file: `doc` has them even with `fileError`. */
+  mcpServersInLocalStore?: true;
+  /** Raw TOML; layers kept in zeros.db no longer send it. Stays on desktop either way. */
   text?: string;
 }
 
@@ -2741,7 +2747,7 @@ export async function bridgeSettingsWrite(
   })) as SettingsWriteWire;
 }
 
-/** Validate raw TOML and persist it verbatim; remote clients cannot use this editor. */
+/** Validate a whole layer written as TOML and store it in place of the old one; desktop only. */
 export async function bridgeSettingsWriteRaw(
   bridge: RuntimeClient,
   layer: Exclude<SettingsLayer, "managed">,

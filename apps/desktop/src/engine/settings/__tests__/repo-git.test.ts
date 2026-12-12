@@ -5,8 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { opSettingsWrite } from "../ops";
 import { resolveRepoGit } from "../repo-git";
 import { DEFAULT_BRANCH_PREFIX_TYPE } from "../schema";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
+
+setupFreshSettingsDb();
 
 let repoRoot: string;
 let userDir: string;
@@ -61,9 +65,8 @@ describe("branch prefix type resolution", () => {
   it("passes the other explicit choices through", () => {
     writeRepo('[git]\nbranch_prefix_type = "none"\n');
     expect(resolveRepoGit(repoRoot).branchPrefixType).toBe("none");
-    writeRepo(
-      '[git]\nbranch_prefix_type = "custom"\nbranch_prefix = "acme/"\n',
-    );
+    // After the first read the repository's settings live in zeros.db; later changes go through the settings op.
+    opSettingsWrite("repo-local", { git: { branch_prefix_type: "custom", branch_prefix: "acme/" } }, repoRoot);
     const config = resolveRepoGit(repoRoot);
     expect(config.branchPrefixType).toBe("custom");
     expect(config.branchPrefix).toBe("acme");

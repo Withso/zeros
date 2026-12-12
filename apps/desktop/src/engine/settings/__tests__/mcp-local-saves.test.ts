@@ -137,7 +137,8 @@ describe("This computer MCP saves with the local store active", () => {
     const saved = (result.doc.mcp as { servers: Array<Record<string, unknown>> }).servers.find((s) => s.name === "notes");
     expect(saved).toEqual(server);
     expect(entry("notes")).toEqual(server);
-    expect(result.path).toBe(path.join(userDir, "settings.toml"));
+    expect(result.path).toBe(opSettingsRead("user").path);
+    expect(result.path).toMatch(/zeros\.db#user$/);
 
     const registered = resolveMcpServers().servers.find((s) => s.name === "notes") as { credentialKey?: string; envFromEnv?: unknown };
     expect(registered.credentialKey).toBe(mcpAccountKey(account!.id));
@@ -196,6 +197,23 @@ describe("This computer MCP saves with the local store active", () => {
     expect(resolveMcpServers().servers.find((s) => s.name === "tracker")).toMatchObject({ url: "https://user.example.test/tracker" });
     expect(reloads).toEqual([{ credentials: false }]);
     expect(existsInRepo()).toBe(false);
+  });
+
+  it("saves a worktree's repository server under the main checkout's id, where the registry reads it", async () => {
+    const worktree = path.join(root, "app-feature");
+    git(app, "worktree", "add", "-q", "-b", "feature", worktree);
+    const server = { name: "search", transport: "http", url: "https://repo.example.test/search" };
+    const result = await saveMcpServer({ layer: "repo-local", repoRoot: worktree, previous: null, server }, writers());
+    const row = listMcpServers().find((r) => r.repoId !== null)!;
+    expect(row).toMatchObject({ name: "search", repoId: projectIdForRoot(app) });
+    expect((result.doc.mcp as { servers: unknown[] }).servers).toEqual([{ ...server, credential_id: row.id }]);
+    expect(withStoredMcpServers(opSettingsRead("repo-local", worktree), worktree).doc.mcp).toEqual({
+      servers: [{ ...server, credential_id: row.id }],
+    });
+    for (const folder of [app, worktree])
+      expect((await resolveMcpServersForRepo(folder)).servers.filter((s) => s.name === "search")).toEqual([
+        expect.objectContaining({ url: "https://repo.example.test/search" }),
+      ]);
   });
 
   it("soft-deletes: the server leaves the registry at once and its vault entry stays for restore", async () => {
@@ -308,18 +326,20 @@ describe("restore limits with the local store active", () => {
   });
 });
 
-describe("the settings file's raw text with the local store active", () => {
+describe("raw settings edits with the local store active", () => {
   const local = { hostLocalResources: true };
 
-  it("marks the raw text as no longer the MCP source and refuses raw or patch edits to its MCP servers", async () => {
+  it("marks the layer's file as no longer the MCP source and refuses raw or patch edits to its MCP servers", async () => {
     const service = new WorkspaceService(root);
     const read = await service.handle("settings.read", { layer: "user" }, local) as { text?: string; mcpServersInLocalStore?: boolean };
-    expect(read.text).toBe(USER_TOML);
+    // The layer lives in zeros.db; the file is not its raw text any more.
+    expect(read.text).toBeUndefined();
     expect(read.mcpServersInLocalStore).toBe(true);
 
-    // Unrelated edits carry the file's MCP tables through unchanged.
-    await service.handle("settings.writeRaw", { layer: "user", text: `# kept by hand\n${USER_TOML}` }, local);
-    expect(userToml()).toContain("# kept by hand");
+    // Unrelated edits carry the file's MCP tables through unchanged, into zeros.db; the file is left alone.
+    await service.handle("settings.writeRaw", { layer: "user", text: `${USER_TOML}\n[git]\nbranch_prefix = "develop"\n` }, local);
+    expect(userToml()).toBe(USER_TOML);
+    expect(opSettingsRead("user").doc.git).toEqual({ branch_prefix: "develop" });
 
     const without = USER_TOML.slice(0, USER_TOML.indexOf("[[mcp.servers]]\nname = \"files\""));
     await expect(service.handle("settings.writeRaw", { layer: "user", text: without }, local))

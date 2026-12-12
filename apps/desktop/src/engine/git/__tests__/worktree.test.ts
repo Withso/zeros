@@ -32,7 +32,13 @@ import * as gitCommands from "../git-exec";
 import * as github from "../github";
 import { GitError } from "../errors";
 import * as contextArchive from "../../files/archived-contexts";
-import { opSettingsWrite } from "../../settings/ops";
+import { opSettingsRead, opSettingsWrite } from "../../settings/ops";
+import { ensureLocalSettingsIgnored } from "../../settings/personal-repo";
+import {
+  backupWorkspaceSettings,
+  workspaceSettingsBackupPath,
+} from "../../settings/workspace-settings-backup";
+import { readSettingsLayer } from "../../settings/store";
 import { worktreeSeedPath } from "../../db/paths";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1192,11 +1198,9 @@ printf ran > '${sentinel}'
     expect(show.stdout).toContain("Brand/tokens.css");
     expect(show.stdout).not.toContain(".zeros/settings");
     expect(
-      await readFile(
-        path.join(repoRoot, ".zeros", "settings.local.toml"),
-        "utf8",
-      ),
-    ).toContain('directory_id = "design_');
+      readSettingsLayer({ layer: "repo-local", repoRoot }).doc.design,
+    ).toMatchObject({ directory_id: expect.stringMatching(/^design_/) });
+    expect(existsSync(path.join(repoRoot, ".zeros", "settings.local.toml"))).toBe(false);
     const registry = readDesignDirectoryRegistry(repoRoot)!;
     expect(Object.values(registry.directories)).toEqual([{ path: "Brand" }]);
     // Design is fully committed. The generated repository ignore block is
@@ -2578,8 +2582,9 @@ printf ran > '${sentinel}'
     expect(ws.path).toBe(result.path);
 
     // Crash-recovery seed lives in app-data, NOT in the worktree (.zeros retired).
+    // Workspace settings live in zeros.db, so a new worktree gets no settings file.
     expect(existsSync(path.join(result.path, ".zeros/settings.toml"))).toBe(
-      true,
+      false,
     );
     expect(existsSync(path.join(result.path, ".zeros/worktree.json"))).toBe(
       false,
@@ -3744,9 +3749,10 @@ printf ran > '${sentinel}'
 
   it("runs the workspace archive script override", async () => {
     const created = await createWorkspace({ repoRoot });
-    await writeFile(
-      path.join(created.path, ".zeros/settings.toml"),
-      '[scripts]\narchive="echo workspace cleanup"\n',
+    opSettingsWrite(
+      "workspace-local",
+      { scripts: { archive: "echo workspace cleanup" } },
+      created.path,
     );
     const hook = vi
       .spyOn(setupHooks, "runInlineScript")
@@ -3771,6 +3777,7 @@ printf ran > '${sentinel}'
     const created = await createWorkspace({ repoRoot });
     const legacy = path.join(created.path, ".zeros/settings.toml");
     const sharedText = "# old shared file on this branch\n";
+    await mkdir(path.dirname(legacy), { recursive: true });
     await writeFile(legacy, sharedText);
     await execFileAsync("git", [
       "-C",
@@ -3790,15 +3797,19 @@ printf ran > '${sentinel}'
       "-qm",
       "legacy tracked settings",
     ]);
-    const privatePath = opSettingsWrite(
+    opSettingsWrite(
       "workspace-local",
-      { prompts: { general: "Workspace private override" } },
+      { design: { directory: "workspace-private-designs" } },
       created.path,
-    ).path;
-    expect(privatePath).toBe(
-      path.join(created.path, ".zeros/settings.local.toml"),
     );
-    const before = await readFile(privatePath, "utf8");
+    // The private file beside the tracked one still holds what zeros.db does not (MCP servers).
+    const privateText =
+      '# private\n[[mcp.servers]]\nname = "local"\ncommand = "echo"\n';
+    ensureLocalSettingsIgnored(created.path, ".zeros/settings.local.toml");
+    await writeFile(
+      path.join(created.path, ".zeros/settings.local.toml"),
+      privateText,
+    );
     await archiveWorkspace({
       workspaceId: created.workspaceId,
       stashUncommitted: true,
@@ -3822,7 +3833,24 @@ printf ran > '${sentinel}'
         path.join(restored.path, ".zeros/settings.local.toml"),
         "utf8",
       ),
-    ).toBe(before);
+    ).toBe(privateText);
+    expect(
+      opSettingsRead("workspace-local", restored.path).doc.design,
+    ).toEqual({ directory: "workspace-private-designs" });
+  });
+
+  it("does not copy a symbolic link's target into the workspace settings backup", async () => {
+    const created = await createWorkspace({ repoRoot });
+    const outside = path.join(workdir, "outside-settings.toml");
+    await writeFile(outside, "# outside the checkout\n");
+    await mkdir(path.join(created.path, ".zeros"), { recursive: true });
+    await symlink(outside, path.join(created.path, ".zeros/settings.toml"));
+    expect(() =>
+      backupWorkspaceSettings(created.workspaceId, created.path),
+    ).toThrow();
+    expect(existsSync(workspaceSettingsBackupPath(created.workspaceId))).toBe(
+      false,
+    );
   });
 
   it("preserves private settings when an alias prevents Git from proving checkout ownership", async () => {
@@ -3831,10 +3859,9 @@ printf ran > '${sentinel}'
     await mkdir(stateRoot, { recursive: true });
     await symlink(actual, path.join(stateRoot, "worktrees"), "dir");
     const created = await createWorkspace({ repoRoot });
-    const before = await readFile(
-      path.join(created.path, ".zeros/settings.toml"),
-      "utf8",
-    );
+    const before = '[[mcp.servers]]\nname = "local"\ncommand = "echo"\n';
+    await mkdir(path.join(created.path, ".zeros"), { recursive: true });
+    await writeFile(path.join(created.path, ".zeros/settings.toml"), before);
     await expect(
       archiveWorkspace({
         workspaceId: created.workspaceId,
@@ -3849,10 +3876,13 @@ printf ran > '${sentinel}'
   it("creates private workspace overrides and restores their exact bytes without committing them", async () => {
     const created = await createWorkspace({ repoRoot });
     const file = path.join(created.path, ".zeros/settings.toml");
-    expect(await readFile(file, "utf8")).toContain("settings_version");
+    // A file older builds left behind, still holding what zeros.db does not (MCP servers).
+    // "wx" also proves a new workspace gets no settings file of its own.
     const contents =
-      '# private workspace preference\n[prompts]\ngeneral="Only this workspace"\n';
-    await writeFile(file, contents);
+      '# private workspace preference\n[[mcp.servers]]\nname = "local"\ncommand = "echo"\n';
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, contents, { flag: "wx" });
+    ensureLocalSettingsIgnored(created.path, ".zeros/settings.toml");
     const { stdout: before } = await execFileAsync("git", [
       "-C",
       created.path,

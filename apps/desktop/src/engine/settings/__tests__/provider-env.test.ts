@@ -3,8 +3,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { applyUserProviderConfig, usesProviderApiKey } from "../provider-env";
+import { opSettingsWriteRaw } from "../ops";
 import { seedProviderCredentials } from "../../agents/provider-credentials";
 import { CODEX_AUTH_ENV } from "../../agents/adapters/shared/provider-connection";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
+
+setupFreshSettingsDb();
 
 let dir: string;
 let userDir: string;
@@ -26,9 +30,15 @@ afterEach(() => {
   rmSync(userDir, { recursive: true, force: true });
 });
 
+/** Writes the file a first launch imports, and replaces the stored user layer once it has been imported. */
 function writeUser(body: string) {
   mkdirSync(userDir, { recursive: true });
   writeFileSync(path.join(userDir, "settings.toml"), body, "utf8");
+  try {
+    opSettingsWriteRaw("user", body);
+  } catch {
+    /* malformed text: only the file changes */
+  }
 }
 function writeRepo(body: string) {
   mkdirSync(path.join(dir, ".zeros"), { recursive: true });

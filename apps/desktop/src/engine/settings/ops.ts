@@ -9,33 +9,28 @@ import {
   applySettingsPatch,
   managedSettingsPath,
   readSettingsFile,
-  repoLocalSettingsPath,
-  updateSettingsFile,
-  writeSettingsFileRaw,
-  userSettingsPath,
   type ReadSettingsResult,
 } from "./files";
 import { resolveSettings, type ResolvedSettings } from "./resolve";
 import { teamDocFor, type SettingsOwner } from "./team-context";
 import { withRetiredAgentControlCleared } from "./retired-agent-control";
 import {
-  ensureLocalSettingsIgnored,
-  migrateWorkspaceSettings,
   personalRepoRoot,
   personalWorkspaceRoot,
-  workspaceSettingsPath,
-  readPersonalRepoSettings,
-  readPersonalWorkspaceSettings,
   PERSONAL_SETTINGS_VERSION,
 } from "./personal-repo";
 export { ensureLocalSettingsIgnored } from "./personal-repo";
 import {
-  sanitizeLayer,
-  SCHEMA_URL_REPO,
-  SCHEMA_URL_WORKSPACE,
-  SCHEMA_URL_USER,
-  type RawSettingsDoc,
-} from "./schema";
+  patchLocalLayer,
+  readLocalLayer,
+  replaceLocalLayer,
+  settingsLayerPath,
+  settingsLayerRef,
+  settingsLayerRoot,
+  type LocalLayerRead,
+} from "./local-layers";
+import type { SettingsLayerRef } from "./store";
+import { sanitizeLayer, type RawSettingsDoc } from "./schema";
 
 /** Managed policy is provisioned out of band and cannot be written through the bridge. */
 export const READABLE_LAYERS = [
@@ -72,75 +67,79 @@ export class SettingsOpError extends Error {
   }
 }
 
-function layerPath(layer: ReadableLayer, repoRoot?: string): string {
-  switch (layer) {
-    case "user":
-      return userSettingsPath();
-    case "managed":
-      return managedSettingsPath();
-    case "repo":
-    case "repo-local":
-    case "workspace-local": {
-      if (!repoRoot) {
-        throw new SettingsOpError(
-          "SETTINGS_REPO_REQUIRED",
-          `settings layer '${layer}' requires a repoRoot`,
-        );
-      }
-      return layer === "workspace-local"
-        ? workspaceSettingsPath(repoRoot)
-        : repoLocalSettingsPath(personalRepoRoot(repoRoot));
-    }
+function requireRepoRoot(layer: ReadableLayer, repoRoot?: string): void {
+  if (layer !== "user" && layer !== "managed" && !repoRoot) {
+    throw new SettingsOpError(
+      "SETTINGS_REPO_REQUIRED",
+      `settings layer '${layer}' requires a repoRoot`,
+    );
   }
+}
+
+/** Managed policy stays an IT-provisioned file; every other layer lives in zeros.db. */
+function layerRefFor(layer: Exclude<ReadableLayer, "managed">, repoRoot?: string): SettingsLayerRef {
+  requireRepoRoot(layer, repoRoot);
+  return settingsLayerRef(layer, repoRoot);
 }
 
 export interface SettingsReadOpResult extends ReadSettingsResult {
   layer: ReadableLayer;
   path: string;
+  /** The layer's file, which still holds its MCP servers, literal env values and settings without a screen, could not be read: `doc` lacks them. */
+  fileError?: string;
 }
 
 export function opSettingsRead(
   layer: ReadableLayer,
   repoRoot?: string,
 ): SettingsReadOpResult {
-  const filePath = layerPath(layer, repoRoot);
-  const read =
-    repoRoot && layer !== "user" && layer !== "managed"
-      ? readLocalLayer(layer, repoRoot)
-      : readSettingsFile(filePath);
-  // Local raw `text` stays complete: the raw editor replaces the whole file, and a
-  // save that still assigns a reserved name is rejected. Remote reads drop `text`.
-  return { layer, path: filePath, ...read, doc: omitReservedProviderEnv(read.doc) };
+  if (layer === "managed") {
+    const filePath = managedSettingsPath();
+    const read = readSettingsFile(filePath);
+    // Remote reads drop `text`.
+    return { layer, path: filePath, ...read, doc: omitReservedProviderEnv(read.doc) };
+  }
+  const ref = layerRefFor(layer, repoRoot);
+  const read = readLocalLayer(ref);
+  return {
+    layer,
+    path: settingsLayerPath(ref),
+    doc: omitReservedProviderEnv(read.doc),
+    exists: read.exists,
+    ...(read.error ? { error: read.error } : {}),
+    ...(read.fileError ? { fileError: read.fileError } : {}),
+  };
 }
 
-function readLocalLayer(
-  layer: ReadableLayer,
-  root: string,
-  persist = true,
-): ReadSettingsResult {
-  return layer === "workspace-local"
-    ? readPersonalWorkspaceSettings(root, persist)
-    : readPersonalRepoSettings(root, persist);
+interface ResolveInputs {
+  user: LocalLayerRead | ReadSettingsResult;
+  managed: ReadSettingsResult;
+  repoLocal?: LocalLayerRead | ReadSettingsResult;
+  workspaceLocal?: LocalLayerRead | ReadSettingsResult;
 }
 
-/** `owner` names the workspace a shared main checkout is resolved for; otherwise the registry owner of `repoRoot` decides. */
-export function opSettingsResolve(
-  repoRoot?: string,
-  mainRepoRoot?: string,
-  owner?: SettingsOwner,
-): ResolvedSettings {
-  const user = readSettingsFile(userSettingsPath());
-  const managed = readSettingsFile(managedSettingsPath());
+/** Which stored layers a resolve reads: the repository layer of the main checkout, and the checkout's own layer when it differs. */
+function resolveRefs(repoRoot?: string, mainRepoRoot?: string): {
+  repoLocal?: SettingsLayerRef;
+  workspaceLocal?: SettingsLayerRef;
+} {
   const repoLocalRoot = mainRepoRoot ?? repoRoot;
-  const repoLocal = repoLocalRoot
-    ? readPersonalRepoSettings(repoLocalRoot)
-    : undefined;
-  const workspaceLocal =
-    repoRoot &&
+  return {
+    ...(repoLocalRoot ? { repoLocal: settingsLayerRef("repo-local", repoLocalRoot) } : {}),
+    ...(repoRoot &&
     repoLocalRoot &&
     personalWorkspaceRoot(repoRoot) !== personalRepoRoot(repoLocalRoot)
-      ? readPersonalWorkspaceSettings(repoRoot)
-      : undefined;
+      ? { workspaceLocal: settingsLayerRef("workspace-local", repoRoot) }
+      : {}),
+  };
+}
+
+function resolveFrom(
+  inputs: ResolveInputs,
+  repoRoot: string | undefined,
+  owner: SettingsOwner | undefined,
+): ResolvedSettings {
+  const { user, managed, repoLocal, workspaceLocal } = inputs;
   const resolved = resolveSettings({
     user: user.error ? null : user.doc,
     team: teamDocFor(repoRoot, owner),
@@ -148,16 +147,6 @@ export function opSettingsResolve(
     repoLocal: repoLocal?.error ? null : repoLocal?.doc,
     workspaceLocal: workspaceLocal?.error ? null : workspaceLocal?.doc,
   });
-  if (
-    repoRoot &&
-    workspaceLocal &&
-    workspaceSettingsPath(repoRoot) ===
-      repoLocalSettingsPath(personalWorkspaceRoot(repoRoot))
-  ) {
-    resolved.warnings.push(
-      "This branch tracks .zeros/settings.toml. Private workspace overrides use .zeros/settings.local.toml until that legacy tracked file is removed.",
-    );
-  }
   if (Array.isArray(repoLocal?.doc.settings_migration_notes))
     resolved.warnings.push(
       ...repoLocal.doc.settings_migration_notes.filter(
@@ -170,12 +159,37 @@ export function opSettingsResolve(
     ["repo-local", repoLocal],
     ["workspace-local", workspaceLocal],
   ] as const) {
-    if (r?.error)
+    if (!r) continue;
+    const stored = r as LocalLayerRead;
+    // The file still holds MCP servers, literal env values and settings without a screen; a broken file drops only those.
+    const fileError = name === "managed" ? r.error : stored.fileError;
+    if (fileError)
       resolved.warnings.push(
-        `${name}: file is malformed and was ignored (${r.error})`,
+        `${name}: file is malformed and was ignored (${fileError})`,
       );
+    if (name !== "managed" && stored.error) resolved.warnings.push(`${name}: ${stored.error}`);
+    for (const warning of stored.warnings ?? []) resolved.warnings.push(`${name}: ${warning}`);
   }
   return resolved;
+}
+
+/** `owner` names the workspace a shared main checkout is resolved for; otherwise the registry owner of `repoRoot` decides. */
+export function opSettingsResolve(
+  repoRoot?: string,
+  mainRepoRoot?: string,
+  owner?: SettingsOwner,
+): ResolvedSettings {
+  const refs = resolveRefs(repoRoot, mainRepoRoot);
+  return resolveFrom(
+    {
+      user: readLocalLayer({ layer: "user" }),
+      managed: readSettingsFile(managedSettingsPath()),
+      ...(refs.repoLocal ? { repoLocal: readLocalLayer(refs.repoLocal) } : {}),
+      ...(refs.workspaceLocal ? { workspaceLocal: readLocalLayer(refs.workspaceLocal) } : {}),
+    },
+    repoRoot,
+    owner,
+  );
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -344,28 +358,20 @@ function prepareSettingsWrite(
     );
   }
   assertWritableProviderEnv(patch.env);
-  const filePath = layerPath(layer, repoRoot);
-  const current =
-    repoRoot && layer !== "user"
-      ? readLocalLayer(layer, repoRoot, false)
-      : readSettingsFile(filePath);
+  const ref = layerRefFor(layer, repoRoot);
+  const current = readLocalLayer(ref);
   if (current.error) {
-    throw new Error(
-      `refusing to overwrite malformed settings file ${filePath}: ${current.error}`,
-    );
+    throw new Error(`settings are unavailable: ${current.error}`);
   }
   const doc = applySettingsPatch(current.doc, patch);
   if (Object.hasOwn(patch, "workspaces") && layer !== "workspace-local") validateWorkspacesSelection(doc, repoRoot);
   // Validate design selection even without an open workspace; stored text must not grant path authority.
-  validateDesignSelection(
-    repoRoot ? path.dirname(path.dirname(filePath)) : undefined,
-    doc,
-  );
+  validateDesignSelection(settingsLayerRoot(ref), doc);
   const { warnings } = sanitizeLayer(
     doc,
     layer === "repo" ? "repo-local" : layer,
   );
-  return { layer, path: filePath, doc, warnings };
+  return { layer, path: settingsLayerPath(ref), doc, warnings };
 }
 
 /** Project the write without persisting it so callers can validate effective filesystem selections. */
@@ -377,55 +383,33 @@ export function opSettingsPreviewWrite(
   return prepareSettingsWrite(layer, patch, repoRoot);
 }
 
-/** Match the layer by physical file and resolve legacy values without persisting migration. */
+/** Match the overridden layer by its path (one per layer and scope) and resolve without persisting anything. */
 export function opSettingsResolveWithOverride(
   repoRoot: string | undefined,
   mainRepoRoot: string | undefined,
   override: Pick<SettingsWritePreview, "path" | "doc">,
   owner?: SettingsOwner,
 ): ResolvedSettings {
-  const overridePath = path.resolve(override.path);
-  const read = (filePath: string): ReadSettingsResult =>
-    path.resolve(filePath) === overridePath
-      ? { doc: override.doc, exists: true }
-      : readSettingsFile(filePath);
-  const user = read(userSettingsPath());
-  const managed = read(managedSettingsPath());
-  const repoLocalRoot = mainRepoRoot ?? repoRoot;
-  const repoLocal = repoLocalRoot
-    ? path.resolve(repoLocalSettingsPath(personalRepoRoot(repoLocalRoot))) ===
-      overridePath
-      ? { doc: override.doc, exists: true }
-      : readPersonalRepoSettings(repoLocalRoot, false)
-    : undefined;
-  const workspaceLocal =
-    repoRoot &&
-    repoLocalRoot &&
-    personalWorkspaceRoot(repoRoot) !== personalRepoRoot(repoLocalRoot)
-      ? path.resolve(workspaceSettingsPath(repoRoot)) === overridePath
+  const read = <T extends ReadSettingsResult>(layerPathValue: string, load: () => T): T | ReadSettingsResult =>
+    layerPathValue === override.path ? { doc: override.doc, exists: true } : load();
+  const refs = resolveRefs(repoRoot, mainRepoRoot);
+  const managedPath = managedSettingsPath();
+  return resolveFrom(
+    {
+      user: read(settingsLayerPath({ layer: "user" }), () => readLocalLayer({ layer: "user" })),
+      managed: path.resolve(managedPath) === path.resolve(override.path)
         ? { doc: override.doc, exists: true }
-        : readPersonalWorkspaceSettings(repoRoot, false)
-      : undefined;
-  const resolved = resolveSettings({
-    user: user.error ? null : user.doc,
-    team: teamDocFor(repoRoot, owner),
-    managed: managed.error ? null : managed.doc,
-    repoLocal: repoLocal?.error ? null : repoLocal?.doc,
-    workspaceLocal: workspaceLocal?.error ? null : workspaceLocal?.doc,
-  });
-  for (const [name, result] of [
-    ["user", user],
-    ["managed", managed],
-    ["repo-local", repoLocal],
-    ["workspace-local", workspaceLocal],
-  ] as const) {
-    if (result?.error) {
-      resolved.warnings.push(
-        `${name}: file is malformed and was ignored (${result.error})`,
-      );
-    }
-  }
-  return resolved;
+        : readSettingsFile(managedPath),
+      ...(refs.repoLocal
+        ? { repoLocal: read(settingsLayerPath(refs.repoLocal), () => readLocalLayer(refs.repoLocal!)) }
+        : {}),
+      ...(refs.workspaceLocal
+        ? { workspaceLocal: read(settingsLayerPath(refs.workspaceLocal), () => readLocalLayer(refs.workspaceLocal!)) }
+        : {}),
+    },
+    repoRoot,
+    owner,
+  );
 }
 
 export function opSettingsWrite(
@@ -434,40 +418,21 @@ export function opSettingsWrite(
   repoRoot?: string,
 ): SettingsWriteOpResult {
   const prepared = prepareSettingsWrite(layer, patch, repoRoot);
-  const filePath = prepared.path;
-  const schemaUrl =
-    layer === "user"
-      ? SCHEMA_URL_USER
-      : layer === "workspace-local" &&
-          repoRoot &&
-          personalWorkspaceRoot(repoRoot) !== personalRepoRoot(repoRoot)
-        ? SCHEMA_URL_WORKSPACE
-        : SCHEMA_URL_REPO;
-  if (repoRoot && layer !== "user") {
-    ensureLocalSettingsIgnored(
-      path.dirname(path.dirname(filePath)),
-      `.zeros/${path.basename(filePath)}` as
-        | ".zeros/settings.local.toml"
-        | ".zeros/settings.toml",
-    );
-    const migrated = readLocalLayer(layer, repoRoot);
-    if (migrated.error) throw new Error(migrated.error);
-    patch = { ...patch, settings_version: PERSONAL_SETTINGS_VERSION };
-  }
+  const ref = layerRefFor(layer, repoRoot);
   if (layer === "user") {
-    const current = readSettingsFile(filePath);
+    const current = readLocalLayer(ref);
     if (!current.error) patch = withRetiredAgentControlCleared(current.doc, patch);
   }
-  // Re-read at commit time so a preview cannot overwrite a file that has since become malformed.
-  const doc = updateSettingsFile(filePath, patch, { schemaUrl });
+  // Re-read inside the write so a preview cannot overwrite a newer value.
+  const doc = patchLocalLayer(ref, patch);
   const { warnings } = sanitizeLayer(
     doc,
     layer === "repo" ? "repo-local" : layer,
   );
-  return { layer, path: filePath, doc: omitReservedProviderEnv(doc), warnings };
+  return { layer, path: prepared.path, doc: omitReservedProviderEnv(doc), warnings };
 }
 
-/** Validate the replacement first; malformed TOML would block ordinary patch writes. */
+/** Replace a whole layer from TOML text; the text is parsed and stored, not written to a file. */
 export function opSettingsWriteRaw(
   layer: WritableLayer,
   text: string,
@@ -489,34 +454,17 @@ export function opSettingsWriteRaw(
     );
   }
   assertWritableProviderEnv(doc.env);
-  const filePath = layerPath(layer, repoRoot);
+  const ref = layerRefFor(layer, repoRoot);
   if (layer !== "workspace-local") validateWorkspacesSelection(doc, repoRoot);
-  validateDesignSelection(
-    repoRoot ? path.dirname(path.dirname(filePath)) : undefined,
-    doc,
-  );
-  if (repoRoot && layer !== "user") {
-    if (doc.settings_version !== PERSONAL_SETTINGS_VERSION) {
-      if (doc.settings_version !== undefined)
-        throw new Error("Unsupported settings_version in repository settings.");
-      text = `settings_version = ${PERSONAL_SETTINGS_VERSION}\n${text}`;
-      doc.settings_version = PERSONAL_SETTINGS_VERSION;
-    }
-    // Raw replacement can repair an unreadable document without merging it; the version prevents later legacy re-import.
-    if (layer === "workspace-local") migrateWorkspaceSettings(repoRoot);
-    ensureLocalSettingsIgnored(
-      path.dirname(path.dirname(filePath)),
-      `.zeros/${path.basename(filePath)}` as
-        | ".zeros/settings.local.toml"
-        | ".zeros/settings.toml",
-    );
-  }
-  writeSettingsFileRaw(filePath, text);
+  validateDesignSelection(settingsLayerRoot(ref), doc);
+  if (repoRoot && layer !== "user" && doc.settings_version !== undefined && doc.settings_version !== PERSONAL_SETTINGS_VERSION)
+    throw new Error("Unsupported settings_version in repository settings.");
+  const written = replaceLocalLayer(ref, doc);
   const { warnings } = sanitizeLayer(
-    doc,
+    written,
     layer === "repo" ? "repo-local" : layer,
   );
-  return { layer, path: filePath, doc, warnings };
+  return { layer, path: settingsLayerPath(ref), doc: written, warnings };
 }
 
 
@@ -619,7 +567,7 @@ export function opSettingsMigrateLegacy(
 
   const providerPatch: Record<string, Record<string, string>> = {};
   for (const [agentId, prefs] of Object.entries(
-    readSettingsFile(userSettingsPath()).doc.agent_preferences_version === 1
+    readLocalLayer({ layer: "user" }).doc.agent_preferences_version === 1
       ? {}
       : (input.providers ?? {}),
   )) {

@@ -1,5 +1,5 @@
 // This Mac only: after a workspace is created on this Mac, fetch its GitHub
-// submodules. Saved in the repository's personal `.zeros/settings.local.toml`
+// submodules. Saved in this Mac's personal repository settings
 // (`git.fetch_submodules`), read back through the engine's resolve (the value
 // `resolveRepoGit().fetchSubmodules` uses). Cloud workspaces have no such row.
 import { useState } from "react";

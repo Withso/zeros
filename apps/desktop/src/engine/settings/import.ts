@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { openZerosDb } from "../db/database";
+import { moveMcpRepository } from "../db/mcp-servers";
 import { readSettingsFile, repoLocalSettingsPath, userSettingsPath } from "./files";
 import {
   assertRegularSettingsPath,
@@ -12,7 +14,7 @@ import {
   workspaceSettingsPath,
   type PersonalSettingsPath,
 } from "./personal-repo";
-import { cloneSettingsDoc } from "./registry";
+import { cloneSettingsDoc, NOT_STORED_TOP_LEVEL_KEYS, withoutSettingsHeldUntilScreen, type StoredSettingsLayer } from "./registry";
 import type { RawSettingsDoc } from "./schema";
 import { SECRET_VALUE_MARKER, withSettingsTransaction, type SettingsLayerRef, type SettingsTransaction } from "./store";
 import { workspaceSettingsBackupPath } from "./workspace-settings-backup";
@@ -24,6 +26,8 @@ export const SCOPE_IMPORTED_MARKER = "_imported";
 
 export type SettingsImportOutcome =
   | { status: "imported"; source: string }
+  /** The settings of the moved folder this one replaces were taken over instead of importing. */
+  | { status: "adopted"; from: string }
   | { status: "empty" }
   | { status: "already" }
   | { status: "malformed"; source: string; error: string }
@@ -57,9 +61,10 @@ export function fillMissingSettings(current: RawSettingsDoc, incoming: RawSettin
  * Secrets never enter zeros.db. MCP servers carry literal env and header values and move to their own tables later,
  * and the env vault lives in the app's Keychain, which the engine cannot write; so this import leaves `mcp.servers`
  * and literal `env` values in their files (read-only here) for that later import, and copies only vault markers.
+ * Settings that have no screen in `layer` yet (FILE_HELD_UNTIL_SCREEN) stay in its file too, edited there until they get one.
  */
-export function withoutSecretSettings(doc: RawSettingsDoc): RawSettingsDoc {
-  const out = cloneSettingsDoc(doc);
+export function withoutSecretSettings(doc: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc {
+  const out = withoutSettingsHeldUntilScreen(doc, layer);
   if (isPlainObject(out.mcp) && Object.hasOwn(out.mcp, "servers")) {
     delete out.mcp.servers;
     if (Object.keys(out.mcp).length === 0) delete out.mcp;
@@ -78,20 +83,70 @@ interface PreparedImport {
   ref: SettingsLayerRef;
   outcome: SettingsImportOutcome;
   doc?: RawSettingsDoc;
+  /** Repository files: what the import would store, hashed, recorded in the marker to recognise the file after a move. */
+  digest?: string;
+}
+
+/** Hash of the values a repository import stores (never the MCP servers, literal env values or settings without a screen a file keeps,
+ *  nor file bookkeeping such as `$schema`, which a later file save adds without changing a stored value). */
+function importDigest(doc: RawSettingsDoc): string {
+  const stored = withoutSecretSettings(doc, "repo-local");
+  for (const key of NOT_STORED_TOP_LEVEL_KEYS) delete stored[key];
+  return createHash("sha256").update(JSON.stringify(stored)).digest("hex");
+}
+
+function markerDigest(marker: string | null): string | null {
+  if (marker === null) return null;
+  try {
+    const parsed = JSON.parse(marker) as { digest?: unknown } | null;
+    return typeof parsed?.digest === "string" ? parsed.digest : null;
+  } catch {
+    return null;
+  }
 }
 
 function applyPrepared(tx: SettingsTransaction, prepared: PreparedImport): SettingsImportOutcome {
   const { ref, outcome } = prepared;
   if (outcome.status !== "imported" && outcome.status !== "empty") return outcome;
   if (tx.getMarker(ref, SCOPE_IMPORTED_MARKER) !== null) return { status: "already" };
-  const doc = prepared.doc ? withoutSecretSettings(prepared.doc) : {};
+  // A moved folder's settings are taken over only when its own file has nothing to import, or is the very file the
+  // old folder imported (carried along unchanged); a file with other values is a new override and imports instead.
+  const { digest } = prepared;
+  if (ref.layer === "repo-local" && (outcome.status === "empty" || digest !== undefined)) {
+    const adopted = tx.adoptMovedRepoSettings(
+      ref,
+      outcome.status === "empty" ? undefined : (from) => markerDigest(tx.getMarker(from, SCOPE_IMPORTED_MARKER)) === digest,
+    );
+    if (adopted) {
+      // Same transaction: the folder's This computer MCP servers move with its settings, or neither does.
+      const { removed } = moveMcpRepository(adopted.fromId, adopted.toId);
+      if (removed.length > 0)
+        console.log(
+          `[Zeros] removed ${removed.length} moved MCP server(s) whose name the folder already used (kept as removed; mcp.restoreServer brings one back under another name): ${removed.map((row) => row.name).join(", ")}`,
+        );
+      return { status: "adopted", from: adopted.from };
+    }
+  }
+  const doc = prepared.doc ? withoutSecretSettings(prepared.doc, ref.layer) : {};
   if (Object.keys(doc).length > 0) tx.writeLayer(ref, fillMissingSettings(tx.readLayer(ref).doc, doc));
-  tx.setMarker(ref, SCOPE_IMPORTED_MARKER, JSON.stringify(outcome.status === "imported" ? { source: outcome.source } : {}));
+  tx.setMarker(
+    ref,
+    SCOPE_IMPORTED_MARKER,
+    JSON.stringify(outcome.status === "imported" ? { source: outcome.source, ...(prepared.digest ? { digest: prepared.digest } : {}) } : {}),
+  );
   return outcome;
 }
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Electron's main process owns these and copies them itself (electron/github-settings-store.ts). */
+function withoutElectronOwnedSettings(doc: RawSettingsDoc): RawSettingsDoc {
+  if (!Object.hasOwn(doc, "github")) return doc;
+  const out = cloneSettingsDoc(doc);
+  delete out.github;
+  return out;
 }
 
 /** One-time fill of the user layer from settings.toml. The file is only read; a malformed file leaves the flag unset so a fixed file imports later. */
@@ -101,7 +156,10 @@ export function importUserSettingsToml(file = userSettingsPath()): SettingsImpor
     if (tx.getFlag(USER_SETTINGS_IMPORT_FLAG) !== null) return { status: "already" };
     if (read.error) return { status: "malformed", source: file, error: read.error };
     if (read.exists)
-      tx.writeLayer({ layer: "user" }, fillMissingSettings(tx.readLayer({ layer: "user" }).doc, withoutSecretSettings(read.doc)));
+      tx.writeLayer(
+        { layer: "user" },
+        fillMissingSettings(tx.readLayer({ layer: "user" }).doc, withoutSecretSettings(withoutElectronOwnedSettings(read.doc), "user")),
+      );
     tx.setFlag(USER_SETTINGS_IMPORT_FLAG, "1");
     return read.exists ? { status: "imported", source: file } : { status: "empty" };
   });
@@ -132,7 +190,7 @@ function prepareRepoLocal(root: string): PreparedImport {
   const read = readPersonalRepoSettings(main, false);
   if (read.error) return { ref, outcome: { status: "malformed", source: file, error: read.error } };
   if (Object.keys(read.doc).length === 0) return { ref, outcome: { status: "empty" } };
-  return { ref, doc: read.doc, outcome: { status: "imported", source: file } };
+  return { ref, doc: read.doc, digest: importDigest(read.doc), outcome: { status: "imported", source: file } };
 }
 
 export interface WorkspaceImportTarget {
@@ -184,10 +242,17 @@ function prepareWorkspace(target: WorkspaceImportTarget): PreparedImport {
   return { ref, outcome: { status: "deferred", reason: existsSync(target.checkout) ? "checkout has no .git" : "checkout is missing" } };
 }
 
-/** Lazy entry point for a repository first opened after the sweep: imports its personal file once. */
+/**
+ * Lazy entry point for a repository first opened after the sweep: imports its personal file once, or takes over a
+ * moved folder's settings. Once imported, it records the folder's current remote identity for a later move.
+ */
 export function importRepoLocalSettingsForRoot(root: string): SettingsImportOutcome {
   const main = personalRepoRoot(root);
-  if (hasMarker({ layer: "repo-local", repoRoot: main })) return { status: "already" };
+  const ref: SettingsLayerRef = { layer: "repo-local", repoRoot: main };
+  if (hasMarker(ref)) {
+    if (existsSync(main)) withSettingsTransaction((tx) => tx.refreshRepoIdentity(ref));
+    return { status: "already" };
+  }
   const prepared = prepareRepoLocal(main);
   return withSettingsTransaction((tx) => applyPrepared(tx, prepared));
 }

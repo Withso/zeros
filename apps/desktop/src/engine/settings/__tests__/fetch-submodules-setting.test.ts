@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
 import { resolveRepoGit } from "../repo-git";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
+
+setupFreshSettingsDb();
 
 describe("git.fetch_submodules setting", () => {
   let root: string;
@@ -37,7 +40,9 @@ describe("git.fetch_submodules setting", () => {
   it("is stored in the repository's personal Local settings through the settings write op", () => {
     const written = opSettingsWrite("repo-local", { git: { fetch_submodules: true } }, repo);
     expect(written.warnings).toEqual([]);
-    expect(written.path).toBe(path.join(repo, ".zeros", "settings.local.toml"));
+    // Stored in zeros.db for this repository; no settings file is created in the checkout.
+    expect(written.path).toMatch(/zeros\.db#repo-local:/);
+    expect(existsSync(path.join(repo, ".zeros", "settings.local.toml"))).toBe(false);
     const read = opSettingsRead("repo-local", repo);
     expect((read.doc.git as Record<string, unknown>).fetch_submodules).toBe(true);
     const resolved = opSettingsResolve(repo);

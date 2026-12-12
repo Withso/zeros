@@ -18,6 +18,9 @@ import {
   opSettingsWriteRaw,
 } from "../ops";
 import { startSettingsWatcher } from "../watch";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
+
+setupFreshSettingsDb();
 
 describe("personal workspace overrides", () => {
   let root: string, repo: string, first: string, second: string;
@@ -55,21 +58,21 @@ describe("personal workspace overrides", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it("renames existing private workspace overrides without changing their bytes", () => {
+  it("imports existing private workspace overrides without moving or changing the file", () => {
     const legacy = path.join(first, ".zeros/settings.local.toml");
     mkdirSync(path.dirname(legacy), { recursive: true });
     const contents =
       '# personal workspace override\n[prompts]\ngeneral="Only first"\n';
     writeFileSync(legacy, contents);
-    expect(opSettingsRead("workspace-local", first).path).toBe(file(first));
-    expect(readFileSync(file(first), "utf8")).toBe(contents);
-    expect(() => readFileSync(legacy)).toThrow();
-    expect(git(first, "status", "--porcelain")).toBe("");
+    expect(opSettingsRead("workspace-local", first).doc).toEqual({ prompts: { general: "Only first" } });
+    expect(readFileSync(legacy, "utf8")).toBe(contents);
+    expect(() => readFileSync(file(first))).toThrow();
   });
 
   it("validates Design paths on structured and raw saves without changing prior settings", () => {
     opSettingsWrite("repo-local", { design: { directory: "Design" } }, repo);
-    const before = readFileSync(file(repo), "utf8");
+    const stored = () => JSON.stringify(opSettingsRead("repo-local", repo).doc);
+    const before = stored();
     mkdirSync(path.join(root, "outside"));
     symlinkSync(path.join(root, "outside"), path.join(repo, "linked"));
     expect(() =>
@@ -93,11 +96,12 @@ describe("personal workspace overrides", () => {
         repo,
       ),
     ).toThrow();
-    expect(readFileSync(file(repo), "utf8")).toBe(before);
+    expect(stored()).toBe(before);
     writeFileSync(
       path.join(root, "registry.toml"),
       "version=1\n[directories]\n",
     );
+    mkdirSync(path.join(repo, ".zeros"), { recursive: true });
     linkSync(
       path.join(root, "registry.toml"),
       path.join(repo, ".zeros/design-dir.toml"),
@@ -105,17 +109,16 @@ describe("personal workspace overrides", () => {
     expect(() =>
       opSettingsWrite("repo-local", { design: { directory: "Design" } }, repo),
     ).toThrow();
-    expect(readFileSync(file(repo), "utf8")).toBe(before);
+    expect(stored()).toBe(before);
   });
 
-  it("preserves unsupported and account fields on disk while excluding their effects", () => {
+  it("preserves unsupported and account fields while excluding their effects", () => {
     opSettingsWriteRaw(
       "repo-local",
       '# retain my notes\nfuture=true\n[git]\nremote="fork"\nfuture=true\n[github]\naccount="personal"\n',
       repo,
     );
     opSettingsWrite("repo-local", { scripts: { setup: "install" } }, repo);
-    expect(readFileSync(file(repo), "utf8")).toContain("# retain my notes");
     expect(opSettingsRead("repo-local", repo).doc).toMatchObject({
       future: true,
       github: { account: "personal" },
@@ -152,7 +155,7 @@ describe("personal workspace overrides", () => {
       { prompts: { general: "Private override" } },
       first,
     );
-    expect(result.path).toBe(path.join(first, ".zeros/settings.local.toml"));
+    expect(result.path).toBe(opSettingsRead("workspace-local", first).path);
     expect(opSettingsResolve(first).effective.prompts).toMatchObject({
       general: "Private override",
     });
@@ -167,7 +170,7 @@ describe("personal workspace overrides", () => {
     const legacy = path.join(first, ".zeros/settings.local.toml");
     writeFileSync(legacy, "# older overrides\n");
     writeFileSync(file(first), "# newer overrides\n");
-    expect(opSettingsRead("workspace-local", first).error).toMatch(/both/i);
+    expect(opSettingsResolve(first).warnings.join(" ")).toMatch(/both/i);
     expect(readFileSync(legacy, "utf8")).toBe("# older overrides\n");
     expect(readFileSync(file(first), "utf8")).toBe("# newer overrides\n");
   });
@@ -179,14 +182,15 @@ describe("personal workspace overrides", () => {
       { git: { remote: "origin" }, scripts: { setup: "install" } },
       repo,
     );
-    const before = readFileSync(file(repo), "utf8");
+    const before = opSettingsRead("repo-local", repo).doc;
     const saved = opSettingsWrite(
       "workspace-local",
       { git: { remote: "upstream" } },
       first,
     );
-    expect(saved.path).toBe(file(first));
-    expect(readFileSync(file(repo), "utf8")).toBe(before);
+    expect(saved.path).toBe(opSettingsRead("workspace-local", first).path);
+    expect(saved.path).not.toBe(opSettingsRead("repo-local", repo).path);
+    expect(opSettingsRead("repo-local", repo).doc).toEqual(before);
     expect(opSettingsResolve(first).effective).toMatchObject({
       git: { remote: "upstream" },
       scripts: { setup: "install" },
@@ -229,8 +233,10 @@ describe("personal workspace overrides", () => {
       '[git]\nremote="fork"\n',
       path.join(first, "src"),
     );
-    expect(opSettingsRead("workspace-local", first).path).toBe(file(first));
-    expect(opSettingsRead("repo-local", first).path).toBe(file(repo));
+    expect(opSettingsRead("workspace-local", path.join(first, "src")).path).toBe(
+      opSettingsRead("workspace-local", first).path,
+    );
+    expect(opSettingsRead("repo-local", first).path).toBe(opSettingsRead("repo-local", repo).path);
     expect(
       opSettingsResolve(path.join(first, "src")).effective.git,
     ).toMatchObject({ remote: "fork" });
@@ -239,14 +245,15 @@ describe("personal workspace overrides", () => {
     });
   });
 
-  it("checks the workspace's own Git index and ignore rules before writing", () => {
-    opSettingsWrite("repo-local", { git: { remote: "origin" } }, repo);
+  it("saves workspace overrides without creating files the checkout's ignore rules would expose", () => {
+    opSettingsWrite("repo-local", { design: { directory: "design" } }, repo);
     writeFileSync(path.join(first, ".gitignore"), "!.zeros/settings.toml\n");
-    expect(() =>
-      opSettingsWrite("workspace-local", { git: { remote: "fork" } }, first),
-    ).toThrow(/exclu|ignor/i);
-    expect(opSettingsResolve(repo).effective.git).toMatchObject({
-      remote: "origin",
+    // The Design directory menu's workspace selection lives in zeros.db, so no file is written.
+    opSettingsWrite("workspace-local", { design: { directory: "fork" } }, first);
+    expect(opSettingsResolve(first).effective.design).toMatchObject({ directory: "fork" });
+    expect(git(first, "status", "--porcelain")).toBe("?? .gitignore\n");
+    expect(opSettingsResolve(repo).effective.design).toMatchObject({
+      directory: "design",
     });
   });
 

@@ -30,10 +30,10 @@ vi.mock("../cross-process-lock", () => ({
   withCrossProcessFileLock: (_path: string, operation: () => Promise<unknown>) => operation(),
 }));
 vi.mock("../../src/engine/git/github", () => ({ readGhCliCredential: async () => null, verifyGithubToken: vi.fn() }));
-vi.mock("../../src/engine/settings", () => ({
-  opSettingsResolve: () => ({ effective: { github: state.settings } }),
-  opSettingsWrite: (_scope: string, patch: { github?: Record<string, unknown> }) => {
-    for (const [key, value] of Object.entries(patch.github ?? {})) {
+vi.mock("../github-settings-store", () => ({
+  readGithubSettings: () => state.settings,
+  writeGithubSettings: (patch: Record<string, unknown>) => {
+    for (const [key, value] of Object.entries(patch)) {
       if (value === null) delete state.settings[key];
       else state.settings[key] = value;
     }

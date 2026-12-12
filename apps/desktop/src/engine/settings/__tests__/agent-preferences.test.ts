@@ -1,9 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { stringify as stringifyToml } from "smol-toml";
 import os from "node:os";
 import path from "node:path";
 import { syncAgentPreferences } from "../agent-preferences";
-import { opSettingsWrite } from "../ops";
+import { opSettingsRead, opSettingsWrite } from "../ops";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
+
+setupFreshSettingsDb();
+
+/** The user layer as zeros.db stores it, in TOML form. */
+function storedUserLayer(): string {
+  return stringifyToml(opSettingsRead("user").doc);
+}
+
 
 describe("acknowledged agent preferences", () => {
   let root: string;
@@ -22,7 +32,7 @@ describe("acknowledged agent preferences", () => {
         { path: ["models", "claude_code", "idle_compaction_enabled"], value },
       ]);
       expect(confirmed).toMatchObject({ models: { claude_code: { auto_memory_enabled: false, idle_compaction_enabled: value } } });
-      expect(readFileSync(path.join(root, "settings.toml"), "utf8")).toContain(`idle_compaction_enabled = ${value}`);
+      expect(storedUserLayer()).toContain(`idle_compaction_enabled = ${value}`);
     }
   });
   it("imports missing legacy tables once and never resurrects a deleted table", () => {
@@ -38,7 +48,7 @@ describe("acknowledged agent preferences", () => {
     opSettingsWrite("user", { models: null, providers: null });
     expect(syncAgentPreferences(legacy)).toEqual({ models: {}, providers: {} });
   });
-  it("saves only edited leaves, preserving unknown file text and other controls", () => {
+  it("saves only edited leaves, preserving unknown keys and other controls", () => {
     opSettingsWrite("user", {
       models: { claude_code: { budget_cap_usd: 5, future: true } },
       providers: { claude: { auth: "cli" }, codex: { auth: "api-key" } },
@@ -57,7 +67,7 @@ describe("acknowledged agent preferences", () => {
         codex: { auth: "api-key" },
       },
     });
-    expect(readFileSync(path.join(root, "settings.toml"), "utf8")).toContain(
+    expect(storedUserLayer()).toContain(
       "future = true",
     );
   });
@@ -66,10 +76,10 @@ describe("acknowledged agent preferences", () => {
     { path: ["models", "made_up"], value: null },
     { path: ["providers", "__proto__", "auth"], value: "cli" },
     { path: ["models", "default_plan_mode"], value: "yes" },
-  ])("rejects an invalid change without touching the file: %j", (change) => {
+  ])("rejects an invalid change without touching the stored layer: %j", (change) => {
     syncAgentPreferences({});
-    const before = readFileSync(path.join(root, "settings.toml"), "utf8");
+    const before = storedUserLayer();
     expect(() => syncAgentPreferences({}, [change])).toThrow();
-    expect(readFileSync(path.join(root, "settings.toml"), "utf8")).toBe(before);
+    expect(storedUserLayer()).toBe(before);
   });
 });

@@ -6,6 +6,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { resolveFilesToCopy } from "../files-to-copy";
+import { setupFreshSettingsDb } from "../../settings/__tests__/helpers/fresh-settings-db";
+
+setupFreshSettingsDb();
 
 const execFileAsync = promisify(execFile);
 

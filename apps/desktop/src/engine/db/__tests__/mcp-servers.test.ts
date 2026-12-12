@@ -18,6 +18,7 @@ import {
   McpStoreError,
   mcpServerIdsExcludedInRepo,
   listMcpServerExclusions,
+  moveMcpRepository,
   recordMcpChatNotice,
   removeMcpAccount,
   restoreMcpServer,
@@ -275,6 +276,72 @@ describe("MCP Used in exclusions", () => {
     expect(errorCode(() => setMcpServerUsedInRepo("00000000-0000-4000-8000-000000000000", "proj_a", false))).toBe(
       "NOT_FOUND",
     );
+  });
+});
+
+describe("MCP rows of a moved repository", () => {
+  it("move to the new repository id, keeping what the new id already has", () => {
+    freshDb();
+    const docs = insertMcpServer(http("docs", { repoId: "proj_old" }));
+    const clash = insertMcpServer(http("search", { repoId: "proj_old" }));
+    const kept = insertMcpServer(http("search", { repoId: "proj_new" }));
+    const shared = insertMcpServer(http("tracker"));
+    const account = addMcpAccount(shared.id, {});
+    setMcpAccountForRepo(account.id, "proj_old");
+    setMcpServerUsedInRepo(shared.id, "proj_old", false);
+
+    expect(moveMcpRepository("proj_old", "proj_new")).toEqual({ removed: [{ id: clash.id, name: "search" }] });
+    expect(getMcpServer(docs.id)?.repoId).toBe("proj_new");
+    expect(getMcpServer(kept.id)?.repoId).toBe("proj_new");
+    expect(listMcpAccountRepos(shared.id).map((row) => row.repoId)).toEqual(["proj_new"]);
+    expect(listMcpServerExclusions(shared.id)).toEqual(["proj_new"]);
+    // The clashing server is not left on the old id, which nothing lists: it is removed under the new id, as a
+    // remove is, so a restore brings it back there under another name.
+    expect(getMcpServer(clash.id)).toBeNull();
+    const removed = getMcpServer(clash.id, { includeDeleted: true });
+    // Removed, then moved: each is a change of its own.
+    expect(removed).toMatchObject({ repoId: "proj_new", version: clash.version + 2 });
+    expect(removed?.deletedAt).not.toBeNull();
+    expect(listMcpServers({ repoId: "proj_old", includeDeleted: true }).filter((row) => row.repoId === "proj_old")).toEqual([]);
+    expect(errorCode(() => restoreMcpServer(clash.id))).toBe("NAME_TAKEN");
+    expect(restoreMcpServer(clash.id, { name: "search (moved)" })).toMatchObject({ repoId: "proj_new", deletedAt: null });
+  });
+
+  it("drops the old id's choices the new id already has, so a checkout later at the old path starts clean", () => {
+    freshDb();
+    const shared = insertMcpServer(http("tracker"));
+    const work = addMcpAccount(shared.id, {});
+    const personal = addMcpAccount(shared.id, {});
+    setMcpAccountForRepo(work.id, "proj_old");
+    setMcpAccountForRepo(personal.id, "proj_new");
+    setMcpServerUsedInRepo(shared.id, "proj_old", false);
+    setMcpServerUsedInRepo(shared.id, "proj_new", false);
+
+    moveMcpRepository("proj_old", "proj_new");
+    expect(listMcpAccountRepos(shared.id)).toEqual([{ serverId: shared.id, repoId: "proj_new", accountId: personal.id }]);
+    expect(listMcpServerExclusions(shared.id)).toEqual(["proj_new"]);
+    // A new checkout at the vacated path is given proj_old again: it inherits neither choice.
+    expect(mcpAccountForRepo(shared.id, "proj_old")?.id).toBe(mcpAccountForRepo(shared.id, "proj_other")?.id);
+    expect(mcpServerIdsExcludedInRepo("proj_old")).toEqual([]);
+  });
+
+  it("gives a moved server a new version, so a save read before the move is refused", () => {
+    freshDb();
+    const docs = insertMcpServer(http("docs", { repoId: "proj_old" }));
+    moveMcpRepository("proj_old", "proj_new");
+    expect(getMcpServer(docs.id)).toMatchObject({ repoId: "proj_new", version: docs.version + 1 });
+    expect(errorCode(() => updateMcpServer(docs.id, docs.version, { repoId: "proj_old" }))).toBe("STALE_VERSION");
+    expect(getMcpServer(docs.id)?.repoId).toBe("proj_new");
+  });
+
+  it("moves an already removed server without touching the new id's live one", () => {
+    freshDb();
+    const gone = insertMcpServer(http("search", { repoId: "proj_old" }));
+    softDeleteMcpServer(gone.id);
+    const kept = insertMcpServer(http("search", { repoId: "proj_new" }));
+    expect(moveMcpRepository("proj_old", "proj_new")).toEqual({ removed: [] });
+    expect(getMcpServer(gone.id, { includeDeleted: true })?.repoId).toBe("proj_new");
+    expect(getMcpServer(kept.id)).toMatchObject({ repoId: "proj_new", deletedAt: null });
   });
 });
 

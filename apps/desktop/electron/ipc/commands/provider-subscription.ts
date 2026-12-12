@@ -10,12 +10,7 @@ import {
   providerUsageIdentity,
   type BrowserSubscriptionProvider,
 } from "@zeros/protocol/provider-auth";
-import {
-  readSettingsFile,
-  userSettingsPath,
-  managedSettingsPath,
-} from "../../../src/engine/settings/files";
-import { resolveSettings } from "../../../src/engine/settings/resolve";
+import { deviceProviderExecutable } from "../../../src/engine/settings/device-provider-path";
 import {
   ProviderSubscriptionController,
   SubscriptionError,
@@ -44,31 +39,19 @@ import { promisify } from "node:util";
 import { emitEvent } from "../events";
 import type { CommandHandler } from "../router";
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 export async function resolveRuntime(
   provider: "claude" | "codex",
   configDir?: string,
   bundledOnly = false,
 ): Promise<SubscriptionRuntime> {
-  const user = readSettingsFile(userSettingsPath());
-  const managed = readSettingsFile(managedSettingsPath());
-  if (user.error || managed.error) throw new SubscriptionError("runtime");
-  const { effective } = resolveSettings({
-    user: user.doc,
-    managed: managed.doc,
-  });
-  const providers = effective.providers;
-  const cfg =
-    isPlainObject(providers) && isPlainObject(providers[provider])
-      ? providers[provider]
-      : {};
   // Only trusted device/managed configuration can select an auth executable.
   // The renderer and the selected (possibly remote) workspace supply no paths.
-  const override =
-    typeof cfg.executable_path === "string" ? cfg.executable_path.trim() : "";
+  let override: string;
+  try {
+    override = deviceProviderExecutable(provider) ?? "";
+  } catch {
+    throw new SubscriptionError("runtime");
+  }
   const binary =
     (!bundledOnly && override) ||
     (provider === "claude"
