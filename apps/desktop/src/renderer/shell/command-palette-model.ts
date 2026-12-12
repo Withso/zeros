@@ -634,13 +634,19 @@ function fieldRank(tier: number, secondary: boolean): number {
   return secondary ? 2 * fuzzy + 1 : 2 * fuzzy;
 }
 
-/** The @-mention name tiers. Each word must match some field; the best word
+const UNRANKED = 2 * NAME_MATCH_TIER.fuzzy + 2;
+
+/** The @-mention name tiers. A label that is or starts with the whole query
+ * ranks by that; otherwise every word must match some field and the worst word
  * decides the rank. Lower is better. */
 function paletteMatchRank(
+  phrase: string,
   words: readonly string[],
   text: PaletteSearchText,
 ): number | null {
-  let best = Infinity;
+  const whole = words.length > 1 ? nameMatchTier(phrase, text.label, false) : null;
+  if (whole !== null && whole <= NAME_MATCH_TIER.prefix) return whole;
+  let worst = 0;
   for (const word of words) {
     const label = nameMatchTier(word, text.label);
     let wordBest = label === null ? Infinity : fieldRank(label, false);
@@ -650,9 +656,9 @@ function paletteMatchRank(
       if (tier !== null) wordBest = Math.min(wordBest, fieldRank(tier, true));
     }
     if (wordBest === Infinity) return null;
-    best = Math.min(best, wordBest);
+    worst = Math.max(worst, wordBest);
   }
-  return best;
+  return worst;
 }
 
 /** Filter before rendering: cmdk supplies selection/navigation while even a
@@ -663,17 +669,31 @@ export function selectPaletteEntries(
   query: string,
 ): PaletteEntry[] {
   const words = foldSearchText(query).split(/\s+/).filter(Boolean);
+  const phrase = words.join(" ");
   const searching = words.length > 0;
   const counts = new Map<PaletteEntry["category"], number>();
+  // Files keep the shared quick-open order. On All, the group follows other
+  // matches of its best file's tier, so it neither ties exact names nor reorders.
+  let fileRank = 0;
+  if (searching && category === "all") {
+    fileRank = UNRANKED;
+    for (const entry of entries)
+      if (entry.category === "files")
+        fileRank = Math.min(
+          fileRank,
+          paletteMatchRank(phrase, words, paletteSearchText(entry)) ?? UNRANKED,
+        );
+    fileRank += 0.5;
+  }
   const matches: Array<{ entry: PaletteEntry; index: number; rank: number }> =
     [];
   for (const entry of entries) {
     if (category !== "all" && entry.category !== category) continue;
-    // Files already have path-aware fuzzy ranking from the shared quick-open.
-    const rank =
-      !searching || entry.category === "files"
-        ? 0
-        : paletteMatchRank(words, paletteSearchText(entry));
+    const rank = !searching
+      ? 0
+      : entry.category === "files"
+        ? fileRank
+        : paletteMatchRank(phrase, words, paletteSearchText(entry));
     if (rank !== null) matches.push({ entry, index: matches.length, rank });
   }
   if (searching) matches.sort((a, b) => a.rank - b.rank || a.index - b.index);

@@ -49,9 +49,23 @@ export function nameMatchTier(
   return fuzzy && isSubsequence(query, name) ? NAME_MATCH_TIER.fuzzy : null;
 }
 
+const BASE_EXACT_SCORE = 0;
+const BASE_PREFIX_SCORE = 1;
+const BASE_WORD_PREFIX_SCORE = 2;
+
 function baseNameScore(query: string, base: string): number | null {
-  const tier = nameMatchTier(query, base, false);
-  return tier === NAME_MATCH_TIER.substring ? 10 + base.indexOf(query) : tier;
+  switch (nameMatchTier(query, base, false)) {
+    case NAME_MATCH_TIER.exact:
+      return BASE_EXACT_SCORE;
+    case NAME_MATCH_TIER.prefix:
+      return BASE_PREFIX_SCORE;
+    case NAME_MATCH_TIER.wordPrefix:
+      return BASE_WORD_PREFIX_SCORE;
+    case NAME_MATCH_TIER.substring:
+      return 10 + base.indexOf(query);
+    default:
+      return null;
+  }
 }
 
 /** Lower is better; null means no match. */
@@ -419,7 +433,7 @@ export class WorkspacePathIndex {
       add(i, this.entries[i].base === q ? 0 : 1);
       return complete(1, i);
     });
-    if (complete(NAME_MATCH_TIER.wordPrefix)) return finish();
+    if (complete(BASE_WORD_PREFIX_SCORE)) return finish();
     this.scan(this.names, this.nameOffsets, q, false, (i) => {
       add(i, baseNameScore(q, this.entries[i].base)!);
       return false;

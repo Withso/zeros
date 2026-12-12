@@ -426,7 +426,7 @@ describe("palette match ranking", () => {
     ]);
   });
 
-  it("requires every word of a multi-word chat query and ranks by the best tier", () => {
+  it("requires every word of a multi-word chat query and ranks by the worst word", () => {
     const parent = workspace("parent");
     const chats = [
       { ...chat("c1", parent.path, 900), title: "Login flow cleanup" },
@@ -440,6 +440,44 @@ describe("palette match ranking", () => {
       "Fix login-bug",
       "Debug blogin",
     ]);
+  });
+
+  it("ranks a name that starts with the whole multi-word query above split matches", () => {
+    const rows = [
+      titled("w1", "main", 900, { branch: "api-gateway" }),
+      titled("w2", "main api", 100),
+    ];
+    const workspaces = workspacePaletteEntries(rows, [], "active");
+    expect(labels(selectPaletteEntries(workspaces, "workspaces", "main api"))).toEqual(["main api", "main"]);
+
+    const parent = workspace("parent", { title: "login-service" });
+    const chats = chatPaletteEntries(
+      [
+        { ...chat("c1", parent.path, 900), title: "Fix" },
+        { ...chat("c2", parent.path, 100), title: "Fix login bug" },
+      ],
+      [parent],
+      [parent],
+      1_000,
+    );
+    expect(labels(selectPaletteEntries(chats, "chats", "fix login"))).toEqual(["Fix login bug", "Fix"]);
+  });
+
+  it("keeps file order and places files after equal-tier names on All", () => {
+    const files = filePaletteEntries(local.path, ["src/button.tsx", "lib/button-group.tsx"], "button", []);
+    const workspaces = workspacePaletteEntries(
+      [titled("w1", "button", 900), titled("w2", "button-bar", 800)],
+      [],
+      "active",
+    );
+    const all = selectPaletteEntries([...files, ...workspaces], "all", "button");
+    expect(all.map((entry) => `${entry.category}:${entry.label}`)).toEqual([
+      "workspaces:button",
+      "workspaces:button-bar",
+      "files:button.tsx",
+      "files:button-group.tsx",
+    ]);
+    expect(selectPaletteEntries(files, "files", "button")).toEqual(files);
   });
 
   it("ranks a detail or keyword match after any name match", () => {
