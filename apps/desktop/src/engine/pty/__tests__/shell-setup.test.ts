@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs, { existsSync } from "node:fs";
 import { describe, it, expect, afterEach, vi } from "vitest";
+import { setWorkspaceLinkResolver } from "../../env/workspace-identity";
 import {
   buildOneShotArgs,
   buildPtyEnv,
@@ -34,6 +35,7 @@ const ENGINE_INTERNAL_SECRETS = [
   // Context must be rebuilt from this terminal's owner, never its parent app.
   "ZEROS_WORKSPACE_CANONICAL_ID",
   "ZEROS_WORKSPACE_ROOT",
+  "ZEROS_WORKSPACE_URL",
   "ZEROS_GITHUB_TOKEN",
   "ZEROS_LOCAL_WS_TOKEN",
   "ZEROS_CLOUD_TOKEN",
@@ -158,6 +160,19 @@ describe("buildPtyEnv sheds the dev-instance identity", () => {
           `${key} describes the APP — it must not follow it into a shell`,
         ).toBeUndefined();
       }
+    }
+  });
+
+  it("links the terminal's own workspace, never the parent app's", () => {
+    process.env.ZEROS_WORKSPACE_URL = "zeros://local/w/1";
+    const release = setWorkspaceLinkResolver((folder) => (folder.startsWith("/repo/wt") ? "zeros-dev://local/w/7" : null));
+    try {
+      expect(buildPtyEnv({ cwd: "/repo/wt/src", workspaceId: "ws-1" }).ZEROS_WORKSPACE_URL).toBe("zeros-dev://local/w/7");
+      expect(buildPtyEnv({ cwd: "/elsewhere" }).ZEROS_WORKSPACE_URL).toBeUndefined();
+      expect(buildPtyEnv().ZEROS_WORKSPACE_URL).toBeUndefined();
+    } finally {
+      release();
+      delete process.env.ZEROS_WORKSPACE_URL;
     }
   });
 

@@ -156,6 +156,12 @@ export async function answerCloudV2Offline(store: HistoryStore,
   }
 }
 
+/** The desktop copy of Zeros paired with this deployment, which a worker's
+ * ZEROS_WORKSPACE_URL opens. */
+export function workerLinkScheme(channel: Config["deploymentChannel"]): "zeros" | "zeros-alpha" | "zeros-dev" {
+  return channel === "production" ? "zeros" : channel === "alpha" ? "zeros-alpha" : "zeros-dev";
+}
+
 /** How long a new replica waits before returning creates early. */
 export const CLOUD_V2_ASYNC_CREATE_DELAY_MS = 10 * 60_000;
 
@@ -939,7 +945,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return github.token({ organizationId: workspace.organizationId, userId: actor.userId }, target, "read", "sync", actor.check);
     }),
     recordUnrestoredSubmodules: (id, change) => store.recordUnrestoredSubmodules(id, change),
-    bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl, CLOUD_V2_RUNTIME_SHA256: selected.sha256, ZEROS_WORKSPACE_ID: workspace.id }),
+    bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl, CLOUD_V2_RUNTIME_SHA256: selected.sha256, ZEROS_WORKSPACE_ID: workspace.id,
+      CLOUD_V2_LINK_SCHEME: workerLinkScheme(config.deploymentChannel) }),
     sandboxName: (workspace, attempt) => `${cloudV2SandboxName(config.deploymentChannel, "ws", workspace.id, owner)}-r${attempt.slice(0, 8)}`,
     sealToken: (token, id) => sealPortToken(token, id, keys), openToken: (envelope, id) => openPortToken(envelope, id, keys),
     ready: async (workspace, attempt) => {
@@ -1091,7 +1098,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true, sealPortToken: (token, id) => sealPortToken(token, id, keys),
     stopWorker: workspace => connections!.stopWorkspace(workspace),
     bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl,
-      CLOUD_V2_RUNTIME_SHA256: (selected ?? await runtimeForWorkspace(workspace)).sha256, ZEROS_WORKSPACE_ID: workspace.id }),
+      CLOUD_V2_RUNTIME_SHA256: (selected ?? await runtimeForWorkspace(workspace)).sha256, ZEROS_WORKSPACE_ID: workspace.id,
+      CLOUD_V2_LINK_SCHEME: workerLinkScheme(config.deploymentChannel) }),
     sandboxName: workspace => cloudV2SandboxName(config.deploymentChannel, "ws", workspace.id, owner),
     checkpoints,
     remoteHead: async workspace => {

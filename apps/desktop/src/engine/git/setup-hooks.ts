@@ -41,7 +41,7 @@ import {
 } from "../env/launcher-env";
 import { randomUUID } from "node:crypto";
 import type { RepoTaskBoundaryFactory } from "../agents/containment/types";
-import { workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
+import { workspaceLinkEnv, workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
 
 export interface SetupHookOptions {
   workspaceId: string;
@@ -254,6 +254,7 @@ export async function runInlineScript(
     ZEROS_REPO_ROOT: args.repoRoot,
     ZEROS_BASE_BRANCH: args.baseBranch,
     ...workspaceScriptIdentity(args.worktreePath, args.workspace),
+    ...workspaceLinkEnv(args.worktreePath),
   });
   // POSIX shell on macOS/Linux; cmd.exe on Windows (where `/bin/sh` is absent,
   // which would otherwise make setup fatally fail / archive silently no-op).
@@ -340,6 +341,7 @@ export async function buildSetupCommandEnv(ctx: {
     ZEROS_REPO_ROOT: ctx.repoRoot,
     ZEROS_BASE_BRANCH: ctx.baseBranch,
     ...workspaceScriptIdentity(ctx.worktreePath, ctx.workspace),
+    ...workspaceLinkEnv(ctx.worktreePath),
   });
   env.TERM = "xterm-256color";
   env.COLORTERM = "truecolor";

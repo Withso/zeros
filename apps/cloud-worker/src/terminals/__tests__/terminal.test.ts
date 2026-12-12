@@ -209,14 +209,15 @@ it("checks native cwd and login exclusions and gives a terminal only runtime/bro
 
 it("gives a terminal the workspace identity and API variables read at spawn, beside the user's own API key", async () => {
   const { scope, root } = await repositoryFixture(); const launches: TerminalSpawnOptions[] = [];
-  let zeros: Record<string, string> = { ZEROS_WORKSPACE_ID: "fixture-workspace" };
+  const link = "zeros-alpha://cloud-workspace/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  let zeros: Record<string, string> = { ZEROS_WORKSPACE_ID: "fixture-workspace", ZEROS_WORKSPACE_URL: link };
   const service = new Terminals(scope, { environment: { PATH: "/usr/bin" }, applicationEnvironment: { ZEROS_API_KEY: "zk_user_own" },
     zerosEnvironment: () => zeros, spawn: async options => { launches.push(options); return new FakeProcess(); } }); services.push(service);
   const a = client("a");
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "first", cwd: root }));
   zeros = { ...zeros, ZEROS_API_URL: "https://api.example.test/api/v0", ZEROS_API_TOKEN: fx };
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "second", cwd: root }));
-  expect(launches[0].env).toMatchObject({ ZEROS_WORKSPACE_ID: "fixture-workspace", ZEROS_API_KEY: "zk_user_own" });
+  expect(launches[0].env).toMatchObject({ ZEROS_WORKSPACE_ID: "fixture-workspace", ZEROS_WORKSPACE_URL: link, ZEROS_API_KEY: "zk_user_own" });
   expect(launches[0].env).not.toHaveProperty("ZEROS_API_TOKEN");
   expect(launches[1].env).toMatchObject({ ZEROS_API_URL: "https://api.example.test/api/v0", ZEROS_API_TOKEN: fx, ZEROS_API_KEY: "zk_user_own" });
 });

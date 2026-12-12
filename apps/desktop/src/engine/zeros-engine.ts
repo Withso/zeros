@@ -242,6 +242,7 @@ import { createRepoTaskBoundaryFactory } from "./agents/containment/repo-task-bo
 import type { ExecutionBoundary } from "./agents/containment/types";
 import { workspacePushEnvironment } from "./git/workspace-push-default";
 import { buildPtyEnv } from "./pty/shell-setup";
+import { setWorkspaceLinkResolver } from "./env/workspace-identity";
 import { resolveMcpServers, resolveMcpServersForRepo, type GatewayBackend } from "./agents/mcp-registry";
 import { McpServerStartError } from "./agents/mcp-registration";
 import {
@@ -1041,6 +1042,7 @@ export class ZerosEngine {
   } | null;
   /** PATH directory with the `zeros` launcher, once prepared at start. */
   private localCliBinDir: string | null = null;
+  private readonly releaseWorkspaceLinkResolver: () => void;
   /** Workspaces the Local CLI is creating: setup runs, run-on-create doesn't. */
   private readonly localOrchestrationWorkspaces = new Set<string>();
   /** Accepted prompts whose terminal turn state has been published, before the
@@ -1765,6 +1767,9 @@ export class ZerosEngine {
     // over the same WebSocket the renderer is already listening on.
     // Credentials never cross this boundary; the agent owns its own auth.
     this.localOrchestration = this.createLocalOrchestration();
+    this.releaseWorkspaceLinkResolver = setWorkspaceLinkResolver(
+      (folder) => this.localOrchestration?.service.workspaceLinkForFolder(folder) ?? null,
+    );
     const backendOpts: AgentGatewayOptions = {
       projectRoot: this.root,
       executionBoundary: this.executionBoundary,
@@ -3170,6 +3175,7 @@ export class ZerosEngine {
     this.startupMaintenance = undefined;
     // Abort immediately, then join before the engine releases its resources.
     const maintenanceStopped = maintenance?.stop();
+    this.releaseWorkspaceLinkResolver();
     if (this.localOrchestration) {
       this.localOrchestration.registry.clear();
       await settle(() => this.localOrchestration?.server.stop());
