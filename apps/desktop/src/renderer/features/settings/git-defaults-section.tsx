@@ -10,6 +10,7 @@ import {
   SettingsSection,
   SettingsList,
   SettingsField,
+  SettingsRow,
   SETTINGS_CARD_LIST_CLS,
 } from "./settings-ui";
 import {
@@ -21,6 +22,7 @@ import { cn } from "../../shared/ui/cn";
 import { badgeVariants } from "../../shared/ui/primitives/badge";
 import { toast } from "../../shared/ui/primitives/elements";
 import { Input } from "../../shared/ui/primitives/input";
+import { Switch } from "../../shared/ui/primitives/switch";
 import {
   RadioGroup,
   RadioGroupItem,
@@ -135,6 +137,57 @@ export function GitDefaultsSection() {
         )}
       </p>
     </SettingsSection>
+  );
+}
+
+const TASK_BRANCH_LABEL = "Name branches after the task";
+
+/** Off by default: a new workspace's numbered branch takes a name from its first message, before the first push. */
+export function TaskBranchNamesSection() {
+  const resolved = useResolvedSettings();
+  const { write } = useSettingsLayer("user");
+  const effective = resolved.resolved?.effective as
+    | { git?: { name_branch_from_first_message?: unknown } }
+    | undefined;
+  const saved = effective?.git?.name_branch_from_first_message === true;
+  const [pending, setPending] = useState<boolean | null>(null);
+  const clickSeq = useRef(0);
+
+  useEffect(() => {
+    if (pending !== null && saved === pending) setPending(null);
+  }, [pending, saved]);
+
+  // A higher settings layer can keep the user-layer write from taking effect.
+  useEffect(() => {
+    if (pending === null) return;
+    const timer = setTimeout(() => setPending(null), OPTIMISTIC_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [pending]);
+
+  const change = (next: boolean) => {
+    const mine = (clickSeq.current += 1);
+    setPending(next);
+    void write({ git: { name_branch_from_first_message: next } }).catch(() => {
+      if (clickSeq.current !== mine) return;
+      toast.error("Couldn't save the branch naming setting");
+      setPending(null);
+    });
+  };
+
+  return (
+    <SettingsList className={SETTINGS_CARD_LIST_CLS}>
+      <SettingsRow
+        label={TASK_BRANCH_LABEL}
+        hint="Rename a new workspace's branch from its first message, before the first push. Pushed branches and pull requests keep their name."
+      >
+        <Switch
+          aria-label={TASK_BRANCH_LABEL}
+          checked={pending ?? saved}
+          disabled={!resolved.resolved}
+          onCheckedChange={change}
+        />
+      </SettingsRow>
+    </SettingsList>
   );
 }
 

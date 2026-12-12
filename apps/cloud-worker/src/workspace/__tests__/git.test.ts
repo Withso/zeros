@@ -525,6 +525,26 @@ it("retains the current branch if the checkout changed after opening rename", as
   expect(await git("symbolic-ref", "--short", "HEAD")).toBe("workspace/fixture");
 });
 
+it("names an unpushed branch after its task, never a pushed one", async () => {
+  const { scope, git } = await repositoryFixture();
+  const service = new GitService(scope, {});
+  await git("remote", "add", "origin", "https://github.com/example/repo.git");
+  await git("update-ref", "refs/remotes/origin/workspace/taken", "HEAD");
+  await expect(service.handle("git.renameBranch", { newName: "taken", expectedBranch: "workspace/fixture", unpublishedOnly: true }))
+    .rejects.toMatchObject({ code: "VALIDATION_FAILED", message: "A branch with that name already exists." });
+  await git("update-ref", "refs/remotes/origin/workspace/fixture", "HEAD");
+  await expect(service.handle("git.renameBranch", { newName: "fix-login", expectedBranch: "workspace/fixture", unpublishedOnly: true }))
+    .rejects.toMatchObject({ code: "VALIDATION_FAILED", message: "The branch is already pushed." });
+  await git("update-ref", "-d", "refs/remotes/origin/workspace/fixture");
+  await git("config", "branch.workspace/fixture.remote", "origin");
+  await expect(service.handle("git.renameBranch", { newName: "fix-login", expectedBranch: "workspace/fixture", unpublishedOnly: true }))
+    .rejects.toMatchObject({ code: "VALIDATION_FAILED", message: "The branch is already pushed." });
+  expect(await git("symbolic-ref", "--short", "HEAD")).toBe("workspace/fixture");
+  await git("config", "--unset", "branch.workspace/fixture.remote");
+  expect(await service.handle("git.renameBranch", { newName: "fix-login", expectedBranch: "workspace/fixture", unpublishedOnly: true }))
+    .toEqual({ ok: true, branch: "workspace/fix-login" });
+});
+
 it("keeps target selection metadata-only with a dirty checkout", async () => {
   const { root, scope, git } = await repositoryFixture(); let target = scope.workspace.baseBranch;
   const service = new GitService(scope, { baseBranch: () => target, setBaseBranch: async value => { target = value; } });
