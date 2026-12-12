@@ -43,10 +43,54 @@ describe("describeBrowserLoadFailure", () => {
     });
   });
 
+  it("names an untrusted certificate, offering Continue only on this Mac", () => {
+    expect(describeBrowserLoadFailure({ url: "https://localhost:8443/", errorCode: -202 })).toEqual({
+      kind: "certificate",
+      title: "Can’t open localhost:8443 securely",
+      detail: "Its certificate isn’t trusted.",
+      localCertificate: { host: "localhost:8443" },
+    });
+    expect(
+      describeBrowserLoadFailure({ url: "https://app.localhost/", errorCode: -201 })?.localCertificate,
+    ).toEqual({ host: "app.localhost" });
+    expect(
+      describeBrowserLoadFailure({ url: "https://127.0.0.1:8443/", errorCode: -202 })?.localCertificate,
+    ).toEqual({ host: "127.0.0.1:8443" });
+    // A public site's certificate is never offered a way past it.
+    const remote = describeBrowserLoadFailure({ url: "https://acme.dev/", errorCode: -202 });
+    expect(remote?.kind).toBe("certificate");
+    expect(remote?.localCertificate).toBeUndefined();
+    expect(
+      describeBrowserLoadFailure({ url: "https://localhost.acme.dev/", errorCode: -202 })?.localCertificate,
+    ).toBeUndefined();
+  });
+
+  it("names going offline, for local and public pages", () => {
+    for (const url of [LOCAL, "https://acme.dev/"]) {
+      expect(describeBrowserLoadFailure({ url, errorCode: -106 })).toEqual({
+        kind: "offline",
+        title: "You’re offline",
+        detail: "The page will reload when you’re back.",
+      });
+    }
+  });
+
+  it("gives the agent's blank page a plain state for anything else", () => {
+    for (const failure of [
+      { url: "https://acme.dev/", errorCode: -102 },
+      { url: "https://acme.dev/", errorCode: -118 },
+      { url: "https://acme.dev/", errorCode: -2 },
+    ]) {
+      expect(describeBrowserLoadFailure(failure, { fallback: true })).toEqual({
+        kind: "failed",
+        title: "acme.dev couldn’t load",
+        detail: "Try again in a moment.",
+      });
+    }
+    expect(describeBrowserLoadFailure({ url: "about:blank", errorCode: -2 }, { fallback: true })).toBeNull();
+  });
+
   it("leaves other failures to their existing presentation", () => {
-    // Certificates, offline and refused public sites are not Zeros states yet.
-    expect(describeBrowserLoadFailure({ url: "https://localhost:8443/", errorCode: -202 })).toBeNull();
-    expect(describeBrowserLoadFailure({ url: LOCAL, errorCode: -106 })).toBeNull();
     expect(describeBrowserLoadFailure({ url: "https://acme.dev/", errorCode: -102 })).toBeNull();
     expect(describeBrowserLoadFailure({ url: "https://acme.dev/", timedOut: true })).toBeNull();
     expect(describeBrowserLoadFailure({ url: "about:blank", errorCode: -102 })).toBeNull();

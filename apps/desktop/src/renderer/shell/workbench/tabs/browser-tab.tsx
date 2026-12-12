@@ -34,6 +34,7 @@ import {
   RotateCw,
   RotateCwSquare,
   ServerOff,
+  ShieldAlert,
   Smartphone,
   Globe,
   GitFork,
@@ -94,6 +95,15 @@ import {
   type BrowserClearDataKind,
 } from "../../../features/browser/browser-clear-data-dialog";
 import { describeBrowserLoadFailure } from "../../../features/browser/browser-load-failure";
+import { useBrowserTabNoticeHost } from "../../../features/browser/browser-frame-notices";
+import { useBrowserNoticeLayout } from "../../../features/browser/browser-notice-store";
+import {
+  describeNativeBrowserLoadFailure,
+  useBrowserOfflineNotice,
+  useBrowserTabFeedback,
+  useIframeBrowserTabNotices,
+  useNativeBrowserTabNotices,
+} from "../../../features/browser/browser-tab-notices";
 import {
   browserEscapeExitsDesignMode,
   browserShortcutAllowed,
@@ -339,6 +349,24 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       : activity?.status === "closed"
         ? activity.browserSessionId
         : "";
+  // A failed load leaves Electron's page blank; the tab shows the failure
+  // over the parked page instead.
+  const loadFailure = useMemo(
+    () => describeNativeBrowserLoadFailure(browserSessionId ? activity : null),
+    [activity, browserSessionId],
+  );
+  // A page main closed in the background (idle, room for another chat, a
+  // crash) says why on a card and waits for Reopen instead of coming back
+  // on its own.
+  const { closedInBackground } = useNativeBrowserTabNotices({
+    activity,
+    conversationId,
+    browserSessionId,
+    loadFailure,
+    reopen: restoreUrl ? () => void restorePage(restoreUrl) : null,
+  });
+  const feedback = useBrowserTabFeedback();
+  const noticeLayout = useBrowserNoticeLayout(useBrowserTabNoticeHost() ?? "");
   // Layout timing replaces the placeholder before the first paint. Each
   // missing page reopens once per visible interval; Reload and Retry repeat it.
   useLayoutEffect(() => {
@@ -347,6 +375,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       return;
     }
     if (browserSessionId || !conversationId || !restoreUrl) return;
+    if (closedInBackground) return;
     const key = `${conversationId}\u0000${restoreUrl}\u0000${missingSessionId}`;
     if (autoRestoreKeyRef.current === key) return;
     autoRestoreKeyRef.current = key;
@@ -354,20 +383,16 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
   }, [
     active,
     browserSessionId,
+    closedInBackground,
     conversationId,
     missingSessionId,
     restorePage,
     restoreUrl,
   ]);
 
-  // A failed load leaves Electron's page blank; the tab names the error.
-  const loadError =
-    browserSessionId && activity?.loadError && !activity.loading
-      ? `This page couldn’t load (${activity.loadError}).`
-      : null;
-  // Reopen and load failures name a condition the user can act on, so their
-  // copy is the banner; attach failures keep the tab's generic copy.
-  const conditionError = (browserSessionId ? null : restoreError) ?? loadError;
+  // A reopen failure names a condition the user can act on, so its copy is
+  // the status; attach failures keep the tab's generic copy.
+  const conditionError = browserSessionId ? null : restoreError;
   const statusError = useMemo(
     () =>
       surfaceError ??
@@ -385,9 +410,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
         !active
           ? undefined
           : browserSessionId
-            ? loadError && !surfaceError
-              ? control("reload").then(() => undefined)
-              : retryAttach.current?.()
+            ? retryAttach.current?.()
             : restoreUrl
               ? restorePage(restoreUrl).then(() => undefined)
               : undefined,
@@ -515,6 +538,10 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const parkForOverlay = nativeBrowserOverlayShouldParkSurface({
     overlayOpen: blockingOverlayOpen,
   });
+  // The page sits above every DOM layer: a spread card stack shows over its
+  // snapshot, and a failed load over nothing.
+  const parkSurface = parkForOverlay || noticeLayout.spread;
+  const parkForFailure = loadFailure !== null;
 
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -530,7 +557,13 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
         .catch(() => undefined);
       if (attachedSessionRef.current === id) attachedSessionRef.current = null;
     };
-    if (!active || parkForOverlay || !host || !browserSessionId) {
+    if (
+      !active ||
+      parkSurface ||
+      parkForFailure ||
+      !host ||
+      !browserSessionId
+    ) {
       detach(attachedSessionRef.current);
       setRestoring(false);
       return;
@@ -623,7 +656,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       window.removeEventListener("scroll", attach, true);
       detach(browserSessionId);
     };
-  }, [active, browserSessionId, parkForOverlay, surfaceCommands]);
+  }, [active, browserSessionId, parkForFailure, parkSurface, surfaceCommands]);
 
   const control = useCallback(
     async (
@@ -631,7 +664,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       argumentsValue: Record<string, unknown> = {},
     ) => {
       if (!browserSessionId) {
-        toast.error("The live browser session is unavailable.");
+        feedback.error("The live browser session is unavailable");
         return false;
       }
       try {
@@ -652,19 +685,20 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
         setSurfaceError(null);
         return true;
       } catch (error) {
-        toast.error(
-          error instanceof Error ? error.message : "Browser action failed.",
+        feedback.error(
+          "Browser action failed",
+          error instanceof Error ? error.message : undefined,
         );
         return false;
       }
     },
-    [browserSessionId],
+    [browserSessionId, feedback],
   );
 
   const navigate = useCallback(() => {
     const url = resolveBrowserAddressInput(address);
     if (!url) {
-      toast.error("Enter a web address or search");
+      feedback.error("Enter a web address or search");
       return;
     }
     const sequence = ++navigationSequenceRef.current;
@@ -681,7 +715,15 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
         setAddress(confirmedAddress);
       }
     });
-  }, [activity?.url, address, browserSessionId, control, restorePage, tab.url]);
+  }, [
+    activity?.url,
+    address,
+    browserSessionId,
+    control,
+    feedback,
+    restorePage,
+    tab.url,
+  ]);
 
   const changeAppearance = useCallback(
     (appearance: BrowserAppearance | undefined) => {
@@ -713,6 +755,20 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
     : !restoreUrl || restorePending;
   const reload = () =>
     void (browserSessionId ? control("reload") : restorePage(restoreUrl));
+  const retryOffline = useCallback(() => {
+    if (browserSessionId) void control("reload");
+  }, [browserSessionId, control]);
+  useBrowserOfflineNotice({
+    active,
+    remotePage: Boolean(
+      browserSessionId &&
+        activity?.url &&
+        !loadFailure &&
+        !isLoopbackUrl(activity.url),
+    ),
+    failedOffline: loadFailure?.kind === "offline",
+    retry: retryOffline,
+  });
   // Stop takes Reload's place while the person's own load runs; the agent's
   // loads stop with the agent. Main's stop also cancels the page's downloads.
   const stoppable = Boolean(browserSessionId && activity?.loading && !browserLocked);
@@ -726,8 +782,8 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const placeholder = blockingOverlayOpen
     ? null
     : visibleError
-      ? // In a tab the failure is the one row under the toolbar, with its
-        // Retry; the page area doesn't repeat it.
+      ? // In a tab the failure is its card or empty state, with its Retry;
+        // the page area doesn't repeat it.
         managed
         ? null
         : visibleError
@@ -737,22 +793,28 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
           : null
         : restorePending
           ? "Reopening the page…"
-          : restoreUrl
-            ? "Reload to open this page again."
-            : closed
-              ? "This browser session has closed. The agent can open it again."
-              : lostSessionId
-                ? "The live browser session is no longer available."
-                : null;
+          : closedInBackground
+            ? null
+            : restoreUrl
+              ? "Reload to open this page again."
+              : closed
+                ? "This browser session has closed. The agent can open it again."
+                : lostSessionId
+                  ? "The live browser session is no longer available."
+                  : null;
   // Before the agent opens a page, the tab shows the workspace's servers.
+  // A page closed in the background also comes back to them; its card says
+  // why and offers Reopen.
   const showServers =
     !blockingOverlayOpen &&
     !visibleError &&
     !browserSessionId &&
     !restorePending &&
-    !restoreUrl &&
-    !closed &&
-    !lostSessionId;
+    (closedInBackground || (!restoreUrl && !closed && !lostSessionId));
+  // While the page is attached the cards get a band of their own below it.
+  // It stays while the stack spreads over the parked snapshot, so the page
+  // doesn't jump.
+  const cardBand = browserSessionId && !parkForFailure ? noticeLayout.height : 0;
 
   return (
     <div className="bg-bg1 flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -881,7 +943,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
           if (blockingOverlayOpen) dismissNativeBrowserOverlay();
         }}
       >
-        {parkForOverlay && overlayCapture ? (
+        {parkSurface && overlayCapture && !loadFailure ? (
           <img
             src={overlayCapture}
             alt="Current browser page"
@@ -902,7 +964,22 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
             addressAvailable={restoreAvailable}
           />
         ) : null}
+        {loadFailure && !blockingOverlayOpen ? (
+          <BrowserLoadFailureState
+            copy={loadFailure}
+            retrying={false}
+            onRetry={reload}
+          />
+        ) : null}
       </div>
+      {cardBand > 0 ? (
+        <div
+          aria-hidden="true"
+          data-browser-card-band=""
+          className="bg-bg1 shrink-0"
+          style={{ height: cardBand }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -1036,6 +1113,25 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     electron && loadFailure && loadFailure.url === webview.state.currentUrl
       ? describeBrowserLoadFailure(loadFailure)
       : null;
+  // Certificate, sign-in and offline cards for this frame.
+  useIframeBrowserTabNotices({
+    active,
+    electron,
+    pageUrl: webview.state.currentUrl,
+    loadFailure: failureCopy,
+    failedUrl: failureCopy && loadFailure ? loadFailure.url : null,
+    reload: webview.reload,
+  });
+  const loadedUrl = webview.state.loadedUrl;
+  useBrowserOfflineNotice({
+    active,
+    remotePage: Boolean(
+      electron && loadedUrl && !failureCopy && !isLoopbackUrl(loadedUrl),
+    ),
+    failedOffline: failureCopy?.kind === "offline",
+    retry: webview.reload,
+  });
+  const feedback = useBrowserTabFeedback();
   useWorkbenchStatusSource(
     {
       error: failureCopy ? null : webview.state.loadError,
@@ -2069,14 +2165,14 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const windowUnavailable = browserWindowUnavailableReason(windowInput);
   const openWindow = () => {
     void openBrowserWindow(windowInput).then((result) => {
-      if (!result.ok) toast.error(result.message);
+      if (!result.ok) feedback.error(result.message);
     });
   };
   const devToolsUnavailable = browserDevToolsUnavailableReason(effectiveUrl);
   const openDevTools = () => {
     void inspectBrowserFrame({ frameName, frame: previewFrameRef.current }).then(
       (result) => {
-        if (!result.ok) toast.error(result.message);
+        if (!result.ok) feedback.error(result.message);
       },
     );
   };
@@ -2112,7 +2208,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
           displayUrl={effectiveUrl}
           onNavigate={(url) => {
             if (!previewAvailable && isLoopbackUrl(url)) {
-              toast.error(CLOUD_PREVIEW_UNAVAILABLE);
+              feedback.error(CLOUD_PREVIEW_UNAVAILABLE);
               return;
             }
             navigateAddress(url);
@@ -2418,8 +2514,21 @@ function FloatingPreviewPlaceholder({ onDock }: { onDock: () => void }) {
   );
 }
 
-/** Covers Chromium's error page for a local server that is down or slow, or a
- * site that can't be found, with one way forward. It sits over the frame in
+const BROWSER_LOAD_FAILURE_ICONS: Record<
+  NonNullable<ReturnType<typeof describeBrowserLoadFailure>>["kind"],
+  typeof Globe
+> = {
+  "not-found": Globe,
+  "not-responding": ServerOff,
+  "timed-out": ServerOff,
+  certificate: ShieldAlert,
+  offline: CloudOff,
+  failed: Globe,
+};
+
+/** Covers Chromium's error page (an agent tab's blank page) for a server that
+ * is down or slow, a site that can't be found, an untrusted certificate or
+ * no network, with one way forward. It sits over the frame in
  * every layout, so a floating or Canvas page shows it too. */
 function BrowserLoadFailureState({
   copy,
@@ -2436,7 +2545,7 @@ function BrowserLoadFailureState({
       className="bg-bg1 absolute inset-0 flex flex-col"
     >
       <EmptyState
-        icon={copy.kind === "not-found" ? Globe : ServerOff}
+        icon={BROWSER_LOAD_FAILURE_ICONS[copy.kind]}
         title={copy.title}
         action={
           <Button variant="secondary" loading={retrying} onClick={onRetry}>
@@ -2516,6 +2625,7 @@ function BrowserChrome({
     setDesignMode,
   } = webview;
   const inputRef = useRef<HTMLInputElement>(null);
+  const feedback = useBrowserTabFeedback();
   const [address, setAddress] = useState(() => displayUrl);
   const [focused, setFocused] = useState(false);
 
@@ -2531,7 +2641,7 @@ function BrowserChrome({
       e.preventDefault();
       const url = resolveBrowserAddressInput(address);
       if (!url) {
-        toast.error("Enter a web address or search");
+        feedback.error("Enter a web address or search");
         return;
       }
       setAddress(url);
@@ -2539,7 +2649,7 @@ function BrowserChrome({
       else onNavigate(url);
       inputRef.current?.blur();
     },
-    [address, displayUrl, onNavigate, reload, state.currentUrl],
+    [address, displayUrl, feedback, onNavigate, reload, state.currentUrl],
   );
 
   return (

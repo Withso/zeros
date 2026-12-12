@@ -48,6 +48,9 @@ function frame(type: WorkbenchTabType, folder = cloud) {
   };
 }
 const bannerTag = (markup: string) => markup.match(/<div data-workbench-banner=""[^>]*>/)?.[0];
+// Browser tabs have no top banner; their status is a bottom card.
+const bannerHidden = (markup: string, type: WorkbenchTabType) =>
+  type === "browser" ? bannerTag(markup) === undefined : bannerTag(markup)?.includes('hidden=""') === true;
 afterEach(() => {
   for (const sources of stores) for (const id of ["body", "other", "notice"]) sources.remove(id);
   stores.clear();
@@ -75,7 +78,7 @@ describe("cloud workbench banner ownership", () => {
           fixture.availability = { cloud: true, connection: "disconnected", since: 0, ...state };
           fixture.now = now;
           const markup = view.render();
-          expect(bannerTag(markup), JSON.stringify({ state, now, hasContent })).toContain('hidden=""');
+          expect(bannerHidden(markup, type), JSON.stringify({ state, now, hasContent })).toBe(true);
           expect(markup).not.toContain("Retry loading");
           expect(markup).not.toContain("Retry to");
           if (hasContent) {
@@ -87,6 +90,16 @@ describe("cloud workbench banner ownership", () => {
     },
   );
 
+  it("keeps a cold cloud Browser tab's quiet not-ready state", () => {
+    const view = frame("browser");
+    view.sources.update("body", { primary: true, pending: false, hasContent: false });
+    fixture.availability = { cloud: true, connection: "disconnected", since: 0, state: "setting_up" };
+    const markup = view.render();
+    expect(bannerTag(markup)).toBeUndefined();
+    expect(markup).toContain("data-workbench-empty");
+    expect(markup).toContain("The preview appears when the workspace is ready.");
+  });
+
   it.each(owners)("keeps tab-specific failures and recovery for %s", folder => {
     fixture.availability = { cloud: folder === cloud, connection: "connected", since: 0 };
     for (const type of Object.keys(TAB_TYPE_META) as WorkbenchTabType[]) {
@@ -94,13 +107,19 @@ describe("cloud workbench banner ownership", () => {
       for (const error of ["EACCES: permission denied", "Git fetch failed: connection reset", "Request timeout: WORKSPACE_REQUEST", "Could not read cloud-config.json"]) {
         view.sources.update("body", { primary: true, pending: false, error });
         const markup = view.render();
+        expect(markup).toContain("data-workbench-empty");
+        if (type === "browser") {
+          // Nothing to show: the failure and its button fill the page.
+          expect(bannerTag(markup)).toBeUndefined();
+          expect(markup).toContain("Try again");
+          continue;
+        }
         expect(bannerTag(markup)).not.toContain('hidden=""');
         expect(markup).toContain('data-tone="error"');
         expect(markup).toContain("Retry loading");
-        expect(markup).toContain("data-workbench-empty");
       }
       view.sources.update("body", { primary: true, pending: false, hasContent: true });
-      expect(bannerTag(view.render())).toContain('hidden=""');
+      expect(bannerHidden(view.render(), type)).toBe(true);
       expect(view.render()).not.toContain("data-workbench-empty");
     }
   });
