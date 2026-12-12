@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
+import { openHostStateDb } from "./host-db";
 import { acquireHostProfileLock } from "./profile-lock";
 import {
   applyHostProfile,
@@ -15,6 +16,7 @@ import {
   hostProfileEnv,
   hostProfileLayout,
   hostProfileOwnedDirs,
+  hostStateDbFile,
   type HostProfileLayout,
   type DesktopRootsInput,
 } from "./profile";
@@ -23,7 +25,9 @@ export interface OpenHostProfile {
   bootId: string;
   layout: HostProfileLayout;
   db: Database.Database;
-  /** Closes the database, then restores the environment and gives up the
+  /** Receipts and workspace bindings; interrupted receipts already recovered. */
+  hostDb: Database.Database;
+  /** Closes both databases, then restores the environment and gives up the
    * profile. A failed close throws and keeps the profile owned. */
   release(): void;
 }
@@ -34,6 +38,7 @@ type OpenHostProfileDeps = {
   openDb?: typeof openZerosDb;
   closeDb?: () => void;
   desktop?: DesktopRootsInput;
+  closeHostDb?: (db: Database.Database) => void;
 };
 
 /** Every root the engine will actually use must be the profile's own. */
@@ -72,6 +77,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
       else env[name] = value;
     }
   };
+  let ownedUntilExit = false;
   try {
     for (const dir of [layout.root, ...hostProfileOwnedDirs(layout)]) mkdirSync(dir, { recursive: true, mode: 0o700 });
     assertHostProfilePathsSafe(layout);
@@ -80,13 +86,33 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     if (!deps.openDb) assertEffectiveRoots(layout);
     const db = (deps.openDb ?? openZerosDb)({ requireMigrationBackup: true });
     const closeDb = deps.closeDb ?? closeZerosDbStrict;
+    let hostDb: Database.Database;
+    try {
+      hostDb = openHostStateDb(hostStateDbFile(layout), { bootId: ownership.bootId });
+    } catch (error) {
+      try {
+        closeDb();
+      } catch (closeError) {
+        // The writer may still be open: keep the profile owned by this process.
+        ownedUntilExit = true;
+        throw closeError;
+      }
+      throw error;
+    }
+    const closeHostDb = deps.closeHostDb ?? ((handle: Database.Database) => handle.close());
+    let hostDbOpen = true;
     let released = false;
     return {
       bootId: ownership.bootId,
       layout,
       db,
+      hostDb,
       release() {
         if (released) return;
+        if (hostDbOpen) {
+          closeHostDb(hostDb);
+          hostDbOpen = false;
+        }
         closeDb();
         released = true;
         restoreEnv();
@@ -96,7 +122,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
   } catch (error) {
     // The writer may still be open: keep the profile owned and its roots
     // applied until this process exits.
-    if (error instanceof DatabaseCloseUncertainError) throw error;
+    if (ownedUntilExit || error instanceof DatabaseCloseUncertainError) throw error;
     restoreEnv();
     ownership.release();
     throw error;

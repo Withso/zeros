@@ -178,10 +178,14 @@ export function hostProfileOwnedDirs(layout: HostProfileLayout): string[] {
   return [layout.dataDir, layout.stateRoot, layout.workspacesRoot, layout.designWorkspacesRoot, layout.logDir, layout.runtimeDir];
 }
 
-/** The database and its WAL companions, which must never alias another file. */
+/** The host-only database beside zeros.db: receipts and workspace bindings. */
+export function hostStateDbFile(layout: HostProfileLayout): string {
+  return path.join(layout.dataDir, "host.db");
+}
+
+/** Both databases and their WAL companions, which must never alias another file. */
 export function hostProfileDatabaseFiles(layout: HostProfileLayout): string[] {
-  const db = path.join(layout.dataDir, "zeros.db");
-  return [db, `${db}-wal`, `${db}-shm`];
+  return [path.join(layout.dataDir, "zeros.db"), hostStateDbFile(layout)].flatMap(db => [db, `${db}-wal`, `${db}-shm`]);
 }
 
 type OwnershipInput = { uid?: number };

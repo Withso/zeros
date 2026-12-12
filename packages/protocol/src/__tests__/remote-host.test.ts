@@ -516,6 +516,18 @@ describe('remote operation receipts', () => {
     target: TARGET, state: 'succeeded', recordedAt: NOW, ...change,
   });
 
+  it('carries the claiming host run and a plain JSON outcome, and nothing else', () => {
+    expect(receipt({ bootId: uuid(40), outcome: { result: { turnId: 't1', n: [1, null] } } })).toMatchObject({ bootId: uuid(40) });
+    expect(receipt({ outcome: { error: { code: 'PROVIDER_FAILED', message: 'no' } } }).outcome?.error?.code).toBe('PROVIDER_FAILED');
+    for (const change of [
+      { bootId: 'boot-1' },
+      { outcome: { result: () => 1 } },
+      { outcome: { result: 1, extra: true } },
+      { outcome: { error: { code: '', message: 'x' } } },
+      { outcome: { error: { code: 'E', message: 'x', stack: 's' } } },
+    ]) expect(RemoteOperationReceiptSchema.safeParse({ ...receipt(), ...change }).success).toBe(false);
+  });
+
   it('admits concurrent submissions of one operation exactly once', async () => {
     const { ledger, inserts } = memoryLedger();
     const results = await Promise.all([1, 2, 3].map(() => accept(ledger)));

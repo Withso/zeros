@@ -269,6 +269,59 @@ describe("opening a host profile", () => {
     acquireHostProfileLock(hostProfileLayout(root)).release();
   });
 
+  it("opens the host database beside zeros.db and keeps the desktop schema unchanged", () => {
+    const root = path.join(temp(), "profile");
+    const host = openHostProfile({ root });
+    const table = (db: { prepare(sql: string): { get(...a: unknown[]): unknown } }, name: string) =>
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+    expect(table(host.hostDb, "remote_receipts")).toBeTruthy();
+    expect(table(host.hostDb, "remote_workspace_bindings")).toBeTruthy();
+    expect(table(host.db, "remote_receipts")).toBeUndefined();
+    expect(table(host.db, "remote_workspace_bindings")).toBeUndefined();
+    // The desktop migration chain does not move for host state.
+    expect(latestSchemaVersion()).toBe(51);
+    host.release();
+    expect(host.hostDb.open).toBe(false);
+    expect(isZerosDbOpen()).toBe(false);
+    acquireHostProfileLock(hostProfileLayout(root)).release();
+  });
+
+  it("closes zeros.db and releases the profile when the host database cannot open", () => {
+    const root = path.join(temp(), "profile");
+    const file = path.join(root, "data", "host.db");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const existing = openSqlite(file);
+    existing.exec("CREATE TABLE remote_receipts (operation_id TEXT PRIMARY KEY)");
+    existing.close();
+    expect(() => openHostProfile({ root })).toThrow(UnsupportedDatabaseSchemaError);
+    expect(isZerosDbOpen()).toBe(false);
+    expect(process.env.ZEROS_HOST_PROFILE).toBe(savedEnv.ZEROS_HOST_PROFILE);
+    acquireHostProfileLock(hostProfileLayout(root)).release();
+  });
+
+  it("keeps the profile owned when zeros.db fails to close after the host database fails", () => {
+    const root = path.join(temp(), "profile");
+    const file = path.join(root, "data", "host.db");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const existing = openSqlite(file);
+    existing.exec("CREATE TABLE remote_receipts (operation_id TEXT PRIMARY KEY)");
+    existing.close();
+    const stuck = () => { throw new Error("close failed"); };
+    expect(() => openHostProfile({ root }, { closeDb: stuck })).toThrow("close failed");
+    expect(() => acquireHostProfileLock(hostProfileLayout(root))).toThrow(HostProfileBusyError);
+    expect(process.env.ZEROS_HOST_PROFILE).toBe(hostProfileLayout(root).root);
+  });
+
+  it("refuses a linked host database", () => {
+    const root = path.join(temp(), "profile");
+    const target = path.join(temp(), "other.db");
+    fs.writeFileSync(target, "");
+    fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
+    fs.symlinkSync(target, path.join(root, "data", "host.db"));
+    expect(() => openHostProfile({ root })).toThrow(/is a link/);
+    expect(fs.readFileSync(target, "utf8")).toBe("");
+  });
+
   it("refuses a desktop profile before taking any lock", () => {
     const home = path.join(temp(), "home");
     const root = path.join(home, ".zeros", "host");
