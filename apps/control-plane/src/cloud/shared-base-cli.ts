@@ -13,7 +13,7 @@ export const SHARED_BASE_CLI_USAGE = "cloud-v2:shared-base --plan | --execute";
 
 export type SharedBaseCliDeps = {
   bases: CloudV2SharedBases; compute: CloudV2Compute; scope: SharedBaseScope; runtime: SharedBaseRuntime;
-  override: CloudV2SharedBaseOverride | null; publicKeys?: readonly string[]; print(line: string): void;
+  override: CloudV2SharedBaseOverride | null; publicKeys?: readonly string[]; workerWatchdog?: boolean; print(line: string): void;
 };
 
 /** Runs one invocation and returns its exit status: 0 when the base is ready (or, in plan mode, the plan was read). */
@@ -28,7 +28,8 @@ export async function runSharedBaseCli(args: readonly string[], deps: SharedBase
   deps.print(`shared base: configured ${state.state === "ready" ? state.name : "none"} (source ${
     state.state === "ready" ? state.source : state.state === "off" ? "override off" : "database"})`);
   deps.print(`runtime: ${deps.runtime.sha256.slice(0, 12)}`);
-  const result = await buildSharedBase({ bases: deps.bases, compute: deps.compute, ...(deps.publicKeys ? { publicKeys: deps.publicKeys } : {}) },
+  const result = await buildSharedBase({ bases: deps.bases, compute: deps.compute, ...(deps.publicKeys ? { publicKeys: deps.publicKeys } : {}),
+    workerWatchdog: deps.workerWatchdog === true },
     { ...deps.scope, runtime: deps.runtime, mode });
   for (const line of resultLines(result)) deps.print(line);
   return mode === "plan" ? 0 : result.code === "shared_base_ready" || result.code === "shared_base_exists" ? 0 : 1;
@@ -62,7 +63,8 @@ async function main(): Promise<void> {
     process.exitCode = await runSharedBaseCli(process.argv.slice(2), {
       bases: new CloudV2SharedBases(pool), compute, scope: { channel: config.deploymentChannel, owner },
       runtime: cloudV2Runtime(v2.runtime.sha256, v2.runtime.store), override: v2.sharedBaseOverride ?? null,
-      publicKeys: new CloudV2WorkerSigner(v2.workerSigningKey, v2.workerSigningKeyPrevious).publicKeys, print: line => console.log(line),
+      publicKeys: new CloudV2WorkerSigner(v2.workerSigningKey, v2.workerSigningKeyPrevious).publicKeys, workerWatchdog: v2.workerWatchdog === true,
+      print: line => console.log(line),
     });
   } finally { await pool.end(); }
 }

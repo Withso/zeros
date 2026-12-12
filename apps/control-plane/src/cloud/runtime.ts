@@ -69,15 +69,80 @@ WantedBy=multi-user.target
 // Agents' login shells use the same git and gh wrappers as the service.
 const PROFILE = `export PATH="${CURRENT}/bin:$PATH"\n`;
 
+const WATCHDOG_SERVICE_PATH = "/etc/systemd/system/zeros-worker-watchdog.service";
+const WATCHDOG_TIMER_PATH = "/etc/systemd/system/zeros-worker-watchdog.timer";
+const WATCHDOG_STATE = "/run/zeros-worker-watchdog";
+/** Restarts a worker whose event loop stopped (apps/cloud-worker/src/heartbeat.ts). The heartbeat is the
+ * workspace user's file, so root reads it only as that user, bounded, and parses it strictly. Boat's resume
+ * jumps the clocks, so a stall is counted in runs at least 20 s of uptime apart, never by the heartbeat's
+ * age: a resumed worker beats within 10 s, long before a fourth run. State on tmpfs starts clean at boot. */
+const WATCHDOG_SCRIPT = [
+  `st=${WATCHDOG_STATE}; hb=/home/user/.local/share/zeros/cloud-worker/heartbeat/beat; lock=${RUNTIMES}/.install.lock;`,
+  `reset() { rm -f "$st"; exit 0; };`,
+  // setpriv opens no PAM session, so it logs nothing each run; runuser is the fallback. Neither present: never kill.
+  `as_user() { u=$(id -u user) && g=$(id -g user) || return 1; case "$u.$g" in *[!0-9.]*|.*|*.) return 1;; esac;`
+  + ` if command -v setpriv >/dev/null; then timeout 5 setpriv --reuid="$u" --regid="$g" --clear-groups -- "$@";`
+  + ` elif command -v runuser >/dev/null; then timeout 5 runuser -u user -- "$@"; else return 1; fi; };`,
+  // An older runtime never beats, and a starting or deliberately stopped worker is not the one that beat.
+  `observe() { [ "$(systemctl is-active zeros-worker.service 2>/dev/null)" = active ] || return 1;`
+  + ` main=$(systemctl show -p MainPID --value zeros-worker.service 2>/dev/null) || return 1;`
+  + ` case "$main" in ""|0|*[!0-9]*) return 1;; esac;`
+  + ` beat=$(as_user head -c 64 -- "$hb" 2>/dev/null) || return 1;`
+  + ` case "$beat" in "pid=$main seq="*) seq=\${beat#"pid=$main seq="};; *) return 1;; esac;`
+  + ` case "$seq" in ""|*[!0-9]*) return 1;; esac; };`,
+  `observe || reset;`,
+  `read -r up _ < /proc/uptime || exit 0; up=\${up%.*};`,
+  `case "$up" in ""|*[!0-9]*) exit 0;; esac;`,
+  `opid=; oseq=; runs=; last=; if [ -f "$st" ]; then read -r opid oseq runs last < "$st" || true; fi;`,
+  `ok=1; for v in "$opid" "$oseq" "$runs" "$last"; do case "$v" in ""|*[!0-9]*) ok=;; esac; done;`,
+  `if [ -z "$ok" ] || [ "$opid" != "$main" ] || [ "$oseq" != "$seq" ] || [ "$last" -gt "$up" ]; then echo "$main $seq 0 $up" > "$st"; exit 0; fi;`,
+  `[ $((up - last)) -ge 20 ] || exit 0;`,
+  `runs=$((runs + 1));`,
+  `if [ "$runs" -lt 4 ]; then echo "$main $seq $runs $up" > "$st"; exit 0; fi;`,
+  // Token delivery, installs and activation restart the unit holding the install lock, and a crash restarts it
+  // at any time: under the lock, the stalled process must still be the unit's main process with the same beat,
+  // and only that process is signalled. Restart=always restarts it; the start limit still applies.
+  `fire() { flock -n 9 || exit 0; pid=$main; old=$seq; observe || exit 0; [ "$main" = "$pid" ] && [ "$seq" = "$old" ] || exit 0;`
+  + ` [ -d "/proc/$pid" ] && [ "$(systemctl show -p MainPID --value zeros-worker.service 2>/dev/null)" = "$pid" ] || exit 0;`
+  + ` rm -f "$st"; kill -KILL "$pid" || exit 1; echo "zeros-worker-watchdog: restarted stalled worker runs=$runs"; };`,
+  `[ -f "$lock" ] || exit 0;`,
+  `fire 9< "$lock"`,
+].join(" ");
+// systemd expands `$` and `%` in ExecStart; the script has no single quote or backslash.
+const systemdLiteral = (value: string) => value.replace(/[$%]/g, "$&$&");
+
+export const WORKER_WATCHDOG_SERVICE = `[Unit]
+Description=Zeros cloud workspace worker watchdog
+
+[Service]
+Type=oneshot
+TimeoutStartSec=20s
+ExecStart=/bin/sh -c '${systemdLiteral(WATCHDOG_SCRIPT)}'
+`;
+
+export const WORKER_WATCHDOG_TIMER = `[Unit]
+Description=Zeros cloud workspace worker watchdog
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+`;
+
 const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 
 /** Installs the runtime if this VM does not have it, points the worker at it
  * and restarts a running worker onto it. Prints `runtime-changed` when it
  * switched versions. Root owns the runtime, so agents cannot modify it.
  * `keep` names an older supported runtime the VM may keep running instead
- * (prints `runtime-kept`); `restart: false` leaves the restart to the caller. */
+ * (prints `runtime-kept`); `restart: false` leaves the restart to the caller.
+ * `watchdog` (CLOUD_V2_WORKER_WATCHDOG_ENABLED) installs and starts the worker
+ * watchdog; without it the watchdog is removed, so every caller must pass it. */
 export function installRuntimeCommand(runtime: { sha256: string; url: string; publicKeys?: readonly string[] },
-  options: { keep?: string; restart?: boolean } = {}): string {
+  options: { keep?: string; restart?: boolean; watchdog?: boolean } = {}): string {
   if (options.keep !== undefined && (!SHA256.test(options.keep) || options.keep === runtime.sha256)) throw new Error("Invalid kept runtime");
   const prepare = runtimePreparation(runtime);
   const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64");
@@ -92,6 +157,28 @@ export function installRuntimeCommand(runtime: { sha256: string; url: string; pu
     `unit=$(printf %s ${quote(b64(WORKER_UNIT))} | base64 -d)`,
     `profile=$(printf %s ${quote(b64(PROFILE))} | base64 -d)`,
     ...(keysJson ? [`keys=$(printf %s ${quote(b64(keysJson))} | base64 -d)`] : []),
+    // The watchdog converges before the runtime fast path, so a VM keeping its runtime never downloads the pin for it.
+    ...(options.watchdog ? [
+      `wd_service=$(printf %s ${quote(b64(WORKER_WATCHDOG_SERVICE))} | base64 -d)`,
+      `wd_timer=$(printf %s ${quote(b64(WORKER_WATCHDOG_TIMER))} | base64 -d)`,
+      `if [ "$(cat ${WATCHDOG_SERVICE_PATH} 2>/dev/null || true)" != "$wd_service" ] || [ "$(cat ${WATCHDOG_TIMER_PATH} 2>/dev/null || true)" != "$wd_timer" ]; then`,
+      `  printf '%s\\n' "$wd_service" | sudo -n tee ${WATCHDOG_SERVICE_PATH} >/dev/null`,
+      `  printf '%s\\n' "$wd_timer" | sudo -n tee ${WATCHDOG_TIMER_PATH} >/dev/null`,
+      "  sudo -n systemctl daemon-reload",
+      "  sudo -n systemctl try-restart zeros-worker-watchdog.timer || true",
+      "fi",
+      // A watchdog that cannot start never fails the wake; the next install tries again.
+      "if ! systemctl is-enabled --quiet zeros-worker-watchdog.timer || ! systemctl is-active --quiet zeros-worker-watchdog.timer; then",
+      "  sudo -n systemctl enable --now zeros-worker-watchdog.timer >/dev/null 2>&1 || true",
+      "fi",
+    ] : [
+      `if [ -e ${WATCHDOG_SERVICE_PATH} ] || [ -e ${WATCHDOG_TIMER_PATH} ]; then`,
+      "  sudo -n systemctl disable --now zeros-worker-watchdog.timer >/dev/null 2>&1 || true",
+      "  sudo -n systemctl stop zeros-worker-watchdog.service >/dev/null 2>&1 || true",
+      `  sudo -n rm -f ${WATCHDOG_TIMER_PATH} ${WATCHDOG_SERVICE_PATH} ${WATCHDOG_STATE}`,
+      "  sudo -n systemctl daemon-reload",
+      "fi",
+    ]),
     ...[runtime.sha256, ...(options.keep ? [options.keep] : [])].map(sha =>
       `if [ -f ${RUNTIMES}/${sha}/.complete ] && [ "$(readlink ${CURRENT} 2>/dev/null || true)" = ${RUNTIMES}/${sha} ] \\\n`
       + "  && [ ! -e /opt/zeros/worker-runtime.env ] \\\n"

@@ -25,6 +25,15 @@ describe("installBase", () => {
     expect(steps.log.mock.calls.map(([text]) => text)).toEqual([`[zeros] runtime ${sha256.slice(0, 12)} installed\n`, "[zeros] git-lfs installed\n"]);
   });
 
+  it("installs the worker watchdog into the image only when it is enabled", async () => {
+    const boat = new FakeBoat(), exec = vi.spyOn(boat, "exec");
+    const { sandboxId } = await boat.create({ key: "k", name: "zeros-alpha-build-00000000", env: {} });
+    await installBase(boat, sandboxId, { runtime: { sha256, url }, workerWatchdog: true }, hooks());
+    await installBase(boat, sandboxId, { runtime: { sha256, url } }, hooks());
+    expect(exec.mock.calls.map(([, command]) => command).filter(command => command.includes(sha256))).toEqual([
+      installRuntimeCommand({ sha256, url }, { watchdog: true }), installRuntimeCommand({ sha256, url }, { watchdog: false })]);
+  });
+
   it("fails on the runtime, tolerates Git LFS, and runs an organization's script last as the workspace user", async () => {
     const boat = new FakeBoat();
     const { sandboxId } = await boat.create({ key: "k", name: "b", env: {} });

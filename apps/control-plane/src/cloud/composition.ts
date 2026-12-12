@@ -886,7 +886,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     open: (sealed: unknown, id: string, object: string) => openCheckpointKey(sealed, id, object, keys),
   };
   const recovery = roles.lifecycle ? new CloudRecovery({
-    store: recoveryStore, compute, runtime, publicKeys: signer.publicKeys, checkpoints,
+    store: recoveryStore, compute, runtime, publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true, checkpoints,
     ...(config.workerEventScheduling ? { listener: { healthy: (): boolean => lifecycleChanges?.healthy() === true } } : {}),
     authorize: async workspace => {
       if (!workspace.recoveryAttemptId || !await lifecycleExecution(execution, workspace, { recoveryId: workspace.recoveryAttemptId }))
@@ -924,7 +924,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     logger: console,
   }) : null;
   const builder = roles.lifecycle ? new CloudV2ComputerBuilder({
-    computers, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys,
+    computers, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true,
     cloneToken: async (organizationId, userId, target) => {
       return (await github.token({ organizationId, userId }, target, "read", "computer",
         () => authorizeSourceTargets(organizationId, userId, [target]))).token;
@@ -944,6 +944,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // The shared base: built for each pinned runtime, organizations re-pointed onto it, missing ones repaired, old ones
     // deleted once nothing refers to them, and Boat's named snapshots inventoried daily (shared-base.ts).
     sharedBases: new CloudV2SharedBaseSweeper({ bases: sharedBases, compute, pool, scope: sharedBaseScope, runtime, publicKeys: signer.publicKeys,
+      workerWatchdog: v2.workerWatchdog === true,
       ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}), override: v2.sharedBaseOverride ?? null, logger: console }),
     logger: console,
   }) : null;
@@ -952,7 +953,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       () => authorizeSourceTargets(organizationId, userId, [target]))).token;
   // Every role queues generations through it (Build now, Retry now, saves); only the lifecycle role runs its loop.
   const readyCopyBuilder = readyCopies ? new CloudV2ReadyCopyBuilder({
-    copies: readyCopies, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys,
+    copies: readyCopies, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true,
     cloneToken: copyCloneToken, ...(v2.readyCopyVerifyFork ? { verifyArchiveByFork: true } : {}),
     ...(repositoryLevels ? { sharedCloneToken: organizationCloneToken({ levels: repositoryLevels, config: config.github ?? null }) } : {}),
     ...(readyCopySecrets ? { secrets: (organizationId: string, projectId: string) => readyCopySecrets.open(organizationId, projectId) } : {}),
@@ -1060,7 +1061,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(v2.retention === true ? { retention: true, ...(v2.backupForksPerHour ? { backupForksPerHour: v2.backupForksPerHour } : {}),
       ...(v2.maintenancePerHour ? { maintenancePerHour: v2.maintenancePerHour } : {}), ...(v2.maintenancePerDay ? { maintenancePerDay: v2.maintenancePerDay } : {}),
       ...(readyCopies ? { restoreSource: readyCopyRestoreSource(readyCopies) } : {}) } : {}),
-    publicKeys: signer.publicKeys, sealPortToken: (token, id) => sealPortToken(token, id, keys),
+    publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true, sealPortToken: (token, id) => sealPortToken(token, id, keys),
     stopWorker: workspace => connections!.stopWorkspace(workspace),
     bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl,
       CLOUD_V2_RUNTIME_SHA256: (selected ?? await runtimeForWorkspace(workspace)).sha256, ZEROS_WORKSPACE_ID: workspace.id }),

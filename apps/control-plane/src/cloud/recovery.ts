@@ -33,6 +33,8 @@ export type CloudRecoveryDeps = {
   compute: CloudV2Compute;
   runtime: CloudV2Runtime;
   publicKeys: readonly string[];
+  /** CLOUD_V2_WORKER_WATCHDOG_ENABLED, as the lifecycle installs it. */
+  workerWatchdog?: boolean;
   checkpoints: NonNullable<CloudV2LifecycleDeps["checkpoints"]>;
   authorize(workspace: CloudV2LifecycleWorkspace): Promise<void>;
   /** `repository`: one after the first of a workspace of several, for its own fetch. */
@@ -223,7 +225,7 @@ export class CloudRecovery {
     }
     const sandbox = a.replacement_sandbox_id!;
     const installed = await compute.exec(sandbox, installRuntimeCommand({ sha256: a.replacement_runtime_sha256!,
-      url: await this.deps.runtime.url(a.replacement_runtime_sha256!), publicKeys: this.deps.publicKeys }), 300);
+      url: await this.deps.runtime.url(a.replacement_runtime_sha256!), publicKeys: this.deps.publicKeys }, { watchdog: this.deps.workerWatchdog === true }), 300);
     await this.current(a);
     if (installed.exitCode !== 0 || installed.timedOut) throw fail("worker_runtime_install_failed");
     if (request.prune?.length) {

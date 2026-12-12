@@ -160,12 +160,14 @@ describe("cloud v2 checkpoints", () => {
     for (const [path, content] of Object.entries(saved)) w.write(join(w.oldHome, path), content);
     w.write(join(w.oldHome, state, "recovery-turn-hold"), "");
     w.write(join(w.oldHome, state, "restored-from-checkpoint"), "recovery");
+    w.write(join(w.oldHome, state, "heartbeat/beat"), "pid=4242 seq=17\n");
     expect(checkpoint({ home: w.oldHome, repo: w.oldRepo, key, out: archive }, w.env).parsed.ok).toBe(true);
     w.git(w.root, "clone", "-q", w.origin, w.newRepo);
     expect(restore({ home: w.newHome, repo: w.newRepo, key, sha256: sha(archive), from: archive, ...{ recovery } }, w.env).parsed)
       .toEqual({ ok: true });
     for (const [path, content] of Object.entries(saved)) expect(readFileSync(join(w.newHome, path), "utf8")).toBe(content);
     expect(existsSync(join(w.newHome, state, "recovery-turn-hold"))).toBe(false);
+    expect(existsSync(join(w.newHome, state, "heartbeat"))).toBe(false);
     expect(readFileSync(join(w.newHome, state, "restored-from-checkpoint"), "utf8")).toBe(recovery ? "recovery" : "");
   });
 
@@ -1143,6 +1145,8 @@ describe("cloud v2 checkpoint reuse", () => {
     w.write(join(w.oldRepo, "node_modules/dep/index.js"), "rebuilt dependency\n");
     w.write(join(w.state, "workspace-setup/w.json"), "{\"state\":\"running\"}");
     w.write(join(w.state, "attachment-uploads/upload.part"), "partial");
+    w.write(join(w.state, "heartbeat/beat"), "pid=4242 seq=17\n");
+    w.write(join(w.state, "heartbeat/beat.4242.next"), "pid=4242 seq=18\n");
     w.write(join(w.oldHome, ".claude/projects/p/.credentials.json"), "secret");
     w.write(join(w.oldHome, ".config/zeros/worker-token"), "secret");
     // Main moved on and the worker fetched it: the old checkpoint's base is still an ancestor.
@@ -1611,10 +1615,11 @@ describe("retention backups and the stop probe", () => {
     // The commands from before retention backups existed, changed once by the errexit fix: unhide's failure is its own,
     // and each later repository's part runs with errexit on (both change the fingerprint template, hence every digest).
     // Later repositories capture their own seeded environment files (environment.tar, left out of ignored.tar).
+    // The worker's liveness heartbeat is left out of the session paths, as setup status is.
     expect([digest(checkpointCommand(PIN)), digest(several), digest(reused)]).toEqual([
-      "b7eabab230886643483f17ab8ca3f1621ca989372b253197e7e45efff2232d4e",
-      "c1437d45491dd1fa41735a8ff5d489ec410b18de87e570da87eda4efed2338d9",
-      "f044f7a1204cbfbb15231d78e9f0a7c64b9dddb96a8218f2a2b748aecd33e152"]);
+      "9527862ca1bdf6df46a93c8deaaf047bcc0465a99e63206913d842db777185fe",
+      "67ca8849ea109bcf4e17c957e0d61cf32b35d66310c1cdf5a2e11d3c24eb1981",
+      "0537a1bf2d9a101b69c84ad55503546280b466ade78f6c262799bbfd1cde4334"]);
     expect(checkpointCommand({ ...PIN, backup: false })).toBe(checkpointCommand(PIN));
     // The stop checkpoint switches the worker off before anything is read; a retention stop does it as its own step.
     expect(checkpointCommand(PIN).indexOf(WORKER_SERVICE_OFF[1])).toBeLessThan(checkpointCommand(PIN).indexOf("git"));
@@ -1825,7 +1830,7 @@ it("pins the single-repository capture, probe and restore commands", () => {
     restore: digest(restoreCommand({ checkoutPath: "/home/user/acme/app", home: "/home/user", key, sha256: "a".repeat(64),
       downloadUrl: "https://r2.example.test/get?sig=1", repositoryUrl: "https://github.com/acme/app.git", githubToken: "synthetic-token-0123456789" })),
   }).toEqual({
-    archive: "053903c2aaf430b5845c9e74fe6da3a4d85995634a99facd3504a3be28678efe",
+    archive: "b5023da88217feb5f0f1e168aa8ab540350a1d2a94788b41e155e84fc6d196c6",
     probe: "d13797b8ef26c61aa72a8b30c2bf83c8189448e7e3c8a97d2a5a5afef435f7ef",
     restore: "c8230ec89cc5af0d45c54c506bc1c2ead7969ce14e8baf8c5865a89b4acc999b",
   });

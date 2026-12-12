@@ -31,9 +31,10 @@ const BACKUP_SESSION_PATHS = [CLOUD_V2_WORKER_STATE];
 /** Written after a restore; the worker then runs the setup once more. */
 export const CLOUD_V2_RESTORED_MARKER = `${CLOUD_V2_WORKER_STATE}/restored-from-checkpoint`;
 /** Never saved from the session paths: setup status, partial uploads, the
- * broker socket, the restore marker and credential files. The archive and its
- * fingerprint both leave out exactly these. */
-const SESSION_EXCLUDED_PATHS = ["workspace-setup", "attachment-uploads", "github.sock", "restored-from-checkpoint", "recovery-turn-hold"].map(name => `${CLOUD_V2_WORKER_STATE}/${name}`);
+ * broker socket, the restore marker, the liveness heartbeat and credential files.
+ * The archive and its fingerprint both leave out exactly these. */
+const SESSION_EXCLUDED_PATHS = ["workspace-setup", "attachment-uploads", "github.sock", "restored-from-checkpoint", "recovery-turn-hold", "heartbeat"]
+  .map(name => `${CLOUD_V2_WORKER_STATE}/${name}`);
 const SESSION_EXCLUDED_NAMES = [".credentials.json", "auth.json"];
 const IGNORED_FILE_BYTES = 1024 * 1024, IGNORED_TOTAL_BYTES = 32 * 1024 * 1024;
 

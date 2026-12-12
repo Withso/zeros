@@ -343,6 +343,8 @@ export type SharedBaseBuildDeps = {
   compute: CloudV2Compute;
   /** The worker's grant verification keys, installed as Computer builds install them. Public, never secret. */
   publicKeys?: readonly string[];
+  /** CLOUD_V2_WORKER_WATCHDOG_ENABLED, installed as Computer builds install it. */
+  workerWatchdog?: boolean;
   logger?: Pick<Console, "warn" | "info">;
   heartbeatMs?: number;
 };
@@ -397,7 +399,8 @@ export async function buildSharedBase(deps: SharedBaseBuildDeps, input: SharedBa
       throw Object.assign(new Error("builder refused"), { code: "shared_base_builder_refused", cause: error });
     }
     await bases.builderCreated(name, sandboxId);
-    await installBase(compute, sandboxId, { runtime: { sha256, url: await input.runtime.url(sha256) }, ...(deps.publicKeys ? { publicKeys: deps.publicKeys } : {}) },
+    await installBase(compute, sandboxId, { runtime: { sha256, url: await input.runtime.url(sha256) }, ...(deps.publicKeys ? { publicKeys: deps.publicKeys } : {}),
+      workerWatchdog: deps.workerWatchdog === true },
       { log: async () => {}, assertHeld: () => {} });
     await compute.exec(sandboxId, "sync", 120);
     held(await bases.saveRequested(name));

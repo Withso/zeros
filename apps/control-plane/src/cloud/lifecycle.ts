@@ -229,6 +229,8 @@ export type CloudV2LifecycleDeps = {
   previousRuntimeSha256?: string;
   runtimeForWorkspace?(workspace: CloudV2Workspace): Promise<CloudV2Runtime>;
   publicKeys: readonly string[];
+  /** CLOUD_V2_WORKER_WATCHDOG_ENABLED: each runtime install adds the worker watchdog; without it, removes it. */
+  workerWatchdog?: boolean;
   sealPortToken(token: string, workspaceId: string): unknown;
   stopWorker(workspace: CloudV2Workspace): Promise<boolean>;
   /** Non-secret boot settings, e.g. the relay URL and workspace id. */
@@ -2066,7 +2068,7 @@ export class CloudV2Lifecycle {
    * downloads it. Token delivery restarts the worker, so this never does. */
   private async ensureRuntime(sandboxId: string, runtime: CloudV2Runtime, keep?: string): Promise<{ changed: boolean; kept: boolean }> {
     const result = await this.execWhenReady(sandboxId, installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(), publicKeys: this.deps.publicKeys },
-      { ...(keep ? { keep } : {}), restart: false }), 300);
+      { ...(keep ? { keep } : {}), restart: false, watchdog: this.deps.workerWatchdog === true }), 300);
     if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("runtime install failed"), { code: "worker_runtime_install_failed" });
     const lines = result.stdout.split(/\r?\n/);
     return { changed: lines.includes("runtime-changed"), kept: !!keep && lines.includes("runtime-kept") };

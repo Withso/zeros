@@ -9,6 +9,7 @@ import { persistCompileCache } from "./compile-cache";
 import { homedir } from "node:os";
 import { bootClean, procDeps } from "./sharing/boot-clean";
 import { PersonalEnvironments } from "./sharing/personal-env";
+import { startWorkerHeartbeat } from "./heartbeat";
 
 export const WORKER_STATE_DIRECTORY = "/home/user/.local/share/zeros/cloud-worker";
 interface BootOptions { apiUrl: string; workspaceId: string; runtimeSha256: string; tokenFile?: string; directory?: string; publicKeys?: readonly string[]; port?: number;
@@ -48,6 +49,7 @@ export function startWorker(options: BootOptions): { worker: CloudWorker; stop: 
     },
   });
   mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const stopHeartbeat = startWorkerHeartbeat(directory);
   const bootPath = join(directory, "runtime-boot");
   writeFileSync(`${bootPath}.${transport.bootId}`, transport.bootId, { mode: 0o600, flag: "wx" });
   renameSync(`${bootPath}.${transport.bootId}`, bootPath);
@@ -66,6 +68,7 @@ export function startWorker(options: BootOptions): { worker: CloudWorker; stop: 
   const stop = (code = 0): Promise<void> => {
     if (stopping) return stopping;
     process.removeListener("SIGINT", shutdown); process.removeListener("SIGTERM", shutdown);
+    stopHeartbeat();
     // Bound shutdown if a native process cannot be reaped. No provider output
     // or configuration is written to the service journal.
     const deadline = setTimeout(() => process.exit(1), 30_000); deadline.unref();
