@@ -538,7 +538,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   })() : null;
 
   // ── Logos: rendered from the device cache, resolved quietly. Servers the
-  // gateway connects wait for its status so their reported icons rank first.
+  // gateway connects wait for its status so their reported icons are tried
+  // after a catalog favicon and before the host's own favicon.
   const openIcons = openRow && lastCheck?.icons?.length ? lastCheck.icons : undefined;
   const logoSources = useMemo((): McpLogoSource[] => {
     const sources = allRows.map((row): McpLogoSource => {
