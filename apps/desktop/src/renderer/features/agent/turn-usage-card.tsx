@@ -35,8 +35,9 @@ export function turnUsageDisplay(
         (valid(usage.cacheReadTokens) ? usage.cacheReadTokens : 0) +
         (valid(usage.cacheWriteTokens) ? usage.cacheWriteTokens : 0)
       : usage?.inputTokens;
+  // Codex reports no price; only the engine's own estimate is shown for it.
   const hasCost =
-    name !== "Codex" &&
+    (name !== "Codex" || usage?.costKind === "estimated") &&
     usage?.accountingVersion === 1 &&
     valid(usage.totalCostUsd);
   return {
