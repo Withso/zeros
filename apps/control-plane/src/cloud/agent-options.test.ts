@@ -64,9 +64,9 @@ describe("cloud agent options", () => {
         prompt: [{ type: "text", text: "hi" }] }).success).toBe(true);
   });
 
-  it("keeps the iOS contract fixture decodable by the server's schema", () => {
-    const fixture = JSON.parse(readFileSync(new URL("../../../ios/Tests/ZerosCoreTests/Fixtures/workspace-agent-options-response.json",
-      import.meta.url), "utf8"));
+  // scripts/__tests__/ios-repository-layout.test.ts keeps the app's copy equal to this one.
+  it("keeps the client contract fixture decodable by the server's schema", () => {
+    const fixture = JSON.parse(readFileSync(new URL("./__fixtures__/agent-options-response.json", import.meta.url), "utf8"));
     expect(CloudAgentOptionsSchema.parse(fixture)).toEqual(fixture);
     for (const row of fixture.agents as { id: string; models: { id: string }[] }[])
       for (const model of row.models) expect(curated(row.id).some(entry => entry.id === model.id && !entry.liveRequired)).toBe(true);
