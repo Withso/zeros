@@ -5621,7 +5621,6 @@ export class WorkspaceService {
         return proposeBranchRename({
           workspaceId: reqStr(params, "workspaceId"),
           prompt: reqStr(params, "prompt"),
-          force: optBool(params, "force") ?? false,
         });
       // GitHub: list PRs (DB-free, but routed here so ALL PR ops live on the
       // bridge; auth ops stay in Electron main). Remote discovery is bound to

@@ -110,7 +110,7 @@ import { TerminalAgentsSection } from "./terminal-agents-section";
 import { AllModelsSection, FavoritesSection } from "./models-dock";
 import { useConnectedAgentModels } from "../agent/connected-agent-models";
 import { AgentIcon } from "../agent/agent-icon";
-import { GitDefaultsSection } from "./git-defaults-section";
+import { GitDefaultsSection, TaskBranchNamesSection } from "./git-defaults-section";
 import { useExperimentalFeature } from "./experimental-features";
 import {
   setShowHiddenWorkspaces,
@@ -1724,6 +1724,7 @@ function GitDefaultsPanel() {
   return (
     <div className="flex flex-col gap-8">
       <GitDefaultsSection />
+      <TaskBranchNamesSection />
     </div>
   );
 }
