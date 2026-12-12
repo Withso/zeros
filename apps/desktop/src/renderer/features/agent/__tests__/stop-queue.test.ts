@@ -162,6 +162,17 @@ describe("running composer submit controls", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
+  it("binds ⇧⌘⌫ to Stop's own cancel, only while Stop shows in the visible composer", () => {
+    const stop = jsxElement("IconButton", 'label="Stop agent"');
+    expect(stop.getText(agentChatAst)).toContain("aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}");
+    expect(agentChat).toContain(
+      "const stopShortcutLive = interactive && !askCollapsed && composerReplacement == null && composerSubmit.stop;",
+    );
+    expect(agentChat).toContain("cancelTurnRef.current = session.cancel;");
+    expect(agentChat).toMatch(/if \(!stopShortcutLive\) return;\s*return listenForStopTurnShortcut\(/);
+    expect(agentChat).toContain("stop: () => void cancelTurnRef.current(),");
+  });
+
   it("saves an edited queued message from Send while running, with Stop beside it", () => {
     expect(composerSubmitState({
       streaming: true,
