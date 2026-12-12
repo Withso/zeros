@@ -17,6 +17,8 @@ actor FixtureTransport: ShellTransport {
     static let teamLinkID = "77777777-7777-4777-8777-777777777777"
     static let refusedLinkID = "88888888-8888-4888-8888-888888888888"
     static let archivedID = "22222222-aaaa-4222-8222-222222222222"
+    /// The one fixture workspace you can send to.
+    static let writableID = "33333333-aaaa-4333-8333-333333333333"
 
     private func rows(_ owner: OrganizationKey) throws -> [[String: Any]] {
         guard owner.account == Self.account else { throw ShellError.mismatchedOwner }
@@ -45,7 +47,8 @@ actor FixtureTransport: ShellTransport {
         shared["createdAt"] = "2025-12-01T00:00:00.000Z"
         shared["activeAt"] = sample.createdAt
         var revisited = template
-        revisited["id"] = "33333333-aaaa-4333-8333-333333333333"
+        revisited["id"] = Self.writableID
+        revisited["readOnly"] = false
         revisited["name"] = "Recently revisited"
         revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
@@ -109,7 +112,7 @@ actor FixtureTransport: ShellTransport {
     func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
         let list = try rows(OrganizationKey(account: workspace.account, organizationID: workspace.organizationID))
         if workspace.organizationID == organizationID &&
-            [workspaceID, Self.archivedID, Self.teamLinkID, Self.refusedLinkID].contains(workspace.workspaceID) {
+            [workspaceID, Self.archivedID, Self.teamLinkID, Self.refusedLinkID, Self.writableID].contains(workspace.workspaceID) {
             return try decode("FixtureSessions")
         }
         guard list.contains(where: { $0["id"] as? String == workspace.workspaceID }) else { throw ShellError.mismatchedOwner }
@@ -165,13 +168,47 @@ actor FixtureTransport: ShellTransport {
         return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))
     }
 
+    private var sent: [CloudPromptReceipt] = []
+    private var epoch = 0
+
+    private func ownsChat(_ key: ChatCacheKey) -> Bool {
+        key.workspace.account == Self.account && key.workspace.organizationID == organizationID
+            && [workspaceID, Self.writableID].contains(key.workspace.workspaceID)
+    }
+
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
-        guard key.workspace == ChatCacheKey.Workspace(account: Self.account, organizationID: organizationID,
-                                                       workspaceID: workspaceID),
-              key.chatID == "chat-1", query.chatId == key.chatID, query.after == "0" else {
-            throw ShellError.mismatchedOwner
+        guard ownsChat(key), query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
+        let mine = sent.filter { $0.chatId == key.chatID && $0.workspaceId == key.workspace.workspaceID }
+        if mine.isEmpty && epoch == 0 {
+            guard key.chatID == "chat-1", query.after == "0" else { throw ShellError.mismatchedOwner }
+            return try decode("FixturePrompts")
         }
-        return try decode("FixturePrompts")
+        // Fixture turns finish as soon as they are read.
+        let after = Int(query.after) ?? 0
+        let items = try mine.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
+            let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt))
+            return ["receipt": encoded, "state": "completed", "payload": NSNull(), "cancelRequested": false] as [String: Any]
+        }
+        return try decode(["epoch": String(epoch), "items": items, "nextAfter": NSNull(), "queueRevision": sent.count])
+    }
+
+    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+        guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
+              prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
+        if let previous = sent.first(where: { $0.userMessageId == prompt.userMessageId }) { return .accepted(previous) }
+        guard let receipt: CloudPromptReceipt = try? decode([
+            "workspaceId": key.workspace.workspaceID, "chatId": key.chatID, "userMessageId": prompt.userMessageId,
+            "sequence": String(sent.count + 1), "epoch": String(epoch), "acceptedAt": "2026-01-01T00:00:00.000Z",
+            "workspaceState": "running",
+        ]) else { return .lost }
+        sent.append(receipt)
+        return .accepted(receipt)
+    }
+
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
+        guard ownsChat(key), stop.chatId == key.chatID else { throw ShellError.mismatchedOwner }
+        epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
+        return .epochAdvanced
     }
 }
 #endif

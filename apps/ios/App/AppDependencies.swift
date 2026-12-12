@@ -36,6 +36,8 @@ protocol ShellTransport: Actor {
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult>
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse
+    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome
 }
 
 @MainActor
@@ -43,11 +45,11 @@ struct AppDependencies {
     let session: SessionStore
 
     init(transport: any ShellTransport, credentials: @escaping () -> ChatCacheKey.Account,
-         cache: any ChatCache, now: @escaping () -> Date, uuid: @escaping () -> UUID) {
+         cache: any AppCache, now: @escaping () -> Date, uuid: @escaping () -> UUID) {
         session = SessionStore(transport: transport, credentials: credentials, cache: cache, now: now, uuid: uuid)
     }
 
-    private init(native: NativeAccount, cache: any ChatCache) {
+    private init(native: NativeAccount, cache: any AppCache) {
         session = SessionStore(native: native, cache: cache)
     }
 
@@ -102,7 +104,7 @@ final class SessionStore {
         if case .native(let account) = credentials { return account }
         return nil
     }
-    private let cache: any ChatCache
+    private let cache: any AppCache
     private let now: () -> Date
     private let uuid: () -> UUID
     private var account: ChatCacheKey.Account?
@@ -110,7 +112,7 @@ final class SessionStore {
     private(set) var scope: OrganizationStores?
     var organizations: [CloudOrganizationSummary] { identity.value?.organizations ?? [] }
 
-    init(transport: any ShellTransport, credentials: @escaping () -> ChatCacheKey.Account, cache: any ChatCache,
+    init(transport: any ShellTransport, credentials: @escaping () -> ChatCacheKey.Account, cache: any AppCache,
          now: @escaping () -> Date, uuid: @escaping () -> UUID) {
         self.credentials = .fixture(transport, credentials)
         self.cache = cache
@@ -118,7 +120,7 @@ final class SessionStore {
         self.uuid = uuid
     }
 
-    init(native: NativeAccount, cache: any ChatCache, now: @escaping () -> Date = Date.init) {
+    init(native: NativeAccount, cache: any AppCache, now: @escaping () -> Date = Date.init) {
         credentials = .native(native)
         self.cache = cache
         self.now = now
@@ -183,6 +185,9 @@ final class SessionStore {
     }
 }
 
+/// The app keeps queued messages in the same per-account store as transcripts, so sign-out removes both.
+typealias AppCache = ChatCache & SendJournal
+
 enum ShellError: Error { case mismatchedOwner, missingFixture, invalidHistory, historyChanged }
 
 @MainActor
@@ -193,7 +198,7 @@ final class OrganizationStores {
     let chats: ChatRegistry
     private var valid = true
 
-    init(key: OrganizationKey, generation: UUID, transport: any ShellTransport, cache: any ChatCache,
+    init(key: OrganizationKey, generation: UUID, transport: any ShellTransport, cache: any AppCache,
          isPersonal: Bool, now: @escaping () -> Date) {
         self.key = key
         self.generation = generation
@@ -232,6 +237,7 @@ final class OrganizationStores {
             Task { await chat.noticed(revision: revision) }
         case .live(let snapshot):
             workspaces.setLive(snapshot)
+            chats.setLive(snapshot, workspaceID: { self.workspaces.workspaceID(matching: $0) })
         case .removed(let workspaceID):
             guard let id = workspaces.workspaceID(matching: workspaceID) else {
                 workspaces.revoke(workspaceID)
@@ -241,7 +247,12 @@ final class OrganizationStores {
             chats.invalidate(workspace: key.workspace(id))
         case .resynced:
             if let visibleChat { Task { await visibleChat.open() } }
-        case .receipt, .send, .renew, .followAt:
+        case let .receipt(target, chatID, _):
+            guard target.organizationId == key.organizationID.lowercased(),
+                  let workspaceID = workspaces.workspaceID(matching: target.workspaceId),
+                  let chat = chats.existing(ChatCacheKey(workspace: key.workspace(workspaceID), chatID: chatID)) else { return }
+            Task { await chat.sender.receiptsChanged() }
+        case .send, .renew, .followAt:
             break
         }
     }

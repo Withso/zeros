@@ -182,19 +182,21 @@ export class CloudGithubConnections {
     store.retirePair ??= pair => retireGithubPair(fetchImpl, config, pair);
   }
 
-  private http(token: string, assertCurrent: () => Promise<void>) {
+  private http(token: string, assertCurrent: () => Promise<void>, exchanged?: () => void) {
     return new CloudGithubHttp({
       apiBaseUrl: this.config?.apiBaseUrl ?? "https://api.github.com",
       token,
       assertCurrent,
+      ...(exchanged ? { exchanged } : {}),
       fetch: this.fetchImpl,
     });
   }
   private async identity(
     token: string,
     assertCurrent: () => Promise<void>,
+    exchanged?: () => void,
   ): Promise<CloudGithubAccount & { avatarUrl?: string }> {
-    const user = await this.http(token, assertCurrent).json("/user", profile);
+    const user = await this.http(token, assertCurrent, exchanged).json("/user", profile);
     const name = typeof user.name === "string" ? user.name.trim() : "";
     const avatarUrl = avatarUrlOf(user.avatar_url);
     const value = { id: String(user.id), login: user.login,
@@ -232,32 +234,44 @@ export class CloudGithubConnections {
       refreshExpiresAt: bundle.refreshTokenExpiresAtMs,
     };
   }
+  /** `coalesce`: the GitHub exchanges and the returned assertCurrent share one coalescedAuthorityCheck. Only for a caller
+   * that sends every GitHub request through the returned `api`: an exchange made any other way would not end a cover. */
   async access(scope: CloudGithubConnectionScope, failedTokenSha256?: string,
-    options: { refresh?: false; initial?: CloudGithubCredentialSnapshot; renewBelowMs?: number } = {}) {
+    options: { refresh?: false; initial?: CloudGithubCredentialSnapshot; renewBelowMs?: number; coalesce?: true } = {}) {
     const refresh = this.rotation;
     // `renewBelowMs`: a held VM grant renews its App pair early, best effort (store.credential).
     let snapshot = options.initial ?? (options.renewBelowMs !== undefined && options.refresh !== false
       ? await this.store.credential(scope, refresh, failedTokenSha256, undefined, options.renewBelowMs)
       : await this.store.credential(scope, options.refresh === false ? undefined : refresh, failedTokenSha256));
+    // store.credential() returns right after its own check of the snapshot it serves: that check covers the first one.
+    const fenced = (value: CloudGithubCredentialSnapshot, checked: boolean) => {
+      if (!options.coalesce) return { assertCurrent: value.assertCurrent };
+      const authority = coalescedAuthorityCheck(() => value.assertCurrent(), { checked });
+      return { assertCurrent: () => authority.assertCurrent(), exchanged: authority.exchanged };
+    };
+    let fence = fenced(snapshot, !options.initial);
     let identity: CloudGithubAccount & { avatarUrl?: string };
     try {
-      identity = await this.identity(snapshot.material.accessToken, snapshot.assertCurrent);
+      identity = await this.identity(snapshot.material.accessToken, fence.assertCurrent, fence.exchanged);
     } catch (error) {
       if (options.refresh === false || failedTokenSha256 || !(error instanceof HttpError) || error.code !== "github_authorization_expired") throw error;
-      await snapshot.assertCurrent();
+      await fence.assertCurrent();
       snapshot = await this.store.credential(scope, refresh, createHash("sha256").update(snapshot.material.accessToken).digest("hex"));
-      identity = await this.identity(snapshot.material.accessToken, snapshot.assertCurrent);
+      fence = fenced(snapshot, true);
+      identity = await this.identity(snapshot.material.accessToken, fence.assertCurrent, fence.exchanged);
     }
     if (identity.id !== snapshot.identity.id) throw changed();
     return {
       ...snapshot,
+      assertCurrent: fence.assertCurrent,
       identity,
       login: identity.login,
       ...(identity.avatarUrl ? { avatarUrl: identity.avatarUrl } : {}),
       api: new CloudGithubApi({
         apiBaseUrl: this.config?.apiBaseUrl ?? "https://api.github.com",
         token: snapshot.material.accessToken,
-        assertCurrent: snapshot.assertCurrent,
+        assertCurrent: fence.assertCurrent,
+        ...(fence.exchanged ? { exchanged: fence.exchanged } : {}),
         fetch: this.fetchImpl,
       }),
     };
@@ -799,7 +813,7 @@ export class CloudGithubConnections {
   async check(input: RepositoryRequest): Promise<string> {
     return (await this.verify(input)).fingerprint;
   }
-  async verify(input: RepositoryRequest): Promise<{ fingerprint: string; repositories: CloudGithubRepositoryIdentity[] }> {
+  async verify(input: RepositoryRequest): Promise<{ fingerprint: string; repositories: CloudGithubRepositoryIdentity[]; current: true }> {
     const scope = this.scope(input);
     if (
       !githubName.safeParse(input.owner).success ||
@@ -815,7 +829,8 @@ export class CloudGithubConnections {
         "github_repository_invalid",
         "Repository access could not be verified.",
       );
-    const access = await this.access(scope);
+    // Every request below goes through `access`, so back-to-back checks with no exchange between them run once.
+    const access = await this.access(scope, undefined, { coalesce: true });
     const repositories: CloudGithubRepositoryIdentity[] = [];
     for (const [index, name] of input.repositories.entries()) {
       const target = await this.repositoryTarget(
@@ -843,7 +858,8 @@ export class CloudGithubConnections {
       );
       repositories.push(repository);
     }
+    // This check (or the one it coalesces with) ran after the last exchange: the generation was current then.
     await access.assertCurrent();
-    return { fingerprint: access.generation, repositories };
+    return { fingerprint: access.generation, repositories, current: true as const };
   }
 }

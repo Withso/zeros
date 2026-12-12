@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { safeToolImageSource } from "@zeros/protocol/tool-artwork";
 import { KeyedAsyncCache } from "../shared/lib/keyed-async-cache";
-import { nativeInvoke, useNativeRuntime } from "./runtime";
+import { isElectron, nativeInvoke, useNativeRuntime } from "./runtime";
 
 function safeAppName(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -133,6 +133,17 @@ export function useToolArtworkImage(
     active,
   );
   return id ? resolved : (safe ?? null);
+}
+
+/** Reads an https image through the main process (anonymous, bounded) as a
+ * data URL, sharing the artwork cache. Null outside the desktop app or when
+ * the image is unavailable; image data passes through sanitized. */
+export function loadToolArtworkImage(source: unknown): Promise<string | null> {
+  const safe = safeToolImageSource(source);
+  if (!safe) return Promise.resolve(null);
+  if (!safe.startsWith("https:")) return Promise.resolve(safe);
+  if (!isElectron()) return Promise.resolve(null);
+  return currentResource("tool_artwork_images").load(safe);
 }
 
 function useCachedArtwork(

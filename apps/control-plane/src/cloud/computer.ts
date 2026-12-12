@@ -1290,10 +1290,11 @@ export type InstallBaseHooks = {
  * files) and, for an organization's own base, its install script. Returns false when the build stopped before the script.
  */
 export async function installBase(compute: CloudV2Compute, sandboxId: string,
-  input: { runtime: { sha256: string; url: string }; publicKeys?: readonly string[]; installScript?: string | null },
+  input: { runtime: { sha256: string; url: string }; publicKeys?: readonly string[]; workerWatchdog?: boolean; installScript?: string | null },
   hooks: InstallBaseHooks): Promise<boolean> {
   const { sha256, url } = input.runtime;
-  const installed = await compute.exec(sandboxId, installRuntimeCommand({ sha256, url, ...(input.publicKeys ? { publicKeys: input.publicKeys } : {}) }), 300);
+  const installed = await compute.exec(sandboxId, installRuntimeCommand({ sha256, url, ...(input.publicKeys ? { publicKeys: input.publicKeys } : {}) },
+    { watchdog: input.workerWatchdog === true }), 300);
   if (installed.exitCode !== 0 || installed.timedOut) throw Object.assign(new Error("runtime install failed"), { code: "worker_runtime_install_failed" });
   await hooks.runtimeInstalled?.(sha256);
   await hooks.log(`[zeros] runtime ${sha256.slice(0, 12)} installed\n`);
@@ -1434,6 +1435,8 @@ export class CloudV2ComputerBuilder {
     /** The worker's grant verification keys, installed as workspace creation
      * installs them, so a VM from this image passes the runtime fast path. */
     publicKeys?: readonly string[];
+    /** CLOUD_V2_WORKER_WATCHDOG_ENABLED, installed as workspace wakes install it. */
+    workerWatchdog?: boolean;
     /** A short-lived GitHub token able to clone one repository. */
     cloneToken(organizationId: string, userId: string, target: CloudSourceTarget): Promise<string>;
     /** A Dev preview's assigned fixture: its broker Git URL and the run's
@@ -1726,7 +1729,7 @@ export class CloudV2ComputerBuilder {
     // The one definition (installBase): runtime, Git LFS, then the organization's install script; the shared base runs the same.
     const base = await computers.buildBase(job.id);
     if (!await installBase(compute, sandboxId, { runtime: { sha256, url: await this.deps.runtime.url(sha256) },
-      ...(this.deps.publicKeys ? { publicKeys: this.deps.publicKeys } : {}), installScript: base.installScript },
+      ...(this.deps.publicKeys ? { publicKeys: this.deps.publicKeys } : {}), workerWatchdog: this.deps.workerWatchdog === true, installScript: base.installScript },
       { log, assertHeld, runtimeInstalled: installed => computers.setRuntime(job.id, installed), running: () => computers.running(job.id) })) return;
     const policy = await computers.sourcePolicy(job.id);
     const name = cloudV2SnapshotName(this.deps.channel, job.organizationId, job.version, this.deps.owner);

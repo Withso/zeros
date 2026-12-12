@@ -83,7 +83,13 @@ struct WorkspaceShell: View {
             if phase == .background {
                 scope.workspaces.backgrounded()
                 reads.hide()
+            } else if phase == .active {
+                scope.chats.nudge()
             }
+        }
+        .task(id: scope.generation) {
+            await scope.chats.resumeSaved()
+            for await online in networkPathUpdates() { scope.chats.connectivity(online: online) }
         }
         .onChange(of: streamTargets, initial: true) { _, targets in
             guard let native = session.native else { return }

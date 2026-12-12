@@ -181,4 +181,9 @@ private actor HistoryScript: ShellTransport {
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
         throw ShellError.missingFixture
     }
+    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome { .refused("unexpected_send") }
+
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
+        throw ShellError.missingFixture
+    }
 }

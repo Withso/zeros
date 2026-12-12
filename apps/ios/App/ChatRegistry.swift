@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import ZerosCore
 
@@ -13,22 +14,28 @@ final class ChatStore {
     private(set) var requestedOlder = false
     let transcript = Resource<TranscriptPage>()
     let queue = Resource<CloudChatPromptPages>()
+    /// Your messages on their way to this chat.
+    let sender: ChatSender
     var selection = ComposerSelection()
+    /// Text typed in this chat's composer and not sent yet.
+    var draft = ""
     /// Only the chat on screen reads on a change notice; a hidden one catches up when it is opened.
     var isVisible = false
     private var wantedRevision = 0
     private var catchingUp = false
     var metadata: CloudChatSummary? { lookup(key) }
-    private let cache: any ChatCache
+    private let cache: any AppCache
     private let transport: any ShellTransport
     private let lookup: (ChatCacheKey) -> CloudChatSummary?
 
-    init(key: ChatCacheKey, cache: any ChatCache, transport: any ShellTransport,
-         metadata: @escaping (ChatCacheKey) -> CloudChatSummary?) {
+    init(key: ChatCacheKey, cache: any AppCache, transport: any ShellTransport,
+         metadata: @escaping (ChatCacheKey) -> CloudChatSummary?, now: @escaping () -> Date = Date.init,
+         uuid: @escaping () -> UUID = UUID.init) {
         self.key = key
         self.cache = cache
         self.transport = transport
         lookup = metadata
+        sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
     }
 
     func open(older: Bool = false) async {
@@ -88,6 +95,7 @@ final class ChatStore {
         selection = ComposerSelection()
         isVisible = false
         wantedRevision = 0
+        sender.invalidate()
     }
 }
 
@@ -97,18 +105,22 @@ final class ChatRegistry {
         weak var store: ChatStore?
     }
 
-    private let cache: any ChatCache
+    private let cache: any AppCache
+    private let now: () -> Date
     private let capacity: Int
     private let owner: OrganizationKey
     private let transport: any ShellTransport
     private let metadata: (ChatCacheKey) -> CloudChatSummary?
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
+    private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
+    private var online = true
     private var valid = true
 
-    init(owner: OrganizationKey, cache: any ChatCache, transport: any ShellTransport,
-         metadata: @escaping (ChatCacheKey) -> CloudChatSummary?, capacity: Int = 12) {
+    init(owner: OrganizationKey, cache: any AppCache, transport: any ShellTransport,
+         metadata: @escaping (ChatCacheKey) -> CloudChatSummary?, capacity: Int = 12, now: @escaping () -> Date = Date.init) {
         self.owner = owner
+        self.now = now
         self.transport = transport
         self.metadata = metadata
         self.cache = cache
@@ -119,7 +131,9 @@ final class ChatRegistry {
         guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace else { return nil }
         entries = entries.filter { $0.value.store != nil }
         // Open windows may still own a store beyond the strong retention limit.
-        let store = entries[key]?.store ?? ChatStore(key: key, cache: cache, transport: transport, metadata: metadata)
+        let store = entries[key]?.store ?? ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, now: now)
+        if store.sender.live != live[key] { store.sender.live = live[key] }
+        if store.sender.pathOnline != online { store.sender.pathOnline = online }
         recent.removeAll { $0 === store }
         recent.append(store)
         if recent.count > capacity { recent.removeFirst() }
@@ -133,6 +147,47 @@ final class ChatRegistry {
         return entries[key]?.store
     }
 
+    /// The live turn state of every open chat, so a queue sends only when its chat is free.
+    func setLive(_ snapshot: [String: [String: AccountStreamLiveState]], workspaceID: (String) -> String?) {
+        guard valid else { return }
+        var states: [ChatCacheKey: AccountStreamLiveState] = [:]
+        for (workspace, chats) in snapshot {
+            guard let id = workspaceID(workspace) else { continue }
+            for (chat, state) in chats { states[ChatCacheKey(workspace: owner.workspace(id), chatID: chat)] = state }
+        }
+        live = states.filter { $0.value != .idle }
+        for (key, entry) in entries {
+            guard let sender = entry.store?.sender, sender.live != live[key] else { continue }
+            sender.live = live[key]
+        }
+    }
+
+    /// Chats with messages saved from an earlier launch keep going without being opened.
+    func resumeSaved() async {
+        guard valid, let keys = try? await cache.chatsWithSends(owner.account) else { return }
+        for key in keys where owner.workspace(key.workspace.workspaceID) == key.workspace {
+            guard let store = store(for: key) else { continue }
+            await store.sender.load()
+        }
+    }
+
+    /// Back in the foreground: try what waits once more.
+    func nudge() {
+        for entry in entries.values {
+            guard let sender = entry.store?.sender else { continue }
+            Task { await sender.connectivityReturned() }
+        }
+    }
+
+    func connectivity(online: Bool) {
+        self.online = online
+        for entry in entries.values {
+            guard let sender = entry.store?.sender else { continue }
+            sender.pathOnline = online
+            if online { Task { await sender.connectivityReturned() } }
+        }
+    }
+
     func invalidate(workspace: ChatCacheKey.Workspace) {
         for (key, entry) in entries where key.workspace == workspace { entry.store?.invalidate() }
         entries = entries.filter { $0.key.workspace != workspace }
@@ -144,5 +199,6 @@ final class ChatRegistry {
         for entry in entries.values { entry.store?.invalidate() }
         entries.removeAll()
         recent.removeAll()
+        live.removeAll()
     }
 }

@@ -61,7 +61,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
   authorizeWorkspace?: CloudV2LifecycleDeps["authorizeWorkspace"]; resolvePendingSource?: CloudV2LifecycleDeps["resolvePendingSource"]; previousRuntimeSha256?: string; logs?: true;
   readyCopies?: CloudV2LifecycleDeps["readyCopies"]; repositories?: CloudV2LifecycleDeps["repositories"];
   checkouts?: CloudV2LifecycleDeps["checkouts"]; submoduleToken?: CloudV2LifecycleDeps["submoduleToken"];
-  claimExecutionRestore?: CloudV2LifecycleDeps["claimExecutionRestore"]; wakeBreaker?: true; sandboxName?: CloudV2LifecycleDeps["sandboxName"] } = {}) {
+  claimExecutionRestore?: CloudV2LifecycleDeps["claimExecutionRestore"]; wakeBreaker?: true; sandboxName?: CloudV2LifecycleDeps["sandboxName"]; workerWatchdog?: true } = {}) {
   const retries = [...options.retries ?? []];
   const compute: CloudV2Compute = {
     create: vi.fn(async () => ({ sandboxId: "bx_new1" })),
@@ -167,6 +167,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
     ...(options.submoduleToken ? { submoduleToken: options.submoduleToken } : {}),
     ...(options.claimExecutionRestore ? { claimExecutionRestore: options.claimExecutionRestore } : {}),
     ...(options.wakeBreaker ? { wakeBreaker: true } : {}),
+    ...(options.workerWatchdog ? { workerWatchdog: true } : {}),
   });
   return { lifecycle, compute, store, stopWorker, logs };
 }
@@ -1013,6 +1014,16 @@ describe("cloud v2 lifecycle", () => {
       expect(command(f, 0)).not.toContain("try-restart");
       expect(decoded(command(f, 1))).toContain(`CLOUD_V2_RUNTIME_SHA256=${PIN}`);
       expect(f.compute.execLong).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])("installs the worker watchdog only when it is enabled (enabled=%s), on kept and installed runtimes alike", async enabled => {
+      for (const stdout of ["runtime-kept\n", "runtime-changed\n"]) {
+        const f = setup([workspace("starting", { boatSandboxId: "bx_test" })], { previousRuntimeSha256: PREVIOUS, bootEnv, ...(enabled ? { workerWatchdog: true } : {}) });
+        vi.mocked(f.compute.exec).mockResolvedValueOnce({ exitCode: 0, stdout, timedOut: false });
+        await f.lifecycle.tick();
+        expect(command(f, 0).includes("enable --now zeros-worker-watchdog.timer")).toBe(enabled);
+        expect(command(f, 0).includes("disable --now zeros-worker-watchdog.timer")).toBe(!enabled);
+      }
     });
 
     it.each([

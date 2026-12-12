@@ -19,6 +19,20 @@ it("runs one authority check between GitHub requests instead of one before and o
   expect(check).toHaveBeenCalledTimes(3);
 });
 
+it("lets the owner's own check, just passed, cover the first request's but nothing after an exchange or a second", async () => {
+  vi.useFakeTimers();
+  try {
+    const check = vi.fn(async () => {});
+    const covered = coalescedAuthorityCheck(check, { checked: true });
+    await covered.assertCurrent(); expect(check).not.toHaveBeenCalled();
+    covered.exchanged(); await covered.assertCurrent(); expect(check).toHaveBeenCalledTimes(1);
+    const late = coalescedAuthorityCheck(check, { checked: true });
+    vi.advanceTimersByTime(2_000); await late.assertCurrent(); expect(check).toHaveBeenCalledTimes(2);
+    const exchanged = coalescedAuthorityCheck(check, { checked: true });
+    exchanged.exchanged(); await exchanged.assertCurrent(); expect(check).toHaveBeenCalledTimes(3);
+  } finally { vi.useRealTimers(); }
+});
+
 it("checks again after any GitHub request, after a failed check, after a second, and inside a caller's transaction", async () => {
   vi.useFakeTimers();
   try {
