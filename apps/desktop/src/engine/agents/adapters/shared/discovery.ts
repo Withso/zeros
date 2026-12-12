@@ -33,7 +33,6 @@
 //
 // ──────────────────────────────────────────────────────────
 
-import { constants as fsConstants } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -148,19 +147,15 @@ interface ParsedMeta {
  *  callers tolerate undefined keys. */
 async function readFrontmatter(filePath: string): Promise<ParsedMeta> {
   let raw: string;
-  let handle: fsp.FileHandle | undefined;
   try {
     // Electron main also scans a chosen repository before any session exists.
     // A FIFO or huge file named *.md must not hold a pool thread or memory.
-    handle = await fsp.open(filePath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
-    const stat = await handle.stat();
+    const stat = await fsp.stat(filePath);
     if (!stat.isFile() || stat.size > MAX_COMMAND_BYTES)
       return { frontmatter: {}, firstLine: null, skip: true };
-    raw = await handle.readFile("utf-8");
+    raw = await fsp.readFile(filePath, "utf-8");
   } catch {
     return { frontmatter: {}, firstLine: null };
-  } finally {
-    await handle?.close().catch(() => {});
   }
   const out: Record<string, unknown> = {};
   let body = raw;
