@@ -862,7 +862,9 @@ export async function runConversationSummarySmoke({
     await expect(git.getByRole("button", { name: "Commit and push", exact: true })).toBeDisabled();
     const pulls = await page.evaluate(() => window.__summaryHarness.messages.filter(m => m.op === "git.pull"));
     expect(pulls).toHaveLength(1);
-    expect(pulls[0].params).toMatchObject({ workspaceId: "ws_summary_a", strategy: "rebase", autoStash: true });
+    // The engine picks merge or rebase from Git's own pull.rebase setting (#2014), so the renderer sends none.
+    expect(pulls[0].params).toMatchObject({ workspaceId: "ws_summary_a", autoStash: true });
+    expect(pulls[0].params.strategy).toBeUndefined();
   });
 
   await verify("Push asks once to use HTTPS when GitHub SSH is blocked, then retries", async () => {
