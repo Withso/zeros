@@ -18,17 +18,17 @@ const HOST_MIGRATIONS: readonly HostMigration[] = [
     name: "remote receipts and workspace bindings",
     sql: `
       CREATE TABLE remote_receipts (
-        operation_id        TEXT PRIMARY KEY,
-        controller_id       TEXT NOT NULL,
-        host_id             TEXT NOT NULL,
-        profile_id          TEXT NOT NULL,
+        operation_id        TEXT PRIMARY KEY CHECK (operation_id = lower(operation_id)),
+        controller_id       TEXT NOT NULL CHECK (controller_id = lower(controller_id)),
+        host_id             TEXT NOT NULL CHECK (host_id = lower(host_id)),
+        profile_id          TEXT NOT NULL CHECK (profile_id = lower(profile_id)),
         payload_digest      TEXT NOT NULL,
         target_kind         TEXT NOT NULL CHECK (target_kind IN ('workspace', 'repository')),
         repository_id       TEXT NOT NULL,
         native_workspace_id TEXT,
         binding_generation  INTEGER,
         state               TEXT NOT NULL CHECK (state IN ('accepted', 'succeeded', 'failed', 'unknown')),
-        boot_id             TEXT NOT NULL,
+        boot_id             TEXT NOT NULL CHECK (boot_id = lower(boot_id)),
         outcome             TEXT,
         accepted_at         INTEGER NOT NULL,
         recorded_at         INTEGER NOT NULL,
@@ -40,13 +40,16 @@ const HOST_MIGRATIONS: readonly HostMigration[] = [
           repository_id, native_workspace_id, binding_generation, boot_id, accepted_at ON remote_receipts
         BEGIN SELECT RAISE(ABORT, 'A remote receipt''s identity cannot change'); END;
       CREATE TRIGGER remote_receipts_final
-        BEFORE UPDATE OF state ON remote_receipts
+        BEFORE UPDATE ON remote_receipts
         WHEN OLD.state <> 'accepted'
         BEGIN SELECT RAISE(ABORT, 'A settled remote receipt cannot change'); END;
+      CREATE TRIGGER remote_receipts_kept
+        BEFORE DELETE ON remote_receipts
+        BEGIN SELECT RAISE(ABORT, 'A remote receipt cannot be removed'); END;
       CREATE TABLE remote_workspace_bindings (
-        workspace_id        TEXT PRIMARY KEY,
-        host_id             TEXT NOT NULL,
-        profile_id          TEXT NOT NULL,
+        workspace_id        TEXT PRIMARY KEY CHECK (workspace_id = lower(workspace_id)),
+        host_id             TEXT NOT NULL CHECK (host_id = lower(host_id)),
+        profile_id          TEXT NOT NULL CHECK (profile_id = lower(profile_id)),
         repository_id       TEXT NOT NULL,
         native_workspace_id TEXT NOT NULL UNIQUE,
         generation          INTEGER NOT NULL CHECK (generation > 0),
@@ -105,6 +108,16 @@ export function recoverInterruptedReceipts(db: Database.Database, bootId: string
       .run(now, bootId).changes);
 }
 
+/** A profile whose ledger was initialized must never start over with an
+ * empty one: earlier receipts would be forgotten and a retry could run a
+ * finished operation again. */
+export class HostLedgerMissingError extends Error {
+  readonly code = "HOST_LEDGER_MISSING";
+  constructor(file: string) {
+    super(`The host's receipt ledger at ${file} is missing or empty, but this profile already initialized one. Restore it from a backup; the host will not start a new ledger under the same profile.`);
+  }
+}
+
 function unsupportedHostSchema(schema: Extract<DatabaseSchema, { kind: "unrecognized" }>, latest: number): UnsupportedDatabaseSchemaError {
   return new UnsupportedDatabaseSchemaError(
     schema.reason === "newer"
@@ -125,13 +138,15 @@ function unsupportedHostSchema(schema: Extract<DatabaseSchema, { kind: "unrecogn
  */
 export function openHostStateDb(
   file: string,
-  { bootId, now = Date.now, open = openSqlite }: { bootId: string; now?: () => number; open?: typeof openSqlite },
+  { bootId, initialized = false, now = Date.now, open = openSqlite }:
+    { bootId: string; initialized?: boolean; now?: () => number; open?: typeof openSqlite },
 ): Database.Database {
   const handle = open(file);
   try {
     const latest = latestHostSchemaVersion();
     const schema = classifyDatabaseSchema(handle, latest);
     if (schema.kind === "unrecognized") throw unsupportedHostSchema(schema, latest);
+    if (initialized && schema.kind === "empty") throw new HostLedgerMissingError(file);
     handle.pragma("journal_mode = WAL");
     // A receipt must survive a power loss once claimed, or a retry could run the work twice.
     handle.pragma("synchronous = FULL");

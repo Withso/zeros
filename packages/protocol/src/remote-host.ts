@@ -79,7 +79,10 @@ export const RemoteCapabilitySchema = z.enum([
 ]);
 export type RemoteCapability = z.infer<typeof RemoteCapabilitySchema>;
 
-const uuid = z.uuid();
+/** Identities are compared byte for byte (host.db keys, digests, bindings), so
+ * only the canonical lowercase spelling is accepted: a case-only variant of
+ * one id must never claim a second receipt (RFC 9562 section 4). */
+const uuid = z.uuid().refine(value => value === value.toLowerCase(), 'Use the lowercase form of this id');
 const time = z.number().int().nonnegative().safe();
 const epoch = z.number().int().positive().safe();
 const repositoryId = z.string().min(1).max(256);

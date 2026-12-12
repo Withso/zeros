@@ -1,9 +1,9 @@
 import type Database from "better-sqlite3";
-import { mkdirSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import path from "node:path";
 import { closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
-import { openHostStateDb } from "./host-db";
+import { HostLedgerMissingError, openHostStateDb } from "./host-db";
 import { acquireHostProfileLock } from "./profile-lock";
 import {
   applyHostProfile,
@@ -16,6 +16,7 @@ import {
   hostProfileEnv,
   hostProfileLayout,
   hostProfileOwnedDirs,
+  hostLedgerMarkerFile,
   hostStateDbFile,
   type HostProfileLayout,
   type DesktopRootsInput,
@@ -41,6 +42,31 @@ type OpenHostProfileDeps = {
   closeHostDb?: (db: Database.Database) => void;
   openHostDb?: typeof openHostStateDb;
 };
+
+/** Published with rename after an fsync, so a crash leaves either no marker
+ * (the next start finishes initializing) or a complete one. */
+function writeLedgerMarker(file: string, bootId: string): void {
+  const temporary = `${file}.${bootId}.tmp`;
+  const fd = openSync(temporary, "wx", 0o600);
+  try {
+    writeSync(fd, JSON.stringify({ version: 1, initializedBy: bootId, initializedAt: Date.now() }));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    renameSync(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+  const dir = openSync(path.dirname(file), "r");
+  try {
+    fsyncSync(dir);
+  } finally {
+    closeSync(dir);
+  }
+}
 
 /** Every root the engine will actually use must be the profile's own. */
 function assertEffectiveRoots(layout: HostProfileLayout): void {
@@ -89,7 +115,18 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     const closeDb = deps.closeDb ?? closeZerosDbStrict;
     let hostDb: Database.Database;
     try {
-      hostDb = (deps.openHostDb ?? openHostStateDb)(hostStateDbFile(layout), { bootId: ownership.bootId });
+      const marker = hostLedgerMarkerFile(layout);
+      const initialized = existsSync(marker);
+      if (initialized && !existsSync(hostStateDbFile(layout))) throw new HostLedgerMissingError(hostStateDbFile(layout));
+      hostDb = (deps.openHostDb ?? openHostStateDb)(hostStateDbFile(layout), { bootId: ownership.bootId, initialized });
+      if (!initialized) {
+        try {
+          writeLedgerMarker(marker, ownership.bootId);
+        } catch (error) {
+          hostDb.close();
+          throw error;
+        }
+      }
     } catch (error) {
       if (error instanceof DatabaseCloseUncertainError) ownedUntilExit = true;
       try {

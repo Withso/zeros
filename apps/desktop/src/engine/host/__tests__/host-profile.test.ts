@@ -8,7 +8,8 @@ import { backupBeforeMigrations } from "../../db/migration-backup";
 import { latestSchemaVersion, MIGRATIONS } from "../../db/migrations";
 import { zerosDataDir, zerosDbPath, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../../db/paths";
 import { userSettingsDir } from "../../settings/files";
-import { applyHostProfile, assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, captureDesktopRoots, HostProfileError, hostProfileEnv, hostProfileLayout } from "../profile";
+import { applyHostProfile, assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, captureDesktopRoots, HostProfileError, hostLedgerMarkerFile, hostProfileEnv, hostProfileLayout } from "../profile";
+import { HostLedgerMissingError } from "../host-db";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { openHostProfile } from "../start";
 
@@ -310,6 +311,63 @@ describe("opening a host profile", () => {
     expect(() => openHostProfile({ root }, { closeDb: stuck })).toThrow("close failed");
     expect(() => acquireHostProfileLock(hostProfileLayout(root))).toThrow(HostProfileBusyError);
     expect(process.env.ZEROS_HOST_PROFILE).toBe(hostProfileLayout(root).root);
+  });
+
+  it("refuses to start a new ledger after a profile's initialized one is lost", () => {
+    const root = path.join(temp(), "profile");
+    const first = openHostProfile({ root });
+    const marker = hostLedgerMarkerFile(first.layout);
+    expect(JSON.parse(fs.readFileSync(marker, "utf8"))).toMatchObject({ version: 1, initializedBy: first.bootId });
+    expect(fs.statSync(marker).mode & 0o777).toBe(0o600);
+    first.hostDb.prepare(`INSERT INTO remote_receipts (operation_id, controller_id, host_id, profile_id, payload_digest,
+      target_kind, repository_id, state, boot_id, accepted_at, recorded_at)
+      VALUES ('00000000-0000-4000-8000-000000000020', '00000000-0000-4000-8000-000000000004',
+        '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003', ?, 'repository', 'web',
+        'succeeded', ?, 1, 2)`).run("a".repeat(64), first.bootId);
+    first.release();
+    const file = path.join(root, "data", "host.db");
+    for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(`${file}${suffix}`, { force: true });
+    expect(() => openHostProfile({ root })).toThrow(HostLedgerMissingError);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(isZerosDbOpen()).toBe(false);
+    acquireHostProfileLock(hostProfileLayout(root)).release();
+    // An empty replacement is refused too, and is never migrated into a fresh ledger.
+    openSqlite(file).close();
+    expect(() => openHostProfile({ root })).toThrow(HostLedgerMissingError);
+    const probe = openSqlite(file);
+    expect(probe.prepare("SELECT COUNT(*) AS n FROM sqlite_master").get()).toEqual({ n: 0 });
+    probe.close();
+  });
+
+  it("refuses a lost data folder even though its ledger marker lives outside it", () => {
+    const root = path.join(temp(), "profile");
+    openHostProfile({ root }).release();
+    fs.rmSync(path.join(root, "data"), { recursive: true, force: true });
+    expect(() => openHostProfile({ root })).toThrow(HostLedgerMissingError);
+  });
+
+  it("finishes an initialization that stopped before its marker was written", () => {
+    const root = path.join(temp(), "profile");
+    const first = openHostProfile({ root });
+    const marker = hostLedgerMarkerFile(first.layout);
+    first.release();
+    fs.rmSync(marker);
+    const second = openHostProfile({ root });
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(marker, "utf8")).initializedBy).toBe(second.bootId);
+    second.release();
+  });
+
+  it("refuses a linked ledger marker", () => {
+    const root = path.join(temp(), "profile");
+    openHostProfile({ root }).release();
+    const marker = hostLedgerMarkerFile(hostProfileLayout(root));
+    const target = path.join(temp(), "elsewhere.json");
+    fs.writeFileSync(target, "{}");
+    fs.rmSync(marker);
+    fs.symlinkSync(target, marker);
+    expect(() => openHostProfile({ root })).toThrow(/is a link/);
+    expect(fs.readFileSync(target, "utf8")).toBe("{}");
   });
 
   it("refuses a linked host database", () => {

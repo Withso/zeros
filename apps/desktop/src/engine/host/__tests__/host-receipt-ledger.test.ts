@@ -105,6 +105,41 @@ describe("host receipt ledger", () => {
     expect(host.ledger.get(OP)).toMatchObject({ controllerId: ME, state: "accepted" });
   });
 
+  it("executes a case-only retry of one operation id once, with one receipt", async () => {
+    const host = open(tempFile());
+    bound(host.bindings);
+    const id = "abcdef01-2345-4678-89ab-cdef01234567";
+    const request = (operationId: string) => ({
+      ...unsigned(), operationId, payloadDigest: sha256(canonicalRemoteOperationInput({ ...unsigned(), operationId }, PARAMS)),
+    });
+    expect((await accept(host, { input: request(id) })).action).toBe("execute");
+    host.ledger.settle(id, "succeeded", NOW + 1);
+    expect(await accept(host, { input: request(id.toUpperCase()) })).toEqual({ action: "reject", reason: "invalid-request" });
+    expect(() => host.ledger.claim(receipt({ operationId: id.toUpperCase() }))).toThrow();
+    expect(() => host.db.prepare("UPDATE remote_receipts SET operation_id = ? WHERE operation_id = ?").run(id.toUpperCase(), id)).toThrow();
+    expect((host.db.prepare("SELECT COUNT(*) AS n FROM remote_receipts").get() as { n: number }).n).toBe(1);
+  });
+
+  it("refuses any direct change to a settled receipt, and any removal", () => {
+    const host = open(tempFile());
+    host.ledger.claim(receipt());
+    host.ledger.settle(OP, "succeeded", NOW + 1, { result: { turnId: "t1" } });
+    const before = host.db.prepare("SELECT * FROM remote_receipts WHERE operation_id = ?").get(OP);
+    expect(() => host.db.prepare("UPDATE remote_receipts SET outcome = ? WHERE operation_id = ?").run('{"result":"forged"}', OP))
+      .toThrow(/settled remote receipt cannot change/);
+    expect(() => host.db.prepare("UPDATE remote_receipts SET recorded_at = ? WHERE operation_id = ?").run(NOW + 99, OP))
+      .toThrow(/settled remote receipt cannot change/);
+    expect(() => host.db.prepare("DELETE FROM remote_receipts WHERE operation_id = ?").run(OP)).toThrow(/cannot be removed/);
+    expect(host.db.prepare("SELECT * FROM remote_receipts WHERE operation_id = ?").get(OP)).toEqual(before);
+  });
+
+  it("refuses uppercase ids in stored bindings", () => {
+    const host = open(tempFile());
+    const upper = "ABCDEF01-2345-4678-89AB-CDEF01234567";
+    expect(() => host.bindings.create({ workspaceId: upper, hostId: HOST, profileId: PROFILE, repositoryId: "web", nativeWorkspaceId: NATIVE_B })).toThrow();
+    expect(host.bindings.get(upper)).toBeUndefined();
+  });
+
   it("settles only an open claim of this run", () => {
     const host = open(tempFile());
     host.ledger.claim(receipt());

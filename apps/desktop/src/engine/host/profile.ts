@@ -183,6 +183,12 @@ export function hostStateDbFile(layout: HostProfileLayout): string {
   return path.join(layout.dataDir, "host.db");
 }
 
+/** Written once the host has initialized its ledger, outside data/ so losing
+ * the data folder is still detected. */
+export function hostLedgerMarkerFile(layout: HostProfileLayout): string {
+  return path.join(layout.runtimeDir, "ledger.json");
+}
+
 /** Both databases and their WAL companions, which must never alias another file. */
 export function hostProfileDatabaseFiles(layout: HostProfileLayout): string[] {
   return [path.join(layout.dataDir, "zeros.db"), hostStateDbFile(layout)].flatMap(db => [db, `${db}-wal`, `${db}-shm`]);
@@ -226,7 +232,7 @@ export function assertHostProfilePathsSafe(layout: HostProfileLayout, input: Own
     if (!stat.isDirectory()) refuse(dir, "is not a folder");
     owned(dir, stat);
   }
-  for (const file of [layout.lockFile, ...hostProfileDatabaseFiles(layout)]) {
+  for (const file of [layout.lockFile, hostLedgerMarkerFile(layout), ...hostProfileDatabaseFiles(layout)]) {
     const stat = inspect(file);
     if (!stat) continue;
     if (stat.isSymbolicLink()) refuse(file, "is a link");
