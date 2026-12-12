@@ -33,6 +33,9 @@ $$;
 -- zeros-expand-exception: privilege-tightening Only the security event trigger calls the new session login function
 REVOKE ALL ON FUNCTION cloud_v2_session_revoked_logins() FROM PUBLIC;
 
-CREATE TRIGGER cloud_v2_session_revoked_logins AFTER INSERT ON security_events
+-- Postgres fires a row's AFTER INSERT triggers in name order. This name sorts before 0184's trigger that expires the
+-- session's connect tickets: like a shutdown that revokes a worker, a sign-out then locks the workspace before its
+-- tickets, and the two cannot deadlock. (migrate.test.ts reserves its name for redefinitions of its function.)
+CREATE TRIGGER cloud_v2_login_revision_on_session_revoked AFTER INSERT ON security_events
   FOR EACH ROW WHEN (NEW.kind = 'session.revoked' AND NEW.user_id IS NOT NULL)
   EXECUTE FUNCTION cloud_v2_session_revoked_logins();

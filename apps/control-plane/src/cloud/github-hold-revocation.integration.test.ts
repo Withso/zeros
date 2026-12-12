@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { SYSTEM_DATABASE_CONTEXT } from "../db-context.js";
 import { ingestWorkOSManagementEvent } from "../workos-sync-events.js";
 import { CLOUD_V2_GITHUB_TOKEN_LONG_HOLD_MS } from "./worker-routes.js";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
@@ -10,7 +11,7 @@ import { executionFixture, type ExecutionFixture } from "./execution/test-fixtur
 // that credential must produce one of those signals at once, and the broker must re-decide the next request.
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 suite("a held GitHub credential after its person loses it", () => {
-  let pool: pg.Pool, f: ExecutionFixture, listener: pg.PoolClient, pushed: string[];
+  let pool: pg.Pool, f: ExecutionFixture, listener: pg.PoolClient, pushed: { channel: string; payload: string }[];
   const features = () => `${f.features.split(",").filter(value => value !== "acting-user-v1").join(",")},github-token-hold-v1,github-token-hold-v2`;
   const token = (body: Record<string, unknown> = {}) => f.worker("github-token", { purpose: "git", ...body }, { features: features() });
   const activity = () => f.worker("activity", { idle: true }, { features: features() });
@@ -29,11 +30,12 @@ suite("a held GitHub credential after its person loses it", () => {
     revision = (await reply.json() as { loginRevision: string }).loginRevision;
     listener = await pool.connect();
     pushed = [];
-    listener.on("notification", notice => { pushed.push(notice.payload ?? ""); });
+    listener.on("notification", notice => { pushed.push({ channel: notice.channel, payload: notice.payload ?? "" }); });
     await listener.query("LISTEN zeros_cloud_v2_logins; LISTEN zeros_cloud_github_access");
   });
   afterEach(async () => {
     await listener?.query("UNLISTEN *").catch(() => {});
+    listener?.removeAllListeners("notification");
     listener?.release();
     await f?.close();
   });
@@ -47,9 +49,12 @@ suite("a held GitHub credential after its person loses it", () => {
     if (["stopped", "failed", "deleting", "deleted"].includes(body.state)) return "stopped";
     return BigInt(body.loginRevision) > BigInt(revision) ? "revision" : "none";
   }
-  /** The creator's change was announced to this instance's relay, which re-reads its connected worker's configuration. */
-  async function announced() {
-    await expect.poll(() => pushed.some(payload => JSON.parse(payload).ownerUserId === f.creator.id), { timeout: 3_000 }).toBe(true);
+  /** The creator's change in this organization was announced on `channel` to this instance's relay, which re-reads its
+   * connected worker's configuration. */
+  const announcedOn = (channel: string) => pushed.some(notice => notice.channel === channel &&
+    JSON.parse(notice.payload).ownerUserId === f.creator.id && JSON.parse(notice.payload).organizationId === f.organizationId);
+  async function announced(channel: "zeros_cloud_v2_logins" | "zeros_cloud_github_access") {
+    await expect.poll(() => announcedOn(channel), { timeout: 3_000 }).toBe(true);
   }
   async function refusedNext(body: Record<string, unknown> = {}) {
     const response = await token(body);
@@ -73,7 +78,7 @@ suite("a held GitHub credential after its person loses it", () => {
       { id: f.creator.authentication.sessionId, userId: f.creator.identity.subject, updatedAt: new Date().toISOString() }), "webhook");
     expect(result).toEqual({ status: "applied" });
     expect(await workerSignal()).toBe("revision");
-    await announced();
+    await announced("zeros_cloud_v2_logins");
     expect((await token()).status).toBe(200);
   });
 
@@ -84,8 +89,50 @@ suite("a held GitHub credential after its person loses it", () => {
         SELECT 'session.revoked',user_id,provider_session_id,'{"reason":"user_requested_signout"}'::jsonb FROM ended`,
     [f.creator.authentication.sessionId]);
     expect(await workerSignal()).toBe("revision");
-    await announced();
+    await announced("zeros_cloud_v2_logins");
     expect((await token()).status).toBe(200);
+  });
+
+  it("leaves an activated workspace's login revision alone when its creator signs out", async () => {
+    // An activated workspace's credentials follow each turn's lease, not this hold.
+    await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active',execution_initiator_user_id=$2,execution_intent_id=$3 WHERE id=$1",
+      [f.workspace.id, f.creator.id, randomUUID()]);
+    const before = (await pool.query("SELECT login_revision::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].login_revision;
+    await pool.query(`INSERT INTO security_events(kind,user_id,provider_session_id,payload)
+      VALUES('session.revoked',$1,$2,'{"reason":"user_requested_signout"}'::jsonb)`, [f.creator.id, f.creator.authentication.sessionId]);
+    expect((await pool.query("SELECT login_revision::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].login_revision).toBe(before);
+    // A notification committed before this round trip is delivered ahead of its answer on the same session.
+    await listener.query("SELECT 1");
+    expect(announcedOn("zeros_cloud_v2_logins")).toBe(false);
+  });
+
+  // A shutdown that revokes the worker locks the workspace, then deletes its tickets (CloudV2Store.transition with
+  // revoke); a sign-out must take the same locks in the same order, or one of the two is chosen as a deadlock victim.
+  it("commits a sign-out that waits behind a shutdown revoking the same workspace", async () => {
+    await pool.query(`INSERT INTO cloud_v2_tokens(token_hash,workspace_id,kind,user_id,expires_at,provider_session_id)
+      VALUES(sha256(gen_random_uuid()::text::bytea),$1,'connect',$2,clock_timestamp()+interval '1 minute',$3)`,
+    [f.workspace.id, f.creator.id, f.creator.authentication.sessionId]);
+    const stop = await pool.connect(), signOut = await pool.connect();
+    try {
+      await stop.query(`BEGIN; ${SYSTEM_DATABASE_CONTEXT}`);
+      await stop.query("UPDATE cloud_v2_workspaces SET state='stopped',worker_token_hash=NULL,worker_boot_id=NULL WHERE id=$1", [f.workspace.id]);
+      await signOut.query(`BEGIN; ${SYSTEM_DATABASE_CONTEXT}`);
+      const pid = (await signOut.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      const revoking = signOut.query(`INSERT INTO security_events(kind,user_id,provider_session_id,payload)
+        VALUES('session.revoked',$1,$2,'{"reason":"user_requested_signout"}'::jsonb)`, [f.creator.id, f.creator.authentication.sessionId])
+        .then(() => "committed", (error: Error) => error.message);
+      await vi.waitFor(async () => expect((await pool.query("SELECT cardinality(pg_blocking_pids($1)) > 0 AS waiting", [pid])).rows[0].waiting).toBe(true));
+      const deleting = stop.query("DELETE FROM cloud_v2_tokens WHERE workspace_id=$1", [f.workspace.id])
+        .then(() => "committed", (error: Error) => error.message);
+      expect(await deleting).toBe("committed");
+      await stop.query("COMMIT");
+      expect(await revoking).toBe("committed");
+      await signOut.query("COMMIT");
+    } finally {
+      await stop.query("ROLLBACK").catch(() => {}); await signOut.query("ROLLBACK").catch(() => {});
+      stop.release(); signOut.release();
+    }
+    expect((await pool.query("SELECT count(*)::int AS n FROM security_events WHERE kind='session.revoked' AND user_id=$1", [f.creator.id])).rows[0].n).toBe(1);
   });
 
   it("leaves another person's workspace alone when they sign out", async () => {
@@ -137,7 +184,7 @@ suite("a held GitHub credential after its person loses it", () => {
   it("drops the hold and grants nothing once the creator disconnects GitHub", async () => {
     const scope = { organizationId: f.organizationId, userId: f.creator.id }, store = f.github.connections.store;
     await store.disconnect(scope, await store.fingerprint(scope), "pat");
-    await announced();
+    await announced("zeros_cloud_v2_logins");
     expect(await workerSignal()).toBe("revision");
     await refusedNext();
   });
@@ -146,7 +193,7 @@ suite("a held GitHub credential after its person loses it", () => {
     f.denied.add(`${f.creator.id}:42`);
     await pool.query("UPDATE cloud_github_source_verifications SET verified_at=verified_at-interval '11 minutes' WHERE owner_user_id=$1", [f.creator.id]);
     await refusedNext();
-    await announced();
+    await announced("zeros_cloud_github_access");
     expect(await workerSignal()).toBe("revision");
     await refusedNext();
   });
