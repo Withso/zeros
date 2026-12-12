@@ -1,5 +1,6 @@
 import { mcpAccountKey, mcpCredentialKey } from "./gateway/credential-key";
 import { isLoopbackHost } from "./gateway/oauth-url";
+import { mcpUrlHasSealedParams } from "./gateway/resource-headers";
 // ──────────────────────────────────────────────────────────
 // MCP registry helpers — normalize before handing to adapters.
 // ──────────────────────────────────────────────────────────
@@ -151,7 +152,7 @@ export function mcpServersFromSettings(
     // resolveMcpServers partition).
     if (
       parsed.data.transport !== "stdio" &&
-      (parsed.data.auth === "oauth" || parsed.data.auth === "header")
+      (parsed.data.auth === "oauth" || parsed.data.auth === "header" || mcpUrlHasSealedParams(parsed.data.url))
     ) {
       continue;
     }
@@ -553,11 +554,24 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
   const unavailable: UnavailableMcpServer[] = [];
   const seenNames = new Set<string>();
   const seenTargets = new Set<string>();
+  /** Endpoints claimed by an entry without a key of its own: no other entry may use them. */
+  const sharedTargets = new Set<string>();
+  /** Endpoint plus key of each header sign-in, so two keys for one endpoint both run. */
+  const keyedTargets = new Set<string>();
 
   for (const { raw: entry, layer, secretRoot, credentialKey } of entries) {
     const parsed = mcpServerSchema.safeParse(entry);
     if (!parsed.success) continue;
-    const s = parsed.data;
+    // A URL whose query keeps a value in the vault is only ever opened by the gateway, which adds the value;
+    // agents never see it. Without other credentials it is a header backend with no headers of its own.
+    const s: McpSettingsServer =
+      parsed.data.transport !== "stdio" && (parsed.data.auth ?? "none") === "none" && mcpUrlHasSealedParams(parsed.data.url)
+        ? {
+            ...parsed.data,
+            auth: "header",
+            header_names: Object.entries(parsed.data.headers ?? {}).filter(([, value]) => value === MCP_SECRET_SENTINEL).map(([name]) => name),
+          }
+        : parsed.data;
     // Gateway-managed (auth:"oauth"|"header") servers are NOT injected
     // directly — the global gateway brokers auth + fronts them. Partition
     // them out (same name/url dedup namespace as direct servers, so a name
@@ -571,12 +585,18 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
         continue;
       }
       const target = `${s.transport}:${s.url}`;
-      if (seenNames.has(s.name) || seenTargets.has(target)) continue;
+      const key = credentialKey ?? (s.credential_id || secretRoot ? mcpCredentialKey(s.credential_id, s.url, secretRoot) : undefined);
+      // A header sign-in with its own key (an account, or a server's saved values) is a different account on the
+      // same endpoint: two servers that differ only by their key both run. OAuth binds to the URL and keeps it.
+      const signIn = s.auth === "header" && key ? `${target}\0${key}` : null;
+      if (seenNames.has(s.name) || (signIn ? sharedTargets.has(target) || keyedTargets.has(signIn) : seenTargets.has(target))) continue;
       seenNames.add(s.name);
       seenTargets.add(target);
+      if (signIn) keyedTargets.add(signIn);
+      else sharedTargets.add(target);
       gatewayBackends.push({
         name: s.name,
-        ...(credentialKey ? { credentialKey } : s.credential_id || secretRoot ? { credentialKey: mcpCredentialKey(s.credential_id, s.url, secretRoot) } : {}),
+        ...(key ? { credentialKey: key } : {}),
         ...(s.header_names ? { headerNames: s.header_names } : {}),
         ...(s.oauth_client_mode ? { clientMode: s.oauth_client_mode } : {}),
         ...(s.transport === "sse" ? { transport: "sse" as const } : {}),
@@ -617,6 +637,7 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
     if (seenNames.has(s.name) || seenTargets.has(target)) continue; // first-wins = higher precedence
     seenNames.add(s.name);
     seenTargets.add(target);
+    sharedTargets.add(target);
     let reg: McpServerRegistration;
     try {
       reg = toRegistration(s, secretRoot, credentialKey);

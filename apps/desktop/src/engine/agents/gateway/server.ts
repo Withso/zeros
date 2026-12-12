@@ -46,7 +46,7 @@ import { OAuthVault, ZerosOAuthProvider } from "./oauth-provider";
 import { canonicalResourceUri, parseAuthorizationCode } from "./oauth-url";
 import { safeAuthFetch } from "./safe-fetch";
 import { CatalogClient, ToolDiscoveryError } from "./list-tools";
-import { mcpResourceHeaders } from "./resource-headers";
+import { mcpResourceHeaders, resolveMcpUrl } from "./resource-headers";
 import { McpOAuthCallback } from "./oauth-callback";
 import { openExternalUrl } from "./open-url";
 import type { GatewayBackend } from "../mcp-registry";
@@ -73,8 +73,8 @@ class ConnectionTimeoutError extends Error {}
 
 /** OAuth discovery/token fetches share the SDK's fetch callback. Resource
  * headers belong only on the MCP endpoint or its same-origin SSE RPC POSTs. */
-function isBackendMcpRequest(backend: GatewayBackend, input: string | URL | Request, init?: RequestInit): boolean {
-  const resource = new URL(backend.url);
+function isBackendMcpRequest(backend: GatewayBackend, endpoint: string, input: string | URL | Request, init?: RequestInit): boolean {
+  const resource = new URL(endpoint);
   const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
   if (url.origin !== resource.origin) return false;
   if (url.pathname === resource.pathname && url.search === resource.search) return true;
@@ -223,6 +223,8 @@ export class McpGateway {
     signal?: AbortSignal,
   ): BackendTransport {
     const credentialKey = backend.credentialKey ?? canonicalResourceUri(backend.url);
+    // A query parameter kept in the vault joins the URL only here, for this connection.
+    const endpoint = resolveMcpUrl(backend.url, this.vault.readEntry(credentialKey));
     const rawHeaders = new Headers(backend.headers);
     const credentialHeaders = backend.auth === "header" ? backend.headerNames ?? [backend.headerName ?? "Authorization"] : [];
     // Stored credentials win case-insensitively, then resolve configured
@@ -239,7 +241,7 @@ export class McpGateway {
       // resource headers at the final MCP request boundary instead.
       requestInit: { ...options.requestInit, headers: undefined },
       fetch: async (input: string | URL | Request, init?: RequestInit) => {
-        const resourceRequest = isBackendMcpRequest(backend, input, init);
+        const resourceRequest = isBackendMcpRequest(backend, endpoint, input, init);
         const requestSignal = signal && init?.signal ? AbortSignal.any([signal, init.signal]) : signal ?? init?.signal ?? undefined;
         let originalHeaders: Headers | undefined;
         if (resourceRequest) {
@@ -263,8 +265,8 @@ export class McpGateway {
       },
     };
     return backend.transport === "sse"
-      ? new SSEClientTransport(new URL(backend.url), config)
-      : new StreamableHTTPClientTransport(new URL(backend.url), config);
+      ? new SSEClientTransport(new URL(endpoint), config)
+      : new StreamableHTTPClientTransport(new URL(endpoint), config);
   }
 
   private async connectBackend(client: Client, transport: BackendTransport): Promise<void> {
