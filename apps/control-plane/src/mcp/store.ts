@@ -7,7 +7,7 @@ import { McpUuidSchema, type RuntimeMcpServer } from "../cloud/contract.js";
 import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } from "./envelope.js";
 import type { McpRepository } from "./repositories.js";
 import { defaultMcpAccount, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
-import { mcpAccountRepository, mcpChoices, mcpExcluded, type McpChoices, type McpOmission } from "./choices.js";
+import { mcpChoices, mcpRepositoryChoice, mcpRepositoryChoiceTarget, type McpChoices, type McpOmission } from "./choices.js";
 import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
   materializeMcp, mergeMcpSecrets, newOAuthBinding, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
   unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
@@ -146,7 +146,7 @@ export class McpStore {
     return withSystemTx(this.pool, async tx => {
       await this.member(tx, organizationId, userId);
       return (await tx.query<{ account_id: string }>(`SELECT m.account_id FROM organization_mcp_account_repositories m
-        WHERE m.extension_id=$1 AND m.owner_user_id=$2 AND ${mcpAccountRepository("m", "$3", "$4")}
+        WHERE m.extension_id=$1 AND m.owner_user_id=$2 AND ${mcpRepositoryChoice("m", "$3", "$4")}
         ORDER BY m.repository=$3 DESC,m.created_at DESC LIMIT 1`, [row.id, uuid(userId), repository, row.repository_id])).rows[0]?.account_id ?? null;
     });
   }
@@ -293,11 +293,11 @@ export class McpStore {
       const role = await this.mutation(tx, organizationId, userId), row = await this.read(tx, organizationId, userId, id);
       if (row.owner_user_id === null && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
       const admitted = await target(tx);
-      // Including again removes every row for this repository, by name and by
-      // ID, so a repository excluded under a former name is included too.
-      await tx.query(`DELETE FROM organization_mcp_repository_exclusions x WHERE x.extension_id=$1 AND (${mcpExcluded("x", "$2", "$3")}
-        OR x.repository_id = ANY($4::bigint[]))`,
-      [row.id, repository, admitted.repositoryId, await this.recordedRepositoryIds(tx, row, uuid(userId), repository)]);
+      // Including again removes this repository's rows, so a repository
+      // excluded under a former name is included too; another repository's
+      // row under this name stays.
+      await tx.query(`DELETE FROM organization_mcp_repository_exclusions x WHERE x.extension_id=$1 AND ${mcpRepositoryChoiceTarget("x", "$2", "$3", "$4")}`,
+        [row.id, repository, admitted.repositoryId, await this.recordedRepositoryIds(tx, row, uuid(userId), repository, admitted.repositoryId)]);
       if (!used) await tx.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository,repository_id) VALUES($1,$2,$3)",
         [row.id, repository, admitted.repositoryId]);
       return (await mcpChoices(tx, uuid(userId), [row.id])).get(row.id)!;
@@ -319,8 +319,8 @@ export class McpStore {
         [accountId, row.id, userId])).rowCount) throw new HttpError(404, "mcp_account_not_found", "MCP account not found");
       const admitted = await target(tx);
       await tx.query(`DELETE FROM organization_mcp_account_repositories m WHERE m.extension_id=$1 AND m.owner_user_id=$2
-        AND (m.repository=$3 OR (m.repository_id IS NOT NULL AND m.repository_id=$4::bigint) OR m.repository_id = ANY($5::bigint[]))`,
-      [row.id, userId, repository, admitted.repositoryId, await this.recordedRepositoryIds(tx, row, userId, repository)]);
+        AND ${mcpRepositoryChoiceTarget("m", "$3", "$4", "$5")}`,
+      [row.id, userId, repository, admitted.repositoryId, await this.recordedRepositoryIds(tx, row, userId, repository, admitted.repositoryId)]);
       if (accountId) await tx.query(`INSERT INTO organization_mcp_account_repositories(extension_id,owner_user_id,repository,repository_id,account_id)
         VALUES($1,$2,$3,$4,$5)`, [row.id, userId, repository, admitted.repositoryId, accountId]);
       return (await mcpChoices(tx, userId, [row.id])).get(row.id)!;
@@ -330,8 +330,11 @@ export class McpStore {
    * when it was admitted: this server's choices and the organization's
    * repository servers. A choice saved under a former name carries the same ID,
    * so changing or clearing it by the current name reaches that row even when
-   * the repository can no longer be admitted. */
-  private async recordedRepositoryIds(tx: Tx, row: McpRow, userId: string, repository: string): Promise<string[]> {
+   * the repository can no longer be admitted. An admitted repository's own ID
+   * decides instead: an ID recorded for its name may be a different
+   * repository's that held the name before. */
+  private async recordedRepositoryIds(tx: Tx, row: McpRow, userId: string, repository: string, admitted: string | null): Promise<string[]> {
+    if (admitted) return [];
     return (await tx.query<{ repository_id: string }>(
       `SELECT repository_id FROM organization_mcp_repository_exclusions WHERE extension_id=$1 AND repository=$3 AND repository_id IS NOT NULL
        UNION SELECT repository_id FROM organization_mcp_account_repositories WHERE extension_id=$1 AND owner_user_id=$4 AND repository=$3 AND repository_id IS NOT NULL
@@ -407,9 +410,9 @@ export class McpStore {
         throw new HttpError(409, "mcp_repository_identity_required", "Verify this workspace's original repository before loading its tools.");
       const rows = (await tx.query<McpRow>(`SELECT e.*,
           (e.owner_user_id IS NULL AND EXISTS(SELECT 1 FROM organization_mcp_member_off o WHERE o.extension_id=e.id AND o.user_id=$2)) AS turned_off,
-          EXISTS(SELECT 1 FROM organization_mcp_repository_exclusions x WHERE x.extension_id=e.id AND ${mcpExcluded("x", "$3", "$4")}) AS excluded,
+          EXISTS(SELECT 1 FROM organization_mcp_repository_exclusions x WHERE x.extension_id=e.id AND ${mcpRepositoryChoice("x", "$3", "$4")}) AS excluded,
           (SELECT m.account_id FROM organization_mcp_account_repositories m WHERE m.extension_id=e.id AND m.owner_user_id=$2
-            AND ${mcpAccountRepository("m", "$3", "$4")} ORDER BY m.repository=$3 DESC,m.created_at DESC LIMIT 1) AS chosen_account_id
+            AND ${mcpRepositoryChoice("m", "$3", "$4")} ORDER BY m.repository=$3 DESC,m.created_at DESC LIMIT 1) AS chosen_account_id
         FROM organization_extensions e WHERE e.org_id=$1
         AND (e.owner_user_id IS NULL OR e.owner_user_id=$2) AND (e.repository IS NULL OR (e.repository_id=$4::bigint AND e.repository_identity_revision=e.revision)
           OR ($5::boolean AND e.repository_id IS NULL AND e.repository=$3))

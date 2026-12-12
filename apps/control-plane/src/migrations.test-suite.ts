@@ -446,12 +446,19 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
       [id, owner.userId, theirs])).rejects.toMatchObject({ code: "23503" });
     await expect(pool.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository) VALUES($1,'Org/Other')", [id]))
       .rejects.toMatchObject({ code: "23514" });
+    // A different repository that takes a name keeps its own row; one repository, or one name without an ID, has one row.
+    await pool.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository,repository_id) VALUES($1,'org/project',99)", [id]);
+    await expect(pool.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository,repository_id) VALUES($1,'org/renamed',42)", [id]))
+      .rejects.toMatchObject({ code: "23505" });
+    await pool.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository) VALUES($1,'org/local')", [id]);
+    await expect(pool.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository) VALUES($1,'org/local')", [id]))
+      .rejects.toMatchObject({ code: "23505" });
     // Removing the account returns the repository to the Default; leaving the organization forgets a turn-off.
     await pool.query("DELETE FROM organization_mcp_accounts WHERE id=$1", [mine]);
     await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [owner.organizationId, owner.userId]);
     expect((await pool.query(`SELECT (SELECT count(*) FROM organization_mcp_account_repositories)::int AS accounts,
       (SELECT count(*) FROM organization_mcp_member_off)::int AS off, (SELECT count(*) FROM organization_mcp_repository_exclusions)::int AS excluded`)).rows[0])
-      .toEqual({ accounts: 0, off: 0, excluded: 1 });
+      .toEqual({ accounts: 0, off: 0, excluded: 3 });
     for (const table of ["organization_mcp_member_off", "organization_mcp_repository_exclusions", "organization_mcp_account_repositories"]) {
       expect((await pool.query("SELECT relrowsecurity AS rls, relforcerowsecurity AS forced FROM pg_class WHERE relname=$1", [table])).rows[0])
         .toEqual({ rls: true, forced: true });

@@ -14,17 +14,22 @@ export interface McpChoices {
 /** Why resolve left out a server that would otherwise run. */
 export type McpOmission = "turned_off" | "excluded";
 
-/** An exclusion row applies to the repository `$name`, or to `$id` when known.
- * A name or an ID alone excludes: a server that should not run stays out
- * after a rename, and a reused name errs toward not running. */
-export const mcpExcluded = (row: string, name: string, id: string) =>
-  `(${row}.repository=${name} OR (${row}.repository_id IS NOT NULL AND ${row}.repository_id=${id}::bigint))`;
-
-/** An account row applies to the same repository: by ID when both sides know
- * one, so a different repository that took the name does not inherit it;
- * otherwise by name. */
-export const mcpAccountRepository = (row: string, name: string, id: string) =>
+/** A choice row (an exclusion or an account) applies to the repository
+ * `$name` with GitHub ID `$id`: by ID when both sides know one, so a renamed
+ * repository keeps its choices and a different repository that took the name
+ * does not inherit them; otherwise by name. */
+export const mcpRepositoryChoice = (row: string, name: string, id: string) =>
   `(CASE WHEN ${row}.repository_id IS NOT NULL AND ${id}::bigint IS NOT NULL THEN ${row}.repository_id=${id}::bigint ELSE ${row}.repository=${name} END)`;
+
+/** The rows a new choice about the repository `$name` replaces. With its
+ * GitHub ID `$id`: rows with that ID under any name, and rows under `$name`
+ * that recorded no ID. A row a different repository saved under this name
+ * keeps its own ID and stays. Without an ID (clearing a repository that can no
+ * longer be admitted): rows under `$name`, and rows with an ID `$recorded`
+ * that saved MCP rows recorded for that name. */
+export const mcpRepositoryChoiceTarget = (row: string, name: string, id: string, recorded: string) =>
+  `(CASE WHEN ${id}::bigint IS NOT NULL THEN ${row}.repository_id=${id}::bigint OR (${row}.repository_id IS NULL AND ${row}.repository=${name})
+    ELSE ${row}.repository=${name} OR ${row}.repository_id=ANY(${recorded}::bigint[]) END)`;
 
 export async function mcpChoices(tx: Tx, userId: string, extensionIds: readonly string[]): Promise<Map<string, McpChoices>> {
   const result = new Map<string, McpChoices>(extensionIds.map(id => [id, { use: true, usedIn: { excluded: [] }, accountRepositories: [] }]));
@@ -41,7 +46,8 @@ export async function mcpChoices(tx: Tx, userId: string, extensionIds: readonly 
     const choices = result.get(row.extension_id);
     if (!choices) continue;
     if (row.kind === "off") choices.use = false;
-    else if (row.kind === "excluded") choices.usedIn.excluded.push(row.repository!);
+    // Two repositories that held one name each keep their own row; the list names it once.
+    else if (row.kind === "excluded") { if (!choices.usedIn.excluded.includes(row.repository!)) choices.usedIn.excluded.push(row.repository!); }
     else choices.accountRepositories.push({ repository: row.repository!, accountId: row.account_id! });
   }
   return result;
