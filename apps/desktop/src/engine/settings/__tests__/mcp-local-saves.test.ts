@@ -428,6 +428,20 @@ describe("moving a This computer server to Zeros with the local store active", (
     expect(getMcpServer(FILES_ID)).not.toBeNull();
   });
 
+  it("takes the Zeros copy back out when only a secret here changed during the upload", async () => {
+    const previous = entry("files");
+    const { calls, upload } = cloud({
+      save: async (input) => {
+        await saveMcpServer({ layer: "user", previous: entry("files"), server: entry("files"), secrets: { env: { FILES_TOKEN: NEW_VALUE } } }, writers());
+        return { id: input.serverId, revision: 2 };
+      },
+    });
+    await expect(moveStoredMcpServerToCloud({ previous, organizationId: ORG, serverId: CLOUD_ID }, store({ cloud: upload })))
+      .rejects.toMatchObject({ code: "MCP_SERVER_CHANGED" });
+    expect(calls.remove).toEqual([{ organizationId: ORG, serverId: CLOUD_ID, expectedRevision: 2 }]);
+    expect(getMcpServer(FILES_ID)).not.toBeNull();
+  });
+
   it("says both copies remain when the Zeros copy can’t be taken back out", async () => {
     const previous = entry("files");
     const { upload } = cloud({

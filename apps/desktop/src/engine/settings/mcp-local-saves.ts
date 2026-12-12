@@ -297,10 +297,12 @@ async function saveStored(input: McpSaveInput, server: McpSettingsServer, store:
   return { result: { ...storedLayerResult(scope), savedId: id }, credentials: vaultBacked };
 }
 
-/** Soft delete: the row leaves the registry now; its account and vault entry stay so Undo can restore it. */
-function deleteStored(input: DeleteInput): StoredOutcome<McpStoredDeleteResult> {
+/** Soft delete: the row leaves the registry now; its account and vault entry stay so Undo can restore it.
+ *  `expectedVersion` also refuses a row saved since it was read, such as a secret-only change. */
+function deleteStored(input: DeleteInput, expectedVersion?: number): StoredOutcome<McpStoredDeleteResult> {
   const scope = scopeOf(input);
   const current = matchPrevious(scopeRows(scope.repoId), input.previous);
+  if (expectedVersion !== undefined && current.version !== expectedVersion) throw changed();
   try {
     softDeleteMcpServer(current.id, current.version);
   } catch (error) {
@@ -449,18 +451,19 @@ export async function moveStoredMcpServerToCloud(
   const cloud = store.cloud;
   if (!cloud) throw new Error("Zeros is unavailable. Sign in and try again.");
   const vault = store.vault();
-  const material = await vault.exclusive(MCP_SETTINGS_LOCK, async () => {
+  const { version, material } = await vault.exclusive(MCP_SETTINGS_LOCK, async () => {
     if (!mcpLocalStoreActive()) throw new Error("This server can’t move to Zeros from here.");
     const current = matchPrevious(scopeRows(null), input.previous);
     const account = defaultAccount(current.id);
-    return mcpCloudMaterial(current, account ? vault.readEntry(mcpAccountKey(account.id)) : undefined);
+    return { version: current.version, material: mcpCloudMaterial(current, account ? vault.readEntry(mcpAccountKey(account.id)) : undefined) };
   });
   const uploaded = await cloud.save({ organizationId: input.organizationId, serverId: input.serverId, ...material });
   let credentials = false;
   try {
     const result = await vault.exclusive(MCP_SETTINGS_LOCK, async () => {
       if (!mcpLocalStoreActive()) throw changed();
-      const outcome = deleteStored({ layer: "user", previous: input.previous });
+      // A save during the upload, even of a secret alone, means Zeros got stale values.
+      const outcome = deleteStored({ layer: "user", previous: input.previous }, version);
       credentials = outcome.credentials;
       return outcome.result;
     });
