@@ -235,3 +235,47 @@ it("keeps a closed conversation's owed cause read when its channel is evicted an
   expect(reopened.snapshot.entries[0]).toMatchObject({ state: "cancelled", cancelCause: "worker_silent" });
   coordinator.stop();
 });
+
+it("owes a reopened conversation's cause read from its journal however many closed ones were evicted before it", async () => {
+  vi.useFakeTimers();
+  const f = fixture(), open = new Set<string>();
+  const coordinator = new CloudPromptCoordinator(f.journal, () => {}, () => false, () => false, () => false, undefined, () => undefined,
+    key => open.has(key.chatId));
+  // 1,088 conversations each take a pushed cancellation while closed; all but the last 64 are evicted.
+  for (let i = 0; i < 1_088; i++) {
+    const key = { ...owner, chatId: `c${i}` }, value = api();
+    await seedAccepted(f, key);
+    vi.mocked(value.list).mockResolvedValue({ epoch: "0", nextAfter: null, queueRevision: 1, items: [causeRow(key.chatId, "accepted")] });
+    const chat = coordinator.channel(key, value, () => true, vi.fn());
+    open.add(key.chatId); coordinator.wake(chat, false, "focus"); await vi.advanceTimersByTimeAsync(0);
+    open.delete(key.chatId); coordinator.receipt(chat, pushedCancel(key.chatId)); await vi.advanceTimersByTimeAsync(0);
+    expect(value.list).toHaveBeenCalledTimes(1);
+  }
+  // The oldest is reopened offline: its first read fails, and the cause read stays owed until one succeeds.
+  const first = { ...owner, chatId: "c0" }, next = api();
+  vi.mocked(next.list).mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValue({ epoch: "0", nextAfter: null, items: [causeRow(first.chatId, "cancelled", "worker_silent")] });
+  open.add(first.chatId);
+  const reopened = coordinator.channel(first, next, () => true, vi.fn());
+  coordinator.wake(reopened, true, "focus"); await vi.advanceTimersByTimeAsync(0);
+  expect(next.list).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(70_000);
+  expect(reopened.snapshot.entries[0]).toMatchObject({ state: "cancelled", cancelCause: "worker_silent" });
+  coordinator.stop();
+});
+
+it("owes no cause read for a cancellation this Mac's own Stop made when reopening a conversation", async () => {
+  vi.useFakeTimers();
+  const f = fixture(), value = api();
+  await seedAccepted(f, owner);
+  await f.journal.change(owner, record => ({ ...record, entries: record.entries.map(entry => ({ ...entry, state: "cancelled" as const,
+    cancelRequested: true, presentation: { source: "stop" as const, status: "cancelled" as const, stopReason: "cancelled" as const,
+      operationId: "stop", startedAt: 0, endedAt: 1 } })) }));
+  vi.mocked(value.list).mockRejectedValue(new TypeError("Failed to fetch"));
+  const chat = f.coordinator.channel(owner, value, () => true, vi.fn());
+  f.coordinator.wake(chat, true, "focus"); await vi.advanceTimersByTimeAsync(0);
+  expect(value.list).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(value.list).toHaveBeenCalledTimes(1);
+  f.coordinator.stop();
+});

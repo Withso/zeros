@@ -13,6 +13,8 @@ type Job = { waiters: Waiter[]; channel: CloudPromptChannel; current(): boolean;
   causeSuspended?: boolean;
   /** The last owed read left a cancellation's cause unread and its one immediate follow-up was granted. */
   causeFollowed?: boolean;
+  /** The channel is new: once its journal loads, a cancellation still missing its cause owes the read again. */
+  causeCheck: boolean;
   /** The receipt stream the last complete status read was made on; its revision is proof only on that stream. */
   provenStream?: number };
 /** Refresh signals that land together (hydrate, ENGINE_READY, chat focus) share one follow-up read. */
@@ -30,16 +32,12 @@ const PROVEN_SAFETY_MS = 600_000;
 const FOCUS_READ_MS = 30_000;
 /** An owed read that failed is retried after a growing delay, up to this bound. */
 const REPAIR_RETRY_MAX_MS = 60_000;
-/** Evicted conversations whose cause read was suspended, remembered so reopening one owes it again. */
-const EVICTED_CAUSES_MAX = 1_024;
 const REPAIR_READS: Record<CloudPromptRepairCause, CloudPromptReadCause> = { gap: "gap", unknown: "foreignPayload", resync: "resync", attach: "focus", cause: "cause" };
 
 /** One bounded scheduler for explicit durable work, shared by every chat view.
  * It never opens a bridge or wakes a VM. Idle conversations have no timer. */
 export class CloudPromptCoordinator {
   private readonly jobs = new Map<string, Job>();
-  /** Owner keys evicted (64-channel bound) while a cause read was suspended for them. */
-  private readonly evictedCauses = new Set<string>();
   private timer?: ReturnType<typeof setTimeout>;
   private closed = false;
   private inFlight = 0;
@@ -76,22 +74,14 @@ export class CloudPromptCoordinator {
     if (old?.current()) return old.channel;
     if (old) { this.retire(old); this.jobs.delete(key); }
     if (this.jobs.size >= 64) {
-      for (const [key, job] of this.jobs) if (!job.running && !job.committing && (!job.current() || !job.requested && !job.owed && !job.channel.pending)) {
-        if (job.current() && job.causeSuspended) {
-          this.evictedCauses.add(key);
-          if (this.evictedCauses.size > EVICTED_CAUSES_MAX) this.evictedCauses.delete(this.evictedCauses.values().next().value!);
-        }
-        this.retire(job); this.jobs.delete(key); break;
-      }
+      // An evicted conversation's suspended cause read is rebuilt from its journal when it is opened again (tick).
+      for (const [key, job] of this.jobs) if (!job.running && !job.committing && (!job.current() || !job.requested && !job.owed && !job.channel.pending)) { this.retire(job); this.jobs.delete(key); break; }
       if (this.jobs.size >= 64) throw new Error("Finish an active cloud conversation before opening another.");
     }
-    const job: Job = { waiters: [], retired: false, running: false, refreshing: false, committing: false, due: 0, recover: false, requested: false, readStartedAt: -Infinity, retryMs: 0,
+    const job: Job = { waiters: [], retired: false, running: false, refreshing: false, committing: false, due: 0, recover: false, requested: false, readStartedAt: -Infinity, retryMs: 0, causeCheck: true,
       current: () => !this.closed && !job.retired && current(),
       channel: new CloudPromptChannel(owner, this.journal, api, () => job.current(), changed, this.metrics),
     };
-    // Reopening an evicted conversation owes its suspended cause read again; a read drops it once the journal shows
-    // no cancellation left without a cause (tick).
-    if (this.evictedCauses.delete(key)) job.causeSuspended = true;
     this.jobs.set(key, job); return job.channel;
   }
   /** `cause` asks for a status read. Without one, a wake only delivers while receipts are pushed. */
@@ -172,9 +162,9 @@ export class CloudPromptCoordinator {
   async erase(owner: CloudPromptOwner): Promise<void> {
     const key = promptOwnerKey(owner), job = this.jobs.get(key);
     if (job) this.retire(job);
-    this.jobs.delete(key); this.evictedCauses.delete(key); await this.journal.erase(owner);
+    this.jobs.delete(key); await this.journal.erase(owner);
   }
-  stop(): void { this.closed = true; clearTimeout(this.timer); for (const job of this.jobs.values()) this.retire(job); this.jobs.clear(); this.evictedCauses.clear(); }
+  stop(): void { this.closed = true; clearTimeout(this.timer); for (const job of this.jobs.values()) this.retire(job); this.jobs.clear(); }
   private schedule(ms: number): void {
     if (this.closed) return;
     if (this.timer) { if (ms) return; clearTimeout(this.timer); }
@@ -202,7 +192,8 @@ export class CloudPromptCoordinator {
       const commitOnly = job.running;
       if (commitOnly) job.committing = true; else job.running = true;
       this.inFlight++;
-      const waiters = job.waiters.splice(0), recover = job.recover, requested = job.requested, owed = job.owed;
+      const waiters = job.waiters.splice(0), recover = job.recover, requested = job.requested;
+      let owed = job.owed;
       const unreadBefore = job.channel.unreadCauses;
       const pushed = this.push(job.channel.owner);
       // Under push a read is made only when something asked for one; without push, every run reads.
@@ -235,6 +226,15 @@ export class CloudPromptCoordinator {
         finally {
           if (commitOnly) job.committing = false; else { job.running = false; job.refreshing = false; job.repairing = false; }
           this.inFlight--;
+          // A new channel's journal (a relaunch, or a conversation evicted at the bound and opened again) may hold a
+          // cancellation still missing its cause: that read is owed as if this run had been it, so a failure retries it.
+          if (!commitOnly && job.causeCheck && job.channel.hasSnapshot) {
+            job.causeCheck = false;
+            if (!owed && !job.owed && job.channel.causeOwed) {
+              this.metrics.repair("cause");
+              if (this.open(job.channel.owner)) owed = "cause"; else job.causeSuspended = true;
+            }
+          }
           // A cause read has nothing left to look for once the journal holds no cancellation without one.
           const moot = owed === "cause" && !job.owed && job.channel.hasSnapshot && !job.channel.causeUnread;
           if (!commitOnly && owed && !read && !moot) {

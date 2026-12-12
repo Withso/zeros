@@ -268,6 +268,9 @@ export class CloudPromptChannel {
   get causeUnread(): boolean { return this.unreadCauses > 0; }
   /** How many such cancellations; a read that lowers it made progress. */
   get unreadCauses(): number { return this.snapshot.entries.filter(entry => this.uncaused(entry)).length; }
+  /** Such a cancellation that this Mac's own Stop did not make (that one's cause is known): a channel opened on the
+   * journal owes a read for it, as the pushed receipt that settled it did. */
+  get causeOwed(): boolean { return this.snapshot.entries.some(entry => this.uncaused(entry) && entry.presentation?.source !== "stop"); }
   private uncaused(entry: PromptJournalEntry): boolean {
     return !!entry.receipt && entry.state === "cancelled" && !entry.startFailed && !entry.cancelCause && !this.causeReread.has(entry.payload.userMessageId);
   }
