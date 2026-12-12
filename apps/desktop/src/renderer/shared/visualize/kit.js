@@ -285,7 +285,7 @@ function chart(parent, block, index) {
     button(detail, "Clear", () => choose(null), "quiet");
   };
   if (types.includes(block.chart)) {
-    if (block.y.length === 1) types.pop();
+    if (block.y.length === 1 && !block.group) types.pop();
     segmented(tools, "Chart type", types.map(type => type[0].toUpperCase() + type.slice(1)), types.indexOf(kind()), i => {
       state.types[index] = types[i];
       fresh = true;
