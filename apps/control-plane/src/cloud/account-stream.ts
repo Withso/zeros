@@ -1175,7 +1175,8 @@ export class AccountStream {
       if (!stream.alive) {
         // Counted once: it stays registered until its close event.
         if (!stream.dropped) { stream.dropped = true; this.census.dropped++; }
-        stream.closedFor ??= "missed_pong";
+        // A socket already closing (its close handshake unanswered) keeps the reason that close gave, or none.
+        if (stream.ws.readyState === WebSocket.OPEN) stream.closedFor ??= "missed_pong";
         stream.ws.terminate(); continue;
       }
       stream.alive = false;

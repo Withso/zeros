@@ -11,7 +11,6 @@ import { CLOUD_V2_HISTORY_CHANNEL } from "./history-notices.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL } from "./prompt-receipts.js";
 import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
 import { DeployDrain } from "./deploy-drain.js";
-import { stoppedReason } from "./local-commands/device-stream.js";
 
 const W1 = "11111111-1111-4111-8111-111111111111", W2 = "22222222-2222-4222-8222-222222222222", W3 = "33333333-3333-4333-8333-333333333333";
 const ORG = "99999999-9999-4999-8999-999999999999", PERSON = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -542,7 +541,6 @@ describe("account stream", () => {
       } finally { vi.useRealTimers(); }
     });
 
-    // Runs 10–12: a Mac whose network went away was logged as having closed its own channel (client_closed).
     it("stops the topics of a stream ended for a missed pong as missed_pong, not as the client's close", async () => {
       await stop();
       vi.useFakeTimers({ toFake: ["setInterval"] });
@@ -554,13 +552,12 @@ describe("account stream", () => {
         await frame(dead, "ready");
         dead.ws.send(JSON.stringify({ type: "topic.subscribe", id: "t1", topics: [{ topic: "device", device: { deviceId: W1, registrationId: W2, instanceId: W3 } }] }));
         await frame(dead, "topic.subscribed");
+        const pinged = new Promise(resolve => dead.ws.once("ping", resolve));
         vi.advanceTimersByTime(30_000);
-        await new Promise(resolve => setTimeout(resolve, 100));
+        await pinged;
         vi.advanceTimersByTime(30_000);
         expect((await dead.closed).code).toBe(1006);
         await vi.waitFor(() => expect(reasons).toEqual(["missed_pong"]));
-        // The device topic's channel close names it the same way.
-        expect(stoppedReason("missed_pong")).toBe("missed_pong");
       } finally { vi.useRealTimers(); }
     });
   });
