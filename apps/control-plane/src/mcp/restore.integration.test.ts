@@ -188,6 +188,48 @@ d("removing and restoring a Zeros MCP server", () => {
     expect((await pool.query("SELECT owner_user_id FROM organization_mcp_oauth WHERE extension_id=$1", [id])).rows).toEqual([{ owner_user_id: member }]);
   });
 
+  it("keeps a removed server's id for its owner, so another organization or member can't erase their Undo", async () => {
+    const mine = await save(member, "user");
+    await store.remove(org, member, mine, 1);
+    const elsewhere = randomUUID();
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal) VALUES($1,$2,'Other',$3,false)", [elsewhere, `org-${elsewhere}`, other]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [elsewhere, other]);
+    const take = (organization: string, user: string, owner: "organization" | "user") =>
+      store.put(organization, user, mine, { kind: "mcp", owner, repository: null, expectedRevision: null, config: tools });
+    await expect(take(elsewhere, other, "user")).rejects.toMatchObject({ status: 404 });
+    await expect(take(org, other, "user")).rejects.toMatchObject({ status: 404 });
+    await expect(take(org, admin, "organization")).rejects.toMatchObject({ status: 404 });
+    expect((await pool.query("SELECT id FROM organization_mcp_removed")).rows).toEqual([{ id: mine }]);
+    // Its owner may add a server under that id again; removing that replaces the earlier removal.
+    await take(org, member, "user");
+    await store.remove(org, member, mine, 1);
+    expect(await store.restore(org, member, mine)).toMatchObject({ id: mine, revision: 2 });
+  });
+
+  it("restores a server removed before a column was added with that column's default", async () => {
+    const id = await save(admin, "organization", service);
+    await signedIn(member, id);
+    await store.remove(org, admin, id, 1);
+    // As if these were removed by an older control plane, before these columns existed.
+    await pool.query("UPDATE organization_mcp_removed SET server=server-'updated_at'-'created_at' WHERE id=$1", [id]);
+    await pool.query(`UPDATE organization_mcp_removed_members SET oauth=(SELECT jsonb_agg(value-'sign_in_revision') FROM jsonb_array_elements(oauth)) WHERE server_id=$1`, [id]);
+    expect(await store.restore(org, admin, id)).toMatchObject({ id, revision: 2 });
+    const row = (await pool.query("SELECT created_at,updated_at FROM organization_extensions WHERE id=$1", [id])).rows[0];
+    expect(row.created_at).toBeInstanceOf(Date);
+    expect(row.updated_at).toBeInstanceOf(Date);
+    expect((await pool.query("SELECT count(*)::int AS count FROM organization_mcp_oauth WHERE extension_id=$1 AND sign_in_revision=1", [id])).rows[0].count).toBe(1);
+  });
+
+  it("refuses a restore that would need a value the removal never kept", async () => {
+    const id = await save(member, "user");
+    await store.remove(org, member, id, 1);
+    // `kind` has no default: a snapshot without it can't be completed honestly.
+    await pool.query("UPDATE organization_mcp_removed SET server=server-'kind' WHERE id=$1", [id]);
+    await expect(store.restore(org, member, id)).rejects.toMatchObject({ status: 409, code: "mcp_restore_unavailable" });
+    expect((await pool.query("SELECT id FROM organization_mcp_removed")).rows).toEqual([{ id }]);
+    expect(await listed(member)).not.toContain(id);
+  });
+
   it("can no longer restore after 30 days, and the purge erases what was kept", async () => {
     const old = await save(admin, "organization", service), recent = await save(member, "user");
     await signedIn(member, old);

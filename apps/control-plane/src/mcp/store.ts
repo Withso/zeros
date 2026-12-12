@@ -79,6 +79,17 @@ const connected = MCP_GRANT_CONNECTED;
 export const MCP_RESTORE_DAYS = 30;
 /** Erases removed servers past their restore window, oldest first and a
  * bounded batch at a time; `restore` refuses them even before this runs. */
+/** Inserts rows that to_jsonb wrote earlier into `table` as it is now: only
+ * the columns both the rows and the table have, so a column added since takes
+ * its default and a dropped one is ignored. `table` is a fixed name, never input. */
+async function insertSnapshot<T extends pg.QueryResultRow = pg.QueryResultRow>(tx: Tx, table: string, rows: Record<string, unknown>[]) {
+  const columns = (await tx.query<{ name: string }>(`SELECT attname AS name FROM pg_attribute
+    WHERE attrelid=$1::regclass AND attnum>0 AND NOT attisdropped ORDER BY attnum`, [table])).rows.map(r => r.name)
+    .filter(name => rows.some(row => Object.hasOwn(row, name)));
+  const list = columns.map(name => `"${name.replaceAll('"', '""')}"`).join(",");
+  return tx.query<T>(`INSERT INTO ${table}(${list}) SELECT ${list} FROM jsonb_populate_recordset(NULL::${table}, $1::jsonb) RETURNING *`,
+    [JSON.stringify(rows)]);
+}
 export async function purgeRemovedMcp(tx: Tx, limit = 100): Promise<number> {
   return (await tx.query(`DELETE FROM organization_mcp_removed WHERE id IN (SELECT id FROM organization_mcp_removed
     WHERE removed_at<=clock_timestamp()-make_interval(days=>$1) ORDER BY removed_at LIMIT $2)`, [MCP_RESTORE_DAYS, limit])).rowCount ?? 0;
@@ -239,6 +250,10 @@ export class McpStore {
         if (input.owner === "organization" && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
         const existing = (await tx.query<McpRow>("SELECT * FROM organization_extensions WHERE id=$1 FOR UPDATE", [id])).rows[0];
         if (existing && (existing.org_id !== organizationId || (existing.owner_user_id !== null && existing.owner_user_id !== userId))) throw mcpNotFound();
+        // An id that another owner's removed server still holds stays theirs
+        // until it is restored or purged, so removing a copy here can't erase their Undo.
+        if (!existing && (await tx.query(`SELECT 1 FROM organization_mcp_removed WHERE id=$1
+          AND (org_id<>$2 OR owner_user_id IS DISTINCT FROM $3::uuid)`, [id, organizationId, input.owner === "user" ? userId : null])).rowCount) throw mcpNotFound();
         if (existing?.owner_user_id === null && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
         if (existing ? existing.revision !== input.expectedRevision : input.expectedRevision !== null) throw mcpConflict();
         // Never downgrade recorded identity, or silently rebind retained secrets
@@ -409,7 +424,8 @@ export class McpStore {
       if (row.owner_user_id === null && !roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
       if (row.revision !== revision) throw mcpConflict();
       // A server added again under a removed one's id and removed once more replaces that earlier removal.
-      await tx.query("DELETE FROM organization_mcp_removed WHERE id=$1", [row.id]);
+      await tx.query("DELETE FROM organization_mcp_removed WHERE id=$1 AND org_id=$2 AND owner_user_id IS NOT DISTINCT FROM $3::uuid",
+        [row.id, row.org_id, row.owner_user_id]);
       const removed = await tx.query<{ removed_at: Date }>(`INSERT INTO organization_mcp_removed(id,org_id,owner_user_id,server,exclusions)
         SELECT e.id,e.org_id,e.owner_user_id,to_jsonb(e),coalesce((SELECT jsonb_agg(to_jsonb(x)) FROM organization_mcp_repository_exclusions x
           WHERE x.extension_id=e.id),'[]'::jsonb) FROM organization_extensions e WHERE e.id=$1 RETURNING removed_at`, [row.id]);
@@ -452,25 +468,30 @@ export class McpStore {
         const previous = server as unknown as McpRow, revision = server.revision + 1;
         const envelope = sealMcpMaterial(this.secrets(previous), { ...this.binding(previous), revision }, this.keys);
         const identity = server.repository_identity_revision === server.revision ? revision : server.repository_identity_revision;
-        const restored = (await tx.query<McpRow>(`INSERT INTO organization_extensions
-          SELECT (jsonb_populate_record(NULL::organization_extensions, $1::jsonb || jsonb_build_object('updated_at',clock_timestamp()))).* RETURNING *`,
-        [{ ...server, revision, secret_envelope: envelope, repository_identity_revision: identity }])).rows[0]!;
-        const children = (column: string, table: string, patch = "") => tx.query(`INSERT INTO ${table}
-          SELECT r.* FROM organization_mcp_removed_members m, jsonb_populate_recordset(NULL::${table},
-            (SELECT coalesce(jsonb_agg(value${patch}),'[]'::jsonb) FROM jsonb_array_elements(m.${column}))) r WHERE m.server_id=$1`, [id]);
+        const restored = (await insertSnapshot<McpRow>(tx, "organization_extensions",
+          [{ ...server, revision, secret_envelope: envelope, repository_identity_revision: identity, updated_at: new Date().toISOString() }])).rows[0]!;
+        const children = async (column: string, table: string, patch: Record<string, unknown> = {}) => {
+          const rows = (await tx.query<{ value: Record<string, unknown> }>(`SELECT value FROM organization_mcp_removed_members m,
+            jsonb_array_elements(m.${column}) WHERE m.server_id=$1`, [id])).rows.map(r => ({ ...r.value, ...patch }));
+          if (rows.length) await insertSnapshot(tx, table, rows);
+        };
         await children("accounts", "organization_mcp_accounts");
         // A renewal that was under way when the server was removed never finished.
-        await children("oauth", "organization_mcp_oauth", ` || '{"refresh_claim":null,"refresh_started_at":null}'::jsonb`);
+        await children("oauth", "organization_mcp_oauth", { refresh_claim: null, refresh_started_at: null });
         await children("account_repositories", "organization_mcp_account_repositories");
         await children("member_off", "organization_mcp_member_off");
-        await tx.query("INSERT INTO organization_mcp_repository_exclusions SELECT * FROM jsonb_populate_recordset(NULL::organization_mcp_repository_exclusions, $1::jsonb)",
-          [JSON.stringify(removed.exclusions)]);
-        await tx.query("DELETE FROM organization_mcp_removed WHERE id=$1", [id]);
+        if (removed.exclusions.length) await insertSnapshot(tx, "organization_mcp_repository_exclusions", removed.exclusions as Record<string, unknown>[]);
+        await tx.query("DELETE FROM organization_mcp_removed WHERE id=$1 AND org_id=$2", [id, organizationId]);
         return this.present(tx, restored, userId, role);
       });
     } catch (error) {
-      if (error && typeof error === "object" && "code" in error && error.code === "23505")
+      const code = error && typeof error === "object" && "code" in error ? error.code : null;
+      if (code === "23505" && "constraint" in (error as object) && String((error as { constraint?: unknown }).constraint ?? "").includes("name"))
         throw new HttpError(409, "mcp_name_conflict", "That owner and project already have an MCP server with this name");
+      // A column added since the removal that needs a value it has no default for,
+      // or a row it pointed at that is gone: restoring would invent data, so refuse.
+      if (code === "23505" || code === "23502" || code === "23503" || code === "23514")
+        throw new HttpError(409, "mcp_restore_unavailable", "This MCP server can no longer be restored");
       throw error;
     }
   }
