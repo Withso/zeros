@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { CLAUDE_OUTPUT_STYLES } from "@zeros/protocol/claude-output-style";
 import { foldRetiredAgentControl } from "./retired-agent-control";
-import { personalPreferencesSchema } from "@zeros/protocol/personal-preferences";
+import { personalPreferencesSchema, readPersonalPreferences } from "@zeros/protocol/personal-preferences";
 import { GITHUB_AUTH_METHODS } from "@zeros/protocol/github-auth";
 import { AWS_PROFILE_PATTERN, AWS_REGION_PATTERN } from "@zeros/protocol/claude-bedrock";
 import { SIMULATOR_IDLE_SHUTDOWN_CHOICES } from "@zeros/protocol/simulators";
@@ -1006,9 +1006,14 @@ export function sanitizeLayer(
       continue;
     }
     if (key === "preferences") {
-      const parsed = personalPreferencesSchema.safeParse(value);
-      if (parsed.success) doc.preferences = parsed.data;
-      else warnings.push("preferences: invalid app preferences — ignored");
+      if (!isPlainObject(value)) {
+        warnings.push("preferences: invalid app preferences — ignored");
+        continue;
+      }
+      const { preferences, ignored } = readPersonalPreferences(value);
+      doc.preferences = preferences;
+      for (const name of ignored)
+        warnings.push(`preferences.${name}: invalid app preference — ignored`);
       continue;
     }
     if (key === "$schema") {

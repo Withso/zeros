@@ -78,9 +78,14 @@ export const cloudPrStatus: CommandHandler = (args) =>
 /** The PR for a cloud workspace repository's branch, found on this Mac as the control plane's lookup would. */
 export const cloudPrDiscover: CommandHandler = (args) =>
   readOnMac("cloud_pr_discover", args, reader => reader.discover(args), { declined: true } as const);
-/** A cloud PR's published Review diff, read on this Mac as the control plane's `gh.prReviewDiff` would. */
+/** A cloud PR's published Review diff, read on this Mac as the control plane's `gh.prReviewDiff` would. A diff GitHub
+ * cannot produce for this revision is a reply the renderer keeps, not a failure it reads again through Zeros. */
 export const cloudPrReviewDiff: CommandHandler = (args) =>
-  readOnMac("cloud_pr_review_diff", args, reader => reader.diff(args), { declined: true } as const);
+  readOnMac("cloud_pr_review_diff", args, reader => reader.diff(args).then(reply => {
+    if ("unavailable" in reply)
+      console.warn(`[cloud-pr] github_diff_unavailable command=cloud_pr_review_diff reads=gh.prReviewDiff category=${reply.unavailable}`);
+    return reply;
+  }), { declined: true } as const);
 /** A cloud create's branches or open PRs, read on this Mac as the organization's cloud GitHub connection account. */
 export const cloudSourceRead: CommandHandler = (args) =>
   readOnMac("cloud_source_read", args, reader => reader.sources(args), { declined: true } as const);

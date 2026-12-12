@@ -24,7 +24,7 @@ import { confirmSpawnResponses, ownedEngineResponsive } from "./engine-health-pr
 import { createLaunchTimeline } from "./launch-timeline";
 import { resolveProductRipgrepPath } from "./ripgrep-runtime-asset";
 import { createEngineWatchdogTick, sameEngineTarget } from "./engine-watchdog";
-import { engineBasePort, ENGINE_PORT_SPAN } from "../src/engine/runtime";
+import { channel, engineBasePort, ENGINE_PORT_SPAN } from "../src/engine/runtime";
 import {
   appIdentity,
   engineRuntimeDir,
@@ -37,7 +37,7 @@ import { requestCloudGithub } from "./cloud-github-client";
 import { getProductAccountIdForMain, getValidSessionForMain, onMainAuthSessionChanged } from "./ipc/commands/auth-session";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { controlPlaneFetch } from "./control-plane-fetch";
-import { McpControlClient, MCP_CONTROL_MAX_BYTES, persistMcpVaultControl } from "./mcp-control-client";
+import { McpControlClient, MCP_CONTROL_MAX_BYTES, mcpResolveFeatures, persistMcpVaultControl } from "./mcp-control-client";
 import { githubCredentialForEngine } from "./github-engine-credential";
 import { withoutRejectedGithubApp } from "./github-app-rejection";
 import {
@@ -1344,6 +1344,7 @@ async function doSpawnEngine(
     },
     current: currentMcpChild,
     write: writeMcpControl,
+    resolveFeatures: () => mcpResolveFeatures(channel()),
   });
   mcpControlClient = mcpControl;
   child.once("close", () => { mcpControl.dispose(); if (mcpControlClient === mcpControl) mcpControlClient = null; });

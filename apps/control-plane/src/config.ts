@@ -59,6 +59,12 @@ const EnvSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
     z.enum(["off", "shadow", "on"]).default("off"),
   ),
+  /** MCP resolve v2 (mcp/store.ts): a member's own server and an organization server of the same name both run.
+   * Cloud turns follow this alone; a desktop also has to ask with both-run-v1. Default off. */
+  MCP_BOTH_RUN: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "on"]).default("off"),
+  ),
   /** zeros_security_event wakes only the streams of the person or organization it names (0301). Default off. */
   SECURITY_EVENT_SCOPED_WAKES: z.preprocess(
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
@@ -272,6 +278,8 @@ export type Config = {
   signInCache?: "off" | "shadow" | "on";
   /** AUTH_SESSION_VERDICTS (session-verdicts.ts). Default off. */
   sessionVerdicts?: "off" | "shadow" | "on";
+  /** MCP_BOTH_RUN (mcp/store.ts). */
+  mcpBothRun?: boolean;
   /** SECURITY_EVENT_SCOPED_WAKES (security-events.ts, local-commands/signals.ts, team-sharing/signals.ts). */
   securityEventScopedWakes?: boolean;
   /** AUTH_EVENTS_PUSH: the security broker proves its LISTEN session (deliveryProof), and an idle /v1/auth/events
@@ -1444,6 +1452,7 @@ export function loadConfig(
     slowRequestLogMs: e.SLOW_REQUEST_LOG_MS,
     signInCache: e.AUTH_SIGN_IN_CACHE,
     sessionVerdicts: e.AUTH_SESSION_VERDICTS,
+    mcpBothRun: e.MCP_BOTH_RUN === "on",
     securityEventScopedWakes: e.SECURITY_EVENT_SCOPED_WAKES === "on",
     authEventsPush: e.AUTH_EVENTS_PUSH === "on",
     authEventsResume: e.AUTH_EVENTS_RESUME === "on",

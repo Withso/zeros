@@ -365,7 +365,7 @@ export function useWorkbenchStatusSource(
     [context?.sources, id],
   );
   retry.current = source.retry;
-  const retrySource = useCallback(() => retry.current?.(), [retry]);
+  const retrySource = useCallback((request?: { explicit: boolean }) => retry.current?.(request), [retry]);
   const { error, pending, primary, hasContent, active, notice } = source;
   const canRetry = !!source.retry;
   useLayoutEffect(() => {

@@ -47,6 +47,10 @@ export interface BackendCredentials {
    *  proxies (name + secret value). Held here (engine-only) so the value never
    *  touches settings.toml, the renderer, or any agent's command line. */
   header?: { name: string; value: string };
+  /** Values for URL query parameters the server's URL names with the `${zeros.secret}` marker, by decoded parameter
+   *  name, each as written in the URL (still percent-encoded). Applied only when the gateway connects, so the URL
+   *  in settings and zeros.db never holds them. */
+  query?: Record<string, string>;
 }
 
 /** In-memory credential store keyed by canonical resource URI. The engine owns

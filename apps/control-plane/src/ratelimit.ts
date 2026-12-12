@@ -15,19 +15,46 @@ import { createHmac, randomBytes } from "node:crypto";
 import { HttpError } from "./authz.js";
 
 type Bucket = { count: number; resetAt: number };
-const windows = new Map<string, Bucket>();
+
+/** Entries that expire at `resetAt`, held to at most `maxKeys` whatever the key churn. Expired entries are swept on a
+ * cadence; a map still full of live entries drops its oldest insertions down to 90% of the cap, so the sweep's cost is
+ * spread over the next tenth of inserts. Dropping a live limiter bucket only restarts its window. */
+export class BoundedWindows<V extends { resetAt: number }> {
+  readonly #entries = new Map<string, V>();
+  #sweptAt = 0;
+  constructor(readonly maxKeys: number, readonly sweepMs = 60_000) {}
+  get size(): number { return this.#entries.size; }
+  get(key: string, now: number): V | undefined {
+    const value = this.#entries.get(key);
+    if (value && value.resetAt <= now) { this.#entries.delete(key); return undefined; }
+    return value;
+  }
+  set(key: string, value: V, now: number): void {
+    this.#entries.delete(key);
+    if (this.#entries.size >= this.maxKeys || now - this.#sweptAt >= this.sweepMs) this.#prune(now);
+    this.#entries.set(key, value);
+  }
+  #prune(now: number): void {
+    this.#sweptAt = now;
+    for (const [key, value] of this.#entries) if (value.resetAt <= now) this.#entries.delete(key);
+    if (this.#entries.size < this.maxKeys) return;
+    const target = Math.floor(this.maxKeys * 0.9);
+    for (const key of this.#entries.keys()) {
+      if (this.#entries.size <= target) break;
+      this.#entries.delete(key);
+    }
+  }
+}
+
+export const RATE_LIMIT_MAX_KEYS = 50_000;
+const windows = new BoundedWindows<Bucket>(RATE_LIMIT_MAX_KEYS);
+/** Live limiter keys in this process. */
+export const rateLimitKeyCount = (): number => windows.size;
 
 /** Equality keys for an in-memory limiter, never stored credential hashes. */
 export function createPrivateRateLimitKey(): (credential: string) => string {
   const key = randomBytes(32);
   return credential => createHmac("sha256", key).update(credential).digest("base64url");
-}
-
-// Bounded cleanup: drop expired buckets when the map grows, so a churn of
-// distinct users can't leak memory unboundedly.
-function sweep(now: number): void {
-  if (windows.size < 10_000) return;
-  for (const [k, b] of windows) if (b.resetAt <= now) windows.delete(k);
 }
 
 /** Fixed-window limiter middleware. `bucket` names the operation; callers may
@@ -45,12 +72,9 @@ export function rateLimit(
     const user = c.get("user");
     const identity = keyFor?.(c) || user?.id || "anon";
     const key = `${bucket}:${identity}`;
-    const existing = windows.get(key);
-    if (!existing || existing.resetAt <= now) {
-      if (!options.checkOnly) {
-        sweep(now);
-        windows.set(key, { count: 1, resetAt: now + windowMs });
-      }
+    const existing = windows.get(key, now);
+    if (!existing) {
+      if (!options.checkOnly) windows.set(key, { count: 1, resetAt: now + windowMs }, now);
     } else {
       if (!options.checkOnly) existing.count += 1;
       if (existing.count > limit || options.checkOnly && existing.count === limit) {

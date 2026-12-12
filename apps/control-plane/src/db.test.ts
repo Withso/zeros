@@ -14,8 +14,12 @@ vi.mock("pg", () => ({
   },
 }));
 
-import { DATABASE_TICK_IDLE_TIMEOUT_MS, createPool, createMigrationPool, withSystemTx, withUserTx } from "./db.js";
+import { DATABASE_TICK_IDLE_TIMEOUT_MS, createPool, createMigrationPool, withSystemStatement, withSystemTx, withUserTx } from "./db.js";
 import { parameterizedUserContext, userContextWithLiteral } from "./db-context.js";
+import type pg from "pg";
+import type { RequestDatabaseTiming } from "./database-timing.js";
+import { observeBackgroundDatabaseTiming } from "./request-timing.js";
+import { sql } from "./sql-fragment.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -210,4 +214,35 @@ it('selects migration owner explicitly while application pools discard ambient s
     createMigrationPool(url,{role:'postgres'});expect(pools.options.at(-1)).toMatchObject({options:'-c role=postgres'});
     expect(()=>createMigrationPool(url,{role:'postgres -c role=unexpected'})).toThrow(/migration owner/);
   }finally{if(previous===undefined)delete process.env.PGOPTIONS;else process.env.PGOPTIONS=previous;}
+});
+
+describe("transaction outcome attribution", () => {
+  const pool = (fail?: RegExp, aborted = false) => {
+    const client = Object.assign(new EventEmitter(), {
+      query: vi.fn(async (text: string) => {
+        if (fail?.test(text)) throw new Error("synthetic failure");
+        if (aborted && text === "COMMIT") return { command: "ROLLBACK", rows: [] };
+        return /COMMIT$/.test(text) && text.startsWith("BEGIN") ? Array.from({ length: 5 }, () => ({ rows: [] })) : { rows: [] };
+      }),
+      release: vi.fn(),
+    });
+    return { connect: async () => client } as unknown as pg.Pool;
+  };
+  const outcomes = async (work: () => Promise<unknown>) => {
+    const observed: RequestDatabaseTiming[] = [];
+    const stop = observeBackgroundDatabaseTiming(value => { observed.push(value); });
+    try { await work().catch(() => undefined); } finally { stop(); }
+    return observed.flatMap(value => value.spans).filter(span => span.kind === "transaction").map(span => span.failed);
+  };
+
+  it("reports a committed helper transaction as not failed and a rollback, including a failed COMMIT, as failed", async () => {
+    const user = "00000000-0000-4000-8000-000000000001";
+    expect(await outcomes(() => withSystemTx(pool(), tx => tx.query("SELECT 1")))).toEqual([false]);
+    expect(await outcomes(() => withUserTx(pool(), user, tx => tx.query("SELECT 1")))).toEqual([false]);
+    expect(await outcomes(() => withSystemStatement(pool(), sql`SELECT 1`))).toEqual([false]);
+    expect(await outcomes(() => withSystemTx(pool(), async () => { throw new Error("refused"); }))).toEqual([true]);
+    expect(await outcomes(() => withUserTx(pool(/^COMMIT$/), user, tx => tx.query("SELECT 1")))).toEqual([true]);
+    expect(await outcomes(() => withSystemStatement(pool(/COMMIT$/), sql`SELECT 1`))).toEqual([true]);
+    expect(await outcomes(() => withSystemTx(pool(undefined, true), tx => tx.query("SELECT 1")))).toEqual([true]);
+  });
 });

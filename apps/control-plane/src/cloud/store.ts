@@ -564,6 +564,8 @@ const SILENT_MESSAGE = (before: SqlFragment) => sql`EXISTS (SELECT 1 FROM cloud_
  * moved since `before`. Messages queued behind it are fenced with it. */
 const SILENT_TURN = (before: SqlFragment) => sql`EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
            AND p.state IN ('dispatching','accepted') AND p.access_epoch=w.access_epoch AND NOT p.awaiting_input AND p.updated_at<${before})`;
+/** When a silent candidate last showed life: its last busy report, send or boot. */
+const SILENT_SINCE = sql`greatest(coalesce(w.active_at,w.updated_at),coalesce(w.running_at,w.updated_at))`;
 /** Running workspaces whose worker went silent with work pending (CloudV2Store.silentWorkers): no busy report, send or
  * boot since `before`, and a silent message or turn. A live worker's long poll takes a waiting message within a
  * minute. A running turn holds the worker busy, through tools and shell commands however quiet, and a busy worker
@@ -1803,13 +1805,20 @@ export class CloudV2Store {
   }
 
   /** Running workspaces whose worker went silent with work pending since before `before`, longest silent first:
-   * `pending` is a turn when a silent turn matched (the same term as the selection), else a message. */
-  async silentWorkers(before: Date, limit = 4): Promise<{ id: string; silentSince: string; pending: "turn" | "message" }[]> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string; silent_since: Date; turn: boolean }>(
-      `SELECT w.id,greatest(coalesce(w.active_at,w.updated_at),coalesce(w.running_at,w.updated_at)) AS silent_since,
+   * `pending` is a turn when a silent turn matched (the same term as the selection), else a message. `exclude` is
+   * skipped before the limit. `after` (a returned `cursor`) continues the order past that row, so a caller can rotate
+   * through more candidates than one batch holds. The cursor keeps the database's microseconds. */
+  async silentWorkers(before: Date, limit = 4, exclude: readonly string[] = [], after?: string):
+    Promise<{ id: string; silentSince: string; pending: "turn" | "message"; cursor: string }[]> {
+    const [afterSince, afterId] = after?.split("|") ?? [null, null];
+    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string; silent_since: Date; since_text: string; turn: boolean }>(
+      `SELECT w.id,${SILENT_SINCE.text} AS silent_since,${SILENT_SINCE.text}::text AS since_text,
          ${SILENT_TURN(sql`$1`).text} AS turn
-       ${cloudV2SilentWorkers(sql`$1`).text} ORDER BY silent_since LIMIT $2`, [before, limit]));
-    return rows.map(row => ({ id: row.id, silentSince: row.silent_since.toISOString(), pending: row.turn ? "turn" : "message" }));
+       ${cloudV2SilentWorkers(sql`$1`).text} AND NOT w.id=ANY($3::uuid[])
+         AND ($4::timestamptz IS NULL OR (${SILENT_SINCE.text},w.id)>($4::timestamptz,$5::uuid))
+       ORDER BY silent_since,w.id LIMIT $2`, [before, limit, [...exclude], afterSince, afterId]));
+    return rows.map(row => ({ id: row.id, silentSince: row.silent_since.toISOString(), pending: row.turn ? "turn" : "message",
+      cursor: `${row.since_text}|${row.id}` }));
   }
 
   /** The idle stop's Stop for a workspace whose worker went silent, rechecked after the row lock so a pull, report or

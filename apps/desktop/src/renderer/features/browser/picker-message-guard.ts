@@ -12,6 +12,7 @@
 
 import type { SelectedElement } from "./use-iframe-webview";
 import { isLoopbackUrl } from "../../shell/workbench/tabs/localhost-url";
+import { ANNOTATE_PICK_COLOR_COUNT } from "../../../../shared/annotate-colors";
 
 export type PickedElement = Omit<SelectedElement, "screenshot">;
 
@@ -32,7 +33,11 @@ const COMPONENT_NAME_MAX = 512;
 const TAG_MAX = 128;
 const COORDINATE_MAX = 10_000_000;
 const DEVICE_PIXEL_RATIO_MAX = 16;
+const PICK_TEXT_MAX = 512;
+const PICK_TEXT_KEEP = 160;
+const PIN_ID_MAX = 128;
 export const PICKER_BATCH_MAX = 200;
+export const PICKER_PIN_MAX = 200;
 
 /** The computed-style keys the picker reports (`STYLE_PROPS` in
  *  electron/iframe-picker-script.ts). Anything else is dropped. */
@@ -66,6 +71,8 @@ const STYLE_KEY_SET = new Set(PICKER_STYLE_KEYS);
 // the element blocks that are later placed into a chat draft.
 // eslint-disable-next-line no-control-regex -- matching control characters is the purpose
 const CONTROL_CHARS = /[\u0000-\u001f\u007f\u2028\u2029]/g;
+// eslint-disable-next-line no-control-regex -- matching control characters is the purpose
+const HAS_CONTROL_CHAR = /[\u0000-\u001f\u007f\u2028\u2029]/;
 const TAG_RE = /^[a-z][a-z0-9._:-]*$/;
 
 function parsedHttpUrl(value: string): URL | null {
@@ -225,6 +232,26 @@ export function sanitizePickerSelection(
     devicePixelRatio = raw.devicePixelRatio;
   }
 
+  // Annotate fields are optional so an older picker still validates.
+  let colorIndex: number | undefined;
+  if (raw.colorIndex !== undefined) {
+    if (
+      typeof raw.colorIndex !== "number" ||
+      !Number.isInteger(raw.colorIndex) ||
+      raw.colorIndex < 0 ||
+      raw.colorIndex >= ANNOTATE_PICK_COLOR_COUNT
+    )
+      return null;
+    colorIndex = raw.colorIndex;
+  }
+  let text: string | undefined;
+  if (raw.text !== undefined) {
+    const cleaned = cleanString(raw.text, PICK_TEXT_MAX);
+    if (cleaned === null) return null;
+    text = cleaned.slice(0, PICK_TEXT_KEEP);
+  }
+  if (raw.missing !== undefined && typeof raw.missing !== "boolean") return null;
+
   let styles: Record<string, string> | undefined;
   if (raw.styles != null) {
     if (typeof raw.styles !== "object" || Array.isArray(raw.styles)) return null;
@@ -249,6 +276,9 @@ export function sanitizePickerSelection(
     hasShadowRoot: raw.hasShadowRoot,
     href,
     ...(devicePixelRatio !== undefined ? { devicePixelRatio } : {}),
+    ...(colorIndex !== undefined ? { colorIndex } : {}),
+    ...(text ? { text } : {}),
+    ...(raw.missing === true ? { missing: true } : {}),
   };
 }
 
@@ -263,6 +293,102 @@ export function sanitizePickerBatch(
   for (const item of value) {
     const element = sanitizePickerSelection(item, context);
     if (element) out.push(element);
+  }
+  return out;
+}
+
+export type PickerPicksReason =
+  | "click"
+  | "toggle"
+  | "move"
+  | "add-related"
+  | "escape"
+  | "resolved";
+const PICKS_REASONS: ReadonlySet<string> = new Set<PickerPicksReason>([
+  "click",
+  "toggle",
+  "move",
+  "add-related",
+  "escape",
+  "resolved",
+]);
+
+export interface PickerPicksUpdate {
+  picks: PickedElement[];
+  reason: PickerPicksReason;
+  /** The pick ↑/↓ act on, or -1. */
+  activeIndex: number;
+}
+
+/** Validate a `picks-changed` snapshot. Unlike a batch, a snapshot is used
+ *  whole or not at all: dropping one malformed pick would shift the indices
+ *  the parent uses to address the rest. */
+export function sanitizePickerPicks(
+  value: unknown,
+  context: { origin: string; viewport: PickerViewport },
+): PickerPicksUpdate | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.picks) || raw.picks.length > PICKER_BATCH_MAX)
+    return null;
+  if (typeof raw.reason !== "string" || !PICKS_REASONS.has(raw.reason))
+    return null;
+  const picks: PickedElement[] = [];
+  for (const item of raw.picks) {
+    const pick = sanitizePickerSelection(item, context);
+    if (!pick || pick.colorIndex === undefined) return null;
+    picks.push(pick);
+  }
+  const activeIndex =
+    typeof raw.active === "number" &&
+    Number.isInteger(raw.active) &&
+    raw.active >= 0 &&
+    raw.active < picks.length
+      ? raw.active
+      : -1;
+  return { picks, reason: raw.reason as PickerPicksReason, activeIndex };
+}
+
+/** `space-held`: whether Space is pausing picking in the page. */
+export function sanitizePickerSpaceHeld(value: unknown): boolean | null {
+  if (!value || typeof value !== "object") return null;
+  const held = (value as { held?: unknown }).held;
+  return typeof held === "boolean" ? held : null;
+}
+
+function pinId(value: unknown): string | null {
+  return typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= PIN_ID_MAX &&
+    !HAS_CONTROL_CHAR.test(value)
+    ? value
+    : null;
+}
+
+/** `pin-hover` / `pin-click`: a pin id, or null when the pointer left a pin.
+ *  Undefined for a malformed message. The id only selects among the pins the
+ *  parent itself sent. */
+export function sanitizePickerPinEvent(value: unknown): string | null | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const id = (value as { id?: unknown }).id;
+  if (id === null) return null;
+  return pinId(id) ?? undefined;
+}
+
+/** `pins-status`: which pins the page could find. */
+export function sanitizePickerPinsStatus(
+  value: unknown,
+): Array<{ id: string; found: boolean }> | null {
+  if (!value || typeof value !== "object") return null;
+  const list = (value as { pins?: unknown }).pins;
+  if (!Array.isArray(list) || list.length > PICKER_PIN_MAX) return null;
+  const out: Array<{ id: string; found: boolean }> = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") return null;
+    const id = pinId((item as { id?: unknown }).id);
+    const found = (item as { found?: unknown }).found;
+    if (!id || typeof found !== "boolean") return null;
+    out.push({ id, found });
   }
   return out;
 }

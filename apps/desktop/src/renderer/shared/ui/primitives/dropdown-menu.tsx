@@ -310,15 +310,24 @@ DropdownMenuItem.displayName = DropdownMenuPrimitive.Item.displayName;
  * left, so every option lines up whether it is on or off. */
 const DropdownMenuCheckboxItem = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.CheckboxItem>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.CheckboxItem>
->(({ className, children, checked, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.CheckboxItem> & {
+    /** `end`: a lone on/off option in a menu of actions (icon, label, then
+     *  the check at the row's end, where the other rows show nothing). */
+    indicator?: "column" | "end";
+  }
+>(({ className, children, checked, indicator = "column", ...props }, ref) => (
   <DropdownMenuPrimitive.CheckboxItem
     ref={ref}
-    className={cn(ROW, MENU_ITEM_BOX, MENU_ITEM_RADIUS, MENU_ITEM_ICON, "pl-8", className)}
+    className={cn(ROW, MENU_ITEM_BOX, MENU_ITEM_RADIUS, MENU_ITEM_ICON, indicator === "end" ? "pr-8" : "pl-8", className)}
     checked={checked}
     {...props}
   >
-    <span className="text-fg1 absolute left-2 flex size-3.5 items-center justify-center">
+    <span
+      className={cn(
+        "text-fg1 flex size-3.5 items-center justify-center",
+        indicator === "end" ? "absolute right-2" : "absolute left-2",
+      )}
+    >
       <DropdownMenuPrimitive.ItemIndicator>
         <Check className="text-fg1 size-3.5" />
       </DropdownMenuPrimitive.ItemIndicator>

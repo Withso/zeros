@@ -52,4 +52,29 @@ describe("private MCP host control", () => {
     expect(control.isCurrent(0, "cancelled")).toBe(false);
     control.close();
   });
+  it("creates and removes a Myself server, answering only refusals a person can act on", async () => {
+    const { control, sent, reply } = setup();
+    const serverId = "0b5f1c43-5a8e-4c43-9a55-61f1f0a0e7d2";
+    const save = control.saveServer({ organizationId: admission.organizationId, serverId, config: { name: "docs" }, secrets: { env: { TOKEN: "fake" } } });
+    expect(sent[0]).toMatchObject({ action: "put", organizationId: admission.organizationId, serverId, config: { name: "docs" } });
+    reply(0, { accountId: "one", id: serverId, revision: 1 });
+    await expect(save).resolves.toEqual({ id: serverId, revision: 1 });
+
+    const other = control.saveServer({ organizationId: admission.organizationId, serverId, config: {}, secrets: {} });
+    reply(1, { accountId: "one", id: admission.runtimeId, revision: 1 });
+    await expect(other).rejects.toThrow("MCP request could not complete.");
+
+    const taken = control.saveServer({ organizationId: admission.organizationId, serverId, config: {}, secrets: {} });
+    control.accept({ type: "host.mcp.response", requestId: sent[2]!.requestId, error: "MCP request could not complete.", code: "mcp_name_conflict" });
+    await expect(taken).rejects.toThrow("You already have a server with this name in Zeros.");
+    const hidden = control.saveServer({ organizationId: admission.organizationId, serverId, config: {}, secrets: {} });
+    control.accept({ type: "host.mcp.response", requestId: sent[3]!.requestId, error: "x", code: "internal_detail" });
+    await expect(hidden).rejects.toThrow("MCP request could not complete.");
+
+    const removal = control.removeServer({ organizationId: admission.organizationId, serverId, expectedRevision: 1 });
+    expect(sent[4]).toMatchObject({ action: "delete", serverId, expectedRevision: 1 });
+    reply(4, { accountId: "one", ok: true });
+    await expect(removal).resolves.toBeUndefined();
+    control.close();
+  });
 });

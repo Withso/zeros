@@ -160,7 +160,9 @@ export async function cloudAccountRequest<T>(
     }
     const error = z
       .object({ error: z.object({ code: z.string(), message: z.string(), agent: CloudAgentProviderSchema.optional().catch(undefined),
-        loginRequiredFrom: z.enum(["self", "creator"]).optional().catch(undefined) }) })
+        loginRequiredFrom: z.enum(["self", "creator"]).optional().catch(undefined),
+        /** The server's bounded, non-secret recovery context (`HttpError.details`), such as why a diff is unavailable. */
+        details: z.record(z.string(), z.unknown()).optional().catch(undefined) }) })
       .safeParse(body);
     const failure = new ControlPlaneError(
       response.status,
@@ -171,7 +173,8 @@ export async function cloudAccountRequest<T>(
       error.success ? error.data.error.agent : undefined,
       error.success ? error.data.error.loginRequiredFrom : undefined,
     );
-    Object.assign(failure, { retryAfterMs: parseRetryAfter(response.headers.get("Retry-After")) });
+    Object.assign(failure, { retryAfterMs: parseRetryAfter(response.headers.get("Retry-After")),
+      ...(error.success && error.data.error.details ? { details: error.data.error.details } : {}) });
     throw failure;
   }
   return schema.parse(body);

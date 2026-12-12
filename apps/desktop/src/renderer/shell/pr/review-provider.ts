@@ -32,6 +32,7 @@ import {
   type PrTimelineItem,
 } from "../../platform/git";
 import { getPrReviewDiff } from "../../platform/github-review";
+import { retryCloudPrReviewDiff } from "../../platform/cloud-pr-direct";
 import type { PrReviewDiff } from "@zeros/protocol/github-review";
 
 export type ForgeFamily =
@@ -86,6 +87,8 @@ export interface ReviewProvider {
   getTimeline(target: ReviewTarget): Promise<PrTimelineItem[]>;
   /** Published diff with a verified head; required before posting line comments. */
   getDiff?(target: ReviewTarget): Promise<PrReviewDiff>;
+  /** An explicit Retry: a published diff the host could not produce for this revision is read once more. */
+  retryDiff?(target: ReviewTarget): void;
   addComment(
     target: ReviewTarget,
     body: string,
@@ -142,6 +145,8 @@ const githubProvider: ReviewProvider = {
   getCommits: (target) => ghPrCommits(githubArgs(target)),
   getTimeline: (target) => ghPrReviews(githubArgs(target)),
   getDiff: (target) => getPrReviewDiff(githubArgs(target)),
+  // Only a cloud PR's diff is remembered as one GitHub could not produce; a Local read keeps nothing to forget.
+  retryDiff: (target) => retryCloudPrReviewDiff(target.workspaceId, githubPrNumber(target)),
   addComment: (target, body) =>
     ghPrComment({ ...githubArgs(target), body }),
   merge: (target, method) => {

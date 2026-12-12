@@ -45,7 +45,6 @@ vi.mock("../providers-panel", () => ({ ProvidersPanel: () => { state.localPanel(
 vi.mock("../../../shell/add-project-provider", () => ({
   useAddProject: () => ({ openProject: vi.fn(), openGithubProject: vi.fn(), quickStart: vi.fn() }),
 }));
-vi.mock("../../../shared/ui/open-settings-file-button", () => ({ OpenSettingsFileButton: () => null }));
 
 import { SettingsPage } from "../settings-page";
 import { DispatcherPage } from "../../../shell/dispatcher/dispatcher-modal";

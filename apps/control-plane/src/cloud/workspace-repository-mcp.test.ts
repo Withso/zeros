@@ -28,6 +28,23 @@ describe("MCP servers of a workspace of several repositories", () => {
     expect(log).toHaveBeenCalledWith('[cloud-v2] mcp server "database" is configured differently for withso/web; withso/api\'s is used');
   });
 
+  it("asks every repository's resolve for both run, which MCP_BOTH_RUN alone then decides", async () => {
+    const resolve = vi.fn(async () => [server("a", "x")]);
+    await resolveWorkspaceMcpServers({ resolve }, tx, workspace, "user", { repositoryId: "42" });
+    expect(resolve.mock.calls.map(call => (call as unknown[])[5])).toEqual([{ bothRun: true }, { bothRun: true }]);
+  });
+
+  it("delivers a server once when both run renamed it in one repository only", async () => {
+    const own = server("own-1", "linear"), shared = server("org-1", "linear");
+    const resolve = vi.fn(async (_org: string, _user: string, repository: string) =>
+      repository === "withso/api" ? [shared] : [own, { ...shared, name: "linear-org" }]);
+    // The first repository's "linear" keeps the name across the workspace, as before both run.
+    const servers = await resolveWorkspaceMcpServers({ resolve }, tx, workspace, "user", { repositoryId: "42" });
+    expect(servers.map(entry => [entry.id, entry.name])).toEqual([["org-1", "linear"]]);
+    expect(await workspaceMcpServerSource({ resolve }, tx, workspace, "user", { repositoryId: "42" }, "org-1"))
+      .toEqual({ repository: "withso/api", admitted: { repositoryId: "42" } });
+  });
+
   it("leaves a workspace of one repository exactly as before", async () => {
     const one = { ...workspace, projectId: undefined, folder: undefined } as CloudV2Workspace;
     const resolve = vi.fn(async () => [server("a", "x"), server("b", "x")]);

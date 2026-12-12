@@ -233,12 +233,14 @@ export class CloudExecutionContexts {
     }
   }
 
-  /** `checkedAt` (performance.now()) is when the last check this call made started; proxy.ts covers its window from it. */
-  async proxyAccess(token: string) {
+  /** `checkedAt` (performance.now()) is when the last check this call made started; proxy.ts covers its window from it.
+   * `verified` runs once the token itself is verified, before any login read or renewal. */
+  async proxyAccess(token: string, verified?: (workspaceId: string) => void) {
     let checkedAt = performance.now();
     const first = await this.tokenContext("proxy", { token });
     let { context } = first;
     if (context.kind !== "turn" || context.agent !== "codex" || !context.selection) throw actorChanged();
+    verified?.(context.workspace_id);
     const selected = () => this.deps.logins.select(context.org_id, context.user_id!, "codex", context.selection!);
     const check = async () => {
       const started = performance.now(), current = await this.cachedTokenContext("proxy", { token });
