@@ -90,7 +90,7 @@ export const CLOUD_V2_IDLE_STOP_MS = 15 * 60_000;
  * (CLOUD_INPUT_TIMEOUT_MS) ends it, five minutes inside this deadline. */
 export const CLOUD_V2_SILENT_WORKER_MS = 20 * 60_000;
 const SILENT_WORKER_BATCH = 4;
-/** A worker that answered the probe is left alone this long: it is alive, whatever its reports say. */
+/** A candidate whose probe gave no proof of absence is left alone this long. */
 const SILENT_WORKER_ANSWERED_MS = 10 * 60_000;
 /** Sweeps further apart than this (a stalled process) restart the clean-sweep clock, as a failed sweep does. */
 const SWEEP_PAUSE_MS = 3 * 60_000;
@@ -559,8 +559,12 @@ export class CloudV2Lifecycle {
   private lastLeaseScan = -Infinity;
   private lastSilentWorkerScan = -Infinity;
   private silentScan: Promise<void> | null = null;
-  /** Workspaces whose worker answered the silent-worker probe, until when they are left alone. */
+  /** Silent candidates whose probe gave no proof of absence (an answer, a timeout or an error), until when they are
+   * left alone. */
   private readonly answered = new Map<string, number>();
+  /** Where the next silent-worker scan continues (CloudV2Store.silentWorkers `after`), and the silence bound its
+   * traversal began with, so workers that go silent later wait for the next traversal instead of extending this one. */
+  private silentCursor: { after: string; before: Date } | undefined;
   /** When this process's current run of clean sweeps began: its first sweep, or the last failed or late one. */
   private cleanSince: number | null = null;
   private lastSweepAt: number | null = null;
@@ -750,7 +754,13 @@ export class CloudV2Lifecycle {
     if (!silentWorkers || !stopSilentWorker) return;
     for (const [id, until] of this.answered) if (until <= now) this.answered.delete(id);
     const before = new Date(now - CLOUD_V2_SILENT_WORKER_MS);
-    const candidates = (await silentWorkers.call(store, before, SILENT_WORKER_BATCH)).filter(candidate => !this.answered.has(candidate.id));
+    // Each scan continues past the last candidate it took, within the population silent when its traversal began; a
+    // short batch starts the next from the oldest. Every candidate is probed within a bounded number of scans however
+    // many stay inconclusive or keep arriving.
+    const bound = this.silentCursor?.before ?? before;
+    const candidates = (await silentWorkers.call(store, bound, SILENT_WORKER_BATCH, [...this.answered.keys()], this.silentCursor?.after))
+      .filter(candidate => !this.answered.has(candidate.id));
+    this.silentCursor = candidates.length < SILENT_WORKER_BATCH ? undefined : { after: candidates.at(-1)!.cursor, before: bound };
     await Promise.all(candidates.map(async candidate => {
       if (!await absent(candidate.id).catch(() => false)) {
         if (this.answered.size < 1024) this.answered.set(candidate.id, now + SILENT_WORKER_ANSWERED_MS);

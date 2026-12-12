@@ -9,6 +9,7 @@ import { z } from "zod";
 import { openZerosDb } from "./index";
 import { isSecretEnvName } from "../settings/env-names";
 import { SECRET_VALUE_MARKER } from "../settings/store";
+import { mcpReferenceOnlyNames } from "../agents/gateway/resource-headers";
 
 export type McpTransport = "stdio" | "http" | "sse";
 export type McpServerAuth = "none" | "oauth" | "header";
@@ -159,7 +160,9 @@ export function assertNoMcpSecretValues(server: Pick<Editable, "env" | "headers"
     for (const [key, value] of Object.entries(values ?? {})) {
       if (typeof value !== "string") throw new McpStoreError("INVALID", `MCP ${kind} ${key} must be text`);
       if (value === SECRET_VALUE_MARKER) continue;
-      if (isSecretEnvName(key) || sealedNames.has(key.toLowerCase()))
+      if (sealedNames.has(key.toLowerCase())) throw new McpStoreError("SECRET_VALUE", `MCP ${kind} ${key} looks secret; its value belongs in the vault`);
+      // Only references to variables (`Bearer ${GITHUB_TOKEN}`): no value to keep out of the database.
+      if (isSecretEnvName(key) && !mcpReferenceOnlyNames(value))
         throw new McpStoreError("SECRET_VALUE", `MCP ${kind} ${key} looks secret; its value belongs in the vault`);
     }
   };

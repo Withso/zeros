@@ -126,4 +126,39 @@ describe("main private MCP control courier", () => {
       expect(refused.output[0]).toHaveProperty("error");
     }
   });
+
+  it("creates a Myself server with its secret values and answers only its id and revision", async () => {
+    const admit = vi.fn(async () => {}), f = fixture(admit);
+    const config = { name: "fixture", transport: "http", url: "https://mcp.example.test/mcp", oauth_client_mode: "metadata", auth: "oauth" };
+    const value = { type: "mcp.request", requestId: randomUUID(), action: "put", organizationId, serverId, config, secrets: { headers: { "X-Key": "fixture-mcp-secret" } } };
+    f.fetcher.mockResolvedValue(Response.json({ extension: { id: serverId, revision: 1, config, secrets: { env: [], headers: ["X-Key"], oauthClientSecret: false } } }));
+    await f.client.receive(value);
+    expect(admit).not.toHaveBeenCalled();
+    expect(f.fetcher).toHaveBeenCalledWith(`https://api.example.test/v1/organizations/${organizationId}/extensions/${serverId}`, expect.objectContaining({
+      method: "PUT", redirect: "error", headers: expect.objectContaining({ authorization: "Bearer fixture-zeros-bearer" }),
+    }));
+    expect(JSON.parse(String(f.fetcher.mock.calls[0]?.[1]?.body))).toEqual({
+      kind: "mcp", owner: "user", repository: null, expectedRevision: null,
+      config: { ...config, oauth_client_id: "https://api.example.test/.well-known/mcp-client.json" }, secrets: { headers: { "X-Key": "fixture-mcp-secret" } },
+    });
+    expect(f.output).toEqual([{ type: "host.mcp.response", requestId: value.requestId, data: { accountId: session.accountId, id: serverId, revision: 1 } }]);
+    expect(JSON.stringify(f.output)).not.toMatch(/fixture-mcp-secret|fixture-zeros-bearer/);
+  });
+
+  it("names a name conflict, hides every other refusal, and removes by revision", async () => {
+    const f = fixture();
+    const put = () => ({ type: "mcp.request", requestId: randomUUID(), action: "put", organizationId, serverId, config: { name: "x" }, secrets: {} });
+    f.fetcher.mockResolvedValueOnce(Response.json({ error: { code: "mcp_name_conflict", message: "fixture-detail" } }, { status: 409 }));
+    await f.client.receive(put());
+    expect(f.output[0]).toMatchObject({ error: "MCP request could not complete.", code: "mcp_name_conflict" });
+    f.fetcher.mockResolvedValueOnce(Response.json({ error: { code: "internal", message: "fixture-detail" } }, { status: 500 }));
+    await f.client.receive(put());
+    expect(f.output[1]).not.toHaveProperty("code");
+    expect(JSON.stringify(f.output)).not.toContain("fixture-detail");
+    f.fetcher.mockResolvedValueOnce(Response.json({ ok: true }));
+    const removal = { type: "mcp.request", requestId: randomUUID(), action: "delete", organizationId, serverId, expectedRevision: 2 };
+    await f.client.receive(removal);
+    expect(f.fetcher.mock.calls[2]?.[1]).toMatchObject({ method: "DELETE", body: JSON.stringify({ expectedRevision: 2 }) });
+    expect(f.output[2]).toEqual({ type: "host.mcp.response", requestId: removal.requestId, data: { accountId: session.accountId, ok: true } });
+  });
 });

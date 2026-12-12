@@ -22,6 +22,9 @@ const fixture = vi.hoisted(() => {
     resolveComposed: vi.fn(),
     workspaceOp: vi.fn(),
     auth: { status: "unauthenticated", startBrowserSignIn: vi.fn(async () => ({ ok: true })) },
+    inLocalStore: false,
+    toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
+    settingsRead: vi.fn(async () => ({ layer: "user", path: "/settings.toml", doc: {}, exists: true })),
   };
 });
 vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => fixture.bridge, useBridgeStatus: () => "connected" }));
@@ -30,10 +33,15 @@ vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
   bridgeMcpGatewayStatus: async () => ({ running: true, error: null, servers: [] }),
   bridgeMcpResolveComposed: fixture.resolveComposed,
   workspaceOp: fixture.workspaceOp,
+  bridgeSettingsRead: fixture.settingsRead,
+}));
+vi.mock("../../../shared/ui/primitives/elements", async (original) => ({
+  ...await original<object>(),
+  toast: fixture.toast,
 }));
 vi.mock("../../settings/use-settings", async (original) => ({
   ...await original<typeof import("../../settings/use-settings")>(),
-  useSettingsLayer: () => ({ layer: { doc: fixture.doc }, loading: false, error: null }),
+  useSettingsLayer: () => ({ layer: { doc: fixture.doc, ...(fixture.inLocalStore ? { mcpServersInLocalStore: true } : {}) }, loading: false, error: null }),
 }));
 vi.mock("../customize-extensions", () => ({ CustomizeExtensionsSection: () => null }));
 vi.mock("../../auth/use-auth", () => ({ useAuth: () => fixture.auth }));
@@ -77,6 +85,9 @@ beforeEach(() => {
   fixture.composed = new Map([["local:sidecar", inherited("https://a.example/mcp")], ["cloud", inherited("https://b.example/mcp")]]);
   fixture.resolveComposed.mockReset();
   fixture.workspaceOp.mockReset();
+  fixture.inLocalStore = false;
+  fixture.toast.mockReset(); fixture.toast.success.mockReset(); fixture.toast.error.mockReset();
+  fixture.settingsRead.mockClear();
   mcpConnectionCache.clear();
   fixture.resolveComposed.mockImplementation(async (bridge: typeof fixture.bridge) => {
     const rows = fixture.composed.get(bridge.executionIdentity.kind === "local" ? "local:sidecar" : "cloud");
@@ -144,6 +155,47 @@ describe("the Customize redesign", () => {
     expect(tile("shared")).toBe("S");
     await switchOwner({ kind: "local" });
     expect(image("docs")).toBe(logo);
+  });
+
+  it("removes a This computer server at once and offers Undo when the local store keeps it", async () => {
+    fixture.inLocalStore = true;
+    fixture.doc = { mcp: { servers: [{ credential_id: "docs-id", name: "docs", transport: "http", url: "https://docs.example/mcp" }] } };
+    fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string) =>
+      op === "mcp.deleteServer" ? { path: "/settings.toml", doc: { mcp: { servers: [] } }, removedId: "docs-id" } : {});
+    await render();
+    await act(async () => rowButton("docs")!.click());
+    const removeButton = [...dialog()!.querySelectorAll("button")].find((node) => node.textContent === "Remove")!;
+    await act(async () => removeButton.click());
+    await flush();
+    expect(fixture.workspaceOp).toHaveBeenCalledWith(fixture.bridge, "mcp.deleteServer", expect.objectContaining({ layer: "user" }));
+    expect(fixture.toast).toHaveBeenCalledWith("Removed docs", expect.objectContaining({ duration: 6000, action: expect.objectContaining({ label: "Undo" }) }));
+    const [, options] = fixture.toast.mock.calls[0] as [string, { action: { onClick: () => void } }];
+    await act(async () => options.action.onClick());
+    await flush();
+    expect(fixture.workspaceOp).toHaveBeenCalledWith(fixture.bridge, "mcp.restoreServer", { id: "docs-id" });
+    expect(fixture.settingsRead).toHaveBeenCalledWith(fixture.bridge, "user", undefined);
+  });
+
+  it("removes without Undo when the settings file still holds This computer's servers", async () => {
+    fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string) =>
+      op === "mcp.deleteServer" ? { path: "/settings.toml", doc: { mcp: { servers: [] } } } : {});
+    await render();
+    await act(async () => rowButton("docs")!.click());
+    expect([...dialog()!.querySelectorAll("h3")].map((node) => node.textContent)).not.toContain("Storage");
+    await act(async () => [...dialog()!.querySelectorAll("button")].find((node) => node.textContent === "Remove")!.click());
+    await flush();
+    expect(fixture.toast).not.toHaveBeenCalled();
+    expect(fixture.toast.success).toHaveBeenCalledWith("MCP server removed");
+  });
+
+  it("shows This computer only, locked until signed in to Zeros", async () => {
+    fixture.inLocalStore = true;
+    await render();
+    await act(async () => rowButton("docs")!.click());
+    const storage = [...dialog()!.querySelectorAll("section")].find((node) => node.querySelector("h3")?.textContent === "Storage")!;
+    expect(storage.querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(true);
+    expect(storage.querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(true);
+    expect(storage.textContent).toContain("Sign in to Zeros to store it there.");
   });
 
   it("shows a failed inherited read instead of swallowing it", async () => {

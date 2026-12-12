@@ -280,6 +280,26 @@ describe("WorkspaceService settings ops", () => {
     }
   });
 
+  it("orders personal preference answers so a window can drop one older than another window applied", async () => {
+    type Revision = { boot: string; seq: number };
+    const before = (await svc.handle("settings.read", { layer: "user" })) as { revision: Revision };
+    const written = (await svc.handle("settings.syncPreferences", {
+      legacy: {},
+      changes: { follow_up_behavior: "steer" },
+    })) as { preferences: Record<string, unknown>; revision: Revision };
+    expect(written.preferences.follow_up_behavior).toBe("steer");
+    expect(written.revision.boot).toBe(before.revision.boot);
+    expect(written.revision.seq).toBeGreaterThan(before.revision.seq);
+    const after = (await svc.handle("settings.read", { layer: "user" })) as {
+      doc: { preferences?: Record<string, unknown> };
+      revision: Revision;
+    };
+    expect(after.doc.preferences?.follow_up_behavior).toBe("steer");
+    expect(after.revision).toEqual(written.revision);
+    const remote = (await svc.handle("settings.read", { layer: "user" }, { remote: true })) as { revision?: Revision };
+    expect(remote.revision).toBeUndefined();
+  });
+
   it("masks secret-shaped env values for remote reads only; write of the mask is refused", async () => {
     await svc.handle("settings.write", {
       layer: "user",
