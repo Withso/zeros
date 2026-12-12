@@ -59,7 +59,9 @@ const ANNOTATION_LEVELS = ["failure", "warning", "notice"];
 /** Why a check run failed, from its annotations (where GitHub Actions puts a job's failure): failures first, then
  * warnings and notices, each message once as plain text on its own line; undefined when none has text. */
 export function checkRunAnnotationsReason(
-  annotations: ReadonlyArray<{ annotation_level?: string | null; title?: string | null; message?: string | null }>,
+  annotations: ReadonlyArray<{
+    annotation_level?: string | null | undefined; title?: string | null | undefined; message?: string | null | undefined;
+  }>,
 ): string | undefined {
   const rank = (level: string | null | undefined) => {
     const index = ANNOTATION_LEVELS.indexOf(level ?? "");
