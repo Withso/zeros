@@ -127,6 +127,54 @@ struct AccountStreamTests {
         #expect(try sent(resync).map { $0["type"] } == [.string("subscribe")])
     }
 
+    /// Mirrors the Mac's `accountStreamProvesHistory`: only an open, live stream whose last complete answer granted history
+    /// proves a workspace. Everything else either waits for that answer or proves nothing.
+    @Test func coverageIsProvenOnlyByALiveCompleteAnswerThatGrantsHistory() throws {
+        var follower = AccountStreamFollower()
+        #expect(follower.coverage(of: one) == .unproven)
+        _ = follower.follow([AccountStreamTarget(organizationId: org, workspaceId: one),
+                             AccountStreamTarget(organizationId: org, workspaceId: two)], now: start)
+        #expect(follower.coverage(of: one) == .pending)
+        _ = follower.receive(try frame(#"{"type":"ready","state":"live","features":["live-v1"]}"#), now: start)
+        #expect(follower.coverage(of: one.uppercased()) == .pending)
+        _ = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s1","more":true,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":true,
+             "receipts":true,"chats":[{"chatId":"a","revision":4,"queueRevision":2}]}]}
+            """#), now: start)
+        #expect(follower.coverage(of: one) == .pending)
+        _ = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s1","more":false,"refused":[],"workspaces":[{"workspaceId":"\#(two)","history":true,
+             "receipts":true,"chats":null}]}
+            """#), now: start)
+        #expect(follower.coverage(of: one.uppercased()) == .proven)
+        // More chats than the answer could name: no baseline for any of them.
+        #expect(follower.coverage(of: two) == .unproven)
+        #expect(follower.coverage(of: "88888888-8888-4888-8888-888888888888") == .unproven)
+
+        _ = follower.receive(try frame(#"{"type":"state","state":"paused"}"#), now: start)
+        #expect(follower.coverage(of: one) == .unproven)
+        _ = follower.receive(try frame(#"{"type":"state","state":"resync"}"#), now: start.addingTimeInterval(1))
+        #expect(follower.coverage(of: one) == .pending)
+        _ = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s2","more":false,"refused":["\#(two)"],"workspaces":[{"workspaceId":"\#(one)",
+             "history":false,"receipts":true,"chats":[]}]}
+            """#), now: start)
+        // Admitted without a history grant, or refused (not admitted now, or over the stream's limit): nothing proven.
+        #expect(follower.coverage(of: one) == .unproven)
+        #expect(follower.coverage(of: two) == .unproven)
+
+        _ = follower.receive(try frame(#"{"type":"state","state":"resync"}"#), now: start.addingTimeInterval(2))
+        _ = follower.receive(try frame(#"""
+            {"type":"subscribed","id":"s3","more":false,"refused":[],"workspaces":[{"workspaceId":"\#(one)","history":true,
+             "receipts":false,"chats":[]}]}
+            """#), now: start)
+        #expect(follower.coverage(of: one) == .proven)
+        _ = follower.receive(try frame(#"{"type":"removed","workspaceId":"\#(one)"}"#), now: start)
+        #expect(follower.coverage(of: one) == .unproven)
+        follower.opened()
+        #expect(follower.coverage(of: one) == .pending)
+    }
+
     @Test func followChangesAreSpacedAndBatchedWithinTheRequestBudget() throws {
         var (follower, _) = try readyFollower()
         let many = (0..<600).map { AccountStreamTarget(organizationId: org, workspaceId: String(format: "00000000-0000-4000-8000-%012d", $0)) }
