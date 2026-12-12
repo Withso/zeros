@@ -7,7 +7,7 @@ import * as wire from "../../../platform/bridge/cloud-runtime-wire";
 import { readParkedCloudPlan } from "../cloud-plan-review";
 import { externalUrlsForQuestionResponse } from "../question-external-actions";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
-import { isRemoteSession } from "../remote-session";
+import { remoteGuardGlobals } from "./remote-guard-harness";
 
 // Run the production callbacks with transport/telemetry replaced. In particular,
 // do not manufacture a reply shape that the composer never actually sends.
@@ -36,13 +36,14 @@ function harness(cloud = true, receipts = true) {
   const shellOpenUrl = vi.fn(async () => {});
   const trackAgentQuestionAnswered = vi.fn();
   const store = { sessions: { [chatId]: slot }, patchSession: (_id: string, patch: object) => Object.assign(slot, patch), settlePendingPermission: vi.fn(), stampQuestionAnswer: vi.fn() };
-  const context: Record<string, unknown> = { ...wire, isCloudWorkspace, isRemoteSession, notifyRemoteUnavailable: (id: string) => error(wire.REMOTE_UNAVAILABLE_MESSAGE, { id }), CLOUD_ANSWER_RECEIPTS_FEATURE,
+  const context: Record<string, unknown> = { ...wire, isCloudWorkspace, CLOUD_ANSWER_RECEIPTS_FEATURE,
     bridge: { send, request: requestAnswer, supportsEngineCapability: (feature: string, cwd: string) =>
       receipts && feature === CLOUD_ANSWER_RECEIPTS_FEATURE && cwd === cloudWorkspaceKey(target) }, getStore: () => store,
     cloudCatalogGeneration: () => 1, cloudAnswersRef: { current: new Set() }, readParkedCloudPlan,
     Date, setTimeout, clearTimeout, ANSWER_ACK_TIMEOUT_MS: 10_000, answerAcksRef: { current: new Map() }, retriedAnswersRef: { current: new Set() },
     promptActivityRef: { current: new Map() }, trackAgentPermissionDecided: vi.fn(), trackAgentQuestionAnswered, externalUrlsForQuestionResponse, shellOpenUrl,
     toast: { error, warning: vi.fn() }, cancel, sendPromptRef: { current: prompt }, questionFallbackPrompt: () => "answer", buildQuestionStamp: () => ({}) };
+  Object.assign(context, remoteGuardGlobals(context, (id: string) => error(wire.REMOTE_UNAVAILABLE_MESSAGE, { id })));
   for (const [name, callback] of Object.entries(callbacks)) vm.runInNewContext(ts.transpileModule(`globalThis.${name} = ${callback}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
   return { store, slot, send, requestAnswer, error, cancel, prompt, trackAgentQuestionAnswered, shellOpenUrl,
     permission: context.respondToPermission as (id: string, answer: unknown, onAccepted?: () => void) => void,

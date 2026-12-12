@@ -56,6 +56,7 @@ import type { ComposerDraft, EditDraftStash, WorkspaceState } from "./store";
 import { liveChatDraftEntries } from "../features/agent/composer-live-drafts";
 import { liveEditDraftEntries } from "../features/agent/edit-live-drafts";
 import { composerDraftHasPayload } from "./composer-draft-payload";
+import { isRemoteChatRow, isRemoteDestinationValue } from "./remote-destination";
 
 const STORAGE_KEY = "zeros:composer-drafts:v1";
 const DEBOUNCE_MS = 500;
@@ -156,6 +157,22 @@ export function recoverPendingAutoSend(
   return armed;
 }
 
+/** Drafts and parked first turns of a remote host's chat stay in memory: they
+ *  are never written to or restored from this Mac's storage. Edit keys are
+ *  `${chatId}:${messageId}`. */
+function withoutRemoteDrafts(snapshot: PersistedDrafts, remoteChatIds: ReadonlySet<string> = new Set()): PersistedDrafts {
+  const remoteChat = (id: string) => isRemoteDestinationValue(id) || remoteChatIds.has(id);
+  const remoteEdit = (key: string) =>
+    [...remoteChatIds].some((id) => key.startsWith(`${id}:`)) || isRemoteDestinationValue(key);
+  const keep = <T>(record: Record<string, T>, remote: (key: string) => boolean): Record<string, T> =>
+    record && Object.fromEntries(Object.entries(record).filter(([key]) => !remote(key)));
+  return {
+    chats: keep(snapshot.chats, remoteChat),
+    edits: keep(snapshot.edits, remoteEdit),
+    autoSend: keep(snapshot.autoSend, remoteChat),
+  };
+}
+
 // ── Read / write ─────────────────────────────────────────
 
 /** Synchronous read. Returns a fully-shaped object — never throws,
@@ -168,12 +185,12 @@ export function loadPersistedDrafts(): PersistedDrafts {
     if (!parsed || typeof parsed !== "object") {
       return { chats: {}, edits: {}, autoSend: {} };
     }
-    return {
+    return withoutRemoteDrafts({
       chats: parseChatsRecord(parsed.chats),
       edits: parseEditsRecord(parsed.edits),
       // Absent in documents written before parked first turns were durable.
       autoSend: parseAutoSendRecord(parsed.autoSend),
-    };
+    });
   } catch {
     return { chats: {}, edits: {}, autoSend: {} };
   }
@@ -310,9 +327,10 @@ function snapshotOf(state: WorkspaceState): PersistedDrafts {
     if (draft) edits[key] = draft;
     else delete edits[key];
   }
-  return {
+  const remoteChatIds = new Set((state.chats ?? []).filter(isRemoteChatRow).map((chat) => chat.id));
+  return withoutRemoteDrafts({
     chats,
     edits,
     autoSend: state.pendingAutoSend,
-  };
+  }, remoteChatIds);
 }

@@ -11,6 +11,8 @@ import type {
 import type { PtyExitReason, PtyWriteMessage } from "@zeros/protocol/messages";
 import { isCloudWorkspace } from "./cloud-workspace-key";
 import { directPtyCreate, directPtySend, forgetRelayPty, subscribeDirectPtyData, subscribeDirectPtyExit } from "./direct-terminals";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { refuseRemoteValues } from "./cloud-runtime-wire";
 
 interface PtyCreatedLike {
   type: "PTY_CREATED";
@@ -62,6 +64,7 @@ export async function bridgePtyCreate(
   },
   timeoutMs = 10_000,
 ): Promise<PtySessionInfo | null> {
+  if (isRemoteDestinationValue(args.cwd) || isRemoteDestinationValue(args.sessionId)) return null;
   try {
     const direct = isCloudWorkspace(args.cwd) ? await directPtyCreate(bridge, args, timeoutMs) : "relay";
     const resp = direct !== "relay" ? direct as unknown as PtyCreatedLike | null : (await bridge.request(
@@ -113,6 +116,7 @@ export function bridgePtyWrite(
     data: args.data,
     ...(args.inputSource === undefined ? {} : { inputSource: args.inputSource }),
   };
+  refuseRemoteValues(args.sessionId);
   if (!directPtySend(message)) bridge.send(message);
 }
 
@@ -121,6 +125,7 @@ export function bridgePtyResize(
   args: { sessionId: string; cols: number; rows: number },
 ): void {
   const message = { type: "PTY_RESIZE" as const, sessionId: args.sessionId, cols: args.cols, rows: args.rows };
+  refuseRemoteValues(args.sessionId);
   if (!directPtySend(message)) bridge.send(message as Partial<BridgeMessage> & { type: string });
 }
 
@@ -129,6 +134,7 @@ export function bridgePtyKill(
   args: { sessionId: string },
 ): void {
   const message = { type: "PTY_KILL" as const, sessionId: args.sessionId };
+  refuseRemoteValues(args.sessionId);
   if (directPtySend(message)) return;
   forgetRelayPty(args.sessionId);
   bridge.send(message as Partial<BridgeMessage> & { type: string });

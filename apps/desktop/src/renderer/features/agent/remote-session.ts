@@ -1,8 +1,42 @@
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { REMOTE_UNAVAILABLE_MESSAGE } from "../../platform/bridge/cloud-runtime-wire";
+import { isRemoteChatRow } from "../../state/remote-destination";
+import { useWorkspaceStore } from "../../state/workspace-store";
 
-/** A session owned by another machine. No host adapter exists yet, so its
- * Stop, permission and question actions end at the session boundary: none may
- * reach the Local engine through an envelope that carries only execution ids. */
-export function isRemoteSession(chatId: string | undefined, cwd: string | null | undefined): boolean {
-  return isRemoteDestinationValue(chatId) || isRemoteDestinationValue(cwd);
+/** A session owned by another machine. No host adapter exists yet, so every
+ * agent action (prompt, mode, model, compaction, Stop, configuration, steering,
+ * close, initialization, resume, permission and question replies) ends at the
+ * session boundary: none may reach the Local engine, Local credential
+ * preparation or the Local queue journal through an envelope that carries only
+ * execution ids.
+ *
+ * Ownership is read from both sides: the session itself (its chat id and cwd)
+ * and the stored chat row (id, folder, source, parent, root). A remote folder
+ * behind an ordinary execution id is still remote. */
+export function isRemoteSession(chatId: string | undefined, ...cwds: Array<string | null | undefined>): boolean {
+  if (isRemoteDestinationValue(chatId) || cwds.some(isRemoteDestinationValue)) return true;
+  if (!chatId) return false;
+  const row = useWorkspaceStore.getState().chats.find((chat) => chat.id === chatId);
+  return row ? isRemoteChatRow(row) : false;
+}
+
+/** The one refusal surface for remote sessions, keyed per chat so repeated
+ * attempts collapse into a single toast. */
+export function notifyRemoteUnavailable(chatId: string): void {
+  toast.error(REMOTE_UNAVAILABLE_MESSAGE, { id: `remote-unavailable-${chatId}` });
+}
+
+/** The shared guard every agent action runs first, before any bridge
+ * dispatch, credential lookup, provider initialization, queue journal write or
+ * optimistic session change. Pass every cwd the action could run in (the
+ * caller's explicit cwd, the session's, the resolved spawn cwd). Returns true
+ * when the action must stop here; the refusal has already been surfaced. */
+export function refuseRemoteSession(
+  chatId: string | undefined,
+  ...cwds: Array<string | null | undefined>
+): boolean {
+  if (!isRemoteSession(chatId, ...cwds)) return false;
+  if (chatId) notifyRemoteUnavailable(chatId);
+  return true;
 }

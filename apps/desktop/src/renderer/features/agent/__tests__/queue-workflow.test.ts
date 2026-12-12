@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getFollowUpBehavior, setFollowUpBehavior } from "../../settings/follow-up-behavior";
 import { QUEUE_PAUSE_REASONS, queuedMessagesInSendOrder, SendQueue } from "../send-queue";
 import { composerSubmitState, providerFollowUpPolicy } from "../composer-submit-action";
@@ -10,7 +10,6 @@ import { withoutQueueSkillMetadata } from "../composer-editor/segments";
 import { CloudSendPreparation } from "../cloud-send-preparation";
 import * as lifecycle from "../session-reload-lifecycle";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
-import { isRemoteSession } from "../remote-session";
 import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog } from "../../../state/cloud-workspace-catalog";
 import { backgroundBlocksPrompt, hasBackgroundAgentWork } from "../background-task-state";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
@@ -19,6 +18,9 @@ import { definitiveCloudStopFailure } from "../cloud-turn-presentation";
 import { restoreDeferredLocalPrompt, takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
 import type { LocalQueueJournal } from "../local-queue-journal";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { remoteGuardGlobals } from "./remote-guard-harness";
+import { useWorkspaceStore } from "../../../state/workspace-store";
+import type { ChatThread } from "../../../state/store";
 // Loaded lazily so this suite still runs (and fails on its assertions) on a
 // tree without the journal, which is how its zstack replay proves the bug.
 const journalModule = await import("../local-queue-journal").catch(() => undefined);
@@ -146,8 +148,6 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     restoreDeferredLocalPrompt,
     definitiveCloudStopFailure,
     isCloudWorkspace,
-    isRemoteSession,
-    notifyRemoteUnavailable: () => {},
     parseCloudWorkspaceKey,
     cloudComputerV2: false,
     cloudCatalogGeneration: () => "account",
@@ -234,6 +234,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
       message: object,
     ) => [...list.filter((m) => m.id !== id), message],
   };
+  Object.assign(context, remoteGuardGlobals(context));
   vm.runInNewContext(code, context);
   context.steerQueuedRef.current = context.actions.steerQueued;
   const finish = async () => {
@@ -1374,5 +1375,81 @@ describe("queue pause reasons", () => {
     expect(patch).not.toHaveBeenCalled();
     h.actions.pauseQueue("chat", "send-failed");
     expect(patch).toHaveBeenCalledExactlyOnceWith("chat", { queuePaused: true, queuePauseReason: "send-failed" });
+  });
+});
+
+describe("remote conversations never use the Local queue or journal", () => {
+  const REMOTE = "remote://44444444-4444-4444-8444-444444444444/55555555-5555-4555-8555-555555555555";
+  const row = (patch: Partial<ChatThread>): ChatThread => ({ id: "chat", folder: "/repo", agentId: "claude", agentName: "Claude",
+    model: null, effort: "medium", permissionMode: "auto", title: "Fixture chat", createdAt: 1, updatedAt: 1, ...patch });
+  // Session ownership (an ordinary execution id behind a remote cwd) and
+  // stored chat ownership (the row names a remote host) are both remote.
+  const owners: Array<[string, (h: ReturnType<typeof setup>) => void]> = [
+    ["a remote session cwd", h => { h.store.sessions.chat.cwd = REMOTE; }],
+    ["a remote stored folder", () => { useWorkspaceStore.setState({ chats: [row({ folder: REMOTE })] }); }],
+    ["a remote stored parent", () => { useWorkspaceStore.setState({ chats: [row({ parentChatId: `${REMOTE}/parent` })] }); }],
+  ];
+  const originalChats = useWorkspaceStore.getState().chats;
+  // The workspace store schedules draft persistence on a renderer timer.
+  beforeEach(() => { vi.stubGlobal("window", globalThis); });
+  afterEach(() => { useWorkspaceStore.setState({ chats: originalChats }); vi.unstubAllGlobals(); });
+  const spyJournal = () => {
+    const journal = createMemoryLocalQueueJournal();
+    return Object.assign(journal, { write: vi.fn(journal.write.bind(journal)), read: vi.fn(journal.read.bind(journal)) });
+  };
+
+  it.each(owners)("refuses an AGENT_PROMPT send for %s before queueing, journaling or the optimistic bubble", async (_label, own) => {
+    const journal = spyJournal(), h = setup("claude", "ready", journal), notify = vi.fn();
+    h.context.notifyRemoteUnavailable = notify;
+    h.context.localQueueReadRef.current.add("chat");
+    own(h);
+    const messages = h.store.sessions.chat.messages, queued = h.queue.get("chat");
+    await expect(h.actions.sendPrompt("chat", "Remote prompt")).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+    await Promise.resolve();
+    expect(notify).toHaveBeenCalledExactlyOnceWith("chat");
+    expect(h.sent).toEqual([]);
+    expect(h.requests).toEqual([]);
+    expect(h.context.bridge.send).not.toHaveBeenCalled();
+    expect(h.queue.get("chat")).toBe(queued);
+    expect(h.store.sessions.chat.messages).toBe(messages);
+    expect(h.store.setPendingLocalTurn).not.toHaveBeenCalled();
+    expect(journal.write).not.toHaveBeenCalled();
+  });
+
+  it.each(owners)("never reads or writes the Local journal for %s", async (_label, own) => {
+    const journal = spyJournal(), h = setup("claude", "ready", journal);
+    own(h);
+    h.context.localQueueReadRef.current.add("chat");
+    h.actions.saveLocalQueue("chat");
+    h.context.localQueueReadRef.current.delete("chat");
+    h.store.sessions.chat.transcriptState = "resident";
+    await h.actions.restoreLocalQueue("chat");
+    h.actions.discardLocalQueue("chat");
+    await Promise.resolve();
+    expect(journal.write).not.toHaveBeenCalled();
+    expect(journal.read).not.toHaveBeenCalled();
+  });
+
+  it.each(owners)("neither steers nor flushes queued content for %s", async (_label, own) => {
+    const h = setup("claude", "ready"), notify = vi.fn();
+    h.context.notifyRemoteUnavailable = notify;
+    own(h);
+    expect(await h.actions.steerQueued("chat", "B", true)).toBe(false);
+    h.actions.drainNextQueued("chat");
+    await Promise.resolve();
+    expect(h.sent).toEqual([]);
+    expect(h.dispatches).toEqual([]);
+    expect(h.requests).toEqual([]);
+    expect(h.context.bridge.send).not.toHaveBeenCalled();
+    expect(h.queue.isSending("chat", "B")).toBe(false);
+    expect(notify).toHaveBeenCalledWith("chat");
+  });
+
+  it("still journals the same queue for a Local session (control)", async () => {
+    const journal = spyJournal(), h = setup("claude", "ready", journal);
+    h.context.localQueueReadRef.current.add("chat");
+    useWorkspaceStore.setState({ chats: [row({})] });
+    h.actions.saveLocalQueue("chat");
+    await vi.waitFor(() => expect(journal.write).toHaveBeenCalledOnce());
   });
 });

@@ -1,6 +1,6 @@
 import type { ChatSnapshotWire } from "../platform/bridge/workspace-bridge";
 import type { CloudWorkspaceTarget } from "../platform/bridge/cloud-workspace-key";
-import { isRemoteDestinationValue } from "./remote-destination";
+import { isRemoteChatRow } from "./remote-destination";
 import { canMirrorChat, chatsAheadOfEngine, persistedChatDiff, reconcileChatSnapshot, type ReconciledChatSnapshot } from "./chat-reconciliation";
 import { rowToThread } from "./chat-row-wire";
 import type { ChatSyncMetrics } from "./chat-sync-metrics";
@@ -101,9 +101,13 @@ export class ChatEngineMirror {
 
   /** A chat left the renderer's list. A tombstone-driven removal is already
    *  durable; echoing the delete would mint a new revision and notify every
-   *  other client again. */
-  removed(id: string): void {
-    if (!this.deleted.has(id) && !isRemoteDestinationValue(id)) void this.io.deleteChat(id).catch(() => {});
+   *  other client again. `prior` is the row as the renderer last held it: a
+   *  remote host owns its chats, so a row it owns (by id or by folder, here or
+   *  in the engine's copy) never becomes a Local delete. */
+  removed(prior: ChatThread): void {
+    const { id } = prior;
+    const remote = isRemoteChatRow(prior) || isRemoteChatRow(this.rows.get(id) ?? {});
+    if (!this.deleted.has(id) && !remote) void this.io.deleteChat(id).catch(() => {});
     this.rows.delete(id);
   }
 

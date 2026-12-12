@@ -5,6 +5,7 @@ import { cloudAccountRequest } from "./cloud-workspaces";
 import { sharingFor } from "./team-sharing-registry";
 import { localCommandDevice } from "./local-commands";
 import type { CloudWorkspaceTarget } from "./bridge/cloud-workspace-key";
+import { refuseRemoteValues } from "./bridge/cloud-runtime-wire";
 
 export const CloudV2PromptPageReplySchema = z.object({ epoch: CloudV2PromptCounterSchema,
   items: z.array(CloudV2PromptStatusSchema).max(100), nextAfter: CloudV2PromptCounterSchema.nullable(),
@@ -12,6 +13,9 @@ export const CloudV2PromptPageReplySchema = z.object({ epoch: CloudV2PromptCount
   queueRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional() });
 
 export function cloudPromptApi(target: CloudWorkspaceTarget, chatId: string) {
+  // A prompt from this Mac makes it the chat's local-command target; a remote
+  // identity must never claim that authority.
+  refuseRemoteValues(target.workspaceId, chatId);
   const path = `/v1/cloud-v2/workspaces/${z.string().uuid().parse(target.workspaceId)}/prompts`;
   CloudV2PromptIdSchema.parse(chatId);
   const check = (receipt: CloudV2PromptReceipt) => {

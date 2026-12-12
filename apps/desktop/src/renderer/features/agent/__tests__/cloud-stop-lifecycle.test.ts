@@ -4,7 +4,6 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cloudScopedId, parseCloudScopedId, parseCloudWorkspaceKey, isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
-import { isRemoteSession } from "../remote-session";
 import { backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "../background-task-state";
 import * as lifecycle from "../session-reload-lifecycle";
 import { closeActivityForSession, closeRouteForSession } from "../session-close-lifecycle";
@@ -17,6 +16,7 @@ import { cloudPromptHasLegacyActivity } from "../cloud-prompt-presentation";
 import { canSwitchPristineChat } from "../pristine-chat";
 import { agentActivity } from "../agent-activity";
 import { cloudPresentationRunning, definitiveCloudStopFailure } from "../cloud-turn-presentation";
+import { remoteGuardGlobals } from "./remote-guard-harness";
 
 const CHAT = "11111111-1111-4111-8111-111111111111";
 const CLOUD = "cloud://22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333";
@@ -113,7 +113,7 @@ function harness(cwd = CLOUD, chat = CHAT) {
   const context = vm.createContext({
     cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}),
     listAgents: vi.fn(),
-    ...lifecycle, cloudPromptHasLegacyActivity, definitiveCloudStopFailure, isCloudWorkspace, isRemoteSession, notifyRemoteUnavailable: () => {}, parseCloudScopedId, parseCloudWorkspaceKey, cloudScopedId, hasBackgroundAgentWork, loadedBackgroundTaskState, agentSessionHasActiveWork,
+    ...lifecycle, cloudPromptHasLegacyActivity, definitiveCloudStopFailure, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey, cloudScopedId, hasBackgroundAgentWork, loadedBackgroundTaskState, agentSessionHasActiveWork,
     WorkspaceRuntimeClient: RecoveryBridge, lastUserPrompt, classifyRpcError, Error,
     reconcileChatMessagesRef: { current: reconcile },
     closeActivityForSession, closeRouteForSession, invalidateTranscriptRequest, canSwitchPristineChat, BLANK,
@@ -138,6 +138,7 @@ function harness(cwd = CLOUD, chat = CHAT) {
     pauseQueue: (_chatId: string, reason: string) => useSessionsStore.getState().patchSession(chat, { queuePaused: true, queuePauseReason: reason as "stop" }),
     evictUnretainedTranscripts: vi.fn(), cancelStalledAdmission: vi.fn(), notifyAgentSendFailure: vi.fn(),
   });
+  Object.assign(context, remoteGuardGlobals(context));
   vm.runInContext(code, context);
   return {
     bridge, gate, followUp, sendQueueRef, account, context, reconcile,
@@ -199,6 +200,19 @@ it("refuses Stop for a remote session before any bridge call or optimistic settl
   expect(h.bridge.request).not.toHaveBeenCalled();
   expect(h.slot()).toBe(before);
   expect(useSessionsStore.getState().cancellingChats.has(CHAT)).toBe(false);
+});
+
+it("closes a remote tab locally without a Local engine close or Stop", () => {
+  const remote = "remote://44444444-4444-4444-8444-444444444444/55555555-5555-4555-8555-555555555555";
+  const h = harness(remote), notify = vi.fn();
+  h.context.notifyRemoteUnavailable = notify;
+  expect(h.close()).toBeUndefined();
+  expect(notify).toHaveBeenCalledExactlyOnceWith(CHAT);
+  expect(h.bridge.send).not.toHaveBeenCalled();
+  expect(h.bridge.request).not.toHaveBeenCalled();
+  expect(h.bridge.recoverCloudPrompt).not.toHaveBeenCalled();
+  expect(useSessionsStore.getState().cancellingChats.has(CHAT)).toBe(false);
+  expect(h.slot()).toBeUndefined();
 });
 
 describe("untouched cloud view retirement", () => {

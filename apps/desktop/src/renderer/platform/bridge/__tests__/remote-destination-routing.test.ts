@@ -31,8 +31,13 @@ function setup() {
   const localSend = vi.spyOn(RuntimeClient.prototype, "send");
   const localCapability = vi.spyOn(RuntimeClient.prototype, "supportsEngineCapability");
   const client = new WorkspaceRuntimeClient({ open, workspaces: () => [] });
-  /** A refused remote action: zero Local dispatches and zero Cloud peer connections or calls. */
+  // Direct Cloud sockets and every other native transport go through this IPC.
+  const nativeInvoke = vi.fn(async () => ({ direct: true }));
+  vi.stubGlobal("window", { __ZEROS_NATIVE__: { invoke: nativeInvoke, on: () => () => {} } });
+  /** A refused remote action: zero Local dispatches, zero Cloud peer connections
+   * or calls, and zero native IPC or direct transport opens. */
   const untouched = () => {
+    expect(nativeInvoke).not.toHaveBeenCalled();
     expect(localRequest).not.toHaveBeenCalled();
     expect(localConnected).not.toHaveBeenCalled();
     expect(localSend).not.toHaveBeenCalled();
@@ -40,10 +45,23 @@ function setup() {
     expect(request).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   };
-  return { client, untouched, localRequest, localSend, localCapability, request };
+  return { client, untouched, localRequest, localSend, localCapability, request, send, open, nativeInvoke };
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+const base = { id: "m1", source: "browser", timestamp: 1 } as const;
+/** Production message shapes (packages/protocol/src/messages.ts). */
+function agentMessages(value: string) {
+  return [
+    { ...base, type: "AGENT_PROMPT", agentId: "codex", sessionId: value, prompt: [{ type: "text", text: "hi" }], startedAt: 1 },
+    { ...base, type: "AGENT_PROMPT", agentId: "codex", sessionId: "local-session", executionId: value, prompt: [{ type: "text", text: "hi" }] },
+    { ...base, type: "AGENT_CANCEL", agentId: "codex", sessionId: value },
+    { ...base, type: "AGENT_CANCEL", agentId: "codex", sessionId: "local-session", chatId: value },
+    { ...base, type: "AGENT_PERMISSION_RESPONSE", chatId: value, permissionId: "p", response: { outcome: { outcome: "cancelled" } } },
+    { ...base, type: "AGENT_PERMISSION_RESPONSE", executionId: value, permissionId: "p", response: { outcome: { outcome: "cancelled" } } },
+  ];
+}
 
 describe("remote destinations never reach Local or Cloud", () => {
   it.each(REMOTE_VALUES)("refuses request, connected request and send for %s", async value => {
@@ -60,10 +78,11 @@ describe("remote destinations never reach Local or Cloud", () => {
         await expect(client.request(message as never)).rejects.toMatchObject({ message: REMOTE_UNAVAILABLE_MESSAGE, code: "REMOTE_UNAVAILABLE" });
         await expect(client.requestConnected(message as never)).rejects.toThrow(REMOTE_UNAVAILABLE_MESSAGE);
       }
-      expect(() => client.send({ type: "AGENT_SEND", chatId: value, text: "hi" } as never)).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
-      expect(() => client.send({ type: "AGENT_CANCEL", chatId: value } as never)).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
-      expect(() => client.send({ type: "AGENT_PERMISSION_RESPONSE", chatId: value, permissionId: "p", response: { outcome: { outcome: "cancelled" } } } as never))
-        .toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+      for (const message of agentMessages(value)) {
+        expect(() => client.send(message as never)).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+        await expect(client.request(message as never)).rejects.toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+        await expect(client.requestConnected(message as never)).rejects.toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+      }
       untouched();
     } finally { client.dispose(); }
   });
@@ -166,6 +185,103 @@ describe("Local and Cloud routing are unchanged", () => {
       expect(() => cloudRequestTarget({ params: { workspaceId: cloudWorkspaceKey(cloud), chatIds: [cloudScopedId(other, "a")] } }))
         .toThrow("A request cannot cross cloud workspace boundaries");
       expect(request).not.toHaveBeenCalled();
+    } finally { client.dispose(); }
+  });
+});
+
+describe("batch envelopes are checked whole before grouping", () => {
+  const localRow = { id: "local-chat", folder: "/Users/me/web", updatedAt: 1 };
+  const cloudRow = { id: cloudScopedId(cloud, "cloud-chat"), folder: cloudWorkspaceKey(cloud), updatedAt: 1 };
+  const batches = (value: string) => [
+    { op: "chats.bulkUpsert", params: { chats: [localRow, cloudRow, { ...localRow, id: "c2", parentChatId: value }] } },
+    { op: "chats.bulkUpsert", params: { chats: [localRow, { ...localRow, id: "c2", rootChatId: value }] } },
+    { op: "chats.bulkUpsert", params: { chats: [cloudRow, { ...cloudRow, id: cloudScopedId(cloud, "c2"), sourceChatId: value }] } },
+    { op: "chats.bulkUpsert", params: { chats: [localRow, { ...localRow, id: "c2", folder: value }] } },
+    { op: "chats.bulkUpsert", params: { chats: [localRow, { ...localRow, id: "c2", cwd: value }] } },
+    { op: "chats.bulkUpsert", params: { chats: [localRow, value] } },
+    { op: "chats.bulkUpsert", params: { workspaceId: value, chats: [localRow] } },
+    { op: "chats.createChild", params: { chat: localRow, parentChatId: value } },
+    { op: "chats.createChild", params: { chat: { ...localRow, rootChatId: value }, parentChatId: "local-parent" } },
+    { op: "project.bulkUpsert", params: { projects: [{ repoRoot: "/Users/me/web", name: "web" }, { repoRoot: value, name: "far" }] } },
+    { op: "project.bulkUpsert", params: { projects: [{ repoRoot: "/Users/me/web", repoSlug: value }] } },
+    { op: "project.upsert", params: { repoRoot: "/Users/me/web", repoSlug: value } },
+    { op: "workspace.create", params: { repoRoot: value, baseBranch: "main" } },
+    { op: "workspace.adoptExisting", params: { repoRoot: "/Users/me/web", worktreePath: value, branchName: "b" } },
+    { op: "workspace.createFromBranch", params: { repoRoot: "/Users/me/web", repoSlug: value, branchName: "b" } },
+    { op: "workspace.reassignLocalOrganization", params: { fromOrganizationId: value, toOrganizationId: null } },
+  ];
+
+  it.each(REMOTE_VALUES)("refuses every batch carrying %s without dispatching any part", async value => {
+    const { client, untouched } = setup();
+    try {
+      for (const batch of batches(value)) {
+        const message = { type: "WORKSPACE_REQUEST", ...batch };
+        await expect(client.request(message as never)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+        await expect(client.requestConnected(message as never)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+        expect(() => client.send(message as never)).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+      }
+      untouched();
+    } finally { client.dispose(); }
+  });
+
+  it("still saves independent Local and Cloud rows to their own owners", async () => {
+    const { client, localRequest, request, open } = setup();
+    localRequest.mockResolvedValue({ type: "WORKSPACE_RESPONSE", op: "chats.bulkUpsert", result: { ok: true } } as unknown as BridgeMessage);
+    try {
+      await client.request({ type: "WORKSPACE_REQUEST", op: "chats.bulkUpsert", params: { chats: [localRow, cloudRow] } } as never);
+      expect(localRequest).toHaveBeenCalledWith(expect.objectContaining({ params: { chats: [localRow] } }), 5000);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith(expect.objectContaining({ op: "chats.bulkUpsert",
+        params: { chats: [{ id: "cloud-chat", folder: "/workspace/repo", updatedAt: 1 }] } }), 5000);
+    } finally { client.dispose(); }
+  });
+});
+
+describe("Local metadata for navigation drops remote rows", () => {
+  it.each(["project.list", "workspace.list", "chats.list"] as const)("filters %s", async op => {
+    const { client, localRequest } = setup();
+    localRequest.mockResolvedValue({ type: "WORKSPACE_RESPONSE", op, result: {
+      projects: [{ repoRoot: "/Users/me/web", name: "web" }, { repoRoot: remoteKey, name: "far" }],
+      workspaces: [{ id: "w1", path: "/Users/me/web" }, { id: "w2", path: `${remoteKey}/x` }],
+      chats: [{ id: "c1", folder: "/Users/me/web" }, { id: "c2", folder: "/Users/me/web", parentChatId: remoteChat }],
+      chatDeletions: ["old", remoteChat],
+    } } as unknown as BridgeMessage);
+    try {
+      const response = await client.requestLocalMetadata(op) as unknown as { result: Record<string, unknown[]> };
+      expect(response.result).toEqual({
+        projects: [{ repoRoot: "/Users/me/web", name: "web" }],
+        workspaces: [{ id: "w1", path: "/Users/me/web" }],
+        chats: [{ id: "c1", folder: "/Users/me/web" }],
+        chatDeletions: ["old"],
+      });
+      const listed = await client.request({ type: "WORKSPACE_REQUEST", op: "project.list" } as never) as unknown as { result: Record<string, unknown[]> };
+      expect(listed.result.projects).toEqual([{ repoRoot: "/Users/me/web", name: "web" }]);
+    } finally { client.dispose(); }
+  });
+});
+
+describe("legacy organization-local workspaces keep Local routing", () => {
+  // Organization-local workspaces live in the Local engine under ordinary paths;
+  // the organization is metadata, never a runtime selector.
+  const ORG = "11111111-1111-4111-8111-111111111111";
+  it.each([
+    { type: "WORKSPACE_REQUEST", op: "workspace.createFromBranch", params: { repoRoot: "/Users/me/web", repoSlug: "acme/web", organizationId: ORG, branchName: "b" } },
+    { type: "WORKSPACE_REQUEST", op: "workspace.reassignLocalOrganization", params: { fromOrganizationId: ORG, toOrganizationId: null } },
+    { type: "WORKSPACE_REQUEST", op: "project.bulkUpsert", params: { projects: [{ repoRoot: "/Users/me/web", repoSlug: "acme/web", name: "web" }] } },
+    { type: "WORKSPACE_REQUEST", op: "chats.createChild", params: { chat: { id: "c2", folder: "/Users/me/web" }, parentChatId: "c1" } },
+    { ...base, type: "AGENT_PROMPT", agentId: "codex", sessionId: "local-session", prompt: [{ type: "text", text: "hi" }] },
+  ])("routes $op$type to the Local engine", async message => {
+    const { client, localRequest, localSend, request, open, nativeInvoke } = setup();
+    localRequest.mockResolvedValue({ type: "WORKSPACE_RESPONSE", op: "x", result: {} } as unknown as BridgeMessage);
+    localSend.mockImplementation(() => {});
+    try {
+      await client.request(message as never);
+      expect(localRequest).toHaveBeenCalledTimes(1);
+      client.send(message as never);
+      expect(localSend).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      expect(nativeInvoke).not.toHaveBeenCalled();
     } finally { client.dispose(); }
   });
 });

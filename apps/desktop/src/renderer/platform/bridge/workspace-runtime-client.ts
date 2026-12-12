@@ -23,6 +23,7 @@ import {
   cloudOutgoing,
   cloudRequestTarget,
   record,
+  assertNoRemoteIdentity,
   remoteUnavailableError,
   requestIdentityValues,
   type CloudRuntimeScope,
@@ -106,7 +107,7 @@ function withoutRemoteRows(result: WireRecord): WireRecord {
   const keep = (row: unknown) => !isRemoteDestinationValue(row) && !isRemoteDestinationValue(record(row).path) &&
     !requestIdentityValues(record(row)).some(isRemoteDestinationValue);
   const out = { ...result };
-  for (const key of ["chats", "chatDeletions", "workspaces"])
+  for (const key of ["chats", "chatDeletions", "workspaces", "projects"])
     if (Array.isArray(out[key])) out[key] = (out[key] as unknown[]).filter(keep);
   return out;
 }
@@ -309,11 +310,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   /** Explicit Local navigation waits for fresh Local metadata; a warm cloud catalog is not a substitute. */
-  requestLocalMetadata(op: "project.list" | "workspace.list" | "chats.list"): Promise<BridgeMessage> {
+  async requestLocalMetadata(op: "project.list" | "workspace.list" | "chats.list"): Promise<BridgeMessage> {
     if (this.executionIdentity.kind !== "local") {
-      return Promise.reject(new Error("Local navigation requires the Local engine."));
+      throw new Error("Local navigation requires the Local engine.");
     }
-    return super.request({ type: "WORKSPACE_REQUEST", op } as Message, 10_000);
+    const response = await super.request({ type: "WORKSPACE_REQUEST", op } as Message, 10_000);
+    if (response.type !== "WORKSPACE_RESPONSE") return response;
+    const wire = response as unknown as WireRecord;
+    return { ...response, result: withoutRemoteRows(record(wire.result)) } as unknown as BridgeMessage;
   }
 
   /** Per workspace: the current admission's copy once it has read it; otherwise whichever was accepted last, a
@@ -1026,6 +1030,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     message: Message,
     options: number | RequestOptions = 5000,
   ): Promise<T> {
+    assertNoRemoteIdentity(message as unknown as WireRecord);
     const target = cloudRequestTarget(message as unknown as WireRecord);
     if (!target) return super.requestConnected<T>(message, options);
     const entry = this.passivePeer(target);
@@ -1786,6 +1791,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     options: number | RequestOptions = 5000,
   ): Promise<T> {
     const wire = message as unknown as WireRecord;
+    // The whole envelope, every batch row included, is checked before any
+    // grouping, so a remote row cannot ride along with a valid Local or Cloud batch.
+    assertNoRemoteIdentity(wire);
     const params = record(wire.params);
     if (
       wire.type === "WORKSPACE_REQUEST" &&
@@ -1886,10 +1894,16 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (target) return (await this.cloudRequest(target, message, options)) as T;
     if (wire.type === "WORKSPACE_REQUEST" && ["chats.list", "workspace.list"].includes(String(wire.op)))
       return await this.aggregateList(message, options) as T;
+    if (wire.type === "WORKSPACE_REQUEST" && wire.op === "project.list") {
+      const response = await super.request<T>(message, options);
+      if (response.type !== "WORKSPACE_RESPONSE") return response;
+      return { ...response, result: withoutRemoteRows(record((response as unknown as WireRecord).result)) } as unknown as T;
+    }
     return super.request<T>(message, options);
   }
 
   override send(message: Message): void {
+    assertNoRemoteIdentity(message as unknown as WireRecord);
     const target = cloudRequestTarget(message as unknown as WireRecord);
     if (!target) {
       super.send(message);

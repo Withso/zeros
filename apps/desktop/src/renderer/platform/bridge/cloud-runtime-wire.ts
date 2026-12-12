@@ -45,6 +45,8 @@ export function requestIdentityValues(message: WireRecord): unknown[] {
       "conversationId",
       "sourceChatId",
       "destinationChatId",
+      "parentChatId",
+      "rootChatId",
       "sessionId",
       "executionId",
       "excludeChatId",
@@ -70,19 +72,69 @@ export function requestIdentityValues(message: WireRecord): unknown[] {
   return candidates;
 }
 
+/** Identity-bearing keys that never select a Cloud peer but still name a
+ * place. Remote preflight reads them; Cloud target detection does not. */
+const REMOTE_ONLY_KEYS = [
+  "repoSlug",
+  "mainRepoRoot",
+  "worktreePath",
+  "projectId",
+  "organizationId",
+  "ownerOrganizationId",
+  "fromOrganizationId",
+  "toOrganizationId",
+  "optimisticChatId",
+] as const;
+const REMOTE_ROW_KEYS = ["chats", "projects", "workspaces", "chatDeletions"] as const;
+
+/** Every identity in the envelope, including each batch row, before any
+ * grouping or dispatch. A row may be a bare id or a typed record. */
+export function remoteIdentityValues(message: WireRecord): unknown[] {
+  const values = requestIdentityValues(message);
+  const params = record(message.params);
+  for (const row of [message, params, record(params.chat), record(params.initialChat)])
+    for (const key of REMOTE_ONLY_KEYS) values.push(row[key]);
+  for (const key of ["ids", "repoRoots", "workspaceIds"])
+    if (Array.isArray(params[key])) values.push(...(params[key] as unknown[]));
+  for (const key of REMOTE_ROW_KEYS) {
+    if (!Array.isArray(params[key])) continue;
+    for (const entry of params[key] as unknown[]) {
+      if (!entry || typeof entry !== "object") {
+        values.push(entry);
+        continue;
+      }
+      const row = record(entry);
+      values.push(...requestIdentityValues(row), row.path);
+      for (const name of REMOTE_ONLY_KEYS) values.push(row[name]);
+    }
+  }
+  return values;
+}
+
 export const REMOTE_UNAVAILABLE_MESSAGE = "Remote workspaces aren't available yet";
 
 export function remoteUnavailableError(): Error {
   return Object.assign(new Error(REMOTE_UNAVAILABLE_MESSAGE), { code: "REMOTE_UNAVAILABLE" });
 }
 
+/** For native and direct paths that never pass through cloudRequestTarget:
+ * a value naming a remote host is refused before any IPC or socket. */
+export function refuseRemoteValues(...values: unknown[]): void {
+  if (values.some(isRemoteDestinationValue)) throw remoteUnavailableError();
+}
+
+/** Refuses the whole envelope when any identity in it names a remote host. */
+export function assertNoRemoteIdentity(message: WireRecord): void {
+  if (remoteIdentityValues(message).some(isRemoteDestinationValue)) throw remoteUnavailableError();
+}
+
 export function cloudRequestTarget(
   message: WireRecord,
 ): CloudWorkspaceTarget | null {
-  const candidates = requestIdentityValues(message);
   // A remote value belongs to another machine. No host adapter exists yet, so
   // it fails here instead of reaching the Local engine or a Cloud peer.
-  if (candidates.some(isRemoteDestinationValue)) throw remoteUnavailableError();
+  assertNoRemoteIdentity(message);
+  const candidates = requestIdentityValues(message);
   let target: CloudWorkspaceTarget | null = null;
   for (const value of candidates) {
     const next = cloudTargetForValue(value);
@@ -99,6 +151,8 @@ function nativeValue(
   value: unknown,
   path = false,
 ): unknown {
+  // Defense in depth for transports that translate without cloudRequestTarget.
+  if (isRemoteDestinationValue(value)) throw remoteUnavailableError();
   const target = cloudTargetForValue(value);
   if (!target) return value;
   if (cloudWorkspaceKey(scope) !== cloudWorkspaceKey(target))

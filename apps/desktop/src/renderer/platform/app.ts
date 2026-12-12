@@ -6,6 +6,8 @@ import {
 } from "./runtime";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudWorkspaceKey } from "./bridge/cloud-workspace-key";
+import { refuseRemoteValues } from "./bridge/cloud-runtime-wire";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { workspaceOp } from "./bridge/workspace-bridge";
 import { canBackgroundSyncCloudWorkspace } from "../state/cloud-workspace-catalog";
@@ -63,6 +65,7 @@ export async function loadAgentContextFiles(args: {
   cwd: string;
   agentId: string;
 }): Promise<AgentContextResult> {
+  refuseRemoteValues(args.cwd);
   if (!isNativeRuntime()) {
     return { agentId: args.agentId, cwd: args.cwd, files: [] };
   }
@@ -84,6 +87,8 @@ export async function listSkills(
   cwd?: string,
   agentId?: string,
 ): Promise<Skill[]> {
+  // Skill discovery on a remote host has no transport yet; never read this Mac's skills for it.
+  refuseRemoteValues(cwd);
   let result: unknown;
   if (cwd && isCloudWorkspace(cwd)) {
     const target = parseCloudWorkspaceKey(cwd);
@@ -124,9 +129,9 @@ export async function shellOpenUrl(url: string): Promise<void> {
   await nativeInvoke<void>("shell_open_url", { url: normalized });
 }
 
-/** Host apps cannot open an opaque cloud workspace identity. */
+/** Host apps cannot open an opaque cloud or remote workspace identity. */
 export function canOpenPathLocally(path: string | null | undefined): boolean {
-  return !!path && !isCloudWorkspace(path) && isNativeRuntime();
+  return !!path && !isCloudWorkspace(path) && !isRemoteDestinationValue(path) && isNativeRuntime();
 }
 
 let localHomeDirectory: Promise<string | undefined> | undefined;
@@ -141,11 +146,13 @@ export function getLocalHomeDirectory(): Promise<string | undefined> {
 }
 
 export async function revealInFinder(path: string, options?: { open: true }): Promise<void> {
+  refuseRemoteValues(path);
   if (!canOpenPathLocally(path)) return;
   await nativeInvoke<void>("reveal_in_finder", { path, ...options });
 }
 
 export async function openInTerminal(path: string): Promise<void> {
+  refuseRemoteValues(path);
   if (!canOpenPathLocally(path)) return;
   await nativeInvoke<void>("open_in_terminal", { path });
 }

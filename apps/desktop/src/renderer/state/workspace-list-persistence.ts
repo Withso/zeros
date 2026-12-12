@@ -11,6 +11,7 @@
 import type { PrState, Workspace, WorkspaceStatus } from "../platform/git";
 import { getSetting, removeSetting, setSetting } from "../platform/settings";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { isRemoteDestinationValue } from "./remote-destination";
 
 const STORAGE_KEY = "workspace-lists:v1";
 const MAX_REPOSITORIES = 32;
@@ -62,6 +63,12 @@ function nullableNumber(value: unknown): number | null | undefined {
     : undefined;
 }
 
+/** A remote host's row, whatever placement it claims. */
+function isRemoteWorkspaceRow(raw: Record<string, unknown>): boolean {
+  return raw.placement === "remote" ||
+    [raw.id, raw.path, raw.repoRoot, raw.repoSlug, raw.parentWorkspaceId].some(isRemoteDestinationValue);
+}
+
 /** Validate and copy a row so corrupt storage cannot leak an object with the
  * wrong owner or shape into hot selectors. */
 export function sanitizePersistedWorkspace(
@@ -73,6 +80,9 @@ export function sanitizePersistedWorkspace(
   // Cloud discovery has its own account authority; the device-wide local
   // repository mirror must never restore another account's cloud rows.
   if (isCloudWorkspace(raw.path) || raw.placement === "cloud") return null;
+  // Neither does a remote host's row, even one that omits or misstates its
+  // placement: it is never a Local workspace on this Mac.
+  if (isRemoteWorkspaceRow(raw)) return null;
   const id = string(raw.id);
   const rowRepoSlug = string(raw.repoSlug);
   const repoRoot = string(raw.repoRoot);
@@ -170,6 +180,11 @@ export function sanitizePersistedWorkspace(
   };
 }
 
+function isPersistableLocalRow(row: Workspace): boolean {
+  return !isCloudWorkspace(row.path) && row.placement !== "cloud" &&
+    !isRemoteWorkspaceRow(row as unknown as Record<string, unknown>);
+}
+
 function sanitizeRows(value: unknown, repoSlug: string): Workspace[] | null {
   if (!Array.isArray(value) || value.length > MAX_ROWS_PER_REPOSITORY) {
     return null;
@@ -197,7 +212,7 @@ function loadEntries(): PersistedWorkspaceList[] {
     const entry = value as Record<string, unknown>;
     const repoSlug = string(entry.repoSlug);
     const savedAt = entry.savedAt;
-    if (!repoSlug || typeof savedAt !== "number" || !Number.isFinite(savedAt)) {
+    if (!repoSlug || isRemoteDestinationValue(repoSlug) || typeof savedAt !== "number" || !Number.isFinite(savedAt)) {
       continue;
     }
     const rows = sanitizeRows(entry.rows, repoSlug);
@@ -219,8 +234,8 @@ export function persistWorkspaceList(
   repoSlug: string,
   rows: Workspace[],
 ): void {
-  if (!repoSlug) return;
-  const confirmed = sanitizeRows(rows.filter(row => !isCloudWorkspace(row.path) && row.placement !== "cloud"), repoSlug);
+  if (!repoSlug || isRemoteDestinationValue(repoSlug)) return;
+  const confirmed = sanitizeRows(rows.filter(isPersistableLocalRow), repoSlug);
   if (!confirmed) return;
   const entries = loadEntries().filter((entry) => entry.repoSlug !== repoSlug);
   entries.push({ repoSlug, savedAt: Date.now(), rows: confirmed });
@@ -305,7 +320,7 @@ export function loadPersistedArchivedWorkspaces(): Workspace[] | null {
  * and are never saved. A list too large to save clears the old copy, so a
  * later launch waits for the engine instead of trusting a stale subset. */
 export function persistArchivedWorkspaces(rows: Workspace[]): void {
-  const local = sanitizeArchivedRows(rows.filter(row => !isCloudWorkspace(row.path) && row.placement !== "cloud"));
+  const local = sanitizeArchivedRows(rows.filter(isPersistableLocalRow));
   const payload: PersistedArchivedWorkspaces | null = local ? { version: 1, savedAt: Date.now(), rows: local } : null;
   if (!payload || JSON.stringify(payload).length > MAX_ARCHIVED_CHARS) {
     removeSetting(ARCHIVED_STORAGE_KEY);
