@@ -540,6 +540,26 @@ describe("account stream", () => {
         expect(live.ws.readyState).toBe(WebSocket.OPEN);
       } finally { vi.useRealTimers(); }
     });
+
+    it("stops the topics of a stream ended for a missed pong as missed_pong, not as the client's close", async () => {
+      await stop();
+      vi.useFakeTimers({ toFake: ["setInterval"] });
+      try {
+        const reasons: Array<AccountStreamTopicStop | undefined> = [];
+        const device: AccountStreamTopic = { open: async () => ({ ready: {}, stop: reason => { reasons.push(reason); } }) };
+        await start(undefined, { topics: { device } });
+        const dead = await open("mac-b", PERSON, false);
+        await frame(dead, "ready");
+        dead.ws.send(JSON.stringify({ type: "topic.subscribe", id: "t1", topics: [{ topic: "device", device: { deviceId: W1, registrationId: W2, instanceId: W3 } }] }));
+        await frame(dead, "topic.subscribed");
+        const pinged = new Promise(resolve => dead.ws.once("ping", resolve));
+        vi.advanceTimersByTime(30_000);
+        await pinged;
+        vi.advanceTimersByTime(30_000);
+        expect((await dead.closed).code).toBe(1006);
+        await vi.waitFor(() => expect(reasons).toEqual(["missed_pong"]));
+      } finally { vi.useRealTimers(); }
+    });
   });
 
   describe("delta-v1: content for watched chats", () => {
