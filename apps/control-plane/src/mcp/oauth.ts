@@ -243,6 +243,9 @@ export class McpOAuth {
   /** `account`: the caller's account a repository chose for this server; none
    * is the Default account. */
   async authorization(org: string, user: string, id: string, force = false, account: string | null = null): Promise<McpAuthorization> {
+    // A repository that names the Default account signs in with the same
+    // grant as one that uses it implicitly, so both join one refresh.
+    if (account !== null && await this.isDefaultAccount(user, id, account)) account = null;
     const key = `${uuid(org)}:${uuid(user)}:${uuid(id)}:${account ?? "default"}`;
     const active = this.refreshes.get(key);
     if (active) {
@@ -255,6 +258,10 @@ export class McpOAuth {
     const flight = this.authorize(org, user, id, force, account).finally(() => { if (this.refreshes.get(key)?.promise === flight) this.refreshes.delete(key); });
     this.refreshes.set(key, { force, promise: flight });
     return flight;
+  }
+  private async isDefaultAccount(user: string, id: string, account: string): Promise<boolean> {
+    return withSystemTx(this.store.pool, async tx => !!(await tx.query(`SELECT 1 FROM organization_mcp_accounts
+      WHERE id=$1 AND extension_id=$2 AND owner_user_id=$3 AND is_default`, [uuid(account), uuid(id), uuid(user)])).rowCount);
   }
   async authorizationForRepository(org: string, user: string, repository: string, id: string, force = false,
     admittedWorkspace?: Parameters<McpStore["resolve"]>[3]): Promise<McpAuthorization> {
