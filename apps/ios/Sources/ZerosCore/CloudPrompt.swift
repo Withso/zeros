@@ -357,7 +357,7 @@ public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable
     }
 }
 
-public struct CloudPromptReceipt: Codable, Sendable {
+public struct CloudPromptReceipt: Codable, Sendable, Equatable {
     public let workspaceId: String
     public let chatId: String
     public let userMessageId: String
@@ -484,7 +484,7 @@ public enum CloudPromptStopOutcome: Sendable {
     case readEpochAndOfferStop
 }
 
-public struct CloudPromptStopRequest: Codable, Sendable {
+public struct CloudPromptStopRequest: Codable, Sendable, Equatable {
     public let chatId: String
     public let throughEpoch: String
 
