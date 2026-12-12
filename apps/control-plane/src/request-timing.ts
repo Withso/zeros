@@ -579,14 +579,15 @@ function recordBackgroundTiming(origin: string | undefined, spans: DatabaseTimin
 }
 
 /** Attribute one shared-helper transaction to the request being served: its pool wait, and the remaining time it
- * held the connection. Work outside a request, or after it closed, goes to the background observer by `origin`. */
-export function recordTransactionTiming(waitMs: number, totalMs: number, origin?: string): void {
+ * held the connection. Work outside a request, or after it closed, goes to the background observer by `origin`.
+ * `failed` is true when the helper rolled back and false when it committed; null when the caller cannot tell. */
+export function recordTransactionTiming(waitMs: number, totalMs: number, origin?: string, failed: boolean | null = null): void {
   recordScopedTransactionTiming(waitMs, totalMs);
   const timing = active.getStore();
   if (!timing || timing.closed) {
     if (Number.isFinite(waitMs) && Number.isFinite(totalMs)) recordBackgroundTiming(origin, [
       { kind: "pool-wait", offsetMs: 0, durationMs: Math.max(0, waitMs), purpose: null, failed: false },
-      { kind: "transaction", offsetMs: Math.max(0, waitMs), durationMs: Math.max(0, totalMs - waitMs), purpose: null, failed: null },
+      { kind: "transaction", offsetMs: Math.max(0, waitMs), durationMs: Math.max(0, totalMs - waitMs), purpose: null, failed },
     ]);
     return;
   }
@@ -595,7 +596,7 @@ export function recordTransactionTiming(waitMs: number, totalMs: number, origin?
   timing.heldMs += Math.max(0, totalMs - waitMs);
   const offset = Math.max(0, performance.now() - timing.started - totalMs);
   appendSpan(timing, { kind: "pool-wait", offsetMs: offset, durationMs: Math.max(0, waitMs), purpose: null, failed: false });
-  appendSpan(timing, { kind: "transaction", offsetMs: offset + waitMs, durationMs: Math.max(0, totalMs - waitMs), purpose: null, failed: null });
+  appendSpan(timing, { kind: "transaction", offsetMs: offset + waitMs, durationMs: Math.max(0, totalMs - waitMs), purpose: null, failed });
 }
 
 /** Attribute an acquire outside the transaction helper. By default it ended

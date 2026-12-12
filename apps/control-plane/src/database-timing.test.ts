@@ -29,7 +29,7 @@ describe("request database spans", () => {
     expect(observed).toEqual([expect.objectContaining({ method: "POST", route: "/v1/items/:item", status: 201,
       droppedSpans: 0, spans: expect.arrayContaining([
         { kind: "pool-wait", offsetMs: 0, durationMs: 3, purpose: null, failed: false },
-        { kind: "transaction", offsetMs: 3, durationMs: 7, purpose: null, failed: null },
+        { kind: "transaction", offsetMs: 3, durationMs: 7, purpose: null, failed: false },
         { kind: "advisory-lock", offsetMs: 3, durationMs: 7, purpose: "agent-credential-owner", failed: false },
       ]) })]);
     expect(JSON.stringify(observed)).not.toMatch(/private|SELECT|hashtextextended/);
@@ -56,6 +56,7 @@ describe("request database spans", () => {
     expect(observed).toEqual([expect.objectContaining({ spans: expect.arrayContaining([
       expect.objectContaining({ kind: "pool-wait", durationMs: 12, failed: true }),
       expect.objectContaining({ kind: "advisory-lock", purpose: "agent-credential-owner", failed: true }),
+      expect.objectContaining({ kind: "transaction", failed: true }),
     ]) })]);
     expect(client.query).toHaveBeenLastCalledWith("ROLLBACK");
     expect(JSON.stringify(observed)).not.toContain("private");
