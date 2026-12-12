@@ -5,6 +5,7 @@ import { localWorkspaceOrganizationId } from "../../state/workspace-store";
 import { LocalLinksProvider } from "./local-links/provider";
 import { LocalTranscriptPaintProbeMount } from "./local-transcript-paint-probe";
 import { localTranscriptPerformance } from "./local-transcript-performance";
+import type { ImagePreviewItem } from "./image-preview-gallery";
 import {
   transcriptBenchmarkRootMetadata,
   transcriptPaintBenchmarkEnabled,
@@ -825,6 +826,10 @@ function AgentChatBody({
   const previewImageThroughRef = useCallback((src: string) => {
     openPreviewRef.current?.(src);
   }, []);
+  const openPreviewGalleryRef = useRef<((items: readonly ImagePreviewItem[], index: number) => void) | null>(null);
+  const previewImagesThroughRef = useCallback((items: readonly ImagePreviewItem[], index: number) => {
+    openPreviewGalleryRef.current?.(items, index);
+  }, []);
   // Read through refs: the cwd resolves later and the open helper's identity
   // changes, but messageCtx must stay stable.
   const chatCwdRef = useRef<string | undefined>(undefined);
@@ -944,6 +949,7 @@ function AgentChatBody({
       setMode: setModeAvailable ? setModeThroughRef : null,
       editAndResubmit: editAndResubmitThroughRef,
       previewImage: previewImageThroughRef,
+      previewImages: readOnly ? undefined : previewImagesThroughRef,
       attachmentCwd: chatThread?.folder ?? session.cwd ?? null,
       attachmentImagesActive: surfaceActive,
       liveTextSource,
@@ -975,6 +981,7 @@ function AgentChatBody({
       setModeThroughRef,
       editAndResubmitThroughRef,
       previewImageThroughRef,
+      previewImagesThroughRef,
       chatThread?.folder,
       session.cwd,
       surfaceActive,
@@ -2127,6 +2134,7 @@ function AgentChatBody({
     suggestionPopup: composerSuggestionPopup,
     imagePreviewOverlay,
     openPreview,
+    openPreviewGallery,
     dragActive,
     dragHandlers,
   } = composer;
@@ -3219,6 +3227,7 @@ function AgentChatBody({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   openPreviewRef.current = openPreview;
+  openPreviewGalleryRef.current = openPreviewGallery;
   // The editor's onChange mirrors the composer into composerLiveRef, which the
   // sidebar's "+ New Agent" reads synchronously; parking and unmount publish it
   // to the store.

@@ -31,7 +31,7 @@ import { DesignFramePill, validMessageDesignFrame } from "../design-frame-pill";
 // to bind.
 // ──────────────────────────────────────────────────────────
 
-import { memo, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import { AlarmClock, ChevronDown, ChevronUp, CornerDownRight } from "lucide-react";
 import type { Renderer, RendererContext } from "./types";
 import type {
@@ -52,7 +52,7 @@ import {
   Message,
   MessageContent,
 } from "@/renderer/shared/ui/primitives/elements";
-import { Tooltip } from "@/renderer/shared/ui/primitives";
+import { Badge, Tooltip } from "@/renderer/shared/ui/primitives";
 import { trimTrailingSegments } from "./trim-trailing-segments";
 import { groupMessageSegments, type GroupedMessageSegment } from "../composer-editor/attachment-group";
 import { openFileGroup } from "@/renderer/shell/workbench/file-group-navigation";
@@ -64,6 +64,7 @@ import { COMPOSER_PILL_SPACING, PILL_HOVER, PILL_SHELL } from "../composer-edito
 import { cn } from "@/renderer/shared/ui/cn";
 import { MarkdownCodeBlock } from "./markdown-code-block";
 import { useAttachmentImageSource } from "../attachment-image-source";
+import { SENT_IMAGE_THUMBNAILS, sentMessageImages, type ImagePreviewItem } from "../image-preview-gallery";
 import { RevealHeldContext, useTextReveal } from "./use-text-reveal";
 import { fallbackDisplayText } from "../model-fallback";
 import { wakeupDisplayText } from "../wakeup-notice";
@@ -254,6 +255,12 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
         message.segments ? groupDesignFrames(groupMessageSegments(trimTrailingSegments(message.segments))) : undefined,
       [message.segments],
     );
+    const sentImages = useMemo(() => message.role !== "user" ? [] : sentMessageImages(
+      message.segments?.length
+        ? message.segments.filter((segment): segment is Extract<MessageContentSegment, { type: "attachment" }> => segment.type === "attachment")
+        : message.attachments,
+      ctx.attachmentCwd,
+    ), [message.role, message.segments, message.attachments, ctx.attachmentCwd]);
     // A reply to selected transcript text: a Markdown quote, a blank line, then
     // the reply, with no pills in between.
     const reply = useMemo(() => {
@@ -298,6 +305,13 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                 : undefined
             }
           >
+            {sentImages.length > 0 && (
+              <SentImageThumbnails
+                images={sentImages}
+                active={ctx.attachmentImagesActive !== false}
+                onPreview={ctx.previewImages}
+              />
+            )}
             {reply && !message.attachments?.length ? (
               <ReplyMessageText quote={reply.quote} reply={reply.reply} active={ctx.attachmentImagesActive !== false} onOpenPreview={onOpenPreview} />
             ) : message.role === "user" &&
@@ -472,6 +486,85 @@ function ReplyMessageText({ quote, reply, active, onOpenPreview }: {
       </div>
     </div>
   );
+}
+
+/** Each thumbnail keeps its image's shape at 64px tall, between 40 and 128px
+ *  wide; in a narrow bubble they shrink, cropped, so the row stays one row. */
+const SENT_IMAGE_THUMB = "relative h-16 max-w-32 min-w-10 shrink overflow-hidden rounded-lg p-0";
+
+/** A sent message's images as one row of thumbnails above its text; its
+ *  pills stay as they are. Past four, the last thumbnail shows "+N". A click
+ *  opens the full-screen preview there, with ← → through every image of the
+ *  message. An image that cannot be read gets no thumbnail and no stop. */
+function SentImageThumbnails({ images, active, onPreview }: {
+  images: readonly ImagePreviewItem[];
+  active: boolean;
+  onPreview?: RendererContext["previewImages"];
+}) {
+  const leading = images.slice(0, SENT_IMAGE_THUMBNAILS);
+  const [sources, setSources] = useState<ReadonlyMap<ImagePreviewItem, string | null>>(new Map());
+  const report = useCallback((item: ImagePreviewItem, source: string | null) => setSources(current => {
+    if (current.get(item) === source) return current;
+    const next = new Map(current);
+    next.set(item, source);
+    return next;
+  }), []);
+  // Images past the thumbnails are read only when the preview reaches them.
+  const gallery = images.filter((item, index) => index >= SENT_IMAGE_THUMBNAILS || sources.get(item));
+  const shown = leading.filter(item => sources.get(item));
+  const more = gallery.length - shown.length;
+  return (
+    <>
+      {leading.map((item, index) => (
+        <SentImageSource key={index} item={item} active={active} onSource={report} />
+      ))}
+      {shown.length > 0 && (
+        <div data-sent-images="" className="flex max-w-full min-w-0 gap-1 overflow-hidden">
+          {shown.map((item, index) => {
+            const last = index === shown.length - 1 && more > 0;
+            const content = (
+              <>
+                <img src={sources.get(item)!} alt="" decoding="async" className="h-full w-full object-cover" />
+                {last && <Badge className="absolute right-1 bottom-1">+{more}</Badge>}
+              </>
+            );
+            if (!onPreview) return <span key={index} className={cn(SENT_IMAGE_THUMB, "inline-flex")}>{content}</span>;
+            return (
+              <Tooltip key={index} label={item.name}>
+                <Button
+                  variant="ghost"
+                  aria-label={last ? `Preview ${item.name} and ${more} more` : `Preview ${item.name}`}
+                  className={SENT_IMAGE_THUMB}
+                  onClick={event => {
+                    event.stopPropagation();
+                    onPreview(gallery, gallery.indexOf(item));
+                  }}
+                >
+                  {content}
+                </Button>
+              </Tooltip>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
+}
+
+function SentImageSource({ item, active, onSource }: {
+  item: ImagePreviewItem;
+  active: boolean;
+  onSource: (item: ImagePreviewItem, source: string | null) => void;
+}) {
+  const source = useAttachmentImageSource({
+    cwd: item.cwd,
+    diskPath: item.diskPath,
+    attachmentId: item.attachmentId,
+    legacyUri: item.src,
+    enabled: active,
+  });
+  useEffect(() => onSource(item, source), [item, source, onSource]);
+  return null;
 }
 
 /** Single chip on a user bubble showing an attached file. Same
