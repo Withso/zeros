@@ -39,7 +39,12 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
     try { return await handler(c,next); }
     catch (error) {
       // Thrown by the handler's first read, before it changes anything.
-      if (error instanceof TeamSharingAbsent) return next();
+      if (error instanceof TeamSharingAbsent) {
+        // The fall-through route's body limit reads the request stream again when it has no Content-Length (a chunked
+        // body): hand it the bytes this handler already read.
+        if (c.req.raw.bodyUsed) c.req.raw = new Request(c.req.raw, { body: await c.req.arrayBuffer() });
+        return next();
+      }
       const failure = error instanceof HttpError ? error : teamUnavailable();
       if (failure.status === 503) c.header("Retry-After","5");
       if (failure.status === 429 && !c.res.headers.has("Retry-After")) c.header("Retry-After","60");
