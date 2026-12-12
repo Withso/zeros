@@ -296,7 +296,7 @@ describe("MCP rows of a moved repository", () => {
     expect(listMcpAccountRepos(shared.id).map((row) => row.repoId)).toEqual(["proj_new"]);
     expect(listMcpServerExclusions(shared.id)).toEqual(["proj_new"]);
     // The clashing server is not left on the old id, which nothing lists: it is removed under the new id, as a
-    // remove is, so Undo brings it back there under another name.
+    // remove is, so a restore brings it back there under another name.
     expect(getMcpServer(clash.id)).toBeNull();
     const removed = getMcpServer(clash.id, { includeDeleted: true });
     // Removed, then moved: each is a change of its own.
@@ -305,6 +305,24 @@ describe("MCP rows of a moved repository", () => {
     expect(listMcpServers({ repoId: "proj_old", includeDeleted: true }).filter((row) => row.repoId === "proj_old")).toEqual([]);
     expect(errorCode(() => restoreMcpServer(clash.id))).toBe("NAME_TAKEN");
     expect(restoreMcpServer(clash.id, { name: "search (moved)" })).toMatchObject({ repoId: "proj_new", deletedAt: null });
+  });
+
+  it("drops the old id's choices the new id already has, so a checkout later at the old path starts clean", () => {
+    freshDb();
+    const shared = insertMcpServer(http("tracker"));
+    const work = addMcpAccount(shared.id, {});
+    const personal = addMcpAccount(shared.id, {});
+    setMcpAccountForRepo(work.id, "proj_old");
+    setMcpAccountForRepo(personal.id, "proj_new");
+    setMcpServerUsedInRepo(shared.id, "proj_old", false);
+    setMcpServerUsedInRepo(shared.id, "proj_new", false);
+
+    moveMcpRepository("proj_old", "proj_new");
+    expect(listMcpAccountRepos(shared.id)).toEqual([{ serverId: shared.id, repoId: "proj_new", accountId: personal.id }]);
+    expect(listMcpServerExclusions(shared.id)).toEqual(["proj_new"]);
+    // A new checkout at the vacated path is given proj_old again: it inherits neither choice.
+    expect(mcpAccountForRepo(shared.id, "proj_old")?.id).toBe(mcpAccountForRepo(shared.id, "proj_other")?.id);
+    expect(mcpServerIdsExcludedInRepo("proj_old")).toEqual([]);
   });
 
   it("gives a moved server a new version, so a save read before the move is refused", () => {

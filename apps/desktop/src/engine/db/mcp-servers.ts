@@ -545,14 +545,15 @@ export function mcpAccountForRepo(serverId: string, repoId: string): McpAccountR
 // ── Moved repositories ──────────────────────────────────────────────────────
 
 export interface McpRepositoryMove {
-  /** Live servers whose name the new id already used: removed as softDeleteMcpServer does (Undo restores them
-   *  under the new id with another name), so none is left on an id no folder reads. */
+  /** Live servers whose name the new id already used: removed as softDeleteMcpServer does and kept removed under the
+   *  new id, so none is left on an id no folder reads. `mcp.restoreServer` can bring one back there under another name. */
   removed: Array<{ id: string; name: string }>;
 }
 
 /** A repository folder that moved: its repository-only servers, account choices and Used in choices follow its new
  *  id. Runs inside the caller's transaction (the settings adoption). The new id's own server keeps a clashing name,
- *  and the moved one is removed (see McpRepositoryMove); a choice the new id already has stays where it was. */
+ *  and the moved one is removed (see McpRepositoryMove); a choice the new id already has wins, and the old id's
+ *  choice for that server is dropped: another checkout at the old path gets the old id and must not inherit it. */
 export function moveMcpRepository(fromRepoId: string, toRepoId: string): McpRepositoryMove {
   if (fromRepoId === toRepoId) return { removed: [] };
   const db = openZerosDb();
@@ -576,7 +577,9 @@ export function moveMcpRepository(fromRepoId: string, toRepoId: string): McpRepo
       fromRepoId,
     );
     db.prepare("UPDATE OR IGNORE mcp_account_repos SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
+    db.prepare("DELETE FROM mcp_account_repos WHERE repo_id = ?").run(fromRepoId);
     db.prepare("UPDATE OR IGNORE mcp_server_repo_exclusions SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
+    db.prepare("DELETE FROM mcp_server_repo_exclusions WHERE repo_id = ?").run(fromRepoId);
     return { removed };
   })();
 }
