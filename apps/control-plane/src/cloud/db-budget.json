@@ -133,5 +133,15 @@
       "transactions": 0,
       "statements": 0
     }
+  },
+  "history": {
+    "mac.history-since(current)": {
+      "transactions": 3,
+      "statements": 3
+    },
+    "mac.history-since(one new)": {
+      "transactions": 3,
+      "statements": 4
+    }
   }
 }

@@ -8,6 +8,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { executionFixture } from "./execution/test-fixture.js";
+import { teamSharingFixture } from "./team-sharing/test-fixture.js";
 import { ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL } from "./account-stream-contract.js";
 import { AccountStream } from "./account-stream.js";
 import { createDeviceTopic } from "./local-commands/device-topic.js";
@@ -17,7 +18,7 @@ import { RuntimeHandoffStore } from "./runtime-handoff-store.js";
 import { createCloudV2ProxyRoutes } from "./proxy.js";
 import { Hono } from "hono";
 import { ensureUser } from "../auth.js";
-import { createPool } from "../db.js";
+import { createPool, withSystemTx } from "../db.js";
 import { createSecurityEventRoutes, PostgresSecurityEventBroker } from "../security-events.js";
 import { McpStore } from "../mcp/store.js";
 import { sealMcpMaterial } from "../mcp/envelope.js";
@@ -44,7 +45,9 @@ type Budget = { actions: Record<string, number>; turn: number; workerSessionCach
   /** What an idle connection costs per minute: transactions and the statements inside them (not BEGIN/COMMIT). */
   idle: Record<string, { transactions: number; statements: number }>;
   /** One heartbeat of an idle /v1/auth/events stream, without AUTH_EVENTS_PUSH and with proven delivery. */
-  authEvents: Record<string, { transactions: number; statements: number }> };
+  authEvents: Record<string, { transactions: number; statements: number }>;
+  /** A Mac's `messages.since` through the history route on a 10,000-message chat: already current, and one message behind. */
+  history: Record<string, { transactions: number; statements: number }> };
 const budget = JSON.parse(readFileSync(new URL("./db-budget.json", import.meta.url), "utf8")) as Budget;
 
 const scope = new AsyncLocalStorage<string>();
@@ -508,5 +511,27 @@ suite("cloud database budget per call", () => {
     const report = JSON.stringify(measured);
     expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.authEvents).sort());
     for (const [name, ceiling] of Object.entries(budget.authEvents)) expect(measured[name], `${name}: ${report}`).toEqual(ceiling);
+  }, 60_000);
+
+  it("keeps a long chat's messages.since within its ceiling, already current and one message behind", async () => {
+    const f = await teamSharingFixture(pool), measured: Record<string, { transactions: number; statements: number }> = {};
+    await f.store.writeHistory(f.workspace.id, { chats: [{ id: "chat" }] });
+    await withSystemTx(pool, tx => tx.query(`INSERT INTO cloud_v2_messages(workspace_id,chat_id,msg_id,kind,payload,created_at_ms)
+      SELECT $1,'chat','m'||lpad(n::text,6,'0'),'text',json_build_object('role','assistant','text',n)::text,n FROM generate_series(1,10000) n`, [f.workspace.id]));
+    const since = async (name: string, revision: number) => {
+      counts.set(name, 0); statements.set(name, 0);
+      const response = await scope.run(name, () => f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/history`, "POST",
+        { op: "messages.since", params: { chatId: "chat", revision } }));
+      expect(response.status, `${name} ${await response.clone().text()}`).toBe(200);
+      measured[name] = { transactions: counts.get(name)!, statements: statements.get(name)! };
+      return (await response.json() as { result: { revision: number; rows: Array<{ index: number }> } }).result;
+    };
+    const current = (await f.store.messageRange(f.workspace.id, "chat", 0, 0)).revision;
+    expect((await since("mac.history-since(current)", current)).rows).toEqual([]);
+    await f.store.writeHistory(f.workspace.id, { messages: { chatId: "chat", rows: [{ msgId: "next", kind: "text", payload: "{}", createdAt: 1 }] } });
+    expect((await since("mac.history-since(one new)", current)).rows).toMatchObject([{ index: 10_000 }]);
+    const report = JSON.stringify(measured);
+    expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.history).sort());
+    for (const [name, ceiling] of Object.entries(budget.history)) expect(measured[name], `${name}: ${report}`).toEqual(ceiling);
   }, 60_000);
 });
