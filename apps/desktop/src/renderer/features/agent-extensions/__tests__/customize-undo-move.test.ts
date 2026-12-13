@@ -100,6 +100,15 @@ describe("moving to Myself", () => {
     expect(fixture.invalidated).toEqual(["key:org"]);
   });
 
+  it("answers the Myself row the server became, by the id Zeros kept (D80)", async () => {
+    fixture.replies.set("mcp.moveToCloud", () => ({ path: "/p", doc: {}, removedId: "files-id", extension: { id: "9a0f5d2e-5d2b-4c1e-9a54-3f1c2f6b7e01", revision: 1 } }));
+    expect(await moveLocalServerToCloud(bridge, EXECUTION, { previous: { name: "files" }, organizationId: ORG, key: "key:org" }))
+      .toEqual({ key: "cloud:9a0f5d2e-5d2b-4c1e-9a54-3f1c2f6b7e01" });
+    fixture.replies.set("mcp.moveToCloud", () => ({ path: "/p", doc: {} }));
+    const { key } = await moveLocalServerToCloud(bridge, EXECUTION, { previous: { name: "files" }, organizationId: ORG, key: "key:org" });
+    expect(key).toBe(`cloud:${fixture.ops.at(-1)!.params.serverId as string}`);
+  });
+
   it("refuses a connection that changed before sending anything", async () => {
     const other = { executionIdentity: { kind: "cloud", organizationId: ORG, workspaceId: "w", epoch: 1 } } as unknown as RuntimeClient;
     await expect(moveLocalServerToCloud(other, EXECUTION, { previous: { name: "files" }, organizationId: ORG, key: "key:org" })).rejects.toThrow("connection changed");
@@ -110,7 +119,8 @@ describe("moving to Myself", () => {
 describe("moving to This computer", () => {
   it("builds the entry with a new credential id, keeping tools set to Off", () => {
     const row = mine({ name: "docs", transport: "http", url: "https://docs.example/mcp", credential_id: "old", disabled_tools: ["drop"], tool_permissions: { v: 1, tools: { drop: "off" } } });
-    const server = localServerFromCloud(row);
+    const { server, secrets } = localServerFromCloud(row);
+    expect(secrets).toBeUndefined();
     expect(server).toMatchObject({ name: "docs", transport: "http", url: "https://docs.example/mcp", disabled_tools: ["drop"] });
     expect(server).not.toHaveProperty("tool_permissions");
     expect(server.credential_id).not.toBe("old");
@@ -119,17 +129,19 @@ describe("moving to This computer", () => {
   it("drops Zeros' published client id so this Mac signs in with its own", () => {
     const row = mine({ name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "oauth", oauth_client_mode: "metadata",
       oauth_client_id: "https://control.example/.well-known/mcp-client.json" });
-    const server = localServerFromCloud(row);
+    const { server } = localServerFromCloud(row);
     expect(server).toMatchObject({ auth: "oauth", oauth_client_mode: "metadata" });
     expect(server).not.toHaveProperty("oauth_client_id");
     expect(row.server.oauth_client_id).toBe("https://control.example/.well-known/mcp-client.json");
-    const custom = localServerFromCloud(mine({ name: "c", transport: "http", url: "https://c.example/mcp", auth: "oauth", oauth_client_mode: "custom", oauth_client_id: "client-1" }));
+    const { server: custom } = localServerFromCloud(mine({ name: "c", transport: "http", url: "https://c.example/mcp", auth: "oauth", oauth_client_mode: "custom", oauth_client_id: "client-1" }));
     expect(custom.oauth_client_id).toBe("client-1");
   });
 
-  it("refuses servers whose secrets or tool choices can't move", () => {
-    expect(() => localServerFromCloud(mine({ name: "a", transport: "http", url: "https://a.example" }, { secrets: { env: [], headers: ["X-Key"], oauthClientSecret: false } })))
-      .toThrow("API keys");
+  it("refuses servers whose secrets weren't typed again or whose tool choices can't move", () => {
+    const keyed = mine({ name: "a", transport: "http", url: "https://a.example", auth: "header", header_name: "X-Key", headers: { "X-Key": "${zeros.secret}" } },
+      { secrets: { env: [], headers: ["X-Key"], oauthClientSecret: false } });
+    expect(() => localServerFromCloud(keyed)).toThrow("Enter a value for X-Key before moving this server.");
+    expect(() => localServerFromCloud(keyed, { headers: { "X-Key": "  " } })).toThrow("Enter a value for X-Key");
     expect(() => localServerFromCloud(mine({ name: "a", transport: "http", url: "https://a.example", tool_permissions: { v: 1, tools: { write: "ask" } } })))
       .toThrow("tool permissions");
   });
@@ -141,6 +153,28 @@ describe("moving to This computer", () => {
     expect(fixture.ops.map((entry) => entry.op)).toEqual(["mcp.saveServer"]);
     expect(fixture.ops[0]!.params).toMatchObject({ layer: "user", previous: null, server: { name: "docs" } });
     expect(fixture.removeCloud).toHaveBeenCalledWith("key:org", row.cloud);
+  });
+
+  it("stores the keys typed again in this Mac's vault, fetching nothing secret from Zeros (D76)", async () => {
+    fixture.replies.set("mcp.saveServer", (params) => ({ path: "/p", doc: { mcp: { servers: [{ name: "other" }, params.server] } }, savedId: (params.server as { credential_id: string }).credential_id }));
+    const row = mine({ name: "crm", transport: "http", url: "https://crm.example/mcp", auth: "oauth", oauth_client_mode: "custom", oauth_client_id: "client-1",
+      env: { TENANT: "${zeros.secret}" }, headers: { "X-Key": "${zeros.secret}" } }, { secrets: { env: ["TENANT"], headers: ["X-Key"], oauthClientSecret: true } });
+    const typed = { env: { TENANT: "acme" }, headers: { "X-Key": "key-1" }, oauthClientSecret: "client-secret" };
+    expect(await moveCloudServerToLocal(bridge, EXECUTION, { key: "key:org", row, secrets: typed })).toEqual({ key: "local:crm" });
+    expect(fixture.ops.map((entry) => entry.op)).toEqual(["mcp.saveServer"]);
+    expect(fixture.ops[0]!.params).toMatchObject({
+      layer: "user", previous: null,
+      server: { name: "crm", oauth_client_id: "client-1", env: { TENANT: "${zeros.secret}" }, headers: { "X-Key": "${zeros.secret}" } },
+      secrets: typed,
+    });
+    expect(fixture.removeCloud).toHaveBeenCalledWith("key:org", row.cloud);
+  });
+
+  it("marks each typed secret in the entry, so the vault keeps its value", () => {
+    const row = mine({ name: "files", transport: "stdio", command: "npx", env: { LOG: "info" } }, { secrets: { env: ["TOKEN"], headers: [], oauthClientSecret: false } });
+    expect(localServerFromCloud(row, { env: { TOKEN: "t" } })).toMatchObject({
+      server: { env: { LOG: "info", TOKEN: "${zeros.secret}" } }, secrets: { env: { TOKEN: "t" } },
+    });
   });
 
   it("takes the copy here back out when Zeros keeps the server, and says so when that fails too", async () => {
