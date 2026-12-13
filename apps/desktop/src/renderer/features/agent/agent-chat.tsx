@@ -5265,6 +5265,7 @@ function AgentChatBody({
                   receiptState={receipt.state}
                   presentation={receipt.presentation}
                   startedAt={receipt.startedAt}
+                  cloudWaitingSince={receipt.waitingSince}
                   ownsProviderFooter={isProviderTurnTail(turns, i)}
                   turnIsPendingLocal={turnIsPendingLocal}
                   turnInFlight={tailTurnInFlight({

@@ -99,6 +99,8 @@ export interface AgentSessionState {
   cloudOutbox?: import("./cloud-prompt-presentation").CloudPromptView;
   /** Exact-turn UI endings; cancellation/receipt ownership remains separate. */
   cloudTurnPresentations?: Record<string, import("./cloud-turn-presentation").CloudTurnPresentation>;
+  /** The newest cloud message the worker reported running, which may precede its receipt saying so. */
+  cloudBegunTurnId?: string;
   /** Renderer-owned cloud FIFO readiness; Local sessions never set it. */
   cloudSendWait?: { state: "waiting" | "failed"; phase?: "sending" | "starting-workspace"; message?: string; turnId?: string; startedAt?: number };
   /** Native dispatch is pending; only an exact accepted turn starts its clock. */

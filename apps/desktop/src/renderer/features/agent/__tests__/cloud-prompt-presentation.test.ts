@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import { BLANK, useSessionsStore } from "../sessions-store";
-import { cloudPromptView, cloudPromptSessionPatch, projectCloudPromptSession, cloudPromptTurnActivity } from "../cloud-prompt-presentation";
+import { CLOUD_COMPUTER_WAIT_MS, cloudComputerWaitDue, cloudPromptView, cloudPromptSessionPatch, projectCloudPromptSession,
+  cloudPromptTurnActivity } from "../cloud-prompt-presentation";
+import { withCloudTurnPresentation } from "../cloud-turn-presentation";
 import { emptyPromptJournal, type PromptJournalRecord } from "../cloud-prompt-channel";
 import { groupMessagesIntoTurns } from "../turn-grouping";
 import { settledTurnFailurePresentation, turnFooterStatusLabel } from "../turn-footer";
@@ -173,4 +175,45 @@ it("labels a message cancelled because its workspace failed to start as a start 
   expect(failedStart.label).toBe("WORKSPACE FAILED TO START");
   expect(failedStart.card?.message).toBe("The workspace failed to start before this message ran. Retry to send it again.");
   expect(ending("two")).toEqual({ card: null, label: "STOPPED BY USER" });
+});
+it("names an automatic stop's cause on its ending, and keeps a person's Stop or an unknown cause as stopped by user", () => {
+  const record = journal();
+  record.entries.push(...["three", "four"].map((id, index) => ({ ...record.entries[0]!, order: index + 2,
+    payload: { ...record.entries[0]!.payload, userMessageId: id } })));
+  const causes: Record<string, "user" | "worker_silent" | "idle_stop" | undefined> = { one: "worker_silent", two: "idle_stop", three: "user" };
+  record.entries = record.entries.map(entry => {
+    const cause = causes[entry.payload.userMessageId];
+    return { ...entry, state: "cancelled", cancelRequested: true, ...(cause ? { cancelCause: cause } : {}) };
+  });
+  const view = cloudPromptView(record, "ready");
+  const label = (id: string) => {
+    const presentation = view.presentations![id]!;
+    return turnFooterStatusLabel({ status: presentation.status, stopReason: presentation.stopReason ?? null, stopCause: presentation.stopCause },
+      presentation.stopReason ?? null);
+  };
+  expect(["one", "two", "three", "four"].map(label)).toEqual(["CLOUD COMPUTER STOPPED RESPONDING", "CLOUD COMPUTER WENT TO SLEEP",
+    "STOPPED BY USER", "STOPPED BY USER"]);
+});
+it("adds a cause read after a native ending to that ending, and never to a turn that did not end cancelled", () => {
+  const native = { startedAt: 1, endedAt: 5, status: "cancelled" as const, source: "native" as const, stopReason: "cancelled" as const };
+  const ended = withCloudTurnPresentation(undefined, "one", native);
+  expect(withCloudTurnPresentation(ended, "one", { ...native, source: "receipt", endedAt: 9, stopCause: "worker_silent" }).one)
+    .toEqual({ ...native, stopCause: "worker_silent" });
+  const completed = withCloudTurnPresentation(undefined, "one", { ...native, status: "completed", stopReason: "end_turn" });
+  expect(withCloudTurnPresentation(completed, "one", { ...native, source: "receipt", stopCause: "worker_silent" })).toBe(completed);
+});
+it("waits on the cloud computer only while the running workspace has not begun its message, and only past the threshold", () => {
+  const record = journal(), slot = { ...BLANK, cwd, agentId: "codex" };
+  const at = (state: "queued" | "inboxed" | "dispatching", workspace = "ready") => {
+    record.entries[0]!.state = state;
+    const patched = { ...slot, ...cloudPromptSessionPatch(slot, cloudPromptView(record, workspace)) };
+    const projected = projectCloudPromptSession(patched);
+    return cloudPromptTurnActivity(projected, groupMessagesIntoTurns(projected.messages), 0);
+  };
+  expect(at("queued")).toMatchObject({ active: true, waitingSince: 1 });
+  expect(at("inboxed")).toMatchObject({ active: true, waitingSince: 1 });
+  expect(at("dispatching").waitingSince).toBeUndefined();
+  expect(at("queued", "waking").waitingSince).toBeUndefined();
+  expect(cloudComputerWaitDue(1, 1 + CLOUD_COMPUTER_WAIT_MS - 1)).toBe(false);
+  expect(cloudComputerWaitDue(1, 1 + CLOUD_COMPUTER_WAIT_MS)).toBe(true);
 });
