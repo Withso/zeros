@@ -33,3 +33,55 @@ public struct CloudAgentOptions: Codable, Sendable, Equatable {
 
     public var availableAgents: [Agent] { agents.filter { $0.available && !$0.models.isEmpty } }
 }
+
+/// What a send runs with, picked from a workspace's agent options. Ids are the server's.
+public struct AgentChoice: Sendable, Equatable {
+    public var agent: String
+    public var model: String
+    public var effort: String?
+    public var permissionMode: String
+
+    public init(agent: String, model: String, effort: String? = nil, permissionMode: String) {
+        self.agent = agent
+        self.model = model
+        self.effort = effort
+        self.permissionMode = permissionMode
+    }
+}
+
+extension CloudAgentOptions {
+    /// Agents this app can send with: available, with a model, and an id this version knows.
+    public var offeredAgents: [Agent] { availableAgents.filter { CloudAgentID(rawValue: $0.id) != nil } }
+
+    /// Agents the organization has but can't use from here, shown as not set up.
+    public var unofferedAgents: [Agent] { agents.filter { agent in !offeredAgents.contains { $0.id == agent.id } } }
+
+    /// The nearest valid choice to `preferred`: each part is kept while the options still allow it, else falls back to
+    /// the agent's or model's default. Nil when no agent can be offered.
+    public func choice(preferring preferred: AgentChoice?) -> AgentChoice? {
+        let offered = offeredAgents
+        guard let agent = offered.first(where: { $0.id == preferred?.agent }) ?? offered.first else { return nil }
+        let keepsAgent = agent.id == preferred?.agent
+        guard let model = agent.models.first(where: { keepsAgent && $0.id == preferred?.model })
+            ?? agent.models.first(where: { $0.id == agent.defaultModel }) ?? agent.models.first else { return nil }
+        let keepsModel = keepsAgent && model.id == preferred?.model
+        let effort = model.effortLevels.first { keepsModel && $0 == preferred?.effort }
+            ?? model.defaultEffort.flatMap { model.effortLevels.contains($0) ? $0 : nil }
+        let mode = permissionModes.first { $0.id == preferred?.permissionMode }?.id ?? defaultPermissionMode
+        return AgentChoice(agent: agent.id, model: model.id, effort: effort, permissionMode: mode)
+    }
+
+    /// A chat keeps the agent it started with: the server refuses another one (chat_agent_mismatch). With a saved
+    /// agent, only that agent's models, efforts and modes are chosen; nil when the workspace no longer offers it.
+    public func choice(preferring preferred: AgentChoice?, keepingAgent saved: String?) -> AgentChoice? {
+        guard let saved else { return choice(preferring: preferred) }
+        guard offeredAgents.contains(where: { $0.id == saved }) else { return nil }
+        guard let preferred, preferred.agent == saved else {
+            return choice(preferring: AgentChoice(agent: saved, model: "", permissionMode: preferred?.permissionMode ?? ""))
+        }
+        return choice(preferring: preferred)
+    }
+
+    public func agent(_ id: String) -> Agent? { agents.first { $0.id == id } }
+    public func model(_ choice: AgentChoice) -> Model? { agent(choice.agent)?.models.first { $0.id == choice.model } }
+}

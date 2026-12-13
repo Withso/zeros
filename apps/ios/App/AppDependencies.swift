@@ -38,6 +38,8 @@ protocol ShellTransport: Actor {
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome
+    /// The agents, models and modes a send to this workspace may name; nil from a server without the route.
+    func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions?
 }
 
 @MainActor
