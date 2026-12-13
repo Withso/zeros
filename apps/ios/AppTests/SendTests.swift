@@ -188,7 +188,9 @@ struct SendTests {
 
         #expect(sender.queue.entries.map(\.text) == ["first", "second", "third"])
         #expect(sender.queue.entries[1].body == second.body && !sender.queue.entries[1].steer)
-        #expect(try await journal.sendQueue(Self.key).entries.map(\.text) == ["first", "second", "third"])
+        let saved = try await journal.sendQueue(Self.key)
+        #expect(saved.entries.map(\.text) == ["first", "second", "third"])
+        #expect(saved.entries[1].body == second.body && !saved.entries[1].steer)
         #expect(await transport.posts.isEmpty)
     }
 

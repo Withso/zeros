@@ -331,9 +331,12 @@ final class ChatSender {
             queue.resume()
         }
         do { try await persist() } catch {
-            // Undo only this change: other messages may have been queued and saved meanwhile. A reorder stays; it changes
-            // no message and the next save keeps it.
-            if steering { queue.undoSendNow(id) }
+            // Undo only this change: other messages may have been queued and saved meanwhile, and a later save may have
+            // caught the steer, so the undo is saved too. A reorder stays; it changes no message and the next save keeps it.
+            if steering {
+                queue.undoSendNow(id)
+                try? await persist()
+            }
             return
         }
         await drain()
