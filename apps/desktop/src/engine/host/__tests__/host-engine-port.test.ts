@@ -617,13 +617,24 @@ describe("host Git is offline", () => {
 function diskState(roots: string[], repos: string[]) {
   const tree: Record<string, string> = {};
   const walk = (current: string) => {
-    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (!stat) return;
-    if (stat.isSymbolicLink()) tree[current] = `link:${fs.readlinkSync(current)}`;
-    else if (stat.isDirectory()) {
-      tree[current] = "dir";
-      for (const name of fs.readdirSync(current).sort()) walk(path.join(current, name));
-    } else tree[current] = `file:${fs.readFileSync(current).toString("base64")}`;
+    let fd: number;
+    try {
+      fd = fs.openSync(current, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return;
+      if (code !== "ELOOP") throw error;
+      tree[current] = `link:${fs.readlinkSync(current)}`;
+      return;
+    }
+    try {
+      if (fs.fstatSync(fd).isDirectory()) {
+        tree[current] = "dir";
+        for (const name of fs.readdirSync(current).sort()) walk(path.join(current, name));
+      } else tree[current] = `file:${fs.readFileSync(fd).toString("base64")}`;
+    } finally {
+      fs.closeSync(fd);
+    }
   };
   for (const root of roots) walk(root);
   const refs = Object.fromEntries(repos.map(repo => [repo, [
