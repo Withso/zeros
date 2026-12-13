@@ -25,7 +25,8 @@ import {
 } from "@zeros/protocol/remote-host";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import type { WorkspaceReservation } from "./bindings";
-import { TRANSCRIPT_ENTRY_MAX_BYTES, type HostFixtureEdits, type HostTranscript, type HostTranscriptWindow } from "./transcript";
+import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostOperationName, type HostReadName } from "./operation-params";
+import type { HostFixtureEdits, HostTranscript, HostTranscriptWindow } from "./transcript";
 
 /**
  * The gate 1 host adapter: the only path from an authenticated controller to
@@ -37,47 +38,6 @@ import { TRANSCRIPT_ENTRY_MAX_BYTES, type HostFixtureEdits, type HostTranscript,
  */
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
-const text = (max: number) => z.string().max(max);
-const branchName = z.string().min(1).max(255).regex(/^(?!-)[A-Za-z0-9._/-]+$/).refine(value => !value.includes(".."));
-
-/** Agents the host may start. Gate 1 runs only the offline fixture. */
-const HostAgentSchema = z.enum(["fixture"]);
-
-const EmptyParams = z.object({}).strict();
-
-const OPERATION_PARAMS = {
-  "workspace.create": z.object({
-    baseBranch: branchName.optional(),
-    prompt: text(32_000).optional(),
-    agentId: HostAgentSchema.optional(),
-  }).strict(),
-  "chats.upsert": z.object({
-    chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
-  }).strict(),
-  // Bounded in UTF-8 bytes, as its transcript entry is stored: a prompt the
-  // host accepts is always recorded whole, in any script.
-  AGENT_PROMPT: z.object({
-    chatId: uuid,
-    prompt: z.string().min(1).max(TRANSCRIPT_ENTRY_MAX_BYTES)
-      .refine(prompt => Buffer.byteLength(prompt, "utf8") <= TRANSCRIPT_ENTRY_MAX_BYTES, "too-large"),
-  }).strict(),
-  AGENT_CANCEL: z.object({ chatId: uuid, turnId: uuid }).strict(),
-} as const;
-
-const READ_PARAMS = {
-  "workspace.get": EmptyParams,
-  "workspace.list": EmptyParams,
-  "chats.list": EmptyParams,
-  /** The workspace's uncommitted changes against HEAD, bounded in files and bytes. */
-  "git.diff": EmptyParams,
-  /** The host-owned transcript of one chat in the workspace, newest last. */
-  "messages.window": z.object({
-    chatId: uuid,
-    before: z.number().int().positive().safe().optional(),
-    limit: z.number().int().min(1).max(200).optional(),
-  }).strict(),
-} as const;
-
 /** Bounds of a `git.diff` read. */
 export const HOST_DIFF_LIMITS = Object.freeze({ maxBytes: 256 * 1024, maxFiles: 200 });
 /**
@@ -92,17 +52,16 @@ const SNAPSHOT_ENVELOPE_BYTES = 4 * 1024;
 /** How many times a snapshot is collected again when chat or workspace membership changed during collection. */
 const SNAPSHOT_ATTEMPTS = 4;
 
-export type HostOperationName = keyof typeof OPERATION_PARAMS;
-export type HostReadName = keyof typeof READ_PARAMS;
+export type { HostOperationName, HostReadName };
 
 /** Every registered name this host serves. Anything else in the registry is refused as not available. */
 export const HOST_IMPLEMENTED_OPERATIONS: readonly string[] = Object.freeze([
-  ...Object.keys(OPERATION_PARAMS),
-  ...Object.keys(READ_PARAMS),
+  ...Object.keys(HOST_OPERATION_PARAMS),
+  ...Object.keys(HOST_READ_PARAMS),
 ].sort());
 
-const isOperation = (name: string): name is HostOperationName => Object.hasOwn(OPERATION_PARAMS, name);
-const isRead = (name: string): name is HostReadName => Object.hasOwn(READ_PARAMS, name);
+const isOperation = (name: string): name is HostOperationName => Object.hasOwn(HOST_OPERATION_PARAMS, name);
+const isRead = (name: string): name is HostReadName => Object.hasOwn(HOST_READ_PARAMS, name);
 
 /** What the engine exposes to the adapter. Every id here is native and stays on the host. */
 export interface HostEnginePort {
@@ -398,7 +357,7 @@ export class HostAdapter {
     const request = parsed.data;
     if (!isOperation(request.operation))
       return refuse(remoteOperationCapability(request.operation) ? "not-available" : "unknown-operation");
-    const checked = OPERATION_PARAMS[request.operation].safeParse(params ?? {});
+    const checked = HOST_OPERATION_PARAMS[request.operation].safeParse(params ?? {});
     if (!checked.success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
 
@@ -472,7 +431,7 @@ export class HostAdapter {
     const request = parsed.data;
     if (!isOperation(request.operation))
       return refuse(remoteOperationCapability(request.operation) ? "not-available" : "unknown-operation");
-    if (!OPERATION_PARAMS[request.operation].safeParse(params ?? {}).success) return refuse("invalid-params");
+    if (!HOST_OPERATION_PARAMS[request.operation].safeParse(params ?? {}).success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
 
     const found = await lookupRemoteOperationStatus({
@@ -506,7 +465,7 @@ export class HostAdapter {
     const { principal, operation, destination, params } = parsed.data;
     if (!samePrincipal(principal, session)) return refuse("identity-changed");
     if (!isRead(operation)) return refuse(remoteOperationCapability(operation) ? "not-available" : "unknown-operation");
-    if (!READ_PARAMS[operation].safeParse(params ?? {}).success) return refuse("invalid-params");
+    if (!HOST_READ_PARAMS[operation].safeParse(params ?? {}).success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
     try {
       return await this.readChecked(session, operation, destination, params ?? {});
@@ -1012,7 +971,7 @@ export class HostAdapter {
       };
     }
     if (operation === "messages.window") {
-      const { chatId, before, limit } = params as z.infer<(typeof READ_PARAMS)["messages.window"]>;
+      const { chatId, before, limit } = params as z.infer<(typeof HOST_READ_PARAMS)["messages.window"]>;
       if (!this.deps.transcript) return refuse("not-available");
       // Only a chat that lives in this workspace now; the transcript itself is the host's own record.
       if (await this.deps.port.chatWorkspace(chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
@@ -1124,13 +1083,13 @@ export class HostAdapter {
     this.assertAccess(session, capability, target, workspaceId);
     if (operation === "workspace.create") {
       if (target.kind !== "repository") throw new HostFailure("host-operation-failed");
-      return { workspaceId: await this.create(operationId, target.repositoryId, params as z.infer<(typeof OPERATION_PARAMS)["workspace.create"]>) };
+      return { workspaceId: await this.create(operationId, target.repositoryId, params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>) };
     }
     if (target.kind !== "workspace" || !workspaceId) throw new HostFailure("host-operation-failed");
     const native = target.nativeWorkspaceId;
 
     if (operation === "chats.upsert") {
-      const { chat } = params as z.infer<(typeof OPERATION_PARAMS)["chats.upsert"]>;
+      const { chat } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["chats.upsert"]>;
       // Before and after the write: a snapshot collecting across it collects again.
       this.membershipRevision += 1;
       const claim = await this.deps.port.upsertChatIfOwnedOrAbsent(native, chat).finally(() => {
@@ -1141,7 +1100,7 @@ export class HostAdapter {
       return { chat: chatResult(claim.chat) };
     }
     if (operation === "AGENT_PROMPT") {
-      const { chatId, prompt } = params as z.infer<(typeof OPERATION_PARAMS)["AGENT_PROMPT"]>;
+      const { chatId, prompt } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_PROMPT"]>;
       // Running an agent reads the workspace: Read is required beside Run agent, never implied by it.
       this.assertAccess(session, "read", target, workspaceId);
       await this.requireChatIn(chatId, native);
@@ -1227,7 +1186,7 @@ export class HostAdapter {
       for (const deliver of held) deliver();
       return { turnId };
     }
-    const { chatId, turnId } = params as z.infer<(typeof OPERATION_PARAMS)["AGENT_CANCEL"]>;
+    const { chatId, turnId } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["AGENT_CANCEL"]>;
     await this.requireChatIn(chatId, native);
     this.assertAccess(session, capability, target, workspaceId);
     const turn = this.turns.get(turnId);
@@ -1246,7 +1205,7 @@ export class HostAdapter {
    * creates anything, so a crash at any point leaves a record naming both. A
    * create the engine cannot prove finished or absent reports `unknown`.
    */
-  private async create(operationId: string, repositoryId: string, input: z.infer<(typeof OPERATION_PARAMS)["workspace.create"]>): Promise<string> {
+  private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>): Promise<string> {
     const reservation = this.deps.bindings.reserve({
       operationId, workspaceId: this.newId(), hostId: this.deps.hostId, profileId: this.deps.profileId,
       repositoryId, nativeWorkspaceId: this.deps.port.allocateNativeWorkspaceId(input.prompt),
