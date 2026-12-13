@@ -147,6 +147,51 @@ struct SendTests {
         #expect(!sender.queue.pausedAfterStop && sender.queue.entries.map(\.text) == ["first"])
     }
 
+    @Test func sendNowWhileAMessageIsOnItsWayJoinsTheTurnItStarts() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        await transport.hold()
+        try await sender.send("first", options: SendOptions())
+        try await waitUntil { await transport.posts.count == 1 }
+        try await sender.send("second", options: SendOptions())
+        try await sender.send("third", options: SendOptions())
+        let third = try #require(sender.queue.entries.last)
+        await sender.sendNow(third.id)
+        #expect(sender.queue.entries.last?.steer == true)
+        await transport.release()
+        try await waitUntil { await transport.posts.count == 2 }
+        let post = try #require(await transport.posts.last)
+        #expect(post.savedID == third.id)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: post.body).mode == .steer)
+        await transport.release()
+    }
+
+    @Test func aSendNowThatCouldNotBeSavedKeepsAMessageQueuedMeanwhile() async throws {
+        let journal = GatedJournal(GRDBChatCache.inMemory())
+        let transport = SendScript(journal: GRDBChatCache.inMemory(), key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions())
+        try await sender.send("second", options: SendOptions())
+        let second = try #require(sender.queue.entries.last)
+
+        await journal.hold()
+        await journal.failNext()
+        let sendNow = Task { await sender.sendNow(second.id) }
+        try await waitUntil { sender.queue.entries.last?.steer == true }
+        let third = Task { try await sender.send("third", options: SendOptions()) }
+        try await waitUntil { sender.queue.entries.count == 3 }
+        await journal.release()
+        await sendNow.value
+        try await third.value
+
+        #expect(sender.queue.entries.map(\.text) == ["first", "second", "third"])
+        #expect(sender.queue.entries[1].body == second.body && !sender.queue.entries[1].steer)
+        #expect(try await journal.sendQueue(Self.key).entries.map(\.text) == ["first", "second", "third"])
+        #expect(await transport.posts.isEmpty)
+    }
+
     @Test func sendNowLeavesAMessageThatMayHaveArrivedAlone() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)
@@ -458,6 +503,7 @@ private actor GatedJournal: SendJournal {
     private let base: any SendJournal
     private var holding = false
     private var failing = false
+    private var failingOnce = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     init(_ base: any SendJournal) { self.base = base }
@@ -469,10 +515,16 @@ private actor GatedJournal: SendJournal {
         waiting = []
     }
     func fail(_ on: Bool) { failing = on }
+    /// Only the next save fails.
+    func failNext() { failingOnce = true }
 
     func sendQueue(_ chat: ChatCacheKey) async throws -> ChatSendQueue { try await base.sendQueue(chat) }
     func save(_ queue: ChatSendQueue, for chat: ChatCacheKey) async throws {
         if holding { await withCheckedContinuation { waiting.append($0) } }
+        if failingOnce {
+            failingOnce = false
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
         if failing { throw CocoaError(.fileWriteOutOfSpace) }
         try await base.save(queue, for: chat)
     }

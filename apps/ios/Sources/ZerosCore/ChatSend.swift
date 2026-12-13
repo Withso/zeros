@@ -25,6 +25,8 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     public fileprivate(set) var reason: String?
     /// Send now: it goes ahead of the queue and joins the running turn (the server runs it next if it can't).
     public fileprivate(set) var steer = false
+    /// The request as it was queued, kept while it is marked Send now, so a Stop can put it back unchanged.
+    fileprivate var queuedBody: Data?
 
     public init(_ pending: CloudPendingSend, id: String, text: String, attachments: [String] = [], createdAt: Date) {
         self.id = id
@@ -35,7 +37,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         state = .waiting
     }
 
-    private enum CodingKeys: String, CodingKey { case id, body, text, attachments, createdAt, state, reason, steer }
+    private enum CodingKeys: String, CodingKey { case id, body, text, attachments, createdAt, state, reason, steer, queuedBody }
 
     // A queue saved by an earlier version has no attachment names.
     public init(from decoder: any Decoder) throws {
@@ -48,6 +50,14 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         state = try container.decode(State.self, forKey: .state)
         reason = try container.decodeIfPresent(String.self, forKey: .reason)
         steer = try container.decodeIfPresent(Bool.self, forKey: .steer) ?? false
+        queuedBody = try container.decodeIfPresent(Data.self, forKey: .queuedBody)
+    }
+
+    fileprivate mutating func unsteer() {
+        guard steer else { return }
+        if let queuedBody { body = queuedBody }
+        queuedBody = nil
+        steer = false
     }
 
     /// Only a message the server cannot hold may be edited or deleted.
@@ -134,9 +144,24 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// can still change: `body` is the same request marked as a steer, under the same id. Persist before posting.
     @discardableResult public mutating func sendNow(_ id: String, body: Data) -> Bool {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].state == .waiting else { return false }
+        if !entries[index].steer { entries[index].queuedBody = entries[index].body }
         entries[index].body = body
         entries[index].steer = true
         return true
+    }
+
+    /// Undoes a Send now whose save failed, if nothing has posted it since.
+    public mutating func undoSendNow(_ id: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].state == .waiting else { return }
+        entries[index].unsteer()
+    }
+
+    /// A Stop ends the turn a Send now was meant for. One that hasn't gone yet becomes a plain queued message again, in
+    /// its place, and waits for Resume like the rest. Only a request that never reached the server gets its bytes back.
+    private mutating func unsteer() {
+        for index in entries.indices where entries[index].steer {
+            if entries[index].editable { entries[index].unsteer() } else { entries[index].steer = false }
+        }
     }
 
     /// A message the person sent resumes a queue paused by Stop, as on the Mac.
@@ -205,6 +230,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
             self.delivered = nil
         }
         if let pendingStop, let asked = Int64(pendingStop), let ended = Int64(epoch), asked <= ended { self.pendingStop = nil }
+        unsteer()
         pausedAfterStop = entries.contains { $0.state == .waiting }
     }
 
@@ -214,11 +240,13 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         observe(epoch: epoch)
         guard pendingStop != nil else { return }
         pendingStop = nil
+        unsteer()
         pausedAfterStop = entries.contains { $0.state == .waiting }
     }
 
     /// The stream shows a Stop under way in this chat, from any device: what waits waits for Resume.
     public mutating func stopSeen() {
+        unsteer()
         if entries.contains(where: { $0.state == .waiting }) { pausedAfterStop = true }
     }
 

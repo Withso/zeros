@@ -223,17 +223,52 @@ struct ChatSendQueueTests {
         #expect(queue.next(busy: false) == nil)
     }
 
-    @Test func sendNowStillWaitsForAStopOnItsWayButNotForResume() throws {
+    @Test func aStopHoldsASendNowThatHasNotGoneAndSendsItPlainAfterResume() throws {
+        var queue = ChatSendQueue()
+        for id in ["a", "b", "c"] { queue.enqueue(try send(id)) }
+        let queued = queue.entries
+        let b = queued[1], c = queued[2]
+        let steeringB = queue.sendNow("b", body: try steered(b))
+        #expect(steeringB)
+        queue.begin("b")
+        // The post never arrived, so it waits again.
+        queue.settle("b", .neverLeft, at: now)
+        #expect(queue.next(busy: true)?.id == "b")
+
+        queue.requestStop(through: "3")
+        let steeringC = queue.sendNow("c", body: try steered(c))
+        #expect(steeringC)
+        #expect(queue.next(busy: true) == nil)
+        queue.stopped(through: "3")
+        #expect(queue.pausedAfterStop && queue.entries.allSatisfy { !$0.steer })
+        #expect(queue.entries.map(\.body) == queued.map(\.body))
+        #expect(queue.next(busy: false) == nil)
+        queue.resume()
+        #expect(queue.next(busy: false)?.id == "a")
+    }
+
+    @Test func aStopSeenOnTheStreamAlsoHoldsASendNow() throws {
         var queue = ChatSendQueue()
         for id in ["a", "b"] { queue.enqueue(try send(id)) }
         let b = try #require(queue.entries.last)
-        queue.requestStop(through: "3")
-        let steering = queue.sendNow("b", body: try steered(b))
-        #expect(steering)
-        #expect(queue.next(busy: true) == nil)
-        queue.stopped(through: "3")
-        #expect(queue.pausedAfterStop)
-        #expect(queue.next(busy: false)?.id == "b")
+        _ = queue.sendNow("b", body: try steered(b))
+        queue.stopSeen()
+        #expect(queue.pausedAfterStop && queue.next(busy: true) == nil && queue.entries.last?.body == b.body)
+    }
+
+    @Test func aFailedSaveUndoesOnlyItsOwnSendNow() throws {
+        var queue = ChatSendQueue()
+        for id in ["a", "b"] { queue.enqueue(try send(id)) }
+        let b = try #require(queue.entries.last)
+        _ = queue.sendNow("b", body: try steered(b))
+        queue.enqueue(try send("c"))
+        queue.undoSendNow("b")
+        #expect(queue.entries.map(\.id) == ["a", "b", "c"] && queue.entries[1].body == b.body && !queue.entries[1].steer)
+        // Once it is on its way, nothing is undone.
+        _ = queue.sendNow("b", body: try steered(b))
+        queue.begin("b")
+        queue.undoSendNow("b")
+        #expect(queue.entries[1].steer && queue.entries[1].state == .sending)
     }
 
     @Test func onlyAMessageThatNeverLeftCanBeSentNow() throws {

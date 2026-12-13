@@ -311,7 +311,9 @@ final class ChatSender {
         switch live {
         case .queued, .working, .waiting: return true
         case .stopping: return false
-        case .idle, .failed, nil: return queue.delivered != nil
+        // A message on its way starts a turn too: Send now joins it rather than waiting behind it.
+        case .idle, .failed, nil:
+            return queue.delivered != nil || queue.entries.contains { $0.state == .sending || $0.state == .unconfirmed }
         }
     }
 
@@ -320,8 +322,8 @@ final class ChatSender {
     /// and the queue goes on, also after Stop.
     func sendNow(_ id: String) async {
         guard loaded, valid, let entry = queue.entries.first(where: { $0.id == id }), entry.state == .waiting else { return }
-        let previous = queue
-        if canSteer {
+        let steering = canSteer
+        if steering {
             guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.body),
                   let pending = try? CloudPendingSend(request.steering), queue.sendNow(id, body: pending.body) else { return }
         } else {
@@ -329,7 +331,9 @@ final class ChatSender {
             queue.resume()
         }
         do { try await persist() } catch {
-            queue = previous
+            // Undo only this change: other messages may have been queued and saved meanwhile. A reorder stays; it changes
+            // no message and the next save keeps it.
+            if steering { queue.undoSendNow(id) }
             return
         }
         await drain()
