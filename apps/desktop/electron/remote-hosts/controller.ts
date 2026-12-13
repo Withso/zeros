@@ -484,6 +484,12 @@ export class RemoteHostController {
   private pairingGenerationBase = 0;
   /** The carrier run of each pending pairing in progress (its first attempt or a recovery), so abandoning the pairing can end it. */
   private readonly recoveries = new Map<string, FrameLink>();
+  /**
+   * Every pair() in progress, from key creation to its outcome: shutdown
+   * aborts each one and closes its carrier run, so a gate-off, account change
+   * or closed window ends a fresh pairing as it ends a connection.
+   */
+  private readonly pairing = new Set<{ stop: AbortController; link: FrameLink | null }>();
   /** In memory only: a restarted controller has no cursor and resyncs from a snapshot. */
   private readonly cursors = new Map<string, RemoteEventCursor>();
   /**
@@ -546,8 +552,21 @@ export class RemoteHostController {
    * from its signed challenge, and the controller is admitted only by the
    * host owner's approval, which arrives as a verdict signed by that host.
    */
-  async pair(input: PairInput): Promise<PairOutcome> {
-    if (input.signal?.aborted) return { ok: false, reason: "cancelled" };
+  async pair(given: PairInput): Promise<PairOutcome> {
+    if (given.signal?.aborted) return { ok: false, reason: "cancelled" };
+    const run = { stop: new AbortController(), link: null as FrameLink | null };
+    const stop = () => run.stop.abort();
+    given.signal?.addEventListener("abort", stop, { once: true });
+    this.pairing.add(run);
+    try {
+      return await this.pairRun({ ...given, signal: run.stop.signal }, run);
+    } finally {
+      this.pairing.delete(run);
+      given.signal?.removeEventListener("abort", stop);
+    }
+  }
+
+  private async pairRun(input: PairInput, run: { link: FrameLink | null }): Promise<PairOutcome> {
     this.retryLeftovers();
     const pins = this.deps.profile.pins;
     const alias = `zeros-${randomUUID()}`;
@@ -565,6 +584,9 @@ export class RemoteHostController {
       const opened = this.deps.open({ ...input.ssh, pinDirectory: pins, hostKeyAlias: alias, expectedPin: input.sshPin });
       if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }) };
       const link = new FrameLink(opened.connection);
+      run.link = link;
+      // Stopped while the carrier started: nothing goes out on it.
+      if (input.signal?.aborted) link.close();
       try {
         const { outcome, kept } = await this.pairOver(link, alias, signer, input);
         keep = kept;
@@ -668,6 +690,8 @@ export class RemoteHostController {
       return fail(reason);
     };
     const answer = await this.untilExpiry(input.confirmCode(view), offer.expiresAt, signal);
+    // Stopped by shutdown, which closed the run: nothing is signed after it, and the host's unconfirmed offer just expires.
+    if (answer !== true && link.closed) return fail("cancelled");
     if (answer !== true) return cancel(answer === "expired" ? "expired" : "cancelled");
     // A late timer can let an answer win the race after the deadline: the deadline still decides.
     if (this.now() >= offer.expiresAt) return cancel("expired");
@@ -839,8 +863,8 @@ export class RemoteHostController {
 
   /**
    * Stops all connection work without forgetting anything: every admission,
-   * pairing waiting for its verdict and pairing recovery in progress,
-   * published or not, ends here and can no longer sign, store, publish or
+   * pairing in progress (from key creation to its verdict) and pairing
+   * recovery, published or not, ends here and can no longer sign, store, publish or
    * call back, and every session closes. Pairings (a stopped one stays
    * pending), device keys, SSH pins and uncertain-send notices stay, so a
    * later connect admits again under a new generation.
@@ -851,13 +875,16 @@ export class RemoteHostController {
     this.generationBase += 1;
     for (const [alias, generation] of this.pairingGenerations) this.pairingGenerations.set(alias, generation + 1);
     this.pairingGenerationBase += 1;
-    const links = [...this.attempts.values(), ...this.recoveries.values()];
+    const pairings = [...this.pairing];
+    const links = [...this.attempts.values(), ...this.recoveries.values(), ...pairings.flatMap(run => (run.link ? [run.link] : []))];
     const sessions = [...this.sessions.values()];
     this.attempts.clear();
     this.recoveries.clear();
     this.connecting.clear();
     this.sessions.clear();
+    // Closed before the aborts wake anything: a stopped pairing sees its run closed and signs nothing more.
     for (const link of links) link.close();
+    for (const run of pairings) run.stop.abort();
     for (const session of sessions) session.close();
   }
 

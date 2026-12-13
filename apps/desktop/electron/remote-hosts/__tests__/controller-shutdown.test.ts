@@ -4,6 +4,7 @@
 // and nothing the owner must keep is lost (pairings, device keys, SSH pins,
 // uncertain-send notices). A connect right after it admits afresh.
 
+import { readdirSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { FULL, HOST, repoDestination, settle, startHarness, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import type { ConnectOutcome, RemoteHostSession } from "../controller";
@@ -193,6 +194,51 @@ describe("controller shutdown", () => {
     expect(c.controller.status(HOST)).toMatchObject({ paired: true, connected: false });
     const back = await connected(c);
     expect(back).not.toBe(session);
+  });
+
+  it("stops a fresh pairing during key creation, the challenge or the code confirmation: cancelled, nothing signed after, nothing left", async () => {
+    for (const stage of ["key", "challenge", "confirm"] as const) {
+      const h = await startHarness(tempDir(), { device: {} });
+      harnesses.push(h);
+      const { state, script } = holding(frame => stage === "challenge" && frame.type === "challenge");
+      const carrier = socketCarrier(() => h.socketPath, undefined, script);
+      const c = await testController(carrier);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => (release = resolve));
+      const entered = { key: false, confirm: false };
+      const create = c.keys.create;
+      c.keys.create = async alias => {
+        entered.key = true;
+        if (stage === "key") await gate;
+        return create(alias);
+      };
+      const pairing = c.controller.pair({
+        ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac",
+        confirmCode: async () => {
+          entered.confirm = true;
+          await gate;
+          return true;
+        },
+      });
+      if (stage === "key") await until(() => entered.key, "the key creation");
+      else if (stage === "challenge") await until(() => state.held > 0, "the held challenge");
+      else await until(() => entered.confirm, "the code confirmation");
+      const signed = c.keys.signatures;
+      const launched = carrier.launched;
+      c.controller.shutdown();
+      release();
+      state.armed = false;
+      carrier.release();
+      expect(await pairing, stage).toEqual({ ok: false, reason: "cancelled" });
+      await settle(40);
+      expect(c.keys.signatures, stage).toBe(signed);
+      expect(carrier.launched, stage).toBe(launched);
+      expect(c.controller.pendingPairings(), stage).toEqual([]);
+      expect(readdirSync(c.profile.keys), stage).toEqual([]);
+      expect(readdirSync(c.profile.pins), stage).toEqual([]);
+      // The host never saw a confirmation: its offer, if any, was never confirmed.
+      expect(h.pairings!.pending().filter(entry => entry.state === "confirmed"), stage).toEqual([]);
+    }
   });
 
   it("while a pairing waits for its verdict: the pairing stays pending with its key and pin, to be recovered later", async () => {
