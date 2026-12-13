@@ -43,6 +43,18 @@ describe("designLiveCaptureHtml", () => {
     expect(() => designLiveCaptureHtml({ html: `<p>${"x".repeat(400_001)}</p>`, css: "", url: "http://localhost/", name: "x" })).toThrow(/too large/);
   });
 
+  it("drops escaped functions, inline images and SVG animation", () => {
+    const html = designLiveCaptureHtml({
+      html: '<svg><image><set attributeName="href" to="https://evil.test/x.png"/><animate attributeName="opacity"/></image></svg><p style="background: \\75 rl(https://evil.test/a.png); color: green">Hi</p>',
+      css: '.a { background: \\75 rl(https://evil.test/a.png); } .b { background: url("data:image/svg+xml,<svg/>"); color: teal; }',
+      url: "http://localhost:3000/",
+      name: "Page",
+    });
+    for (const banned of ["evil.test", "<set", "<animate", "data:image", "\\75"]) expect(html).not.toContain(banned);
+    expect(html).toContain("color: green");
+    expect(html).toContain("color: teal");
+  });
+
   it("cannot close its own style element", () => {
     expect(designLiveCaptureCss('.a::after { content: "</style><script>x</script>"; }')).not.toContain("</style");
   });

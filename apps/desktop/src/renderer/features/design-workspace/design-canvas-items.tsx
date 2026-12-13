@@ -41,7 +41,7 @@ import { designResizeCursor } from "./design-canvas-cursors";
 import { DesignFrameSpatialIndex } from "./design-frame-spatial-index";
 import { DESIGN_FRAME_OVERSCAN_PIXELS } from "./design-frame-residency";
 import { errorMessage } from "./design-workspace-error";
-import { DesignCanvasLivePage, type DesignLiveCapture } from "./design-canvas-live-page";
+import { DesignCanvasLivePage, markDesignLivePageLoaded, type DesignLiveCapture } from "./design-canvas-live-page";
 import { deleteDesignCanvasItemCached, putDesignCanvasItemCached } from "./state/design-workspace-cache";
 
 export type DesignCanvasItemTool = DesignCanvasItem["kind"];
@@ -119,7 +119,7 @@ export interface DesignCanvasItemsLayerProps {
   focusCanvas: () => void;
   onOpenFile?: (path: string) => void;
   /** Make frame on a live page: the canvas creates the frame beside it. */
-  onMakeFrame?: (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => Promise<void>;
+  onMakeFrame?: (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => Promise<boolean>;
 }
 
 /** The text an item's editor starts from; a live page has none to edit. */
@@ -272,13 +272,19 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
       if (!at || designCanvasLiveUrlProblem(url)) return;
       const writeOwner = ownerRef.current;
       void write({ kind: "live", x: at.x, y: at.y, width: NEW_SIZE.live.width, height: NEW_SIZE.live.height, url }, "Couldn't add the live page")
-        .then((result) => { if (ownerRef.current === writeOwner && result.itemId) propsRef.current.onSelect(result.itemId); })
+        .then((result) => {
+          if (!result.itemId) return;
+          // Placed here, so it loads without the click a shared canvas file needs.
+          markDesignLivePageLoaded(propsRef.current.workspaceId, result.itemId, url);
+          if (ownerRef.current === writeOwner) propsRef.current.onSelect(result.itemId);
+        })
         .catch(() => {});
     }, [addressing, write]);
     const cancelAddress = useCallback(() => { setAddressing(null); propsRef.current.focusCanvas(); }, []);
-    const makeFrame = useCallback(async (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => {
-      await propsRef.current.onMakeFrame?.(item, capture);
-    }, []);
+    const makeFrame = useCallback(
+      async (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => (await propsRef.current.onMakeFrame?.(item, capture)) ?? false,
+      [],
+    );
 
     const remove = useCallback((id: string) => {
       const writeOwner = ownerRef.current;
@@ -470,7 +476,7 @@ const DesignCanvasItemView = React.memo(function DesignCanvasItemView({
   onOpen: (target: string) => void;
   workspaceId: string;
   active: boolean;
-  onMakeFrame: (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => Promise<void>;
+  onMakeFrame: (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => Promise<boolean>;
 }) {
   const bounds = designCanvasItemBounds(item);
   const shown = geometry ?? bounds;

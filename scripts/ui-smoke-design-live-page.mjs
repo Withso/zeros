@@ -7,8 +7,8 @@ const shot = (page, name) =>
 
 // Live pages (harness `?pages`): More tools → Live page asks for an address on
 // this computer, refuses any other host, and places the running page on the
-// canvas in one write. Selecting it shows Pick, Reload and Make frame; Delete
-// removes it. Make frame needs the Electron picker, so unit tests cover the
+// canvas in one write. Selecting it shows Pick, Reload and Make frame; a page
+// read from the canvas file waits for Load page; Delete removes it. Make frame needs the Electron picker, so unit tests cover the
 // capture and the engine covers the frame it writes.
 export async function runDesignLivePageSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
@@ -37,7 +37,9 @@ export async function runDesignLivePageSmoke({ page, check }) {
     await expect(dialog.getByRole("alert")).toContainText("this computer");
     check("a page on another host is refused before anything is written", (await writes()) === before);
 
-    const url = `${origin}/apps/desktop/src/renderer/harnesses/harness-live-page-fixture.html`;
+    // The app's own origin is refused, so serve the fixture under another host name.
+    const fixtureOrigin = origin.replace("127.0.0.1", "localhost");
+    const url = `${fixtureOrigin}/apps/desktop/src/renderer/harnesses/harness-live-page-fixture.html`;
     await address.fill(url);
     await address.press("Enter");
     const live = page.locator('[data-design-canvas-item-kind="live"]');
@@ -56,11 +58,32 @@ export async function runDesignLivePageSmoke({ page, check }) {
     await shot(page, "live-page-selected");
     check("the selected page takes clicks", (await frame.evaluate((node) => getComputedStyle(node).pointerEvents)) === "auto");
 
-    // Still selected from placing it.
+    // A canvas file can come from anyone: after a reload the same page waits
+    // for a click before it reaches the local server.
+    await page.reload({ waitUntil: "networkidle" });
+    await expect(live).toBeVisible();
+    const load = live.getByRole("button", { name: "Load page" });
+    await expect(load).toBeVisible();
+    check("a live page from the canvas file waits for Load page", (await live.locator("iframe").count()) === 0);
+    await load.click();
+    await expect(live.locator("iframe[data-design-canvas-live-frame]")).toHaveAttribute("src", url);
+    check("Load page shows the running page", true);
+
+    await live.locator("[data-design-canvas-live-bar]").click({ position: { x: 4, y: 4 } });
+    await expect(live.getByRole("button", { name: "Make frame of page" })).toBeVisible();
     await viewport.focus();
     await page.keyboard.press("Delete");
     await expect(live).toHaveCount(0);
     check("Delete removes the live page", true);
+
+    await page.getByRole("button", { name: "More tools", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Live page tool" }).click();
+    await page.mouse.click(box.x + 120, box.y + 120);
+    const own = page.getByRole("dialog", { name: "Add a live page" }).getByRole("textbox", { name: "Page address" });
+    await own.fill(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`);
+    await own.press("Enter");
+    await expect(live).toContainText("Zeros can't show itself here.");
+    check("the app's own address never loads inside the canvas", (await live.locator("iframe").count()) === 0);
   } finally {
     await page.evaluate((entries) => {
       localStorage.clear();

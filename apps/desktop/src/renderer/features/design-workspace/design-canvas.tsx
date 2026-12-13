@@ -2102,13 +2102,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
    * page, at the size it had there. */
   const makeLiveFrame = useCallback(async (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => {
     const size = (value: number) => Math.min(LIVE_FRAME_MAX_SIZE, Math.max(LIVE_FRAME_MIN_SIZE, Math.round(value)));
-    await createFrame({
+    const frame = await createFrame({
       x: item.x + item.width + 64,
       y: item.y,
       w: size(capture.width),
       h: size(capture.height),
       z: Math.min(DESIGN_MAX_FRAMES_PER_PAGE, Math.max(0, ...frameViewsRef.current.map((frame) => frame.z + 1))),
     }, capture.title, false, { kind: "capture", html: capture.html });
+    return frame !== null;
   }, [createFrame]);
 
   /** Title edits are surgical source splices; filenames remain Git-stable. */

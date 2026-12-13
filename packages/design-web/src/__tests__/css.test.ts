@@ -282,6 +282,15 @@ describe("CSS provenance and mutation", () => {
     expect(() => validateDesignCssValue("background-image", "url(../../outside.png)", "page-1/styles.css")).toThrow();
     expect(() => validateDesignCssValue("background-image", "url(../assets/a.png)")).toThrow();
   });
+
+  it("checks URLs spelled with CSS escapes or as image-set strings", () => {
+    expect(() => validateDesignCssValue("background-image", "\\75 rl(https://example.com/a.png)")).toThrow();
+    expect(() => validateDesignCssValue("background-image", "\\000075\\72\\6c(https://example.com/a.png)")).toThrow();
+    expect(() => validateDesignCssValue("background-image", 'image-set("https://example.com/a.png" 1x)')).toThrow();
+    expect(validateDesignCssValue("background-image", 'image-set("assets/a.png" 1x)', "styles.css")).toBe('image-set("assets/a.png" 1x)');
+    expect(validateDesignCssValue("content", '"\\201C"')).toBe('"\\201C"');
+    expect(() => validateDesignCssValue("animation-name", "\\65 xpression(alert(1))")).toThrow();
+  });
   it("keeps automatic body edits local when frames share a stylesheet", () => {
     const html =
       '<html><head><link rel="stylesheet" href="shared.css"></head><body><div data-oid="child">Keep</div></body></html>';

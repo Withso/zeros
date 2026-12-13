@@ -28,32 +28,33 @@ export const DESIGN_LIVE_CAPTURE_MAX = 400_000;
 const DROPPED_ELEMENTS = new Set([
   "script", "noscript", "iframe", "frame", "frameset", "object", "embed", "applet", "portal",
   "base", "link", "meta", "title", "style", "template",
+  // SVG animation can set attributes, addresses included; a frame is static.
+  "animate", "set", "animatemotion", "animatetransform", "discard",
 ]);
 
 /** Attributes that hold an address. Only an in-document anchor survives:
  * Design frames reference their own assets, which a capture does not bring. */
 const URL_ATTRIBUTES = new Set([
   "src", "href", "action", "formaction", "poster", "background", "cite", "data", "longdesc",
-  "ping", "manifest", "usemap", "codebase", "xlink:href", "srcset", "imagesrcset",
+  "ping", "manifest", "usemap", "codebase", "xlink:href", "srcset", "imagesrcset", "lowsrc",
+  "dynsrc", "profile", "classid", "archive", "icon",
 ]);
 
 const DROPPED_AT_RULES = new Set(["import", "font-face", "namespace", "charset"]);
-
-const INLINE_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|svg\+xml)[;,]/i;
 
 function keptAddress(name: string, value: string): boolean {
   return (name === "href" || name === "xlink:href") && value.trim().startsWith("#");
 }
 
-/** Every url() in a value is an inline image, or there is none. */
-function onlyInlineUrls(value: string): boolean {
-  const urls = value.match(/url\(\s*(['"]?)(.*?)\1\s*\)/gi);
-  if (!urls) return !/url\(|image-set\(|expression\(|-moz-binding|behavior\s*:/i.test(value);
-  return urls.every((url) => INLINE_IMAGE.test(url.replace(/^url\(\s*['"]?/i, "")));
+/** Images and fonts stay behind: a frame only references its own assets, and
+ * a capture brings none. A backslash can spell a function name in escapes, so
+ * a value holding one is dropped too. */
+function referencesNothing(value: string): boolean {
+  return !/\\|url\(|image-set\(|image\(|src\(|element\(|expression\(|-moz-binding|behavior\s*:/i.test(value);
 }
 
 function keptDeclaration(property: string, value: string): boolean {
-  if (!onlyInlineUrls(value)) return false;
+  if (!referencesNothing(value)) return false;
   try {
     validateDesignCssValue(normalizeDesignCssProperty(property), value);
     return true;
