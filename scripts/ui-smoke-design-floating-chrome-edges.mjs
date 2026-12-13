@@ -126,7 +126,7 @@ export async function runDesignFloatingChromeEdgesSmoke({
       .getByRole("button", { name: "Toggle motion timeline" })
       .boundingBox();
     check(
-      "a short canvas keeps the Motion toggle above an overlapping timeline",
+      "a short canvas keeps the Motion toggle clickable above the timeline",
       (await page.evaluate(
         ({ x, y }) =>
           document

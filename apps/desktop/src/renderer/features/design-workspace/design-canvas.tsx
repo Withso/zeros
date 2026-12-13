@@ -17,15 +17,16 @@ import {
 import {
   Component as ComponentGlyph,
   Diamond,
+  Ellipsis,
   Frame,
   Heading,
   Image as ImageIcon,
   Link2,
   MousePointer2,
-  Palette,
   Play,
   Square,
   StickyNote,
+  SwatchBook,
   Type,
 } from "lucide-react";
 import React, {
@@ -37,6 +38,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 
 import {
@@ -85,7 +87,14 @@ import {
 import {
   Input,
   Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+  IconButton,
   Toolbar,
+  Tooltip,
   toast,
 } from "../../shared/ui/primitives";
 import { isEditableHotkeyTarget } from "../../shell/editable-target";
@@ -351,8 +360,6 @@ import { useDesignFoundation } from "./state/use-design-foundation";
 
 import { DesignFrameCover, DesignFrameRenderSurface } from "./design-frame-render-surface";
 import { DesignFrameLoadError, DesignFrameProblemLabel, DesignFrameProblemMark } from "./design-frame-load-error";
-import { DesignFrameLintBadge } from "./design-frame-lint-badge";
-import { designLintFindingsByFrame } from "./design-lint-summary";
 import { designGpuRuntime, useDesignFrameColorScheme, useDesignGpuCanvas, useDesignGpuCanvasEnabled, useDesignGpuFailedFrames,
   useDesignGpuSceneFrames } from "./gpu/design-gpu-canvas";
 import { hasAsyncCanvasWheel } from "../../platform/runtime";
@@ -463,7 +470,6 @@ const HIGH_RESOLUTION_TILE_OVERSCAN = 96;
 const EMPTY_DESIGN_TREE: readonly DesignRuntimeTreeNode[] = Object.freeze([]);
 const EMPTY_DESIGN_KEYFRAME_DEFINITIONS: readonly DesignAuthoredKeyframes[] =
   Object.freeze([]);
-const EMPTY_LINT_FINDINGS: readonly never[] = Object.freeze([]);
 const EMPTY_NODE_DETAILS: readonly DesignRuntimeNodeDetails[] = Object.freeze(
   [],
 );
@@ -531,8 +537,8 @@ function visibleChromeRect(element: Element | null | undefined): DOMRect | null 
 
 /** The canvas edges floating chrome covers, read only when the camera moves
  * on purpose (fit, reveal, zoom about the centre): the directory pill along
- * the top, the tool rail on the left, the Layers + Inspector panel on the
- * right and an open Motion timeline along the bottom. */
+ * the top, the properties panel on the right, and the tools above an open
+ * Motion timeline along the bottom. */
 function measureDesignCanvasInsets(
   viewport: HTMLElement | null,
 ): DesignViewportInsets {
@@ -554,9 +560,13 @@ function measureDesignCanvasInsets(
   );
   return {
     top: pill ? Math.max(0, pill.bottom - bounds.top) : 0,
-    left: tools ? Math.max(0, tools.right - bounds.left) : 0,
+    left: 0,
     right: panel ? Math.max(0, bounds.right - panel.left) : 0,
-    bottom: timeline ? Math.max(0, bounds.bottom - timeline.top) : 0,
+    bottom: Math.max(
+      0,
+      tools ? bounds.bottom - tools.top : 0,
+      timeline ? bounds.bottom - timeline.top : 0,
+    ),
   };
 }
 
@@ -691,6 +701,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   onMotionPropertiesChange,
   onDeleteFrame,
   zoomActionsRef,
+  headerActions = null,
   onOpenFile,
 }: DesignCanvasProps) {
   const view = useDesignWorkspaceView(workspaceId);
@@ -698,7 +709,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const canvasPageOwner = useMemo(() => workspaceId ? { workspaceId, directoryId: canvasDirectoryId, pageId: view.activePageId, revision: view.ownerRevision ?? 0 } : undefined,
     [workspaceId, canvasDirectoryId, view.activePageId, view.ownerRevision]);
   const canvasDocumentOwner = `${workspaceId ?? ""}\0${canvasDirectoryId ?? ""}\0${view.activePageId ?? ""}`;
-  const lintByFrame = useMemo(() => designLintFindingsByFrame(snapshot?.lint.violations ?? []), [snapshot?.lint.violations]);
   const canvasDocumentOwnerRef = useRef(canvasDocumentOwner);
   canvasDocumentOwnerRef.current = canvasDocumentOwner;
   const canvasFolderRef = useRef(folder);
@@ -1178,7 +1188,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const confirmedSelectedItemId = useDesignCanvasItemSelection(canvasDocumentOwner);
   const selectedItemId = itemsHistoryPreview ? historySelection.selectedItemId ?? null : confirmedSelectedItemId;
   // The theme matrix is a persistent non-modal tool window launched from the
-  // canvas toolbar, so it may coexist with canvas and inspector work.
+  // Design toolbar, so it may coexist with canvas and inspector work.
   const [themeEditorOpen, setThemeEditorOpen] = useState(false);
   const motionOverlayOwner = `${workspaceId ?? ""}\u0000${snapshot?.directoryId ?? view.directoryId ?? ""}\u0000${selectedFrame?.file ?? ""}\u0000${motionNodeDetails?.oid ?? ""}`;
   const [motionOverlayState, setMotionOverlayState] =
@@ -1236,7 +1246,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     (open: boolean) => {
       // Radix Slot may own the outer Tooltip ref; use the scoped hook too.
       const trigger = themeEditorTriggerRef.current ??
-        viewportRef.current?.querySelector<HTMLButtonElement>("[data-design-theme-trigger]") ?? null;
+        viewportRef.current?.closest("[data-design-workspace-surface]")
+          ?.querySelector<HTMLButtonElement>("[data-design-theme-trigger]") ?? null;
       const mayRestoreFocus = captureDeferredFocus(trigger);
       setThemeEditorOpen(open);
       if (open) return;
@@ -1508,14 +1519,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const layersOpenFiles = useMemo(
     () => [
       ...(currentPlayback ? [currentPlayback.file] : []),
-      ...Object.entries(view.layersDrawerOpen ? layerDisclosures : {})
+      // Layers lives in the properties panel: closed, it consumes no tree.
+      ...Object.entries(view.propertiesOpen && view.layersDrawerOpen ? layerDisclosures : {})
         .filter(([, disclosure]) => disclosure.treeExpanded)
         .map(([file]) => file),
       ...agentDraftFiles,
       ...(nestLiveFile ? [nestLiveFile] : []),
       ...(intentFile && !currentPlayback ? [intentFile] : []),
     ],
-    [agentDraftFiles, currentPlayback, intentFile, layerDisclosures, nestLiveFile, view.layersDrawerOpen],
+    [agentDraftFiles, currentPlayback, intentFile, layerDisclosures, nestLiveFile, view.layersDrawerOpen, view.propertiesOpen],
   );
   // The internal recorded canvas draws every passive frame from its Skia
   // recording on the GPU; bitmap pictures, covers and source surfaces stay off.
@@ -1556,8 +1568,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     // The active frame also serves metadata APIs and remembered navigation.
     // It needs an editor only when something consumes its live document.
     // A cached overview with closed panels must not keep a hidden editor busy.
-    selectedFrame: view.frameSelected || view.selectedNodeIds.length > 0 || view.layersDrawerOpen ||
-      view.inspectorVisible || activeTool === "text" || motionTimelineOpen || pendingEdits
+    selectedFrame: view.frameSelected || view.selectedNodeIds.length > 0 || view.propertiesOpen || activeTool === "text" || motionTimelineOpen || pendingEdits
       ? selectedDescription?.file ?? null : null,
     requiredFiles: layersOpenFiles, pictured, covered, devicePixelRatio,
     sourceSurfacesEnabled: !!snapshot?.protocolCapability && !gpuCanvas,
@@ -8906,7 +8917,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     (event: WheelEvent) => {
       const viewport = viewportRef.current;
       if (!active || !workspaceId || !viewport) return;
-      // Chrome inside the viewport owns its wheel: the tool rail never pans
+      // Chrome inside the viewport owns its wheel: the tool bar never pans
       // the canvas, and the Motion timeline scrolls itself.
       if (
         event.target instanceof Element &&
@@ -9546,16 +9557,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                             {componentIdentity ?? frame.title}
                           </span>
                         </button>
-                        <DesignFrameLintBadge
-                          title={frame.title}
-                          violations={lintByFrame.get(frame.file) ?? EMPTY_LINT_FINDINGS}
-                          onSelectLayer={(nodeId) => {
-                            if (!workspaceId || !folder) return;
-                            void selectDesignNode({ workspaceId, folder, frame, nodeId, owner: canvasPageOwner }).catch((selectionError) => {
-                              toast.error("Couldn't select that design layer", { description: errorMessage(selectionError) });
-                            });
-                          }}
-                        />
                         </>
                       )}
                     </div>
@@ -10386,30 +10387,27 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           onPlayheadChange={publishMotionPlayhead}
         />
 
-        {/* The tool rail floats at the canvas's left edge, centred in the
-            space between the directory pill and the Motion timeline. Its
-            track ignores the pointer, so only the tools themselves are
-            chrome and the canvas beside them stays directly editable. It
-            shares the timeline's layer and follows it, so a canvas too short
-            for both keeps every tool on top and reachable. */}
+        {/* The tools float at the bottom centre of the canvas, beside an open
+            panel and above the Motion timeline. The track ignores the
+            pointer, so only the tools themselves are chrome and the canvas
+            around them stays directly editable. */}
         <div
           data-design-canvas-tools-rail=""
           data-motion-open={motionTimelineOpen ? "" : undefined}
-          className="zd-design-tools-rail pointer-events-none absolute left-2 z-chrome flex items-center"
+          className="zd-design-tools-rail pointer-events-none absolute flex"
         >
           <div className="relative">
           <Toolbar
             data-design-controls
             role="toolbar"
             aria-label="Canvas tools"
-            aria-orientation="vertical"
-            className="zd-design-floating-toolbar zd-canvas-toolbar pointer-events-auto flex-col"
+            className="zd-design-floating-toolbar zd-canvas-toolbar pointer-events-auto"
           >
             <DesignToolbarButton
               label="Select"
               tooltip="Move"
               shortcut="V"
-              tooltipSide="right"
+              tooltipSide="top"
               tool
               pressed={activeTool === "select"}
               aria-keyshortcuts="V"
@@ -10421,7 +10419,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               label="Frame tool"
               tooltip={creatingFrame ? "Creating frame…" : "Frame"}
               shortcut="F"
-              tooltipSide="right"
+              tooltipSide="top"
               tool
               pressed={activeTool === "frame"}
               disabled={!workspaceId || creatingFrame}
@@ -10431,7 +10429,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               <Frame />
             </DesignToolbarButton>
             <DesignToolbarButton
-              label="Rectangle tool" tooltip="Rectangle" shortcut="R" tooltipSide="right" tool
+              label="Rectangle tool" tooltip="Rectangle" shortcut="R" tooltipSide="top" tool
               pressed={activeTool === "rectangle"} disabled={!workspaceId || creatingFrame} aria-keyshortcuts="R"
               onClick={() => activateTool("rectangle")}
             >
@@ -10441,7 +10439,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               label="Text tool"
               tooltip="Text"
               shortcut="T"
-              tooltipSide="right"
+              tooltipSide="top"
               tool
               pressed={activeTool === "text"}
               disabled={!workspaceId}
@@ -10453,22 +10451,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             {itemsWritable ? (
               <>
                 <DesignToolbarButton
-                  label="Section tool"
-                  tooltip="Section"
-                  shortcut="⇧S"
-                  tooltipSide="right"
-                  tool
-                  pressed={activeTool === "section"}
-                  aria-keyshortcuts="Shift+S"
-                  onClick={() => activateTool("section")}
-                >
-                  <Heading />
-                </DesignToolbarButton>
-                <DesignToolbarButton
                   label="Note tool"
                   tooltip="Note"
                   shortcut="⇧N"
-                  tooltipSide="right"
+                  tooltipSide="top"
                   tool
                   pressed={activeTool === "note"}
                   aria-keyshortcuts="Shift+N"
@@ -10476,41 +10462,41 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                 >
                   <StickyNote />
                 </DesignToolbarButton>
-                <DesignToolbarButton
-                  label="Link card tool"
-                  tooltip="Link card"
-                  tooltipSide="right"
-                  tool
-                  pressed={activeTool === "link"}
-                  onPointerEnter={() => warmWorkspaceFiles(folder ?? undefined)}
-                  onFocus={() => warmWorkspaceFiles(folder ?? undefined)}
-                  onClick={() => activateTool("link")}
-                >
-                  <Link2 />
-                </DesignToolbarButton>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <DesignToolbarButton
+                      label="More tools"
+                      tooltipSide="top"
+                      tool
+                      data-active={activeTool === "section" || activeTool === "link" ? "" : undefined}
+                      onPointerEnter={() => warmWorkspaceFiles(folder ?? undefined)}
+                      onFocus={() => warmWorkspaceFiles(folder ?? undefined)}
+                    >
+                      <Ellipsis />
+                    </DesignToolbarButton>
+                  </DropdownMenuTrigger>
+                  {/* Portalled, but React still bubbles its events to the
+                      viewport, whose pointerdown would place the active tool. */}
+                  <DropdownMenuContent side="top" align="center" className="w-44" data-design-controls="" onPointerDown={(event) => event.stopPropagation()}>
+                    <DropdownMenuItem aria-label="Section tool" onSelect={() => activateTool("section")}>
+                      <Heading />
+                      <span>Section</span>
+                      <DropdownMenuShortcut>⇧S</DropdownMenuShortcut>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem aria-label="Link card tool" onSelect={() => activateTool("link")}>
+                      <Link2 />
+                      <span>Link card</span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </>
             ) : null}
             <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
             <DesignToolbarButton
-              ref={themeEditorTriggerRef}
-              data-design-theme-trigger
-              label="Open theme editor"
-              tooltip={`Themes · ${themeView.label(view.activeTheme)}`}
-              shortcut="⌥T"
-              tooltipSide="right"
-              disabled={!workspaceId || !selectedFrame}
-              aria-haspopup="dialog"
-              aria-expanded={themeEditorOpen}
-              aria-keyshortcuts="Alt+T"
-              onClick={() => setThemeEditorOpen((current) => !current)}
-            >
-              <Palette />
-            </DesignToolbarButton>
-            <DesignToolbarButton
               label="Toggle motion timeline"
               tooltip="Motion"
               shortcut="⇧M"
-              tooltipSide="right"
+              tooltipSide="top"
               pressed={motionTimelineOpen}
               disabled={!workspaceId || !selectedFrame || !motionTargetSelected}
               aria-keyshortcuts="Shift+M"
@@ -10532,6 +10518,25 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           ) : null}
           </div>
         </div>
+        {headerActions ? createPortal(
+          <Tooltip label={`Design system · ${themeView.label(view.activeTheme)}`} shortcut="⌥T" side="bottom" disabled={themeEditorOpen}>
+            <IconButton
+              ref={themeEditorTriggerRef}
+              data-design-theme-trigger=""
+              label="Open theme editor"
+              size="standard"
+              className="hover:bg-bg1-hover"
+              disabled={!workspaceId || !selectedFrame}
+              aria-haspopup="dialog"
+              aria-expanded={themeEditorOpen}
+              aria-keyshortcuts="Alt+T"
+              onClick={() => setThemeEditorOpen((current) => !current)}
+            >
+              <SwatchBook />
+            </IconButton>
+          </Tooltip>,
+          headerActions,
+        ) : null}
 
         {workspaceId && snapshot ? (
           <DesignAgentActivityChip

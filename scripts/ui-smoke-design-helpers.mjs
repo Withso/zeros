@@ -90,10 +90,13 @@ export async function designCanvasSafeRect(page) {
       return rect?.width && rect.height ? rect : null;
     };
     return {
-      left: visible('[aria-label="Canvas tools"]')?.right ?? bounds.left,
+      left: bounds.left,
       top: visible("[data-design-directory-header]")?.bottom ?? bounds.top,
       right: visible("[data-design-floating-panel]")?.left ?? bounds.right,
-      bottom: visible("[data-design-motion-timeline]")?.top ?? bounds.bottom,
+      bottom: Math.min(
+        visible('[aria-label="Canvas tools"]')?.top ?? bounds.bottom,
+        visible("[data-design-motion-timeline]")?.top ?? bounds.bottom,
+      ),
     };
   });
 }
@@ -121,17 +124,27 @@ export async function addDesignSection(page, title) {
     .click();
 }
 
-/** The Layers tree is a drawer at the foot of the Style panel, closed by
- * default. Opens it (when it is not open already) and waits for the tree.
- * The click is dispatched on the element so neither the pointer nor focus
- * moves: smokes that open the drawer as setup still assert on both. */
 /** The Style panel follows a new selection one painted frame after its
  * outline; read it only once it shows that selection. */
 export async function waitForDesignInspectorSelection(page) {
   await page.locator("[data-design-selection-settling]").waitFor({ state: "detached" });
 }
 
+/** The Layers tree is a drawer at the foot of the Style panel, closed by
+ * default. Opens the panel and the drawer (when they are not open already)
+ * and waits for the tree.
+ * The click is dispatched on the element so neither the pointer nor focus
+ * moves: smokes that open the drawer as setup still assert on both. */
 export async function openLayersDrawer(page) {
+  // The drawer lives in the properties panel, which a new view keeps closed.
+  const toggle = page
+    .getByRole("button", { name: "Toggle properties panel" })
+    .locator("visible=true")
+    .first();
+  await toggle.waitFor({ state: "visible", timeout: 15_000 });
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
+    await toggle.evaluate((element) => element.click());
+  }
   const fold = page.locator("[data-design-layers-fold]:visible").first();
   await fold.waitFor({ state: "visible", timeout: 15_000 });
   if ((await fold.getAttribute("aria-expanded")) !== "true") {

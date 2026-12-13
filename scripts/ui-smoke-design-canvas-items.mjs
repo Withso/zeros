@@ -49,8 +49,12 @@ async function exercise({ page, check }) {
 
   const rail = await page.locator("[data-design-canvas-tools-rail] [role=toolbar] > button").evaluateAll((buttons) =>
     buttons.map((button) => button.getAttribute("aria-label")));
-  check("Section, Note and Link card sit in the tool rail beside Text",
-    JSON.stringify(rail.slice(0, 7)) === JSON.stringify(["Select", "Frame tool", "Rectangle tool", "Text tool", "Section tool", "Note tool", "Link card tool"]), JSON.stringify(rail));
+  check("Note sits in the toolbar beside Text, with Section and Link card under More tools",
+    JSON.stringify(rail.slice(0, 6)) === JSON.stringify(["Select", "Frame tool", "Rectangle tool", "Text tool", "Note tool", "More tools"]), JSON.stringify(rail));
+  const moreTool = async (name) => {
+    await page.getByRole("button", { name: "More tools", exact: true }).click();
+    await page.getByRole("menuitem", { name }).click();
+  };
   check("a page with no items mounts no item layer", (await page.locator("[data-design-canvas-items]").count()) === 0);
   const canvasTools = page.getByRole("toolbar", { name: "Canvas tools" });
   const toolsBefore = await canvasTools.boundingBox();
@@ -61,10 +65,10 @@ async function exercise({ page, check }) {
   const toolsOpen = await canvasTools.boundingBox();
   const presetsBox = await presets.boundingBox();
   const frameTool = await page.getByRole("button", { name: "Frame tool", exact: true }).boundingBox();
-  check("Frame presets open right of the Frame tool without moving the tool rail",
+  check("Frame presets open above the Frame tool without moving the toolbar",
     toolsOpen.x === toolsBefore.x && toolsOpen.y === toolsBefore.y &&
-      presetsBox.x >= toolsOpen.x + toolsOpen.width &&
-      Math.abs(presetsBox.y - frameTool.y) <= 8,
+      presetsBox.y + presetsBox.height <= toolsOpen.y &&
+      presetsBox.x <= frameTool.x && presetsBox.x + presetsBox.width >= frameTool.x + frameTool.width,
     JSON.stringify({ toolsBefore, toolsOpen, presetsBox, frameTool }));
   await page.keyboard.press("v");
   await expect(presets).toHaveCount(0);
@@ -86,7 +90,7 @@ async function exercise({ page, check }) {
 
   // ── Create ──
   let writes = await itemWrites();
-  await page.getByRole("button", { name: "Section tool" }).click();
+  await moreTool("Section tool");
   await clickAt(700, 120);
   await expect(page.locator('[data-design-canvas-item-editor="section"]')).toBeFocused();
   await page.keyboard.type("Throwaway");
@@ -205,7 +209,7 @@ async function exercise({ page, check }) {
 
   // ── Link cards ──
   writes = await itemWrites();
-  await page.getByRole("button", { name: "Link card tool" }).click();
+  await moreTool("Link card tool");
   await clickAt(700, 420);
   const picker = page.getByRole("dialog", { name: "Link a file" });
   await expect(picker).toBeVisible();

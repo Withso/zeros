@@ -122,7 +122,7 @@ const MotionTimelineResizeHandle = React.memo(
     const preferredHeightRef = useRef(height);
     const maximumRef = useRef(maximum);
 
-    // The canvas and its floating tool rail share this variable. Pointer moves
+    // The canvas and its floating tool bar share this variable. Pointer moves
     // publish directly to the DOM; only a committed size enters React state.
     const publish = useCallback((value: number) => {
       const next = boundedMotionHeight(value, maximumRef.current);

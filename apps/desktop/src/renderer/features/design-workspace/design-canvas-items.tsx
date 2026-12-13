@@ -49,7 +49,7 @@ export function DesignCanvasItemsLimitNotice({ count }: { count?: number }) {
   if (!Number.isSafeInteger(count) || !count || count < 0) return null;
   return (
     <div data-design-canvas-items-not-shown="" role="status"
-      className="border-border2 bg-bg1 text-fg2 pointer-events-none absolute bottom-4 left-1/2 z-2 -translate-x-1/2 rounded-md border px-3 py-2 text-xs shadow-[var(--shadow-dropdown)]">
+      className="border-border2 bg-bg1 text-fg2 pointer-events-none absolute bottom-14 left-1/2 z-2 -translate-x-1/2 rounded-md border px-3 py-2 text-xs shadow-[var(--shadow-dropdown)]">
       {count} more {count === 1 ? "item is" : "items are"} not shown
     </div>
   );

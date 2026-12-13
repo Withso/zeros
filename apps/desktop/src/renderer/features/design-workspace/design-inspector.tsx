@@ -51,12 +51,6 @@ import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { cn } from "../../shared/ui/cn";
 import {
   Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-  DropdownMenuTrigger,
   Input,
   Label,
   ScrollArea,
@@ -175,7 +169,8 @@ import {
   type DesignLayoutAction,
   type DesignLayoutFieldOptions,
 } from "./design-layout-values";
-import { blockingDesignLintReason, frameBlockingDesignLintErrors } from "./design-lint-summary";
+import { DesignFrameLintBadge } from "./design-frame-lint-badge";
+import { blockingDesignLintReason, designLintFindingsByFrame, frameBlockingDesignLintErrors } from "./design-lint-summary";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import { DesignStyleEditor } from "./design-style-editor";
 import { DesignColorRevalidatingContext } from "./design-color-picker";
@@ -226,6 +221,7 @@ import {
   captureDesignRuntimeScreenshot,
   clearDesignNodeStylePreviewTransient,
   previewDesignNodeGeometry,
+  selectDesignNode,
   selectDesignTargets,
   setDesignNodeVisibility,
   settleDesignHistorySelection,
@@ -248,9 +244,6 @@ import {
   updateDesignNodeStylesCached,
   moveDesignComponentCached, hasPendingDesignEdits } from "./state/design-workspace-cache";
 import {
-  DEFAULT_DESIGN_WORKSPACE_VIEW,
-  DESIGN_MAX_ZOOM,
-  DESIGN_MIN_ZOOM,
   designWorkspaceView,
   captureDesignPageOwner,
   isCurrentDesignPageOwner,
@@ -266,7 +259,7 @@ import {
   paintDesignInspectorPreviewDetails,
   paintedDesignFrameGeometry,
 } from "./design-workspace-overlays";
-import { type DesignCanvasZoomActions, type DesignInspectorProps } from "./design-workspace-types";
+import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
 import { PanelHeader } from "@/renderer/shared/ui/primitives/panel-header";
 
@@ -431,130 +424,6 @@ function inspectorCanvasViewport(from: Element): HTMLElement | null {
 function focusInspectorCanvasViewport(from: Element): void {
   inspectorCanvasViewport(from)?.focus({ preventScroll: true });
 }
-
-/** Shift+0/1/2 are handled on the canvas, not by this menu. */
-function DesignZoomMenu({
-  zoom,
-  disabled,
-  historyOwner,
-  zoomActionsRef,
-}: {
-  zoom: number;
-  disabled: boolean;
-  historyOwner: string | undefined;
-  zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
-}) {
-  const percentage = Math.round(zoom * 100);
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState(String(percentage));
-  const inputRef = useRef<HTMLInputElement>(null);
-  // As in Figma, the menu opens with its percentage selected for typing; the
-  // menu focuses itself on mount, so the field takes focus a frame later.
-  useEffect(() => {
-    if (!open) return;
-    const frame = requestAnimationFrame(() => inputRef.current?.select());
-    return () => cancelAnimationFrame(frame);
-  }, [open]);
-  const commitDraft = () => {
-    const match = /^(\d+(?:[.,]\d*)?|[.,]\d+)\s*%?$/.exec(draft.trim());
-    const value = match ? Number(match[1]!.replace(",", ".")) : NaN;
-    if (Number.isFinite(value) && value > 0) zoomActionsRef.current?.zoomTo(value / 100);
-    setOpen(false);
-  };
-  return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={(next) => {
-        if (next) setDraft(String(percentage));
-        setOpen(next);
-      }}
-    >
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          className="text-fg2 h-7 min-w-12 px-2 text-xs tabular-nums"
-          disabled={disabled}
-          aria-label={`Canvas zoom ${percentage}%`}
-        >
-          {percentage}%
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        data-design-history-owner={historyOwner}
-        align="end"
-        className="w-48"
-      >
-        <div className="p-1">
-          <Input
-            ref={inputRef}
-            size="compact"
-            aria-label="Zoom percentage"
-            inputMode="decimal"
-            className="text-xs tabular-nums"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              // The menu's typeahead and arrow keys must not take the field's keys.
-              if (event.key !== "Escape") event.stopPropagation();
-              if (event.key === "Enter") {
-                event.preventDefault();
-                commitDraft();
-              } else if (
-                event.key === "ArrowDown" &&
-                !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
-              ) {
-                event.preventDefault();
-                event.currentTarget
-                  .closest('[role="menu"]')
-                  ?.querySelector<HTMLElement>('[role="menuitem"]:not([data-disabled])')
-                  ?.focus();
-              }
-            }}
-          />
-        </div>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          disabled={zoom >= DESIGN_MAX_ZOOM}
-          aria-label="Zoom in"
-          onSelect={() => zoomActionsRef.current?.zoomIn()}
-        >
-          <span>Zoom in</span>
-          <DropdownMenuShortcut>+</DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={zoom <= DESIGN_MIN_ZOOM}
-          aria-label="Zoom out"
-          onSelect={() => zoomActionsRef.current?.zoomOut()}
-        >
-          <span>Zoom out</span>
-          <DropdownMenuShortcut>−</DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuItem aria-label="Zoom to fit" onSelect={() => zoomActionsRef.current?.zoomToFit()}>
-          <span>Zoom to fit</span>
-          <DropdownMenuShortcut>⇧1</DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuItem aria-label="Zoom to selection" onSelect={() => zoomActionsRef.current?.zoomToSelection()}>
-          <span>Zoom to selection</span>
-          <DropdownMenuShortcut>⇧2</DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        {DESIGN_ZOOM_MENU_STEPS.map((step) => (
-          <DropdownMenuItem
-            key={step}
-            aria-label={`Zoom to ${step * 100}%`}
-            onSelect={() => zoomActionsRef.current?.zoomTo(step)}
-          >
-            <span>Zoom to {step * 100}%</span>
-            {step === 1 ? <DropdownMenuShortcut>⇧0</DropdownMenuShortcut> : null}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-const DESIGN_ZOOM_MENU_STEPS = [0.5, 1, 2] as const;
 
 export function InspectorEditField({
   numericValue,
@@ -2066,15 +1935,13 @@ export const DesignInspector = React.memo(function DesignInspector({
     () => frameBlockingDesignLintErrors(lint?.violations ?? [], frame?.file),
     [lint, frame?.file],
   );
+  const frameFindings = useMemo(
+    () => (frame && designLintFindingsByFrame(lint?.violations ?? []).get(frame.file)) || [],
+    [lint, frame],
+  );
   const firstBlockingReason = errors[0]
     ? blockingDesignLintReason(errors[0])
     : null;
-  const zoom = useDesignWorkspaceUiStore((state) =>
-    workspaceId
-      ? (state.byWorkspace[workspaceId]?.zoom ??
-        DEFAULT_DESIGN_WORKSPACE_VIEW.zoom)
-      : DEFAULT_DESIGN_WORKSPACE_VIEW.zoom,
-  );
   const [frameAction, setFrameAction] = useState<"export" | null>(null);
   const [exportScale, setExportScale] = useState(1);
   // A slot takes layers, not styles: its frame is the main's.
@@ -3968,14 +3835,6 @@ export const DesignInspector = React.memo(function DesignInspector({
       toast.error("Couldn't show the layer", { description: errorMessage(error) });
     });
   };
-  const zoomMenu = (
-    <DesignZoomMenu
-      zoom={zoom}
-      disabled={!active || !workspaceId}
-      historyOwner={workspaceId ?? undefined}
-      zoomActionsRef={zoomActionsRef}
-    />
-  );
   const inspectorSelectionHeader = (
     <section className="border-border1 shrink-0 border-b">
       <div
@@ -4021,6 +3880,17 @@ export const DesignInspector = React.memo(function DesignInspector({
               </span>
             )
           )}
+          {frame && workspaceId && folder ? (
+            <DesignFrameLintBadge
+              title={frame.title}
+              violations={frameFindings}
+              onSelectLayer={(nodeId) => {
+                void selectDesignNode({ workspaceId, folder, frame, nodeId, owner: captureDesignPageOwner(workspaceId) }).catch((selectionError) => {
+                  toast.error("Couldn't select that design layer", { description: errorMessage(selectionError) });
+                });
+              }}
+            />
+          ) : null}
           {componentHeader ? (
             <Button type="button" variant="ghost" size="compact" data-design-edit-main="" disabled={!componentHeader.component.frame && !active} onClick={editMain}>
               {componentHeader.component.frame ? "Edit main" : "Move main to canvas"}
@@ -4046,7 +3916,6 @@ export const DesignInspector = React.memo(function DesignInspector({
             <span data-design-hidden="ancestor" className="text-fg3 shrink-0 text-3xxs leading-4">In a hidden layer</span>
           ) : null}
         </>}
-        {inspectorTabs.length > 1 ? null : zoomMenu}
       </div>
       {missingComponent ? (
         <MessageRow
@@ -4263,7 +4132,6 @@ export const DesignInspector = React.memo(function DesignInspector({
     >
       <Tabs value={activeTab} onValueChange={(value) => selectInspectorTab(value as DesignInspectorTab)} className="flex min-h-0 flex-1 flex-col">
         {inspectorSelectionHeader}
-        {/* One panel needs no tab bar: the zoom then sits in the header row. */}
         {inspectorTabs.length > 1 ? (
           <PanelHeader data-design-style-panel-header="" size="window">
             <TabsList aria-label="Inspector" className="h-7">
@@ -4273,7 +4141,6 @@ export const DesignInspector = React.memo(function DesignInspector({
                 <TabsTrigger value="css" disabled={!styleContext && !cssActive}>CSS</TabsTrigger>
               ) : null}
             </TabsList>
-            <div className="ml-auto flex items-center gap-0.5">{zoomMenu}</div>
           </PanelHeader>
         ) : null}
         {/* A shown state changes what Options and Style both display. */}

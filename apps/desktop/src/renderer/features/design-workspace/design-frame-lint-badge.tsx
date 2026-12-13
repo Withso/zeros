@@ -30,7 +30,7 @@ export function DesignFrameLintBadge({ title, violations, onSelectLayer }: {
           aria-label={`${label} in ${title}`}
           title={label}
           className={cn(
-            "text-2xxs h-4 shrink-0 gap-0.5 rounded-sm px-1 py-0 leading-4 tabular-nums",
+            "text-3xxs shrink-0 gap-0.5 px-1.5 tabular-nums",
             errors ? "text-red-text hover:text-red-text" : "text-yellow-text hover:text-yellow-text",
           )}
           onPointerDown={stop}
@@ -46,7 +46,7 @@ export function DesignFrameLintBadge({ title, violations, onSelectLayer }: {
         padding="none"
         className="max-h-96"
         // The list is portalled, but React still bubbles its events to the
-        // frame, which would hover, descend into or open menus on its layers.
+        // panel and canvas behind it.
         onPointerDown={stop}
         onPointerMove={stop}
         onDoubleClick={stop}

@@ -393,8 +393,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   check("an instance shows Size then Controls, with no tabs, Style or CSS",
     (await inspectorPanel.getByRole("tab").count()) === 0 && (await inspectorPanel.locator("[data-design-size-section]").count()) === 1 &&
       (await inspectorPanel.locator("[data-design-style-panel], [data-design-style-panel-css-mode]").count()) === 0 &&
-      (await inspectorPanel.getByLabel("Opacity", { exact: true }).count()) === 0 &&
-      (await inspectorPanel.getByRole("button", { name: /^Canvas zoom/ }).count()) === 1);
+      (await inspectorPanel.getByLabel("Opacity", { exact: true }).count()) === 0);
   const instanceHeight = inspectorPanel.getByLabel("H", { exact: true });
   const rootHeight = await rootBox.evaluate((element) => element.offsetHeight);
   check("the instance's height reads its root's", Math.abs(Number(await instanceHeight.inputValue()) - rootHeight) <= 1, `${await instanceHeight.inputValue()} root ${rootHeight}`);
@@ -506,7 +505,8 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
     /Chat composer\/[^·]+·\s*\S/.test(partHeader) && layerNameShown && (await page.locator("[data-design-component-of]").count()) === 1 &&
       (await page.locator("[data-design-select-instance]").count()) === 0 &&
       (await header.locator("[data-design-edit-main]").count()) === 1 &&
-      (await header.getByRole("button").count()) === 1 + (await header.getByRole("button", { name: /^Canvas zoom/ }).count()), partHeader);
+      // Besides Edit main, only the frame's findings, when it has any.
+      (await header.getByRole("button").count()) === 1 + (await header.locator("[data-design-frame-lint]").count()), partHeader);
   await expect(section).toHaveAttribute("data-design-component-options", "instance");
   check("a part shows only the controls bound to it, and no Style, CSS or Size",
     (await inspectorPanel.getByRole("tab").count()) === 0 && (await inspectorPanel.locator("[data-design-size-section], [data-design-style-panel]").count()) === 0 &&

@@ -10,10 +10,11 @@ function immediateNativeFailure(failObservation = false) {
   let nativeFrame = false;
   let response: Promise<void> | undefined;
   let evaluations = 0;
-  // The Layers drawer helper takes the first fold, opens it and waits for
-  // the tree.
+  // The Layers drawer helper opens the properties panel, then takes the
+  // first fold, opens it and waits for the tree.
   const locator = {
     first: () => locator,
+    locator: () => locator,
     waitFor: async () => {},
     getAttribute: async () => null,
     count: async () => 0,
@@ -34,6 +35,7 @@ function immediateNativeFailure(failObservation = false) {
     setViewportSize: async () => {},
     goto: async () => {},
     locator: () => locator,
+    getByRole: () => locator,
     evaluate: async () => {
       const observation = evaluations++;
       if (observation === 1) return { recorded: Number(nativeFrame), native: Number(nativeFrame), fallback: 0 };

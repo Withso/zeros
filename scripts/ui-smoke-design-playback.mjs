@@ -267,6 +267,13 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
     });
   });
   const renamedPlay = frame.locator("[data-design-frame-play]");
+  // Play, and the room the name leaves for it, show only on a selected frame.
+  await page.evaluate(() => {
+    window.__zerosHarnessDesignSurface.ui
+      .getState()
+      .setSelection("ws_design_harness", "home.html", null, undefined, { frameSelected: true });
+  });
+  await expect(frame).toHaveAttribute("data-design-frame-selected", "");
   for (const zoom of [0.1, 0.5, 1.5]) {
     await page.evaluate((zoom) => {
       window.__zerosHarnessDesignSurface.ui

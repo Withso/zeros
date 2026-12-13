@@ -92,7 +92,7 @@ export async function runDesignSavedEditingOwnerAdmissionSmoke({ page, check }) 
           store.setActivePage("ws_design_harness", "temporary");
           store.setActivePage("ws_design_harness", "main");
         }
-        store.setPanels("ws_design_harness", { inspectorVisible: false });
+        store.setPanels("ws_design_harness", { propertiesOpen: false });
         store.setViewport("ws_design_harness", { zoom: 0.25, panX: 64, panY: 96 });
         return owner;
       }, entry);

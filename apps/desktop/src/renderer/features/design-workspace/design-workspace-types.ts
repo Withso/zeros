@@ -60,6 +60,8 @@ export interface DesignCanvasProps {
   onMotionPropertiesChange: (properties: readonly string[]) => void;
   onDeleteFrame: (frame: DesignCanvasFrameWire) => Promise<void>;
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
+  /** The Design toolbar slot for tools whose state the canvas owns. */
+  headerActions?: HTMLElement | null;
   /** Open a workspace file in Files; a link card's only destination. */
   onOpenFile?: (path: string) => void;
 }
