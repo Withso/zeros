@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
-import { lstatSync, realpathSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { withImmediate } from "./host-db";
 import { canonicalHostPath, within } from "./profile";
@@ -70,7 +71,9 @@ export class HostRepositories {
     let current: Checkout;
     try {
       current = this.verifiedCheckout(row.root);
-    } catch {
+    } catch (error) {
+      if (error instanceof HostRepositoryError && / is a partial clone;/.test(error.message))
+        throw new HostRepositoryError("The approved repository is now a partial clone; a host works offline and needs every object locally.");
       throw new HostRepositoryError("The approved repository folder moved or changed; approve it again under a new id.");
     }
     if (current.root !== row.root || current.gitDir !== row.git_dir || current.gitDev !== row.git_dev || current.gitIno !== row.git_ino)
@@ -111,6 +114,8 @@ export class HostRepositories {
       if (!dotGit?.isDirectory())
         throw new HostRepositoryError(`${root} is not the main checkout of a Git repository.`);
       gitDir = realpathSync(path.join(real, ".git"));
+      if (isPartialClone(gitDir))
+        throw new HostRepositoryError(`${root} is a partial clone; a host works offline and needs every object locally.`);
       const identity = statSync(gitDir, { bigint: true });
       gitDev = identity.dev.toString();
       gitIno = identity.ino.toString();
@@ -127,4 +132,43 @@ export class HostRepositories {
     }
     return { root: real, gitDir, gitDev, gitIno };
   }
+}
+
+/**
+ * A partial (promisor) clone can lack objects a checkout needs, and Git would
+ * fetch them on demand. A host is offline, so such a repository is refused
+ * outright: its config marks it (extensions.partialClone, remote.*.promisor)
+ * or its packs do (*.promisor). The config is read with Git itself, from that
+ * one file, with no personal or system configuration.
+ */
+function isPartialClone(gitDir: string): boolean {
+  let marked = "";
+  try {
+    marked = execFileSync("git", [
+      "config", "--file", path.join(gitDir, "config"), "--includes", "--get-regexp",
+      "^(extensions\\.partialclone|remote\\..*\\.promisor)$",
+    ], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 5_000,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: gitDir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+    });
+  } catch (error) {
+    // Exit 1: no matching key. Anything else is not proof the repository is whole.
+    if ((error as { status?: number }).status !== 1) throw error;
+  }
+  for (const line of marked.split("\n")) {
+    const [key, value = ""] = line.trim().split(/\s+/, 2);
+    if (!key) continue;
+    if (key.toLowerCase() === "extensions.partialclone") return true;
+    if (key.toLowerCase().endsWith(".promisor") && !["false", "no", "off", "0"].includes(value.toLowerCase())) return true;
+  }
+  const packs = path.join(gitDir, "objects", "pack");
+  let entries: string[] = [];
+  try {
+    entries = readdirSync(packs);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return entries.some(name => name.endsWith(".promisor"));
 }

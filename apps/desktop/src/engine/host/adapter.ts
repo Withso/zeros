@@ -81,9 +81,15 @@ export interface HostEnginePort {
     operationId: string; nativeWorkspaceId: string; repositoryId: string;
     baseBranch?: string; prompt?: string; agentId?: string;
   }): Promise<{ nativeWorkspaceId: string }>;
-  /** `complete` once the engine's create journal is gone and the workspace exists; `absent` when
-   * nothing remains; `incomplete` while the engine still holds the create journal. */
-  workspaceCreation(nativeWorkspaceId: string): Promise<"complete" | "incomplete" | "absent">;
+  /**
+   * What a reservation's create left behind. `complete` only with evidence the
+   * workspace is this reservation's own: the engine's create journal is closed,
+   * the workspace was created after the reservation, from the approved
+   * repository's recorded checkout, inside the host profile. `absent` when no
+   * workspace has the reserved id; `incomplete` while the journal is open;
+   * `unverified` when a workspace has the id but the evidence doesn't match.
+   */
+  workspaceCreation(reservation: HostCreationReservation): Promise<HostCreationState>;
   /** The host administrator's approval is current and still names its recorded checkout. */
   repositoryApproved(repositoryId: string): boolean;
   getWorkspace(nativeWorkspaceId: string): Promise<HostWorkspaceView | null>;
@@ -96,6 +102,9 @@ export interface HostEnginePort {
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
 }
+
+export type HostCreationState = "complete" | "incomplete" | "absent" | "unverified";
+export type HostCreationReservation = { operationId: string; nativeWorkspaceId: string; repositoryId: string; reservedAt: number };
 
 /** `foreign`: another workspace's chat. `unbound`: a chat with no workspace. `tombstoned`: a deleted id. */
 export type HostChatClaim =
@@ -145,7 +154,7 @@ export interface HostAdapterDeps {
   bindings: {
     get(workspaceId: string): RemoteWorkspaceBinding | undefined;
     list(hostId: string, profileId: string): RemoteWorkspaceBinding[];
-    reserve(reservation: WorkspaceReservation): WorkspaceReservation;
+    reserve(reservation: Omit<WorkspaceReservation, "reservedAt">): WorkspaceReservation;
     bindReservation(operationId: string): RemoteWorkspaceBinding;
     unboundReservations(hostId: string, profileId: string): WorkspaceReservation[];
     abandonReservation(operationId: string): boolean;
@@ -361,6 +370,10 @@ export class HostAdapter {
     try {
       delivered = await this.deps.port.answer({ providerRequestId: pending.providerRequestId, kind: pending.kind, response });
     } catch {
+      // The request is gone, so the turn could never be answered again: end
+      // it, so the chat can answer, cancel or start the next turn.
+      await this.endTurnQuietly(pending.turnId, pending.chatId, pending.nativeWorkspaceId);
+      this.forgetTurn(pending.turnId);
       return hostFailed();
     }
     const target: RemoteResolvedTarget = {
@@ -420,7 +433,7 @@ export class HostAdapter {
     const counts = { bound: 0, abandoned: 0, unresolved: 0 };
     for (const reservation of this.deps.bindings.unboundReservations(this.deps.hostId, this.deps.profileId)) {
       if (this.creating.has(reservation.operationId)) continue;
-      const state = await this.deps.port.workspaceCreation(reservation.nativeWorkspaceId);
+      const state = await this.deps.port.workspaceCreation(reservation);
       if (state === "complete") {
         this.deps.bindings.bindReservation(reservation.operationId);
         counts.bound += 1;
@@ -439,16 +452,22 @@ export class HostAdapter {
       if (destination) return refuse("invalid-request");
       const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
       if (!standing.ok) return refuse(standing.reason);
-      const workspaces = [];
+      const collected: Array<{ workspaceId: string; target: RemoteResolvedTarget; view: HostWorkspaceView }> = [];
       for (const binding of this.deps.bindings.list(this.deps.hostId, this.deps.profileId)) {
         const target = workspaceTarget(binding);
         if (!this.recheck(session, "read", target, binding.workspaceId).ok) continue;
         const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
-        // Checked again after the engine call: a binding remapped or revoked meanwhile is left out.
-        if (view && this.recheck(session, "read", target, binding.workspaceId).ok) workspaces.push(workspaceResult(binding.workspaceId, view));
+        if (view) collected.push({ workspaceId: binding.workspaceId, target, view });
       }
+      // Every row is checked again once the last engine call returns: a row
+      // collected early whose repository was retired, grant narrowed or binding
+      // remapped while later rows loaded is left out.
       const still = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
-      return still.ok ? { ok: true, result: { workspaces } } : refuse(still.reason);
+      if (!still.ok) return refuse(still.reason);
+      const workspaces = collected
+        .filter(row => this.recheck(session, "read", row.target, row.workspaceId).ok)
+        .map(row => workspaceResult(row.workspaceId, row.view));
+      return { ok: true, result: { workspaces } };
     }
 
     if (destination?.kind !== "workspace") return refuse("invalid-request");
@@ -496,6 +515,15 @@ export class HostAdapter {
     const binding = this.trustedBinding(turn.workspaceId);
     return !!binding && binding.nativeWorkspaceId === turn.nativeWorkspaceId &&
       binding.generation === turn.bindingGeneration && binding.repositoryId === turn.repositoryId;
+  }
+
+  /** Ends a turn the host can no longer drive; its `done` reaches onAgentEvent like any other. */
+  private async endTurnQuietly(turnId: string, chatId: string, nativeWorkspaceId: string): Promise<void> {
+    try {
+      await this.deps.port.cancelTurn({ nativeWorkspaceId, chatId, turnId });
+    } catch {
+      // Nothing more the host can do; the caller drops the turn's state either way.
+    }
   }
 
   private forgetTurn(turnId: string): void {
@@ -552,7 +580,11 @@ export class HostAdapter {
       try {
         await this.deps.port.startTurn({ nativeWorkspaceId: native, chatId, turnId, prompt });
       } catch (error) {
+        // A provider that fails after it started may still be running the turn:
+        // end it, so the chat is not left with a turn nobody can reach.
+        // The controller never learned this turn's id, so nothing it reports is published.
         this.forgetTurn(turnId);
+        await this.endTurnQuietly(turnId, chatId, native);
         throw error;
       }
       return { turnId };
@@ -589,18 +621,22 @@ export class HostAdapter {
           operationId, nativeWorkspaceId: reservation.nativeWorkspaceId, repositoryId, ...input,
         });
       } catch {
-        const state = await this.deps.port.workspaceCreation(reservation.nativeWorkspaceId).catch(() => "incomplete" as const);
+        const state = await this.deps.port.workspaceCreation(reservation).catch(() => "unverified" as const);
         if (state === "absent") {
           this.deps.bindings.abandonReservation(operationId);
           throw new HostFailure("host-operation-failed");
         }
-        if (state === "incomplete") throw new OutcomeUnknown();
+        // Only a workspace the engine proves is this reservation's own is bound:
+        // an "already exists" refusal names someone else's workspace.
+        if (state !== "complete") throw new OutcomeUnknown();
       }
       if (created && created.nativeWorkspaceId !== reservation.nativeWorkspaceId) throw new OutcomeUnknown();
       try {
         this.deps.bindings.bindReservation(operationId);
       } catch {
-        throw new HostFailure("binding-failed");
+        // The workspace exists and its reservation still names it: reconciling
+        // at the next start binds it, so the outcome is unknown, not failed.
+        throw new OutcomeUnknown();
       }
       return reservation.workspaceId;
     } finally {

@@ -75,15 +75,23 @@ class FakePort implements HostEnginePort {
     if (this.explode.has("createWorkspace:after")) throw new Error("/Users/me/zeros: interrupted");
     return { nativeWorkspaceId: input.nativeWorkspaceId };
   }
-  async workspaceCreation(native: string) {
+  /** Native workspaces that exist but were not made by their reservation's create. */
+  foreign = new Set<string>();
+  async workspaceCreation(reservation: { nativeWorkspaceId: string; repositoryId: string }) {
+    const native = reservation.nativeWorkspaceId;
     if (this.incomplete.has(native)) return "incomplete" as const;
-    return this.workspaces.has(native) ? "complete" as const : "absent" as const;
+    const found = this.workspaces.get(native);
+    if (!found) return "absent" as const;
+    return found.repositoryId === reservation.repositoryId && !this.foreign.has(native) ? "complete" as const : "unverified" as const;
   }
   repositoryApproved(repositoryId: string) {
     return !this.retired.has(repositoryId);
   }
+  /** A getWorkspace for the named native workspace waits for the promise. */
+  holdWorkspace = new Map<string, Promise<unknown>>();
   async getWorkspace(native: string) {
     await this.step("getWorkspace");
+    await this.holdWorkspace.get(native);
     const found = this.workspaces.get(native);
     // Extra host-only fields must never reach a controller.
     return found ? { branch: found.branch, title: null, status: "ready", worktreePath: `/Users/me/zeros/workspaces/${native}`, id: native } as never : null;
@@ -532,6 +540,36 @@ describe("host adapter access across engine calls", () => {
     expect(result.ok && (result.result as { workspaces: Array<{ workspaceId: string }> }).workspaces.map(w => w.workspaceId)).toEqual([keep]);
   });
 
+  it("revalidates every collected row before a list returns, not only the row being read", async () => {
+    for (const change of ["remap", "retire", "narrow"] as const) {
+      const host = setup({ [ME]: grantFor(ME, { web: ALL, api: ALL }) });
+      await createWorkspace(host, "web");
+      await createWorkspace(host, "api");
+      // The list reads in binding order: hold the later row, change the earlier one.
+      const [a, b] = host.bindings.list(HOST, PROFILE);
+      const first = a.workspaceId, second = b.workspaceId;
+      const gate = deferred();
+      host.port.holdWorkspace.set(b.nativeWorkspaceId, gate.promise);
+      host.port.calls = [];
+      const pending = host.adapter.read(me, { principal: me, operation: "workspace.list" });
+      await flush();
+      // The first row is already collected; the second read is still waiting.
+      expect(host.port.calls.filter(call => call === "getWorkspace")).toHaveLength(2);
+      if (change === "remap") {
+        const binding = host.bindings.get(first)!;
+        host.bindings.remap(first, binding.generation, { nativeWorkspaceId: "ws_def456-elsewhere", repositoryId: a.repositoryId });
+      } else if (change === "retire") {
+        host.port.retired.add(a.repositoryId);
+      } else {
+        host.grants[ME] = grantFor(ME, { [b.repositoryId]: ALL });
+      }
+      gate.release();
+      const result = await pending;
+      expect(result.ok && (result.result as { workspaces: Array<{ workspaceId: string }> }).workspaces.map(w => w.workspaceId), change)
+        .toEqual([second]);
+    }
+  });
+
   it("starts nothing when the workspace is remapped during the chat ownership lookup", async () => {
     const host = setup();
     const workspaceId = await createWorkspace(host);
@@ -655,6 +693,46 @@ describe("host adapter receipts and failures", () => {
     })).toEqual({ ok: false, reason: "wrong-request" });
   });
 
+  it("ends a turn whose answer could not be delivered, so the same chat can be used again", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const turnId = await startTurn(host, workspaceId, chatId);
+    const { requestId } = permissionOf(host, turnId);
+    host.port.explode.add("answer");
+    expect(await host.adapter.answer(me, {
+      principal: me, answer: { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch: 1, turnId, kind: "permission" },
+      response: { decision: "allow" },
+    })).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
+    host.port.explode.delete("answer");
+    // The provider no longer holds the turn, and its end reached the owner.
+    expect(host.port.provider.running(chatId)).toBe(false);
+    expect(host.events.some(entry => entry.event.kind === "done" && entry.event.turnId === turnId)).toBe(true);
+    const next = await startTurn(host, workspaceId, chatId);
+    const cancel = request("AGENT_CANCEL", ws(workspaceId), { chatId, turnId: next });
+    expect(await host.adapter.operate(me, cancel.input, cancel.params)).toEqual({ ok: true, result: { cancelled: true } });
+    expect(await startTurn(host, workspaceId, chatId)).toBeTruthy();
+  });
+
+  it("ends a turn whose provider failed after starting, so the same chat can be used again", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    host.port.explode.add("startTurn");
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    expect(await host.adapter.operate(me, prompt.input, prompt.params)).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
+    host.port.explode.delete("startTurn");
+    expect(host.port.provider.running(chatId)).toBe(false);
+    // Nothing from a turn the controller was never told about is published as done.
+    expect(host.events.some(entry => entry.event.kind === "done")).toBe(false);
+    const next = await startTurn(host, workspaceId, chatId);
+    const { requestId } = permissionOf(host, next);
+    expect(await host.adapter.answer(me, {
+      principal: me, answer: { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch: 1, turnId: next, kind: "permission" },
+      response: { decision: "allow" },
+    })).toEqual({ ok: true, result: { answered: true } });
+  });
+
   it("delivers the actual permission decision and question text to the provider", async () => {
     const host = setup();
     const workspaceId = await createWorkspace(host);
@@ -728,6 +806,32 @@ describe("host adapter creation crash safety", () => {
     expect(host.ledger.get(operationId)).toMatchObject({ state: "unknown" });
     expect(host.bindings.list(HOST, PROFILE)).toEqual([]);
     expect(host.bindings.unboundReservations(HOST, PROFILE)).toMatchObject([{ operationId, nativeWorkspaceId: native }]);
+  });
+
+  it("never binds a workspace the engine can't prove this reservation made", async () => {
+    const host = setup();
+    host.port.explode.add("createWorkspace:after");
+    const operationId = randomUUID();
+    const built = request("workspace.create", repo(), {}, me, operationId);
+    // Say the engine refused because a workspace with the reserved id already
+    // existed: the row is someone else's, so nothing may be bound to it.
+    host.port.foreign.add("ws_abc001-task-1");
+    expect(await host.adapter.operate(me, built.input, built.params)).toEqual({ ok: false, reason: "outcome-unknown" });
+    expect(host.bindings.list(HOST, PROFILE)).toEqual([]);
+    expect(await host.adapter.reconcileReservations()).toEqual({ bound: 0, abandoned: 0, unresolved: 1 });
+    expect(host.bindings.list(HOST, PROFILE)).toEqual([]);
+  });
+
+  it("reports unknown, not failed, when the binding write fails after the engine created the workspace", async () => {
+    const host = setup();
+    const operationId = randomUUID();
+    const built = request("workspace.create", repo(), {}, me, operationId);
+    const bind = vi.spyOn(host.bindings, "bindReservation").mockImplementationOnce(() => { throw new Error("SQLITE_BUSY"); });
+    expect(await host.adapter.operate(me, built.input, built.params)).toEqual({ ok: false, reason: "outcome-unknown" });
+    expect(host.ledger.get(operationId)).toMatchObject({ state: "unknown" });
+    bind.mockRestore();
+    expect(await host.adapter.reconcileReservations()).toEqual({ bound: 1, abandoned: 0, unresolved: 0 });
+    expect(host.bindings.list(HOST, PROFILE)).toHaveLength(1);
   });
 
   it("keeps the reserved ids fixed in the host database", async () => {

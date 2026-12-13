@@ -143,7 +143,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     assertHostProfilePathsSafe(layout);
     if (isZerosDbOpen()) throw new Error("A database is already open in this process; a host profile needs its own process.");
     applyHostProfile(layout, env);
-    setHostGitEnvironment(git);
+    setHostGitEnvironment({ ...git, workspacesRoot: canonicalHostPath(layout.workspacesRoot) });
     if (!deps.openDb) assertEffectiveRoots(layout);
     const db = (deps.openDb ?? openZerosDb)({ requireMigrationBackup: true });
     const closeDb = deps.closeDb ?? closeZerosDbStrict;

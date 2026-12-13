@@ -110,6 +110,7 @@ import { contextGraphArchivePaths } from "../files/context-graph";
 import { resolveArchiveScript, resolveRepoScript } from "../settings/repo-scripts";
 import { opSettingsResolve } from "../settings/ops";
 import { validateWorkspacesPath } from "../settings/workspaces-path";
+import { assertHostWorkspacePath, hostWorkspacesRoot } from "./host-git-environment";
 import { resolveRepoGit } from "../settings/repo-git";
 import {
   personalWorkspaceRoot,
@@ -1036,7 +1037,23 @@ function managedRepositoryDirectory(
     : preferred;
 }
 
+/** Host creation (automation off) only runs inside a host profile, and its
+ * checkout must physically sit in the profile's workspace root. */
+function hostContainment(workspacePath: string): void {
+  if (!hostWorkspacesRoot())
+    throw new GitError({ code: "VALIDATION_FAILED", message: "createWorkspace: automation off is for a host profile only" });
+  try {
+    assertHostWorkspacePath(workspacePath);
+  } catch (error) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: `createWorkspace: ${(error as Error).message}` });
+  }
+}
+
 function workspaceContainer(repoRoot: string, repoSlug: string): string {
+  // A host profile ignores the person's workspaces.path preference: its
+  // checkouts stay inside the profile.
+  const hostRoot = hostWorkspacesRoot();
+  if (hostRoot) return path.join(hostRoot, managedRepositoryDirectory(repoRoot, repoSlug));
   const settings = opSettingsResolve(repoRoot).effective.workspaces as { path?: unknown } | undefined;
   return validateWorkspacesPath(settings?.path, repoRoot) ??
     path.join(worktreesRoot(), managedRepositoryDirectory(repoRoot, repoSlug));
@@ -1791,7 +1808,9 @@ async function createWorkspaceInner(
   // Ensure only the repository container exists. `git worktree add` creates
   // the final component itself; prepare is metadata-only and never owns an
   // existing directory, even an empty one.
+  if (automationOff) hostContainment(workspacePath);
   await mkdir(path.dirname(workspacePath), { recursive: true });
+  if (automationOff) hostContainment(workspacePath);
   // A directory can appear after prepare. Never populate it and later remove
   // it as "our" worktree merely because it happens to be empty; its ownership
   // is unknown and the caller can safely prepare a fresh human name.

@@ -39,6 +39,8 @@ export interface WorkspaceReservation {
   profileId: string;
   repositoryId: string;
   nativeWorkspaceId: string;
+  /** When the host recorded it, before the engine created anything. */
+  reservedAt: number;
 }
 
 type ReservationRow = {
@@ -48,6 +50,7 @@ type ReservationRow = {
   profile_id: string;
   repository_id: string;
   native_workspace_id: string;
+  reserved_at: number;
   abandoned_at: number | null;
 };
 
@@ -58,6 +61,7 @@ const reservationOf = (row: ReservationRow): WorkspaceReservation => ({
   profileId: row.profile_id,
   repositoryId: row.repository_id,
   nativeWorkspaceId: row.native_workspace_id,
+  reservedAt: row.reserved_at,
 });
 
 /**
@@ -88,9 +92,10 @@ export class HostWorkspaceBindings {
 
   /** Holds the remote id and the native id for a creation before anything is
    * created, so a crash in between is recoverable from the engine's journal. */
-  reserve(reservation: WorkspaceReservation): WorkspaceReservation {
+  reserve(reservation: Omit<WorkspaceReservation, "reservedAt">): WorkspaceReservation {
     const { operationId, ...rest } = reservation;
     const binding = RemoteWorkspaceBindingSchema.parse({ ...rest, generation: 1 });
+    const reservedAt = this.now();
     try {
       withImmediate(this.db, () => {
         this.db.prepare(`
@@ -98,13 +103,13 @@ export class HostWorkspaceBindings {
             (operation_id, workspace_id, host_id, profile_id, repository_id, native_workspace_id, reserved_at)
           VALUES (?, ?, ?, ?, ?, ?, ?)
         `).run(operationId, binding.workspaceId, binding.hostId, binding.profileId,
-          binding.repositoryId, binding.nativeWorkspaceId, this.now());
+          binding.repositoryId, binding.nativeWorkspaceId, reservedAt);
       });
     } catch (error) {
       if (isUniqueViolation(error)) throw new WorkspaceBindingConflictError("That creation, remote workspace or native workspace is already reserved.");
       throw error;
     }
-    return reservation;
+    return { ...reservation, reservedAt };
   }
 
   /** Binds a reservation's remote id to its native workspace, exactly as reserved. */

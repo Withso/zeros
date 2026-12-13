@@ -13,7 +13,7 @@ interface HostMigration {
   sql: string;
 }
 
-const HOST_MIGRATIONS: readonly HostMigration[] = [
+const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
   {
     version: 1,
     name: "remote receipts and workspace bindings",
@@ -78,6 +78,29 @@ const HOST_MIGRATIONS: readonly HostMigration[] = [
         WHEN EXISTS (SELECT 1 FROM remote_workspace_bindings
           WHERE native_workspace_id = NEW.native_workspace_id AND workspace_id <> OLD.workspace_id)
         BEGIN SELECT RAISE(ABORT, 'A workspace binding cannot take another binding''s worktree'); END;
+      -- One ledger identity per database, recorded in the profile's marker, so a
+      -- swapped or replaced host.db is never mistaken for this profile's ledger.
+      CREATE TABLE host_ledger_identity (
+        singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+        ledger_id  TEXT NOT NULL CHECK (ledger_id = lower(ledger_id) AND length(ledger_id) = 36),
+        created_at INTEGER NOT NULL
+      );
+      CREATE TRIGGER host_ledger_identity_once
+        BEFORE INSERT ON host_ledger_identity
+        WHEN EXISTS (SELECT 1 FROM host_ledger_identity)
+        BEGIN SELECT RAISE(ABORT, 'The ledger identity is already recorded'); END;
+      CREATE TRIGGER host_ledger_identity_fixed
+        BEFORE UPDATE ON host_ledger_identity
+        BEGIN SELECT RAISE(ABORT, 'The ledger identity cannot change'); END;
+      CREATE TRIGGER host_ledger_identity_kept
+        BEFORE DELETE ON host_ledger_identity
+        BEGIN SELECT RAISE(ABORT, 'The ledger identity cannot be removed'); END;
+    `,
+  },
+  {
+    version: 2,
+    name: "approved repositories and workspace reservations",
+    sql: `
       -- Remote workspace ids reserved before the native workspace exists, so a
       -- crash between creating the worktree and binding it can be reconciled
       -- against the engine's create journal instead of leaving a stray worktree.
@@ -137,26 +160,15 @@ const HOST_MIGRATIONS: readonly HostMigration[] = [
         WHEN EXISTS (SELECT 1 FROM host_repositories
           WHERE repository_id = NEW.repository_id OR (root = NEW.root AND retired_at IS NULL))
         BEGIN SELECT RAISE(ABORT, 'An approved repository cannot be replaced'); END;
-      -- One ledger identity per database, recorded in the profile's marker, so a
-      -- swapped or replaced host.db is never mistaken for this profile's ledger.
-      CREATE TABLE host_ledger_identity (
-        singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
-        ledger_id  TEXT NOT NULL CHECK (ledger_id = lower(ledger_id) AND length(ledger_id) = 36),
-        created_at INTEGER NOT NULL
-      );
-      CREATE TRIGGER host_ledger_identity_once
-        BEFORE INSERT ON host_ledger_identity
-        WHEN EXISTS (SELECT 1 FROM host_ledger_identity)
-        BEGIN SELECT RAISE(ABORT, 'The ledger identity is already recorded'); END;
-      CREATE TRIGGER host_ledger_identity_fixed
-        BEFORE UPDATE ON host_ledger_identity
-        BEGIN SELECT RAISE(ABORT, 'The ledger identity cannot change'); END;
-      CREATE TRIGGER host_ledger_identity_kept
-        BEFORE DELETE ON host_ledger_identity
-        BEGIN SELECT RAISE(ABORT, 'The ledger identity cannot be removed'); END;
     `,
   },
-];
+]);
+
+/** The host's migrations, in order. A shipped migration never changes: a
+ * database that already applied it would never see the change. */
+export function hostMigrations(): readonly Readonly<HostMigration>[] {
+  return HOST_MIGRATIONS;
+}
 
 export function latestHostSchemaVersion(): number {
   return HOST_MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);

@@ -20,7 +20,8 @@ import type Database from "better-sqlite3";
 import { DatabaseCloseUncertainError, UnsupportedDatabaseSchemaError } from "../../db/database";
 import { openSqlite } from "../../db/sqlite";
 import { HostWorkspaceBindings, WorkspaceBindingConflictError } from "../bindings";
-import { latestHostSchemaVersion, openHostStateDb } from "../host-db";
+import { hostMigrations, latestHostSchemaVersion, openHostStateDb, readHostLedgerId } from "../host-db";
+import { hostDbAtVersion1 } from "./host-db-fixtures";
 import { HostReceiptLedger, MAX_RECEIPT_OUTCOME_BYTES, ReceiptSettleConflictError } from "../receipt-ledger";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
@@ -393,4 +394,50 @@ describe("concurrent claims", () => {
     expect((check.prepare("SELECT COUNT(*) AS n FROM remote_receipts").get() as { n: number }).n).toBe(1);
     check.close();
   }, 30_000);
+});
+
+describe("host database migrations", () => {
+  const tables = (db: Database.Database) =>
+    (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map(row => row.name);
+  const versions = (db: Database.Database) =>
+    (db.prepare("SELECT version FROM schema_migrations ORDER BY version").all() as Array<{ version: number }>).map(row => row.version);
+
+  it("keeps migration 1 exactly as it shipped", () => {
+    const [first] = hostMigrations();
+    expect(first).toMatchObject({ version: 1, name: "remote receipts and workspace bindings" });
+    expect(sha256(first.sql)).toBe("28a68c333c51fa20cc6b583dbcb00fdc34f7204e0f9adba6907ff89a6a8570d5");
+  });
+
+  it("opens a new database at the latest version", () => {
+    const host = open(tempFile());
+    expect(latestHostSchemaVersion()).toBe(2);
+    expect(versions(host.db)).toEqual([1, 2]);
+    expect(tables(host.db)).toEqual(expect.arrayContaining(["host_repositories", "remote_workspace_reservations"]));
+  });
+
+  it("upgrades a version 1 database with a backup, keeping its ledger identity and replaying its receipts", async () => {
+    const file = tempFile();
+    const ledgerId = randomUUID();
+    const v1 = hostDbAtVersion1(file, ledgerId, NOW);
+    const bootId = randomUUID();
+    const old = { db: v1, bootId, ledger: new HostReceiptLedger(v1, bootId), bindings: new HostWorkspaceBindings(v1, () => NOW) };
+    bound(old.bindings);
+    expect((await accept(old)).action).toBe("execute");
+    old.ledger.settle(OP, "succeeded", NOW + 1, { result: { turnId: "t1" } });
+    const settled = old.ledger.get(OP)!;
+    expect(tables(v1)).not.toContain("remote_workspace_reservations");
+    v1.close();
+
+    const nextBoot = randomUUID();
+    const db = openHostStateDb(file, { bootId: nextBoot, ledgerId, now: () => NOW + 5 });
+    handles.push(db);
+    const host = { db, bootId: nextBoot, ledger: new HostReceiptLedger(db, nextBoot), bindings: new HostWorkspaceBindings(db, () => NOW) };
+    expect(versions(db)).toEqual([1, 2]);
+    expect(readHostLedgerId(db)).toBe(ledgerId);
+    expect(fs.readdirSync(path.dirname(file)).filter(name => /^host\.db\.pre-migration-v1-.*\.bak$/.test(name))).toHaveLength(1);
+    expect(await accept(host)).toEqual({ action: "replay", receipt: settled });
+    // The version 2 tables work, with their guards.
+    host.bindings.reserve({ operationId: uuid(30), workspaceId: uuid(31), hostId: HOST, profileId: PROFILE, repositoryId: "web", nativeWorkspaceId: NATIVE_B });
+    expect(() => db.prepare("DELETE FROM remote_workspace_reservations").run()).toThrow();
+  });
 });

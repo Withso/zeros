@@ -1,9 +1,13 @@
+import { lstatSync } from "node:fs";
+import path from "node:path";
 import { getChat, listChatsForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
+import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
 import { createWorkspace } from "../git/worktree";
 import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle } from "../git/state";
 import type {
-  HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostEnginePort, HostWorkspaceView,
+  HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
+  HostEnginePort, HostWorkspaceView,
 } from "./adapter";
 import { FixtureProvider, type FixtureEvent } from "./fixture-provider";
 import type { HostRepositories } from "./repositories";
@@ -44,8 +48,14 @@ export class RealHostEnginePort implements HostEnginePort {
     });
   }
 
+  /** An id no engine workspace or create journal holds now, so a workspace
+   * found under it later can only have come from this reservation's create. */
   allocateNativeWorkspaceId(prompt?: string): string {
-    return generateWorkspaceId(prompt);
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      const id = generateWorkspaceId(prompt);
+      if (!getWorkspaceById(id) && !getWorkspaceLifecycle(id)) return id;
+    }
+    throw new HostEnginePortError("Couldn't find a free workspace id.");
   }
 
   /** Creates exactly the reserved native id, so the engine's create journal for
@@ -71,9 +81,32 @@ export class RealHostEnginePort implements HostEnginePort {
     return { nativeWorkspaceId: created.workspaceId };
   }
 
-  async workspaceCreation(nativeWorkspaceId: string): Promise<"complete" | "incomplete" | "absent"> {
-    if (getWorkspaceLifecycle(nativeWorkspaceId)) return "incomplete";
-    return getWorkspaceById(nativeWorkspaceId) ? "complete" : "absent";
+  async workspaceCreation(reservation: HostCreationReservation): Promise<HostCreationState> {
+    if (getWorkspaceLifecycle(reservation.nativeWorkspaceId)) return "incomplete";
+    const ws = getWorkspaceById(reservation.nativeWorkspaceId);
+    if (!ws) return "absent";
+    return this.ownCreation(ws, reservation) ? "complete" : "unverified";
+  }
+
+  /** Evidence that `ws` is the workspace this reservation's create made. */
+  private ownCreation(
+    ws: { id: string; repoRoot: string; path: string; createdAt: number; agentId: string | null; placement?: string; organizationId?: string | null },
+    reservation: HostCreationReservation,
+  ): boolean {
+    const root = this.repositories.root(reservation.repositoryId);
+    const workspacesRoot = hostWorkspacesRoot();
+    if (!root || !workspacesRoot) return false;
+    if (ws.id !== reservation.nativeWorkspaceId || ws.repoRoot !== root) return false;
+    if (ws.createdAt < reservation.reservedAt || ws.agentId !== FIXTURE_AGENT) return false;
+    if ((ws.placement ?? "local") !== "local" || (ws.organizationId ?? null) !== null) return false;
+    if (!path.isAbsolute(ws.path) || path.dirname(ws.path) === ws.path) return false;
+    try {
+      assertHostWorkspacePath(ws.path);
+    } catch {
+      return false;
+    }
+    const stat = lstatSync(ws.path, { throwIfNoEntry: false });
+    return !stat || (stat.isDirectory() && !stat.isSymbolicLink());
   }
 
   /** Approved, not retired, and still the recorded checkout (folder and Git directory identity). */
