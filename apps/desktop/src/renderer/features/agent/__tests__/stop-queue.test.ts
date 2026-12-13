@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { cancelledQueuedMessageAction } from "../session-reload-lifecycle";
 import { SendQueue } from "../send-queue";
 import { composerSubmitState } from "../composer-submit-action";
+import { STOP_TURN_SHORTCUT } from "../stop-turn-shortcut";
 
 const agentChat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
 const agentChatAst = ts.createSourceFile(
@@ -112,8 +113,9 @@ describe("running composer submit controls", () => {
       .toEqual({ primary: "send", stop: false });
   });
 
-  // Owner decision, 6 Dec 2026: Stop shows its glyph alone. "Stop agent" is its accessible name, never a hover label.
-  it("keeps Send right-most with Stop immediately left of it, and no hover label on Stop", () => {
+  // Owner decision, 13 Dec 2026 (reverses 6 Dec): Stop's hover label is "Stop" and its shortcut,
+  // nothing else. "Stop agent" stays its accessible name.
+  it("keeps Send right-most with Stop immediately left of it, and labels Stop with its shortcut", () => {
     const send = jsxElement("PromptInputSubmit", "aria-label");
     const stop = jsxElement("IconButton", 'label="Stop agent"');
     const sendSlot = toolbarSlot(send), stopSlot = toolbarSlot(stop);
@@ -123,8 +125,16 @@ describe("running composer submit controls", () => {
     expect(slots.at(-2)).toBe(stopSlot);
     const sendTooltip = send.parent;
     expect(sendTooltip && ts.isJsxElement(sendTooltip) && jsxName(sendTooltip)).toBe("Tooltip");
-    expect(stopSlot.getText(agentChatAst)).not.toContain("<Tooltip");
-    expect(agentChat).not.toContain('<Tooltip label="Stop agent"');
+    const stopTooltip = stop.parent;
+    expect(stopTooltip && ts.isJsxElement(stopTooltip) && jsxName(stopTooltip)).toBe("Tooltip");
+    const stopTooltipOpening = (stopTooltip as ts.JsxElement).openingElement;
+    const attributes = Object.fromEntries(stopTooltipOpening.attributes.properties
+      .filter((property): property is ts.JsxAttribute => ts.isJsxAttribute(property))
+      .map(property => [property.name.getText(agentChatAst), property.initializer?.getText(agentChatAst)]));
+    expect(attributes).toEqual({ label: '"Stop"', shortcut: "{STOP_TURN_SHORTCUT}" });
+    expect(STOP_TURN_SHORTCUT).toBe("⇧⌘⌫");
+    expect(stop.getText(agentChatAst)).toContain("aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}");
+    expect(stop.getText(agentChatAst)).toContain('size="compact"');
     expect(send.getText(agentChatAst)).not.toContain("Stop agent");
     expect(send.getText(agentChatAst)).not.toContain("<Square");
   });
