@@ -29,6 +29,22 @@ export interface HostRecoveryResult {
 
 const FIXTURE_AGENT = "fixture";
 
+/** The phases a host create writes, in order; any other phase is not a host create. */
+const HOST_CREATE_PHASES: ReadonlySet<string> = new Set(["prepared", "branch-created", "worktree-created", "work-applied"]);
+/** The only payload a host create journals: automation off, so no seeding, no provisioning, no optimistic chat. */
+const HOST_CREATE_PAYLOAD_KEYS: ReadonlySet<string> = new Set(["copyPaths", "symlinkPaths", "seedFiles"]);
+
+/** True only for the exact journal shape a host create (automation off) writes. */
+function hostCreateShape(entry: WorkspaceLifecycleJournal): boolean {
+  if (!HOST_CREATE_PHASES.has(entry.phase)) return false;
+  const payload = entry.payload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  if (Object.keys(payload).some(key => !HOST_CREATE_PAYLOAD_KEYS.has(key))) return false;
+  if (payload.seedFiles !== false) return false;
+  const empty = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
+  return empty(payload.copyPaths) && empty(payload.symlinkPaths);
+}
+
 /**
  * Startup recovery for a host profile. Unlike desktop recovery it never runs
  * archive, restore or delete recovery, and it never touches a journal entry it
@@ -75,6 +91,7 @@ type Row = NonNullable<ReturnType<typeof getWorkspaceById>>;
 function verifiedCreate(entry: WorkspaceLifecycleJournal, reservation: HostCreationReservation, stores: HostRecoveryStores): Row | null {
   try {
     if (entry.operation !== "create" || reservation.nativeWorkspaceId !== entry.workspaceId) return null;
+    if (!hostCreateShape(entry)) return null;
     const row = getWorkspaceById(entry.workspaceId);
     if (!row || row.id !== entry.workspaceId) return null;
     if (!sameOperation(getWorkspaceMeta(row.id, HOST_OPERATION_META_KEY), reservation)) return null;

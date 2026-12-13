@@ -390,6 +390,16 @@ export class HostAdapter {
       return refuse("expired");
     }
     if (!this.deps.port.repositoryApproved(pending.repositoryId)) return refuse("repository-unavailable");
+    // Verification can take seconds: the grant and the deadline are read again, last, before anything is forwarded.
+    const last = authorizeRemoteAnswer(
+      this.deps.grant(session.controllerId), session, pending, answer,
+      this.deps.bindings.get(answer.destination.workspaceId), this.now(),
+    );
+    if (!last.ok) return refuse(last.reason);
+    if (pending.expiresAt <= this.now()) {
+      await this.expire(pending);
+      return refuse("expired");
+    }
     this.pending.delete(answer.requestId);
     let delivered: boolean;
     try {
@@ -444,13 +454,23 @@ export class HostAdapter {
         const shown: Pending["event"] = event.kind === "permission"
           ? { kind: "permission", ...base, requestId, resolverEpoch: 1, expiresAt, title: event.title }
           : { kind: "question", ...base, requestId, resolverEpoch: 1, expiresAt, prompt: event.prompt };
-        this.pending.set(requestId, {
+        const pending: Pending = {
           requestId, kind: event.kind, workspaceId: turn.workspaceId, repositoryId: turn.repositoryId,
           nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
           turnId: turn.turnId, turnOwnerId: turn.ownerId, grantEpoch: turn.grantEpoch, resolverEpoch: 1,
           providerRequestId: event.providerRequestId, chatId: turn.chatId, expiresAt, event: shown,
-        });
-        publish(scope(event.kind), shown);
+        };
+        const offer = () => {
+          // A turn that ended while its start was in flight leaves no prompt behind.
+          if (this.turns.get(turn.turnId) !== turn) return;
+          this.pending.set(requestId, pending);
+          this.deps.publish?.(scope(event.kind), shown, routing);
+        };
+        // Until the start succeeds the prompt does not exist for anyone: not in
+        // pending snapshots, not answerable. A failed start discards it unseen.
+        const held = this.starting.get(turn.turnId);
+        if (held) held.push(offer);
+        else offer();
         return;
       }
       case "done":
@@ -470,8 +490,13 @@ export class HostAdapter {
     const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
     if (!standing.ok) return refuse(standing.reason);
     const approved = this.approvalOnce();
-    const requests = [...this.pending.values()]
-      .filter(pending => this.promptOffered(session, pending, approved))
+    const offered = [...this.pending.values()].filter(pending => this.promptOffered(session, pending, approved));
+    // Verification can take seconds: the grant and every deadline are read again, last, for the snapshot as returned.
+    const now = this.now();
+    const last = remoteGrantStanding(this.deps.grant(session.controllerId), session, now);
+    if (!last.ok) return refuse(last.reason);
+    const requests = offered
+      .filter(pending => pending.expiresAt > now && this.pending.get(pending.requestId) === pending)
       .sort((a, b) => a.expiresAt - b.expiresAt || a.requestId.localeCompare(b.requestId))
       .map(pending => ({ ...pending.event }));
     return { ok: true, result: { requests } };
@@ -597,7 +622,7 @@ export class HostAdapter {
     return { ok: true, result: { chats: chats.map(chatResult) } };
   }
 
-  /** Grant, binding and repository approval as they stand now, for a target resolved earlier. */
+  /** Grant, binding and repository approval as they stand now, for a target resolved earlier; the clock is read last. */
   private recheck(
     session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null,
     approved: (repositoryId: string) => boolean = id => this.deps.port.repositoryApproved(id),
@@ -612,7 +637,8 @@ export class HostAdapter {
         return { ok: false, reason: "binding-changed" };
     }
     if (!approved(target.repositoryId)) return { ok: false, reason: "repository-unavailable" };
-    return { ok: true };
+    // Approval can run Git for seconds: the grant, and with it its expiry, is read again last.
+    return authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
   }
 
   /** Repository approval remembered for one synchronous pass over many rows. */

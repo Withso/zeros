@@ -45,7 +45,8 @@ describe("host controller credentials", () => {
     expect(controllers.authenticate(a.controllerId, a.secret)).toEqual(a.grant);
     expect(controllers.authenticate(b.controllerId, a.secret)).toBeUndefined();
     expect(controllers.authenticate(a.controllerId, b.secret)).toBeUndefined();
-    expect(controllers.authenticate(a.controllerId, `${a.secret.slice(0, -1)}A`)).toBeUndefined();
+    // One character changed, always to a different one.
+    expect(controllers.authenticate(a.controllerId, `${a.secret.slice(0, -1)}${a.secret.endsWith("A") ? "B" : "A"}`)).toBeUndefined();
     expect(controllers.authenticate(a.controllerId, "")).toBeUndefined();
     expect(controllers.authenticate(uuid(99), a.secret)).toBeUndefined();
     expect(controllers.authenticate(a.controllerId, a.secret.repeat(2))).toBeUndefined();

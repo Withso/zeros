@@ -4,7 +4,18 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const probes = vi.hoisted(() => ({ fetchRemote: 0, detectRemote: [] as Array<{ offline?: boolean } | undefined>, readdirs: [] as string[] }));
+const probes = vi.hoisted(() => ({ fetchRemote: 0, detectRemote: [] as Array<{ offline?: boolean } | undefined>, readdirs: [] as string[], seeds: [] as string[] }));
+// seedWorktreeFiles resolves files-to-copy before anything else, so this counts every seeding attempt.
+vi.mock("../../git/files-to-copy", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../git/files-to-copy")>();
+  return {
+    ...actual,
+    resolveFilesToCopy: (...args: Parameters<typeof actual.resolveFilesToCopy>) => {
+      probes.seeds.push(String(args[0]));
+      return actual.resolveFilesToCopy(...args);
+    },
+  };
+});
 vi.mock("node:fs/promises", async importOriginal => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const readdir = ((target: Parameters<typeof actual.readdir>[0], ...rest: unknown[]) => {
@@ -31,7 +42,7 @@ vi.mock("../../git/default-branch", async importOriginal => {
 import { randomUUID } from "node:crypto";
 import { deleteChat, upsertChat as upsertEngineChat, getChat } from "../../db/chats";
 import { openZerosDb } from "../../db/database";
-import { beginWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, setWorkspaceMeta } from "../../git/state";
+import { beginWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, setWorkspaceMeta, type WorkspaceLifecycleJournal } from "../../git/state";
 import type { Workspace } from "../../git/types";
 import { gitProcessOptions } from "../../git/git-process-options";
 import { runFile, runGitProbeSync } from "../../git/git-exec";
@@ -623,7 +634,12 @@ function diskState(roots: string[], repos: string[]) {
 }
 
 describe("host startup recovery", () => {
-  async function interrupted(w: ReturnType<typeof world>) {
+  /** The journal a host create writes: automation off, so nothing to seed, provision or hand to a chat. */
+  const HOST_PAYLOAD = { copyPaths: [], symlinkPaths: [], seedFiles: false };
+  async function interrupted(
+    w: ReturnType<typeof world>,
+    journal: { phase?: string; payload?: Record<string, unknown> } = {},
+  ) {
     w.repositories.approve("repo-1", w.repo);
     const port = new RealHostEnginePort(w.repositories, () => {});
     const bindings = new HostWorkspaceBindings(host!.hostDb);
@@ -635,10 +651,12 @@ describe("host startup recovery", () => {
     const ws = getWorkspaceById(reservation.nativeWorkspaceId)!;
     // The run stopped after Git made the checkout and before the create finished.
     beginWorkspaceLifecycle({
-      workspaceId: ws.id, operation: "create", phase: "worktree-created", sourcePath: ws.path, targetPath: ws.path,
+      workspaceId: ws.id, operation: "create", phase: (journal.phase ?? "worktree-created") as WorkspaceLifecycleJournal["phase"],
+      sourcePath: ws.path, targetPath: ws.path,
       sourceBranch: ws.branch, targetBranch: ws.branch, createFrom: null, archiveSnapshot: null, archivedHead: null,
-      adaptations: [], payload: {}, includeBranch: true, startedAt: Date.now(),
+      adaptations: [], payload: journal.payload ?? HOST_PAYLOAD, includeBranch: true, startedAt: Date.now(),
     });
+    probes.seeds.length = 0;
     const recover = (reservations: { unboundReservations: HostWorkspaceBindings["unboundReservations"] } = bindings) =>
       recoverHostWorkspaceCreates({ hostId: HOST, profileId: PROFILE, reservations, repositories: w.repositories });
     return { reservation, ws, recover };
@@ -689,6 +707,46 @@ describe("host startup recovery", () => {
     fs.symlinkSync(elsewhere, ws.path);
     await expectUntouched(ws, recover, [path.join(w.profile, "workspaces"), w.repo], [w.repo]);
     expect(fs.lstatSync(ws.path).isSymbolicLink()).toBe(true);
+  });
+
+  it("rolls a finished host create forward without seeding", async () => {
+    const w = world();
+    const { ws, recover } = await interrupted(w, { phase: "work-applied" });
+    expect(await recover()).toEqual({ recovered: 1, failed: 0, untouched: 0 });
+    expect(getWorkspaceLifecycle(ws.id)).toBeNull();
+    expect(fs.existsSync(ws.path)).toBe(true);
+    expect(probes.seeds).toEqual([]);
+  });
+
+  it("leaves an entry whose phase is not a host create phase untouched", async () => {
+    const w = world();
+    const { ws, recover } = await interrupted(w, { phase: "archive-script-started" });
+    await expectUntouched(ws, recover, [path.join(w.profile, "workspaces"), w.repo], [w.repo]);
+    expect(probes.seeds).toEqual([]);
+  });
+
+  it("leaves an entry that asks for seeding untouched and never seeds", async () => {
+    const w = world();
+    const { ws, recover } = await interrupted(w, { phase: "work-applied", payload: { ...HOST_PAYLOAD, seedFiles: true } });
+    await expectUntouched(ws, recover, [path.join(w.profile, "workspaces"), w.repo], [w.repo]);
+    expect(probes.seeds).toEqual([]);
+  });
+
+  it.each([
+    ["copy", { copyPaths: [".env"] }],
+    ["symlink", { symlinkPaths: ["node_modules"] }],
+  ])("leaves an entry that asks for %s provisioning untouched", async (_kind, provisioning) => {
+    const w = world();
+    const { ws, recover } = await interrupted(w, { phase: "work-applied", payload: { ...HOST_PAYLOAD, ...provisioning } });
+    await expectUntouched(ws, recover, [path.join(w.profile, "workspaces"), w.repo], [w.repo]);
+    expect(probes.seeds).toEqual([]);
+  });
+
+  it("leaves an entry that carries an optimistic chat untouched", async () => {
+    const w = world();
+    const { ws, recover } = await interrupted(w, { payload: { ...HOST_PAYLOAD, optimisticChatId: randomUUID() } });
+    await expectUntouched(ws, recover, [path.join(w.profile, "workspaces"), w.repo], [w.repo]);
+    expect(probes.seeds).toEqual([]);
   });
 
   it("leaves a journal entry with no reservation of this profile untouched", async () => {

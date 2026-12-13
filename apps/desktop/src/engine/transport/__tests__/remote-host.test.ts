@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -564,6 +565,230 @@ describe("remote host transport: reconnect recovery", () => {
     expect(await pendingOf(O.client)).toEqual([]);
     expect(await again.client.call("answer", answerRequest(again.principal, prompt))).toEqual({ ok: true, result: { answered: true } });
     expect(await pendingOf(again.client)).toEqual([]);
+  });
+});
+
+describe("remote host transport: prompts and the clock", () => {
+  const pendingOf = async (client: Client) => {
+    const result = await client.call("pending", {});
+    expect(result.ok).toBe(true);
+    return (result.result as { requests: Permission[] }).requests;
+  };
+  const permissions = (client: Client) => client.events().filter(frame => frame.event.kind === "permission");
+
+  /** A workspace and chat ready for a prompt, without starting a turn. */
+  async function prepared(client: Client, principal: Parameters<typeof operation>[0]) {
+    const created = await client.call("operate", operation(principal, "workspace.create", { kind: "repository", hostId: principal.hostId, repositoryId: "web" }, {}));
+    const workspaceId = (created.result as { workspaceId: string }).workspaceId;
+    const chatId = crypto.randomUUID();
+    expect((await client.call("operate", operation(principal, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } }))).ok).toBe(true);
+    return { workspaceId, chatId, prompt: operation(principal, "AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "fix it" }) };
+  }
+
+  /** A provider that raises a permission while its start is held, then starts or fails as the test says. */
+  function holdStartAfterPrompt(h: Harness) {
+    let settle!: (error?: Error) => void;
+    const gate = new Promise<void>((resolve, reject) => { settle = error => (error ? reject(error) : resolve()); });
+    const raised: Array<{ turnId: string; providerRequestId: string }> = [];
+    h.port.startTurn = async input => {
+      h.port.starts += 1;
+      h.port.turns.set(input.turnId, { chatId: input.chatId, running: true });
+      raised.push({ turnId: input.turnId, providerRequestId: h.port.permission(input.turnId) });
+      await gate;
+    };
+    // The adapter's own ids, so the test can answer the exact request the provider raised.
+    const ids: string[] = [];
+    const adapter = h.adapter as unknown as { newId: () => string };
+    const base = adapter.newId;
+    adapter.newId = () => {
+      const id = base();
+      ids.push(id);
+      return id;
+    };
+    return { raised, ids, start: () => settle(), fail: () => settle(new Error("provider exited")) };
+  }
+
+  const forged = (principal: Parameters<typeof answerRequest>[0], workspaceId: string, turnId: string, requestId: string) =>
+    answerRequest(principal, { kind: "permission", workspaceId, chatId: "", turnId, requestId, resolverEpoch: 1, expiresAt: 0, title: "" });
+
+  for (const outcome of ["fails", "succeeds"] as const) {
+    it(`keeps a prompt raised while its turn is starting out of every session until the start succeeds (start ${outcome})`, async () => {
+      const h = await host();
+      const a = h.controllers.issue({ repositories: { web: FULL } });
+      const one = await admit(h, a.controllerId, a.secret);
+      const two = await admit(h, a.controllerId, a.secret);
+      for (const session of [one, two]) expect((await session.client.call("resume", {})).ok).toBe(true);
+      const ready = await prepared(one.client, one.principal);
+      const start = holdStartAfterPrompt(h);
+      const started = one.client.call("operate", ready.prompt);
+      // A failed assertion must not leave the start held, or stopping the host waits on it.
+      try {
+        while (start.raised.length === 0) await settle(5);
+        const [turnId, requestId] = start.ids;
+
+        // While the start is held: no snapshot, no event and no answer, from any session of the owner.
+        expect(await pendingOf(two.client)).toEqual([]);
+        expect(await pendingOf(one.client)).toEqual([]);
+        expect(await two.client.call("answer", forged(two.principal, ready.workspaceId, turnId!, requestId!)))
+          .toEqual({ ok: false, reason: "wrong-request" });
+        expect(h.port.answers).toEqual([]);
+        expect([...permissions(one.client), ...permissions(two.client)]).toEqual([]);
+
+        if (outcome === "fails") {
+          start.fail();
+          expect((await started).ok).toBe(false);
+          await settle();
+          expect(await pendingOf(two.client)).toEqual([]);
+          expect(await two.client.call("answer", forged(two.principal, ready.workspaceId, turnId!, requestId!)))
+            .toEqual({ ok: false, reason: "wrong-request" });
+          expect([...permissions(one.client), ...permissions(two.client)]).toEqual([]);
+          expect(h.port.answers).toEqual([]);
+          return;
+        }
+        start.start();
+        expect(await started).toMatchObject({ ok: true, result: { turnId } });
+        const shown = (await permissionOf(two.client)).event as Permission;
+        await permissionOf(one.client);
+        await settle();
+        // Exactly once, as the provider raised it.
+        expect(shown).toMatchObject({ requestId, turnId, workspaceId: ready.workspaceId });
+        expect(permissions(one.client)).toHaveLength(1);
+        expect(permissions(two.client)).toHaveLength(1);
+        expect(await pendingOf(two.client)).toEqual([shown]);
+        expect(await two.client.call("answer", answerRequest(two.principal, shown))).toEqual({ ok: true, result: { answered: true } });
+        expect(h.port.answers).toEqual([{ providerRequestId: start.raised[0]!.providerRequestId, response: { decision: "allow" } }]);
+      } finally {
+        start.fail();
+      }
+    });
+  }
+
+  it("leaves no prompt behind for a turn that ended while its start was held", async () => {
+    const h = await host();
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const A = await admit(h, a.controllerId, a.secret);
+    expect((await A.client.call("resume", {})).ok).toBe(true);
+    const ready = await prepared(A.client, A.principal);
+    const start = holdStartAfterPrompt(h);
+    const started = A.client.call("operate", ready.prompt);
+    try {
+      while (start.raised.length === 0) await settle(5);
+      h.port.finish(start.raised[0]!.turnId);
+      start.start();
+      expect((await started).ok).toBe(true);
+      await A.client.waitFor<EventFrame>(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
+      expect(permissions(A.client)).toEqual([]);
+      expect(await pendingOf(A.client)).toEqual([]);
+    } finally {
+      start.fail();
+    }
+  });
+
+  /** Repository verification that takes long enough for the clock to pass `to`, from the call numbered `from` on (1-based). */
+  function slowVerification(h: Harness, to: () => number) {
+    const approved = h.port.repositoryApproved.bind(h.port);
+    let armed = false, from = 1;
+    const slow = {
+      calls: 0,
+      arm: (fromCall = 1) => { armed = true; from = fromCall; slow.calls = 0; },
+      count: () => { armed = false; slow.calls = 0; },
+    };
+    h.port.repositoryApproved = repositoryId => {
+      slow.calls += 1;
+      if (armed && slow.calls >= from) h.clock.now = Math.max(h.clock.now, to());
+      return approved(repositoryId);
+    };
+    return slow;
+  }
+
+  it("returns no read result whose grant expired during the last repository verification", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const h = await host({ clock });
+    const expiresAt = clock.now + 60 * 60_000;
+    const a = h.controllers.issue({ repositories: { web: FULL }, expiresAt });
+    const A = await admit(h, a.controllerId, a.secret);
+    const turn = await startTurn(A.client, A.principal, "web");
+    const read = { request: { principal: A.principal, operation: "chats.list", destination: workspaceDestination(turn.workspaceId) } };
+    const slow = slowVerification(h, () => expiresAt);
+    slow.count();
+    expect((await A.client.call("read", read)).ok).toBe(true);
+    const verifications = slow.calls;
+    expect(verifications).toBeGreaterThan(0);
+    // The grant stands through every check but the last verification, after the engine answered.
+    slow.arm(verifications);
+    expect(await A.client.call("read", read)).toMatchObject({ ok: false });
+  });
+
+  it("delivers no event whose grant expired while its repository was being verified", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const h = await host({ clock });
+    const expiresAt = clock.now + 60 * 60_000;
+    const a = h.controllers.issue({ repositories: { web: FULL }, expiresAt });
+    const A = await admit(h, a.controllerId, a.secret);
+    expect((await A.client.call("resume", {})).ok).toBe(true);
+    const turn = await startTurn(A.client, A.principal, "web");
+    h.port.text(turn.turnId, "first");
+    const first = await A.client.waitFor<EventFrame>(frame => frame.type === "event");
+    await A.client.close();
+    h.port.text(turn.turnId, "buffered");
+
+    const again = await admit(h, a.controllerId, a.secret);
+    slowVerification(h, () => expiresAt).arm();
+    // The grant stood when the replay began; it expired during verification, so nothing is sent.
+    await again.client.call("resume", { bootId: h.bootId, cursor: first.cursor }).catch(() => undefined);
+    await settle();
+    expect(again.client.events()).toEqual([]);
+  });
+
+  it("replays no prompt whose deadline passed while its repository was being verified", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const h = await host({ clock });
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const A = await admit(h, a.controllerId, a.secret);
+    expect((await A.client.call("resume", {})).ok).toBe(true);
+    const turn = await startTurn(A.client, A.principal, "web");
+    h.port.text(turn.turnId, "first");
+    const first = await A.client.waitFor<EventFrame>(frame => frame.type === "event");
+    await A.client.close();
+    const deadline = clock.now + 60_000;
+    h.port.permission(turn.turnId, "Soon", deadline);
+
+    const again = await admit(h, a.controllerId, a.secret);
+    slowVerification(h, () => deadline).arm();
+    // Live when the replay began; past its deadline once verified, so it is not sent.
+    expect(await again.client.call("resume", { bootId: h.bootId, cursor: first.cursor })).toMatchObject({ ok: true, result: { replayed: 0 } });
+    await settle();
+    expect(again.client.events()).toEqual([]);
+  });
+
+  it("returns no prompt in a snapshot whose deadline passed while its repository was being verified", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const h = await host({ clock });
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const A = await admit(h, a.controllerId, a.secret);
+    expect((await A.client.call("resume", {})).ok).toBe(true);
+    const turn = await startTurn(A.client, A.principal, "web");
+    const deadline = clock.now + 60_000;
+    h.port.permission(turn.turnId, "Soon", deadline);
+    const raised = (await permissionOf(A.client)).event as Permission;
+    expect(await pendingOf(A.client)).toEqual([raised]);
+    slowVerification(h, () => deadline).arm();
+    expect(await pendingOf(A.client)).toEqual([]);
+  });
+
+  it("forwards no answer whose prompt expired while its repository was being verified", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const h = await host({ clock });
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const A = await admit(h, a.controllerId, a.secret);
+    expect((await A.client.call("resume", {})).ok).toBe(true);
+    const turn = await startTurn(A.client, A.principal, "web");
+    const deadline = clock.now + 60_000;
+    h.port.permission(turn.turnId, "Soon", deadline);
+    const raised = (await permissionOf(A.client)).event as Permission;
+    slowVerification(h, () => deadline).arm();
+    expect(await A.client.call("answer", answerRequest(A.principal, raised))).toMatchObject({ ok: false });
+    expect(h.port.answers).toEqual([]);
   });
 });
 

@@ -315,9 +315,11 @@ export class RemoteHostTransport {
    */
   publish(scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting): void {
     if (!this.server) return;
-    const now = this.now();
     const approved = this.approvalOnce();
-    if (!this.stillApplies(scope, event, routing, now, approved)) return;
+    if (!this.stillApplies(scope, event, routing, approved)) return;
+    // Read after verification, which can take seconds: the clock decides last.
+    const now = this.now();
+    if (!this.promptCurrent(event, now)) return;
     for (const controllerId of this.deps.authority.activeControllerIds()) {
       const grant = this.deps.authority.grant(controllerId);
       if (!grant) continue;
@@ -494,9 +496,13 @@ export class RemoteHostTransport {
     return start(replayed);
   }
 
-  /** Whether an event still applies at all: its repository approved and its turn's binding current. */
+  /**
+   * Whether an event still applies at all: its repository approved and its
+   * turn's binding current. The clock is not read here: callers check grant
+   * and prompt expiry after this returns, because verification can take seconds.
+   */
   private stillApplies(
-    scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting, now: number,
+    scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting,
     approved: (repositoryId: string) => boolean = id => this.deps.repositoryApproved(id),
   ): boolean {
     if (scope.hostId !== this.deps.hostId || scope.profileId !== this.deps.profileId) return false;
@@ -505,12 +511,15 @@ export class RemoteHostTransport {
     if (!binding || binding.workspaceId !== event.workspaceId || binding.repositoryId !== scope.repositoryId ||
       binding.generation !== routing.bindingGeneration)
       return false;
-    if (event.kind === "permission" || event.kind === "question") {
-      if (event.expiresAt <= now) return false;
-      // Answered, cancelled, expired or ended: a prompt the host no longer holds is never offered again.
-      if (!this.deps.adapter.promptLive(event.requestId, event.resolverEpoch)) return false;
-    }
     return true;
+  }
+
+  /** A prompt is offered only before its deadline and while the host still holds it; other events always pass. */
+  private promptCurrent(event: RemoteHostEvent, now: number): boolean {
+    if (event.kind !== "permission" && event.kind !== "question") return true;
+    if (event.expiresAt <= now) return false;
+    // Answered, cancelled, expired or ended: a prompt the host no longer holds is never offered again.
+    return this.deps.adapter.promptLive(event.requestId, event.resolverEpoch);
   }
 
   /** Repository approval remembered for one synchronous pass: verification runs Git probes. */
@@ -527,12 +536,14 @@ export class RemoteHostTransport {
   private deliver(session: Session, entry: Entry, approved: (repositoryId: string) => boolean): boolean {
     const { principal } = session;
     if (entry.grantEpoch !== principal.grantEpoch) return false;
-    // Read immediately before this delivery, not once per pass.
-    const now = this.now();
-    const grant = this.deps.authority.grant(principal.controllerId);
-    if (!remoteEventVisible(grant, principal, entry.scope, now).ok) return false;
     if (isPrompt(entry.scope) && entry.routing.turnGrantEpoch !== principal.grantEpoch) return false;
-    if (!this.stillApplies(entry.scope, entry.event, entry.routing, now, approved)) return false;
+    // Checked before verification too, so an event this controller can't see never costs a Git probe.
+    if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, entry.scope, this.now()).ok) return false;
+    if (!this.stillApplies(entry.scope, entry.event, entry.routing, approved)) return false;
+    // Grant and prompt expiry are read after verification, immediately before the send, never once per pass.
+    const now = this.now();
+    if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, entry.scope, now).ok) return false;
+    if (!this.promptCurrent(entry.event, now)) return false;
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event: entry.event });
   }
 
