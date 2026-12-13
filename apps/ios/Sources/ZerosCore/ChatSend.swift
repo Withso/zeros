@@ -229,6 +229,23 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         return entries.remove(at: index)
     }
 
+    /// Takes back a message whose save failed, unless something has started posting it since. Only that message goes:
+    /// whatever else changed while it saved stays. `wasPaused`: whether Stop held the queue before it was added.
+    @discardableResult public mutating func withdraw(_ id: String, wasPaused: Bool) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].state == .waiting,
+              !entries[index].steer else { return false }
+        entries.remove(at: index)
+        if wasPaused { pausedAfterStop = true }
+        return true
+    }
+
+    /// Puts back a message whose removal couldn't be saved, at its place, but never ahead of one already posted.
+    public mutating func putBack(_ send: QueuedSend, at index: Int) {
+        guard !entries.contains(where: { $0.id == send.id }) else { return }
+        let posted = entries.lastIndex(where: { !$0.editable }).map { $0 + 1 } ?? 0
+        entries.insert(send, at: max(min(index, entries.count), posted))
+    }
+
     public mutating func moveToTop(_ id: String) {
         guard let index = entries.firstIndex(where: { $0.id == id }), index > 0, entries[index].state == .waiting,
               entries[0].editable else { return }
@@ -237,6 +254,11 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     /// Persist this before the Stop request leaves.
     public mutating func requestStop(through epoch: String) { pendingStop = epoch }
+
+    /// Takes back a Stop whose save failed, unless an answer has settled it since.
+    public mutating func withdrawStop(through epoch: String) {
+        if pendingStop == epoch { pendingStop = nil }
+    }
 
     /// Stop ended every turn through `epoch`; queued messages stay and wait for Resume.
     public mutating func stopped(through epoch: String) {

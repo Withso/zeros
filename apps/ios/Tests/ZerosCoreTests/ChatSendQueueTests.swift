@@ -417,4 +417,51 @@ struct ChatSendQueueTests {
         #expect(SendCardStatus(queue, online: true, live: .working, inChat: false) == nil)
         #expect(SendCardStatus(queue, online: true, live: nil, inChat: true) == nil)
     }
+
+    @Test func aFailedSaveTakesBackOnlyItsOwnChange() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.begin("a")
+        queue.enqueue(try send("b"))
+        // Meanwhile the stream saw a Stop, and the posted message was answered.
+        queue.stopSeen()
+        queue.settle("a", .accepted(try receipt("a")), at: now)
+        queue.withdraw("b", wasPaused: false)
+        #expect(queue.entries.isEmpty && queue.delivered?.id == "a" && queue.pausedAfterStop)
+
+        // A message already posting is never taken back, nor one a Stop paused before it was added.
+        var posting = ChatSendQueue()
+        posting.enqueue(try send("c"))
+        posting.begin("c")
+        #expect(!posting.withdraw("c", wasPaused: false) && posting.entries.count == 1)
+        var paused = ChatSendQueue()
+        paused.enqueue(try send("d"))
+        paused.stopSeen()
+        paused.enqueue(try send("e"))
+        #expect(!paused.pausedAfterStop)
+        #expect(paused.withdraw("e", wasPaused: true) && paused.pausedAfterStop)
+    }
+
+    @Test func aRemovalThatCouldNotBeSavedGoesBackInPlaceBehindAnyPostedMessage() throws {
+        var queue = ChatSendQueue()
+        for id in ["a", "b", "c"] { queue.enqueue(try send(id)) }
+        let removedB = queue.remove("b")
+        let b = try #require(removedB)
+        queue.putBack(b, at: 1)
+        #expect(queue.entries.map(\.id) == ["a", "b", "c"])
+        let removedA = queue.remove("a")
+        let a = try #require(removedA)
+        queue.begin("b")
+        queue.putBack(a, at: 0)
+        #expect(queue.entries.map(\.id) == ["b", "a", "c"])
+    }
+
+    @Test func aStopThatCouldNotBeSavedIsTakenBackUnlessAnsweredSince() {
+        var queue = ChatSendQueue()
+        queue.requestStop(through: "3")
+        queue.withdrawStop(through: "2")
+        #expect(queue.pendingStop == "3")
+        queue.withdrawStop(through: "3")
+        #expect(queue.pendingStop == nil)
+    }
 }
