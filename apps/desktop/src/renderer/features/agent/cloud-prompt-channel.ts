@@ -33,9 +33,6 @@ export interface PromptJournalEntry {
   startFailed?: true;
   /** What asked to cancel it, when the control plane recorded a cause. */
   cancelCause?: CloudV2PromptCancelCause;
-  /** This Mac's Stop of this turn applied: the control plane said it moved the conversation's epoch, so the turn's
-   * cancellation is that Stop's own and needs no read for its cause. */
-  stopApplied?: true;
   /** Client-only feedback; never used to admit, retry or retire delivery. */
   presentation?: CloudTurnPresentation;
   updatedAt: number;
@@ -56,8 +53,7 @@ export interface CloudPromptJournal {
 export interface CloudPromptApi {
   enqueue(payload: CloudV2Prompt): Promise<CloudV2PromptReceipt>;
   list(after: string, includePayload: boolean): Promise<{ epoch: string; items: CloudV2PromptStatus[]; nextAfter: string | null; queueRevision?: number }>;
-  /** applied: absent from an older control plane, which cannot say whether this Stop or another one cancelled. */
-  stop(throughEpoch: string): Promise<{ chatId: string; epoch: string; applied?: boolean }>;
+  stop(throughEpoch: string): Promise<{ chatId: string; epoch: string }>;
 }
 const httpStatus = (error: unknown) => Number(error && typeof error === "object" && "status" in error ? error.status : 0);
 const definitive = (error: unknown) => httpStatus(error) >= 400 && httpStatus(error) < 500 && ![408, 425, 429].includes(httpStatus(error));
@@ -82,9 +78,6 @@ const refusalCopy = (value: NonNullable<PromptJournalEntry["refusal"]>): string 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const causeOf = (row: CloudV2PromptStatus): Pick<PromptJournalEntry, "startFailed" | "cancelCause"> =>
   ({ ...(row.startFailed ? { startFailed: true as const } : {}), ...(row.cancelCause ? { cancelCause: row.cancelCause } : {}) });
-/** This Mac's own Stop cancelled it, so its cause is known. Only the control plane's reply proves that: a Stop that found
- * the conversation already stopped (the silent-worker or idle stop won) still shows this Mac's ending, but not its cause. */
-const ownStop = (entry: PromptJournalEntry) => entry.stopApplied === true;
 /** A read names the cause of a cancellation this Mac settled without one (a pushed receipt carries none). */
 const lateCause = (entry: PromptJournalEntry, row: CloudV2PromptStatus) =>
   !!(row.startFailed || row.cancelCause) && entry.state === "cancelled" && !entry.startFailed && !entry.cancelCause;
@@ -248,34 +241,22 @@ export class CloudPromptChannel {
         continue;
       }
       if (!fence) return;
-      // Turns the Stop's fence read already found ended (a failed start cancels without moving the epoch): this Stop
-      // cannot have cancelled them, so their cause is read rather than taken as its own.
-      const ended = new Set<string>();
       try {
         if (fence.throughEpoch === undefined) {
           this.metrics?.read("stopFence");
           const page = await this.api.list("0", false); this.assertOwner();
-          for (const row of page.items) if (promptTerminal(row.state)) ended.add(row.receipt.userMessageId);
           await this.edit(record => ({ ...record, epoch: page.epoch, stop: record.stop?.id === fence.id ? { ...record.stop, throughEpoch: page.epoch } : record.stop }));
         }
         const stop = this.snapshot.stop; if (!stop) continue;
         this.assertOwner(); const reply = await this.api.stop(stop.throughEpoch!);
         if (reply.chatId !== this.owner.chatId) throw new Error("Invalid conversation Stop receipt.");
         if (!this.current()) return;
+        // Even this Mac's own Stop leaves the cause unproven (another stop, a failed start or a failed checkout may have
+        // cancelled the turn first, without a sign in this reply): the one payload-free cause read settles it.
+        // Untouched entries keep their reference, so the journal does not rewrite them (or renew their retention).
         await this.edit(record => ({ ...record, epoch: reply.epoch, stop: record.stop?.id === stop.id ? undefined : record.stop,
-          entries: record.entries.map(value => {
-            // The turn this Stop ended (its ending keeps the Stop's id once confirmed), when the Stop itself applied and
-            // the turn was sent in the epoch it stopped through. A turn of an earlier epoch was cancelled by the stop that
-            // moved past it (the silent-worker or idle stop, say), whatever this one then did. A turn sent before the
-            // workspace was running may have been cancelled by a failed start, which moves no epoch and which the reply
-            // cannot tell apart, so it keeps its cause read too.
-            const own = reply.applied === true && value.presentation?.operationId === stop.id && value.receipt?.epoch === stop.throughEpoch &&
-              value.receipt?.workspaceState === "running" && !ended.has(value.payload.userMessageId);
-            const cancels = !!value.receipt && BigInt(value.receipt.epoch) < BigInt(reply.epoch) && !promptTerminal(value.state);
-            if (!own && !cancels) return value;
-            return { ...value, ...(own ? { stopApplied: true as const } : {}), ...(cancels ? { cancelRequested: true,
-              ...(value.state === "queued" || value.state === "inboxed" ? { state: "cancelled" as const } : {}), updatedAt: Date.now() } : {}) };
-          }) }));
+          entries: record.entries.map(value => value.receipt && BigInt(value.receipt.epoch) < BigInt(reply.epoch) && !promptTerminal(value.state)
+            ? { ...value, cancelRequested: true, ...(value.state === "queued" || value.state === "inboxed" ? { state: "cancelled" as const } : {}), updatedAt: Date.now() } : value) }));
       } catch (error) {
         if (!this.current()) return;
         await this.edit(record => record.stop?.id === fence.id ? { ...record,
@@ -291,13 +272,12 @@ export class CloudPromptChannel {
    * for another device's message a pushed receipt named. */
   /** A status read is under way; refresh() joins it instead of starting one. */
   get reading(): boolean { return !!this.refreshing; }
-  /** A cancellation whose cause no read has looked for yet (pushed receipts carry none), other than one this Mac's own
-   * Stop is proven to have made (its cause is known). A channel opened on the journal owes a read for it, as the pushed
-   * receipt that settled it did, and so does a read that left it unread. */
+  /** A cancellation whose cause no read has looked for yet (pushed receipts carry none; this Mac's own Stop proves none).
+   * A channel opened on the journal owes a read for it, as the pushed receipt that settled it did, and so does a read
+   * that left it unread. */
   get causeUnread(): boolean { return this.unreadCauses > 0; }
   /** How many such cancellations; a read that lowers it made progress. */
-  get unreadCauses(): number { return this.snapshot.entries.filter(entry => this.uncaused(entry) && !ownStop(entry)).length; }
-  get causeOwed(): boolean { return this.causeUnread; }
+  get unreadCauses(): number { return this.snapshot.entries.filter(entry => this.uncaused(entry)).length; }
   private uncaused(entry: PromptJournalEntry): boolean {
     return !!entry.receipt && entry.state === "cancelled" && !entry.startFailed && !entry.cancelCause && !this.causeReread.has(entry.payload.userMessageId);
   }
@@ -329,8 +309,8 @@ export class CloudPromptChannel {
         const entries = record.entries.map(entry => {
           if (!moves(entry) || !("state" in frame)) return entry;
           applied = true;
-          // A frame names no cause, and this Mac's own Stop is its known cause: any other cancellation owes one read.
-          uncaused ||= frame.state === "cancelled" && !entry.startFailed && !entry.cancelCause && !ownStop(entry);
+          // A frame names no cause, so a cancellation without one owes one read, even after this Mac's own Stop.
+          uncaused ||= frame.state === "cancelled" && !entry.startFailed && !entry.cancelCause;
           return { ...entry, state: frame.state, cancelRequested: frame.cancelRequested, updatedAt: Date.now() };
         });
         return { ...record, epoch: frame.epoch, entries };

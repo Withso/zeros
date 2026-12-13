@@ -57,7 +57,7 @@ database("local command sender binding through prompts", () => {
   it("keeps the Mac for a new turn after chat Stop without reviving the cancelled prompt", async () => {
     const mac = await f.register(), prompt = f.prompt();
     expect((await f.submit(prompt, mac.headers)).status).toBe(201);
-    expect(await f.store.prompts.stop(f.workspaceId, f.owner.id, "chat", "0")).toEqual({ chatId: "chat", epoch: "1", applied: true });
+    expect(await f.store.prompts.stop(f.workspaceId, f.owner.id, "chat", "0")).toEqual({ chatId: "chat", epoch: "1" });
     expect((await f.submit()).status).toBe(201);
     expect((await sender()).sender_device_id).toBe(mac.device.deviceId);
     expect((await pool.query("SELECT cancel_requested,state,epoch::text FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [prompt.userMessageId])).rows[0])
@@ -74,7 +74,7 @@ database("local command sender binding through prompts", () => {
     expect(await sender()).toMatchObject(none);
     expect((await f.submit(f.prompt(), mac.headers)).status).toBe(201);
     expect((await sender()).sender_device_id).toBe(mac.device.deviceId);
-    expect(await f.store.prompts.stop(f.workspaceId, f.owner.id, "chat", "0")).toEqual({ chatId: "chat", epoch: "1", applied: true });
+    expect(await f.store.prompts.stop(f.workspaceId, f.owner.id, "chat", "0")).toEqual({ chatId: "chat", epoch: "1" });
     expect((await f.submitFromIos()).status).toBe(201);
     expect(await sender()).toMatchObject(none);
     expect((await f.submitFromIos(f.prompt(), mac.headers)).status).toBe(401);

@@ -175,8 +175,6 @@ export class CloudPromptCoordinator {
     for (const [key, job] of this.jobs) {
       if (!job.current()) { this.retire(job); this.jobs.delete(key); continue; }
       // A closed conversation's cause waits for it to open again, so a failing read does not retry for it meanwhile.
-      // A cause read the journal no longer needs (this Mac's Stop proved, meanwhile, that it made the cancellation) is dropped.
-      if (!job.running && job.owed === "cause" && job.channel.hasSnapshot && !job.channel.causeOwed) { job.owed = undefined; job.retryMs = 0; job.causeFollowed = false; }
       if (!job.running && job.owed === "cause" && !this.open(job.channel.owner)) {
         job.owed = undefined; job.causeSuspended = true; job.retryMs = 0; job.causeFollowed = false;
       }
@@ -227,9 +225,9 @@ export class CloudPromptCoordinator {
           if (commitOnly) job.committing = false; else { job.running = false; job.refreshing = false; job.repairing = false; }
           this.inFlight--;
           // The journal may hold a cancellation still missing its cause that no read is owed for: a new channel's (a
-          // relaunch, or a conversation evicted at the bound and opened again), or one a Stop reply settled without
-          // proving this Mac's Stop applied. That read is owed as if this run had been it, so a failure retries it.
-          if (!commitOnly && !owed && !job.owed && !job.causeSuspended && job.channel.hasSnapshot && job.channel.causeOwed) {
+          // relaunch, or a conversation evicted at the bound and opened again), or one a Stop reply settled (this Mac's
+          // own Stop proves no cause). That read is owed as if this run had been it, so a failure retries it.
+          if (!commitOnly && !owed && !job.owed && !job.causeSuspended && job.channel.hasSnapshot && job.channel.causeUnread) {
             this.metrics.repair("cause");
             if (this.open(job.channel.owner)) owed = "cause"; else job.causeSuspended = true;
           }

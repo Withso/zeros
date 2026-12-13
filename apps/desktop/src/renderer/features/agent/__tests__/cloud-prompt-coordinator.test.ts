@@ -265,26 +265,21 @@ it("owes a reopened conversation's cause read from its journal however many clos
   coordinator.stop();
 });
 
-// This Mac's Stop first saves an optimistic ending; once its cancellation is confirmed, the receipt's ending replaces it
-// and keeps the Stop's operation id (withCloudTurnPresentation), which is what a relaunch reads back.
-const ownStop = { source: "stop" as const, status: "cancelled" as const, stopReason: "cancelled" as const, operationId: "stop", startedAt: 0, endedAt: 1 };
-const confirmedStop = withCloudTurnPresentation({ one: ownStop }, "one",
-  { source: "receipt", status: "cancelled", stopReason: "cancelled", startedAt: 0, endedAt: 2 }).one!;
-// Exempt only when the control plane said this Mac's Stop applied (stopApplied); its ending alone does not prove it.
-it.each([["optimistic", ownStop, true, 1], ["confirmed", confirmedStop, true, 1], ["unproven", confirmedStop, false, 2]] as const)(
-  "owes a cause read for a reopened conversation's Stop ending only without the control plane's proof (%s)", async (_, presentation, applied, reads) => {
+// A reopened conversation's Stop ending alone proves no cause: its cancellation without one owes the read, retried.
+it("owes a cause read for a reopened conversation's own Stop, retried after a failure", async () => {
   vi.useFakeTimers();
   const f = fixture(), value = api();
   await seedAccepted(f, owner);
+  const presentation = withCloudTurnPresentation({ one: { source: "stop", status: "cancelled", stopReason: "cancelled", operationId: "stop", startedAt: 0, endedAt: 1 } },
+    "one", { source: "receipt", status: "cancelled", stopReason: "cancelled", startedAt: 0, endedAt: 2 }).one!;
   await f.journal.change(owner, record => ({ ...record, entries: record.entries.map(entry => ({ ...entry, state: "cancelled" as const,
-    cancelRequested: true, presentation, ...(applied ? { stopApplied: true as const } : {}) })) }));
+    cancelRequested: true, presentation })) }));
   vi.mocked(value.list).mockRejectedValue(new TypeError("Failed to fetch"));
   const chat = f.coordinator.channel(owner, value, () => true, vi.fn());
   f.coordinator.wake(chat, true, "focus"); await vi.advanceTimersByTimeAsync(0);
   expect(value.list).toHaveBeenCalledTimes(1);
-  // Unproven: the failed read is retried once 2 s later (then backs off); proven: never.
   await vi.advanceTimersByTimeAsync(3_000);
-  expect(value.list).toHaveBeenCalledTimes(reads);
+  expect(value.list).toHaveBeenCalledTimes(2);
   f.coordinator.stop();
 });
 
@@ -296,11 +291,11 @@ it("rewrites only the entries a Stop changes, so other saved messages keep their
     state: "completed" as const, receipt: { ...causeReceipt(owner.chatId), userMessageId: "old", sequence: "2" },
     payload: { ...record.entries[0]!.payload, userMessageId: "old" } }] }));
   const old = f.records.get(promptOwnerKey(owner))!.entries[1]!;
-  vi.mocked(value.stop).mockResolvedValue({ chatId: owner.chatId, epoch: "1", applied: true });
+  vi.mocked(value.stop).mockResolvedValue({ chatId: owner.chatId, epoch: "1" });
   const chat = f.coordinator.channel(owner, value, () => true, vi.fn());
   await chat.stop({ id: "stop", turnId: "one", requestedAt: 2, startedAt: 1 }); await chat.flush();
   const after = f.records.get(promptOwnerKey(owner))!;
-  expect(after.epoch).toBe("1"); expect(after.entries[0]).toMatchObject({ cancelRequested: true, stopApplied: true });
+  expect(after.epoch).toBe("1"); expect(after.entries[0]).toMatchObject({ cancelRequested: true });
   expect(after.entries[1]).toBe(old);
   f.coordinator.stop();
 });

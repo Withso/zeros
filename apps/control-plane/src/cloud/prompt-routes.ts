@@ -45,9 +45,7 @@ export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorize
   app.post(`${path}/stop`, body, async c => {
     const parsed = CloudV2PromptStopSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid conversation Stop");
-    const { applied, ...reply } = await outbox.stop(id(c.req.param("id")), c.get("user").id, parsed.data.chatId, parsed.data.throughEpoch, c.get("user"));
-    // Released strict decoders refuse an unknown field: only a reader of cancel causes learns whether its Stop applied.
-    return c.json(promptStatusFields(c.req.header("X-Zeros-Client-Features")).cancelCause ? { ...reply, applied } : reply);
+    return c.json(await outbox.stop(id(c.req.param("id")), c.get("user").id, parsed.data.chatId, parsed.data.throughEpoch, c.get("user")));
   });
   return app;
 }

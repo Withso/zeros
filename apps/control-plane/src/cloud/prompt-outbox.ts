@@ -349,8 +349,7 @@ export class CloudV2PromptOutbox {
       return { epoch: chat.epoch ?? "0", items: rows.map(status), nextAfter: last && BigInt(last) < BigInt(chat.next_sequence ?? "0") ? last : null, queueRevision };
   }
 
-  /** applied: this Stop moved the conversation's epoch; false when another stop already had (a successful no-op). */
-  async stop(id: string, userId: string, chatId: string, throughEpoch: string, authority?: AuthedUser): Promise<{ chatId: string; epoch: string; applied: boolean }> {
+  async stop(id: string, userId: string, chatId: string, throughEpoch: string, authority?: AuthedUser): Promise<{ chatId: string; epoch: string }> {
     return withSystemTx(this.pool, async tx => {
       await this.owned(tx, id, userId, true);
       if (authority?.authentication && !await securityStreamAuthority(tx, authority))
@@ -362,17 +361,15 @@ export class CloudV2PromptOutbox {
   async stopWorker(token: string, bootId: string, input: { chatId: string; throughEpoch: string }): Promise<{ chatId: string; epoch: string }> {
     return withSystemTx(this.pool, async tx => {
       const workspace = await this.worker(tx, token, bootId);
-      const { chatId, epoch } = await this.stopChat(tx, workspace.id, input.chatId, input.throughEpoch);
-      return { chatId, epoch };
+      return this.stopChat(tx, workspace.id, input.chatId, input.throughEpoch);
     });
   }
 
   /** cause: recorded on what this Stop cancels first; a Stop the worker relays names none. */
-  private async stopChat(tx: Tx, id: string, chatId: string, throughEpoch: string, cause: "user" | null = null): Promise<{ chatId: string; epoch: string; applied: boolean }> {
+  private async stopChat(tx: Tx, id: string, chatId: string, throughEpoch: string, cause: "user" | null = null): Promise<{ chatId: string; epoch: string }> {
       const chat = await this.chat(tx, id, chatId);
       if (BigInt(throughEpoch) > BigInt(chat.epoch)) throw new HttpError(409, "prompt_epoch_changed", "Conversation delivery changed");
-      // Another stop (a retry of this one, or the control plane's own) already moved the epoch past what this one saw.
-      if (throughEpoch !== chat.epoch) return { chatId, epoch: chat.epoch, applied: false };
+      if (throughEpoch !== chat.epoch) return { chatId, epoch: chat.epoch };
       const epoch = (BigInt(chat.epoch) + 1n).toString();
       await tx.query("UPDATE cloud_v2_prompt_chats SET epoch=$3 WHERE workspace_id=$1 AND chat_id=$2", [id, chatId, epoch]);
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET cancel_requested=true,
@@ -382,7 +379,7 @@ export class CloudV2PromptOutbox {
         updated_at=clock_timestamp() WHERE workspace_id=$1 AND chat_id=$2 AND state IN ${PENDING}`, [id, chatId, cause]);
       await this.execution?.ended(tx, id, chatId);
       await notify(tx, id);
-      return { chatId, epoch, applied: true };
+      return { chatId, epoch };
   }
 
   /** `session` runs first in the pull's own transaction (the route's worker-session read, folded in).

@@ -140,7 +140,7 @@ suite("chat live state: one derivation from the prompt outbox, stored and announ
     await take();
     await send("two", "chat", { mode: "steer" });
     expect(await take()).toEqual([]);
-    expect(await outbox.stop(workspace.id, creator, "chat", "0")).toEqual({ chatId: "chat", epoch: "1", applied: true });
+    expect(await outbox.stop(workspace.id, creator, "chat", "0")).toEqual({ chatId: "chat", epoch: "1" });
     expect((await take()).map(value => value.state)).toEqual(["stopping"]);
   });
 
