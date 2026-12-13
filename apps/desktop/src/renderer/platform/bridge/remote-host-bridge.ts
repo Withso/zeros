@@ -41,8 +41,9 @@ export interface RemoteHostView {
 
 export type RemoteHostsMessage =
   | { kind: "hosts"; enabled: boolean; hosts: RemoteHostView[] }
-  | { kind: "event"; hostId: string; event: unknown }
-  | { kind: "sync"; hostId: string; mode: "replayed" | "resynced"; requests: readonly unknown[] }
+  /** One connection's stream of host content: checked and ordered by the workspace store (remote-host-stream.ts); this bridge ignores it. */
+  | { kind: "event"; hostId: string; stream: string; seq: number; order: unknown; event: unknown }
+  | { kind: "sync"; hostId: string; stream: string; seq: number; mode: "replayed" | "resynced"; snapshot: unknown; requests: readonly unknown[] }
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
   | { kind: "pairing"; pairingId: string; progress: unknown };
 
@@ -63,6 +64,12 @@ export interface RemoteHostCommands {
   operate(hostId: string, operation: string, destination: RemoteDestination, params: Record<string, unknown>): Promise<CallResult>;
   answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult>;
   pending(hostId: string): Promise<CallResult>;
+  /** Makes the host's connection again from a fresh snapshot: only for a host the owner connected. */
+  resync(hostId: string): Promise<CallResult>;
+  uncertain(hostId: string): Promise<CallResult>;
+  checkStatus(hostId: string, operationId: string): Promise<CallResult>;
+  retry(hostId: string, operationId: string): Promise<CallResult>;
+  dismiss(hostId: string, operationId: string): Promise<CallResult>;
 }
 
 export interface RemoteHostBridgeDeps {
@@ -98,25 +105,41 @@ export function remoteRequestTarget(message: RemoteWireRecord): RemoteWorkspaceT
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const time = z.number().nonnegative().finite();
 const count = z.number().int().nonnegative().safe();
-const WorkspaceRowSchema = z.object({
+export const RemoteWorkspaceRowSchema = z.object({
   workspaceId: uuid,
   branch: z.string(),
   title: z.string().nullable(),
   status: z.string(),
   repository: z.object({ repositoryId: z.string().min(1), name: z.string() }).strict(),
 }).strict();
-const ChatRowSchema = z.object({ chatId: uuid, title: z.string().nullable(), agentId: z.string().nullable(), updatedAt: time }).strict();
+export const RemoteChatRowSchema = z.object({ chatId: uuid, title: z.string().nullable(), agentId: z.string().nullable(), updatedAt: time }).strict();
 const entry = { seq: count, turnId: uuid, recordedAt: time };
-const TranscriptEntrySchema = z.discriminatedUnion("kind", [
+export const RemoteTranscriptEntrySchema = z.discriminatedUnion("kind", [
   z.object({ ...entry, kind: z.literal("user"), text: z.string() }).strict(),
   z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
   z.object({ ...entry, kind: z.literal("done"), stopReason: z.string() }).strict(),
   z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
 ]);
+export const RemoteDestinationViewSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("repository"), hostId: uuid, repositoryId: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal("workspace"), hostId: uuid, workspaceId: uuid }).strict(),
+]);
+/** What main lets the window know of a send whose result never arrived: never its parameters. */
+const UncertainSendSchema = z.object({
+  operationId: uuid,
+  operation: z.string().min(1),
+  status: z.enum(["sent", "unconfirmed", "accepted", "unknown", "outcome-unknown", "may-have-run"]),
+  sentAt: time,
+  destination: RemoteDestinationViewSchema.nullable(),
+}).strict();
+const UncertainListSchema = z.object({ sends: z.array(UncertainSendSchema), unreadable: count }).strict();
+export type RemoteUncertainSend = z.infer<typeof UncertainSendSchema>;
+export type RemoteUncertainStatus = RemoteUncertainSend["status"];
+
 const READ_RESULTS = {
-  "workspace.list": z.object({ workspaces: z.array(WorkspaceRowSchema) }).strict(),
-  "workspace.get": WorkspaceRowSchema,
-  "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
+  "workspace.list": z.object({ workspaces: z.array(RemoteWorkspaceRowSchema) }).strict(),
+  "workspace.get": RemoteWorkspaceRowSchema,
+  "chats.list": z.object({ chats: z.array(RemoteChatRowSchema) }).strict(),
   "git.diff": z.object({
     // Null for a binary file: the host counts no lines in it.
     files: z.array(z.object({ path: z.string().min(1), additions: count.nullable(), deletions: count.nullable() }).strict()),
@@ -124,7 +147,7 @@ const READ_RESULTS = {
     truncated: z.boolean(),
   }).strict(),
   "messages.window": z.object({
-    chatId: uuid, entries: z.array(TranscriptEntrySchema), hasOlder: z.boolean(), unrecorded: count.optional(),
+    chatId: uuid, entries: z.array(RemoteTranscriptEntrySchema), hasOlder: z.boolean(), unrecorded: count.optional(),
   }).strict(),
 } as const;
 type RemoteRead = keyof typeof READ_RESULTS;
@@ -162,7 +185,7 @@ export interface RemoteChatView {
   updatedAt: number;
 }
 
-export type RemoteTranscriptEntry = z.infer<typeof TranscriptEntrySchema>;
+export type RemoteTranscriptEntry = z.infer<typeof RemoteTranscriptEntrySchema>;
 
 /** One page of the host-owned transcript of a chat, newest last. */
 export interface RemoteMessagesWindow {
@@ -205,7 +228,7 @@ function sameAccess(before: RemoteHostView | undefined, after: RemoteHostView | 
     });
 }
 
-const workspaceView = (hostId: string, row: z.infer<typeof WorkspaceRowSchema>): RemoteWorkspaceView => ({
+const workspaceView = (hostId: string, row: z.infer<typeof RemoteWorkspaceRowSchema>): RemoteWorkspaceView => ({
   key: remoteWorkspaceKey({ hostId, workspaceId: row.workspaceId }),
   hostId, workspaceId: row.workspaceId, branch: row.branch, title: row.title, status: row.status,
   repository: { repositoryId: row.repository.repositoryId, name: row.repository.name },
@@ -394,6 +417,50 @@ export class RemoteHostBridge implements RemoteRouter {
   async pending(hostId: string): Promise<CallResult> {
     this.dispatchable(hostId);
     return this.settled(() => this.deps.commands.pending(hostId), hostId, "read");
+  }
+
+  /** The window missed part of this host's stream: main reconnects it from a fresh snapshot. */
+  async resync(hostId: string): Promise<CallResult> {
+    this.dispatchable(hostId);
+    const result = await this.settled(() => this.deps.commands.resync(hostId), hostId, "change");
+    await this.refresh();
+    return result;
+  }
+
+  /**
+   * The host's uncertain sends for its current pairing, kept in main. Listed
+   * for any paired host, connected or not: a notice outlives its connection.
+   */
+  async uncertain(hostId: string): Promise<{ sends: RemoteUncertainSend[]; unreadable: number }> {
+    if (!this.live() || !this.hosts.has(hostId)) throw remoteUnavailableError();
+    const epoch = this.epoch;
+    const result = await this.deps.commands.uncertain(hostId);
+    if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
+    if (!result.ok) throw new RemoteRefusedError(result.reason ?? "refused");
+    const parsed = UncertainListSchema.safeParse(result.result);
+    if (!parsed.success) throw new RemoteRefusedError("invalid-response");
+    return parsed.data;
+  }
+
+  /** Asks the host what it recorded for an uncertain send; an outcome, so only that is kept once access changed. */
+  async checkStatus(hostId: string, operationId: string): Promise<CallResult> {
+    this.dispatchable(hostId);
+    return this.settled(() => this.deps.commands.checkStatus(hostId, operationId), hostId, "change");
+  }
+
+  /** Resends an unconfirmed send under its original id; main refuses anything else. */
+  async retry(hostId: string, operationId: string): Promise<CallResult> {
+    this.dispatchable(hostId);
+    return this.settled(() => this.deps.commands.retry(hostId, operationId), hostId, "change");
+  }
+
+  /** Dismisses a notice: nothing is sent to the host, so no connection is needed. */
+  async dismiss(hostId: string, operationId: string): Promise<CallResult> {
+    if (!this.live() || !this.hosts.has(hostId)) throw remoteUnavailableError();
+    const epoch = this.epoch;
+    const result = await this.deps.commands.dismiss(hostId, operationId);
+    if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
+    return result;
   }
 }
 
