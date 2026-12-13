@@ -4,7 +4,7 @@ import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv } fr
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
-import { OrganizationMcpRuntime } from "./agents/gateway/organization-runtime";
+import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
 import { acpSettingsOwner } from "./agents/acp-settings-owner";
@@ -210,7 +210,7 @@ import {
   runActionOneShot,
   runSessionId,
 } from "@zeros/protocol/run-actions";
-import { getAuthStatus, setTokenStore, parseGitHubRemote } from "./git/github";
+import { getAuthStatus, setTokenStore } from "./git/github";
 import { seedProviderCredentials } from "./agents/provider-credentials";
 import {
   agentGitCredentialsMode,
@@ -835,11 +835,10 @@ export class ZerosEngine {
     },
     repository: async repoRoot => {
       const { stdout } = await runFile("git", ["-C", repoRoot, "remote", "get-url", "origin"], { maxBufferBytes: 4096 });
-      const { owner, repo } = parseGitHubRemote(stdout.trim());
-      return `${owner}/${repo}`;
+      return organizationRepositoryOfOrigin(stdout.trim());
     },
-    gateway: async (key, backends) => {
-      const gateway = await this.scopedMcpGateways.get(key, backends);
+    gateway: async (key, backends, force) => {
+      const gateway = await this.scopedMcpGateways.get(key, backends, force);
       this.agents.registerGatewayCatalog(gateway.url, () => gateway.catalogRevision);
       return { url: gateway.url, authorization: gateway.authorization };
     },
@@ -2272,7 +2271,7 @@ export class ZerosEngine {
       const row = workspaceId ? getWorkspaceById(workspaceId) : undefined;
       return this.launchedMcp.resolve(servers, cwd, env, workspaceId ?? cwd, row?.repoRoot ?? cwd, Boolean(row?.organizationId), signal);
     });
-    this.agents.setOrganizationMcpResolver((id, env, signal) => this.organizationMcp.resolve(id, env, signal));
+    this.agents.setOrganizationMcpResolver((id, env, signal, local) => this.organizationMcp.resolve(id, env, signal, local));
     this.agents.setScopedMcpGateway(async (root, backends) => {
       const gateway = await this.projectMcpGateway(root, backends);
       return gateway ? { url: gateway.url, authorization: gateway.authorization } : null;
@@ -2413,6 +2412,8 @@ export class ZerosEngine {
         try { await this.scopedMcpGateways.get(root, (await resolveMcpServersForRepo(root)).gatewayBackends, force); }
         catch { /* A scoped failure is reported by that project’s next operation. */ }
       }
+      // An organization's Local workspace gateway also fronts This computer's sign-in servers (D91).
+      await this.organizationMcp.refreshLocal(async root => organizationLocalServers(await resolveMcpServersForRepo(root)), force);
     };
     this.gatewayReloadChain = this.gatewayReloadChain.then(refresh, refresh);
   }

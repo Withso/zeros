@@ -374,6 +374,9 @@ enabled = false
 `);
     expect(resolveMcpServers().gatewayBackends).toEqual([]);
     expect(resolveMcpServers().servers).toEqual(result.servers);
+    // The turned-off name is listed, so it shadows an organization's or Myself server of that name too (D91).
+    expect(result.disabled).toEqual([]);
+    expect(resolveMcpServers().disabled).toEqual(["reports"]);
   });
   it("fronts a server whose URL keeps a query value in the vault through the gateway, never handing agents the URL", () => {
     writeUser(`[[mcp.servers]]

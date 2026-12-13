@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { remoteIdentityKey, remoteUrlsFromGitConfig, repositoryIdentityForRoot } from "../repo-identity";
+import { githubRemoteRepository } from "../remote-identity-key";
 
 describe("remoteIdentityKey", () => {
   it("gives SSH, scp-style and HTTPS spellings of one repository the same key", () => {
@@ -30,6 +31,43 @@ describe("remoteIdentityKey", () => {
     expect(remoteIdentityKey(`https://example.test/a${"/".repeat(64_000)}x`)).toBeNull();
     expect(remoteIdentityKey(`git@example.test:a${"/".repeat(64_000)}x`)).toBeNull();
     expect(performance.now() - started).toBeLessThan(500);
+  });
+});
+
+describe("githubRemoteRepository (D93)", () => {
+  it("reads owner/repo from HTTPS, scp-like, ssh:// and github.com-<account> SSH alias remotes, in the remote's case", () => {
+    for (const url of [
+      "https://github.com/Acme/Web.git",
+      "git@github.com:Acme/Web.git",
+      "ssh://git@github.com/Acme/Web.git",
+      "git@github.com-work:Acme/Web.git",
+      "github.com-work:Acme/Web",
+      "ssh://git@github.com-work/Acme/Web.git",
+      "ssh://git@GitHub.com-Work:22/Acme/Web.git",
+      "git+ssh://git@github.com-personal.2/Acme/Web",
+    ])
+      expect(githubRemoteRepository(url), url).toEqual({ owner: "Acme", repo: "Web" });
+  });
+
+  it("is null for another host, a lookalike host, an alias outside SSH and anything but owner/repo", () => {
+    for (const url of [
+      "git@github.company.com:acme/web.git",
+      "https://github.company.com/acme/web.git",
+      "git@github.com.evil.test:acme/web.git",
+      "git@github.com-:acme/web.git",
+      "git@notgithub.com-work:acme/web.git",
+      "git@gitlab.com-work:acme/web.git",
+      "https://github.com-work/acme/web.git",
+      "git@github.com-work:acme/web/extra.git",
+      "git@github.com-work:acme",
+      "/srv/git/web.git",
+      "",
+    ])
+      expect(githubRemoteRepository(url), url).toBeNull();
+  });
+
+  it("leaves the stored D54 identity of an alias remote as it was", () => {
+    expect(remoteIdentityKey("git@github.com-work:acme/web.git")).toBe("github.com-work/acme/web");
   });
 });
 
