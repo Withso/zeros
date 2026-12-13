@@ -13,7 +13,9 @@ struct SettingsView: View {
             List {
                 if let user = session.identity.value?.user {
                     Section {
+                        // Leading words keep the row human-readable for VoiceOver: an email address alone fails the audit.
                         VStack(alignment: .leading, spacing: 2) {
+                            Text("Signed in as").font(.subheadline)
                             Text(user.displayName ?? user.email).font(.headline)
                             if user.displayName != nil { Text(user.email).font(.subheadline) }
                         }
@@ -72,9 +74,15 @@ struct SupportView: View {
                 row("Version", details.version)
                 row("iOS", details.system)
                 row("Device", details.device)
-                Button(copied ? "Copied" : "Copy details", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                Button {
                     UIPasteboard.general.string = details.summary
                     copied = true
+                } label: {
+                    HStack {
+                        Text("Copy details")
+                        Spacer()
+                        if copied { Image(systemName: "checkmark").accessibilityLabel("Copied") }
+                    }
                 }
                 .accessibilityIdentifier("copy-details")
             } header: {
