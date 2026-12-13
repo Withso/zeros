@@ -64,8 +64,9 @@ public struct CloudSourceBranches: Codable, Sendable {
 }
 
 /// One create the person asked for. A retry of the same request reuses its key, so the server answers with the
-/// workspace it already made instead of making a second; a changed request gets a new key.
-public struct CloudCreateIntent: Sendable, Equatable {
+/// workspace it already made instead of making a second; a changed request gets a new key. It is saved before the
+/// request leaves, so a retry after the app was closed mid-create reuses the key too.
+public struct CloudCreateIntent: Codable, Sendable, Equatable {
     public private(set) var request: CloudWorkspaceCreateRequest?
     public private(set) var key: String?
 
@@ -79,9 +80,17 @@ public struct CloudCreateIntent: Sendable, Equatable {
         return next
     }
 
-    /// The server answered: created, or refused the request as it stands. Either way the next try is a new create.
+    /// The server made the workspace: the next try is a new create.
     public mutating func finish() {
         request = nil
         key = nil
     }
+}
+
+/// Where the organization's unfinished create is kept, with the account's other saved data: sign-out and leaving the
+/// organization erase it.
+public protocol CreateJournal: Sendable {
+    func createIntent(_ account: ChatCacheKey.Account, organizationID: String) async throws -> CloudCreateIntent
+    /// An intent with no key erases the saved one.
+    func save(_ intent: CloudCreateIntent, account: ChatCacheKey.Account, organizationID: String) async throws
 }

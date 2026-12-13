@@ -411,6 +411,37 @@ struct StoreTests {
         #expect(draft.failure == nil && draft.attachments.map(\.id) == ["big"])
     }
 
+    @Test func aCreateCutShortByARelaunchReusesItsKeyAndMakesNoSecondWorkspace() async throws {
+        let fixture = FixtureTransport()
+        let cache = GRDBChatCache.inMemory()
+        func launch() async throws -> (OrganizationStores, RepositoryChoice) {
+            let app = AppDependencies(transport: fixture, credentials: { FixtureTransport.account }, cache: cache,
+                                      now: { Date(timeIntervalSince1970: 0) }, uuid: UUID.init)
+            await app.session.open()
+            let scope = try #require(app.session.scope)
+            await scope.workspaces.loadRepositories()
+            guard case .listing(let listing) = scope.workspaces.repositories.value,
+                  let notes = listing.repositories?.first(where: { $0.repository == "example/notes" }) else {
+                throw ShellError.missingFixture
+            }
+            return (scope, notes)
+        }
+        // The fixture makes the notes workspace, then refuses the answer, as when the reply never reaches the phone.
+        let (first, notes) = try await launch()
+        first.newWorkspace.choose(notes)
+        first.newWorkspace.text = "Tidy the notes"
+        #expect(await first.newWorkspace.create(in: first) == nil)
+        let saved = try await cache.createIntent(first.key.account, organizationID: first.key.organizationID)
+        #expect(saved.key != nil && saved.request?.repository == "example/notes")
+
+        let (second, again) = try await launch()
+        second.newWorkspace.choose(again)
+        second.newWorkspace.text = "Tidy the notes"
+        let chat = try #require(await second.newWorkspace.create(in: second))
+        #expect(chat.workspace.workspaceID == "99999999-aaaa-4999-8999-000000000001")
+        #expect(try await cache.createIntent(second.key.account, organizationID: second.key.organizationID).key == nil)
+    }
+
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
         let registry = ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(),

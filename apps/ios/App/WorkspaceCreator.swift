@@ -7,6 +7,8 @@ nonisolated enum CreateFailure: Equatable {
     case refused(String)
     /// No answer, or a passing failure. Trying again reuses the same create, so nothing is made twice.
     case unreachable
+    /// The create couldn't be saved on this iPhone before it left, so it wasn't sent.
+    case notSaved
     /// The workspace exists, but its first session couldn't start here.
     case noSession
     /// The workspace and its session exist, but the message waits in the session's composer.
@@ -15,6 +17,7 @@ nonisolated enum CreateFailure: Equatable {
     var message: LocalizedStringKey {
         switch self {
         case .unreachable: return "Couldn’t reach Zeros. Your message is still here. Try again."
+        case .notSaved: return "Couldn’t save this on your iPhone, so nothing was sent. Try again."
         case .noSession: return "The workspace was created, but your message wasn’t sent. Open it from Home."
         case .unsent: return "The workspace was created, but your message wasn’t sent yet. Open the session to send it."
         case .refused(let code): return Self.refusal(code)
@@ -55,9 +58,15 @@ final class WorkspaceDraft: AttachmentComposer {
     /// anywhere until a message creates it, and its own store may be let go meanwhile.
     private(set) var unsent: (chat: ChatCacheKey, message: String, attachments: [PromptAttachment])?
     private var intent = CloudCreateIntent()
+    /// Whether `intent` holds what was saved for this organization yet.
+    private var restored = false
+    private let journal: (any CreateJournal)?
+    private let owner: OrganizationKey?
     private let uuid: () -> UUID
 
-    init(uuid: @escaping () -> UUID = UUID.init) {
+    init(journal: (any CreateJournal)? = nil, owner: OrganizationKey? = nil, uuid: @escaping () -> UUID = UUID.init) {
+        self.journal = journal
+        self.owner = owner
         self.uuid = uuid
     }
 
@@ -90,12 +99,24 @@ final class WorkspaceDraft: AttachmentComposer {
         let files = attachments.compactMap(\.ready)
         // Sent, or left out for good: one that doesn't fit stays for the next message, as in a chat.
         let submitted = Set(attachments.filter { if case .wontFit = $0.state { false } else { true } }.map(\.id))
-        // Kept after a refusal too: a replay can be refused after the server already made the workspace, and the
-        // same key then finds it instead of making another.
-        let key = intent.key(for: request) { uuid().uuidString.lowercased() }
         creating = true
         failure = nil
         defer { creating = false }
+        // A create cut short when the app closed is saved: the same request again reuses its key.
+        if !restored, let journal, let owner,
+           let saved = try? await journal.createIntent(owner.account, organizationID: owner.organizationID) {
+            intent = saved
+            restored = true
+        }
+        // Kept after a refusal too: a replay can be refused after the server already made the workspace, and the
+        // same key then finds it instead of making another.
+        let key = intent.key(for: request) { uuid().uuidString.lowercased() }
+        if let journal, let owner {
+            do { try await journal.save(intent, account: owner.account, organizationID: owner.organizationID) } catch {
+                failure = .notSaved
+                return nil
+            }
+        }
         let workspace: ChatCacheKey.Workspace
         do {
             workspace = try await scope.workspaces.create(request, key: key)
@@ -107,6 +128,8 @@ final class WorkspaceDraft: AttachmentComposer {
             return nil
         }
         intent.finish()
+        // Awaited, so it can't land after the next create's own save.
+        if let journal, let owner { try? await journal.save(intent, account: owner.account, organizationID: owner.organizationID) }
         Task { await scope.workspaces.load() }
         guard let chat = scope.workspaces.startSession(in: workspace), let store = scope.chats.store(for: chat) else {
             failure = .noSession
@@ -155,7 +178,9 @@ final class WorkspaceDraft: AttachmentComposer {
         picked = nil
         failure = nil
         unsent = nil
-        intent.finish()
+        // What was saved went with the account's data, or stays for this organization's next visit.
+        intent = CloudCreateIntent()
+        restored = false
     }
 
     /// The creator screen on display, so a create finishing after you left doesn't move a later one.
