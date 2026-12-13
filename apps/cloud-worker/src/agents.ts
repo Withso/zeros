@@ -121,6 +121,8 @@ export class Agents {
   commitIdentity?: (contextId: string, identity: Parameters<typeof gitIdentityEnvironment>[0]) => Record<string, string>;
   /** Set by the worker: a recovery replacement holds new turns until its restored setup succeeds. */
   turnsHeld?: () => boolean;
+  /** Set by the worker: the workspace's first-turn instructions for a driver that opens. */
+  instructions?: () => Promise<string | undefined>;
   private outboxDispatch?: OutboxDispatch;
   private contexts?: ExecutionContexts;
   private personal?: PersonalEnvironments;
@@ -237,6 +239,18 @@ export class Agents {
     return [...this.routes.values()].some(route =>
       route.workflowRunning || !!route.compacting || (this.waitingForInput(route) ? this.hasIndependentWork(route) : !!route.active || this.hasBackground(route)));
   }
+  /** D87: the agent sessions whose turn, or its background work, runs now and may still call the MCP servers the session
+   * opened with. A session opened later never has a server a configuration left out before it opened. */
+  mcpSessions(): Set<object> {
+    return new Set([...this.routes.values()].filter(route => this.mcpRunning(route)).map(route => route.driver!));
+  }
+  /** Whether any of `sessions` (mcpSessions) still runs a turn or background work. */
+  mcpSessionsRunning(sessions: ReadonlySet<object>): boolean {
+    return [...this.routes.values()].some(route => sessions.has(route.driver!) && this.mcpRunning(route));
+  }
+  private mcpRunning(route: Runtime): boolean {
+    return !!route.driver && !route.driver.closed && (!!route.active || !!route.workflowRunning || this.hasBackgroundOrPending(route));
+  }
   get runtimeBusy(): boolean {
     return this.disposed || this.chatMutations.size > 0 || this.outboxOpenings.size > 0 || this.waitingOpens.size > 0 ||
       [...this.chats.values()].some(route => Boolean(route.admitting || route.opening || route.preparing || route.retiring || route.active || route.compacting ||
@@ -346,7 +360,8 @@ export class Agents {
       return action();
     })();
     this.chatMutations.set(chatId, operation);
-    void operation.finally(() => { if (this.chatMutations.get(chatId) === operation) this.chatMutations.delete(chatId); }).catch(() => {});
+    // Retiring the last route ends its MCP use without a driver callback.
+    void operation.finally(() => { if (this.chatMutations.get(chatId) === operation) this.chatMutations.delete(chatId); this.activity(); }).catch(() => {});
     return operation;
   }
 
@@ -1047,7 +1062,9 @@ export class Agents {
         const onLog = this.providerLogs.get(route) ?? distinctProviderLog((message) => console.warn(message));
         this.providerLogs.set(route, onLog);
         const catalogRevision = this.config.loginRevision;
-        const native = await driver.open({ reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}),
+        const instructions = await this.instructions?.().catch(() => undefined);
+        this.assertCurrent(route);
+        const native = await driver.open({ ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}),
           ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
           onCodexCatalog: models => {

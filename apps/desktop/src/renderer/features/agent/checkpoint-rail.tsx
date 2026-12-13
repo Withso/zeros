@@ -11,6 +11,10 @@
 // only when invisible. useStickyBottom's bottomInsetPx stops it fighting the
 // spacer. Sends never route here; AgentChat reveals them itself.
 //
+// Prompts older than the loaded window come from the chat's prompt index
+// (chat-prompt-index.ts) and have no turn in the DOM; selecting one asks
+// AgentChat to page history in, which then jumps here.
+//
 // Ticks measure the turn container, which carries content-visibility, so its
 // box is always laid out; measuring a descendant would force layout of every
 // skipped turn on each frame. Off-screen turns use a 240px estimate, so a long
@@ -42,6 +46,8 @@ export interface Checkpoint {
   id: string;
   /** Raw prompt text; summarized to one line for the popup. */
   text: string;
+  /** Listed from the chat's prompt index; its turn is not loaded yet. */
+  unloaded?: boolean;
 }
 
 /** A one-line preview for popup rows and tick labels: whitespace collapsed and
@@ -59,7 +65,7 @@ export function sameCheckpoints(a: Checkpoint[], b: Checkpoint[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
-    if (a[i].id !== b[i].id || a[i].text !== b[i].text) return false;
+    if (a[i].id !== b[i].id || a[i].text !== b[i].text || a[i].unloaded !== b[i].unloaded) return false;
   }
   return true;
 }
@@ -72,7 +78,7 @@ export function checkpointIdSignature(checkpoints: Checkpoint[]): string {
 }
 
 /** Scroll-spy: the last checkpoint whose top has passed the anchor line, or the
- *  first above it. At the true bottom the last checkpoint wins, but only once
+ *  first measured one. At the true bottom the last checkpoint wins, but only once
  *  the transcript has scrolled (scrollTop > 0): a transcript that fits is at
  *  top and bottom at once, and its first prompt is the visible one. null tops
  *  are skipped so a render race cannot throw. */
@@ -83,7 +89,8 @@ export function activeCheckpointIndex(
   atBottom: boolean,
 ): number {
   if (tops.length === 0) return 0;
-  let anchorIdx = 0;
+  // Unloaded prompts have no top; the first loaded one is the earliest visible.
+  let anchorIdx = Math.max(0, tops.findIndex((top) => top !== null));
   for (let i = 0; i < tops.length; i++) {
     const top = tops[i];
     if (top !== null && top - scrollTop <= anchorPx) anchorIdx = i;
@@ -142,6 +149,10 @@ interface CheckpointRailProps {
   recomputeRef?: React.MutableRefObject<(() => void) | null>;
   /** Keyboard jumps share the rail's user-message identity, pin and spacer. */
   navigateRef?: React.MutableRefObject<((direction: MessageNavigation) => boolean) | null>;
+  /** Selecting an unloaded checkpoint asks AgentChat to page history in up to it. */
+  onLoadCheckpoint?: (id: string) => void;
+  /** AgentChat jumps to a checkpoint once its turn has been paged in. */
+  jumpRef?: React.MutableRefObject<((id: string) => void) | null>;
 }
 
 export const CheckpointRail = memo(function CheckpointRail({
@@ -152,6 +163,8 @@ export const CheckpointRail = memo(function CheckpointRail({
   onBottomSpacerChange,
   recomputeRef,
   navigateRef,
+  onLoadCheckpoint,
+  jumpRef,
 }: CheckpointRailProps) {
   const [activeIndex, setActiveIndex] = useState(0);
   const local = useContext(ActivityScope) !== undefined;
@@ -478,6 +491,27 @@ export const CheckpointRail = memo(function CheckpointRail({
     [scrollEl, targetTopFor, onBottomSpacerChange, recompute, local],
   );
 
+  const selectCheckpoint = useCallback(
+    (checkpoint: Checkpoint) => {
+      if (!checkpoint.unloaded || !onLoadCheckpoint) return scrollToCheckpoint(checkpoint.id);
+      // Light the selection while its history loads; scroll input releases the pin as usual.
+      pinnedIdRef.current = checkpoint.id;
+      const idx = checkpointsRef.current.findIndex((c) => c.id === checkpoint.id);
+      if (idx !== -1 && (!local || publishedIndexRef.current !== idx)) {
+        publishedIndexRef.current = idx;
+        setActiveIndex(idx);
+      }
+      onLoadCheckpoint(checkpoint.id);
+    },
+    [onLoadCheckpoint, scrollToCheckpoint, local],
+  );
+
+  useLayoutEffect(() => {
+    if (!jumpRef) return;
+    jumpRef.current = active ? scrollToCheckpoint : null;
+    return () => { jumpRef.current = null; };
+  }, [active, jumpRef, scrollToCheckpoint]);
+
   // A layout effect: React fires them child-first, so this is assigned before
   // AgentChat's restore layout effect calls it.
   useLayoutEffect(() => {
@@ -498,11 +532,11 @@ export const CheckpointRail = memo(function CheckpointRail({
       recompute();
       const index = direction === "first" ? 0 : direction === "last" ? rows.length - 1
         : Math.max(0, Math.min(rows.length - 1, publishedIndexRef.current + (direction === "previous" ? -1 : 1)));
-      scrollToCheckpoint(rows[index].id);
+      selectCheckpoint(rows[index]);
       return true;
     } : null;
     return () => { navigateRef.current = null; };
-  }, [active, navigateRef, recompute, scrollEl, scrollToCheckpoint]);
+  }, [active, navigateRef, recompute, scrollEl, selectCheckpoint]);
 
   // Keep the active row visible in the popup; block:"nearest" scrolls only the
   // popup's own viewport.
@@ -533,7 +567,7 @@ export const CheckpointRail = memo(function CheckpointRail({
             <button
               key={c.id}
               type="button"
-              onClick={() => scrollToCheckpoint(c.id)}
+              onClick={() => selectCheckpoint(c)}
               aria-label={`Jump to: ${summarizeCheckpointText(c.text)}`}
               aria-current={i === activeIndex ? "true" : undefined}
               className="flex w-4 cursor-pointer items-center focus-visible:outline-none"
@@ -569,7 +603,7 @@ export const CheckpointRail = memo(function CheckpointRail({
             key={c.id}
             type="button"
             ref={i === activeIndex ? scrollActiveRowIntoView : undefined}
-            onClick={() => scrollToCheckpoint(c.id)}
+            onClick={() => selectCheckpoint(c)}
             // Only the selected row's text is fg1; hover changes the background only.
             className={cn(
               // A 28px menu row inset 4px, like every floating list.

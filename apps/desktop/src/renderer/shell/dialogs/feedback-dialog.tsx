@@ -40,7 +40,6 @@ import {
   type FeedbackType,
 } from "@/renderer/features/feedback/feedback-types";
 import { submitFeedback } from "@/renderer/features/feedback/submit-feedback";
-import { isFeedbackSendKey } from "./feedback-send-key";
 
 export function FeedbackDialog({
   open,
@@ -88,7 +87,11 @@ export function FeedbackDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent
+        className="max-w-md"
+        onSubmitShortcut={() => void onSubmit()}
+        submitDisabled={!message.trim() || submitting}
+      >
         <DialogHeader>
           <DialogTitle>Send feedback</DialogTitle>
           <DialogDescription>Report a bug or share an idea.</DialogDescription>
@@ -117,11 +120,6 @@ export function FeedbackDialog({
               rows={5}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              onKeyDown={(e) => {
-                if (!isFeedbackSendKey(e)) return;
-                e.preventDefault();
-                void onSubmit();
-              }}
               placeholder="Tell us about the bug you found, an idea, or how it's going…"
             />
           </Field>

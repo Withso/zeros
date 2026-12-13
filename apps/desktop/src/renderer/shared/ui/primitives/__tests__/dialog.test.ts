@@ -145,4 +145,78 @@ describe("DialogContent", () => {
 
     expect(close).toHaveBeenCalledTimes(1);
   });
+
+  describe("submit shortcut", () => {
+    type KeyEvent = {
+      key: string;
+      metaKey: boolean;
+      ctrlKey: boolean;
+      altKey: boolean;
+      shiftKey: boolean;
+      repeat: boolean;
+      keyCode: number;
+      defaultPrevented: boolean;
+      nativeEvent: { isComposing: boolean };
+      preventDefault: () => void;
+    };
+    function submitKey(overrides: Partial<KeyEvent> = {}): KeyEvent {
+      return {
+        key: "Enter",
+        metaKey: true,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+        repeat: false,
+        keyCode: 13,
+        defaultPrevented: false,
+        nativeEvent: { isComposing: false },
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+        ...overrides,
+      };
+    }
+    function render(props: Record<string, unknown>) {
+      renderToStaticMarkup(
+        createElement(DialogContent, { showCloseButton: false, ...props }, "Body"),
+      );
+      return captured.contentProps?.onKeyDown as (event: KeyEvent) => void;
+    }
+
+    it("submits on Command-Enter or Control-Enter from anywhere in the dialog", () => {
+      const onSubmitShortcut = vi.fn();
+      const onKeyDown = render({ onSubmitShortcut });
+      const meta = submitKey();
+      onKeyDown(meta);
+      onKeyDown(submitKey({ metaKey: false, ctrlKey: true }));
+      expect(onSubmitShortcut).toHaveBeenCalledTimes(2);
+      expect(meta.defaultPrevented).toBe(true);
+    });
+
+    it("skips plain Enter, other modifiers, repeats and IME composition", () => {
+      const onSubmitShortcut = vi.fn();
+      const onKeyDown = render({ onSubmitShortcut });
+      onKeyDown(submitKey({ metaKey: false }));
+      onKeyDown(submitKey({ shiftKey: true }));
+      onKeyDown(submitKey({ altKey: true }));
+      onKeyDown(submitKey({ key: "a" }));
+      onKeyDown(submitKey({ repeat: true }));
+      onKeyDown(submitKey({ nativeEvent: { isComposing: true } }));
+      onKeyDown(submitKey({ keyCode: 229 }));
+      expect(onSubmitShortcut).not.toHaveBeenCalled();
+    });
+
+    it("respects a disabled submit and a child that already handled the key", () => {
+      const onSubmitShortcut = vi.fn();
+      const disabled = submitKey();
+      render({ onSubmitShortcut, submitDisabled: true })(disabled);
+      expect(onSubmitShortcut).not.toHaveBeenCalled();
+      expect(disabled.defaultPrevented).toBe(false);
+
+      const childHandled = vi.fn((event: KeyEvent) => event.preventDefault());
+      render({ onSubmitShortcut, onKeyDown: childHandled })(submitKey());
+      expect(childHandled).toHaveBeenCalledTimes(1);
+      expect(onSubmitShortcut).not.toHaveBeenCalled();
+    });
+  });
 });

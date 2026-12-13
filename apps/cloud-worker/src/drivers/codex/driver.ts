@@ -9,7 +9,7 @@ import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprova
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
 import { CODEX_FAST_CATALOG_UNAVAILABLE, chatSpeed, codexSpeedTiers, serviceTierForSpeed, type ChatSpeed, type CodexSpeedTiers } from "@zeros/protocol/codex-service-tiers";
-import { CLOUD_MACHINE_INSTRUCTIONS, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
 import { WorkspaceError } from "../../workspace/scope";
@@ -155,7 +155,7 @@ export class CodexDriver implements Driver {
       const response = await this.rpc.request<{ thread: { id: string }; model?: string }>(input.nativeSessionId ? "thread/resume" : "thread/start", {
         ...(input.nativeSessionId ? { threadId: input.nativeSessionId, excludeTurns: true } : {}),
         cwd: input.cwd, ...(input.model ? { model: input.model } : {}),
-        developerInstructions: CLOUD_MACHINE_INSTRUCTIONS,
+        developerInstructions: cloudAgentInstructions(input),
         modelProvider: "zeros_proxy", approvalPolicy: codexModePolicy(this.modeId).approvalPolicy, sandbox: codexModePolicy(this.modeId).sandboxMode,
         ...codexApprovalsReviewer(this.policyRequirements, input.model),
         ...(input.mcpServers ? { config: { mcp_servers: Object.fromEntries(Object.entries(input.mcpServers).map(([name, server]) => [name, { url: server.url, http_headers: server.headers }])) } } : {}),

@@ -739,6 +739,18 @@ it("delivers MCP only to feature-advertising workers over both HTTP config carri
   }
 });
 
+it("delivers the servers a running turn may keep only to workers that support it, over both HTTP config carriers (D87)", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const mcpServers = [{ id: randomUUID(), name: "fixture", transport: "http" as const, url: "https://mcp.example.test" }], mcpKeepRunning = [randomUUID()];
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, mcpServers, mcpKeepRunning });
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    expect((await (await f.request(path, body)).json()).config).not.toHaveProperty("mcpKeepRunning");
+    expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1" })).json()).config).not.toHaveProperty("mcpKeepRunning");
+    expect((await (await f.request(path, body, { "x-zeros-worker-features": "prompt-outbox-v1,mcp-v1,mcp-keep-running-v1" })).json()).config.mcpKeepRunning)
+      .toEqual(mcpKeepRunning);
+  }
+});
+
 it("delivers setup only to supporting workers on hello and config refresh", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
   vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, setup: "pnpm install" } });

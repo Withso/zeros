@@ -32,7 +32,7 @@ function collect(node: ts.Node): void {
   if (
     ts.isVariableDeclaration(node) &&
     ts.isIdentifier(node.name) &&
-    ["loadOlder", "probe", "settleScroll"].includes(node.name.text) &&
+    ["loadOlder", "loadThroughCheckpoint", "probe", "settleScroll"].includes(node.name.text) &&
     node.initializer
   ) {
     const initializer = ts.isCallExpression(node.initializer)
@@ -42,6 +42,8 @@ function collect(node: ts.Node): void {
       `globalThis.${node.name.text} = ${initializer.getText(ast)};`,
     );
   }
+  if (ts.isFunctionDeclaration(node) && node.name?.text === "readOlderHistoryPage")
+    callbacks.push(`globalThis.readOlderHistoryPage = ${node.getText(ast)};`);
   if (
     ts.isCallExpression(node) &&
     ts.isIdentifier(node.expression) &&
@@ -168,6 +170,10 @@ function setup(agentId = "claude", strictWindowReceivers = false) {
     nearTop: true,
     surfaceActive: true,
     LOAD_OLDER_PAGE: 200,
+    LOAD_THROUGH_MAX_PAGES: 100,
+    checkpointJumpRef: { current: vi.fn() as ((id: string) => void) | null },
+    pendingCheckpointJumpRef: { current: null as string | null },
+    invalidateChatPromptIndex: vi.fn(),
     NEAR_TOP_PX: 600,
     cancelled: false,
     SETTLE_FRAMES: 4,
@@ -219,6 +225,7 @@ function setup(agentId = "claude", strictWindowReceivers = false) {
   const runtime = vm.createContext(context);
   vm.runInContext(code, runtime);
   const loadOlder = runtime.loadOlder as () => Promise<void>;
+  const loadThroughCheckpoint = runtime.loadThroughCheckpoint as (id: string) => Promise<void>;
   const probe = runtime.probe as () => Promise<void>;
   const autoPage = runtime.autoPage as () => void;
   const watchNearTop = runtime.watchNearTop as () => () => void;
@@ -238,6 +245,7 @@ function setup(agentId = "claude", strictWindowReceivers = false) {
     listeners,
     frames,
     loadOlder,
+    loadThroughCheckpoint,
     probe,
     autoPage,
     watchNearTop,
@@ -762,5 +770,72 @@ describe("offline paging of provisional cloud transcripts", () => {
     expect(paging.canApplyHistoryPage(slot, { ...slot, transcriptState: "resident" })).toBe(false);
     const local = { ...slot, cwd: "/fixture/local" };
     expect(paging.canApplyHistoryPage(local, local)).toBe(false);
+  });
+});
+
+describe("loading history through an indexed prompt", () => {
+  const page = (prefix: string, size = 200, user = -1) =>
+    Array.from({ length: size }, (_, i): AgentMessage => i === user ? { ...answer(""), id: `${prefix}${i}`, role: "user" } as AgentTextMessage
+      : { ...answer(`${prefix}${i}`), id: `${prefix}${i}` });
+
+  it("pages in up to the prompt, publishes once and leaves the jump for its render", async () => {
+    const test = setup();
+    const before = test.store.sessions.chat.messages;
+    const pending = test.loadThroughCheckpoint("p2-5");
+    expect(test.context.setLoadingOlder).toHaveBeenLastCalledWith(true);
+    // The request lock keeps auto-paging out while the walk runs.
+    await test.loadOlder();
+    expect(test.requests).toHaveLength(1);
+    test.requests[0].resolve(page("p1-"));
+    await flushPageEffects();
+    expect(test.context.ipcWindowOlderMessages).toHaveBeenLastCalledWith("chat", 200, "p1-0");
+    test.requests[1].resolve(page("p2-", 200, 5));
+    await pending;
+    expect(test.requests).toHaveLength(2);
+    const messages = test.store.sessions.chat.messages;
+    expect(messages.slice(0, 2).map((m) => m.id)).toEqual(["p2-0", "p2-1"]);
+    expect(messages).toHaveLength(400 + before.length);
+    expect(messages.slice(400)).toEqual(before);
+    expect(test.store.sessions.chat.historyExpanded).toBe(true);
+    expect(test.context.pendingCheckpointJumpRef.current).toBe("p2-5");
+    expect(test.context.setLoadingOlder).toHaveBeenLastCalledWith(false);
+    expect(test.context.olderPageRequestRef.current).toBeNull();
+  });
+
+  it("publishes nothing when the surface retires during the walk", async () => {
+    const test = setup();
+    const before = test.store.sessions.chat;
+    const pending = test.loadThroughCheckpoint("far");
+    test.context.olderPageEpochRef.current += 1;
+    test.requests[0].resolve(page("p1-"));
+    await pending;
+    expect(test.requests).toHaveLength(1);
+    expect(test.store.sessions.chat).toBe(before);
+    expect(test.context.pendingCheckpointJumpRef.current).toBeNull();
+  });
+
+  it("re-reads the index when history ends without the prompt", async () => {
+    const test = setup();
+    const before = test.store.sessions.chat;
+    const pending = test.loadThroughCheckpoint("edited-away");
+    test.requests[0].resolve(page("p1-", 20));
+    await pending;
+    expect(test.store.sessions.chat).toBe(before);
+    expect(test.context.invalidateChatPromptIndex).toHaveBeenCalledExactlyOnceWith("chat");
+    expect(test.context.setHasOlder).toHaveBeenLastCalledWith(false);
+  });
+
+  it("reads a provisional cloud copy's older pages from its cache and keeps its provenance", async () => {
+    const test = setup();
+    const cloudCache = { owner: '["https://api.example.test","viewer-a"]', epoch: 3, revision: 7 };
+    test.store.sessions.chat = { ...test.store.sessions.chat, cwd: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",
+      transcriptState: "loading", transcriptPresentation: { source: "cache", cloudCache } };
+    const pending = test.loadThroughCheckpoint("c3");
+    await flushPageEffects();
+    expect(test.context.ipcWindowOlderMessages).not.toHaveBeenCalled();
+    test.cachedRequests[0].resolve({ messages: page("c", 200, 3), leadingPrompt: null });
+    await pending;
+    expect(test.store.sessions.chat.transcriptState).toBe("loading");
+    expect(test.store.sessions.chat.messages[3].id).toBe("c3");
   });
 });

@@ -38,4 +38,12 @@ describe("labels outside the sidebar header", () => {
     visible.projects = [named];
     expect(label(cloud)).toBe("<span>fixture</span>");
   });
+
+  it("name a cloud repository after its named project unless a Local clone is joined", () => {
+    const inProject = { ...cloud, cloudProjectName: "Fixture Project" };
+    visible.projects = [inProject];
+    expect(label(inProject)).toBe("<span>Fixture Project</span>");
+    visible.projects = [cloneA, inProject];
+    expect(label(inProject)).toBe("<span>fixture</span>");
+  });
 });

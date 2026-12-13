@@ -26,7 +26,7 @@ import {
   type CloudWorkspaceTarget,
 } from "../cloud-workspace-key";
 import type { BridgeMessage } from "../messages";
-import { bridgeGhPrList, bridgeGhRepoAccess, bridgeMessageWindowSnapshot, bridgeWorkspaceArchive } from "../workspace-bridge";
+import { bridgeGhPrList, bridgeGhRepoAccess, bridgeMessagePrompts, bridgeMessageWindowSnapshot, bridgeWorkspaceArchive } from "../workspace-bridge";
 import {
   bridgePtyCreate,
   bridgePtyTerminals,
@@ -116,6 +116,28 @@ it("identifies the actual history source without waking a worker or trusting a w
     expect(await bridgeMessageWindowSnapshot(client, chatId, 200)).toMatchObject({ source: "worker", complete: false, turnOpening });
     expect(mirror.mock.calls.filter(([, op]) => op === "messages.window")).toHaveLength(1);
   } finally { client.dispose(); }
+});
+
+it("reads a cloud chat's prompt index from the mirror only, never opening or waking the worker", async () => {
+  const peer = fakePeer(a), open = vi.fn(async () => peer.peer);
+  const prompts = [{ msgId: "u1", text: "first", createdAt: 1 }, { msgId: "", text: "bad", createdAt: 2 }];
+  const mirror = vi.fn(async (_target: CloudWorkspaceTarget, _op: string, _params: Record<string, unknown>) => ({ prompts }));
+  const client = new WorkspaceRuntimeClient({ open, workspaces: () => [], readHistory: mirror, historyRoot: () => MIRROR_ROOT });
+  try {
+    expect(await bridgeMessagePrompts(client, cloudScopedId(a, "chat"))).toEqual([prompts[0]]);
+    expect(mirror).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(a), "messages.prompts", { chatId: "chat" });
+    // An attached worker does not take the read either.
+    await client.warmWorkspace(a);
+    await bridgeMessagePrompts(client, cloudScopedId(a, "chat"));
+    expect(peer.request.mock.calls.map(([message]) => message.op)).not.toContain("messages.prompts");
+    expect(mirror.mock.calls.filter(([, op]) => op === "messages.prompts")).toHaveLength(2);
+  } finally { client.dispose(); }
+  const withoutMirror = new WorkspaceRuntimeClient({ open, workspaces: () => [] });
+  try {
+    open.mockClear();
+    await expect(bridgeMessagePrompts(withoutMirror, cloudScopedId(a, "chat"))).rejects.toThrow();
+    expect(open).not.toHaveBeenCalled();
+  } finally { withoutMirror.dispose(); }
 });
 
 describe("file reference ownership", () => {

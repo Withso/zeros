@@ -1,10 +1,15 @@
 import Foundation
 import ZerosCore
 
+/// Whether the account stream proves a workspace's history, so returning to its screens can skip a read.
+@MainActor protocol StreamCoverage: AnyObject {
+    func coverage(of workspaceID: String) -> AccountStreamCoverage
+}
+
 /// The account's one foreground WebSocket. It opens only while a scene is active and the security stream offers it,
 /// closes at once on backgrounding, and never polls. Notices only say what changed; the stores read it themselves.
 @MainActor
-final class AccountStreamConnection {
+final class AccountStreamConnection: StreamCoverage {
     private let auth: AuthSession
     private let config: NativeAuthConfig
     private let session: URLSession
@@ -19,6 +24,8 @@ final class AccountStreamConnection {
     private var attempt = 0
     private var revoked = 0
     private var reconnect: Task<Void, Never>?
+    /// A socket is being opened now (not waiting out a backoff after one ended).
+    private var connecting = false
     private var followTimer: Task<Void, Never>?
     private var stable: Task<Void, Never>?
     /// The socket is open and the server says its notices are complete. Until then, returning to a chat reads it.
@@ -55,15 +62,26 @@ final class AccountStreamConnection {
         restart()
     }
 
+    /// Proven only by this socket's answers. Pending while a socket is on its way or about to open for the scene
+    /// coming forward; nothing is proven while it waits out a backoff, gave up, or is not offered.
+    func coverage(of workspaceID: String) -> AccountStreamCoverage {
+        guard url != nil else { return .unproven }
+        guard active else { return .pending }
+        guard socket != nil || connecting else { return .unproven }
+        return follower.coverage(of: workspaceID)
+    }
+
     private func restart() {
-        drop()
+        drop(announce: false)
         attempt = 0
         revoked = 0
         if active, url != nil { connect(rejected: nil) }
+        apply(.coverageChanged)
     }
 
-    private func drop() {
+    private func drop(announce: Bool = true) {
         generation += 1
+        connecting = false
         reconnect?.cancel()
         followTimer?.cancel()
         stable?.cancel()
@@ -76,18 +94,27 @@ final class AccountStreamConnection {
         isLive = false
         follower = AccountStreamFollower()
         _ = follower.follow(targets, now: Date())
+        if announce { apply(.coverageChanged) }
     }
 
     private func connect(rejected: AuthAccess?) {
         guard active, let url else { return }
         let generation = generation
+        connecting = true
         reconnect = Task { [weak self] in
             guard let self else { return }
             let access: AuthAccess
             do {
                 if let rejected { access = try await self.auth.afterUnauthorized(rejected) }
                 else { access = try await self.auth.access() }
-            } catch { return }
+            } catch {
+                // No socket and no retry: nothing will prove coverage until the scene or the offer changes.
+                if generation == self.generation {
+                    self.connecting = false
+                    self.apply(.coverageChanged)
+                }
+                return
+            }
             guard generation == self.generation, !Task.isCancelled else { return }
             var request = URLRequest(url: url)
             request.setValue(self.config.header, forHTTPHeaderField: "X-Zeros-Client")
@@ -95,6 +122,7 @@ final class AccountStreamConnection {
             request.setValue(AccountStreamContract.subprotocol, forHTTPHeaderField: "Sec-WebSocket-Protocol")
             let socket = self.session.webSocketTask(with: request)
             self.socket = socket
+            self.connecting = false
             self.issued = access
             self.follower.opened()
             socket.resume()
@@ -125,6 +153,10 @@ final class AccountStreamConnection {
                 if case .ready = frame { self.settled(generation) }
                 self.handle(self.follower.receive(frame, now: Date()))
                 self.isLive = self.follower.ready && self.follower.live
+                switch frame {
+                case .ready, .state, .subscribed, .removed: self.apply(.coverageChanged)
+                default: break
+                }
             }
         }
     }

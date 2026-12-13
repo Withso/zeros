@@ -34,7 +34,11 @@ const cases = [
   ["workspace.list", "Workspaces listed"],
   ["workspace.status", "Workspace status"],
   ["workspace.create", "Workspace created"],
+  ["workspace.rename", "Workspace renamed"],
+  ["workspace.set-status", "Workspace status set"],
+  ["workspace.archive", "Workspace archived"],
   ["chat.list", "Chats listed"],
+  ["chat.search", "Chats searched"],
   ["chat.create", "Chat created"],
   ["chat.status", "Chat status"],
   ["chat.wait", "Waited for chat"],
@@ -55,6 +59,16 @@ describe("Local CLI tool presentation", () => {
     expect(present(`zeros local ${command.replace(".", " ")}`)?.label).toBe(
       label,
     );
+  });
+  it.each([
+    ["zeros local workspace rename ws_1 --name parser-fix", "workspace.rename"],
+    ["zeros local workspace set-status ws_1 --status in-review", "workspace.set-status"],
+    ["zeros local workspace archive ws_1", "workspace.archive"],
+  ])("links the workspace a change targets: %s", (command, name) => {
+    expect(present(command)).toMatchObject({
+      command: name,
+      targets: [{ href: "zeros-dev://workspace/ws_1" }],
+    });
   });
   it.each([
     "zeros local chat status child",

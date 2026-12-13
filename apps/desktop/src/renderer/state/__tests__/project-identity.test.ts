@@ -147,4 +147,20 @@ describe("a joined repository's name", () => {
     expect(projectDisplayName(first)).toBe("clone-a");
     expect(projectDisplayName(cloudSide)).toBe("zeros-dev-fixture");
   });
+
+  it("names a cloud repository after its one named project only while no Local clone is joined", () => {
+    const inProject = { ...cloudSide, cloudProjectName: "Fixture App" };
+    const otherOrganization = { ...inProject, id: "cloud-repository:other:github.com:withso/zeros-dev-fixture", cloudProjectName: undefined,
+      repoRoot: "cloud://33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222" };
+    expect(projectDisplayName(inProject)).toBe("Fixture App");
+    expect(projectDisplayName(inProject, projectGroupLookup([inProject]))).toBe("Fixture App");
+    expect(projectDisplayName(inProject, projectGroupLookup([otherOrganization, inProject]))).toBe("Fixture App");
+    expect(projectDisplayName(otherOrganization, projectGroupLookup([otherOrganization, inProject]))).toBe("zeros-dev-fixture");
+    const folder = project("local", "zz-vlater-batch2-folder", "/repos/zz-vlater-batch2-folder", "git@github.com:withso/zeros-dev-fixture.git");
+    const lookup = projectGroupLookup([folder, inProject]);
+    expect(projectDisplayName(inProject, lookup)).toBe("zeros-dev-fixture");
+    expect(projectDisplayName(folder, lookup)).toBe("zeros-dev-fixture");
+    const named = { ...folder, name: "Fixture Clone" };
+    expect(projectDisplayName(inProject, projectGroupLookup([named, inProject]))).toBe("Fixture Clone");
+  });
 });

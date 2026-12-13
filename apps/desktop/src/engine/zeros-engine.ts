@@ -145,6 +145,9 @@ import {
   stopZerosBrowserAction,
 } from "./browser/browser-tool-client";
 import { CodeReviewAgentTools } from "./agents/code-review-tools";
+import { WorkspaceReadToolAdmissions } from "./agents/workspace-read-tools";
+import { readLocalTerminalOutput } from "./pty/agent-output";
+import { agentDiff } from "./git/agent-diff";
 import { codeReviewAgentActor, codeReviewProfileName } from "./code-review/actors";
 import { CODE_REVIEW_DELETE_CAPABILITY, type CodeReviewDeleteCommentResult } from "@zeros/protocol/code-review";
 import { CodeReviewError } from "./code-review/errors";
@@ -1817,7 +1820,8 @@ export class ZerosEngine {
           release: (owner, reason) => releaseZerosDeviceUse(owner, reason),
         },
         binDir: () => this.localCliBinDir,
-      }).admit, (input) => this.localOrchestration?.admissions.admit(input) ?? Promise.resolve(null)]),
+      }).admit, this.createWorkspaceReadToolAdmissions().admit,
+      (input) => this.localOrchestration?.admissions.admit(input) ?? Promise.resolve(null)]),
       // Permission requests reach the owning chat's people. Local
       // orchestration agents may only deny explicit gates, and unanswered
       // gates time out as denials.
@@ -8849,6 +8853,35 @@ export class ZerosEngine {
 
   /** The service, its loopback endpoint and per-execution admission, over
    * ports that reuse this engine's own handlers (engine-ports.ts). */
+  /** GetTerminalOutput and GetWorkspaceDiff for Local chats, scoped to the
+   * same workspace owner as their review tools. */
+  private createWorkspaceReadToolAdmissions(): WorkspaceReadToolAdmissions {
+    return new WorkspaceReadToolAdmissions({
+      scope: (input) => this.workspace.codeReviewAgentScope(input),
+      terminalOutput: (scope, request) => {
+        const owners = new Set([scope.workspaceId, this.workspace.workspaceIdForCwd(scope.workspacePath)]);
+        owners.delete(null);
+        return readLocalTerminalOutput({
+          terminals: () => this.terminals.sessionIds().flatMap((sessionId) => {
+            const terminal = this.terminals.get(sessionId);
+            return terminal?.workspaceId != null && owners.has(terminal.workspaceId) ? [terminal] : [];
+          }),
+          outputAt: (sessionId) => this.pty.outputAt(sessionId),
+          outputLines: (sessionId, maxLines, maxBytes) => this.pty.outputLines(sessionId, maxLines, maxBytes),
+          runLog: (sessionId) => ({ ...this.runs.log(sessionId), endedAt: this.runs.endedAt(sessionId) }),
+          setupLog: () => {
+            for (const owner of owners) {
+              const info = this.setup.info(owner as string);
+              if (info.log) return info;
+            }
+            return null;
+          },
+        }, request);
+      },
+      diff: (scope, request) => agentDiff(scope.workspaceId, request),
+    });
+  }
+
   private createLocalOrchestration(): NonNullable<ZerosEngine["localOrchestration"]> {
     const ports = createLocalEnginePorts({
       linkScheme: () => schemeForChannel(channel()),

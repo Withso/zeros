@@ -40,7 +40,7 @@ export interface PtySpawnRequest {
   rows: number;
   /** Scrub the inherited environment for remote shells; Local shells keep the normal environment. */
   scrubEnv?: boolean;
-  /** One-shot commands use a login shell and report the command's exit status. */
+  /** One-shot commands use a login shell, except repository scripts (see buildRepositoryScriptLaunch), and report the command's exit status. */
   command?: string;
   /** An explicit environment replaces the computed shell environment, including scrubbing. */
   env?: Record<string, string>;
@@ -48,6 +48,8 @@ export interface PtySpawnRequest {
   interactive?: boolean;
   /** The one-shot command reads end-of-file, so a prompt fails instead of waiting; output stays on the terminal. */
   noInput?: boolean;
+  /** Setup and Run scripts use sh syntax, so a non-POSIX login shell is replaced for them. */
+  repositoryScript?: boolean;
   /** The prepared supervisor must establish ownership before repository shell startup. */
   wrapSpawn?: PtySpawnWrapper;
   /** Use the wrapper's actual PID to prove process-group retirement. */
@@ -83,6 +85,7 @@ export interface PtyCreateOptions {
   command?: string;
   env?: Record<string, string>;
   interactive?: boolean;
+  repositoryScript?: boolean;
   /** Local Setup/Run only; retry a positively unstarted command once. */
   recoverShellPath?: boolean;
   noInput?: boolean;
@@ -115,6 +118,7 @@ export interface PtyMirror {
   resize(cols: number, rows: number): void;
   snapshot(maxBytes?: number): Promise<PtyMirrorSnapshot>;
   historyText?(): Promise<string>;
+  lines?(maxLines: number, maxBytes: number): Promise<{ lines: string[]; truncated: boolean }>;
   dispose(): void;
 }
 export type PtyMirrorFactory = (cols: number, rows: number) => PtyMirror;
@@ -331,6 +335,7 @@ export class PtyService {
       env: opts.env,
       interactive: opts.interactive === true,
       noInput: opts.noInput === true,
+      repositoryScript: opts.repositoryScript === true,
       wrapSpawn: opts.wrapSpawn,
     };
     const proc = this.spawnFn(request);
@@ -419,6 +424,19 @@ export class PtyService {
     const text = await session.mirror.historyText();
     if (this.sessions.get(sessionId) !== session) return null;
     return { pid: session.proc.pid, folder: session.cwd, text, observedAt: session.lastOutputAt };
+  }
+
+  /** When this live session last printed, for picking the most recent one. */
+  outputAt(sessionId: string): number | null {
+    return this.sessions.get(sessionId)?.lastOutputAt ?? null;
+  }
+
+  /** The newest lines of a live session's screen and scrollback, as text. */
+  async outputLines(sessionId: string, maxLines: number, maxBytes: number): Promise<{ lines: string[]; truncated: boolean } | null> {
+    const session = this.sessions.get(sessionId);
+    if (!session?.mirror?.lines) return null;
+    const result = await session.mirror.lines(maxLines, maxBytes);
+    return this.sessions.get(sessionId) === session ? result : null;
   }
 
   write(sessionId: string, data: string): void {
