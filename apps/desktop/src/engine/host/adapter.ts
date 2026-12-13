@@ -230,7 +230,11 @@ type Turn = {
 };
 
 /** `expiresAt` is fixed when the prompt is raised and nothing extends it, a reconnect included. */
-type Pending = RemotePendingAnswer & { providerRequestId: string; chatId: string; expiresAt: number };
+type Pending = RemotePendingAnswer & {
+  providerRequestId: string; chatId: string; expiresAt: number;
+  /** Exactly what the owner was shown, for the pending snapshot. */
+  event: Extract<RemoteHostEvent, { kind: "permission" | "question" }>;
+};
 
 const ReadEnvelopeSchema = z.object({
   principal: RemotePrincipalSchema,
@@ -437,20 +441,56 @@ export class HostAdapter {
       case "question": {
         const requestId = this.newId();
         const expiresAt = this.promptExpiry(turn, event.deadline);
+        const shown: Pending["event"] = event.kind === "permission"
+          ? { kind: "permission", ...base, requestId, resolverEpoch: 1, expiresAt, title: event.title }
+          : { kind: "question", ...base, requestId, resolverEpoch: 1, expiresAt, prompt: event.prompt };
         this.pending.set(requestId, {
           requestId, kind: event.kind, workspaceId: turn.workspaceId, repositoryId: turn.repositoryId,
           nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
           turnId: turn.turnId, turnOwnerId: turn.ownerId, grantEpoch: turn.grantEpoch, resolverEpoch: 1,
-          providerRequestId: event.providerRequestId, chatId: turn.chatId, expiresAt,
+          providerRequestId: event.providerRequestId, chatId: turn.chatId, expiresAt, event: shown,
         });
-        publish(scope(event.kind), event.kind === "permission"
-          ? { kind: "permission", ...base, requestId, resolverEpoch: 1, expiresAt, title: event.title }
-          : { kind: "question", ...base, requestId, resolverEpoch: 1, expiresAt, prompt: event.prompt });
+        publish(scope(event.kind), shown);
         return;
       }
       case "done":
         publish(scope("transcript"), { kind: "done", ...base, stopReason: event.stopReason });
     }
+  }
+
+  /**
+   * The authoritative list of this controller's own unanswered prompts, as the
+   * host holds them now and with their original deadlines: what a reconnecting
+   * controller uses when its replay buffer can't cover the gap. Only the turn's
+   * owner, under the grant epoch the turn ran under, ever sees a prompt here,
+   * and only while its binding, repository approval and deadline still stand.
+   */
+  async pendingRequests(session: RemotePrincipal): Promise<HostResult> {
+    if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
+    const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+    if (!standing.ok) return refuse(standing.reason);
+    const approved = this.approvalOnce();
+    const requests = [...this.pending.values()]
+      .filter(pending => this.promptOffered(session, pending, approved))
+      .sort((a, b) => a.expiresAt - b.expiresAt || a.requestId.localeCompare(b.requestId))
+      .map(pending => ({ ...pending.event }));
+    return { ok: true, result: { requests } };
+  }
+
+  /** Whether the host still holds this prompt, unanswered and unexpired, at this resolver epoch. */
+  promptLive(requestId: string, resolverEpoch: number): boolean {
+    const pending = this.pending.get(requestId);
+    return !!pending && pending.resolverEpoch === resolverEpoch && pending.expiresAt > this.now();
+  }
+
+  private promptOffered(session: RemotePrincipal, pending: Pending, approved: (repositoryId: string) => boolean): boolean {
+    if (pending.turnOwnerId !== session.controllerId || pending.grantEpoch !== session.grantEpoch) return false;
+    if (pending.expiresAt <= this.now()) return false;
+    const target: RemoteResolvedTarget = {
+      kind: "workspace", repositoryId: pending.repositoryId,
+      nativeWorkspaceId: pending.nativeWorkspaceId, bindingGeneration: pending.bindingGeneration,
+    };
+    return this.recheck(session, "run-agent", target, pending.workspaceId, approved).ok;
   }
 
   /**

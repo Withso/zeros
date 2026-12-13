@@ -4,7 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-import { controllerAuthority, HostControllerError, HostControllers } from "../controllers";
+import { authorizeRemoteResume, remoteEventVisible } from "@zeros/protocol/remote-host";
+import { controllerAuthority, HostControllerError, HostControllers, principalOf } from "../controllers";
 import { openHostStateDb } from "../host-db";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
@@ -79,6 +80,53 @@ describe("host controller credentials", () => {
     expect(() => controllers.regrant(a.controllerId, { repositories: { web: ["read"] } })).toThrow(HostControllerError);
     expect(controllers.revoke(a.controllerId)?.epoch).toBe(3);
     expect(changes).toEqual([a.controllerId, a.controllerId, a.controllerId]);
+  });
+
+  it("keeps a revocation final when the clock is set back, across a restart", () => {
+    const { db, controllers, clock } = setup();
+    const a = controllers.issue({ repositories: { web: ["read", "run-agent"] } });
+    clock.now = NOW + 60_000;
+    const revoked = controllers.revoke(a.controllerId)!;
+    expect(revoked.revokedAt).toBe(NOW + 60_000);
+
+    // The clock goes back past the revocation, and the host restarts.
+    clock.now = NOW - 60 * 60_000;
+    const restarted = new HostControllers(db, { hostId: HOST, profileId: PROFILE }, { now: () => clock.now });
+    for (const view of [controllers, restarted]) {
+      expect(view.authenticate(a.controllerId, a.secret)).toBeUndefined();
+      expect(view.grant(a.controllerId)).toBeUndefined();
+      expect(view.activeControllerIds()).toEqual([]);
+      expect(view.record(a.controllerId)).toMatchObject({ epoch: revoked.epoch, revokedAt: NOW + 60_000 });
+    }
+    // The revoked epoch's principal can neither see an event nor resume.
+    const principal = { hostId: HOST, profileId: PROFILE, controllerId: a.controllerId, grantEpoch: revoked.epoch };
+    const scope = { hostId: HOST, profileId: PROFILE, repositoryId: "web", kind: "transcript" as const, turnOwnerId: a.controllerId };
+    expect(remoteEventVisible(restarted.grant(a.controllerId), principal, scope, clock.now)).toEqual({ ok: false, reason: "revoked" });
+    expect(authorizeRemoteResume(restarted.grant(a.controllerId), principal, { ...principal, sequence: 1 }, clock.now))
+      .toEqual({ ok: false, reason: "revoked" });
+    // Without the host's own check, the shared protocol predicate alone would revive it.
+    expect(remoteEventVisible(restarted.record(a.controllerId), principalOf(restarted.record(a.controllerId)!), scope, clock.now).ok).toBe(true);
+  });
+
+  it("refuses a grant that names an unknown or retired repository, at issue and at regrant", () => {
+    const { db, clock } = setup();
+    const active = new Set(["web"]);
+    const controllers = new HostControllers(db, { hostId: HOST, profileId: PROFILE }, {
+      now: () => clock.now, repositoryActive: repositoryId => active.has(repositoryId),
+    });
+    expect(() => controllers.issue({ repositories: { later: ["read"] } })).toThrow(/approved repositories \(later\)/);
+    expect(() => controllers.issue({ repositories: { web: ["read"], later: ["read"] } })).toThrow(HostControllerError);
+    expect(controllers.list()).toEqual([]);
+
+    const a = controllers.issue({ repositories: { web: ["read"] } });
+    active.add("api");
+    expect(controllers.regrant(a.controllerId, { repositories: { web: ["read"], api: ["read"] } }).epoch).toBe(2);
+    active.delete("api");
+    expect(() => controllers.regrant(a.controllerId, { repositories: { api: ["read"] } })).toThrow(/approved repositories \(api\)/);
+    expect(controllers.grant(a.controllerId)).toMatchObject({ epoch: 2, repositories: { web: ["read"], api: ["read"] } });
+    // Approving the repository later never makes a refused grant take effect.
+    active.add("later");
+    expect(controllers.list().map(grant => grant.controllerId)).toEqual([a.controllerId]);
   });
 
   it("stops admitting a controller whose grant expired", () => {

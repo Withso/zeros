@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -9,8 +10,9 @@ import {
   composeHostServices, HOST_SERVICES, serveHost,
   type ComposedHostServices, type HostServeProfile, type HostServeStep, type HostServeSteps,
 } from "../serve";
+import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import {
-  Client, FULL, HOST, PROFILE, ScriptedPort, helloFrame, settle, tempDir,
+  Client, FULL, HOST, PROFILE, ScriptedPort, helloFrame, operation, repoDestination, settle, tempDir,
 } from "../../transport/__tests__/remote-host-fixtures";
 
 const dirs: string[] = [];
@@ -37,6 +39,22 @@ function profileIn(dir: string): Profile {
 }
 
 const socketPathOf = (profile: Profile) => path.join(profile.layout.runtimeDir, "remote", "controller.sock");
+
+/** A folder an administrator can approve: the main checkout of a Git repository. */
+function approvable(): string {
+  const repo = tempDir("zrh-repo-");
+  dirs.push(repo);
+  execFileSync("git", ["init", "-q", repo], { env: { PATH: process.env.PATH ?? "", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
+  return repo;
+}
+
+function gate() {
+  let open!: () => void;
+  let reached!: () => void;
+  const opened = new Promise<void>(resolve => (open = resolve));
+  const arrived = new Promise<void>(resolve => (reached = resolve));
+  return { open, opened, reached, arrived };
+}
 
 function steps(dir: string, log: string[], change: Partial<HostServeSteps<Profile, ComposedHostServices>> = {}) {
   let profile: Profile | undefined;
@@ -95,7 +113,10 @@ describe("host serve", () => {
     ]);
     expect(running.selection).toBe(HOST_SERVICES);
 
-    // Now a controller the administrator issued is admitted.
+    // Now a controller the administrator issued, for a repository it approved, is admitted.
+    const repo = approvable();
+    expect(() => running.services.admin.issueController({ repositories: { web: FULL } })).toThrow(/approved repositories/);
+    running.services.admin.approveRepository("web", repo);
     const issued = running.services.admin.issueController({ repositories: { web: FULL } });
     const client = await Client.connect(socketPathOf(built.profile()));
     client.send(helloFrame(issued.controllerId, issued.secret));
@@ -133,6 +154,91 @@ describe("host serve", () => {
     }
   });
 
+  it("drains an accepted create whose controller left before releasing the profile, and settles its receipt", async () => {
+    const dir = tempDir();
+    dirs.push(dir);
+    const built = steps(dir, []);
+    const creating = gate();
+    const create = built.port.createWorkspace.bind(built.port);
+    built.port.createWorkspace = async input => {
+      creating.reached();
+      await creating.opened;
+      return create(input);
+    };
+    const running = await serveHost(built.steps);
+    running.services.admin.approveRepository("web", approvable());
+    const issued = running.services.admin.issueController({ repositories: { web: FULL } });
+    const client = await Client.connect(socketPathOf(built.profile()));
+    client.send(helloFrame(issued.controllerId, issued.secret));
+    const welcome = await client.waitFor(frame => frame.type === "welcome");
+    const request = operation(welcome.principal as RemotePrincipal, "workspace.create", repoDestination("web"), {});
+    client.send({ type: "operate", id: "create", ...request });
+    await creating.arrived;
+
+    // The controller leaves, and two shutdowns race while the create is suspended.
+    await client.close();
+    const first = running.stop();
+    const second = running.stop();
+    await settle(50);
+    expect(running.services.transport.outstandingRequests).toBe(1);
+    expect(built.profile().released).toBe(0);
+    expect(built.profile().hostDb.open).toBe(true);
+    expect(fs.existsSync(socketPathOf(built.profile()))).toBe(false);
+
+    creating.open();
+    await Promise.all([first, second]);
+    expect(built.profile().released).toBe(1);
+    const db = openHostStateDb(path.join(dir, "host.db"), { bootId: randomUUID() });
+    try {
+      const receipt = db.prepare("SELECT state, boot_id FROM remote_receipts WHERE operation_id = ?").get(request.request.operationId) as { state: string; boot_id: string };
+      expect(receipt).toEqual({ state: "succeeded", boot_id: built.profile().bootId });
+      expect(db.prepare("SELECT COUNT(*) AS n FROM remote_workspace_bindings").get()).toEqual({ n: 1 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("waits for an expiry pass before releasing, and lets a failed release be retried", async () => {
+    const dir = tempDir();
+    dirs.push(dir);
+    const sweeping = gate();
+    const built = steps(dir, [], { expirySweepMs: 5 });
+    const compose = built.steps.composeServices;
+    built.steps.composeServices = opened => {
+      const services = compose(opened);
+      services.adapter.expirePending = async () => {
+        sweeping.reached();
+        await sweeping.opened;
+        return 0;
+      };
+      return services;
+    };
+    const running = await serveHost(built.steps);
+    await sweeping.arrived;
+    const profile = built.profile();
+    const release = profile.release.bind(profile);
+    let failures = 1;
+    let attempts = 0;
+    profile.release = () => {
+      attempts += 1;
+      if (failures-- > 0) throw new Error("database close is uncertain");
+      release();
+    };
+
+    const stopping = running.stop();
+    await settle(30);
+    // The expiry pass still runs: nothing is released under it.
+    expect(attempts).toBe(0);
+    sweeping.open();
+    await expect(stopping).rejects.toThrow(/close is uncertain/);
+    expect(profile.released).toBe(0);
+    // Not marked stopped: the next stop releases for real.
+    await running.stop();
+    expect(profile.released).toBe(1);
+    await running.stop();
+    expect(attempts).toBe(2);
+  });
+
   it("selects only the controller socket: no TCP listener, MCP gateway, Cloud or relay", async () => {
     expect(HOST_SERVICES).toEqual({ controllerSocket: true, localTransport: false, mcpGateway: false, cloudTransport: false, legacyRelay: false });
     const sources = ["../serve.ts", "../../transport/remote-host.ts"].map(file => fs.readFileSync(path.join(__dirname, file), "utf8"));
@@ -140,6 +246,8 @@ describe("host serve", () => {
       expect(source).not.toMatch(/from "[^"]*transport\/local"|from "\.\/local"/);
       expect(source).not.toMatch(/from "[^"]*(mcp|gateway|cloud|relay)[^"]*"/i);
       expect(source).not.toMatch(/from "[^"]*zeros-engine"/);
+      // Startup recovery is the host's verified path, never desktop lifecycle recovery.
+      expect(source).not.toMatch(/reconcileInterruptedWorkspaceLifecycles/);
     }
 
     const listens: unknown[][] = [];

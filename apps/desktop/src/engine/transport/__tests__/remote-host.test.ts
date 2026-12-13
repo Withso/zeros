@@ -390,6 +390,48 @@ describe("remote host transport: events", () => {
       .toEqual({ ok: false, reason: "repository-unavailable" });
   });
 
+  it("keeps a revoked controller out after the clock goes back and the host restarts", async () => {
+    const dir = tempDir();
+    dirs.push(dir);
+    const clock = { now: 1_800_000_000_000 };
+    const first = await host({ clock }, dir);
+    const a = first.controllers.issue({ repositories: { web: FULL } });
+    const A = await admit(first, a.controllerId, a.secret);
+    expect((await A.client.call("resume", {})).ok).toBe(true);
+    const turn = await startTurn(A.client, A.principal, "web");
+    first.port.text(turn.turnId, "before revocation");
+    const seen = await A.client.waitFor<EventFrame>(frame => frame.type === "event");
+    clock.now += 60_000;
+    first.controllers.revoke(a.controllerId);
+    await A.client.done;
+
+    // The clock is set back before the revocation; the same session can't resume or receive.
+    clock.now -= 60 * 60_000;
+    first.port.text(turn.turnId, "after the clock moved");
+    expect(first.transport.connected(a.controllerId)).toBe(0);
+    const before = await connect(first);
+    before.send(helloFrame(a.controllerId, a.secret));
+    await before.done;
+    expect(before.bytes).toBe(0);
+    await stop(first);
+
+    const port = new ScriptedPort();
+    port.workspaces = first.port.workspaces;
+    port.chats = first.port.chats;
+    const second = await host({ clock, port }, dir);
+    expect(second.controllers.grant(a.controllerId)).toBeUndefined();
+    expect(second.controllers.activeControllerIds()).toEqual([]);
+    const retry = await connect(second);
+    retry.send(helloFrame(a.controllerId, a.secret));
+    await retry.done;
+    expect(retry.bytes).toBe(0);
+    // An answer or read in the old session's name is refused as revoked.
+    expect(await second.adapter.read(A.principal, { principal: A.principal, operation: "workspace.list" }))
+      .toEqual({ ok: false, reason: "revoked" });
+    expect(await second.adapter.pendingRequests(A.principal)).toEqual({ ok: false, reason: "revoked" });
+    expect(seen.cursor.controllerId).toBe(a.controllerId);
+  });
+
   it("drops buffered events past the replay limit and asks for a snapshot instead of skipping them", async () => {
     const h = await host({ replayLimit: 2 });
     const a = h.controllers.issue({ repositories: { web: FULL } });
@@ -405,6 +447,123 @@ describe("remote host transport: events", () => {
     // Someone else's cursor is never accepted.
     const forged = { ...first.cursor, controllerId: uuid(99) };
     expect(await again.client.call("resume", { bootId: h.bootId, cursor: forged })).toEqual({ ok: false, reason: "wrong-controller" });
+  });
+});
+
+describe("remote host transport: reconnect recovery", () => {
+  const pendingOf = async (client: Client) => {
+    const result = await client.call("pending", {});
+    expect(result.ok).toBe(true);
+    return (result.result as { requests: Permission[] }).requests;
+  };
+
+  it("never replays a prompt another session of the same controller answered", async () => {
+    const h = await host();
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const one = await admit(h, a.controllerId, a.secret);
+    const two = await admit(h, a.controllerId, a.secret);
+    for (const session of [one, two]) expect((await session.client.call("resume", {})).ok).toBe(true);
+    const turn = await startTurn(one.client, one.principal, "web");
+    h.port.text(turn.turnId, "before");
+    const before = await one.client.waitFor<EventFrame>(frame => frame.type === "event");
+    h.port.permission(turn.turnId);
+    const raised = (await permissionOf(one.client)).event as Permission;
+    await permissionOf(two.client);
+    expect(await pendingOf(two.client)).toEqual([raised]);
+    await one.client.close();
+
+    expect(await two.client.call("answer", answerRequest(two.principal, raised))).toEqual({ ok: true, result: { answered: true } });
+    const again = await admit(h, a.controllerId, a.secret);
+    expect(await again.client.call("resume", { bootId: h.bootId, cursor: before.cursor })).toMatchObject({ ok: true, result: { replayed: 0 } });
+    expect(again.client.events()).toEqual([]);
+    expect(await pendingOf(again.client)).toEqual([]);
+  });
+
+  it("never replays a prompt whose turn was cancelled or whose deadline passed", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const h = await host({ clock });
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const A = await admit(h, a.controllerId, a.secret);
+    expect((await A.client.call("resume", {})).ok).toBe(true);
+    const cancelled = await startTurn(A.client, A.principal, "web");
+    const timed = await startTurn(A.client, A.principal, "web");
+    h.port.text(cancelled.turnId, "start");
+    const start = await A.client.waitFor<EventFrame>(frame => frame.type === "event");
+    h.port.permission(cancelled.turnId);
+    h.port.permission(timed.turnId, "Soon", clock.now + 60_000);
+    await A.client.waitFor(() => A.client.events().filter(frame => frame.event.kind === "permission").length === 2);
+    expect((await pendingOf(A.client)).map(prompt => prompt.turnId).sort()).toEqual([cancelled.turnId, timed.turnId].sort());
+
+    // A second session of the same controller cancels one turn; the other's deadline passes.
+    const B = await admit(h, a.controllerId, a.secret);
+    expect((await B.client.call("operate", operation(B.principal, "AGENT_CANCEL", workspaceDestination(cancelled.workspaceId),
+      { chatId: cancelled.chatId, turnId: cancelled.turnId }))).ok).toBe(true);
+    await A.client.close();
+    clock.now += 60_000;
+
+    const again = await admit(h, a.controllerId, a.secret);
+    expect((await again.client.call("resume", { bootId: h.bootId, cursor: start.cursor })).ok).toBe(true);
+    expect(again.client.events().map(frame => frame.event.kind)).toEqual(["done"]);
+    expect(await pendingOf(again.client)).toEqual([]);
+  });
+
+  it("verifies each repository once per replay pass and reads the clock afresh for every delivery", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const h = await host({ clock });
+    const a = h.controllers.issue({ repositories: { web: FULL }, expiresAt: clock.now + 60 * 60_000 });
+    const A = await admit(h, a.controllerId, a.secret);
+    expect((await A.client.call("resume", {})).ok).toBe(true);
+    const turn = await startTurn(A.client, A.principal, "web");
+    h.port.text(turn.turnId, "0");
+    const first = await A.client.waitFor<EventFrame>(frame => frame.type === "event");
+    await A.client.close();
+    for (let i = 1; i <= 20; i += 1) h.port.text(turn.turnId, String(i));
+
+    const again = await admit(h, a.controllerId, a.secret);
+    let verifications = 0;
+    const approved = h.port.repositoryApproved.bind(h.port);
+    h.port.repositoryApproved = repositoryId => {
+      verifications += 1;
+      return approved(repositoryId);
+    };
+    // The grant expires partway through the pass: later entries are refused at their own delivery.
+    let reads = 0;
+    const tick = clock.now;
+    const transport = h.transport as unknown as { now: () => number };
+    transport.now = () => (++reads > 10 ? tick + 60 * 60_000 : tick);
+    const resumed = await again.client.call("resume", { bootId: h.bootId, cursor: first.cursor });
+    expect(resumed.ok).toBe(true);
+    expect(verifications).toBe(1);
+    const replayed = (resumed.result as { replayed: number }).replayed;
+    expect(replayed).toBeGreaterThan(0);
+    expect(replayed).toBeLessThan(20);
+  });
+
+  it("recovers an unanswered prompt evicted from the replay buffer, owner only, with its original deadline", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const h = await host({ clock, replayLimit: 2 });
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const other = h.controllers.issue({ repositories: { web: FULL } });
+    const A = await admit(h, a.controllerId, a.secret);
+    const O = await admit(h, other.controllerId, other.secret);
+    for (const session of [A, O]) expect((await session.client.call("resume", {})).ok).toBe(true);
+    const turn = await startTurn(A.client, A.principal, "web");
+    h.port.text(turn.turnId, "first");
+    const first = await A.client.waitFor<EventFrame>(frame => frame.type === "event");
+    await A.client.close();
+    h.port.permission(turn.turnId);
+    for (const text of ["2", "3", "4"]) h.port.text(turn.turnId, text);
+    clock.now += 5 * 60_000;
+
+    const again = await admit(h, a.controllerId, a.secret);
+    expect(await again.client.call("resume", { bootId: h.bootId, cursor: first.cursor })).toEqual({ ok: false, reason: "snapshot-required" });
+    const [prompt, ...rest] = await pendingOf(again.client);
+    expect(rest).toEqual([]);
+    expect(prompt).toMatchObject({ kind: "permission", turnId: turn.turnId, workspaceId: turn.workspaceId, expiresAt: 1_800_000_000_000 + 30 * 60_000 });
+    // Someone else with the same repository sees none of it.
+    expect(await pendingOf(O.client)).toEqual([]);
+    expect(await again.client.call("answer", answerRequest(again.principal, prompt))).toEqual({ ok: true, result: { answered: true } });
+    expect(await pendingOf(again.client)).toEqual([]);
   });
 });
 

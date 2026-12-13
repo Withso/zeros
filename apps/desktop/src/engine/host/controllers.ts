@@ -70,12 +70,18 @@ export class HostControllers implements ControllerAuthority {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly newSecret: () => string;
+  private readonly repositoryActive: (repositoryId: string) => boolean;
 
   constructor(
     private readonly db: Database.Database,
     private readonly identity: { hostId: string; profileId: string },
-    deps: { now?: () => number; newId?: () => string; newSecret?: () => string } = {},
+    deps: {
+      now?: () => number; newId?: () => string; newSecret?: () => string;
+      /** Whether a repository is approved and not retired; a grant may only name such repositories. */
+      repositoryActive?: (repositoryId: string) => boolean;
+    } = {},
   ) {
+    this.repositoryActive = deps.repositoryActive ?? (() => true);
     this.now = deps.now ?? Date.now;
     this.newId = deps.newId ?? randomUUID;
     this.newSecret = deps.newSecret ?? (() => randomBytes(32).toString("base64url"));
@@ -102,7 +108,7 @@ export class HostControllers implements ControllerAuthority {
 
   /** Admin only. Replaces a controller's repositories and lifetime under a new epoch. */
   regrant(controllerId: string, input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }): RemoteGrant {
-    const current = this.grant(controllerId);
+    const current = this.record(controllerId);
     if (!current || current.revokedAt !== undefined) throw new HostControllerError("That controller is unknown or revoked.");
     const next = this.checked({
       ...current, epoch: current.epoch + 1, repositories: input.repositories,
@@ -113,12 +119,12 @@ export class HostControllers implements ControllerAuthority {
         .run(next.epoch, JSON.stringify(next.repositories), next.expiresAt ?? null, controllerId, current.epoch);
     });
     this.changed(controllerId);
-    return this.grant(controllerId)!;
+    return this.record(controllerId)!;
   }
 
   /** Admin only. Revokes for good: the epoch moves on, the credential stops working, and connected sessions are told to close. */
   revoke(controllerId: string): RemoteGrant | undefined {
-    const current = this.grant(controllerId);
+    const current = this.record(controllerId);
     if (!current) return undefined;
     if (current.revokedAt === undefined) {
       withImmediate(this.db, () => {
@@ -127,7 +133,7 @@ export class HostControllers implements ControllerAuthority {
       });
     }
     this.changed(controllerId);
-    return this.grant(controllerId);
+    return this.record(controllerId);
   }
 
   /** Admin only. Every controller this profile admitted, revoked ones included. */
@@ -137,15 +143,26 @@ export class HostControllers implements ControllerAuthority {
     return rows.flatMap(row => this.fromRow(row) ?? []);
   }
 
-  grant(controllerId: string): RemoteGrant | undefined {
+  /** Admin only. The stored grant, revoked or not. */
+  record(controllerId: string): RemoteGrant | undefined {
     const row = this.row(controllerId);
     return row ? this.fromRow(row) : undefined;
+  }
+
+  /**
+   * The grant a controller may act under. A host-issued revocation is final
+   * whatever the clock says: the shared protocol check compares revokedAt with
+   * now, so a clock set back after a revocation would otherwise revive it.
+   */
+  grant(controllerId: string): RemoteGrant | undefined {
+    const grant = this.record(controllerId);
+    return grant && grant.revokedAt === undefined ? grant : undefined;
   }
 
   activeControllerIds(): string[] {
     const now = this.now();
     return this.list()
-      .filter(grant => remoteGrantStanding(grant, principalOf(grant), now).ok)
+      .filter(grant => grant.revokedAt === undefined && remoteGrantStanding(grant, principalOf(grant), now).ok)
       .map(grant => grant.controllerId);
   }
 
@@ -156,7 +173,7 @@ export class HostControllers implements ControllerAuthority {
       : DECOY;
     const stored = row ? Buffer.from(row.secret_hash, "hex") : DECOY;
     const matches = stored.length === presented.length && timingSafeEqual(stored, presented);
-    if (!row || !matches || presented === DECOY) return undefined;
+    if (!row || !matches || presented === DECOY || row.revoked_at !== null) return undefined;
     const grant = this.fromRow(row);
     if (!grant || !remoteGrantStanding(grant, principalOf(grant), this.now()).ok) return undefined;
     return grant;
@@ -202,6 +219,8 @@ export class HostControllers implements ControllerAuthority {
     const clean = Object.fromEntries(Object.entries(grant).filter(([, value]) => value !== undefined));
     const parsed = RemoteGrantSchema.safeParse(clean);
     if (!parsed.success) throw new HostControllerError("That grant is not valid: name at least one repository, each with at least one capability.");
+    const unknown = Object.keys(parsed.data.repositories).filter(repositoryId => !this.repositoryActive(repositoryId));
+    if (unknown.length) throw new HostControllerError(`A grant may only name approved repositories (${unknown.join(", ")}).`);
     return parsed.data;
   }
 }

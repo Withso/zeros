@@ -2210,83 +2210,7 @@ export async function reconcileInterruptedWorkspaceLifecycles(
       continue;
     }
     try {
-      switch (entry.operation) {
-        case "create": {
-          const targetPath = entry.targetPath ?? entry.sourcePath;
-          const targetBranch = entry.targetBranch ?? entry.sourceBranch;
-          const validCheckout =
-            existsSync(targetPath) &&
-            (await managedCheckoutIdentityMatches({
-              ...row,
-              path: targetPath,
-              branch: targetBranch,
-            }));
-          const branchOwned = entry.includeBranch ? targetBranch : undefined;
-          if (!validCheckout || entry.phase !== "work-applied") {
-            const rolledBack = await safeRollback(
-              row.repoRoot,
-              targetPath,
-              row.id,
-              targetBranch,
-              branchOwned,
-            );
-            if (!rolledBack) {
-              throw new GitError({
-                code: "GIT_COMMAND_FAILED",
-                message: `Create rollback is still pending for ${row.id}`,
-                remediation:
-                  "Close processes using the workspace folder, then restart Zeros to retry recovery.",
-              });
-            }
-            break;
-          }
-          // Default files-to-copy is idempotent and never clobbers files already
-          // present. Explicit copy/symlink hooks may not be, so recovery leaves
-          // an already-created checkout untouched rather than replaying them.
-          if (entry.payload.seedFiles === true) {
-            await seedWorktreeFiles({
-              workspaceId: row.id,
-              repoRoot: row.repoRoot,
-              worktreePath: targetPath,
-            });
-          }
-          writeWorktreeSeed(row);
-          finishWorkspaceLifecycle(row.id, {});
-          await clearWorkspaceBranchOwnershipMarker(row.repoRoot, row.id);
-          break;
-        }
-        case "archive":
-          await archiveWorkspaceInner(
-            {
-              workspaceId: row.id,
-              stashUncommitted: true,
-            },
-            undefined,
-            undefined,
-            repoTaskBoundaryFactory,
-          );
-          break;
-        case "restore":
-          await restoreWorkspaceInner(row.id);
-          break;
-        case "delete":
-          if (
-            entry.payload.snapshotOnly === true &&
-            row.archiveSnapshot &&
-            row.archivedAt != null
-          ) {
-            await deleteWorkspaceSnapshot({
-              workspaceId: row.id,
-              archiveSnapshot: row.archiveSnapshot,
-              archivedAt: row.archivedAt,
-            });
-          } else
-            await deleteWorkspaceInner({
-              workspaceId: row.id,
-              includeBranch: entry.includeBranch,
-            });
-          break;
-      }
+      await recoverWorkspaceLifecycleEntry(entry, row, repoTaskBoundaryFactory);
       recovered++;
     } catch (err) {
       failed++;
@@ -2301,6 +2225,94 @@ export async function reconcileInterruptedWorkspaceLifecycles(
     }
   }
   return { recovered, failed };
+}
+
+/** Recovers one journaled lifecycle for its workspace row: rolls a create
+ * forward or back, or finishes an archive, restore or delete. Throws when the
+ * recovery could not complete; the journal is then kept for a later retry.
+ * Callers decide which entries may be recovered at all. */
+export async function recoverWorkspaceLifecycleEntry(
+  entry: WorkspaceLifecycleJournal,
+  row: Workspace,
+  repoTaskBoundaryFactory?: RepoTaskBoundaryFactory,
+): Promise<void> {
+  switch (entry.operation) {
+    case "create": {
+      const targetPath = entry.targetPath ?? entry.sourcePath;
+      const targetBranch = entry.targetBranch ?? entry.sourceBranch;
+      const validCheckout =
+        existsSync(targetPath) &&
+        (await managedCheckoutIdentityMatches({
+          ...row,
+          path: targetPath,
+          branch: targetBranch,
+        }));
+      const branchOwned = entry.includeBranch ? targetBranch : undefined;
+      if (!validCheckout || entry.phase !== "work-applied") {
+        const rolledBack = await safeRollback(
+          row.repoRoot,
+          targetPath,
+          row.id,
+          targetBranch,
+          branchOwned,
+        );
+        if (!rolledBack) {
+          throw new GitError({
+            code: "GIT_COMMAND_FAILED",
+            message: `Create rollback is still pending for ${row.id}`,
+            remediation:
+              "Close processes using the workspace folder, then restart Zeros to retry recovery.",
+          });
+        }
+        break;
+      }
+      // Default files-to-copy is idempotent and never clobbers files already
+      // present. Explicit copy/symlink hooks may not be, so recovery leaves
+      // an already-created checkout untouched rather than replaying them.
+      if (entry.payload.seedFiles === true) {
+        await seedWorktreeFiles({
+          workspaceId: row.id,
+          repoRoot: row.repoRoot,
+          worktreePath: targetPath,
+        });
+      }
+      writeWorktreeSeed(row);
+      finishWorkspaceLifecycle(row.id, {});
+      await clearWorkspaceBranchOwnershipMarker(row.repoRoot, row.id);
+      break;
+    }
+    case "archive":
+      await archiveWorkspaceInner(
+        {
+          workspaceId: row.id,
+          stashUncommitted: true,
+        },
+        undefined,
+        undefined,
+        repoTaskBoundaryFactory,
+      );
+      break;
+    case "restore":
+      await restoreWorkspaceInner(row.id);
+      break;
+    case "delete":
+      if (
+        entry.payload.snapshotOnly === true &&
+        row.archiveSnapshot &&
+        row.archivedAt != null
+      ) {
+        await deleteWorkspaceSnapshot({
+          workspaceId: row.id,
+          archiveSnapshot: row.archiveSnapshot,
+          archivedAt: row.archivedAt,
+        });
+      } else
+        await deleteWorkspaceInner({
+          workspaceId: row.id,
+          includeBranch: entry.includeBranch,
+        });
+      break;
+  }
 }
 
 /** Compatibility entrypoint for archive maintenance. Refs share the repository

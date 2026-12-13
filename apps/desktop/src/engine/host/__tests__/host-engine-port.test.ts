@@ -30,7 +30,9 @@ vi.mock("../../git/default-branch", async importOriginal => {
 
 import { randomUUID } from "node:crypto";
 import { deleteChat, upsertChat as upsertEngineChat, getChat } from "../../db/chats";
-import { getWorkspaceById, getWorkspaceLifecycle, setWorkspaceMeta } from "../../git/state";
+import { openZerosDb } from "../../db/database";
+import { beginWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, setWorkspaceMeta } from "../../git/state";
+import type { Workspace } from "../../git/types";
 import { gitProcessOptions } from "../../git/git-process-options";
 import { runFile, runGitProbeSync } from "../../git/git-exec";
 import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-environment";
@@ -45,6 +47,12 @@ function createVia(port: RealHostEnginePort, repositoryId: string, extra: { agen
 import { HostRepositories, HostRepositoryError } from "../repositories";
 import { hostProfileEnv, hostProfileLayout } from "../profile";
 import { openHostProfile, type OpenHostProfile } from "../start";
+import { HostWorkspaceBindings } from "../bindings";
+import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
+import { HostRecoveryError, recoverHostWorkspaceCreates } from "../recovery";
+import { composeHostServices, hostServeSteps, serveHost } from "../serve";
+import type { RemotePrincipal } from "@zeros/protocol/remote-host";
+import { Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle } from "../../transport/__tests__/remote-host-fixtures";
 
 const ENV_NAMES = [
   ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
@@ -591,5 +599,169 @@ describe("host Git is offline", () => {
     } finally {
       delete process.env.GIT_INDEX_FILE;
     }
+  });
+});
+
+/** Everything recovery could change: folders and files (links by target), refs and worktree registrations. */
+function diskState(roots: string[], repos: string[]) {
+  const tree: Record<string, string> = {};
+  const walk = (current: string) => {
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) return;
+    if (stat.isSymbolicLink()) tree[current] = `link:${fs.readlinkSync(current)}`;
+    else if (stat.isDirectory()) {
+      tree[current] = "dir";
+      for (const name of fs.readdirSync(current).sort()) walk(path.join(current, name));
+    } else tree[current] = `file:${fs.readFileSync(current).toString("base64")}`;
+  };
+  for (const root of roots) walk(root);
+  const refs = Object.fromEntries(repos.map(repo => [repo, [
+    git(repo, "for-each-ref", "--format=%(refname) %(objectname)"),
+    git(repo, "worktree", "list", "--porcelain"),
+  ]]));
+  return { tree, refs };
+}
+
+describe("host startup recovery", () => {
+  async function interrupted(w: ReturnType<typeof world>) {
+    w.repositories.approve("repo-1", w.repo);
+    const port = new RealHostEnginePort(w.repositories, () => {});
+    const bindings = new HostWorkspaceBindings(host!.hostDb);
+    const reservation = bindings.reserve({
+      operationId: randomUUID(), workspaceId: randomUUID(), hostId: HOST, profileId: PROFILE,
+      repositoryId: "repo-1", nativeWorkspaceId: port.allocateNativeWorkspaceId("task"),
+    });
+    await port.createWorkspace({ ...reservation });
+    const ws = getWorkspaceById(reservation.nativeWorkspaceId)!;
+    // The run stopped after Git made the checkout and before the create finished.
+    beginWorkspaceLifecycle({
+      workspaceId: ws.id, operation: "create", phase: "worktree-created", sourcePath: ws.path, targetPath: ws.path,
+      sourceBranch: ws.branch, targetBranch: ws.branch, createFrom: null, archiveSnapshot: null, archivedHead: null,
+      adaptations: [], payload: {}, includeBranch: true, startedAt: Date.now(),
+    });
+    const recover = (reservations: { unboundReservations: HostWorkspaceBindings["unboundReservations"] } = bindings) =>
+      recoverHostWorkspaceCreates({ hostId: HOST, profileId: PROFILE, reservations, repositories: w.repositories });
+    return { reservation, ws, recover };
+  }
+
+  /** Recovery that must leave everything as it was: the journal, the row, the folders and every ref. */
+  async function expectUntouched(ws: Workspace, run: () => Promise<unknown>, roots: string[], repos: string[]) {
+    const before = diskState(roots, repos);
+    const journal = getWorkspaceLifecycle(ws.id);
+    expect(await run()).toEqual({ recovered: 0, failed: 0, untouched: 1 });
+    expect(diskState(roots, repos)).toEqual(before);
+    expect(getWorkspaceLifecycle(ws.id)).toEqual(journal);
+    expect(getWorkspaceById(ws.id)).toEqual(ws);
+  }
+
+  it("rolls back an interrupted create once it is proven this profile's own", async () => {
+    const w = world();
+    const { ws, recover } = await interrupted(w);
+    expect(fs.existsSync(ws.path)).toBe(true);
+    expect(await recover()).toEqual({ recovered: 1, failed: 0, untouched: 0 });
+    expect(getWorkspaceLifecycle(ws.id)).toBeNull();
+    expect(fs.existsSync(ws.path)).toBe(false);
+    expect(git(w.repo, "worktree", "list", "--porcelain")).not.toContain(ws.path);
+  });
+
+  it("leaves an interrupted create untouched when its repository was replaced", async () => {
+    const w = world();
+    const { ws, recover } = await interrupted(w);
+    const moved = `${w.repo}-moved`;
+    fs.renameSync(w.repo, moved);
+    fs.mkdirSync(w.repo);
+    git(w.repo, "init", "-q", "-b", "main");
+    await expectUntouched(ws, recover, [path.join(w.profile, "workspaces"), w.repo, moved], [w.repo, moved]);
+  });
+
+  it("leaves an interrupted create untouched when its operation marker is another's", async () => {
+    const w = world();
+    const { ws, recover } = await interrupted(w);
+    setWorkspaceMeta(ws.id, HOST_OPERATION_META_KEY, JSON.stringify({ operationId: randomUUID(), workspaceId: randomUUID() }));
+    await expectUntouched(ws, recover, [path.join(w.profile, "workspaces"), w.repo], [w.repo]);
+  });
+
+  it("leaves an interrupted create untouched when its checkout is now a link", async () => {
+    const w = world();
+    const { ws, recover } = await interrupted(w);
+    const elsewhere = path.join(path.dirname(ws.path), "elsewhere-checkout");
+    fs.renameSync(ws.path, elsewhere);
+    fs.symlinkSync(elsewhere, ws.path);
+    await expectUntouched(ws, recover, [path.join(w.profile, "workspaces"), w.repo], [w.repo]);
+    expect(fs.lstatSync(ws.path).isSymbolicLink()).toBe(true);
+  });
+
+  it("leaves a journal entry with no reservation of this profile untouched", async () => {
+    const w = world();
+    const { ws, recover } = await interrupted(w);
+    await expectUntouched(ws, () => recover({ unboundReservations: () => [] }), [path.join(w.profile, "workspaces"), w.repo], [w.repo]);
+  });
+
+  it("refuses to start when the journal can't be read, rather than reading it as empty", async () => {
+    const w = world();
+    const { ws, recover } = await interrupted(w);
+    const db = openZerosDb();
+    db.exec("ALTER TABLE workspace_lifecycle_journal RENAME TO workspace_lifecycle_journal_hidden");
+    try {
+      const before = diskState([path.join(w.profile, "workspaces")], [w.repo]);
+      await expect(recover()).rejects.toThrow(HostRecoveryError);
+      expect(diskState([path.join(w.profile, "workspaces")], [w.repo])).toEqual(before);
+    } finally {
+      db.exec("ALTER TABLE workspace_lifecycle_journal_hidden RENAME TO workspace_lifecycle_journal");
+    }
+    expect(getWorkspaceLifecycle(ws.id)).not.toBeNull();
+  });
+});
+
+describe("host shutdown drains accepted work", () => {
+  it("keeps the profile owned until a create whose controller left has settled on the real port", async () => {
+    const w = world();
+    host!.release();
+    host = null;
+    let open!: () => void;
+    let reached!: () => void;
+    const opened = new Promise<void>(resolve => (open = resolve));
+    const arrived = new Promise<void>(resolve => (reached = resolve));
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: profile => composeHostServices(profile, {
+        hostId: HOST, profileId: PROFILE,
+        createPort: (repositories, emit) => {
+          const real = new RealHostEnginePort(repositories, emit);
+          const create = real.createWorkspace.bind(real);
+          real.createWorkspace = async input => {
+            reached();
+            await opened;
+            return create(input);
+          };
+          return real;
+        },
+      }),
+    });
+    running.services.admin.approveRepository("repo-1", w.repo);
+    const issued = running.services.admin.issueController({ repositories: { "repo-1": FULL } });
+    const client = await Client.connect(running.services.transport.socketPath!);
+    client.send(helloFrame(issued.controllerId, issued.secret));
+    const welcome = await client.waitFor(frame => frame.type === "welcome");
+    const request = operation(welcome.principal as RemotePrincipal, "workspace.create", repoDestination("repo-1"), {});
+    client.send({ type: "operate", id: "create", ...request });
+    await arrived;
+
+    await client.close();
+    const stopping = [running.stop(), running.stop()];
+    await settle(50);
+    // Another host can't take the profile while the create is still running.
+    expect(() => acquireHostProfileLock(hostProfileLayout(w.profile))).toThrow(HostProfileBusyError);
+
+    open();
+    await Promise.all(stopping);
+    host = openHostProfile({ root: w.profile });
+    const receipt = host.hostDb.prepare("SELECT state, outcome FROM remote_receipts WHERE operation_id = ?")
+      .get(request.request.operationId) as { state: string; outcome: string };
+    expect(receipt.state).toBe("succeeded");
+    const { workspaceId } = JSON.parse(receipt.outcome).result as { workspaceId: string };
+    const binding = new HostWorkspaceBindings(host.hostDb).get(workspaceId)!;
+    expect(getWorkspaceById(binding.nativeWorkspaceId)).not.toBeNull();
+    expect(getWorkspaceLifecycle(binding.nativeWorkspaceId)).toBeNull();
   });
 });

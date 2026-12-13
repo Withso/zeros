@@ -1,6 +1,5 @@
 import type Database from "better-sqlite3";
 import { setChatWorkspaceResolver } from "../db/chats";
-import { reconcileInterruptedWorkspaceLifecycles } from "../git/worktree";
 import { getWorkspaceByPath } from "../git/state";
 import { RemoteHostTransport } from "../transport/remote-host";
 import { HostAdapter, type HostAgentEvent, type HostEnginePort } from "./adapter";
@@ -9,6 +8,7 @@ import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
 import { RealHostEnginePort } from "./engine-port";
 import { HostReceiptLedger } from "./receipt-ledger";
+import { recoverHostWorkspaceCreates } from "./recovery";
 import { HostRepositories } from "./repositories";
 import { openHostProfile, type OpenHostProfile } from "./start";
 
@@ -53,7 +53,11 @@ export interface HostServeSteps<P extends HostServeProfile, S extends HostServic
   /** Takes the profile's lock and opens both databases, recovering interrupted receipts. */
   openProfile(): P;
   installChatWorkspaceResolver(profile: P): void;
-  /** Finishes or rolls back workspace creates an earlier run left open. */
+  /**
+   * Finishes or rolls back workspace creates an earlier run left open, and
+   * only those proven to be this profile's own; refuses to start when the
+   * record of them can't be read.
+   */
   recoverWorkspaceLifecycles(profile: P): Promise<unknown>;
   composeServices(profile: P): S;
   /** Undoes installChatWorkspaceResolver. */
@@ -69,7 +73,12 @@ export interface RunningHost<P extends HostServeProfile, S extends HostServices>
   services: S;
   selection: HostServiceSelection;
   reconciliation: Awaited<ReturnType<HostAdapter["reconcileReservations"]>>;
-  /** Stops admitting and closes every controller, then releases the profile. */
+  /**
+   * Stops admitting and closes every controller, waits for every accepted
+   * request and expiry pass to settle, then releases the profile. A release
+   * that fails (a database that would not close) leaves the profile owned and
+   * can be retried by calling stop again.
+   */
   stop(): Promise<void>;
 }
 
@@ -91,9 +100,16 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
   let resolverInstalled = false;
   let services: S | undefined;
   let transportStarted = false;
+  let sweeping: Promise<unknown> | null = null;
+  // Admission stops and accepted work drains before anything the work uses
+  // (resolver, databases, Git environment, profile lock) is released.
   const unwind = async () => {
-    if (transportStarted && services) await services.transport.stop().catch(() => undefined);
-    if (resolverInstalled) steps.uninstallChatWorkspaceResolver?.(profile);
+    if (transportStarted && services) await services.transport.stop();
+    while (sweeping) await sweeping;
+    if (resolverInstalled) {
+      steps.uninstallChatWorkspaceResolver?.(profile);
+      resolverInstalled = false;
+    }
     profile.release();
   };
   try {
@@ -111,21 +127,33 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
     await services.transport.start();
 
     const adapter = services.adapter;
+    // One expiry pass at a time, tracked so stop can wait for it.
     const sweep = setInterval(() => {
-      void adapter.expirePending().catch(() => undefined);
+      if (sweeping) return;
+      const pass: Promise<unknown> = adapter.expirePending().catch(() => undefined).finally(() => {
+        if (sweeping === pass) sweeping = null;
+      });
+      sweeping = pass;
     }, steps.expirySweepMs ?? DEFAULT_EXPIRY_SWEEP_MS);
     sweep.unref?.();
     let stopped = false;
+    let stopping: Promise<void> | null = null;
     return {
       profile,
       services,
       selection: HOST_SERVICES,
       reconciliation,
-      async stop() {
-        if (stopped) return;
-        stopped = true;
-        clearInterval(sweep);
-        await unwind();
+      stop() {
+        if (stopped) return Promise.resolve();
+        // Concurrent callers share one shutdown; a failed one can be retried.
+        stopping ??= (async () => {
+          clearInterval(sweep);
+          await unwind();
+          stopped = true;
+        })().finally(() => {
+          stopping = null;
+        });
+        return stopping;
       },
     };
   } catch (error) {
@@ -165,7 +193,9 @@ export function composeHostServices(
   const now = options.now ?? Date.now;
   const db = profile.hostDb;
   const repositories = new HostRepositories(db, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots ?? [] }, now);
-  const controllers = new HostControllers(db, { hostId: options.hostId, profileId: options.profileId }, { now });
+  const controllers = new HostControllers(db, { hostId: options.hostId, profileId: options.profileId }, {
+    now, repositoryActive: repositoryId => repositories.isActive(repositoryId),
+  });
   const bindings = new HostWorkspaceBindings(db, now);
   const ledger = new HostReceiptLedger(db, profile.bootId);
   const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
@@ -196,7 +226,14 @@ export function hostServeSteps(options: { root: string; hostId: string; profileI
     openProfile: () => openHostProfile({ root: options.root }),
     installChatWorkspaceResolver: () => setChatWorkspaceResolver(hostChatWorkspaceResolver),
     uninstallChatWorkspaceResolver: () => setChatWorkspaceResolver(null),
-    recoverWorkspaceLifecycles: () => reconcileInterruptedWorkspaceLifecycles(),
+    // Host recovery, never the desktop lifecycle recovery: only creates proven
+    // to be this profile's own are rolled forward or back.
+    recoverWorkspaceLifecycles: profile => recoverHostWorkspaceCreates({
+      hostId: options.hostId,
+      profileId: options.profileId,
+      reservations: new HostWorkspaceBindings(profile.hostDb),
+      repositories: new HostRepositories(profile.hostDb, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots }),
+    }),
     composeServices: profile => composeHostServices(profile, { hostId: options.hostId, profileId: options.profileId }),
   };
 }

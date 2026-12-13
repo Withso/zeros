@@ -74,6 +74,8 @@ const ControllerFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("read"), id: requestId, request: z.unknown() }).strict(),
   z.object({ type: z.literal("answer"), id: requestId, request: z.unknown() }).strict(),
   z.object({ type: z.literal("resume"), id: requestId, bootId: uuid.optional(), cursor: z.unknown().optional() }).strict(),
+  /** The controller's own unanswered prompts as the host holds them now, with their original deadlines. */
+  z.object({ type: z.literal("pending"), id: requestId }).strict(),
 ]);
 type ControllerFrame = z.infer<typeof ControllerFrameSchema>;
 
@@ -177,7 +179,7 @@ export interface RemoteHostTransportDeps {
   runtimeDir: string;
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
-  adapter: Pick<HostAdapter, "operate" | "read" | "answer">;
+  adapter: Pick<HostAdapter, "operate" | "read" | "answer" | "pendingRequests" | "promptLive">;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -216,6 +218,9 @@ export class RemoteHostTransport {
   private readonly pending = new Set<Socket>();
   private readonly sessions = new Map<string, Set<Session>>();
   private readonly streams = new Map<string, Stream>();
+  /** Accepted adapter work, tracked apart from the socket that asked for it: a disconnect never cancels it, and stop waits for it. */
+  private readonly outstanding = new Set<Promise<void>>();
+  private admitting = false;
   private unsubscribe: (() => void) | null = null;
   private readonly now: () => number;
   private readonly replayLimit: number;
@@ -256,10 +261,18 @@ export class RemoteHostTransport {
     }
     this.server = server;
     this.location = location;
+    this.admitting = true;
     this.unsubscribe = this.deps.authority.onChange(controllerId => this.grantChanged(controllerId));
   }
 
+  /**
+   * Stops admission first (no new connection, frame or request is accepted and
+   * every connection closes), then waits until every request the host already
+   * accepted has settled. Only then may the caller release the profile: a
+   * create whose controller disconnected is still finished and recorded.
+   */
   async stop(): Promise<void> {
+    this.admitting = false;
     this.unsubscribe?.();
     this.unsubscribe = null;
     for (const socket of this.pending) socket.destroy();
@@ -270,11 +283,24 @@ export class RemoteHostTransport {
     const location = this.location;
     this.server = null;
     this.location = null;
-    if (server) await new Promise<void>(resolve => server.close(() => resolve()));
-    if (location) {
-      const left = lstatOrNull(location.socketPath);
-      if (left?.isSocket() && ownedByUs(left)) unlinkSync(location.socketPath);
+    try {
+      if (server) await new Promise<void>(resolve => server.close(() => resolve()));
+      if (location) {
+        const left = lstatOrNull(location.socketPath);
+        if (left?.isSocket() && ownedByUs(left)) unlinkSync(location.socketPath);
+      }
+    } finally {
+      await this.drained();
     }
+  }
+
+  /** Requests accepted and not yet settled, whatever became of their connections. */
+  get outstandingRequests(): number {
+    return this.outstanding.size;
+  }
+
+  private async drained(): Promise<void> {
+    while (this.outstanding.size) await Promise.allSettled([...this.outstanding]);
   }
 
   /** Connected, admitted sessions of one controller. */
@@ -290,7 +316,8 @@ export class RemoteHostTransport {
   publish(scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting): void {
     if (!this.server) return;
     const now = this.now();
-    if (!this.stillApplies(scope, event, routing, now)) return;
+    const approved = this.approvalOnce();
+    if (!this.stillApplies(scope, event, routing, now, approved)) return;
     for (const controllerId of this.deps.authority.activeControllerIds()) {
       const grant = this.deps.authority.grant(controllerId);
       if (!grant) continue;
@@ -301,13 +328,17 @@ export class RemoteHostTransport {
       const entry: Entry = { sequence: stream.next++, grantEpoch: grant.epoch, scope, event, routing };
       stream.entries.push(entry);
       if (stream.entries.length > this.replayLimit) stream.entries.splice(0, stream.entries.length - this.replayLimit);
-      for (const session of this.sessions.get(controllerId) ?? []) if (session.live) this.deliver(session, entry, now);
+      for (const session of this.sessions.get(controllerId) ?? []) if (session.live) this.deliver(session, entry, approved);
     }
   }
 
   // ── Connections ───────────────────────────────────────
 
   private accept(socket: Socket): void {
+    if (!this.admitting) {
+      socket.destroy();
+      return;
+    }
     this.pending.add(socket);
     const decoder = new RemoteFrameDecoder();
     let session: Session | null = null;
@@ -388,7 +419,7 @@ export class RemoteHostTransport {
   private dispatch(session: Session, frame: unknown): void {
     const parsed = ControllerFrameSchema.safeParse(frame);
     // A frame outside the protocol, an administration request included, ends the connection.
-    if (!parsed.success || !this.standing(session) || session.inFlight >= MAX_IN_FLIGHT) {
+    if (!this.admitting || !parsed.success || !this.standing(session) || session.inFlight >= MAX_IN_FLIGHT) {
       session.socket.destroy();
       return;
     }
@@ -398,17 +429,21 @@ export class RemoteHostTransport {
       return;
     }
     session.inFlight += 1;
-    void this.route(session, request)
+    const work: Promise<void> = this.route(session, request)
       .catch((): HostResult => ({ ok: false, reason: "failed" }))
       .then(result => {
         session.inFlight -= 1;
         if (!session.socket.destroyed) this.send(session, { type: "result", id: request.id, result });
-      });
+      })
+      .finally(() => this.outstanding.delete(work));
+    this.outstanding.add(work);
   }
 
   /** Every request reaches the host adapter, which authorizes it again; the session's principal is the authenticated one. */
   private route(session: Session, request: Exclude<ControllerFrame, { type: "resume" }>): Promise<HostResult> {
     switch (request.type) {
+      case "pending":
+        return this.deps.adapter.pendingRequests(session.principal);
       case "operate":
         return this.deps.adapter.operate(session.principal, request.request, request.params);
       case "read":
@@ -451,32 +486,53 @@ export class RemoteHostTransport {
     const from = (request.cursor as RemoteEventCursor).sequence;
     const oldest = stream.entries[0]?.sequence ?? stream.next;
     if (from > last || from + 1 < oldest) return { ok: false, reason: "snapshot-required" };
-    const now = this.now();
+    // One replay pass verifies each repository once; grants, bindings, prompt
+    // liveness and the clock are still read afresh for every entry.
+    const approved = this.approvalOnce();
     let replayed = 0;
-    for (const entry of stream.entries) if (entry.sequence > from && this.deliver(session, entry, now)) replayed += 1;
+    for (const entry of stream.entries) if (entry.sequence > from && this.deliver(session, entry, approved)) replayed += 1;
     return start(replayed);
   }
 
   /** Whether an event still applies at all: its repository approved and its turn's binding current. */
-  private stillApplies(scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting, now: number): boolean {
+  private stillApplies(
+    scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting, now: number,
+    approved: (repositoryId: string) => boolean = id => this.deps.repositoryApproved(id),
+  ): boolean {
     if (scope.hostId !== this.deps.hostId || scope.profileId !== this.deps.profileId) return false;
-    if (!this.deps.repositoryApproved(scope.repositoryId)) return false;
+    if (!approved(scope.repositoryId)) return false;
     const binding = this.deps.binding(routing.workspaceId);
     if (!binding || binding.workspaceId !== event.workspaceId || binding.repositoryId !== scope.repositoryId ||
       binding.generation !== routing.bindingGeneration)
       return false;
-    if ((event.kind === "permission" || event.kind === "question") && event.expiresAt <= now) return false;
+    if (event.kind === "permission" || event.kind === "question") {
+      if (event.expiresAt <= now) return false;
+      // Answered, cancelled, expired or ended: a prompt the host no longer holds is never offered again.
+      if (!this.deps.adapter.promptLive(event.requestId, event.resolverEpoch)) return false;
+    }
     return true;
   }
 
+  /** Repository approval remembered for one synchronous pass: verification runs Git probes. */
+  private approvalOnce(): (repositoryId: string) => boolean {
+    const seen = new Map<string, boolean>();
+    return repositoryId => {
+      let approved = seen.get(repositoryId);
+      if (approved === undefined) seen.set(repositoryId, approved = this.deps.repositoryApproved(repositoryId));
+      return approved;
+    };
+  }
+
   /** Re-checked at every delivery, live or replayed, against the grant, approval and binding as they stand now. */
-  private deliver(session: Session, entry: Entry, now: number): boolean {
+  private deliver(session: Session, entry: Entry, approved: (repositoryId: string) => boolean): boolean {
     const { principal } = session;
     if (entry.grantEpoch !== principal.grantEpoch) return false;
+    // Read immediately before this delivery, not once per pass.
+    const now = this.now();
     const grant = this.deps.authority.grant(principal.controllerId);
     if (!remoteEventVisible(grant, principal, entry.scope, now).ok) return false;
     if (isPrompt(entry.scope) && entry.routing.turnGrantEpoch !== principal.grantEpoch) return false;
-    if (!this.stillApplies(entry.scope, entry.event, entry.routing, now)) return false;
+    if (!this.stillApplies(entry.scope, entry.event, entry.routing, now, approved)) return false;
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event: entry.event });
   }
 
