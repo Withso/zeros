@@ -238,6 +238,27 @@ struct SendTests {
         #expect(sender.queue.entries.last?.body == second.body && sender.queue.entries.last?.steer == false)
     }
 
+    @Test func sendNowAfterStopStillSteersANewerTurn() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions())
+        try await sender.send("second", options: SendOptions())
+        await sender.stopTurn()
+        #expect(sender.queue.pausedAfterStop)
+        // The stopped turn ends, then another device starts a new one.
+        sender.live = nil
+        sender.live = .working
+        let second = try #require(sender.queue.entries.last)
+        await sender.sendNow(second.id)
+        try await waitUntil { await transport.posts.count == 1 }
+        let post = try #require(await transport.posts.first)
+        #expect(post.savedID == second.id)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: post.body).mode == .steer)
+        #expect(!sender.queue.pausedAfterStop)
+    }
+
     @Test func sendNowLeavesAMessageThatMayHaveArrivedAlone() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)

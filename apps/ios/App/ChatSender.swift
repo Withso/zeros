@@ -77,6 +77,8 @@ final class ChatSender {
     private let now: () -> Date
     private let uuid: () -> UUID
     private var draining = false
+    /// The stream showed a turn start after the last Stop.
+    private var turnSinceStop = false
     private var refreshing = false
     private var lastSave: Task<Void, any Error>?
     private var valid = true
@@ -236,6 +238,7 @@ final class ChatSender {
         if !loaded { await load() }
         guard valid, loaded, stop == .idle || stop == .failed, queue.pendingStop == nil else { return }
         stop = .stopping
+        turnSinceStop = false
         let epoch: String
         do {
             epoch = try await transport.prompts(key, query: .init(chatId: key.chatID, limit: 1, includePayload: .omitted)).epoch
@@ -314,8 +317,8 @@ final class ChatSender {
 
     /// A turn is running that a Send now can join.
     var canSteer: Bool {
-        // A confirmed Stop wins over a stream that still shows the stopped turn.
-        guard !holdsQueue, queue.pendingStop == nil, !queue.pausedAfterStop else { return false }
+        // A confirmed Stop wins over a stream that still shows the stopped turn, unless a newer turn has started since.
+        guard !holdsQueue, queue.pendingStop == nil, !queue.pausedAfterStop || turnSinceStop else { return false }
         switch live {
         case .queued, .working, .waiting: return true
         case .stopping: return false
@@ -366,6 +369,9 @@ final class ChatSender {
     }
 
     private func liveChanged(from old: AccountStreamLiveState?) {
+        if live == .stopping { turnSinceStop = false }
+        // A turn starting after the Stop is one Send now can join; a stream that never left the stopped turn is not.
+        if busy, live != .stopping, !Self.running(old) { turnSinceStop = true }
         if live == .stopping, !queue.pausedAfterStop, queue.entries.contains(where: { $0.state == .waiting }) {
             queue.stopSeen()
             Task { try? await persist() }
@@ -374,6 +380,13 @@ final class ChatSender {
         Task {
             await refreshDelivered()
             await drain()
+        }
+    }
+
+    private static func running(_ state: AccountStreamLiveState?) -> Bool {
+        switch state {
+        case .queued, .working, .waiting: true
+        case .stopping, .idle, .failed, nil: false
         }
     }
 
