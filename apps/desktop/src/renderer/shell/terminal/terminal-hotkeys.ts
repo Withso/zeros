@@ -1,0 +1,94 @@
+import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
+
+export type TerminalHotkey =
+  | { kind: "focus" }
+  | { kind: "toggle-panel" }
+  | { kind: "close" }
+  | { kind: "new" }
+  | { kind: "select"; index: number };
+
+type TerminalHotkeyEvent = Pick<
+  KeyboardEvent,
+  "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing"
+>;
+
+const SESSION_SELECTOR = "[data-terminal-session]";
+const PANEL_TAB_SELECTOR = "[data-terminal-id]";
+
+/** The workbench terminal (bottom panel or tab) that owns keyboard focus, by
+ * session or panel tab id. Conversation terminal agents are not workbench
+ * terminals, so ⌘W and ⌘T keep their tab meanings there. */
+export function workbenchTerminalTarget(target: EventTarget | null): string | null {
+  if (!(target instanceof Element)) return null;
+  const session = target.closest<HTMLElement>(SESSION_SELECTOR);
+  if (session) return session.dataset.terminalSession || null;
+  return target.closest<HTMLElement>(PANEL_TAB_SELECTOR)?.dataset.terminalId || null;
+}
+
+/** ⌃` focus, ⌘J panel, ⇧⌘1–9 panel tab, and, only inside a terminal, ⌘W close
+ * and ⌘T new. ⌘W and ⌘T match exactly as the workspace-tab and new-chat
+ * handlers they take over from, so one of the two always owns the key. */
+export function resolveTerminalHotkey(
+  event: TerminalHotkeyEvent,
+  inTerminal: boolean,
+): TerminalHotkey | null {
+  if (event.isComposing || event.altKey) return null;
+  if (event.ctrlKey) {
+    return !event.metaKey && !event.shiftKey && event.code === "Backquote"
+      ? { kind: "focus" }
+      : null;
+  }
+  if (!event.metaKey) return null;
+  if (event.shiftKey) {
+    return /^Digit[1-9]$/.test(event.code)
+      ? { kind: "select", index: Number(event.code.slice(-1)) - 1 }
+      : null;
+  }
+  if (matchesShortcutLetter(event, "j")) return { kind: "toggle-panel" };
+  if (!inTerminal) return null;
+  if (event.code === "KeyW") return { kind: "close" };
+  if (matchesShortcutLetter(event, "t")) return { kind: "new" };
+  return null;
+}
+
+/** Ids of the bottom panel's tabs in strip order: Setup, Run, then shells. */
+export function terminalPanelStripIds({
+  setupId,
+  runIds,
+  runAddId,
+  shellIds,
+  docked,
+}: {
+  setupId: string;
+  runIds: readonly string[];
+  runAddId: string | null;
+  shellIds: readonly string[];
+  docked: ReadonlySet<string | undefined>;
+}): string[] {
+  return [setupId, ...runIds, ...(runAddId ? [runAddId] : []), ...shellIds].filter((id) =>
+    docked.has(id),
+  );
+}
+
+/** Focus the shown terminal in `container` once React has committed and the
+ * surface has laid out, else the selected tab in `fallback` (Setup and Run have
+ * no shell to type in). Getters, because a revealed body may mount meanwhile.
+ * Stands down if the person moved focus in between. */
+export function focusTerminalSurface(
+  container: () => HTMLElement | null,
+  fallback: () => HTMLElement | null = () => null,
+): void {
+  const origin = document.activeElement;
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active !== origin && active !== document.body && active?.isConnected) return;
+      const input = container()?.querySelector<HTMLElement>(
+        `${SESSION_SELECTOR}:not([inert]) .xterm-helper-textarea`,
+      );
+      const target =
+        input ?? fallback()?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+      if (target && !target.closest("[inert]")) target.focus();
+    }),
+  );
+}
