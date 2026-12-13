@@ -38,13 +38,7 @@ struct WorkspaceList: View {
         .overlay {
             if rows.isEmpty {
                 if page?.failed == true {
-                    ContentUnavailableView {
-                        Label("Couldn’t load workspaces", systemImage: "exclamationmark.circle")
-                    } description: {
-                        Text("Your work isn’t affected.")
-                    } actions: {
-                        Button("Try again") { Task { await store.load(filter: filter) } }.buttonStyle(.glass)
-                    }
+                    WorkspacesUnavailable(online: scope.chats.online) { await store.load(filter: filter) }
                 } else if page?.value == nil {
                     ProgressView()
                 } else if page?.value?.nextCursor == nil {
@@ -53,6 +47,11 @@ struct WorkspaceList: View {
             }
         }
         .refreshable { await store.load(filter: filter) }
+        .safeAreaInset(edge: .top) {
+            if let notice = StaleNotice.of(page, online: scope.chats.online) {
+                StaleBanner(notice: notice) { await store.load(filter: filter) }
+            }
+        }
         .navigationTitle(title)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) } }
         .safeAreaInset(edge: .bottom) {
@@ -215,6 +214,74 @@ struct QuietBar: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 8)
             .accessibilityElement(children: .combine)
+    }
+}
+
+/// What a list says above a copy it couldn't bring up to date, with the time that copy was read.
+nonisolated enum StaleNotice: Equatable {
+    case offline(Date), refreshFailed(Date)
+
+    /// Nothing until there is a copy to show; a read that failed with nothing to show has its own screen.
+    @MainActor static func of(_ page: Resource<WorkspacePage>?, online: Bool) -> StaleNotice? {
+        guard let saved = page?.value?.confirmedAt else { return nil }
+        if !online { return .offline(saved) }
+        return page?.failed == true ? .refreshFailed(saved) : nil
+    }
+}
+
+/// One line above the list, in the app's one notice style: a neutral capsule, with tone only on the icon.
+struct StaleBanner: View {
+    let notice: StaleNotice
+    let retry: () async -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            switch notice {
+            case .offline(let saved):
+                Label {
+                    Text("Offline · saved \(saved, format: .dateTime.hour().minute())")
+                } icon: {
+                    Image(systemName: "wifi.slash")
+                }
+            case .refreshFailed(let saved):
+                Label {
+                    Text("Couldn’t refresh · saved \(saved, format: .dateTime.hour().minute())")
+                } icon: {
+                    Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+                }
+                Button("Retry") { Task { await retry() } }
+                    .fontWeight(.semibold)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 44)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("stale-notice")
+    }
+}
+
+/// A list with nothing to show because its read failed: offline says so, anything else offers a retry.
+struct WorkspacesUnavailable: View {
+    let online: Bool
+    let retry: () async -> Void
+
+    var body: some View {
+        ContentUnavailableView {
+            if online {
+                Label("Couldn’t load workspaces", systemImage: "exclamationmark.circle")
+            } else {
+                Label("You’re offline", systemImage: "wifi.slash")
+            }
+        } description: {
+            Text(online ? "Your work isn’t affected." : "Connect to load workspaces.")
+        } actions: {
+            Button("Try again") { Task { await retry() } }.buttonStyle(.glass)
+        }
     }
 }
 

@@ -93,6 +93,12 @@ struct WorkspaceShell: View {
         }
         .task(id: scope.generation) {
             await scope.chats.resumeSaved()
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-fixture-offline") {
+                scope.chats.connectivity(online: false)
+                return
+            }
+            #endif
             for await online in networkPathUpdates() { scope.chats.connectivity(online: online) }
         }
         .onChange(of: streamTargets, initial: true) { _, targets in

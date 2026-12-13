@@ -23,13 +23,7 @@ struct WorkspaceHome: View {
                 if found.isEmpty { ContentUnavailableView.search(text: query) }
             } else if active.isEmpty, let page = store.page(store.activeFilter) {
                 if page.failed {
-                    ContentUnavailableView {
-                        Label("Couldn’t load workspaces", systemImage: "exclamationmark.circle")
-                    } description: {
-                        Text("Your work isn’t affected.")
-                    } actions: {
-                        Button("Try again") { Task { await store.load() } }.buttonStyle(.glass)
-                    }
+                    WorkspacesUnavailable(online: scope.chats.online) { await store.load() }
                 } else if page.value == nil {
                     ProgressView("Loading workspaces").frame(maxWidth: .infinity)
                 } else if page.value?.nextCursor == nil {
@@ -63,6 +57,11 @@ struct WorkspaceHome: View {
         }
         .searchable(text: $query)
         .refreshable { await store.load() }
+        .safeAreaInset(edge: .top) {
+            if query.isEmpty, let notice = StaleNotice.of(store.page(store.activeFilter), online: scope.chats.online) {
+                StaleBanner(notice: notice) { await store.load() }
+            }
+        }
         .navigationTitle("Home")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { organizationMenu }

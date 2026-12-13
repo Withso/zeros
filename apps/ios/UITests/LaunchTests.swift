@@ -16,6 +16,20 @@ final class LaunchTests: XCTestCase {
         if !all.waitForNonExistence(timeout: 10), all.isHittable { all.tap() }
     }
 
+    /// Offline, Home keeps what it read and says how old it is; the fixture's reads still answer, as a saved copy would.
+    @MainActor
+    func testOfflineHomeSaysHowOldItsCopyIs() throws {
+        let app = fixtureApp()
+        app.launchArguments.append("-fixture-offline")
+        app.launch()
+        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
+        let notice = app.descendants(matching: .any)["stale-notice"].firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Offline · saved")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["Retry"].exists)
+        try auditNamingIssues(app)
+    }
+
     @MainActor
     func testPersonalExplainsTheSnapshotLimitWithoutOfferingAnotherPage() {
         let app = fixtureApp()

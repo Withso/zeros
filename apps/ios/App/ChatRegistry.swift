@@ -171,7 +171,8 @@ final class ChatRegistry {
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
-    private var online = true
+    /// Whether the phone has a usable network path.
+    private(set) var online = true
     private var valid = true
 
     init(owner: OrganizationKey, cache: any AppCache, transport: any ShellTransport,
