@@ -60,6 +60,15 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         steer = false
     }
 
+    /// A Send now that a Stop overtook on its way, now known not to have arrived, gets its queued bytes back. Returns
+    /// whether it was one.
+    fileprivate mutating func notReceived() -> Bool {
+        guard !steer, let queuedBody else { return false }
+        body = queuedBody
+        self.queuedBody = nil
+        return true
+    }
+
     /// Only a message the server cannot hold may be edited or deleted.
     public var editable: Bool { state == .waiting || state == .notSent }
 }
@@ -157,7 +166,8 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     }
 
     /// A Stop ends the turn a Send now was meant for. One that hasn't gone yet becomes a plain queued message again, in
-    /// its place, and waits for Resume like the rest. Only a request that never reached the server gets its bytes back.
+    /// its place, and waits for Resume like the rest. One on its way keeps the bytes it was sent with while it may have
+    /// arrived; only once it is known not to have arrived does it get its queued bytes back and wait for Resume.
     private mutating func unsteer() {
         for index in entries.indices where entries[index].steer {
             if entries[index].editable { entries[index].unsteer() } else { entries[index].steer = false }
@@ -183,10 +193,13 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         switch outcome {
         case .accepted(let receipt): accept(index, receipt, at: now)
-        case .neverLeft: entries[index].state = .waiting
+        case .neverLeft:
+            entries[index].state = .waiting
+            if entries[index].notReceived() { pausedAfterStop = true }
         case .refused(let code):
             entries[index].state = .notSent
             entries[index].reason = code
+            _ = entries[index].notReceived()
         case .lost: entries[index].state = .unconfirmed
         }
     }
@@ -200,6 +213,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         } else {
             entries[index].state = .notSent
             entries[index].reason = "not_received"
+            _ = entries[index].notReceived()
         }
     }
 

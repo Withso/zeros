@@ -247,6 +247,29 @@ struct ChatSendQueueTests {
         #expect(queue.next(busy: false)?.id == "a")
     }
 
+    @Test func aSendNowAStopOvertookOnItsWayIsHeldOnceItIsKnownNotToHaveArrived() throws {
+        var queue = ChatSendQueue()
+        for id in ["a", "b"] { queue.enqueue(try send(id)) }
+        let queued = queue.entries
+        for entry in queued { _ = queue.sendNow(entry.id, body: try steered(entry)) }
+        let steeredA = try #require(queue.entries.first).body
+        queue.begin("a")
+        queue.begin("b")
+        queue.stopped(through: "3")
+        #expect(!queue.pausedAfterStop && queue.entries.allSatisfy { !$0.steer })
+        // While either may have arrived, it keeps the bytes it was sent with.
+        #expect(queue.entries[0].body == steeredA)
+
+        queue.settle("a", .neverLeft, at: now)
+        #expect(queue.entries[0].body == queued[0].body && queue.pausedAfterStop)
+        #expect(queue.next(busy: false) == nil)
+
+        queue.settle("b", .lost, at: now)
+        #expect(queue.entries[1].body != queued[1].body)
+        queue.confirm("b", receipt: nil, at: now)
+        #expect(queue.entries[1].body == queued[1].body && queue.entries[1].state == .notSent)
+    }
+
     @Test func aStopSeenOnTheStreamAlsoHoldsASendNow() throws {
         var queue = ChatSendQueue()
         for id in ["a", "b"] { queue.enqueue(try send(id)) }
@@ -279,7 +302,7 @@ struct ChatSendQueueTests {
         let posted = queue.sendNow("a", body: try steered(a)), missing = queue.sendNow("missing", body: Data())
         #expect(!posted && !missing)
         #expect(queue.entries.first?.body == a.body && queue.entries.allSatisfy { !$0.steer })
-        // A post that never arrived goes again as it was saved.
+        // A post that may have arrived keeps the bytes it was sent with: it can't become a Send now.
         queue.settle("a", .lost, at: now)
         let unconfirmed = queue.sendNow("a", body: try steered(a))
         #expect(!unconfirmed)

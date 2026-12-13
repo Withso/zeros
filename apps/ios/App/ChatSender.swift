@@ -328,8 +328,9 @@ final class ChatSender {
                   let pending = try? CloudPendingSend(request.steering), queue.sendNow(id, body: pending.body) else { return }
         } else {
             queue.moveToTop(id)
-            queue.resume()
         }
+        // As on the Mac, Send now also lifts a pause after Stop, even when the stream still shows the stopped turn.
+        queue.resume()
         do { try await persist() } catch {
             // Undo only this change: other messages may have been queued and saved meanwhile, and a later save may have
             // caught the steer, so the undo is saved too. A reorder stays; it changes no message and the next save keeps it.

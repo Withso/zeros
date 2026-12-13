@@ -194,6 +194,23 @@ struct SendTests {
         #expect(await transport.posts.isEmpty)
     }
 
+    @Test func sendNowRightAfterStopResumesTheQueueBeforeTheStreamCatchesUp() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions())
+        try await sender.send("second", options: SendOptions())
+        await sender.stopTurn()
+        #expect(sender.queue.pausedAfterStop)
+        // The stream still shows the stopped turn.
+        let second = try #require(sender.queue.entries.last)
+        await sender.sendNow(second.id)
+        try await waitUntil { await transport.posts.count == 1 }
+        #expect(await transport.posts.first?.savedID == second.id)
+        #expect(!sender.queue.pausedAfterStop && sender.queue.entries.map(\.text) == ["first"])
+    }
+
     @Test func sendNowLeavesAMessageThatMayHaveArrivedAlone() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)
