@@ -70,6 +70,8 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         // The agents come from a workspace you made here, as the new one will offer.
         expect(app.buttons["agent-chip"], label: "Claude Opus 5.5")
+        // The agent chip arriving reflows the chips; an audit taken mid-animation fails their contrast.
+        waitUntilStill(app.buttons["repository-chip"])
         try auditNamingIssues(app)
         entry.tap()
         entry.typeText("Plan the next change")
@@ -358,6 +360,18 @@ final class LaunchTests: XCTestCase {
     @MainActor private func pullToRefresh(_ scrollView: XCUIElement) {
         let top = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
         top.press(forDuration: 0.1, thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+    }
+
+    /// Waits until the element's frame holds still across two reads, up to 5 s.
+    @MainActor private func waitUntilStill(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        var last = element.frame
+        for _ in 0..<20 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            let now = element.frame
+            if now == last { return }
+            last = now
+        }
+        XCTFail("“\(element.identifier)” kept moving", file: file, line: line)
     }
 
     @MainActor private func expect(_ element: XCUIElement, label: String, file: StaticString = #filePath, line: UInt = #line) {

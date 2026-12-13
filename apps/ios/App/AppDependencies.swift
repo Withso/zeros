@@ -207,7 +207,7 @@ final class SessionStore {
 }
 
 /// The app keeps queued messages in the same per-account store as transcripts, so sign-out removes both.
-typealias AppCache = ChatCache & SendJournal
+typealias AppCache = ChatCache & SendJournal & CreateJournal
 
 enum ShellError: Error { case mismatchedOwner, missingFixture, invalidHistory, historyChanged }
 
@@ -229,7 +229,7 @@ final class OrganizationStores {
         self.key = key
         self.generation = generation
         self.cache = cache
-        newWorkspace = WorkspaceDraft()
+        newWorkspace = WorkspaceDraft(journal: cache, owner: key)
         let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now)
         self.workspaces = workspaces
         chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,

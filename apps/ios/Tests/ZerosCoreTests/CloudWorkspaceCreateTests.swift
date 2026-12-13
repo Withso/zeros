@@ -46,4 +46,16 @@ struct CloudWorkspaceCreateTests {
             """.utf8))
         #expect(branches.branches == [.init(name: "main", isDefault: true), .init(name: "dev", isDefault: false)])
     }
+
+    @Test func anUnfinishedCreateIsSavedWithItsRequestAndKey() throws {
+        var intent = CloudCreateIntent()
+        let request = CloudWorkspaceCreateRequest(organizationId: "22222222-2222-4222-8222-222222222222",
+                                                  repository: "example/notes", baseBranch: "trunk")
+        let key = intent.key(for: request) { "k1" }
+        var restored = try JSONDecoder().decode(CloudCreateIntent.self, from: JSONEncoder().encode(intent))
+        #expect(restored == intent)
+        #expect(restored.key(for: request) { "k2" } == key)
+        restored.finish()
+        #expect(try JSONDecoder().decode(CloudCreateIntent.self, from: JSONEncoder().encode(restored)).key == nil)
+    }
 }

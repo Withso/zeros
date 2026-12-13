@@ -97,6 +97,7 @@ public actor GRDBChatCache: ChatCache {
         _ = try writer.write { db in
             try ChatRecord.filter(!kept.contains(Column("organizationID").collating(.nocase))).deleteAll(db)
             try SendQueueRecord.filter(!kept.contains(Column("organizationID").collating(.nocase))).deleteAll(db)
+            try CreateIntentRecord.filter(!kept.contains(Column("organizationID").collating(.nocase))).deleteAll(db)
         }
     }
 
@@ -203,6 +204,12 @@ public actor GRDBChatCache: ChatCache {
                 t.primaryKey(["organizationID", "workspaceID", "chatID"])
             }
         }
+        migrator.registerMigration("v3-create-intents") { db in
+            try db.create(table: CreateIntentRecord.databaseTableName) { t in
+                t.primaryKey("organizationID", .text)
+                t.column("intent", .blob).notNull()
+            }
+        }
         try migrator.migrate(writer)
         databases[account] = writer
         return writer
@@ -284,5 +291,37 @@ private struct SendQueueRecord: Codable, Sendable, FetchableRecord, PersistableR
     static func lookup(_ key: ChatCacheKey) -> QueryInterfaceRequest<Self> {
         filter(Column("organizationID") == key.workspace.organizationID && Column("workspaceID") == key.workspace.workspaceID
                && Column("chatID") == key.chatID)
+    }
+}
+
+extension GRDBChatCache: CreateJournal {
+    public func createIntent(_ account: ChatCacheKey.Account, organizationID: String) throws -> CloudCreateIntent {
+        let writer = try database(for: account)
+        guard let record = try writer.read({ db in try CreateIntentRecord.lookup(organizationID).fetchOne(db) }) else {
+            return CloudCreateIntent()
+        }
+        return try JSONDecoder().decode(CloudCreateIntent.self, from: record.intent)
+    }
+
+    public func save(_ intent: CloudCreateIntent, account: ChatCacheKey.Account, organizationID: String) throws {
+        let writer = try database(for: account)
+        let bytes = try JSONEncoder().encode(intent)
+        try writer.write { db in
+            if intent.key == nil {
+                try CreateIntentRecord.lookup(organizationID).deleteAll(db)
+            } else {
+                try CreateIntentRecord(organizationID: organizationID.lowercased(), intent: bytes).upsert(db)
+            }
+        }
+    }
+}
+
+private struct CreateIntentRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "create_intent"
+    let organizationID: String
+    let intent: Data
+
+    static func lookup(_ organizationID: String) -> QueryInterfaceRequest<Self> {
+        filter(Column("organizationID") == organizationID.lowercased())
     }
 }
