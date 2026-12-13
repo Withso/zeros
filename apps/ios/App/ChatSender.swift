@@ -77,6 +77,8 @@ final class ChatSender {
     private let now: () -> Date
     private let uuid: () -> UUID
     private var draining = false
+    /// The stream showed a turn start after the last Stop.
+    private var turnSinceStop = false
     private var refreshing = false
     private var lastSave: Task<Void, any Error>?
     private var valid = true
@@ -169,6 +171,13 @@ final class ChatSender {
                 queue.settle(head.id, .neverLeft, at: now())
                 return
             }
+            // A Stop seen while that was saved ended the turn a Send now was for. It hasn't left: it goes back to the
+            // queue as it was and waits for Resume.
+            if head.steer, queue.entries.first(where: { $0.id == head.id })?.steer == false {
+                queue.settle(head.id, .neverLeft, at: now())
+                try? await persist()
+                return
+            }
             let outcome = await transport.send(key, body: head.body)
             guard valid else { return }
             queue.settle(head.id, outcome, at: now())
@@ -229,6 +238,7 @@ final class ChatSender {
         if !loaded { await load() }
         guard valid, loaded, stop == .idle || stop == .failed, queue.pendingStop == nil else { return }
         stop = .stopping
+        turnSinceStop = false
         let epoch: String
         do {
             epoch = try await transport.prompts(key, query: .init(chatId: key.chatID, limit: 1, includePayload: .omitted)).epoch
@@ -305,6 +315,45 @@ final class ChatSender {
         return PromptAttachment.recover(request)
     }
 
+    /// A turn is running that a Send now can join.
+    var canSteer: Bool {
+        // A confirmed Stop wins over a stream that still shows the stopped turn, unless a newer turn has started since.
+        guard !holdsQueue, queue.pendingStop == nil, !queue.pausedAfterStop || turnSinceStop else { return false }
+        switch live {
+        case .queued, .working, .waiting: return true
+        case .stopping: return false
+        // A message on its way starts a turn too: Send now joins it rather than waiting behind it.
+        case .idle, .failed, nil:
+            return queue.delivered != nil || queue.entries.contains { $0.state == .sending || $0.state == .unconfirmed }
+        }
+    }
+
+    /// Sends a queued message now, as on the Mac. While a turn runs it steers that turn: the same saved request, marked as
+    /// a steer, goes ahead of the queue (the server runs it as the next turn if it can't join). Otherwise it moves to the top
+    /// and the queue goes on, also after Stop.
+    func sendNow(_ id: String) async {
+        guard loaded, valid, let entry = queue.entries.first(where: { $0.id == id }), entry.state == .waiting else { return }
+        let steering = canSteer
+        if steering {
+            guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.body),
+                  let pending = try? CloudPendingSend(request.steering), queue.sendNow(id, body: pending.body) else { return }
+        } else {
+            queue.moveToTop(id)
+        }
+        // As on the Mac, Send now also lifts a pause after Stop, even when the stream still shows the stopped turn.
+        queue.resume()
+        do { try await persist() } catch {
+            // Undo only this change: other messages may have been queued and saved meanwhile, and a later save may have
+            // caught the steer, so the undo is saved too. A reorder stays; it changes no message and the next save keeps it.
+            if steering {
+                queue.undoSendNow(id)
+                try? await persist()
+            }
+            return
+        }
+        await drain()
+    }
+
     func moveToTop(_ id: String) async {
         queue.moveToTop(id)
         try? await persist()
@@ -320,6 +369,9 @@ final class ChatSender {
     }
 
     private func liveChanged(from old: AccountStreamLiveState?) {
+        if live == .stopping { turnSinceStop = false }
+        // A turn starting after the Stop is one Send now can join; a stream that never left the stopped turn is not.
+        if busy, live != .stopping, !Self.running(old) { turnSinceStop = true }
         if live == .stopping, !queue.pausedAfterStop, queue.entries.contains(where: { $0.state == .waiting }) {
             queue.stopSeen()
             Task { try? await persist() }
@@ -328,6 +380,13 @@ final class ChatSender {
         Task {
             await refreshDelivered()
             await drain()
+        }
+    }
+
+    private static func running(_ state: AccountStreamLiveState?) -> Bool {
+        switch state {
+        case .queued, .working, .waiting: true
+        case .stopping, .idle, .failed, nil: false
         }
     }
 

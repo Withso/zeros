@@ -99,6 +99,181 @@ struct SendTests {
         try await waitUntil { await transport.posts.count == 1 }
     }
 
+    @Test func sendNowSteersTheRunningTurnUnderTheSameID() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions(agent: .codex, model: "gpt-5"))
+        try await sender.send("second", options: SendOptions(agent: .codex, model: "gpt-5"))
+        await sender.drain()
+        #expect(await transport.posts.isEmpty)
+
+        let second = try #require(sender.queue.entries.last)
+        let queued = try JSONDecoder().decode(CloudPromptRequest.self, from: second.body)
+        #expect(queued.mode == nil)
+        await sender.sendNow(second.id)
+        try await waitUntil { await transport.posts.count == 1 }
+        let post = try #require(await transport.posts.first)
+        #expect(post.savedID == second.id && post.savedState == .sending)
+        let steer = try JSONDecoder().decode(CloudPromptRequest.self, from: post.body)
+        #expect(steer.mode == .steer && steer.userMessageId == second.id && steer.agentId == .codex && steer.model == "gpt-5")
+        #expect(steer.startedAt == queued.startedAt)
+        try await waitUntil { sender.queue.delivered?.id == second.id }
+        #expect(sender.queue.entries.map(\.text) == ["first"])
+        // A relaunch keeps the steer it saved.
+        #expect(try await journal.sendQueue(Self.key).delivered?.id == second.id)
+    }
+
+    @Test func sendNowAfterStopSendsItFirstAsANewTurn() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions())
+        try await sender.send("second", options: SendOptions())
+        await sender.stopTurn()
+        sender.live = nil
+        #expect(sender.queue.pausedAfterStop)
+        await sender.drain()
+        #expect(await transport.posts.isEmpty)
+
+        let second = try #require(sender.queue.entries.last)
+        await sender.sendNow(second.id)
+        try await waitUntil { await transport.posts.count == 1 }
+        let post = try #require(await transport.posts.first)
+        #expect(post.savedID == second.id)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: post.body).mode == nil)
+        #expect(!sender.queue.pausedAfterStop && sender.queue.entries.map(\.text) == ["first"])
+    }
+
+    @Test func sendNowWhileAMessageIsOnItsWayJoinsTheTurnItStarts() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        await transport.hold()
+        try await sender.send("first", options: SendOptions())
+        try await waitUntil { await transport.posts.count == 1 }
+        try await sender.send("second", options: SendOptions())
+        try await sender.send("third", options: SendOptions())
+        let third = try #require(sender.queue.entries.last)
+        await sender.sendNow(third.id)
+        #expect(sender.queue.entries.last?.steer == true)
+        await transport.release()
+        try await waitUntil { await transport.posts.count == 2 }
+        let post = try #require(await transport.posts.last)
+        #expect(post.savedID == third.id)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: post.body).mode == .steer)
+        await transport.release()
+    }
+
+    @Test func aSendNowThatCouldNotBeSavedKeepsAMessageQueuedMeanwhile() async throws {
+        let journal = GatedJournal(GRDBChatCache.inMemory())
+        let transport = SendScript(journal: GRDBChatCache.inMemory(), key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions())
+        try await sender.send("second", options: SendOptions())
+        let second = try #require(sender.queue.entries.last)
+
+        await journal.hold()
+        await journal.failNext()
+        let sendNow = Task { await sender.sendNow(second.id) }
+        try await waitUntil { sender.queue.entries.last?.steer == true }
+        let third = Task { try await sender.send("third", options: SendOptions()) }
+        try await waitUntil { sender.queue.entries.count == 3 }
+        await journal.release()
+        await sendNow.value
+        try await third.value
+
+        #expect(sender.queue.entries.map(\.text) == ["first", "second", "third"])
+        #expect(sender.queue.entries[1].body == second.body && !sender.queue.entries[1].steer)
+        let saved = try await journal.sendQueue(Self.key)
+        #expect(saved.entries.map(\.text) == ["first", "second", "third"])
+        #expect(saved.entries[1].body == second.body && !saved.entries[1].steer)
+        #expect(await transport.posts.isEmpty)
+    }
+
+    @Test func sendNowRightAfterStopResumesTheQueueBeforeTheStreamCatchesUp() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions())
+        try await sender.send("second", options: SendOptions())
+        await sender.stopTurn()
+        #expect(sender.queue.pausedAfterStop)
+        // The stream still shows the stopped turn.
+        let second = try #require(sender.queue.entries.last)
+        await sender.sendNow(second.id)
+        #expect(!sender.queue.pausedAfterStop && sender.queue.entries.map(\.text) == ["second", "first"])
+        #expect(sender.queue.entries.first?.body == second.body && sender.queue.entries.first?.steer == false)
+        // It goes first, as a plain prompt, once the stream shows the turn ended.
+        sender.live = nil
+        try await waitUntil { await transport.posts.count == 1 }
+        let post = try #require(await transport.posts.first)
+        #expect(post.savedID == second.id)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: post.body).mode == nil)
+    }
+
+    @Test func aStopSeenWhileASendNowIsSavedHoldsItBeforeItLeaves() async throws {
+        let journal = GatedJournal(GRDBChatCache.inMemory())
+        let transport = SendScript(journal: GRDBChatCache.inMemory(), key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions())
+        try await sender.send("second", options: SendOptions())
+        let second = try #require(sender.queue.entries.last)
+
+        await journal.holdWhileSending()
+        let sendNow = Task { await sender.sendNow(second.id) }
+        try await waitUntil { sender.queue.entries.last?.state == .sending }
+        sender.live = .stopping
+        await journal.release()
+        await sendNow.value
+        try await waitUntil { sender.queue.entries.last?.state == .waiting }
+
+        #expect(await transport.posts.isEmpty)
+        #expect(sender.queue.pausedAfterStop)
+        #expect(sender.queue.entries.last?.body == second.body && sender.queue.entries.last?.steer == false)
+    }
+
+    @Test func sendNowAfterStopStillSteersANewerTurn() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions())
+        try await sender.send("second", options: SendOptions())
+        await sender.stopTurn()
+        #expect(sender.queue.pausedAfterStop)
+        // The stopped turn ends, then another device starts a new one.
+        sender.live = nil
+        sender.live = .working
+        let second = try #require(sender.queue.entries.last)
+        await sender.sendNow(second.id)
+        try await waitUntil { await transport.posts.count == 1 }
+        let post = try #require(await transport.posts.first)
+        #expect(post.savedID == second.id)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: post.body).mode == .steer)
+        #expect(!sender.queue.pausedAfterStop)
+    }
+
+    @Test func sendNowLeavesAMessageThatMayHaveArrivedAlone() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        await transport.failReads(true)
+        await transport.answer(.lost)
+        try await sender.send("maybe", options: SendOptions())
+        try await waitUntil { sender.queue.entries.first?.state == .unconfirmed }
+        let entry = try #require(sender.queue.entries.first)
+        sender.live = .working
+        await sender.sendNow(entry.id)
+        #expect(await transport.posts.count == 1)
+        #expect(sender.queue.entries.first?.body == entry.body && sender.queue.entries.first?.steer == false)
+    }
+
     @Test func savedMessagesGoOnAfterARelaunchWithoutDoubleSending() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)
@@ -395,6 +570,8 @@ private actor GatedJournal: SendJournal {
     private let base: any SendJournal
     private var holding = false
     private var failing = false
+    private var failingOnce = false
+    private var holdingSending = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     init(_ base: any SendJournal) { self.base = base }
@@ -402,14 +579,25 @@ private actor GatedJournal: SendJournal {
     func hold() { holding = true }
     func release() {
         holding = false
+        holdingSending = false
         for saver in waiting { saver.resume() }
         waiting = []
     }
     func fail(_ on: Bool) { failing = on }
+    /// Only the next save fails.
+    func failNext() { failingOnce = true }
+    /// Hold only saves of a queue with a message being posted.
+    func holdWhileSending() { holdingSending = true }
 
     func sendQueue(_ chat: ChatCacheKey) async throws -> ChatSendQueue { try await base.sendQueue(chat) }
     func save(_ queue: ChatSendQueue, for chat: ChatCacheKey) async throws {
-        if holding { await withCheckedContinuation { waiting.append($0) } }
+        if holding || (holdingSending && queue.entries.contains { $0.state == .sending }) {
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        if failingOnce {
+            failingOnce = false
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
         if failing { throw CocoaError(.fileWriteOutOfSpace) }
         try await base.save(queue, for: chat)
     }
