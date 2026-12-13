@@ -112,7 +112,7 @@ const IDLE_STOP_UNBLOCKED = sql`
   (NOT ${CLOUD_V2_LIVE_ACCESS_SQL} OR NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
     AND p.state IN ('queued','inboxed','dispatching','accepted') AND p.access_epoch=w.access_epoch))
   AND ${NO_ACTIVE_BOOTSTRAP}`;
-/** Names an automatic stop's cause to the prompt fence (0314) for the rest of this transaction. */
+/** Names an automatic stop's cause to the prompt fence (0317) for the rest of this transaction. */
 const PROMPT_CANCEL_CAUSE = "SELECT set_config('app.prompt_cancel_cause',$1,true)";
 /** Running workspaces due for either stop deadline: the machine-person cap, or idle since `before`. */
 const idleRunning = (before: SqlFragment) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL} OR

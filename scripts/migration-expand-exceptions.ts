@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
-  "0314_cloud_v2_prompt_cancel_cause.sql": {
+  "0317_cloud_v2_prompt_cancel_cause.sql": {
     "prompt-fence-cancel-cause": [`CREATE OR REPLACE FUNCTION fence_cloud_v2_prompts() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp AS $$

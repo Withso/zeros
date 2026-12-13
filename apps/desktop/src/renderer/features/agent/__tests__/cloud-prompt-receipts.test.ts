@@ -262,6 +262,36 @@ it.each([["found it already stopped", { applied: false }], ["could not say (an o
   expect(presentations().one).toMatchObject({ status: "cancelled", stopCause: "worker_silent" });
 });
 
+it("reads the cause when the silent-worker stop won before this Mac's Stop even read the epoch it stops through", async () => {
+  const runtime = await sent();
+  // The turn was sent at epoch 0. The sweep cancels it and moves to epoch 1; the Mac's Stop then reads epoch 1 and
+  // applies through it (to 2): it applied, but not to this turn.
+  silentStop(rows[0]); rows[0].cancelRequested = true; epoch = "1"; revision++;
+  vi.mocked(f.api.stop).mockImplementationOnce(async () => { epoch = "2"; revision++; return { chatId: "chat", epoch: "2", applied: true }; });
+  await runtime.stop(chatId); await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.api.list.mock.calls).toEqual([["0", false], [expect.any(String), false]]);
+  expect(presentations().one).toMatchObject({ status: "cancelled", stopCause: "worker_silent" });
+});
+
+it("leaves no cause read owed once this Mac's Stop proves it cancelled the turn, though its cancellation was pushed first", async () => {
+  const runtime = await sent(), at = revision;
+  let release!: () => void;
+  vi.mocked(f.api.stop).mockImplementationOnce(() => new Promise(resolve => { release = () => {
+    epoch = "1"; Object.assign(rows[0], { state: "cancelled", cancelRequested: true, cancelCause: "user" }); revision++;
+    resolve({ chatId: "chat", epoch: "1", applied: true });
+  }; }));
+  const stopping = runtime.stop(chatId); await vi.advanceTimersByTimeAsync(0);
+  expect(f.api.list.mock.calls).toEqual([["0", false]]);
+  // The cancellation is pushed before the Stop's reply arrives, and this Mac goes offline.
+  f.api.list.mockRejectedValue(new TypeError("Failed to fetch"));
+  epoch = "1"; push(runtime, frame({ revision: at + 1 })); push(runtime, status("one", "cancelled", at + 1, true));
+  await vi.advanceTimersByTimeAsync(0);
+  release(); await stopping; await vi.advanceTimersByTimeAsync(0);
+  const reads = listCalls();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(listCalls()).toBe(reads);
+});
+
 it("reads exactly once for a revision gap", async () => {
   const runtime = await sent(), at = revision;
   push(runtime, status("one", "accepted", at + 3)); push(runtime, status("one", "accepted", at + 5));

@@ -175,6 +175,8 @@ export class CloudPromptCoordinator {
     for (const [key, job] of this.jobs) {
       if (!job.current()) { this.retire(job); this.jobs.delete(key); continue; }
       // A closed conversation's cause waits for it to open again, so a failing read does not retry for it meanwhile.
+      // A cause read the journal no longer needs (this Mac's Stop proved, meanwhile, that it made the cancellation) is dropped.
+      if (!job.running && job.owed === "cause" && job.channel.hasSnapshot && !job.channel.causeOwed) { job.owed = undefined; job.retryMs = 0; job.causeFollowed = false; }
       if (!job.running && job.owed === "cause" && !this.open(job.channel.owner)) {
         job.owed = undefined; job.causeSuspended = true; job.retryMs = 0; job.causeFollowed = false;
       }

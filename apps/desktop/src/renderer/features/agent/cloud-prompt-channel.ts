@@ -179,14 +179,19 @@ export class CloudPromptChannel {
         return { ...record,
         stop: record.stop ? { ...record.stop, state: "pending" } : { id: intent?.id ?? crypto.randomUUID(), before: record.nextOrder,
           ...(intent ? { turnId: intent.turnId, requestedAt: intent.requestedAt } : {}) },
-        entries: record.entries.map(entry => ({ ...entry,
-          ...(!record.stop && entry.phase === "pending" && !entry.receipt ? { phase: "saved" as const, state: "cancelled" as const, updatedAt: Date.now() } : {}),
-          ...(intent && entry.payload.userMessageId === intent.turnId ? { presentation: withCloudTurnPresentation(
-            entry.presentation ? { [intent.turnId]: entry.presentation } : undefined, intent.turnId, {
-              source: "stop", status: "cancelled", stopReason: "cancelled", operationId: intent.id,
-              startedAt: intent.startedAt, endedAt: intent.requestedAt,
-            })[intent.turnId] } : {}),
-        })),
+        // Untouched entries keep their reference, so the journal does not rewrite them (or renew their retention).
+        entries: record.entries.map(entry => {
+          const unsent = !record.stop && entry.phase === "pending" && !entry.receipt;
+          const turnId = intent && entry.payload.userMessageId === intent.turnId ? entry.payload.userMessageId : undefined;
+          return !unsent && !turnId ? entry : { ...entry,
+            ...(unsent ? { phase: "saved" as const, state: "cancelled" as const, updatedAt: Date.now() } : {}),
+            ...(intent && turnId ? { presentation: withCloudTurnPresentation(
+              entry.presentation ? { [turnId]: entry.presentation } : undefined, turnId, {
+                source: "stop", status: "cancelled", stopReason: "cancelled", operationId: intent.id,
+                startedAt: intent.startedAt, endedAt: intent.requestedAt,
+              })[turnId] } : {}),
+          };
+        }),
       }; });
     }).finally(() => { this.stopsPreparing--; });
   }
@@ -255,11 +260,14 @@ export class CloudPromptChannel {
         if (!this.current()) return;
         await this.edit(record => ({ ...record, epoch: reply.epoch, stop: record.stop?.id === stop.id ? undefined : record.stop,
           entries: record.entries.map(value => {
-            // The turn this Stop ended (its ending keeps the Stop's id once confirmed), when the Stop itself applied.
-            const own = reply.applied === true && value.presentation?.operationId === stop.id ? { stopApplied: true as const } : {};
-            return value.receipt && BigInt(value.receipt.epoch) < BigInt(reply.epoch) && !promptTerminal(value.state)
-              ? { ...value, ...own, cancelRequested: true, ...(value.state === "queued" || value.state === "inboxed" ? { state: "cancelled" as const } : {}), updatedAt: Date.now() }
-              : { ...value, ...own };
+            // The turn this Stop ended (its ending keeps the Stop's id once confirmed), when the Stop itself applied and
+            // the turn was sent in the epoch it stopped through. A turn of an earlier epoch was cancelled by the stop that
+            // moved past it (the silent-worker or idle stop, say), whatever this one then did.
+            const own = reply.applied === true && value.presentation?.operationId === stop.id && value.receipt?.epoch === stop.throughEpoch;
+            const cancels = !!value.receipt && BigInt(value.receipt.epoch) < BigInt(reply.epoch) && !promptTerminal(value.state);
+            if (!own && !cancels) return value;
+            return { ...value, ...(own ? { stopApplied: true as const } : {}), ...(cancels ? { cancelRequested: true,
+              ...(value.state === "queued" || value.state === "inboxed" ? { state: "cancelled" as const } : {}), updatedAt: Date.now() } : {}) };
           }) }));
       } catch (error) {
         if (!this.current()) return;
@@ -276,13 +284,13 @@ export class CloudPromptChannel {
    * for another device's message a pushed receipt named. */
   /** A status read is under way; refresh() joins it instead of starting one. */
   get reading(): boolean { return !!this.refreshing; }
-  /** A cancellation whose cause no read has looked for yet (pushed receipts carry none). */
+  /** A cancellation whose cause no read has looked for yet (pushed receipts carry none), other than one this Mac's own
+   * Stop is proven to have made (its cause is known). A channel opened on the journal owes a read for it, as the pushed
+   * receipt that settled it did, and so does a read that left it unread. */
   get causeUnread(): boolean { return this.unreadCauses > 0; }
   /** How many such cancellations; a read that lowers it made progress. */
-  get unreadCauses(): number { return this.snapshot.entries.filter(entry => this.uncaused(entry)).length; }
-  /** Such a cancellation that this Mac's own Stop did not make (that one's cause is known): a channel opened on the
-   * journal owes a read for it, as the pushed receipt that settled it did. */
-  get causeOwed(): boolean { return this.snapshot.entries.some(entry => this.uncaused(entry) && !ownStop(entry)); }
+  get unreadCauses(): number { return this.snapshot.entries.filter(entry => this.uncaused(entry) && !ownStop(entry)).length; }
+  get causeOwed(): boolean { return this.causeUnread; }
   private uncaused(entry: PromptJournalEntry): boolean {
     return !!entry.receipt && entry.state === "cancelled" && !entry.startFailed && !entry.cancelCause && !this.causeReread.has(entry.payload.userMessageId);
   }

@@ -61,7 +61,7 @@ suite("prompt receipt notices", () => {
     for (const id of ["a", "b", "c"]) await send(id);
     await pool.query("UPDATE cloud_v2_prompt_outbox SET state='accepted' WHERE workspace_id=$1 AND user_message_id='a'", [workspace.id]);
     await drain(5); const before = await revision();
-    expect(await outbox.stop(workspace.id, creator, "chat", "0")).toEqual({ chatId: "chat", epoch: "1" });
+    expect(await outbox.stop(workspace.id, creator, "chat", "0")).toEqual({ chatId: "chat", epoch: "1", applied: true });
     const seen = await drain(4), at = await revision();
     expect(at).toBe(before + 1);
     expect(seen).toHaveLength(4);

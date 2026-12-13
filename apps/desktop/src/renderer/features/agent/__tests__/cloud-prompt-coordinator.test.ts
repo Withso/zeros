@@ -287,3 +287,20 @@ it.each([["optimistic", ownStop, true, 1], ["confirmed", confirmedStop, true, 1]
   expect(value.list).toHaveBeenCalledTimes(reads);
   f.coordinator.stop();
 });
+
+it("rewrites only the entries a Stop changes, so other saved messages keep their retention", async () => {
+  vi.useFakeTimers();
+  const f = fixture(), value = api();
+  await seedAccepted(f, owner);
+  await f.journal.change(owner, record => ({ ...record, nextOrder: 2, entries: [...record.entries, { ...record.entries[0]!, order: 1,
+    state: "completed" as const, receipt: { ...causeReceipt(owner.chatId), userMessageId: "old", sequence: "2" },
+    payload: { ...record.entries[0]!.payload, userMessageId: "old" } }] }));
+  const old = f.records.get(promptOwnerKey(owner))!.entries[1]!;
+  vi.mocked(value.stop).mockResolvedValue({ chatId: owner.chatId, epoch: "1", applied: true });
+  const chat = f.coordinator.channel(owner, value, () => true, vi.fn());
+  await chat.stop({ id: "stop", turnId: "one", requestedAt: 2, startedAt: 1 }); await chat.flush();
+  const after = f.records.get(promptOwnerKey(owner))!;
+  expect(after.epoch).toBe("1"); expect(after.entries[0]).toMatchObject({ cancelRequested: true, stopApplied: true });
+  expect(after.entries[1]).toBe(old);
+  f.coordinator.stop();
+});
