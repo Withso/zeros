@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { createHash } from "node:crypto";
 import { RemoteCapabilitySchema, type RemoteCapability, type RemoteGrant } from "@zeros/protocol/remote-host";
 import { callHostAdmin, HostAdminChannel, HostNotRunningError, type HostAdminResult, type HostStatus } from "./admin-channel";
 import type { PairingView } from "./pairing";
 import { HostControllers } from "./controllers";
+import { deviceKeyFingerprint } from "./device-key-fingerprint";
 import { ensureHostIdentity } from "./host-db";
 import { assertHostProfilePathsSafe, canonicalHostPath, hostLedgerMarkerFile, hostProfileLayout } from "./profile";
 import { HostProfileBusyError } from "./profile-lock";
@@ -311,12 +311,6 @@ async function terminalPrompt(question: string): Promise<string> {
   }
 }
 
-/** A short, comparable fingerprint of a raw device key. */
-function fingerprint(key: string): string {
-  const digest = createHash("sha256").update(Buffer.from(key, "base64url")).digest("base64url");
-  return `SHA256:${digest.slice(0, 22)}`;
-}
-
 /** Crockford base32 as people type it: case-insensitive, with the usual look-alikes folded. */
 function normalizeCode(typed: string): string {
   return typed.trim().toUpperCase().replace(/[\s-]/g, "").replace(/[IL]/g, "1").replace(/O/g, "0");
@@ -381,8 +375,8 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
   };
   io.out([
     `Pairing request from "${pairing.controllerName}"`,
-    `  Controller device key  ${fingerprint(pairing.controllerKey)}`,
-    `  This host's device key ${fingerprint(pairing.hostKey)}`,
+    `  Controller device key  ${deviceKeyFingerprint(pairing.controllerKey)}`,
+    `  This host's device key ${deviceKeyFingerprint(pairing.hostKey)}`,
     `  Expires                ${new Date(pairing.expiresAt).toISOString()}`,
   ].join("\n"));
   const code = normalizeCode(await prompt("Type the 6-character code shown on the controller (Enter to refuse): "));

@@ -84,6 +84,9 @@ export interface RemoteControllerDeps {
 export interface PairCodeView {
   code: string;
   hostId: string;
+  /** The host's Zeros device key and this pairing's own, as the host's pairing review shows them: both are compared there. */
+  hostKey: string;
+  controllerKey: string;
   expiresAt: number;
   /** What the owner does with the code: types it on the host, where its owner then approves. */
   instruction: string;
@@ -693,7 +696,9 @@ export class RemoteHostController {
     const offer = verifyRemotePairOffer(crypto, hostKey, signed.transcript, offerFrame);
     if (!offer.ok) return fail(`offer-${offer.reason}`);
     const code = remoteComparisonCode(crypto, signed.transcript, offer.pairingId);
-    const view: PairCodeView = { code, hostId, expiresAt: offer.expiresAt, instruction: pairingInstruction(code) };
+    const view: PairCodeView = {
+      code, hostId, hostKey, controllerKey: signer.publicKey, expiresAt: offer.expiresAt, instruction: pairingInstruction(code),
+    };
     const cancel = async (reason: string) => {
       link.send(signRemotePairCancel(crypto, signer, signed.transcript, offer.pairingId));
       await link.next(frame => frame.type === "pair-verdict", this.timeoutMs);
