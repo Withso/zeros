@@ -37,7 +37,9 @@ export interface RemoteHostView {
 export type RemoteHostsMessage =
   | { kind: "hosts"; enabled: boolean; hosts: RemoteHostView[] }
   | { kind: "event"; hostId: string; event: unknown }
-  | { kind: "sync"; hostId: string; mode: "replayed" | "resynced"; requests: readonly unknown[] };
+  | { kind: "sync"; hostId: string; mode: "replayed" | "resynced"; requests: readonly unknown[] }
+  /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
+  | { kind: "pairing"; pairingId: string; progress: unknown };
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string };
 

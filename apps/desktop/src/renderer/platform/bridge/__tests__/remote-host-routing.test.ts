@@ -459,8 +459,13 @@ describe("routing follows the effective gate", () => {
     const listeners: Array<(message: never) => void> = [];
     const unlisten = vi.fn();
     const report = vi.fn(async (_enabled: boolean) => ({}));
+    const refused = async () => ({ ok: false, reason: "not-available" });
     const value: RemoteWorkspacesRuntime = {
       commands: fake,
+      pairing: {
+        sshIdentity: refused, scanSshHost: refused, pair: refused, answer: refused, cancel: refused,
+        pairings: refused, recover: refused, abandon: refused, forget: refused,
+      },
       report,
       listen: async handler => {
         listeners.push(handler as never);
