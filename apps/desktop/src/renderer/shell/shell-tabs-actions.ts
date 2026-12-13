@@ -1,4 +1,5 @@
-// The workspace-tab actions other modules call (archive, ⌘1–9). The tabs
+// The workspace-tab actions other modules call (archive, ⌘1–9, Escape on
+// Create). The tabs
 // store registers them when the sidebar connects it; importing this module
 // pulls in no store subscriptions, and before the store connects the actions
 // do nothing.
@@ -8,6 +9,9 @@ export interface ShellTabsActions {
   closeTabsForWorkspace(folder: string): (() => void) | null;
   /** Show tab n (⌘9 = the last); false when there is no such tab. */
   showTabNumber(digit: number): boolean;
+  /** Go back as the sidebar's Go back control does; false when nothing
+   * behind can be opened. */
+  goBack(): boolean;
 }
 
 let actions: ShellTabsActions | null = null;
@@ -22,4 +26,8 @@ export function closeShellTabsForWorkspace(folder: string): (() => void) | null 
 
 export function showShellTabNumber(digit: number): boolean {
   return actions?.showTabNumber(digit) ?? false;
+}
+
+export function goBackInShellHistory(): boolean {
+  return actions?.goBack() ?? false;
 }

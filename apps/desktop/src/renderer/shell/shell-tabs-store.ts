@@ -42,6 +42,7 @@ import {
   openSidebarHistoryRoute,
   resolveSidebarDestination,
   sidebarDestinationFor,
+  stepSidebarHistory,
   type SidebarHistoryNavigator,
   type SidebarHistoryScope,
 } from "./sidebar-navigation-history";
@@ -175,7 +176,7 @@ function startObserving(): void {
       publish(recordShellTabLayout(state, { conversationRatio: ratio }));
     }),
   ];
-  registerShellTabsActions({ closeTabsForWorkspace, showTabNumber });
+  registerShellTabsActions({ closeTabsForWorkspace, showTabNumber, goBack });
   stopObserving = () => {
     registerShellTabsActions(null);
     for (const stop of stops) stop();
@@ -294,6 +295,11 @@ export function openNewShellTab(projectId: string | null = null): void {
     pendingNewTab = false;
     publish(followShellDestination(state, { kind: "create", projectId }, { newTab: true, layout: liveLayout(), makeId }));
   }
+}
+
+function goBack(): boolean {
+  if (!navigator || !scope) return false;
+  return stepSidebarHistory(-1, scope, navigator);
 }
 
 /** Is this workspace open in a tab other than the one on screen? */
