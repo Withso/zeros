@@ -1029,6 +1029,15 @@ export class RemoteHostController {
   }
 
   /**
+   * Settled sends whose notice could not be removed yet. Their results were
+   * already returned; this only reports the cleanup, which the next settle
+   * retries. After a restart such a notice reads "may have run".
+   */
+  noticeCleanupPending(): string[] {
+    return [...this.settledNotices];
+  }
+
+  /**
    * Restores the notices of sends from before a restart. Their parameters
    * were never kept, so each reads "may have run" until the owner dismisses
    * it; none is ever sent again, under its id or a new one.

@@ -41,17 +41,17 @@ const currentUid = () => process.getuid?.();
 
 /**
  * A private folder of this user, never a link; created 0700 when missing.
- * Each folder it creates is synced into its parent before it returns, so a
- * file later synced inside it is reachable after a crash.
+ * The folder is synced into its parent every time, not only when this call
+ * created it: an earlier call may have created it and then failed to sync,
+ * and a file later synced inside it must be reachable after a crash. Each
+ * other folder this call creates is synced into its parent too.
  */
 export function ensurePrivateDirectory(dir: string): string {
   if (!path.isAbsolute(dir)) throw new ControllerIdentityError("unsafe-profile", "The controller profile must be an absolute path.");
   const created = mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (created !== undefined) {
-    for (let made = dir; ; made = path.dirname(made)) {
-      syncDirectory(path.dirname(made));
-      if (made === created || path.dirname(made) === made) break;
-    }
+  for (let made = dir; ; made = path.dirname(made)) {
+    syncDirectory(path.dirname(made));
+    if (created === undefined || made === created || path.dirname(made) === made) break;
   }
   const stat = lstatSync(dir);
   const uid = currentUid();

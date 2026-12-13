@@ -381,6 +381,21 @@ describe("the paired-host records: limits and pending pairings", () => {
     expect(fs.readdirSync(profile.root).filter(name => name.endsWith(".tmp"))).toEqual([]);
   });
 
+  it.runIf(asOwner)("syncs a folder into its parent again on retry, after a sync that failed once it was created", () => {
+    const userData = fresh();
+    // Writable and searchable but not readable: the folder can be created in it, but it can't be opened to sync.
+    fs.chmodSync(userData, 0o300);
+    try {
+      expect(() => controllerProfile(userData)).toThrow();
+      expect(fs.lstatSync(path.join(userData, "remote-hosts")).isDirectory()).toBe(true);
+      // The folder already exists now; the retry must still sync it, not go on as if it were durable.
+      expect(() => controllerProfile(userData)).toThrow();
+    } finally {
+      fs.chmodSync(userData, 0o700);
+    }
+    expect(controllerProfile(userData).root).toBe(path.join(userData, "remote-hosts"));
+  });
+
   it("keeps a confirmed pairing until it completes or is abandoned, and never lets two entries share an alias", () => {
     const profile = controllerProfile(fresh());
     const store = new PairedHostStore(profile.hosts);

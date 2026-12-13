@@ -521,6 +521,8 @@ describe("a notice that can't be removed", () => {
     expect(await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } })).toMatchObject({ ok: true });
     expect(c.controller.uncertainSends(HOST)).toEqual([]);
     expect(fs.readdirSync(c.profile.uncertain)).toHaveLength(2);
+    // The cleanup failure is reported on its own, apart from the results.
+    expect(c.controller.noticeCleanupPending()).toHaveLength(2);
     // This controller knows they settled: their leftover notices never come back as uncertain.
     await c.controller.restoreUncertain();
     expect(c.controller.uncertainSends(HOST)).toEqual([]);
@@ -537,6 +539,7 @@ describe("a notice that can't be removed", () => {
     // The next settle removes the notices left before.
     expect(await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } })).toMatchObject({ ok: true });
     expect(fs.readdirSync(c.profile.uncertain)).toEqual([]);
+    expect(c.controller.noticeCleanupPending()).toEqual([]);
   });
 });
 
