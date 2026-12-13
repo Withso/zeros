@@ -14,6 +14,19 @@ export function hostDbAtVersion1(file: string, ledgerId = randomUUID(), createdA
   return db;
 }
 
+/** Takes a host.db back to schema 5: no host-owned transcript and no fixture edit records. */
+export function downgradeHostDbToVersion5(db: Database.Database): void {
+  db.exec(`
+    BEGIN IMMEDIATE;
+    DROP TRIGGER host_transcript_appended; DROP TRIGGER host_transcript_fixed; DROP TRIGGER host_transcript_kept;
+    DROP TABLE host_transcript;
+    DROP TRIGGER host_fixture_edits_not_replaced; DROP TRIGGER host_fixture_edits_settle_once; DROP TRIGGER host_fixture_edits_kept;
+    DROP TABLE host_fixture_edits;
+    DELETE FROM schema_migrations WHERE version = 6;
+    COMMIT;
+  `);
+}
+
 /**
  * Takes a host.db back to schema 4, as a host from before device keys left it:
  * host_controllers rebuilt with migration 3's definition (fixture rows only)
@@ -23,6 +36,7 @@ export function downgradeHostDbToVersion4(db: Database.Database): void {
   const device = db.prepare("SELECT COUNT(*) AS n FROM host_controllers WHERE credential_kind <> 'fixture'").get() as { n: number };
   if (device.n) throw new Error("A schema 4 host.db holds no device controllers.");
   const v3 = hostMigrations().find(m => m.version === 3)!;
+  if (db.prepare("SELECT 1 FROM schema_migrations WHERE version = 6").get()) downgradeHostDbToVersion5(db);
   db.exec("BEGIN IMMEDIATE");
   db.exec(`
     DROP TRIGGER host_controllers_epoch; DROP TRIGGER host_controllers_identity_fixed; DROP TRIGGER host_controllers_revoked_final;

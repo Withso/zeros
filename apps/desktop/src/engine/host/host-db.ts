@@ -336,6 +336,64 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'Only the intended host device key can be recorded'); END;
     `,
   },
+  {
+    version: 6,
+    name: "host transcript and fixture edits",
+    sql: `
+      -- The host-owned transcript: what each chat's turns reported, under the
+      -- remote workspace id and the binding generation they ran under, so a
+      -- restart reloads it from the host and a remapped workspace never shows
+      -- an older mapping's entries. Append-only.
+      CREATE TABLE host_transcript (
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        seq                INTEGER NOT NULL CHECK (seq > 0),
+        turn_id            TEXT NOT NULL,
+        kind               TEXT NOT NULL CHECK (kind IN ('text', 'done')),
+        body               TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 100000),
+        recorded_at        INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, chat_id, seq)
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_transcript_appended
+        BEFORE INSERT ON host_transcript
+        WHEN EXISTS (SELECT 1 FROM host_transcript WHERE workspace_id = NEW.workspace_id AND chat_id = NEW.chat_id AND seq >= NEW.seq)
+        BEGIN SELECT RAISE(ABORT, 'A transcript only grows at its end'); END;
+      CREATE TRIGGER host_transcript_fixed
+        BEFORE UPDATE ON host_transcript
+        BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot change'); END;
+      CREATE TRIGGER host_transcript_kept
+        BEFORE DELETE ON host_transcript
+        BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot be removed'); END;
+
+      -- The one controlled fixture edit a turn may make, keyed by the receipt
+      -- of the operation that started the turn: claimed before the write and
+      -- settled after it, so a turn writes at most once and a crash between
+      -- the two leaves a claim, never a silent second write.
+      CREATE TABLE host_fixture_edits (
+        operation_id TEXT PRIMARY KEY REFERENCES remote_receipts(operation_id),
+        turn_id      TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        path         TEXT NOT NULL CHECK (length(path) BETWEEN 1 AND 4096),
+        state        TEXT NOT NULL CHECK (state IN ('claimed', 'written', 'refused')),
+        claimed_at   INTEGER NOT NULL,
+        settled_at   INTEGER
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_fixture_edits_not_replaced
+        BEFORE INSERT ON host_fixture_edits
+        WHEN EXISTS (SELECT 1 FROM host_fixture_edits WHERE operation_id = NEW.operation_id)
+        BEGIN SELECT RAISE(ABORT, 'A fixture edit cannot be replaced'); END;
+      CREATE TRIGGER host_fixture_edits_settle_once
+        BEFORE UPDATE ON host_fixture_edits
+        WHEN OLD.state <> 'claimed' OR NEW.state = 'claimed' OR NEW.operation_id IS NOT OLD.operation_id
+          OR NEW.turn_id IS NOT OLD.turn_id OR NEW.workspace_id IS NOT OLD.workspace_id OR NEW.path IS NOT OLD.path
+          OR NEW.claimed_at IS NOT OLD.claimed_at OR NEW.settled_at IS NULL
+        BEGIN SELECT RAISE(ABORT, 'A fixture edit settles once'); END;
+      CREATE TRIGGER host_fixture_edits_kept
+        BEFORE DELETE ON host_fixture_edits
+        BEGIN SELECT RAISE(ABORT, 'A fixture edit record cannot be removed'); END;
+    `,
+  },
 ]);
 
 /** The host's migrations, in order. A shipped migration never changes: a

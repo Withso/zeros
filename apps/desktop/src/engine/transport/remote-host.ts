@@ -97,6 +97,13 @@ const ControllerFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("resume"), id: requestId, bootId: uuid.optional(), cursor: z.unknown().optional() }).strict(),
   /** The controller's own unanswered prompts as the host holds them now, with their original deadlines. */
   z.object({ type: z.literal("pending"), id: requestId }).strict(),
+  /**
+   * Instead of a resume: the host's current state (workspaces, chats, their
+   * transcripts and this controller's prompts) with the cursor it reflects.
+   * Events after that cursor are then delivered live, so none is missed or
+   * delivered twice.
+   */
+  z.object({ type: z.literal("snapshot"), id: requestId }).strict(),
 ]);
 type ControllerFrame = z.infer<typeof ControllerFrameSchema>;
 
@@ -245,7 +252,7 @@ export interface RemoteHostTransportDeps {
   runtimeDir: string;
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive">;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot">;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -294,6 +301,8 @@ type Session = {
   inFlight: number;
   /** Set the moment the session ends: nothing more is sent on it, results of work it started included. */
   ended: boolean;
+  /** A snapshot is being prepared; a second one, or a resume, waits for it. */
+  snapshotting?: boolean;
   /** Fires at the grant's expiry, so an idle session is told without sending another request. */
   expiryTimer: ReturnType<typeof setTimeout> | null;
   /** Device sessions only: a signed access-ended bound to this connection's handshake. */
@@ -713,6 +722,25 @@ export class RemoteHostTransport {
       this.send(session, { type: "result", id: request.id, result: this.resume(session, request) });
       return;
     }
+    if (request.type === "snapshot") {
+      if (session.live || session.snapshotting) {
+        this.send(session, { type: "result", id: request.id, result: { ok: false, reason: "invalid-request" } });
+        return;
+      }
+      session.snapshotting = true;
+      session.inFlight += 1;
+      const work: Promise<void> = this.snapshot(session, request.id)
+        .catch(() => {
+          if (!session.ended) this.send(session, { type: "result", id: request.id, result: { ok: false, reason: "failed" } });
+        })
+        .finally(() => {
+          session.inFlight -= 1;
+          session.snapshotting = false;
+          this.outstanding.delete(work);
+        });
+      this.outstanding.add(work);
+      return;
+    }
     session.inFlight += 1;
     const work: Promise<void> = this.route(session, request)
       .catch((): HostResult => ({ ok: false, reason: "failed" }))
@@ -726,7 +754,7 @@ export class RemoteHostTransport {
   }
 
   /** Every request reaches the host adapter, which authorizes it again; the session's principal is the authenticated one. */
-  private route(session: Session, request: Exclude<ControllerFrame, { type: "resume" }>): Promise<HostResult> {
+  private route(session: Session, request: Exclude<ControllerFrame, { type: "resume" | "snapshot" }>): Promise<HostResult> {
     switch (request.type) {
       case "pending":
         return this.deps.adapter.pendingRequests(session.principal);
@@ -756,8 +784,41 @@ export class RemoteHostTransport {
     return { ...principal, bootId: this.deps.bootId, sequence };
   }
 
+  /**
+   * The engine half of the snapshot runs first; then, in one synchronous
+   * step, the host's own state is captured, the cursor is taken, the result
+   * is written and the session goes live. An event published before that step
+   * is in the snapshot and below the cursor; one published after it is above
+   * the cursor and delivered live.
+   */
+  private async snapshot(session: Session, id: string): Promise<void> {
+    const prepared = await this.deps.adapter.prepareSnapshot(session.principal);
+    if (session.ended) return;
+    if (!prepared.ok) {
+      this.send(session, { type: "result", id, result: { ok: false, reason: prepared.reason } });
+      return;
+    }
+    if (session.live || !this.standing(session)) {
+      this.send(session, { type: "result", id, result: { ok: false, reason: session.live ? "invalid-request" : "stale-grant" } });
+      return;
+    }
+    const { principal } = session;
+    const stream = this.stream(principal.controllerId, principal.grantEpoch);
+    const last = stream.next - 1;
+    const captured = prepared.capture();
+    if (!captured.ok) {
+      this.send(session, { type: "result", id, result: captured });
+      return;
+    }
+    const sent = this.send(session, {
+      type: "result", id,
+      result: { ok: true, result: { bootId: this.deps.bootId, cursor: this.cursor(principal, last), ...(captured.result as object) } },
+    });
+    if (sent) session.live = true;
+  }
+
   private resume(session: Session, request: Extract<ControllerFrame, { type: "resume" }>): RemoteResumeResult {
-    if (session.live) return { ok: false, reason: "invalid-request" };
+    if (session.live || session.snapshotting) return { ok: false, reason: "invalid-request" };
     const { principal } = session;
     const stream = this.stream(principal.controllerId, principal.grantEpoch);
     const last = stream.next - 1;

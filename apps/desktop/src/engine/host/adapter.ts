@@ -25,6 +25,7 @@ import {
 } from "@zeros/protocol/remote-host";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import type { WorkspaceReservation } from "./bindings";
+import type { HostFixtureEdits, HostTranscript, HostTranscriptWindow } from "./transcript";
 
 /**
  * The gate 1 host adapter: the only path from an authenticated controller to
@@ -61,7 +62,21 @@ const READ_PARAMS = {
   "workspace.get": EmptyParams,
   "workspace.list": EmptyParams,
   "chats.list": EmptyParams,
+  /** The workspace's uncommitted changes against HEAD, bounded in files and bytes. */
+  "git.diff": EmptyParams,
+  /** The host-owned transcript of one chat in the workspace, newest last. */
+  "messages.window": z.object({
+    chatId: uuid,
+    before: z.number().int().positive().safe().optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  }).strict(),
 } as const;
+
+/** Bounds of a `git.diff` read. */
+export const HOST_DIFF_LIMITS = Object.freeze({ maxBytes: 256 * 1024, maxFiles: 200 });
+/** Bounds of the transcripts a snapshot carries; older entries are read with `messages.window`. */
+const SNAPSHOT_TRANSCRIPT_ENTRIES = 50;
+const SNAPSHOT_TRANSCRIPT_BYTES = 1024 * 1024;
 
 export type HostOperationName = keyof typeof OPERATION_PARAMS;
 export type HostReadName = keyof typeof READ_PARAMS;
@@ -106,6 +121,22 @@ export interface HostEnginePort {
   startTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string }): Promise<void>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
+  /** Uncommitted changes against HEAD, with repository-relative paths only; null for an unknown workspace. */
+  diff(nativeWorkspaceId: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView | null>;
+  /**
+   * The turn's one controlled edit: a tracked file, contained in the
+   * workspace with no link on its path, written only if `authorize` (called
+   * immediately before the write) still says yes. Always answers the
+   * provider. `refused` means nothing was written.
+   */
+  writeFixtureFile(input: { nativeWorkspaceId: string; providerRequestId: string; authorize: () => boolean }): Promise<"written" | "refused">;
+}
+
+export interface HostDiffView {
+  files: Array<{ path: string; additions: number | null; deletions: number | null }>;
+  patch: string;
+  /** More files or bytes changed than the read returns. */
+  truncated: boolean;
 }
 
 export type HostCreationState = "complete" | "incomplete" | "absent" | "unverified";
@@ -137,6 +168,8 @@ export type HostAgentEvent =
   | { kind: "text"; turnId: string; text: string }
   | { kind: "permission"; turnId: string; providerRequestId: string; title: string; deadline?: number }
   | { kind: "question"; turnId: string; providerRequestId: string; prompt: string; deadline?: number }
+  /** The provider asks for its one controlled edit; the adapter decides through writeFixtureFile. */
+  | { kind: "edit"; turnId: string; providerRequestId: string; path: string }
   | { kind: "done"; turnId: string; stopReason: "end_turn" | "cancelled" };
 
 /** What a controller may see of agent activity: remote ids only. */
@@ -184,6 +217,10 @@ export interface HostAdapterDeps {
   digest?: (canonical: string) => string;
   now?: () => number;
   newId?: () => string;
+  /** The host-owned transcript (host.db). Without it `messages.window` is not available. */
+  transcript?: Pick<HostTranscript, "append" | "window">;
+  /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
+  fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
 }
 
 /** Fixed, path-free error text for stored outcomes. */
@@ -229,6 +266,10 @@ type Turn = {
   bindingGeneration: number;
   ownerId: string;
   grantEpoch: number;
+  /** The receipt of the operation that started the turn. */
+  operationId: string;
+  /** Edit was granted when the turn started; the write checks it again. */
+  editAtStart: boolean;
 };
 
 /** `expiresAt` is fixed when the prompt is raised and nothing extends it, a reconnect included. */
@@ -414,7 +455,7 @@ export class HostAdapter {
     if (!READ_PARAMS[operation].safeParse(params ?? {}).success) return refuse("invalid-params");
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
     try {
-      return await this.readChecked(session, operation, destination);
+      return await this.readChecked(session, operation, destination, params ?? {});
     } catch {
       return hostFailed();
     }
@@ -487,10 +528,25 @@ export class HostAdapter {
       workspaceId: turn.workspaceId, bindingGeneration: turn.bindingGeneration, turnGrantEpoch: turn.grantEpoch,
     };
     // Held while the turn's start is in flight: a failed start publishes nothing.
+    // The host-owned transcript records each entry in the same synchronous
+    // step that publishes it, so a snapshot and its cursor always agree.
+    const record = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
+      if (payload.kind === "text" || payload.kind === "done") {
+        try {
+          this.deps.transcript?.append({
+            workspaceId: turn.workspaceId, bindingGeneration: turn.bindingGeneration, chatId: turn.chatId, turnId: turn.turnId,
+            ...(payload.kind === "text" ? { kind: "text" as const, text: payload.text } : { kind: "done" as const, stopReason: payload.stopReason }),
+          });
+        } catch {
+          // A transcript that can't be written never stops the turn or its live events.
+        }
+      }
+      this.deps.publish?.(eventScope, payload, routing);
+    };
     const publish = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
       const held = this.starting.get(turn.turnId);
-      if (held) held.push(() => this.deps.publish?.(eventScope, payload, routing));
-      else this.deps.publish?.(eventScope, payload, routing);
+      if (held) held.push(() => record(eventScope, payload));
+      else record(eventScope, payload);
     };
     switch (event.kind) {
       case "text":
@@ -522,9 +578,52 @@ export class HostAdapter {
         else offer();
         return;
       }
+      case "edit": {
+        const decide = () => void this.fixtureEdit(turn, event);
+        const held = this.starting.get(turn.turnId);
+        if (held) held.push(decide);
+        else decide();
+        return;
+      }
       case "done":
         publish(scope("transcript"), { kind: "done", ...base, stopReason: event.stopReason });
     }
+  }
+
+  /**
+   * The turn's one controlled edit. It needs Edit granted when the turn
+   * started and again immediately before the write, under the turn's own
+   * grant epoch and binding, and a claim on the receipt of the operation that
+   * started the turn, so it happens at most once. The engine checks the path.
+   */
+  private async fixtureEdit(turn: Turn, event: Extract<HostAgentEvent, { kind: "edit" }>): Promise<void> {
+    const owner: RemotePrincipal = {
+      hostId: this.deps.hostId, profileId: this.deps.profileId, controllerId: turn.ownerId, grantEpoch: turn.grantEpoch,
+    };
+    const target: RemoteResolvedTarget = {
+      kind: "workspace", repositoryId: turn.repositoryId, nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
+    };
+    const allowed = () => turn.editAtStart && this.turns.get(turn.turnId) === turn && this.turnBindingCurrent(turn) &&
+      this.recheck(owner, "edit", target, turn.workspaceId).ok;
+    let claimed = false;
+    try {
+      claimed = allowed() && this.deps.fixtureEdits?.claim({
+        operationId: turn.operationId, turnId: turn.turnId, workspaceId: turn.workspaceId, path: event.path,
+      }) === true;
+    } catch {
+      claimed = false;
+    }
+    let outcome: "written" | "refused";
+    try {
+      outcome = await this.deps.port.writeFixtureFile({
+        nativeWorkspaceId: turn.nativeWorkspaceId, providerRequestId: event.providerRequestId,
+        authorize: () => claimed && allowed(),
+      });
+    } catch {
+      // The write may have started: the claim stays, and nothing ever retries it.
+      return;
+    }
+    if (claimed) this.deps.fixtureEdits?.settle(turn.operationId, outcome);
   }
 
   /**
@@ -623,22 +722,95 @@ export class HostAdapter {
     return counts;
   }
 
-  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"]): Promise<HostResult> {
+  /**
+   * Every workspace this controller may read, with each engine view. Verifying
+   * a repository runs synchronous Git probes, so collection verifies each
+   * repository once, not once per workspace; grants and bindings are still
+   * read for every row. Callers check each row again at delivery.
+   */
+  private async collectWorkspaces(
+    session: RemotePrincipal, withChats: boolean,
+  ): Promise<Array<{ workspaceId: string; target: RemoteResolvedTarget; view: HostWorkspaceView; chats: HostChatView[] }>> {
+    const collected: Array<{ workspaceId: string; target: RemoteResolvedTarget; view: HostWorkspaceView; chats: HostChatView[] }> = [];
+    const collecting = this.approvalOnce();
+    for (const binding of this.deps.bindings.list(this.deps.hostId, this.deps.profileId)) {
+      const target = workspaceTarget(binding);
+      if (!this.recheck(session, "read", target, binding.workspaceId, collecting).ok) continue;
+      const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
+      if (!view) continue;
+      const chats = withChats ? await this.deps.port.listChats(binding.nativeWorkspaceId) : [];
+      collected.push({ workspaceId: binding.workspaceId, target, view, chats });
+    }
+    return collected;
+  }
+
+  /**
+   * The first half of a snapshot: everything that needs the engine. The
+   * returned `capture` is synchronous and reads only what the host holds
+   * (grants, bindings, prompts, the host.db transcript), so the transport can
+   * take the stream cursor in the same step: an event is either reflected in
+   * the snapshot or arrives after its cursor, never both and never neither.
+   */
+  async prepareSnapshot(session: RemotePrincipal): Promise<{ ok: false; reason: HostRefusal } | { ok: true; capture: () => HostResult }> {
+    if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return { ok: false, reason: "wrong-host" };
+    const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+    if (!standing.ok) return { ok: false, reason: standing.reason };
+    let collected: Awaited<ReturnType<HostAdapter["collectWorkspaces"]>>;
+    try {
+      collected = await this.collectWorkspaces(session, true);
+    } catch {
+      return { ok: false, reason: "failed" };
+    }
+    return {
+      ok: true,
+      capture: () => {
+        const now = this.now();
+        const still = remoteGrantStanding(this.deps.grant(session.controllerId), session, now);
+        if (!still.ok) return refuse(still.reason);
+        const approved = this.approvalOnce();
+        const rows = collected.filter(row => this.recheck(session, "read", row.target, row.workspaceId, approved).ok);
+        const transcripts: Array<{ workspaceId: string; chatId: string } & HostTranscriptWindow> = [];
+        let bytes = 0;
+        let transcriptsTruncated = false;
+        for (const row of rows) for (const chat of row.chats) {
+          const window = this.deps.transcript?.window({
+            workspaceId: row.workspaceId, bindingGeneration: row.target.kind === "workspace" ? row.target.bindingGeneration : 0,
+            chatId: chat.chatId, limit: SNAPSHOT_TRANSCRIPT_ENTRIES,
+          });
+          if (!window?.entries.length) continue;
+          const size = window.entries.reduce((sum, entry) => sum + (entry.kind === "text" ? Buffer.byteLength(entry.text, "utf8") : 16), 0);
+          if (bytes + size > SNAPSHOT_TRANSCRIPT_BYTES) {
+            transcriptsTruncated = true;
+            continue;
+          }
+          bytes += size;
+          transcripts.push({ workspaceId: row.workspaceId, chatId: chat.chatId, ...window });
+        }
+        const requests = [...this.pending.values()]
+          .filter(pending => this.promptOffered(session, pending, approved) && pending.expiresAt > now)
+          .sort((a, b) => a.expiresAt - b.expiresAt || a.requestId.localeCompare(b.requestId))
+          .map(pending => ({ ...pending.event }));
+        const last = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+        if (!last.ok) return refuse(last.reason);
+        return {
+          ok: true,
+          result: {
+            workspaces: rows.map(row => ({ ...workspaceResult(row.workspaceId, row.view, row.target.repositoryId), chats: row.chats.map(chatResult) })),
+            requests,
+            transcripts,
+            transcriptsTruncated,
+          },
+        };
+      },
+    };
+  }
+
+  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown): Promise<HostResult> {
     if (operation === "workspace.list") {
       if (destination) return refuse("invalid-request");
       const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
       if (!standing.ok) return refuse(standing.reason);
-      const collected: Array<{ workspaceId: string; target: RemoteResolvedTarget; view: HostWorkspaceView }> = [];
-      // Verifying a repository runs synchronous Git probes, so a list verifies
-      // each repository once while collecting and once more at delivery, not
-      // once per workspace. Grants and bindings are still read for every row.
-      const collecting = this.approvalOnce();
-      for (const binding of this.deps.bindings.list(this.deps.hostId, this.deps.profileId)) {
-        const target = workspaceTarget(binding);
-        if (!this.recheck(session, "read", target, binding.workspaceId, collecting).ok) continue;
-        const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
-        if (view) collected.push({ workspaceId: binding.workspaceId, target, view });
-      }
+      const collected = await this.collectWorkspaces(session, false);
       // Every row is checked again once the last engine call returns: a row
       // collected early whose repository was retired, grant narrowed or binding
       // remapped while later rows loaded is left out.
@@ -647,7 +819,7 @@ export class HostAdapter {
       const delivering = this.approvalOnce();
       const workspaces = collected
         .filter(row => this.recheck(session, "read", row.target, row.workspaceId, delivering).ok)
-        .map(row => workspaceResult(row.workspaceId, row.view));
+        .map(row => workspaceResult(row.workspaceId, row.view, row.target.repositoryId));
       // Delivery verification runs Git too: a grant that lapsed during it
       // refuses the whole list rather than returning the rows checked earlier.
       const delivered = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
@@ -667,7 +839,33 @@ export class HostAdapter {
       const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
-      return view ? { ok: true, result: workspaceResult(binding.workspaceId, view) } : refuse("unknown-workspace");
+      return view ? { ok: true, result: workspaceResult(binding.workspaceId, view, binding.repositoryId) } : refuse("unknown-workspace");
+    }
+    if (operation === "git.diff") {
+      const diff = await this.deps.port.diff(binding.nativeWorkspaceId, HOST_DIFF_LIMITS);
+      const after = this.recheck(session, "read", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      if (!diff) return refuse("unknown-workspace");
+      return {
+        ok: true,
+        result: {
+          files: diff.files.slice(0, HOST_DIFF_LIMITS.maxFiles).map(file => ({ path: file.path, additions: file.additions, deletions: file.deletions })),
+          patch: diff.patch, truncated: diff.truncated,
+        },
+      };
+    }
+    if (operation === "messages.window") {
+      const { chatId, before, limit } = params as z.infer<(typeof READ_PARAMS)["messages.window"]>;
+      if (!this.deps.transcript) return refuse("not-available");
+      // Only a chat that lives in this workspace now; the transcript itself is the host's own record.
+      if (await this.deps.port.chatWorkspace(chatId) !== binding.nativeWorkspaceId) return refuse("invalid-request");
+      const after = this.recheck(session, "read", target, binding.workspaceId);
+      if (!after.ok) return refuse(after.reason);
+      const window = this.deps.transcript.window({
+        workspaceId: binding.workspaceId, bindingGeneration: binding.generation, chatId,
+        ...(before === undefined ? {} : { before }), ...(limit === undefined ? {} : { limit }),
+      });
+      return { ok: true, result: { chatId, ...window } };
     }
     const chats = await this.deps.port.listChats(binding.nativeWorkspaceId);
     const after = this.recheck(session, "read", target, binding.workspaceId);
@@ -770,14 +968,19 @@ export class HostAdapter {
     }
     if (operation === "AGENT_PROMPT") {
       const { chatId, prompt } = params as z.infer<(typeof OPERATION_PARAMS)["AGENT_PROMPT"]>;
+      // Running an agent reads the workspace: Read is required beside Run agent, never implied by it.
+      this.assertAccess(session, "read", target, workspaceId);
       await this.requireChatIn(chatId, native);
       this.assertAccess(session, capability, target, workspaceId);
+      this.assertAccess(session, "read", target, workspaceId);
       const turnId = this.newId();
+      const editAtStart = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, "edit", this.now()).ok;
       // Recorded before the provider starts: a provider may raise its first
       // prompt synchronously, and that prompt belongs to this turn's owner.
       this.turns.set(turnId, {
         turnId, workspaceId, chatId, repositoryId: target.repositoryId, nativeWorkspaceId: native,
         bindingGeneration: target.bindingGeneration, ownerId: session.controllerId, grantEpoch: session.grantEpoch,
+        operationId, editAtStart,
       });
       // Events a provider raises while starting are held until the start
       // succeeds: a failed start publishes nothing, prompts included.
@@ -854,9 +1057,16 @@ export class HostAdapter {
   }
 }
 
-/** Explicit field lists: whatever else the engine returns stays on the host. */
-function workspaceResult(workspaceId: string, view: HostWorkspaceView) {
-  return { workspaceId, branch: view.branch, title: view.title, status: view.status };
+/**
+ * Explicit field lists: whatever else the engine returns stays on the host.
+ * The repository is named by the id the host's owner approved it under,
+ * which is also its display name; never by its folder.
+ */
+function workspaceResult(workspaceId: string, view: HostWorkspaceView, repositoryId: string) {
+  return {
+    workspaceId, branch: view.branch, title: view.title, status: view.status,
+    repository: { repositoryId, name: repositoryId },
+  };
 }
 
 function chatResult(chat: HostChatView) {

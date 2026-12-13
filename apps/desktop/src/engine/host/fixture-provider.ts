@@ -8,12 +8,16 @@
 export type FixtureStep =
   | { kind: "text"; text: string }
   | { kind: "permission"; title: string }
-  | { kind: "question"; prompt: string };
+  | { kind: "question"; prompt: string }
+  /** The one controlled write: a tracked file in the workspace, only after the
+   * turn's last permission was allowed. The host decides whether it happens. */
+  | { kind: "edit"; path: string; content: string };
 
 export type FixtureEvent =
   | { kind: "text"; sessionId: string; turnId: string; text: string }
   | { kind: "permission"; sessionId: string; turnId: string; requestId: string; title: string }
   | { kind: "question"; sessionId: string; turnId: string; requestId: string; prompt: string }
+  | { kind: "edit"; sessionId: string; turnId: string; requestId: string; path: string; content: string }
   | { kind: "done"; sessionId: string; turnId: string; stopReason: "end_turn" | "cancelled" };
 
 export type FixtureAnswer = { decision: "allow" | "deny" } | { text: string };
@@ -25,11 +29,23 @@ export const DEFAULT_FIXTURE_SCRIPT: readonly FixtureStep[] = Object.freeze([
   { kind: "text", text: "Done." },
 ]);
 
+/** The gate 2 proof: the permission names the edit, and an allowed edit writes one tracked fixture file. */
+export const FIXTURE_EDIT_PATH = "README.md";
+export const FIXTURE_EDIT_CONTENT = "Edited by the Zeros fixture agent.\n";
+export const EDIT_FIXTURE_SCRIPT: readonly FixtureStep[] = Object.freeze([
+  { kind: "text", text: "Looking at the workspace." },
+  { kind: "permission", title: `Edit ${FIXTURE_EDIT_PATH}` },
+  { kind: "edit", path: FIXTURE_EDIT_PATH, content: FIXTURE_EDIT_CONTENT },
+  { kind: "text", text: "Done." },
+]);
+
 type Turn = {
   sessionId: string;
   turnId: string;
   step: number;
-  waiting?: { requestId: string; kind: "permission" | "question" };
+  waiting?: { requestId: string; kind: "permission" | "question" | "edit" };
+  /** The last permission's decision; an edit step runs only after an allow. */
+  allowed: boolean;
   finished: boolean;
 };
 
@@ -55,7 +71,7 @@ export class FixtureProvider {
     const running = this.turns.get(input.sessionId);
     if (running && !running.finished) throw new FixtureProviderError("A turn is already running in this session.");
     this.invocations += 1;
-    const turn: Turn = { sessionId: input.sessionId, turnId: input.turnId, step: 0, finished: false };
+    const turn: Turn = { sessionId: input.sessionId, turnId: input.turnId, step: 0, allowed: false, finished: false };
     this.turns.set(input.sessionId, turn);
     this.advance(turn);
   }
@@ -65,10 +81,28 @@ export class FixtureProvider {
       if (turn.finished || turn.waiting?.requestId !== requestId) continue;
       if (turn.waiting.kind !== kind || ("decision" in answer) !== (kind === "permission")) return false;
       turn.waiting = undefined;
+      if ("decision" in answer) turn.allowed = answer.decision === "allow";
       this.received.push({ turnId: turn.turnId, kind, answer });
       this.emit({
         kind: "text", sessionId: turn.sessionId, turnId: turn.turnId,
         text: "decision" in answer ? `Permission ${answer.decision === "allow" ? "allowed" : "denied"}.` : `Answer: ${answer.text}`,
+      });
+      turn.step += 1;
+      this.advance(turn);
+      return true;
+    }
+    return false;
+  }
+
+  /** The host finished (or refused) the edit the turn asked for. */
+  completeEdit(requestId: string, outcome: "written" | "refused"): boolean {
+    for (const turn of this.turns.values()) {
+      if (turn.finished || turn.waiting?.requestId !== requestId || turn.waiting.kind !== "edit") continue;
+      turn.waiting = undefined;
+      const step = this.script[turn.step] as Extract<FixtureStep, { kind: "edit" }>;
+      this.emit({
+        kind: "text", sessionId: turn.sessionId, turnId: turn.turnId,
+        text: outcome === "written" ? `Edited ${step.path}.` : `The host did not allow editing ${step.path}.`,
       });
       turn.step += 1;
       this.advance(turn);
@@ -100,9 +134,18 @@ export class FixtureProvider {
         turn.step += 1;
         continue;
       }
+      if (step.kind === "edit" && !turn.allowed) {
+        this.emit({ kind: "text", sessionId: turn.sessionId, turnId: turn.turnId, text: `Skipped editing ${step.path}.` });
+        turn.step += 1;
+        continue;
+      }
       this.requests += 1;
       const requestId = `fixture-request-${this.requests}`;
       turn.waiting = { requestId, kind: step.kind };
+      if (step.kind === "edit") {
+        this.emit({ kind: "edit", sessionId: turn.sessionId, turnId: turn.turnId, requestId, path: step.path, content: step.content });
+        return;
+      }
       this.emit(step.kind === "permission"
         ? { kind: "permission", sessionId: turn.sessionId, turnId: turn.turnId, requestId, title: step.title }
         : { kind: "question", sessionId: turn.sessionId, turnId: turn.turnId, requestId, prompt: step.prompt });

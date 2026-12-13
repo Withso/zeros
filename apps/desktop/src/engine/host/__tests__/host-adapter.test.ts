@@ -15,10 +15,11 @@ import {
 import type Database from "better-sqlite3";
 import {
   HostAdapter, HOST_IMPLEMENTED_OPERATIONS,
-  type HostAnswerResponse, type HostEnginePort, type HostChatView, type RemoteHostEvent,
+  type HostAnswerResponse, type HostDiffView, type HostEnginePort, type HostChatView, type RemoteHostEvent,
 } from "../adapter";
 import { HostWorkspaceBindings } from "../bindings";
-import { FixtureProvider } from "../fixture-provider";
+import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureStep } from "../fixture-provider";
+import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
 
@@ -53,14 +54,32 @@ class FakePort implements HostEnginePort {
   raisedDuringFailedStart = 0;
   private allocated = 0;
   private created = 0;
-  constructor(onEvent: (event: Parameters<HostAdapter["onAgentEvent"]>[0]) => void) {
+  constructor(onEvent: (event: Parameters<HostAdapter["onAgentEvent"]>[0]) => void, script?: readonly FixtureStep[]) {
     this.provider = new FixtureProvider(event => {
       if (event.kind === "permission" || event.kind === "question") this.raised += 1;
       if (event.kind === "text") onEvent({ kind: "text", turnId: event.turnId, text: event.text });
       else if (event.kind === "done") onEvent({ kind: "done", turnId: event.turnId, stopReason: event.stopReason });
       else if (event.kind === "permission") onEvent({ kind: "permission", turnId: event.turnId, providerRequestId: event.requestId, title: event.title });
+      else if (event.kind === "edit") onEvent({ kind: "edit", turnId: event.turnId, providerRequestId: event.requestId, path: event.path });
       else onEvent({ kind: "question", turnId: event.turnId, providerRequestId: event.requestId, prompt: event.prompt });
-    });
+    }, script);
+  }
+  /** What a diff read returns, and every write the fixture edit made or refused. */
+  diffView: HostDiffView = { files: [], patch: "", truncated: false };
+  writes: Array<{ providerRequestId: string; outcome: "written" | "refused" }> = [];
+  /** Called between the port's own checks and the write, as a slow containment proof would be. */
+  beforeAuthorize: () => void | Promise<void> = () => undefined;
+  async diff(native: string) {
+    await this.step("diff");
+    return this.workspaces.has(native) ? this.diffView : null;
+  }
+  async writeFixtureFile(input: { nativeWorkspaceId: string; providerRequestId: string; authorize: () => boolean }) {
+    await this.step("writeFixtureFile");
+    await this.beforeAuthorize();
+    const outcome = this.workspaces.has(input.nativeWorkspaceId) && input.authorize() ? "written" as const : "refused" as const;
+    this.writes.push({ providerRequestId: input.providerRequestId, outcome });
+    this.provider.completeEdit(input.providerRequestId, outcome);
+    return outcome;
   }
   private async step(name: string) {
     this.calls.push(name);
@@ -150,6 +169,7 @@ afterEach(() => {
 function setup(
   grants: Record<string, RemoteGrant | undefined> = { [ME]: grantFor(ME, { web: ALL }) },
   reuse?: { dir: string; port: FakePort; sink: { adapter?: HostAdapter } },
+  script?: readonly FixtureStep[],
 ) {
   const dir = reuse?.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-adapter-"));
   if (!reuse) dirs.push(dir);
@@ -160,13 +180,15 @@ function setup(
   const bindings = new HostWorkspaceBindings(db, () => NOW);
   const events: Array<{ scope: RemoteEventScope; event: RemoteHostEvent }> = [];
   const sink: { adapter?: HostAdapter } = reuse?.sink ?? {};
-  const port = reuse?.port ?? new FakePort(event => sink.adapter?.onAgentEvent(event));
+  const port = reuse?.port ?? new FakePort(event => sink.adapter?.onAgentEvent(event), script);
+  const transcript = new HostTranscript(db, () => NOW);
+  const edits = new HostFixtureEdits(db, () => NOW);
   const adapter = sink.adapter = new HostAdapter({
     hostId: HOST, profileId: PROFILE, ledger, bindings, port,
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
-    digest: sha256, now: () => NOW,
+    digest: sha256, now: () => NOW, transcript, fixtureEdits: edits,
   });
-  return { adapter, port, bindings, ledger, events, grants, db, dir, sink };
+  return { adapter, port, bindings, ledger, events, grants, db, dir, sink, transcript, edits };
 }
 
 let ops = 100;
@@ -197,7 +219,8 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "chats.list", "chats.upsert", "workspace.create", "workspace.get", "workspace.list",
+      "AGENT_CANCEL", "AGENT_PROMPT", "chats.list", "chats.upsert", "git.diff", "messages.window",
+      "workspace.create", "workspace.get", "workspace.list",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS) expect(Object.hasOwn(REMOTE_OPERATIONS, name)).toBe(true);
     const host = setup();
@@ -316,7 +339,9 @@ describe("host adapter", () => {
     const apiChat = await createChat(host, api);
     host.port.calls = [];
     const listed = await host.adapter.read(other, { principal: other, operation: "workspace.list", params: {} });
-    expect(listed).toEqual({ ok: true, result: { workspaces: [{ workspaceId: web, branch: "task-1", title: null, status: "ready" }] } });
+    expect(listed).toEqual({ ok: true, result: { workspaces: [{
+      workspaceId: web, branch: "task-1", title: null, status: "ready", repository: { repositoryId: "web", name: "web" },
+    }] } });
     expect(host.port.calls).toEqual(["getWorkspace"]);
     expect(await host.adapter.read(other, { principal: other, operation: "workspace.get", destination: ws(api) }))
       .toEqual({ ok: false, reason: "repository-not-granted" });
@@ -991,5 +1016,119 @@ describe("host adapter status", () => {
     host.port.retired.add("web");
     expect(await host.adapter.status(me, create.input, create.params)).toEqual({ ok: false, reason: "repository-unavailable" });
     expect(footprint(host)).toEqual(settled);
+  });
+});
+
+describe("host adapter step 2.2b proof operations", () => {
+  const EDITOR: RemoteGrant["repositories"][string] = ["read", "edit", "create-workspace", "run-agent"];
+
+  async function allow(host: ReturnType<typeof setup>, turnId: string, workspaceId: string, principal = me) {
+    const { requestId, resolverEpoch } = permissionOf(host, turnId);
+    const answered = await host.adapter.answer(principal, {
+      principal, answer: { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch, turnId, kind: "permission" },
+      response: { decision: "allow" },
+    });
+    expect(answered).toEqual({ ok: true, result: { answered: true } });
+    await flush();
+  }
+  const texts = (host: ReturnType<typeof setup>) => host.events.flatMap(entry => entry.event.kind === "text" ? [entry.event.text] : []);
+
+  it("starts an agent only with Read beside Run agent, never implying Read", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ["create-workspace", "run-agent"] }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    host.port.calls = [];
+    const { input, params } = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    expect(await host.adapter.operate(me, input, params)).toEqual({ ok: false, reason: "capability-not-granted" });
+    expect(host.port.calls).not.toContain("startTurn");
+    expect(host.port.provider.invocations).toBe(0);
+  });
+
+  it("writes the one controlled edit only with Edit at turn start and at the write, once, on the turn's receipt", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const started = await host.adapter.operate(me, prompt.input, prompt.params);
+    const turnId = (started as { result: { turnId: string } }).result.turnId;
+    await allow(host, turnId, workspaceId);
+    expect(host.port.writes).toEqual([{ providerRequestId: expect.any(String), outcome: "written" }]);
+    expect(host.edits.get(prompt.input.operationId)).toEqual({ turnId, workspaceId, path: "README.md", state: "written" });
+    expect(texts(host)).toContain("Edited README.md.");
+    // A replay of the operation that started the turn starts nothing and writes nothing again.
+    expect(await host.adapter.operate(me, prompt.input, prompt.params)).toMatchObject({ ok: true, replayed: true });
+    expect(host.port.writes).toHaveLength(1);
+  });
+
+  it("refuses the edit without Edit, when Edit was added after the start, and when it is removed before the write", async () => {
+    const without = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    let workspaceId = await createWorkspace(without);
+    let chatId = await createChat(without, workspaceId);
+    let prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    let turnId = ((await without.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    await allow(without, turnId, workspaceId);
+    expect(without.port.writes).toEqual([{ providerRequestId: expect.any(String), outcome: "refused" }]);
+    expect(without.edits.get(prompt.input.operationId)).toBeUndefined();
+    expect(texts(without)).toContain("The host did not allow editing README.md.");
+
+    // Edit granted only after the turn started (a new grant at the same epoch, as a fake can show it) is not enough.
+    const later = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    workspaceId = await createWorkspace(later);
+    chatId = await createChat(later, workspaceId);
+    prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    turnId = ((await later.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    later.grants[ME] = grantFor(ME, { web: EDITOR });
+    await allow(later, turnId, workspaceId);
+    expect(later.port.writes.map(write => write.outcome)).toEqual(["refused"]);
+
+    // Edit removed between the port's own checks and the write: the recheck immediately before the write refuses it.
+    const removed = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    workspaceId = await createWorkspace(removed);
+    chatId = await createChat(removed, workspaceId);
+    prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    turnId = ((await removed.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    removed.port.beforeAuthorize = () => {
+      removed.grants[ME] = grantFor(ME, { web: ALL });
+    };
+    await allow(removed, turnId, workspaceId);
+    expect(removed.port.writes.map(write => write.outcome)).toEqual(["refused"]);
+    // The claim was taken under Edit and settles as refused: nothing ever retries it.
+    expect(removed.edits.get(prompt.input.operationId)).toMatchObject({ state: "refused" });
+  });
+
+  it("reads a bounded diff and the host-owned transcript only with Read, without native paths, across a restart", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ALL, api: ALL }), [OTHER]: grantFor(OTHER, { api: ["read"] }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    host.port.diffView = { files: [{ path: "README.md", additions: 1, deletions: 1 }], patch: "diff --git a/README.md b/README.md\n", truncated: false };
+    const diffRead = (principal: RemotePrincipal) => host.adapter.read(principal, { principal, operation: "git.diff", destination: ws(workspaceId), params: {} });
+    expect(await diffRead(me)).toEqual({ ok: true, result: host.port.diffView });
+    expect(await diffRead(other)).toEqual({ ok: false, reason: "repository-not-granted" });
+    expect(await host.adapter.read(me, { principal: me, operation: "git.diff", destination: ws(workspaceId), params: { path: "/etc" } }))
+      .toEqual({ ok: false, reason: "invalid-params" });
+
+    const turnId = await startTurn(host, workspaceId, chatId);
+    await allow(host, turnId, workspaceId);
+    const window = (principal: RemotePrincipal, params: Record<string, unknown>) =>
+      host.adapter.read(principal, { principal, operation: "messages.window", destination: ws(workspaceId), params: { chatId, ...params } });
+    const all = await window(me, {});
+    expect(all).toMatchObject({ ok: true, result: { chatId, hasOlder: false } });
+    const entries = (all as { result: { entries: Array<{ seq: number; kind: string; text?: string }> } }).result.entries;
+    expect(entries.map(entry => entry.seq)).toEqual(entries.map((_, index) => index + 1));
+    expect(entries[0]).toMatchObject({ kind: "text", text: "Looking at the workspace.", turnId });
+    expect(await window(me, { limit: 1, before: 3 })).toMatchObject({ ok: true, result: { entries: [{ seq: 2 }], hasOlder: true } });
+    expect(await window(other, {})).toEqual({ ok: false, reason: "repository-not-granted" });
+    expect(await window(me, { limit: 500 })).toEqual({ ok: false, reason: "invalid-params" });
+    // A chat of another workspace is not readable through this one.
+    const api = await createWorkspace(host, "api");
+    const apiChat = await createChat(host, api);
+    expect(await host.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId: apiChat } }))
+      .toEqual({ ok: false, reason: "invalid-request" });
+    expect(JSON.stringify(all)).not.toMatch(NATIVE_OR_PATH);
+
+    // The transcript is the host's own record: a restarted adapter reads it back.
+    const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
+    expect(await restarted.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId } }))
+      .toEqual(all);
   });
 });

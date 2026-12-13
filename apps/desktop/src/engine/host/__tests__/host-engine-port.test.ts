@@ -50,6 +50,7 @@ import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-en
 import { createWorkspace, HOST_OPERATION_META_KEY } from "../../git/worktree";
 import { opSettingsWrite } from "../../settings/ops";
 import { RealHostEnginePort, HostEnginePortError } from "../engine-port";
+import { FIXTURE_EDIT_CONTENT } from "../fixture-provider";
 
 /** What the adapter does for a create: reserve a native id, then create exactly it. */
 function createVia(port: RealHostEnginePort, repositoryId: string, extra: { agentId?: string; baseBranch?: string } = {}) {
@@ -420,6 +421,106 @@ describe("real engine port", () => {
     deleteChat("race");
     expect(await port.upsertChatIfOwnedOrAbsent(one, { chatId: "race" })).toEqual({ status: "tombstoned" });
     expect(getChat("race")).toBeNull();
+  });
+});
+
+describe("real engine port: the controlled fixture edit and the bounded diff", () => {
+  type Event = { kind: string; turnId?: string; providerRequestId?: string; text?: string };
+
+  async function setupEdit() {
+    const w = world();
+    w.repositories.approve("a", w.repo);
+    const events: Event[] = [];
+    const port = new RealHostEnginePort(w.repositories, event => events.push(event as Event));
+    const native = (await createVia(port, "a")).nativeWorkspaceId;
+    const checkout = getWorkspaceById(native)!.path;
+    await port.upsertChatIfOwnedOrAbsent(native, { chatId: "chat-1" });
+    let turns = 0;
+    /** Runs a turn up to its edit request, with the permission allowed. */
+    const editRequest = async () => {
+      const turnId = `t${++turns}`;
+      await port.startTurn({ nativeWorkspaceId: native, chatId: "chat-1", turnId, prompt: "edit it" });
+      const permission = events.find(event => event.kind === "permission" && event.turnId === turnId)!;
+      expect(await port.answer({ providerRequestId: permission.providerRequestId!, kind: "permission", response: { decision: "allow" } })).toBe(true);
+      const edit = events.find(event => event.kind === "edit" && event.turnId === turnId);
+      expect(edit).toMatchObject({ providerRequestId: expect.any(String) });
+      return { turnId, providerRequestId: edit!.providerRequestId! };
+    };
+    const write = async (authorize = () => true) => {
+      const { turnId, providerRequestId } = await editRequest();
+      const outcome = await port.writeFixtureFile({ nativeWorkspaceId: native, providerRequestId, authorize });
+      // The provider always hears the outcome and finishes the turn.
+      expect(events.some(event => event.kind === "done" && event.turnId === turnId)).toBe(true);
+      return outcome;
+    };
+    return { w, port, native, checkout, readme: path.join(checkout, "README.md"), events, write, editRequest };
+  }
+
+  it("writes the tracked fixture file only when authorized immediately before the write", async () => {
+    const e = await setupEdit();
+    const original = fs.readFileSync(e.readme, "utf8");
+    let asked = 0;
+    expect(await e.write(() => { asked += 1; return false; })).toBe("refused");
+    expect(asked).toBe(1);
+    expect(fs.readFileSync(e.readme, "utf8")).toBe(original);
+    expect(await e.write()).toBe("written");
+    expect(fs.readFileSync(e.readme, "utf8")).toBe(FIXTURE_EDIT_CONTENT);
+    expect(e.events.filter(event => event.kind === "text").map(event => event.text)).toEqual(expect.arrayContaining([
+      "The host did not allow editing README.md.", "Edited README.md.",
+    ]));
+    // A request the provider never made, or one already decided, writes nothing.
+    expect(await e.port.writeFixtureFile({ nativeWorkspaceId: e.native, providerRequestId: "fixture-request-999", authorize: () => true })).toBe("refused");
+  });
+
+  it("refuses a link, a second name, a FIFO, a missing file or another workspace, without blocking or touching the target", async () => {
+    const e = await setupEdit();
+    const outside = path.join(e.w.t, "outside.txt");
+    fs.writeFileSync(outside, "outside\n");
+    const swap = (make: () => void) => {
+      fs.rmSync(e.readme, { force: true });
+      make();
+    };
+    swap(() => fs.symlinkSync(outside, e.readme));
+    expect(await e.write()).toBe("refused");
+    expect(fs.readFileSync(outside, "utf8")).toBe("outside\n");
+    swap(() => fs.linkSync(outside, e.readme));
+    expect(await e.write()).toBe("refused");
+    expect(fs.readFileSync(outside, "utf8")).toBe("outside\n");
+    swap(() => execFileSync("mkfifo", [e.readme]));
+    expect(await e.write()).toBe("refused");
+    swap(() => undefined);
+    expect(await e.write()).toBe("refused");
+    expect(fs.existsSync(e.readme)).toBe(false);
+
+    fs.writeFileSync(e.readme, "one\n");
+    const other = (await createVia(e.port, "a")).nativeWorkspaceId;
+    const { providerRequestId } = await e.editRequest();
+    expect(await e.port.writeFixtureFile({ nativeWorkspaceId: other, providerRequestId, authorize: () => true })).toBe("refused");
+    expect(fs.readFileSync(e.readme, "utf8")).toBe("one\n");
+    expect(fs.readFileSync(path.join(getWorkspaceById(other)!.path, "README.md"), "utf8")).toBe("one\n");
+  });
+
+  it("reads a diff against HEAD with relative paths only, bounded in files and bytes", async () => {
+    const e = await setupEdit();
+    expect(await e.port.diff(e.native, { maxBytes: 64 * 1024, maxFiles: 10 })).toEqual({ files: [], patch: "", truncated: false });
+    expect(await e.write()).toBe("written");
+    fs.writeFileSync(path.join(e.checkout, ".gitignore"), ".env\nnode_modules\n");
+    const full = await e.port.diff(e.native, { maxBytes: 64 * 1024, maxFiles: 10 });
+    expect(full!.files).toEqual([
+      { path: ".gitignore", additions: 1, deletions: 0 },
+      { path: "README.md", additions: 1, deletions: 1 },
+    ]);
+    expect(full!.patch).toContain("diff --git a/README.md b/README.md");
+    expect(full!.truncated).toBe(false);
+    expect(JSON.stringify(full)).not.toContain(e.checkout);
+    expect(JSON.stringify(full)).not.toContain(e.w.t);
+
+    const bounded = await e.port.diff(e.native, { maxBytes: 40, maxFiles: 1 });
+    expect(bounded!.files).toEqual([{ path: ".gitignore", additions: 1, deletions: 0 }]);
+    expect(bounded!.truncated).toBe(true);
+    expect(Buffer.byteLength(bounded!.patch)).toBeLessThanOrEqual(40);
+    expect(bounded!.patch).not.toContain("README.md");
+    expect(await e.port.diff("ws_000000-missing", { maxBytes: 40, maxFiles: 1 })).toBeNull();
   });
 });
 

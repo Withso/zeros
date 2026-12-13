@@ -6,6 +6,7 @@ import { HostAdapter, type HostAgentEvent, type HostEnginePort } from "./adapter
 import { createHostAdmin, type HostAdmin } from "./admin";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
+import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
 import { HostPairings } from "./pairing";
 import { RealHostEnginePort } from "./engine-port";
@@ -258,6 +259,8 @@ export function composeHostServices(
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
+    transcript: new HostTranscript(db, now),
+    fixtureEdits: new HostFixtureEdits(db, now),
   });
   const transport = sink.transport = new RemoteHostTransport({
     hostId: options.hostId, profileId: options.profileId, bootId: profile.bootId,

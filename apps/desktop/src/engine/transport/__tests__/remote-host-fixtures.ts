@@ -20,6 +20,7 @@ import {
   HostAdapter,
   type HostAgentEvent, type HostAnswerResponse, type HostChatView, type HostEnginePort, type RemoteHostEvent,
 } from "../../host/adapter";
+import { HostTranscript } from "../../host/transcript";
 import { HostWorkspaceBindings } from "../../host/bindings";
 import { controllerAuthority, HostControllers } from "../../host/controllers";
 import { openHostStateDb } from "../../host/host-db";
@@ -55,6 +56,7 @@ export class ScriptedPort implements HostEnginePort {
     return `ws_${(0xabc000 + this.allocated).toString(16)}-task-${this.allocated}`;
   }
   async createWorkspace(input: { nativeWorkspaceId: string; repositoryId: string }) {
+    if (this.holdCreate) await this.holdCreate;
     this.workspaces.set(input.nativeWorkspaceId, { repositoryId: input.repositoryId });
     return { nativeWorkspaceId: input.nativeWorkspaceId };
   }
@@ -83,6 +85,7 @@ export class ScriptedPort implements HostEnginePort {
   }
   async startTurn(input: { chatId: string; turnId: string }) {
     this.starts += 1;
+    if (this.holdStart) await this.holdStart;
     this.turns.set(input.turnId, { chatId: input.chatId, running: true });
   }
   async cancelTurn(input: { turnId: string }) {
@@ -98,6 +101,16 @@ export class ScriptedPort implements HostEnginePort {
     this.open.delete(input.providerRequestId);
     this.answers.push({ providerRequestId: input.providerRequestId, response: input.response });
     return true;
+  }
+
+  /** A create or a turn start waits for these while set, for tests of lost acknowledgements. */
+  holdCreate: Promise<void> | null = null;
+  holdStart: Promise<void> | null = null;
+  async diff(native: string) {
+    return this.workspaces.has(native) ? { files: [], patch: "", truncated: false } : null;
+  }
+  async writeFixtureFile(input: { nativeWorkspaceId: string; authorize: () => boolean }) {
+    return this.workspaces.has(input.nativeWorkspaceId) && input.authorize() ? "written" as const : "refused" as const;
   }
 
   text(turnId: string, text: string) {
@@ -244,6 +257,7 @@ export async function startHarness(
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
+    transcript: new HostTranscript(db, now),
   });
   port.emit = event => adapter.onAgentEvent(event);
   const transport = sink.transport = new RemoteHostTransport({

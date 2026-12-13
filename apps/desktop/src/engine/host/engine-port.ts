@@ -1,5 +1,6 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, realpathSync, writeSync } from "node:fs";
 import path from "node:path";
+import { runGitRead } from "../git/git-exec";
 import { getChat, listChatsForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
@@ -7,9 +8,9 @@ import { createWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout 
 import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta } from "../git/state";
 import type {
   HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
-  HostEnginePort, HostWorkspaceView,
+  HostDiffView, HostEnginePort, HostWorkspaceView,
 } from "./adapter";
-import { FixtureProvider, type FixtureEvent } from "./fixture-provider";
+import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureEvent } from "./fixture-provider";
 import type { HostRepositories } from "./repositories";
 
 export class HostEnginePortError extends Error {
@@ -33,6 +34,8 @@ const chatView = (row: ChatRow): HostChatView => ({
  */
 export class RealHostEnginePort implements HostEnginePort {
   readonly provider: FixtureProvider;
+  /** Edits the provider asked for and the host has not decided yet, by provider request id. */
+  private readonly edits = new Map<string, { chatId: string; path: string; content: string }>();
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -44,8 +47,11 @@ export class RealHostEnginePort implements HostEnginePort {
       else if (event.kind === "done") emit({ kind: "done", turnId: event.turnId, stopReason: event.stopReason });
       else if (event.kind === "permission")
         emit({ kind: "permission", turnId: event.turnId, providerRequestId: event.requestId, title: event.title });
-      else emit({ kind: "question", turnId: event.turnId, providerRequestId: event.requestId, prompt: event.prompt });
-    });
+      else if (event.kind === "edit") {
+        this.edits.set(event.requestId, { chatId: event.sessionId, path: event.path, content: event.content });
+        emit({ kind: "edit", turnId: event.turnId, providerRequestId: event.requestId, path: event.path });
+      } else emit({ kind: "question", turnId: event.turnId, providerRequestId: event.requestId, prompt: event.prompt });
+    }, EDIT_FIXTURE_SCRIPT);
   }
 
   /** An id no engine workspace or create journal holds now, so a workspace
@@ -194,6 +200,112 @@ export class RealHostEnginePort implements HostEnginePort {
   async answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean> {
     return this.provider.answer(input.providerRequestId, input.kind, input.response);
   }
+
+  /**
+   * Uncommitted changes against HEAD, offline and without external diff or
+   * text conversion. File names come from Git, relative to the checkout; the
+   * patch stops at a line boundary under the byte cap.
+   */
+  async diff(nativeWorkspaceId: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView | null> {
+    const ws = getWorkspaceById(nativeWorkspaceId);
+    if (!ws) return null;
+    assertHostWorkspacePath(ws.path);
+    const base = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+    const { stdout: numstat } = await runGitRead(ws.path, [...base, "--numstat", "-z", "HEAD", "--"], { maxBufferBytes: 4 * 1024 * 1024 });
+    const entries = numstat.split("\0").filter(Boolean).map(line => {
+      const [added, deleted, ...rest] = line.split("\t");
+      const count = (value: string | undefined) => (value === undefined || value === "-" ? null : Number(value));
+      return { path: rest.join("\t"), additions: count(added), deletions: count(deleted) };
+    }).filter(entry => entry.path);
+    const files = entries.slice(0, limits.maxFiles);
+    let truncated = entries.length > files.length;
+    if (!files.length) return { files, patch: "", truncated };
+    let patch = "";
+    try {
+      ({ stdout: patch } = await runGitRead(ws.path, [...base, "HEAD", "--", ...files.map(file => `:(literal)${file.path}`)], {
+        maxBufferBytes: limits.maxBytes * 4 + 64 * 1024,
+      }));
+    } catch {
+      // Larger than the read would ever return: the file list stands alone.
+      return { files, patch: "", truncated: true };
+    }
+    if (Buffer.byteLength(patch, "utf8") > limits.maxBytes) {
+      const cut = Buffer.from(patch, "utf8").subarray(0, limits.maxBytes).toString("utf8");
+      patch = cut.slice(0, cut.lastIndexOf("\n") + 1);
+      truncated = true;
+    }
+    return { files, patch, truncated };
+  }
+
+  async writeFixtureFile(input: { nativeWorkspaceId: string; providerRequestId: string; authorize: () => boolean }): Promise<"written" | "refused"> {
+    const edit = this.edits.get(input.providerRequestId);
+    if (!edit) return "refused";
+    this.edits.delete(input.providerRequestId);
+    let outcome: "written" | "refused" = "refused";
+    try {
+      if ((await this.chatWorkspace(edit.chatId)) === input.nativeWorkspaceId)
+        outcome = await this.containedWrite(input.nativeWorkspaceId, edit.path, edit.content, input.authorize);
+    } finally {
+      this.provider.completeEdit(input.providerRequestId, outcome);
+    }
+    return outcome;
+  }
+
+  /**
+   * Writes one tracked file inside the workspace's checkout. The file is
+   * opened first, without following a link and without blocking, then proven
+   * to be the regular, singly linked file at the contained path (no link
+   * anywhere on the way), and `authorize` is asked immediately before the
+   * bytes go to that same descriptor. Anything unproven writes nothing.
+   */
+  private async containedWrite(nativeWorkspaceId: string, relative: string, content: string, authorize: () => boolean): Promise<"written" | "refused"> {
+    if (!containedRelativePath(relative)) return "refused";
+    const ws = getWorkspaceById(nativeWorkspaceId);
+    if (!ws) return "refused";
+    let root: string;
+    try {
+      assertHostWorkspacePath(ws.path);
+      root = realpathSync(ws.path);
+    } catch {
+      return "refused";
+    }
+    if (root !== path.resolve(ws.path)) return "refused";
+    try {
+      const { stdout } = await runGitRead(root, ["-c", "core.quotePath=false", "ls-files", "-z", "--error-unmatch", "--", `:(literal)${relative}`]);
+      if (stdout !== `${relative}\0`) return "refused";
+    } catch {
+      return "refused";
+    }
+    const full = path.join(root, relative);
+    let fd: number;
+    try {
+      fd = openSync(full, fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    } catch {
+      return "refused";
+    }
+    try {
+      const opened = fstatSync(fd);
+      if (!opened.isFile() || opened.nlink !== 1) return "refused";
+      if (realpathSync(full) !== full) return "refused";
+      const there = lstatSync(full);
+      if (there.dev !== opened.dev || there.ino !== opened.ino) return "refused";
+      if (!authorize()) return "refused";
+      const bytes = Buffer.from(content, "utf8");
+      ftruncateSync(fd, 0);
+      for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset, bytes.length - offset, offset);
+      fsyncSync(fd);
+      return "written";
+    } finally {
+      closeSync(fd);
+    }
+  }
+}
+
+/** One path below the checkout's root: no absolute path, no `..`, no NUL, no `.git`. */
+function containedRelativePath(value: string): boolean {
+  if (!value || value.length > 4096 || value.includes("\0") || path.isAbsolute(value) || value.includes("\\")) return false;
+  const segments = value.split("/");
+  return segments.every(segment => segment !== "" && segment !== "." && segment !== ".." && segment.toLowerCase() !== ".git");
 }
 
 function sameOperation(marker: string | null, reservation: HostCreationReservation): boolean {
