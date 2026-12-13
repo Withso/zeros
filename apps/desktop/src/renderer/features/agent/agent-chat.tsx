@@ -302,7 +302,11 @@ import type { LocalQueuedPrompt } from "./local-prompt-admission";
 import { useStickyBottom } from "./use-sticky-bottom";
 import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavigation } from "../../shared/lib/navigation-shortcuts";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
-import { listenForStopTurnShortcut, STOP_TURN_ARIA_KEYSHORTCUTS } from "./stop-turn-shortcut";
+import {
+  listenForStopTurnShortcut,
+  STOP_TURN_ARIA_KEYSHORTCUTS,
+  STOP_TURN_SHORTCUT,
+} from "./stop-turn-shortcut";
 import {
   groupMessagesIntoTurns,
   isProviderTurnTail,
@@ -5682,15 +5686,17 @@ function AgentChatBody({
                         </Button>
                       )}
                       {composerSubmit.stop && (
-                        <IconButton
-                          type="button"
-                          size="compact"
-                          label="Stop agent"
-                          aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}
-                          onClick={() => void session.cancel()}
-                        >
-                          <Square className="size-3" />
-                        </IconButton>
+                        <Tooltip label="Stop" shortcut={STOP_TURN_SHORTCUT}>
+                          <IconButton
+                            type="button"
+                            size="compact"
+                            label="Stop agent"
+                            aria-keyshortcuts={STOP_TURN_ARIA_KEYSHORTCUTS}
+                            onClick={() => void session.cancel()}
+                          >
+                            <Square className="size-3" />
+                          </IconButton>
+                        </Tooltip>
                       )}
                       <Tooltip label={composerSendLabel} shortcut={composerSendShortcut && "↵"}>
                         <PromptInputSubmit
