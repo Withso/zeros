@@ -312,6 +312,31 @@ export class HostIdentityMismatchError extends Error {
   }
 }
 
+/** Records from before identities were recorded name more than one host or profile, so none can be chosen. */
+export class HostIdentityAmbiguousError extends Error {
+  readonly code = "HOST_IDENTITY_AMBIGUOUS";
+  constructor() {
+    super("This host profile's grants, receipts or bindings name more than one host or profile id, so its identity cannot be recovered. Restore the profile's own host.db.");
+  }
+}
+
+/** Every table that names the host and profile a row was written for. */
+const IDENTITY_BEARING_TABLES = ["host_controllers", "remote_receipts", "remote_workspace_bindings", "remote_workspace_reservations"] as const;
+
+/** The one host and profile id pair existing rows were written under, or null when no row names one. */
+function identityFromRecords(db: Database.Database): HostIdentity | null {
+  const present = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(row => row.name));
+  const union = IDENTITY_BEARING_TABLES.filter(table => present.has(table))
+    .map(table => `SELECT host_id, profile_id FROM ${table}`).join(" UNION ");
+  if (!union) return null;
+  const pairs = db.prepare(`SELECT DISTINCT host_id, profile_id FROM (${union})`).all() as Array<{ host_id: string; profile_id: string }>;
+  if (pairs.length === 0) return null;
+  if (pairs.length > 1) throw new HostIdentityAmbiguousError();
+  const [{ host_id: hostId, profile_id: profileId }] = pairs;
+  if (!IDENTITY_UUID.test(hostId) || !IDENTITY_UUID.test(profileId)) throw new HostIdentityAmbiguousError();
+  return { hostId, profileId };
+}
+
 const IDENTITY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Read-only: the identity a host database recorded, or null before the profile first served. */
@@ -324,9 +349,13 @@ export function readHostIdentity(db: Database.Database): HostIdentity | null {
 }
 
 /**
- * The profile's host and profile ids: read when recorded, otherwise recorded
- * now, from `seed` or fresh. A seed that differs from what is recorded is
- * refused rather than adopted.
+ * The profile's host and profile ids: read when recorded. Otherwise they are
+ * recorded now: recovered from the grants, receipts and bindings a profile
+ * served before identities were recorded (a database from before schema 4),
+ * so those rows keep authenticating and replaying; from `seed` or fresh only
+ * when no row names an identity. Rows naming more than one identity, or a
+ * seed that differs from what is recorded or recovered, are refused rather
+ * than adopted.
  */
 export function ensureHostIdentity(db: Database.Database, seed?: Partial<HostIdentity>, now: () => number = Date.now): HostIdentity {
   for (const value of [seed?.hostId, seed?.profileId])
@@ -334,7 +363,7 @@ export function ensureHostIdentity(db: Database.Database, seed?: Partial<HostIde
   const identity = withImmediate(db, () => {
     const recorded = readHostIdentity(db);
     if (recorded) return recorded;
-    const fresh = { hostId: seed?.hostId ?? randomUUID(), profileId: seed?.profileId ?? randomUUID() };
+    const fresh = identityFromRecords(db) ?? { hostId: seed?.hostId ?? randomUUID(), profileId: seed?.profileId ?? randomUUID() };
     db.prepare("INSERT INTO host_identity (singleton, host_id, profile_id, created_at) VALUES (1, ?, ?, ?)")
       .run(fresh.hostId, fresh.profileId, now());
     return fresh;

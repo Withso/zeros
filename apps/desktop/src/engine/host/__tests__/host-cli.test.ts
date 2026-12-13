@@ -10,11 +10,15 @@ import { setHostGitEnvironment } from "../../git/host-git-environment";
 import { callHostAdmin, HostAdminChannel, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
 import { HOST_CLI_EXIT, parseHostArgs, runHostCli } from "../cli";
 import { HostControllers } from "../controllers";
-import { ensureHostIdentity, HostIdentityMismatchError, readHostIdentity } from "../host-db";
+import { ensureHostIdentity, HostIdentityAmbiguousError, HostIdentityMismatchError, readHostIdentity } from "../host-db";
 import { hostProfileEnv, hostProfileLayout } from "../profile";
 import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
 import { Client, FULL } from "../../transport/__tests__/remote-host-fixtures";
+import { cleanUpHostProcesses, connectController, createRequest, provisioned } from "./host-process-fixtures";
+import { openSqlite } from "../../db/sqlite";
+import { hostStateDbFile } from "../profile";
+import { randomUUID } from "node:crypto";
 
 const ENV_NAMES = [...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR"];
 const savedEnv = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]]));
@@ -24,6 +28,7 @@ const running: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
   vi.restoreAllMocks();
   for (const stop of running.splice(0)) await stop();
+  await cleanUpHostProcesses();
   setHostGitEnvironment(null);
   for (const [name, value] of Object.entries(savedEnv)) {
     if (value === undefined) delete process.env[name];
@@ -335,6 +340,74 @@ describe("zeros host start cleanup and status", () => {
     const shown = await cli("status", "--profile", profile);
     expect(shown.out).toContain("1 active, 1 expired, 0 revoked");
     expect(shown.out).toContain(`Listening only on ${host.status.controllerSocket} and ${paths.socketPath}`);
+  });
+});
+
+/** Takes a served profile's host.db back to schema 3, as a host from before identities were recorded left it. */
+function downgradeToVersion3(profile: string): void {
+  const db = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
+  try {
+    db.exec(`
+      DROP TRIGGER host_identity_once; DROP TRIGGER host_identity_fixed; DROP TRIGGER host_identity_kept;
+      DROP TABLE host_identity;
+      DELETE FROM schema_migrations WHERE version = 4;
+    `);
+  } finally {
+    db.close();
+  }
+}
+
+describe("host identity across the schema 4 upgrade", () => {
+  it("keeps a populated schema 3 profile's ids, so its grants still authenticate and its receipts replay", async () => {
+    const { profile, identity, issued } = provisioned();
+    const first = await startHost(profile);
+    const A = await connectController(first.status.controllerSocket!, identity, issued);
+    const create = createRequest(A.principal, randomUUID());
+    const created = await A.client.call("operate", create);
+    expect(created).toMatchObject({ ok: true });
+    await A.client.close();
+    await first.end();
+    downgradeToVersion3(profile);
+
+    const second = await startHost(profile);
+    expect({ hostId: second.status.hostId, profileId: second.status.profileId }).toEqual(identity);
+    const again = await connectController(second.status.controllerSocket!, identity, issued);
+    expect(await again.client.call("operate", create)).toEqual({ ...created, replayed: true });
+    await again.client.close();
+    await second.end();
+    const db = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
+    try {
+      expect(readHostIdentity(db)).toEqual(identity);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("refuses to start a schema 3 profile whose rows name more than one identity", async () => {
+    const profile = tempProfile();
+    const { identity } = provision(profile);
+    const opened = openHostProfile({ root: profile });
+    try {
+      const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
+      const other = { hostId: randomUUID(), profileId: identity.profileId };
+      new HostControllers(opened.hostDb, other, { repositoryActive: id => repositories.isActive(id) }).issue({ repositories: { web: FULL } });
+    } finally {
+      opened.release();
+    }
+    downgradeToVersion3(profile);
+    const err: string[] = [];
+    const code = await runHostCli(["start", "--profile", profile], {
+      io: { out: () => undefined, err: line => err.push(line) }, untilStopped: () => Promise.resolve(),
+    });
+    expect(code).toBe(HOST_CLI_EXIT.failed);
+    expect(err.join("\n")).toMatch(/more than one host or profile id/);
+    const db = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
+    try {
+      expect(() => ensureHostIdentity(db)).toThrow(HostIdentityAmbiguousError);
+      expect(readHostIdentity(db)).toBeNull();
+    } finally {
+      db.close();
+    }
   });
 });
 
