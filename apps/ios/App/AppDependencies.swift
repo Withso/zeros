@@ -144,7 +144,16 @@ final class SessionStore {
         uuid = UUID.init
     }
 
-    func open() async {
+    /// Reads the account's organizations again, as on the no-organization screen after one was made elsewhere.
+    func checkAgain() async {
+        guard scope == nil, identity.value != nil else { return }
+        identity.invalidate()
+        identity = Resource()
+        await open(fresh: true)
+    }
+
+    /// `fresh` reads the server even when sign-in already gave the app this account's organizations.
+    func open(fresh: Bool = false) async {
         let current: ChatCacheKey.Account
         let transport: any ShellTransport
         var bound: CloudMeResponse?
@@ -167,7 +176,8 @@ final class SessionStore {
             account = current
         }
         let request = identity
-        if let bound { request.retain(bound) }
+        // Sign-in's copy only seeds an empty read: a later open must not put it back over a newer server answer.
+        if let bound, !fresh, request.value == nil { request.retain(bound) }
         if request.value == nil {
             await request.load { [transport] in
                 let result = try await transport.identity(for: current)

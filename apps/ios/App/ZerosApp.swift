@@ -61,6 +61,9 @@ private struct SessionRoot: View {
                 } description: {
                     Text("Create one in Zeros on your Mac.")
                 } actions: {
+                    Button("Check again") { Task { await session.checkAgain() } }
+                        .buttonStyle(.glass)
+                        .disabled(session.identity.loading)
                     if let native = session.native {
                         Button("Sign out") { Task { await native.logout(.current) } }.disabled(native.working)
                     }

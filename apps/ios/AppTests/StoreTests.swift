@@ -246,6 +246,23 @@ struct StoreTests {
         #expect(try JSONDecoder().decode(Route.self, from: JSONEncoder().encode(route)) == route)
     }
 
+    @Test func checkAgainFindsAnOrganizationMadeElsewhere() async throws {
+        let fixture = FixtureTransport()
+        let transport = ListTransport { owner, query in try await fixture.workspaces(owner, query: query) }
+        await transport.hideOrganizations(true)
+        let store = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: GRDBChatCache.inMemory(),
+                                 now: Date.init, uuid: UUID.init)
+        await store.open()
+        #expect(store.scope == nil && store.organizations.isEmpty && store.identity.value != nil)
+        // Another open keeps the answer it has: only Check again reads it again.
+        await transport.hideOrganizations(false)
+        await store.open()
+        #expect(store.scope == nil)
+        await store.checkAgain()
+        let scope = try #require(store.scope)
+        #expect(scope.key.organizationID == store.organizations.first?.id)
+    }
+
     @Test func latePageCannotRestoreWorkspaceAfterAccountRoundTrip() async throws {
         let gate = Gate()
         let fixture = FixtureTransport()
@@ -650,8 +667,15 @@ private actor ListTransport: ShellTransport {
         self.list = list
     }
 
+    private var withoutOrganizations = false
+    func hideOrganizations(_ hidden: Bool) { withoutOrganizations = hidden }
+
     func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse {
-        try await FixtureTransport().identity(for: account)
+        let me = try await FixtureTransport().identity(for: account)
+        guard withoutOrganizations else { return me }
+        var fields = try JSONDecoder().decode([String: CloudJSONValue].self, from: JSONEncoder().encode(me))
+        fields["organizations"] = .array([])
+        return try JSONDecoder().decode(CloudMeResponse.self, from: JSONEncoder().encode(fields))
     }
 
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {
