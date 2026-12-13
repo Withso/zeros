@@ -634,6 +634,40 @@ describe("an authorization change being revalidated", () => {
     expect(c.controller.status(HOST).connected).toBe(true);
   });
 
+  it("signs nothing for a challenge held across a revalidation, and sends no catch-up for a held resume answer", async () => {
+    for (const held of ["challenge", "resume"] as const) {
+      const { service, c, sent, hold, carrier, events } = await setup();
+      expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+      if (held === "resume") {
+        // A first admission leaves a cursor, so the next one resumes.
+        expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+        const first = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
+        first.session.close();
+        await until(() => !c.controller.status(HOST).connected, "the first session to end");
+        hold.type = "resume";
+      } else {
+        hold.inbound = "challenge";
+      }
+      const syncs = events().filter(event => event.kind === "sync").length;
+      const signatures = c.keys.signatures;
+      const pendings = sent.filter(frame => frame.type === "pending").length;
+      const attempt = service.connect(OWNER, HOST);
+      await until(() => hold.held, `the held ${held}`);
+      const token = service.suspend()!;
+      hold.inbound = null;
+      hold.type = null;
+      hold.ids.clear();
+      carrier.release();
+      expect(await attempt, held).toEqual({ ok: false, reason: "revalidating" });
+      await settle(20);
+      if (held === "challenge") expect(c.keys.signatures, held).toBe(signatures);
+      expect(sent.filter(frame => frame.type === "pending").length - pendings, held).toBe(0);
+      expect(events().filter(event => event.kind === "sync").length, held).toBe(syncs);
+      service.resume(token);
+      expect(await service.connect(OWNER, HOST), held).toEqual({ ok: true });
+    }
+  });
+
   it("has nothing to suspend while the feature is off", () => {
     const service = new RemoteHostsService({ controller: () => null, authorizer: entitling(A.account), identity: () => A, emit: () => {} });
     expect(service.suspend()).toBeNull();

@@ -455,6 +455,8 @@ export function pairingInstruction(code: string): string {
 }
 
 const FORGOTTEN: RemoteHostStateReading = { state: "not-set-up", cause: "forgotten" };
+/** The owner held this controller back (an entitlement being read again): says nothing about the host. */
+const REVALIDATING: RemoteHostStateReading = { state: "unreachable", cause: "revalidating" };
 
 /** The store replaced its file but could not sync it: what it shows now is the new state. */
 const committed = (error: unknown) => error instanceof PairedHostStoreError && error.committed;
@@ -928,7 +930,7 @@ export class RemoteHostController {
   /** The admission handshake over a carrier run, signing only while `current` holds. */
   private async handshake(
     link: FrameLink, pinned: RemotePinnedHost, signer: RemoteDeviceSigner, controllerId: string,
-    current: () => boolean, context: RemoteHostContext,
+    current: () => boolean, context: RemoteHostContext, mayAct: () => boolean = () => true,
   ): Promise<Admitted> {
     const fail = async (reading?: RemoteHostStateReading): Promise<Admitted> => {
       link.close();
@@ -939,6 +941,8 @@ export class RemoteHostController {
     const challenge = await link.next(frame => frame.type === "challenge", this.timeoutMs);
     if (!current()) return fail(FORGOTTEN);
     if (!challenge) return fail();
+    // The owner may have stopped this controller from acting while the challenge was out: nothing is signed then.
+    if (!mayAct()) return fail(REVALIDATING);
     // Nothing is signed for a host whose identity differs from the pin.
     const signed = signRemoteAdmission(crypto, signer, intro, challenge, pinned, controllerId);
     if (!signed.ok) {
@@ -963,6 +967,7 @@ export class RemoteHostController {
 
   private async admit(hostId: string, options: ConnectOptions, generation: number): Promise<ConnectOutcome> {
     const current = () => generation === this.generationOf(hostId);
+    const mayAct = () => !options.mayDispatch || options.mayDispatch();
     const host = this.deps.store.get(hostId);
     if (!host) return this.settle(hostId, { state: "not-set-up" }, generation);
     const alias = host.ssh.hostKeyAlias;
@@ -982,9 +987,11 @@ export class RemoteHostController {
     let published = false;
     try {
       const pinned: RemotePinnedHost = { hostId: host.hostId, profileId: host.profileId, hostKey: host.hostKey };
-      const admitted = await this.handshake(link, pinned, signer, host.controllerId, current, { paired: true });
-      if (!admitted.ok) return this.settle(hostId, admitted.reading, generation);
+      const admitted = await this.handshake(link, pinned, signer, host.controllerId, current, { paired: true }, mayAct);
+      // Held back by the owner, not by the host: nothing is learned about the host, so no state is recorded.
+      if (!admitted.ok) return admitted.reading === REVALIDATING ? { ok: false, reading: REVALIDATING } : this.settle(hostId, admitted.reading, generation);
       if (!current()) return { ok: false, reading: FORGOTTEN };
+      if (!mayAct()) return { ok: false, reading: REVALIDATING };
       try {
         this.deps.store.seen(hostId, { lastSeen: this.now(), grant: admitted.grant });
       } catch (error) {
@@ -1005,6 +1012,10 @@ export class RemoteHostController {
       if (!current()) {
         session.close();
         return { ok: false, reading: FORGOTTEN };
+      }
+      if (!started.ok && started.reason === "revalidating") {
+        session.close();
+        return { ok: false, reading: REVALIDATING };
       }
       if (!started.ok || session.closed) {
         session.close();
@@ -1404,7 +1415,10 @@ export class RemoteHostSession {
       this.link.close();
       return { ok: false as const, reason };
     };
+    // Each catch-up request is a send like any other: the owner's hold applies to it too.
+    const holding = () => !!this.options.mayDispatch && !this.options.mayDispatch();
     if (previous && this.owned(previous)) {
+      if (holding()) return invalid("revalidating");
       const resumed = await this.call("resume", { bootId: previous.bootId, cursor: previous });
       if (!resumed) return { ok: false, reason: "no-answer" };
       if (resumed.ok) {
@@ -1414,6 +1428,7 @@ export class RemoteHostSession {
         // A replay starts after the saved cursor, so prompts shown before it are read again: the session starts with none.
         // Every event received before the refresh is asked was sent before the host read its pending prompts.
         this.refreshedAt = Math.max(parsed.data.cursor.sequence, this.held.at(-1)?.cursor.sequence ?? -1);
+        if (holding()) return invalid("revalidating");
         const pending = await this.call("pending", {});
         if (!pending) return { ok: false, reason: "no-answer" };
         if (!pending.ok) return { ok: false, reason: pending.reason ?? "refused" };
@@ -1428,6 +1443,7 @@ export class RemoteHostSession {
       }
       if (resumed.reason !== "snapshot-required") return { ok: false, reason: resumed.reason ?? "refused" };
     }
+    if (holding()) return invalid("revalidating");
     const snapshot = await this.call("snapshot", {});
     if (!snapshot) return { ok: false, reason: "no-answer" };
     if (!snapshot.ok) return { ok: false, reason: snapshot.reason ?? "refused" };
