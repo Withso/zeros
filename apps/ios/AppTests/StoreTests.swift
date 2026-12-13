@@ -304,6 +304,81 @@ struct StoreTests {
         #expect(await transport.queries.map(\.archived) == [.exclude, .exclude, .only])
     }
 
+    @Test func aSessionStartedHereOpensBeforeTheServerListsItAndFindsItsSummaryOnceAccepted() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.load()
+        let writable = scope.key.workspace(FixtureTransport.writableID)
+        await scope.workspaces.openWorkspace(writable)
+        let listed = try #require(scope.workspaces.sessions(in: writable)?.value?.chats.count)
+        let chat = try #require(scope.workspaces.startSession(in: writable))
+        #expect(chat.workspace == writable && UUID(uuidString: chat.chatID) != nil && chat.chatID == chat.chatID.lowercased())
+        #expect(scope.authorizes(.chat(chat)) && scope.workspaces.session(chat) == nil)
+        let store = try #require(scope.chats.store(for: chat))
+        store.isVisible = true
+        try await store.sender.send("Start the parity run", options: SendOptions())
+        await store.sender.posting?.value
+        #expect(store.created)
+        await store.summaryLookup?.value
+        #expect(store.metadata?.id == chat.chatID)
+        #expect(scope.workspaces.sessions(in: writable)?.value?.chats.count == listed + 1)
+        #expect(store.transcript.value?.groups.isEmpty == true)
+
+        // Only where you can send: never in a read-only or archived workspace, nor one whose access ended.
+        for id in ["44444444-4444-4444-8444-444444444444", FixtureTransport.archivedID] {
+            let other = scope.key.workspace(id)
+            await scope.workspaces.openWorkspace(other)
+            #expect(scope.workspaces.startSession(in: other) == nil)
+        }
+        let unsent = try #require(scope.workspaces.startSession(in: writable))
+        scope.workspaces.revoke(writable.workspaceID)
+        #expect(!scope.authorizes(.chat(unsent)) && scope.workspaces.startSession(in: writable) == nil)
+    }
+
+    @Test func aNewWorkspaceIsCreatedOnceAndItsFirstMessageStartsItsFirstSession() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.load()
+        #expect(scope.workspaces.agentSource == nil)
+        await scope.workspaces.openWorkspace(scope.key.workspace(FixtureTransport.writableID))
+        #expect(scope.workspaces.agentSource == scope.key.workspace(FixtureTransport.writableID))
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let listing) = scope.workspaces.repositories.value,
+              let project = listing.repositories?.first(where: { $0.repository == "example/project" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.branch = "release/2.0"
+        draft.text = "  "
+        #expect(!draft.canCreate)
+        draft.text = "Plan the next change"
+        let chat = try #require(await draft.create(in: scope))
+        #expect(draft.text.isEmpty && draft.failure == nil && !draft.creating)
+        #expect(scope.workspaces.document(chat.workspace)?.repository == "example/project")
+        #expect(scope.authorizes(.chat(chat)))
+        let store = try #require(scope.chats.store(for: chat))
+        await store.sender.posting?.value
+        await store.summaryLookup?.value
+        #expect(store.metadata?.id == chat.chatID)
+        #expect(store.draft.isEmpty)
+        // Choosing another repository forgets the branch picked for the last one.
+        let notes = try #require(listing.repositories?.first { $0.repository == "example/notes" })
+        draft.choose(notes)
+        #expect(draft.branch == nil)
+
+        // A refusal keeps the create's key: trying again finds the workspace the refused answer made, not a second.
+        draft.text = "Tidy the notes"
+        #expect(await draft.create(in: scope) == nil)
+        #expect(draft.failure == .refused("github_authorization_changed") && draft.text == "Tidy the notes")
+        let again = try #require(await draft.create(in: scope))
+        #expect(again.workspace.workspaceID == "99999999-aaaa-4999-8999-000000000002")
+        #expect(scope.workspaces.document(again.workspace)?.repository == "example/notes")
+    }
+
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
         let registry = ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(),

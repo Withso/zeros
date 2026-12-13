@@ -25,6 +25,7 @@ final class WorkspaceStore {
     let owner: OrganizationKey
     private let transport: any ShellTransport
     private let now: () -> Date
+    private let uuid: () -> UUID
     private var pages: [ListFilter: Resource<WorkspacePage>] = [:]
     private struct Record {
         let order: UInt64
@@ -37,6 +38,7 @@ final class WorkspaceStore {
     private var sessionLists: [ChatCacheKey.Workspace: Resource<CloudChatListResult>] = [:]
     private var details: [ChatCacheKey.Workspace: Resource<WorkspaceDetail>] = [:]
     let repositories = Resource<RepositoryAvailability>()
+    private var branchLists: [String: Resource<[CloudSourceBranches.Branch]>] = [:]
     private var appending: Set<ListFilter> = []
     let isPersonal: Bool
     var sort = WorkspaceSort.activity
@@ -54,6 +56,9 @@ final class WorkspaceStore {
     @ObservationIgnored var accessConfirmed: @MainActor (ChatCacheKey.Workspace) async -> Void = { _ in }
     private var unread = WorkspaceUnread()
     private var onScreen: String?
+    /// Sessions started on this phone: their first message creates them. Kept after the server lists them, until the
+    /// workspace is revoked or the account's stores are reset.
+    private var started: Set<ChatCacheKey> = []
     var readFilter: ListFilter { readFilter(filter) }
     var page: Resource<WorkspacePage>? { pages[readFilter] }
     var documents: [CloudWorkspaceDocument] { documents(filter) }
@@ -78,11 +83,13 @@ final class WorkspaceStore {
         }.map(\.document)
     }
 
-    init(owner: OrganizationKey, transport: any ShellTransport, isPersonal: Bool = false, now: @escaping () -> Date) {
+    init(owner: OrganizationKey, transport: any ShellTransport, isPersonal: Bool = false, now: @escaping () -> Date,
+         uuid: @escaping () -> UUID = UUID.init) {
         self.isPersonal = isPersonal
         self.owner = owner
         self.transport = transport
         self.now = now
+        self.uuid = uuid
     }
 
     func load(next: Bool = false, filter requested: ListFilter? = nil) async {
@@ -210,6 +217,7 @@ final class WorkspaceStore {
         for key in sessionLists.keys where key.workspaceID.lowercased() == id { sessionLists.removeValue(forKey: key)?.invalidate() }
         for key in confirmed.keys where key.lowercased() == id { confirmed[key] = nil }
         for key in agentOptions.keys where key.workspaceID.lowercased() == id { agentOptions.removeValue(forKey: key)?.invalidate() }
+        started = started.filter { $0.workspace.workspaceID.lowercased() != id }
         unread.forget(id)
     }
 
@@ -279,15 +287,55 @@ final class WorkspaceStore {
         }
     }
 
+    /// A repository's branches for a new workspace's base, by repository name.
+    func branches(_ repository: String) -> Resource<[CloudSourceBranches.Branch]>? { branchLists[repository.lowercased()] }
+
+    func loadBranches(_ repository: String, again: Bool = false) async {
+        guard valid else { return }
+        let resource = branchLists[repository.lowercased()] ?? Resource()
+        branchLists[repository.lowercased()] = resource
+        guard again || resource.value == nil else { return }
+        await resource.load { [owner, transport] in try await transport.branches(owner, repository: repository) }
+    }
+
+    /// Creates a cloud workspace and keeps its document, so it opens before Home's next read lists it.
+    func create(_ request: CloudWorkspaceCreateRequest, key: String) async throws -> ChatCacheKey.Workspace {
+        guard valid, request.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
+        let reply = try await transport.createWorkspace(owner, request, key: key)
+        guard valid else { throw CancellationError() }
+        let row = reply.workspace
+        guard row.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
+        order += 1
+        let creation = CloudWorkspaceDocument.instant(row.createdAt) ?? now()
+        confirmed[row.id] = Record(order: order, document: row,
+                                   activity: CloudWorkspaceDocument.instant(row.activeAt) ?? creation, creation: creation)
+        return owner.workspace(row.id)
+    }
+
+    /// The agents a new workspace will offer, read from the most recently active workspace you created here that you can
+    /// send in, listed or opened: both lists come from your own agent logins. The new workspace's own list decides once
+    /// it exists.
+    var agentSource: ChatCacheKey.Workspace? {
+        let account = owner.account.accountID
+        func yours(_ row: CloudWorkspaceDocument) -> Bool {
+            row.archivedAt == nil && row.creatorUserId == account && row.access(for: account).allowsExecution
+        }
+        // Every list read so far counts, not only the page Home shows now: a refresh keeps only the first page.
+        let listed = confirmed.values.filter { yours($0.document) }.max { $0.activity < $1.activity }?.document
+        let opened = details.keys.sorted { $0.workspaceID < $1.workspaceID }.compactMap(document)
+        return (listed ?? opened.first(where: yours)).map { owner.workspace($0.id) }
+    }
+
     func sessions(in workspace: ChatCacheKey.Workspace) -> Resource<CloudChatListResult>? {
         sessionLists[workspace]
     }
 
-    func loadSessions(in key: ChatCacheKey.Workspace) async {
+    /// `fresh` waits out a read already on its way and starts another, for a change made after that one left.
+    func loadSessions(in key: ChatCacheKey.Workspace, fresh: Bool = false) async {
         guard details[key]?.value != nil || document(key) != nil else { return }
         let resource = sessionLists[key] ?? Resource()
         sessionLists[key] = resource
-        await resource.load { [transport] in
+        let fetch: @MainActor () async throws -> CloudChatListResult = { [transport] in
             let reply = try await transport.sessions(key)
             if let workspace = reply.workspace,
                workspace.id != key.workspaceID || workspace.organizationId != key.organizationID {
@@ -295,6 +343,26 @@ final class WorkspaceStore {
             }
             return reply.result
         }
+        if fresh { await resource.reload(fetch) } else { await resource.load(fetch) }
+    }
+
+    /// You can send in this workspace, so a new session can start here.
+    func canStartSession(in key: ChatCacheKey.Workspace) -> Bool {
+        guard let row = document(key) else { return false }
+        return row.archivedAt == nil && row.access(for: key.account.accountID).allowsExecution
+    }
+
+    /// A new session in this workspace, under a new id. The server creates it with its first message, as on the Mac.
+    func startSession(in key: ChatCacheKey.Workspace) -> ChatCacheKey? {
+        guard canStartSession(in: key) else { return nil }
+        let chat = ChatCacheKey(workspace: key, chatID: uuid().uuidString.lowercased())
+        started.insert(chat)
+        return chat
+    }
+
+    /// A session started on this phone, before or after the server lists it.
+    func isStarted(_ key: ChatCacheKey) -> Bool {
+        started.contains(key) && document(key.workspace) != nil
     }
 
     func session(_ key: ChatCacheKey) -> CloudChatSummary? {
@@ -308,6 +376,8 @@ final class WorkspaceStore {
         for page in pages.values { page.invalidate() }
         for list in sessionLists.values { list.invalidate() }
         repositories.invalidate()
+        for list in branchLists.values { list.invalidate() }
+        branchLists.removeAll()
         for detail in details.values { detail.invalidate() }
         details.removeAll()
         for options in agentOptions.values { options.invalidate() }
@@ -315,6 +385,7 @@ final class WorkspaceStore {
         pages.removeAll()
         confirmed.removeAll()
         sessionLists.removeAll()
+        started.removeAll()
         live.removeAll()
         unread = WorkspaceUnread()
     }

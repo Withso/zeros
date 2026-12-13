@@ -432,7 +432,7 @@ private struct QueueCard: View {
 
 /// Agent, model, effort and mode in one short sheet. Only what the workspace offers can be picked; an agent the
 /// organization hasn't set up for this workspace is listed but can't be chosen.
-private struct AgentSheet: View {
+struct AgentSheet: View {
     let options: CloudAgentOptions
     @State var choice: AgentChoice
     /// The agent this chat started with. Another agent needs a new session.

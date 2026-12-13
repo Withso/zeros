@@ -57,7 +57,45 @@ actor FixtureTransport: ShellTransport {
         archived["name"] = "Archived workspace"
         archived["createdAt"] = "2025-11-01T00:00:00.000Z"
         archived["archivedAt"] = sample.createdAt
-        return [template, shared, archived, revisited]
+        return [template, shared, archived, revisited] + created
+    }
+
+    /// Workspaces made by createWorkspace, newest first, by key.
+    private var created: [[String: Any]] = []
+    private var createKeys: [String: String] = [:]
+
+    func branches(_ owner: OrganizationKey, repository: String) throws -> [CloudSourceBranches.Branch] {
+        guard owner.account == Self.account, owner.organizationID == organizationID else { throw ShellError.mismatchedOwner }
+        guard repository == "example/project" else { throw CloudRefusal(status: 404, code: "github_repository_unavailable") }
+        return [.init(name: "trunk", isDefault: true), .init(name: "release/2.0", isDefault: false)]
+    }
+
+    func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) throws
+        -> CloudWorkspaceCreateReply {
+        guard owner.account == Self.account, owner.organizationID == organizationID,
+              request.organizationId == organizationID else { throw ShellError.mismatchedOwner }
+        if let id = createKeys[key], let row = created.first(where: { $0["id"] as? String == id }) {
+            return try decode(["workspace": row])
+        }
+        // The notes repository is made, then its answer refused, as a replay can be after GitHub access changes: the
+        // same key finds it next time.
+        let refuse = request.repository == "example/notes"
+        var row = try rows(owner).first(where: { $0["id"] as? String == Self.writableID }) ?? [:]
+        let id = String(format: "99999999-aaaa-4999-8999-%012d", created.count + 1)
+        row["id"] = id
+        row["name"] = "New workspace"
+        row["repository"] = request.repository
+        row["branch"] = "zeros/new-workspace-" + String(id.prefix(8))
+        row["createdAt"] = "2026-03-01T00:00:00.000Z"
+        row["activeAt"] = "2026-03-01T00:00:00.000Z"
+        created.insert(row, at: 0)
+        createKeys[key] = id
+        if refuse { throw CloudRefusal(status: 409, code: "github_authorization_changed") }
+        return try decode(["workspace": row])
+    }
+
+    private func writable(_ workspaceID: String) -> Bool {
+        workspaceID == Self.writableID || created.contains { $0["id"] as? String == workspaceID }
     }
 
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse {
@@ -111,12 +149,22 @@ actor FixtureTransport: ShellTransport {
 
     func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
         let list = try rows(OrganizationKey(account: workspace.account, organizationID: workspace.organizationID))
-        if workspace.organizationID == organizationID &&
-            [workspaceID, Self.archivedID, Self.teamLinkID, Self.refusedLinkID, Self.writableID].contains(workspace.workspaceID) {
-            return try decode("FixtureSessions")
+        guard list.contains(where: { $0["id"] as? String == workspace.workspaceID })
+            || (workspace.organizationID == organizationID && [Self.teamLinkID, Self.refusedLinkID].contains(workspace.workspaceID))
+        else { throw ShellError.mismatchedOwner }
+        var chats: [[String: Any]] = []
+        if workspace.organizationID == organizationID, !created.contains(where: { $0["id"] as? String == workspace.workspaceID }),
+           [workspaceID, Self.archivedID, Self.teamLinkID, Self.refusedLinkID, Self.writableID].contains(workspace.workspaceID),
+           let url = Bundle.main.url(forResource: "FixtureSessions", withExtension: "json"),
+           let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+           let result = fixture["result"] as? [String: Any] {
+            chats = result["chats"] as? [[String: Any]] ?? []
         }
-        guard list.contains(where: { $0["id"] as? String == workspace.workspaceID }) else { throw ShellError.mismatchedOwner }
-        return try decode(["result": ["chats": [], "chatDeletions": []]])
+        // A session started on the phone is listed once its first message is accepted, as the server does.
+        var started: [String] = []
+        for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
+            && !chats.contains(where: { $0["id"] as? String == receipt.chatId }) { started.append(receipt.chatId) }
+        return try decode(["result": ["chats": started.map { ["id": $0, "title": ""] } + chats, "chatDeletions": []]])
     }
 
     private func history(_ key: ChatCacheKey) throws -> (revision: Int, messageCount: Int) {
@@ -173,7 +221,7 @@ actor FixtureTransport: ShellTransport {
 
     private func ownsChat(_ key: ChatCacheKey) -> Bool {
         key.workspace.account == Self.account && key.workspace.organizationID == organizationID
-            && [workspaceID, Self.writableID].contains(key.workspace.workspaceID)
+            && (key.workspace.workspaceID == workspaceID || writable(key.workspace.workspaceID))
     }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
@@ -207,7 +255,7 @@ actor FixtureTransport: ShellTransport {
 
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
         guard key.account == Self.account, key.organizationID == organizationID,
-              [workspaceID, Self.writableID].contains(key.workspaceID) else { throw ShellError.mismatchedOwner }
+              key.workspaceID == workspaceID || writable(key.workspaceID) else { throw ShellError.mismatchedOwner }
         func model(_ id: String, _ label: String, _ levels: [String], _ effort: String? = nil) -> [String: Any] {
             ["id": id, "label": label, "effortLevels": levels, "defaultEffort": effort ?? NSNull()] as [String: Any]
         }

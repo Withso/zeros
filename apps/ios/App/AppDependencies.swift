@@ -19,9 +19,7 @@ nonisolated enum HomeList: Hashable, Codable {
 }
 
 nonisolated enum Route: Hashable, Codable {
-    #if DEBUG
-    case newWorkspace(OrganizationKey)
-    #endif
+    case createWorkspace(OrganizationKey)
     case list(OrganizationKey, HomeList)
     case workspace(ChatCacheKey.Workspace)
     case chat(ChatCacheKey)
@@ -40,6 +38,23 @@ protocol ShellTransport: Actor {
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome
     /// The agents, models and modes a send to this workspace may name; nil from a server without the route.
     func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions?
+    /// A repository's branches, read as the organization's cloud GitHub connection.
+    func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch]
+    /// Creates a cloud workspace. The same key answers with the workspace a lost earlier try already made.
+    func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
+        -> CloudWorkspaceCreateReply
+}
+
+/// Reading scripts in tests that never create a workspace.
+extension ShellTransport {
+    nonisolated func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
+        throw ShellError.missingFixture
+    }
+
+    nonisolated func createWorkspace(_ owner: OrganizationKey, _ request: CloudWorkspaceCreateRequest, key: String) async throws
+        -> CloudWorkspaceCreateReply {
+        throw ShellError.missingFixture
+    }
 }
 
 @MainActor
@@ -202,6 +217,8 @@ final class OrganizationStores {
     let generation: UUID
     let workspaces: WorkspaceStore
     let chats: ChatRegistry
+    /// The new workspace being written on Home, for this organization only.
+    let newWorkspace: WorkspaceDraft
     private let cache: any AppCache
     /// Purges and reactivations of saved workspace data, one at a time in the order access changed.
     private var accessChanges: Task<Void, Never>?
@@ -212,9 +229,11 @@ final class OrganizationStores {
         self.key = key
         self.generation = generation
         self.cache = cache
+        newWorkspace = WorkspaceDraft()
         let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now)
         self.workspaces = workspaces
-        chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session)
+        chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,
+                             findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace, fresh: true) })
         // A list read sent after a removal that names the workspace again confirms access: its saved data reopens,
         // empty, before the row shows.
         workspaces.accessConfirmed = { [weak self] workspace in await self?.changeAccess { try await $0.activate(workspace) }.value }
@@ -237,13 +256,11 @@ final class OrganizationStores {
     func authorizes(_ route: Route) -> Bool {
         guard valid else { return false }
         switch route {
-        #if DEBUG
-        case .newWorkspace(let owner): return owner == key
-        #endif
+        case .createWorkspace(let owner): return owner == key
         case .list(let owner, _): return owner == key
         case .workspace(let workspace):
             return key.workspace(workspace.workspaceID) == workspace && !workspaces.isRevoked(workspace.workspaceID)
-        case .chat(let chat): return workspaces.session(chat) != nil
+        case .chat(let chat): return workspaces.session(chat) != nil || workspaces.isStarted(chat)
         }
     }
 

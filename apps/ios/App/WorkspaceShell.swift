@@ -21,14 +21,18 @@ struct WorkspaceShell: View {
             .navigationDestination(for: Route.self) { route in
                 if scope.authorizes(route) {
                     switch route {
-                    #if DEBUG
-                    case .newWorkspace:
-                        NewWorkspace(store: scope.workspaces)
-                    #endif
+                    case .createWorkspace:
+                        WorkspaceCreator(scope: scope) { chat in
+                            // Only from the screen that asked: leaving it meanwhile keeps you where you went.
+                            guard path.last == .createWorkspace(scope.key), scope.authorizes(.chat(chat)) else { return false }
+                            path[path.count - 1] = .chat(chat)
+                            return true
+                        }
                     case .list(_, let list):
                         WorkspaceList(scope: scope, list: list)
                     case .workspace(let key):
-                        WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) })
+                        WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) },
+                                          open: { path.append($0) })
                     case .chat(let key):
                         if let store = scope.chats.store(for: key) {
                             TranscriptScreen(store: store, workspaces: scope.workspaces,
@@ -182,9 +186,7 @@ private struct VisibleRead: Equatable {
         case .workspace(let key): await scope.workspaces.openWorkspace(key)
         case .chat: await chat?.open()
         case .list(_, let list): await scope.workspaces.openList(list)
-        #if DEBUG
-        case .newWorkspace: break
-        #endif
+        case .createWorkspace: break
         }
     }
 
@@ -212,6 +214,7 @@ private struct WorkspaceSessions: View {
     let scope: OrganizationStores
     let key: ChatCacheKey.Workspace
     let showStatus: () -> Void
+    let open: (Route) -> Void
 
     var body: some View {
         let resource = scope.workspaces.sessions(in: key)
@@ -244,5 +247,13 @@ private struct WorkspaceSessions: View {
             }
         }
         .navigationTitle(scope.workspaces.document(key).map { $0.title ?? $0.name } ?? String(localized: "Workspace"))
+        .toolbar {
+            if scope.workspaces.canStartSession(in: key) {
+                Button("New session", systemImage: "square.and.pencil") {
+                    if let chat = scope.workspaces.startSession(in: key) { open(.chat(chat)) }
+                }
+                .accessibilityIdentifier("new-session")
+            }
+        }
     }
 }
