@@ -138,7 +138,7 @@ export function DesignSystemView({
         {paths?.tokens}
       </EmptyState>
     );
-  } else if (tokens && directory) {
+  } else if (tokens) {
     body = (
       <DesignSystemSectionBody
         sectionId={shownSection}
