@@ -177,7 +177,7 @@ final class SessionStore {
         let request = identity
         // Sign-in's copy only seeds an empty read: a later open must not put it back over a newer server answer.
         if let bound, !fresh, request.value == nil { request.retain(bound) }
-        let read = { [transport] in
+        let read: @MainActor @Sendable () async throws -> CloudMeResponse = { [transport] in
             let result = try await transport.identity(for: current)
             guard result.user.id == current.accountID else { throw ShellError.mismatchedOwner }
             return result
