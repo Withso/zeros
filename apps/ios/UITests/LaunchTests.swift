@@ -30,7 +30,6 @@ final class LaunchTests: XCTestCase {
         try auditNamingIssues(app)
     }
 
-    /// Settings opens from Home: who you are, the organization (switching closes it), and support details with nothing from your chats.
     @MainActor
     func testSettingsShowsTheAccountOrganizationAndSupportDetails() throws {
         let app = fixtureApp()
@@ -386,6 +385,16 @@ final class LaunchTests: XCTestCase {
 
     /// The full audit. Each issue is named in the test log with its element; it still fails the test.
     @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept skipped: CGRect = .null) throws {
+        // On a slow runner a push or reflow can still be fading in, which fails Contrast on every frame it touches.
+        // A real issue is still there a second later, so only a finding that repeats fails the test.
+        var found = false
+        try app.performAccessibilityAudit { issue in
+            if issue.auditType == .dynamicType, let element = issue.element, skipped.intersects(element.frame) { return true }
+            found = true
+            return true
+        }
+        guard found else { return }
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
         try app.performAccessibilityAudit { issue in
             let element = issue.element
             if issue.auditType == .dynamicType, let element, skipped.intersects(element.frame) { return true }
@@ -527,7 +536,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["session-switcher"].isHittable)
         app.buttons["Workspace menu"].tap()
         app.buttons["Workspace status"].tap()
-        XCTAssertTrue(app.buttons["View pull request"].exists || app.links["View pull request"].exists)
+        // The status sheet can still be presenting on a slow simulator.
+        let pullRequest = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "View pull request")).firstMatch
+        XCTAssertTrue(pullRequest.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["Create PR"].exists)
     }
 

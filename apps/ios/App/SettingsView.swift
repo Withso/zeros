@@ -2,7 +2,6 @@ import SwiftUI
 import UIKit
 import ZerosCore
 
-/// One plain list opened from Home: who you are, the organization, support, then sign-out last.
 struct SettingsView: View {
     let session: SessionStore
     @Environment(\.dismiss) private var dismiss
@@ -79,9 +78,10 @@ struct SupportView: View {
                     copied = true
                 } label: {
                     HStack {
-                        Text("Copy details")
+                        // Pushed screens don't inherit Settings' tint; the accent colour on grey only nearly passes contrast.
+                        Text("Copy details").foregroundStyle(.primary)
                         Spacer()
-                        if copied { Image(systemName: "checkmark").accessibilityLabel("Copied") }
+                        if copied { Image(systemName: "checkmark").foregroundStyle(.primary).accessibilityLabel("Copied") }
                     }
                 }
                 .accessibilityIdentifier("copy-details")
