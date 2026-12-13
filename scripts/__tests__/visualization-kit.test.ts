@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { visualizationHtml } from "../../apps/desktop/src/renderer/shared/visualize/html";
 
@@ -27,8 +28,9 @@ it("describes stacked bars by their values", async () => {
   expect(options.aria.label.description).toBe("Stacked bar chart of 2 series. API: W1 8. Web: W1 12.");
 });
 
-it("keeps canvas edge-label styling off Mermaid sequence notes", async () => {
-  const html = await visualizationHtml({ version: 1, title: "Flow", columns: [], rows: [], blocks: [{ kind: "text", text: "Summary" }] });
-  expect(html).not.toMatch(/(^|[},\s])\.note[^{]*\{[^}]*position: absolute/m);
-  expect(html).toContain(".stage .note {");
+it("keeps canvas edge-label styling off Mermaid sequence notes", () => {
+  const css = readFileSync("apps/desktop/src/renderer/shared/visualize/kit.css", "utf8");
+  const rules = css.split("}").filter(rule => /(^|[\s,])\.note\b/.test(rule.split("{")[0]));
+  expect(rules.length).toBeGreaterThan(0);
+  for (const rule of rules) expect(rule.split("{")[0]).toMatch(/\.stage \.note/);
 });
