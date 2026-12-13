@@ -218,7 +218,11 @@ it("names a team-blocked MCP server and reopens without it for the Retry", async
   driver.onEvent(({ update }) => { if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") output += update.content.text; });
   const server = (name: string) => ({ type: "http" as const, url: `https://${name}.example/mcp`, headers: {} });
   await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor", mcpServers: { linear: server("linear"), docs: server("docs") } });
+  const unverified = "Cursor does not report whether this server connected.";
+  expect((await driver.toolsInventory()).groups).toEqual([{ kind: "mcp", state: "ready", entries: [
+    { id: "linear", name: "linear", status: "unverified", detail: unverified }, { id: "docs", name: "docs", status: "unverified", detail: unverified }] }]);
   const failure = await driver.prompt(prompt({ blockMcp: "linear" })).catch((error: Error) => error) as Error & { providerCode?: string };
+  expect((await driver.toolsInventory()).groups![0]!.entries[0]).toEqual({ id: "linear", name: "linear", status: "error", detail: "Your Cursor team blocks this server." });
   expect(failure).toMatchObject({ providerCode: "mcp_servers_blocked",
     message: "Your Cursor team blocks this MCP server: linear (not on your team's allowlist). Retry sends without it; manage servers in Settings → Integrations." });
   const { providerFailure } = await import("../../../provider-failure");

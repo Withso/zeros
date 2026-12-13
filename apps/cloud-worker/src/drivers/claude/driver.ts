@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
+import type { SessionToolInventoryEntry, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
 import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
@@ -22,6 +23,7 @@ import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
 import { unsupportedInputNotice } from "../shared/unsupported-input";
 import { CLOUD_INPUT_TIMEOUT_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
+import { mcpInventory, mcpRowIdentity } from "../../mcp/session-inventory";
 
 export const CLAUDE_VERSION = "0.3.341";
 interface NativeQuery extends AsyncIterable<unknown> {
@@ -30,6 +32,7 @@ interface NativeQuery extends AsyncIterable<unknown> {
   setPermissionMode?: Query["setPermissionMode"];
   getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
   supportedCommands?: () => Promise<unknown[]>;
+  mcpServerStatus?: Query["mcpServerStatus"];
 }
 /** The SDK's 1.3 MB entry and its dependencies load once, on first use. */
 let sdkQuery: Promise<NonNullable<ClaudeOptions["query"]>> | undefined;
@@ -208,6 +211,29 @@ export class ClaudeDriver implements Driver {
     this.mapper!.expectManualCompaction();
     process.input.push({ type: "user", uuid, session_id: this.nativeSessionId!, message: { role: "user", content: "/compact" }, parent_tool_use_id: null });
     return { settled: compaction.done.promise };
+  }
+
+  /** The live query's MCP servers, as Local reads them. Without one, Claude
+   * starts them with the next message. */
+  async toolsInventory(): Promise<SessionToolsInventorySnapshot> {
+    this.ready();
+    const process = this.process;
+    if (!process?.query.mcpServerStatus) return mcpInventory([], "partial", "Claude reports its MCP servers after the next message starts.");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const servers = await Promise.race([process.query.mcpServerStatus(), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Tool status timed out.")), 5_000);
+      })]);
+      if (this.process !== process || this.disposed) throw new Error("Claude session changed.");
+      return mcpInventory(servers.filter(server => server.status !== "disabled").map((server): SessionToolInventoryEntry => ({
+        ...mcpRowIdentity(server.name),
+        // Upstream error text can carry private configuration; never show it.
+        ...(server.status === "connected" ? { status: "connected" } : server.status === "pending" ? { status: "connecting" }
+          : server.status === "needs-auth" ? { status: "needs-auth", detail: "This server needs sign-in." }
+          : { status: "error", detail: "Claude could not connect to this server." }),
+      })), "ready");
+    } catch { throw new Error("Could not read this chat's tool connections. Refresh to retry."); }
+    finally { clearTimeout(timer); }
   }
 
   async steer(content: ContentBlock[]): Promise<SteerOutcome> {

@@ -18,7 +18,8 @@ import { CodexModelAvailability, creatorModelMetadata, type ModelDiscoveryOption
 import { distinctProviderLog, isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { preparePromptFiles } from "./prompt-files";
-import type { DriverMcpServers } from "./mcp/gateway";
+import { driverMcpKey, type DriverMcpServers, type McpConnectionOutcome } from "./mcp/gateway";
+import { withCloudMcp } from "./mcp/session-inventory";
 import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-tools";
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
@@ -79,6 +80,9 @@ interface Runtime {
   backgroundRefresh?: Promise<void>;
   mcpExecutionId?: string;
   mcpFailures?: Set<string>;
+  /** Organization servers this execution's driver received, by provider name, and the latest connection outcome of each. */
+  mcpServers?: Map<string, { id: string; name: string }>;
+  mcpConnections?: Map<string, McpConnectionOutcome>;
   workspaceTools?: WorkspaceToolGrant;
   /** Team sharing (activated): the person this turn runs as, from its lease. The driver lives only as long as it. */
   context?: { id: string; lease: CloudV2TurnLease; env?: { directory: string; variables: Record<string, string>; unexported?: Unexported }; ended?: CloudV2ContextReason; backgroundHeld?: true };
@@ -205,6 +209,10 @@ export class Agents {
       await this.store.fold(route.chatId, notification, ownsFailure);
       if (ownsFailure()) await this.update(route, notification);
     }).catch(() => { if (ownsFailure()) this.cancelForInput(route, INPUT_CANCELLED); });
+  }
+  mcpConnection(executionId: string, serverId: string, outcome: McpConnectionOutcome): void {
+    const route = [...this.routes.values()].find(value => value.mcpExecutionId === executionId);
+    if (route && !route.closed && this.chats.get(route.chatId) === route) route.mcpConnections?.set(serverId, outcome);
   }
   /** The memory watchdog stopped a process this chat's agent started. */
   processStopped(chatId: string, message: string): void {
@@ -755,7 +763,9 @@ export class Agents {
     const result = await driver.toolsInventory();
     this.assertCurrent(route);
     if (driver !== route.driver) throw new WorkspaceError("session-expired", "Tool inventory changed. Refresh to retry.");
-    return result;
+    if (route.agentId === "codex") return result;
+    return withCloudMcp(result, [...route.mcpServers ?? []].map(([key, server]) => ({ key, name: server.name, connection: route.mcpConnections?.get(server.id) })),
+      new Set(Object.keys(route.workspaceTools?.servers ?? {})));
   }
 
   private route(message: { agentId: string; sessionId: string; executionId?: string; chatId?: string }): Runtime {
@@ -928,7 +938,7 @@ export class Agents {
         publish: frame => this.broadcast(frame), update: event => this.update(route, event), activity: () => this.activity(),
         timeout: reason => this.cancelForInput(route, reason),
       }) : undefined;
-      route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set();
+      route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set(); route.mcpServers = undefined; route.mcpConnections = new Map();
       route.unsubscribe = driver.onEvent((event) => {
         if (route.closed || route.driver !== driver) return;
         if (event.update.sessionUpdate === "current_mode_update" && this.provisionalPlanModes.has(route)) return;
@@ -1045,6 +1055,8 @@ export class Agents {
         const mcpServers = await (context ? this.mcpProviders?.(route.mcpExecutionId, { contextId: context.id, servers: context.lease.mcpServers ?? [] })
           : this.mcpProviders?.(route.mcpExecutionId));
         const executionId = route.mcpExecutionId;
+        route.mcpServers = new Map(((context ? context.lease.mcpServers : this.config.mcpServers) ?? [])
+          .map(server => [driverMcpKey(server), { id: server.id, name: server.name }] as const).filter(([key]) => mcpServers?.[key]));
         const assertExecutionCurrent = () => {
           this.assertCurrent(route);
           if (route.driver !== driver || route.mcpExecutionId !== executionId) throw new WorkspaceError("session-expired", "This execution's tools have been retired.");
