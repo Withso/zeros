@@ -710,13 +710,16 @@ export interface RemoteReceiptReader {
 
 /**
  * What the host knows about one operation, for a controller that is unsure
- * whether its send arrived. `missing` means acceptance cannot be confirmed and
- * nothing ran; `unknown` means work may have started and its end was never
- * recorded, so only an explicit new submission (with a new operation id) may
- * run it again.
+ * whether its send arrived. `unconfirmed` means the host holds no receipt, so
+ * acceptance cannot be confirmed: an earlier send may still be arriving. It is
+ * never reported as "not run". The controller keeps the original operation id
+ * and offers an explicit retry under that same id, which the host claims at
+ * most once whichever copy arrives first. `unknown` means work may have
+ * started and its end was never recorded, so only an explicit new submission
+ * (with a new operation id, after a duplicate-work warning) may run it again.
  */
 export type RemoteOperationStatus =
-  | { state: 'missing' }
+  | { state: 'unconfirmed'; operationId: string }
   | { state: 'accepted' }
   | { state: 'unknown' }
   | { state: 'succeeded' | 'failed'; outcome: RemoteOperationOutcome };
@@ -766,7 +769,7 @@ export async function lookupRemoteOperationStatus(lookup: RemoteStatusRequest): 
   if (await lookup.digest(input) !== request.payloadDigest) return { ok: false, reason: 'payload-changed' };
 
   const receipt = await lookup.receipts.get(request.operationId);
-  if (!receipt) return { ok: true, status: { state: 'missing' }, target: resolved.target, capability };
+  if (!receipt) return { ok: true, status: { state: 'unconfirmed', operationId: request.operationId }, target: resolved.target, capability };
   if (receipt.operationId !== request.operationId) throw new Error('Receipt lookup returned another operation');
   const { principal } = request;
   if (receipt.controllerId !== principal.controllerId || receipt.hostId !== principal.hostId || receipt.profileId !== principal.profileId)

@@ -170,7 +170,7 @@ describe("remote host transport: operation status", () => {
     const workspaces = h.port.workspaces.size;
     expect(await A.client.call("status", turn.prompt)).toEqual({ ok: true, result: { state: "succeeded", result: { turnId: turn.turnId } } });
     const unsent = operation(A.principal, "AGENT_PROMPT", workspaceDestination(turn.workspaceId), { chatId: turn.chatId, prompt: "again" });
-    expect(await A.client.call("status", unsent)).toEqual({ ok: true, result: { state: "missing" } });
+    expect(await A.client.call("status", unsent)).toEqual({ ok: true, result: { state: "unconfirmed", operationId: (unsent.request as { operationId: string }).operationId } });
     expect(h.port.starts).toBe(starts);
     expect(h.port.workspaces.size).toBe(workspaces);
     // The unsent operation is still new: sending it now runs it exactly once.

@@ -365,8 +365,9 @@ export class HostAdapter {
 
   /**
    * What the host knows about an operation the controller already sent, by its
-   * original request and params. It only reads the receipt: an operation that
-   * never arrived is reported `missing` and is not started. The stored outcome
+   * original request and params. It only reads the receipt: with none, the
+   * answer is `unconfirmed` (acceptance cannot be confirmed; an earlier send may
+   * still arrive) and nothing is started. The stored outcome
    * is returned only while the controller may still see it, under the same
    * checks a replay gets.
    */
@@ -398,6 +399,8 @@ export class HostAdapter {
     if (status.state === "succeeded") return { ok: true, result: { state: "succeeded", result: status.outcome.result ?? null } };
     if (status.state === "failed")
       return { ok: true, result: { state: "failed", error: status.outcome.error ?? fixedError("host-operation-failed") } };
+    // Kept so the controller retries under the same id, which is claimed at most once.
+    if (status.state === "unconfirmed") return { ok: true, result: { state: "unconfirmed", operationId: status.operationId } };
     return { ok: true, result: { state: status.state } };
   }
 

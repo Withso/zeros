@@ -738,7 +738,7 @@ describe('remote operation status lookup', () => {
   };
 
   it('reports every receipt state by reading only, with the stored outcome for a settled one', async () => {
-    expect(await lookup(undefined).result).toEqual({ ok: true, status: { state: 'missing' }, target: TARGET, capability: 'run-agent' });
+    expect(await lookup(undefined).result).toEqual({ ok: true, status: { state: 'unconfirmed', operationId: (signed() as { operationId: string }).operationId }, target: TARGET, capability: 'run-agent' });
     expect(await lookup(receipt()).result).toMatchObject({ ok: true, status: { state: 'accepted' } });
     expect(await lookup(receipt({ state: 'unknown' })).result).toMatchObject({ ok: true, status: { state: 'unknown' } });
     expect(await lookup(receipt({ state: 'succeeded', outcome: { result: { turnId: 't1' } } })).result)

@@ -896,16 +896,16 @@ describe("host adapter status", () => {
     starts: host.port.calls.filter(call => call === "startTurn").length,
   });
 
-  it("reports an operation that never arrived as missing and does not start it", async () => {
+  it("reports an operation that never arrived as unconfirmed, keeping its id for a retry, and does not start it", async () => {
     const host = setup();
     const before = footprint(host);
     const create = request("workspace.create", repo(), { baseBranch: "main" });
-    expect(await host.adapter.status(me, create.input, create.params)).toEqual({ ok: true, result: { state: "missing" } });
+    expect(await host.adapter.status(me, create.input, create.params)).toEqual({ ok: true, result: { state: "unconfirmed", operationId: (create.input as { operationId: string }).operationId } });
     const workspaceId = await createWorkspace(host);
     const chatId = await createChat(host, workspaceId);
     const after = footprint(host);
     const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
-    expect(await host.adapter.status(me, prompt.input, prompt.params)).toEqual({ ok: true, result: { state: "missing" } });
+    expect(await host.adapter.status(me, prompt.input, prompt.params)).toEqual({ ok: true, result: { state: "unconfirmed", operationId: (prompt.input as { operationId: string }).operationId } });
     expect(footprint(host)).toEqual(after);
     expect(before.creates).toBe(0);
     expect(host.port.provider.running(chatId)).toBe(false);
