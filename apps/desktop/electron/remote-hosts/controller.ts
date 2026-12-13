@@ -1,9 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
+import { z } from "zod";
 import {
   REMOTE_PROTOCOL,
+  RemoteDestinationSchema,
   RemoteEventCursorSchema,
   canonicalRemoteOperationInput,
+  remoteOperationCapability,
+  type RemoteCapability,
   type RemoteDestination,
   type RemoteEventCursor,
   type RemoteOperationRequest,
@@ -28,13 +32,14 @@ import {
 } from "@zeros/protocol/remote-pairing";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
-import { remoteHostStateOf, type RemoteHostStateReading } from "./connection-state";
-import type { ControllerProfile } from "./controller-identity";
-import type { PairedHost, PairedHostStore } from "./paired-hosts";
+import { remoteHostStateOf, type RemoteHostContext, type RemoteHostStateReading } from "./connection-state";
+import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
+import type { PairedHost, PairedHostStore, PendingPairing } from "./paired-hosts";
 import {
   forgetSshHostPin, recordSshHostPin,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
 } from "./ssh-carrier";
+import type { UncertainNotice, UncertainSendStore } from "./uncertain-sends";
 
 /**
  * The controller side of a paired remote host (gate 2, step 2.4; fixture
@@ -44,7 +49,8 @@ import {
  *
  * Every state comes from evidence (connection-state.ts). Nothing the host
  * sends is persisted: the event cursor and any snapshot stay in memory, so a
- * restarted controller resyncs from the host.
+ * restarted controller resyncs from the host. The only thing kept about a
+ * request is a sealed notice that a send may have run.
  */
 
 /** A byte stream to one host's attach helper, and what its end proves. */
@@ -63,11 +69,22 @@ export type OpenCarrier = (target: SshCarrierTarget) =>
 export interface RemoteControllerDeps {
   profile: ControllerProfile;
   store: PairedHostStore;
-  signer: RemoteDeviceSigner;
+  /** One sealed device key per pairing. */
+  keys: PairingKeys;
+  /** Sealed notices of sends that may have run. */
+  notices: UncertainSendStore;
   open: OpenCarrier;
   now?: () => number;
   /** How long a handshake step or a request waits for the host. */
   timeoutMs?: number;
+}
+
+export interface PairCodeView {
+  code: string;
+  hostId: string;
+  expiresAt: number;
+  /** What the owner does with the code: types it on the host, where its owner then approves. */
+  instruction: string;
 }
 
 export interface PairInput {
@@ -76,31 +93,50 @@ export interface PairInput {
   sshPin: SshHostPin;
   controllerName: string;
   /**
-   * Shows the comparison code. Resolves true only once the owner confirmed it
-   * matches the code on the host; false cancels the pairing.
+   * Shows the code with its instruction. Resolves true once the owner chose
+   * to go on; false cancels the pairing. The pairing's deadline also ends it.
    */
-  confirmCode(view: { code: string; hostId: string; expiresAt: number }): Promise<boolean>;
-  /** "Waiting for approval on <host>": the host owner now chooses what to allow. */
-  onWaiting?(view: { hostId: string; expiresAt: number }): void;
+  confirmCode(view: PairCodeView): Promise<boolean>;
+  /** "Waiting for approval on <host>": the owner types the code on the host and chooses what to allow. */
+  onWaiting?(view: PairCodeView): void;
+  /** Cancels the pairing at any step; the host is told whenever it can be. */
+  signal?: AbortSignal;
 }
 
 export type PairOutcome =
   | { ok: true; host: PairedHost }
-  | { ok: false; reason: string; reading?: RemoteHostStateReading };
+  /** `pending` names a pairing whose verdict was lost: see {@link RemoteHostController.recoverPairing}. */
+  | { ok: false; reason: string; reading?: RemoteHostStateReading; pending?: string };
 
 export type ConnectOutcome =
   | { ok: true; session: RemoteHostSession }
   | { ok: false; reading: RemoteHostStateReading };
 
-export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; replayed?: true };
+export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; replayed?: true; error?: { code: string; message: string } };
 
-/** A send whose result never arrived: the host may or may not have accepted it. */
+export interface ConnectOptions {
+  onEvent?: (event: Record<string, unknown>, cursor: RemoteEventCursor) => void;
+  /** Called once the session caught up, before any event that came after the catch-up point. */
+  onSync?: (sync: { mode: "replayed" | "resynced"; snapshot: unknown }) => void;
+}
+
+/**
+ * What the controller knows of a send whose result never arrived.
+ * `outcome-unknown` and `unknown` mean it may have run; `may-have-run` is a
+ * send from before a restart, whose parameters were never kept.
+ */
+export type UncertainStatus = "sent" | "unconfirmed" | "accepted" | "unknown" | "outcome-unknown" | "may-have-run";
+
 interface UncertainSend {
   hostId: string;
-  request: RemoteOperationRequest;
-  params: unknown;
-  /** The last status the host reported, if any. Only `unconfirmed` may be retried, and only under the same id. */
-  status: string | null;
+  alias: string;
+  operationId: string;
+  operation: string;
+  sentAt: number;
+  status: UncertainStatus;
+  /** The exact request and parameters sent; frozen. Absent for a send restored after a restart. */
+  request?: Readonly<RemoteOperationRequest>;
+  params?: unknown;
 }
 
 type Frame = Record<string, unknown> & { type?: unknown };
@@ -108,18 +144,67 @@ type Frame = Record<string, unknown> & { type?: unknown };
 const DEFAULT_TIMEOUT_MS = 20_000;
 /** Frames nobody waits for (such as a result after its request timed out) are dropped past this many. */
 const UNCLAIMED_FRAME_LIMIT = 256;
+/** Events held while a session catches up; a host that sends more is not following the protocol. */
+const CATCH_UP_EVENT_LIMIT = 10_000;
 
 const isFrame = (value: unknown): value is Frame => typeof value === "object" && value !== null && !Array.isArray(value);
 const sha256 = (input: string) => createHash("sha256").update(input).digest("hex");
+const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const key of Object.keys(value)) deepFreeze((value as Record<string, unknown>)[key]);
+  }
+  return value;
+}
+
+// ── Shapes the host sends ───────────────────────────────
+
+const RefusalSchema = z.object({
+  ok: z.literal(false),
+  reason: z.string().min(1).max(128),
+  error: z.object({ code: z.string().max(128), message: z.string().max(4096) }).strict().optional(),
+}).strict();
+const ResultSchema = z.union([
+  z.object({ ok: z.literal(true), result: z.unknown().optional(), replayed: z.literal(true).optional() }).strict(),
+  RefusalSchema,
+]);
+const ResultFrameSchema = z.object({ type: z.literal("result"), id: z.string().min(1).max(64), result: z.unknown() }).strict();
+const EventFrameSchema = z.object({
+  type: z.literal("event"),
+  cursor: RemoteEventCursorSchema,
+  event: z.record(z.string(), z.unknown()),
+}).strict();
+const ResumeResultSchema = z.object({
+  bootId: uuid,
+  cursor: RemoteEventCursorSchema,
+  replayed: z.number().int().nonnegative().safe(),
+}).strict();
+const WorkspaceRowSchema = z.looseObject({
+  workspaceId: uuid,
+  repository: z.looseObject({ repositoryId: z.string().min(1).max(256) }),
+});
+const SnapshotResultSchema = z.object({
+  bootId: uuid,
+  cursor: RemoteEventCursorSchema,
+  workspaces: z.array(WorkspaceRowSchema),
+  requests: z.array(z.record(z.string(), z.unknown())),
+  transcripts: z.array(z.record(z.string(), z.unknown())),
+  transcriptsTruncated: z.boolean(),
+  workspacesTruncated: z.literal(true).optional(),
+}).strict();
+const CreatedSchema = z.object({ workspaceId: uuid }).strict();
+const StatusSchema = z.looseObject({ state: z.enum(["unconfirmed", "accepted", "unknown", "succeeded", "failed"]) });
 
 /** One carrier run, framed. Events and access-ended are claimed by the session; everything else waits in order. */
 class FrameLink {
   private readonly frames: Frame[] = [];
   private readonly waiters = new Set<() => void>();
   private readonly decoder = new RemoteFrameDecoder();
+  private claimer: ((frame: Frame) => boolean) | null = null;
   closed = false;
   readonly done: Promise<void>;
-  claim: ((frame: Frame) => boolean) | null = null;
 
   constructor(readonly connection: CarrierConnection) {
     let finish!: () => void;
@@ -145,7 +230,7 @@ class FrameLink {
           this.close();
           return;
         }
-        if (this.claim?.(frame)) continue;
+        if (this.claimer?.(frame)) continue;
         if (this.frames.length >= UNCLAIMED_FRAME_LIMIT) this.frames.shift();
         this.frames.push(frame);
       }
@@ -157,27 +242,42 @@ class FrameLink {
     void connection.ended.then(end);
   }
 
+  /**
+   * Hands the frames a session claims (events, access-ended) to it, starting
+   * with any that arrived before it attached: a welcome and a signed
+   * access-ended can arrive in one chunk.
+   */
+  attach(claim: (frame: Frame) => boolean): void {
+    this.claimer = claim;
+    for (let index = 0; index < this.frames.length;) {
+      if (claim(this.frames[index]!)) this.frames.splice(index, 1);
+      else index += 1;
+    }
+  }
+
   send(value: unknown): boolean {
     if (this.closed) return false;
     this.connection.stream.write(encodeRemoteFrame(value));
     return true;
   }
 
-  /** The first matching frame, or null once the link closed or the wait ran out. */
-  async next(match: (frame: Frame) => boolean, timeoutMs: number): Promise<Frame | null> {
+  /** The first matching frame, or null once the link closed, the wait ran out or the signal aborted. */
+  async next(match: (frame: Frame) => boolean, timeoutMs: number, signal?: AbortSignal): Promise<Frame | null> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const index = this.frames.findIndex(match);
       if (index >= 0) return this.frames.splice(index, 1)[0]!;
-      if (this.closed || Date.now() >= deadline) return null;
+      if (this.closed || Date.now() >= deadline || signal?.aborted) return null;
       await new Promise<void>(resolve => {
         const wake = () => {
           clearTimeout(timer);
           this.waiters.delete(wake);
+          signal?.removeEventListener("abort", wake);
           resolve();
         };
         const timer = setTimeout(wake, Math.max(1, deadline - Date.now()));
         this.waiters.add(wake);
+        signal?.addEventListener("abort", wake, { once: true });
       });
     }
   }
@@ -192,35 +292,65 @@ class FrameLink {
   }
 }
 
-function targetOf(profile: ControllerProfile, host: PairedHost): SshCarrierTarget {
-  return { ...host.ssh, pinDirectory: profile.pins };
-}
-
 const introduction = (mode: "pair" | "admit"): RemoteIntroduction =>
   ({ type: "introduce", protocol: REMOTE_PROTOCOL, mode, versions: [...REMOTE_DEVICE_KEY_VERSIONS], nonce: newRemoteNonce() });
+
+/** What the owner does with a pairing code: it is typed on the host, never sent. */
+export function pairingInstruction(code: string): string {
+  return `On the host Mac, run "zeros host pairing review" and type ${code}. Its owner then chooses what this Mac may do there.`;
+}
+
+const FORGOTTEN: RemoteHostStateReading = { state: "not-set-up", cause: "forgotten" };
+
+function keyFailure(error: unknown): string {
+  return error instanceof ControllerIdentityError ? `controller-key-${error.code}` : "controller-key-failed";
+}
+
+type Admitted =
+  | { ok: true; transcript: string; bootId: string; principal: RemotePrincipal; grant: RemoteGrantSummary }
+  | { ok: false; reading: RemoteHostStateReading };
 
 export class RemoteHostController {
   private readonly now: () => number;
   private readonly timeoutMs: number;
   private readonly sessions = new Map<string, RemoteHostSession>();
   private readonly connecting = new Map<string, Promise<ConnectOutcome>>();
+  /** The carrier run of each connection attempt in progress, so Forget can end it. */
+  private readonly attempts = new Map<string, FrameLink>();
   private readonly readings = new Map<string, RemoteHostStateReading>();
+  /**
+   * Each host's connection generation. Forget moves it on, and every step of
+   * an older attempt (signing, storing, publishing, callbacks) checks it
+   * first, so nothing started before a Forget acts after it.
+   */
+  private readonly generations = new Map<string, number>();
   /** In memory only: a restarted controller has no cursor and resyncs from a snapshot. */
   private readonly cursors = new Map<string, RemoteEventCursor>();
+  /** Which repository each workspace the host showed belongs to, for the local grant check. */
+  private readonly workspaceRepositories = new Map<string, Map<string, string>>();
   /** @internal */
   readonly uncertain = new Map<string, UncertainSend>();
+  private unreadable: string[] = [];
 
   constructor(private readonly deps: RemoteControllerDeps) {
     this.now = deps.now ?? Date.now;
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  get controllerKey(): string {
-    return this.deps.signer.publicKey;
+  /** @internal */
+  clock(): number {
+    return this.now();
   }
 
   paired(): PairedHost[] {
     return this.deps.store.list();
+  }
+
+  /** Pairings whose verdict never arrived; each can be recovered or abandoned. */
+  pendingPairings(): Array<{ alias: string; hostId: string; startedAt: number; expiresAt: number }> {
+    return this.deps.store.pending().map(entry => ({
+      alias: entry.ssh.hostKeyAlias, hostId: entry.hostId, startedAt: entry.startedAt, expiresAt: entry.expiresAt,
+    }));
   }
 
   /** The host's state as last read from evidence, or connected. */
@@ -231,24 +361,37 @@ export class RemoteHostController {
     return { paired, connected: !!session && !session.closed, reading: this.readings.get(hostId) ?? null };
   }
 
+  private generationOf(hostId: string): number {
+    return this.generations.get(hostId) ?? 0;
+  }
+
   /**
-   * Pairs this controller with a host. The owner first confirmed the host's
-   * SSH key independently; it is recorded under a fresh name before anything
-   * runs, so the carrier trusts exactly that key. The host's identity comes
+   * Pairs this controller with a host, under a fresh alias with its own
+   * device key. The owner first confirmed the host's SSH key independently;
+   * it is recorded under the alias before anything runs, and the carrier
+   * refuses any run whose pin is not that key. The host's identity comes
    * from its signed challenge, and the controller is admitted only by the
    * host owner's approval, which arrives as a verdict signed by that host.
    */
   async pair(input: PairInput): Promise<PairOutcome> {
+    if (input.signal?.aborted) return { ok: false, reason: "cancelled" };
+    const pins = this.deps.profile.pins;
     const alias = `zeros-${randomUUID()}`;
-    if (recordSshHostPin(this.deps.profile.pins, alias, input.sshPin) !== "recorded") return { ok: false, reason: "ssh-pin-conflict" };
-    let recorded = false;
+    if (recordSshHostPin(pins, alias, input.sshPin) !== "recorded") return { ok: false, reason: "ssh-pin-conflict" };
+    let keep = false;
     try {
-      const opened = this.deps.open({ ...input.ssh, pinDirectory: this.deps.profile.pins, hostKeyAlias: alias });
+      let signer: RemoteDeviceSigner;
+      try {
+        signer = await this.deps.keys.create(alias);
+      } catch (error) {
+        return { ok: false, reason: keyFailure(error) };
+      }
+      const opened = this.deps.open({ ...input.ssh, pinDirectory: pins, hostKeyAlias: alias, expectedPin: input.sshPin });
       if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }) };
       const link = new FrameLink(opened.connection);
       try {
-        const outcome = await this.pairOver(link, alias, input);
-        recorded = outcome.ok;
+        const { outcome, kept } = await this.pairOver(link, alias, signer, input);
+        keep = kept;
         return outcome;
       } finally {
         link.close();
@@ -256,164 +399,437 @@ export class RemoteHostController {
         await link.connection.ended;
       }
     } finally {
-      // A pin recorded for a pairing that did not complete belongs to nobody.
-      if (!recorded) forgetSshHostPin(this.deps.profile.pins, alias);
+      // A pairing that ended without approval leaves nothing: no pin, no key, no pending record.
+      if (!keep) {
+        try {
+          this.deps.store.removePending(alias);
+        } finally {
+          forgetSshHostPin(pins, alias);
+          this.deps.keys.forget(alias);
+        }
+      }
     }
   }
 
-  private async pairOver(link: FrameLink, alias: string, input: PairInput): Promise<PairOutcome> {
-    const ended = async (reason: string): Promise<PairOutcome> => {
+  /** Resolves with the owner's answer, "expired" at the pairing's deadline, or "aborted". */
+  private async untilExpiry(answer: Promise<boolean>, expiresAt: number, signal?: AbortSignal): Promise<boolean | "expired" | "aborted"> {
+    if (signal?.aborted) return "aborted";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      return await Promise.race([
+        answer.then(value => value === true, () => false),
+        new Promise<"expired">(resolve => {
+          timer = setTimeout(() => resolve("expired"), Math.min(Math.max(0, expiresAt - this.now()), REMOTE_PAIRING_TTL_MS));
+        }),
+        new Promise<"aborted">(resolve => {
+          onAbort = () => resolve("aborted");
+          signal?.addEventListener("abort", onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  private async pairOver(link: FrameLink, alias: string, signer: RemoteDeviceSigner, input: PairInput): Promise<{ outcome: PairOutcome; kept: boolean }> {
+    const { signal } = input;
+    const fail = (reason: string, reading?: RemoteHostStateReading) => ({ outcome: { ok: false as const, reason, ...(reading ? { reading } : {}) }, kept: false });
+    const ended = async (reason: string) => {
       link.close();
-      return { ok: false, reason, reading: remoteHostStateOf(await link.connection.ended, { paired: false }) };
+      return fail(reason, remoteHostStateOf(await link.connection.ended, { paired: false }));
     };
     const intro = introduction("pair");
     link.send(intro);
-    const challenge = await link.next(frame => frame.type === "challenge", this.timeoutMs);
+    const challenge = await link.next(frame => frame.type === "challenge", this.timeoutMs, signal);
+    if (signal?.aborted) return fail("cancelled");
     if (!challenge) return ended("no-challenge");
-    const signed = signRemotePairRequest(crypto, this.deps.signer, intro, challenge, null, input.controllerName);
-    if (!signed.ok) return { ok: false, reason: signed.reason };
-    const hostId = signed.challenge.hostId;
-    if (this.deps.store.get(hostId)) return { ok: false, reason: "already-paired" };
+    const signed = signRemotePairRequest(crypto, signer, intro, challenge, null, input.controllerName);
+    if (!signed.ok) return fail(signed.reason);
+    const { hostId, profileId, hostKey } = signed.challenge;
+    if (this.deps.store.get(hostId)) return fail("already-paired");
+    const generation = this.generationOf(hostId);
     link.send(signed.request);
-    const offerFrame = await link.next(frame => frame.type === "pair-offer", this.timeoutMs);
+    const offerFrame = await link.next(frame => frame.type === "pair-offer", this.timeoutMs, signal);
+    if (signal?.aborted) return fail("cancelled");
     if (!offerFrame) return ended("no-offer");
-    const offer = verifyRemotePairOffer(crypto, signed.challenge.hostKey, signed.transcript, offerFrame);
-    if (!offer.ok) return { ok: false, reason: `offer-${offer.reason}` };
+    const offer = verifyRemotePairOffer(crypto, hostKey, signed.transcript, offerFrame);
+    if (!offer.ok) return fail(`offer-${offer.reason}`);
     const code = remoteComparisonCode(crypto, signed.transcript, offer.pairingId);
-    if (!(await input.confirmCode({ code, hostId, expiresAt: offer.expiresAt }))) {
-      link.send(signRemotePairCancel(crypto, this.deps.signer, signed.transcript, offer.pairingId));
+    const view: PairCodeView = { code, hostId, expiresAt: offer.expiresAt, instruction: pairingInstruction(code) };
+    const cancel = async (reason: string) => {
+      link.send(signRemotePairCancel(crypto, signer, signed.transcript, offer.pairingId));
       await link.next(frame => frame.type === "pair-verdict", this.timeoutMs);
-      return { ok: false, reason: "cancelled" };
+      return fail(reason);
+    };
+    const answer = await this.untilExpiry(input.confirmCode(view), offer.expiresAt, signal);
+    if (answer !== true) return cancel(answer === "expired" ? "expired" : "cancelled");
+    if (generation !== this.generationOf(hostId)) return cancel("forgotten");
+
+    // Kept before the confirmation leaves: from then on the owner may approve,
+    // and this pairing's key must survive to recover a verdict that is lost.
+    const pending: PendingPairing = {
+      hostId, profileId, hostKey, controllerKey: signer.publicKey, pairingId: offer.pairingId,
+      ssh: { ...input.ssh, hostKeyAlias: alias }, sshPin: { ...input.sshPin }, startedAt: this.now(), expiresAt: offer.expiresAt,
+    };
+    try {
+      this.deps.store.addPending(pending);
+    } catch {
+      return cancel("store-unavailable");
     }
-    link.send(signRemotePairConfirm(crypto, this.deps.signer, signed.transcript, offer.pairingId));
-    input.onWaiting?.({ hostId, expiresAt: offer.expiresAt });
-    const verdictFrame = await link.next(frame => frame.type === "pair-verdict", Math.min(Math.max(0, offer.expiresAt - this.now()), REMOTE_PAIRING_TTL_MS) + this.timeoutMs);
-    if (!verdictFrame) return ended("no-verdict");
-    const verdict = verifyRemotePairVerdict(crypto, signed.challenge.hostKey, signed.transcript, offer.pairingId, verdictFrame);
-    if (!verdict.ok) return { ok: false, reason: `verdict-${verdict.reason}` };
-    if (verdict.verdict.kind !== "approved") return { ok: false, reason: verdict.verdict.kind };
+    link.send(signRemotePairConfirm(crypto, signer, signed.transcript, offer.pairingId));
+    input.onWaiting?.(view);
+    const wait = Math.min(Math.max(0, offer.expiresAt - this.now()), REMOTE_PAIRING_TTL_MS) + this.timeoutMs;
+    let verdictFrame = await link.next(frame => frame.type === "pair-verdict", wait, signal);
+    if (!verdictFrame && signal?.aborted && !link.closed) {
+      // The owner may still have approved before the cancel arrives: the verdict decides.
+      link.send(signRemotePairCancel(crypto, signer, signed.transcript, offer.pairingId));
+      verdictFrame = await link.next(frame => frame.type === "pair-verdict", this.timeoutMs);
+    }
+    const unknown = (reason: string) => ({ outcome: { ok: false as const, reason, pending: alias }, kept: true });
+    if (!verdictFrame) return unknown("approval-unknown");
+    const verdict = verifyRemotePairVerdict(crypto, hostKey, signed.transcript, offer.pairingId, verdictFrame);
+    if (!verdict.ok) return unknown(`verdict-${verdict.reason}`);
+    if (verdict.verdict.kind !== "approved") return fail(verdict.verdict.kind);
+    if (generation !== this.generationOf(hostId)) return fail("forgotten");
     const now = this.now();
     const host: PairedHost = {
-      hostId,
-      profileId: signed.challenge.profileId,
-      hostKey: signed.challenge.hostKey,
+      hostId, profileId, hostKey,
       controllerId: verdict.verdict.controllerId,
-      ssh: { ...input.ssh, hostKeyAlias: alias },
-      sshPin: { ...input.sshPin },
+      controllerKey: signer.publicKey,
+      ssh: pending.ssh,
+      sshPin: pending.sshPin,
       grant: verdict.verdict.grant,
       pairedAt: now,
       lastSeen: now,
     };
-    this.deps.store.add(host);
+    try {
+      this.deps.store.completePending(alias, host);
+    } catch {
+      return unknown("store-unavailable");
+    }
     this.readings.delete(hostId);
-    return { ok: true, host };
+    return { outcome: { ok: true, host }, kept: true };
   }
 
   /**
-   * Forgets a host: its record and its SSH pin. The owner's explicit step
-   * before pairing again after a key change; nothing else removes a pin.
+   * Completes a pairing whose verdict was lost. The owner reads the
+   * controller id on the host (`zeros host grants list`); admission with this
+   * pairing's own key under that id proves the host approved it, through a
+   * welcome its pinned key signed.
+   */
+  async recoverPairing(alias: string, controllerId: string): Promise<PairOutcome> {
+    const pending = this.deps.store.getPending(alias);
+    if (!pending) return { ok: false, reason: "not-pending" };
+    if (!uuid.safeParse(controllerId).success) return { ok: false, reason: "invalid-controller-id", pending: alias };
+    if (this.deps.store.get(pending.hostId)) return { ok: false, reason: "already-paired", pending: alias };
+    const generation = this.generationOf(pending.hostId);
+    const current = () => generation === this.generationOf(pending.hostId);
+    let signer: RemoteDeviceSigner;
+    try {
+      signer = await this.deps.keys.load(alias);
+    } catch (error) {
+      return { ok: false, reason: keyFailure(error), pending: alias };
+    }
+    if (signer.publicKey !== pending.controllerKey) return { ok: false, reason: "controller-key-mismatch", pending: alias };
+    const opened = this.deps.open({ ...pending.ssh, pinDirectory: this.deps.profile.pins, expectedPin: pending.sshPin });
+    if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }), pending: alias };
+    const link = new FrameLink(opened.connection);
+    try {
+      const pinned = { hostId: pending.hostId, profileId: pending.profileId, hostKey: pending.hostKey };
+      const admitted = await this.handshake(link, pinned, signer, controllerId, current, { paired: false });
+      if (!admitted.ok) return { ok: false, reason: "not-admitted", reading: admitted.reading, pending: alias };
+      if (!current()) return { ok: false, reason: "forgotten", pending: alias };
+      const now = this.now();
+      const host: PairedHost = {
+        hostId: pending.hostId, profileId: pending.profileId, hostKey: pending.hostKey, controllerId,
+        controllerKey: pending.controllerKey, ssh: pending.ssh, sshPin: pending.sshPin, grant: admitted.grant, pairedAt: now, lastSeen: now,
+      };
+      this.deps.store.completePending(alias, host);
+      return { ok: true, host };
+    } finally {
+      link.close();
+      await link.connection.ended;
+    }
+  }
+
+  /** Ends a pairing that will not be recovered: its record, pin and key. */
+  abandonPairing(alias: string): boolean {
+    const removed = this.deps.store.removePending(alias);
+    if (!removed) return false;
+    forgetSshHostPin(this.deps.profile.pins, alias);
+    this.deps.keys.forget(alias);
+    return true;
+  }
+
+  /**
+   * Forgets a host: its record, its SSH pin and its pairing's device key.
+   * The owner's explicit step before pairing again after a key change or a
+   * revocation; nothing else removes a pin. Any connection to it, published
+   * or still in progress, ends here and can no longer act.
    */
   forget(hostId: string): void {
+    this.generations.set(hostId, this.generationOf(hostId) + 1);
+    this.attempts.get(hostId)?.close();
+    this.attempts.delete(hostId);
+    this.connecting.delete(hostId);
     this.sessions.get(hostId)?.close();
+    this.sessions.delete(hostId);
     const removed = this.deps.store.forget(hostId);
-    if (removed) forgetSshHostPin(this.deps.profile.pins, removed.ssh.hostKeyAlias);
+    if (removed) {
+      forgetSshHostPin(this.deps.profile.pins, removed.ssh.hostKeyAlias);
+      this.deps.keys.forget(removed.ssh.hostKeyAlias);
+    }
     this.cursors.delete(hostId);
     this.readings.delete(hostId);
-    for (const [operationId, send] of this.uncertain) if (send.hostId === hostId) this.uncertain.delete(operationId);
+    this.workspaceRepositories.delete(hostId);
+    for (const [operationId, send] of this.uncertain) {
+      if (send.hostId !== hostId) continue;
+      this.uncertain.delete(operationId);
+      this.deps.notices.remove(operationId);
+    }
   }
 
   /**
-   * Connects to a paired host and admits this controller with its device
-   * key. With a cursor from this controller's run on the same host boot it
-   * resumes and replays; otherwise (first connection, controller restart, a
-   * new host boot or `snapshot-required`) it resyncs from the host's snapshot.
+   * Connects to a paired host and admits this controller with its pairing's
+   * device key. With a cursor from this controller's run on the same host
+   * boot it resumes and replays; otherwise (first connection, controller
+   * restart, a new host boot or `snapshot-required`) it resyncs from the
+   * host's snapshot. The session is handed out only once it caught up.
    */
-  connect(hostId: string, options: { onEvent?: (event: unknown, cursor: RemoteEventCursor) => void } = {}): Promise<ConnectOutcome> {
+  connect(hostId: string, options: ConnectOptions = {}): Promise<ConnectOutcome> {
     const live = this.sessions.get(hostId);
     if (live && !live.closed) return Promise.resolve({ ok: true, session: live });
     const pending = this.connecting.get(hostId);
     if (pending) return pending;
-    const attempt = this.admit(hostId, options).finally(() => this.connecting.delete(hostId));
+    const generation = this.generationOf(hostId);
+    const attempt: Promise<ConnectOutcome> = this.admit(hostId, options, generation).finally(() => {
+      if (this.connecting.get(hostId) === attempt) this.connecting.delete(hostId);
+    });
     this.connecting.set(hostId, attempt);
     return attempt;
   }
 
-  private settle(hostId: string, reading: RemoteHostStateReading): ConnectOutcome {
+  private settle(hostId: string, reading: RemoteHostStateReading, generation: number): ConnectOutcome {
+    if (generation !== this.generationOf(hostId)) return { ok: false, reading: FORGOTTEN };
     this.readings.set(hostId, reading);
     return { ok: false, reading };
   }
 
-  private async admit(hostId: string, options: { onEvent?: (event: unknown, cursor: RemoteEventCursor) => void }): Promise<ConnectOutcome> {
-    const host = this.deps.store.get(hostId);
-    if (!host) return this.settle(hostId, { state: "not-set-up" });
-    const opened = this.deps.open(targetOf(this.deps.profile, host));
-    if (!opened.ok) return this.settle(hostId, remoteHostStateOf(opened.evidence, { paired: true }));
-    const link = new FrameLink(opened.connection);
-    const fail = async (reading?: RemoteHostStateReading): Promise<ConnectOutcome> => {
+  /** The admission handshake over a carrier run, signing only while `current` holds. */
+  private async handshake(
+    link: FrameLink, pinned: RemotePinnedHost, signer: RemoteDeviceSigner, controllerId: string,
+    current: () => boolean, context: RemoteHostContext,
+  ): Promise<Admitted> {
+    const fail = async (reading?: RemoteHostStateReading): Promise<Admitted> => {
       link.close();
-      return this.settle(hostId, reading ?? remoteHostStateOf(await link.connection.ended, { paired: true }));
+      return { ok: false, reading: reading ?? remoteHostStateOf(await link.connection.ended, context) };
     };
-    // The run must trust exactly the key the owner confirmed at pairing, whatever the pin file holds now.
-    if (opened.connection.pin.algorithm !== host.sshPin.algorithm || opened.connection.pin.key !== host.sshPin.key)
-      return fail({ state: "verify-ssh-key", cause: "ssh-host-key-pin-mismatch" });
-
-    const pinned: RemotePinnedHost = { hostId: host.hostId, profileId: host.profileId, hostKey: host.hostKey };
     const intro = introduction("admit");
     link.send(intro);
     const challenge = await link.next(frame => frame.type === "challenge", this.timeoutMs);
+    if (!current()) return fail(FORGOTTEN);
     if (!challenge) return fail();
     // Nothing is signed for a host whose identity differs from the pin.
-    const signed = signRemoteAdmission(crypto, this.deps.signer, intro, challenge, pinned, host.controllerId);
+    const signed = signRemoteAdmission(crypto, signer, intro, challenge, pinned, controllerId);
     if (!signed.ok) {
       const changed = signed.reason === "device-key-changed" || signed.reason === "wrong-host" || signed.reason === "wrong-profile";
       return fail(changed ? { state: "device-key-changed", cause: signed.reason } : { state: "unreachable", cause: `handshake-${signed.reason}` });
     }
     link.send(signed.hello);
     const reply = await link.next(frame => frame.type === "welcome" || frame.type === "access-ended", this.timeoutMs);
+    if (!current()) return fail(FORGOTTEN);
     if (!reply) return fail();
     if (reply.type === "access-ended") {
-      const ended = verifyRemoteAccessEnded(crypto, host.hostKey, signed.transcript, reply);
+      const ended = verifyRemoteAccessEnded(crypto, pinned.hostKey, signed.transcript, reply);
       // An access-ended the pinned host did not sign for this connection is no evidence of anything.
       return fail(ended.ok
-        ? remoteHostStateOf({ kind: "access-ended", verified: true, reason: ended.reason }, { paired: true })
+        ? remoteHostStateOf({ kind: "access-ended", verified: true, reason: ended.reason }, context)
         : { state: "unreachable", cause: "access-ended-unverified" });
     }
-    const welcome = verifyRemoteWelcome(crypto, pinned, signed.transcript, host.controllerId, reply);
+    const welcome = verifyRemoteWelcome(crypto, pinned, signed.transcript, controllerId, reply);
     if (!welcome.ok) return fail({ state: "unreachable", cause: `welcome-${welcome.reason}` });
-    this.deps.store.seen(hostId, { lastSeen: this.now(), grant: welcome.grant });
-
-    const session = new RemoteHostSession(this, host, link, welcome.principal, welcome.grant, signed.transcript, {
-      timeoutMs: this.timeoutMs,
-      onEvent: options.onEvent,
-      onCursor: cursor => this.cursors.set(hostId, cursor),
-    });
-    this.readings.delete(hostId);
-    this.sessions.set(hostId, session);
-    void session.ended.then(reading => {
-      if (this.sessions.get(hostId) === session) this.sessions.delete(hostId);
-      this.readings.set(hostId, reading);
-    });
-    const started = await session.start(this.cursors.get(hostId));
-    if (!started.ok) {
-      session.close();
-      const reading = await session.ended;
-      const settled = reading.state === "unreachable" && reading.cause === "disconnected" ? { state: "unreachable" as const, cause: started.reason } : reading;
-      return this.settle(hostId, settled);
-    }
-    return { ok: true, session };
+    return { ok: true, transcript: signed.transcript, bootId: signed.challenge.bootId, principal: welcome.principal, grant: welcome.grant };
   }
 
-  /** Sends that never got a result, for one host. */
-  uncertainSends(hostId: string): Array<{ operationId: string; operation: string; status: string | null }> {
+  private async admit(hostId: string, options: ConnectOptions, generation: number): Promise<ConnectOutcome> {
+    const current = () => generation === this.generationOf(hostId);
+    const host = this.deps.store.get(hostId);
+    if (!host) return this.settle(hostId, { state: "not-set-up" }, generation);
+    const alias = host.ssh.hostKeyAlias;
+    let signer: RemoteDeviceSigner;
+    try {
+      signer = await this.deps.keys.load(alias);
+    } catch (error) {
+      return this.settle(hostId, { state: "unreachable", cause: keyFailure(error) }, generation);
+    }
+    if (signer.publicKey !== host.controllerKey) return this.settle(hostId, { state: "unreachable", cause: "controller-key-mismatch" }, generation);
+    if (!current()) return { ok: false, reading: FORGOTTEN };
+    const opened = this.deps.open({ ...host.ssh, pinDirectory: this.deps.profile.pins, expectedPin: host.sshPin });
+    if (!opened.ok) return this.settle(hostId, remoteHostStateOf(opened.evidence, { paired: true }), generation);
+    const link = new FrameLink(opened.connection);
+    this.attempts.set(hostId, link);
+    try {
+      const pinned: RemotePinnedHost = { hostId: host.hostId, profileId: host.profileId, hostKey: host.hostKey };
+      const admitted = await this.handshake(link, pinned, signer, host.controllerId, current, { paired: true });
+      if (!admitted.ok) return this.settle(hostId, admitted.reading, generation);
+      if (!current()) {
+        link.close();
+        return { ok: false, reading: FORGOTTEN };
+      }
+      this.deps.store.seen(hostId, { lastSeen: this.now(), grant: admitted.grant });
+
+      const session = new RemoteHostSession(this, host, link, admitted.principal, admitted.grant, admitted.transcript, admitted.bootId, {
+        timeoutMs: this.timeoutMs,
+        alive: current,
+        ...(options.onEvent ? { onEvent: options.onEvent } : {}),
+        ...(options.onSync ? { onSync: options.onSync } : {}),
+        onCursor: cursor => {
+          if (current()) this.cursors.set(hostId, cursor);
+        },
+      });
+      const started = await session.start(this.cursors.get(hostId));
+      if (!current()) {
+        session.close();
+        return { ok: false, reading: FORGOTTEN };
+      }
+      if (!started.ok || session.closed) {
+        session.close();
+        const reading = await session.ended;
+        const settled = !started.ok && reading.state === "unreachable" && reading.cause === "disconnected"
+          ? { state: "unreachable" as const, cause: started.reason } : reading;
+        return this.settle(hostId, settled, generation);
+      }
+      // Published only now, caught up: nothing hands out a session still syncing.
+      this.sessions.set(hostId, session);
+      this.readings.delete(hostId);
+      void session.ended.then(reading => {
+        // A session that is no longer this host's current one never writes its state over a newer one's.
+        if (this.sessions.get(hostId) !== session) return;
+        this.sessions.delete(hostId);
+        if (current()) this.readings.set(hostId, reading);
+      });
+      session.goLive();
+      return { ok: true, session };
+    } finally {
+      if (this.attempts.get(hostId) === link) this.attempts.delete(hostId);
+    }
+  }
+
+  // ── Workspaces the host showed ─────────────────────────
+
+  /** @internal */
+  repositoryOf(hostId: string, workspaceId: string): string | undefined {
+    return this.workspaceRepositories.get(hostId)?.get(workspaceId);
+  }
+
+  /** @internal Rows from a snapshot or a full list replace what was known; single rows add to it. */
+  learnWorkspaces(hostId: string, rows: ReadonlyArray<{ workspaceId: string; repository: { repositoryId: string } }>, replace: boolean): void {
+    const known = replace ? new Map<string, string>() : this.workspaceRepositories.get(hostId) ?? new Map<string, string>();
+    for (const row of rows) known.set(row.workspaceId, row.repository.repositoryId);
+    this.workspaceRepositories.set(hostId, known);
+  }
+
+  // ── Sends that may have run ────────────────────────────
+
+  /** @internal Keeps the sealed notice before a send leaves. */
+  async noteSend(notice: UncertainNotice): Promise<void> {
+    await this.deps.notices.record(notice);
+  }
+
+  /** @internal The send's fate is known: nothing about it is kept. */
+  settleSend(operationId: string): void {
+    this.uncertain.delete(operationId);
+    this.deps.notices.remove(operationId);
+  }
+
+  /**
+   * Restores the notices of sends from before a restart. Their parameters
+   * were never kept, so each reads "may have run" until the owner dismisses
+   * it; none is ever sent again, under its id or a new one.
+   */
+  async restoreUncertain(): Promise<void> {
+    const unreadable: string[] = [];
+    for (const stored of await this.deps.notices.list()) {
+      if (!stored.ok) {
+        unreadable.push(stored.operationId);
+        continue;
+      }
+      const { notice } = stored;
+      if (this.uncertain.has(notice.operationId)) continue;
+      this.uncertain.set(notice.operationId, {
+        hostId: notice.hostId, alias: notice.alias, operationId: notice.operationId, operation: notice.operation,
+        sentAt: notice.sentAt, status: "may-have-run",
+      });
+    }
+    this.unreadable = unreadable;
+  }
+
+  /** Sends that never got a conclusive result, for one host. */
+  uncertainSends(hostId: string): Array<{ operationId: string; operation: string; status: UncertainStatus; sentAt: number }> {
     return [...this.uncertain.values()].filter(send => send.hostId === hostId)
-      .map(send => ({ operationId: send.request.operationId, operation: send.request.operation, status: send.status }));
+      .map(send => ({ operationId: send.operationId, operation: send.operation, status: send.status, sentAt: send.sentAt }));
+  }
+
+  /** Notices this keychain could not read: shown, never silently dropped. */
+  unreadableNotices(): string[] {
+    return [...this.unreadable];
+  }
+
+  /** The owner has seen an uncertain send and dismisses it; nothing is sent. */
+  dismissUncertain(operationId: string): boolean {
+    const known = this.uncertain.has(operationId) || this.unreadable.includes(operationId);
+    if (!known) return false;
+    this.uncertain.delete(operationId);
+    this.unreadable = this.unreadable.filter(id => id !== operationId);
+    this.deps.notices.remove(operationId);
+    return true;
   }
 }
 
 export interface RemoteHostSessionOptions {
   timeoutMs: number;
-  onEvent?: (event: unknown, cursor: RemoteEventCursor) => void;
+  /** False once the host was forgotten: nothing from this session reaches anyone after that. */
+  alive: () => boolean;
+  onEvent?: ConnectOptions["onEvent"];
+  onSync?: ConnectOptions["onSync"];
   onCursor: (cursor: RemoteEventCursor) => void;
+}
+
+const refuse = (reason: string): RemoteCallResult => ({ ok: false, reason });
+
+/**
+ * The controller's own check before anything is sent, alongside the host's:
+ * the grant the session was admitted under, its expiry, the destination's
+ * host and repository, and the operation's capability. Run agent also needs
+ * Read; Edit is never implied. Null when the send may go.
+ */
+export function remoteLocalRefusal(input: {
+  grant: RemoteGrantSummary;
+  principal: RemotePrincipal;
+  operation: string;
+  destination: unknown;
+  now: number;
+  /** The repository of a workspace the host showed this controller. */
+  repositoryOf: (workspaceId: string) => string | undefined;
+  /** For reads: the capability the operation must require. */
+  required?: RemoteCapability;
+}): string | null {
+  const { grant, principal } = input;
+  if (grant.expiresAt !== undefined && grant.expiresAt <= input.now) return "expired";
+  const parsed = RemoteDestinationSchema.safeParse(input.destination);
+  if (!parsed.success) return "invalid-request";
+  if (parsed.data.hostId !== principal.hostId) return "wrong-host";
+  const capability = remoteOperationCapability(input.operation);
+  if (!capability || (input.required && capability !== input.required)) return "unknown-operation";
+  const repositoryId = parsed.data.kind === "repository" ? parsed.data.repositoryId : input.repositoryOf(parsed.data.workspaceId);
+  if (repositoryId === undefined) return "unknown-workspace";
+  const allowed = Object.hasOwn(grant.repositories, repositoryId) ? grant.repositories[repositoryId] : undefined;
+  if (!allowed) return "repository-not-granted";
+  if (!allowed.includes(capability)) return "capability-not-granted";
+  if (capability === "run-agent" && !allowed.includes("read")) return "capability-not-granted";
+  return null;
 }
 
 /** One admitted connection to a host. */
@@ -422,10 +838,14 @@ export class RemoteHostSession {
   /** How this connection caught up: replayed missed events, or resynced from a snapshot. */
   mode: "replayed" | "resynced" | null = null;
   replayed = 0;
-  /** The host's state at the snapshot's cursor; in memory only. */
+  /** The host's state at the snapshot's cursor; in memory only, frozen. */
   snapshot: unknown = null;
   private accessEnded: RemoteHostStateReading | null = null;
-  private lastSequence: { bootId: string; sequence: number } | null = null;
+  private live = false;
+  /** Events that arrived while catching up, delivered once the catch-up point is installed. */
+  private readonly held: Array<z.infer<typeof EventFrameSchema>> = [];
+  private last: RemoteEventCursor | null = null;
+  private catchUp: RemoteEventCursor | null = null;
   private ids = 0;
 
   constructor(
@@ -435,10 +855,14 @@ export class RemoteHostSession {
     readonly principal: RemotePrincipal,
     readonly grant: RemoteGrantSummary,
     private readonly transcript: string,
+    /** The host run the signed challenge named; every cursor must be from it. */
+    readonly bootId: string,
     private readonly options: RemoteHostSessionOptions,
   ) {
-    link.claim = frame => this.claim(frame);
+    deepFreeze(principal);
+    deepFreeze(grant);
     this.ended = link.done.then(async () => this.accessEnded ?? remoteHostStateOf(await link.connection.ended, { paired: true }));
+    link.attach(frame => this.claim(frame));
   }
 
   get closed(): boolean {
@@ -449,17 +873,26 @@ export class RemoteHostSession {
     this.link.close();
   }
 
+  /** A cursor this controller may hold: its own principal, its grant epoch, the boot the handshake named. */
+  private owned(cursor: RemoteEventCursor): boolean {
+    const { principal } = this;
+    return cursor.hostId === principal.hostId && cursor.profileId === principal.profileId &&
+      cursor.controllerId === principal.controllerId && cursor.grantEpoch === principal.grantEpoch && cursor.bootId === this.bootId;
+  }
+
   private claim(frame: Frame): boolean {
     if (frame.type === "event") {
-      const cursor = RemoteEventCursorSchema.safeParse(frame.cursor);
-      const { principal } = this;
-      if (!cursor.success || cursor.data.hostId !== principal.hostId || cursor.data.profileId !== principal.profileId ||
-        cursor.data.controllerId !== principal.controllerId || cursor.data.grantEpoch !== principal.grantEpoch) {
+      const parsed = EventFrameSchema.safeParse(frame);
+      if (!parsed.success || !this.owned(parsed.data.cursor)) {
         this.link.close();
         return true;
       }
-      this.advance(cursor.data);
-      this.options.onEvent?.(frame.event, cursor.data);
+      if (!this.live) {
+        if (this.held.length >= CATCH_UP_EVENT_LIMIT) this.link.close();
+        else this.held.push(parsed.data);
+        return true;
+      }
+      this.emit(parsed.data);
       return true;
     }
     if (frame.type === "access-ended") {
@@ -471,27 +904,32 @@ export class RemoteHostSession {
     return false;
   }
 
-  private advance(cursor: RemoteEventCursor) {
-    const last = this.lastSequence;
-    if (last && last.bootId === cursor.bootId && last.sequence >= cursor.sequence) return;
-    this.lastSequence = { bootId: cursor.bootId, sequence: cursor.sequence };
-    this.options.onCursor(cursor);
+  /** Delivers one event in sequence order; a duplicate or an older one is dropped. */
+  private emit(entry: z.infer<typeof EventFrameSchema>): void {
+    if (this.last && entry.cursor.sequence <= this.last.sequence) return;
+    this.last = entry.cursor;
+    if (!this.options.alive()) return;
+    this.options.onCursor(entry.cursor);
+    this.options.onEvent?.(entry.event, entry.cursor);
   }
 
-  /** @internal Catches up after admission. */
+  /** @internal Catches up after admission. Events are held, not delivered, until {@link goLive}. */
   async start(previous: RemoteEventCursor | undefined): Promise<{ ok: true } | { ok: false; reason: string }> {
-    const { principal } = this;
-    if (previous && previous.controllerId === principal.controllerId && previous.grantEpoch === principal.grantEpoch &&
-      previous.hostId === principal.hostId && previous.profileId === principal.profileId) {
+    const invalid = (reason: string) => {
+      this.link.close();
+      return { ok: false as const, reason };
+    };
+    if (previous && this.owned(previous)) {
       const resumed = await this.call("resume", { bootId: previous.bootId, cursor: previous });
       if (!resumed) return { ok: false, reason: "no-answer" };
       if (resumed.ok) {
-        const result = resumed.result as { cursor: unknown; replayed: number };
-        const cursor = RemoteEventCursorSchema.safeParse(result.cursor);
-        if (!cursor.success) return { ok: false, reason: "invalid-cursor" };
+        const parsed = ResumeResultSchema.safeParse(resumed.result);
+        if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor) || parsed.data.cursor.sequence < previous.sequence)
+          return invalid("invalid-resume");
         this.mode = "replayed";
-        this.replayed = result.replayed;
-        this.advance(cursor.data);
+        this.replayed = parsed.data.replayed;
+        this.last = previous;
+        this.catchUp = parsed.data.cursor;
         return { ok: true };
       }
       if (resumed.reason !== "snapshot-required") return { ok: false, reason: resumed.reason ?? "refused" };
@@ -499,23 +937,46 @@ export class RemoteHostSession {
     const snapshot = await this.call("snapshot", {});
     if (!snapshot) return { ok: false, reason: "no-answer" };
     if (!snapshot.ok) return { ok: false, reason: snapshot.reason ?? "refused" };
-    const cursor = RemoteEventCursorSchema.safeParse((snapshot.result as { cursor?: unknown }).cursor);
-    if (!cursor.success) return { ok: false, reason: "invalid-cursor" };
+    const parsed = SnapshotResultSchema.safeParse(snapshot.result);
+    if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor)) return invalid("invalid-snapshot");
     this.mode = "resynced";
-    this.snapshot = snapshot.result;
-    // A snapshot's cursor starts a new line of events: an older sequence from another boot never holds it back.
-    this.lastSequence = null;
-    this.advance(cursor.data);
+    this.snapshot = deepFreeze(parsed.data);
+    // A snapshot's cursor starts this connection's line of events: anything at or below it is in the snapshot.
+    this.last = parsed.data.cursor;
+    this.catchUp = parsed.data.cursor;
     return { ok: true };
   }
 
-  /** Null when no result arrived: the connection ended or the wait ran out. */
+  /**
+   * @internal The session was published: installs the catch-up point, then
+   * delivers the events held meanwhile, in order and once each.
+   */
+  goLive(): void {
+    this.live = true;
+    if (!this.options.alive()) return;
+    if (this.mode === "resynced") {
+      const snapshot = this.snapshot as z.infer<typeof SnapshotResultSchema>;
+      this.controller.learnWorkspaces(this.host.hostId, snapshot.workspaces, !snapshot.workspacesTruncated);
+    }
+    this.options.onSync?.({ mode: this.mode!, snapshot: this.snapshot });
+    for (const entry of this.held.splice(0)) this.emit(entry);
+    if (this.catchUp && (!this.last || this.catchUp.sequence > this.last.sequence)) this.last = this.catchUp;
+    if (this.last && this.options.alive()) this.options.onCursor(this.last);
+  }
+
+  /** Null when no result arrived: the connection ended or the wait ran out. A malformed result ends the connection. */
   private async call(type: string, body: Record<string, unknown>): Promise<RemoteCallResult | null> {
     const id = `c${++this.ids}`;
     if (!this.link.send({ type, id, ...body })) return null;
     const frame = await this.link.next(candidate => candidate.type === "result" && candidate.id === id, this.options.timeoutMs);
-    if (!frame || !isFrame(frame.result) || typeof frame.result.ok !== "boolean") return null;
-    return frame.result as RemoteCallResult;
+    if (!frame) return null;
+    const outer = ResultFrameSchema.safeParse(frame);
+    const parsed = outer.success ? ResultSchema.safeParse(outer.data.result) : null;
+    if (!parsed?.success) {
+      this.link.close();
+      return null;
+    }
+    return parsed.data as RemoteCallResult;
   }
 
   /**
@@ -524,76 +985,151 @@ export class RemoteHostSession {
    * states, and a signed access-ended closes the session it arrives on.
    */
   private refusal(): RemoteCallResult | null {
-    return this.closed ? { ok: false, reason: "not-connected" } : null;
+    return this.closed || !this.options.alive() ? refuse("not-connected") : null;
+  }
+
+  private authorizeLocally(operation: string, destination: unknown, required?: RemoteCapability): RemoteCallResult | null {
+    const reason = remoteLocalRefusal({
+      grant: this.grant, principal: this.principal, operation, destination, now: this.controller.clock(),
+      repositoryOf: workspaceId => this.controller.repositoryOf(this.principal.hostId, workspaceId),
+      ...(required ? { required } : {}),
+    });
+    return reason ? refuse(reason) : null;
   }
 
   /**
-   * Sends an operation under a new operation id. When no result arrives, the
-   * send is kept as uncertain: the host may have run it. Only its status is
-   * asked for afterwards (see {@link statusOf}); it is never sent again
-   * implicitly.
+   * Sends an operation under a new operation id. A sealed notice is kept
+   * before it leaves; when no conclusive result arrives (none at all, or the
+   * host's `outcome-unknown`), the send stays visible as uncertain. Only its
+   * status is asked for afterwards (see {@link statusOf}); it is never sent
+   * again implicitly.
    */
   async operate(operation: string, destination: RemoteDestination, params: unknown = {}): Promise<RemoteCallResult & { operationId?: string }> {
-    const refused = this.refusal();
+    const refused = this.refusal() ?? this.authorizeLocally(operation, destination);
     if (refused) return refused;
-    const unsigned = { operationId: randomUUID(), principal: this.principal, destination, operation };
-    const request: RemoteOperationRequest = { ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, params)) };
-    // Recorded before the send, so a connection lost at any point leaves it known as uncertain.
-    this.controller.uncertain.set(request.operationId, { hostId: this.host.hostId, request, params, status: null });
-    return this.deliver(request, params);
+    let frozen: unknown;
+    try {
+      frozen = deepFreeze(structuredClone(params));
+    } catch {
+      return refuse("invalid-params");
+    }
+    const unsigned = { operationId: randomUUID(), principal: { ...this.principal }, destination: { ...destination }, operation };
+    const request: Readonly<RemoteOperationRequest> = deepFreeze({ ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, frozen)) });
+    const sentAt = this.controller.clock();
+    try {
+      await this.controller.noteSend({
+        hostId: this.host.hostId, alias: this.host.ssh.hostKeyAlias, controllerId: this.principal.controllerId,
+        operationId: request.operationId, operation, sentAt, lastStatus: "sent",
+      });
+    } catch {
+      return refuse("notice-unavailable");
+    }
+    // Checked again after the notice was kept: the connection or its grant may have changed meanwhile.
+    const again = this.refusal() ?? this.authorizeLocally(operation, destination);
+    if (again) {
+      this.controller.settleSend(request.operationId);
+      return again;
+    }
+    this.controller.uncertain.set(request.operationId, {
+      hostId: this.host.hostId, alias: this.host.ssh.hostKeyAlias, operationId: request.operationId, operation, sentAt,
+      status: "sent", request, params: frozen,
+    });
+    return this.deliver(request, frozen);
   }
 
-  private async deliver(request: RemoteOperationRequest, params: unknown): Promise<RemoteCallResult & { operationId: string }> {
+  private async deliver(request: Readonly<RemoteOperationRequest>, params: unknown): Promise<RemoteCallResult & { operationId: string }> {
+    const operationId = request.operationId;
     const result = await this.call("operate", { request, params });
-    if (!result) return { ok: false, reason: "uncertain", operationId: request.operationId };
-    this.controller.uncertain.delete(request.operationId);
-    return { ...result, operationId: request.operationId };
+    if (!result) return { ok: false, reason: "uncertain", operationId };
+    if (!result.ok && result.reason === "outcome-unknown") {
+      // The host says it may have run: kept until the owner resolves or dismisses it.
+      const send = this.controller.uncertain.get(operationId);
+      if (send) send.status = "outcome-unknown";
+      return { ...result, operationId };
+    }
+    this.controller.settleSend(operationId);
+    if (result.ok && this.options.alive()) this.learnCreated(request, result.result);
+    return { ...result, operationId };
+  }
+
+  private learnCreated(request: Readonly<RemoteOperationRequest>, result: unknown): void {
+    if (request.destination.kind !== "repository") return;
+    const created = CreatedSchema.safeParse(result);
+    if (created.success)
+      this.controller.learnWorkspaces(this.host.hostId, [{ workspaceId: created.data.workspaceId, repository: { repositoryId: request.destination.repositoryId } }], false);
   }
 
   /** Asks the host what it recorded for an uncertain send. Read-only: never claims or starts it. */
   async statusOf(operationId: string): Promise<RemoteCallResult> {
     const send = this.controller.uncertain.get(operationId);
-    if (!send || send.hostId !== this.host.hostId) return { ok: false, reason: "unknown-operation" };
-    if (this.closed) return { ok: false, reason: "not-connected" };
+    if (!send || send.hostId !== this.host.hostId) return refuse("unknown-operation");
+    // The status lookup needs the original parameters, which a restart never kept.
+    if (!send.request) return refuse("params-not-kept");
+    if (this.refusal()) return refuse("not-connected");
     const result = await this.call("status", { request: send.request, params: send.params });
-    if (!result) return { ok: false, reason: "uncertain" };
+    if (!result) return refuse("uncertain");
     if (result.ok) {
-      const state = (result.result as { state?: unknown } | undefined)?.state;
-      send.status = typeof state === "string" ? state : null;
-      if (state === "succeeded" || state === "failed") this.controller.uncertain.delete(operationId);
+      const status = StatusSchema.safeParse(result.result);
+      if (!status.success) return result;
+      if (status.data.state === "succeeded" || status.data.state === "failed") this.controller.settleSend(operationId);
+      else send.status = status.data.state;
     }
     return result;
   }
 
   /**
-   * Sends an uncertain operation again, under its original id, which the
-   * host claims at most once. Allowed only after the host reported it
-   * `unconfirmed` (no receipt): an `accepted` or `unknown` send may already
-   * have run and is never resent.
+   * Sends an uncertain operation again, with its original id and exactly its
+   * original payload, which the host claims at most once. Allowed only after
+   * the host reported it `unconfirmed` (no receipt): a send that is
+   * `accepted`, `unknown` or `outcome-unknown` may already have run and is
+   * never resent.
    */
   async retry(operationId: string): Promise<RemoteCallResult> {
     const send = this.controller.uncertain.get(operationId);
-    if (!send || send.hostId !== this.host.hostId) return { ok: false, reason: "unknown-operation" };
-    if (send.status !== "unconfirmed") return { ok: false, reason: "not-unconfirmed" };
-    const refused = this.refusal();
+    if (!send || send.hostId !== this.host.hostId) return refuse("unknown-operation");
+    if (send.status !== "unconfirmed" || !send.request) return refuse("not-unconfirmed");
+    const refused = this.refusal() ?? this.authorizeLocally(send.request.operation, send.request.destination);
     if (refused) return refused;
-    send.status = null;
+    send.status = "sent";
     return this.deliver(send.request, send.params);
   }
 
-  async read(operation: string, destination: RemoteDestination, params: Record<string, unknown> = {}): Promise<RemoteCallResult> {
-    if (this.closed) return { ok: false, reason: "not-connected" };
-    return (await this.call("read", { request: { principal: this.principal, operation, destination, params } })) ?? { ok: false, reason: "no-answer" };
+  /**
+   * Reads from the host. `workspace.list` takes no destination: it lists what
+   * the grant shows. Every other read names a workspace it may read.
+   */
+  async read(operation: string, destination?: RemoteDestination, params: Record<string, unknown> = {}): Promise<RemoteCallResult> {
+    if (this.refusal()) return refuse("not-connected");
+    let refused: RemoteCallResult | null;
+    if (operation === "workspace.list") {
+      refused = destination !== undefined ? refuse("invalid-request")
+        : this.grant.expiresAt !== undefined && this.grant.expiresAt <= this.controller.clock() ? refuse("expired") : null;
+    } else {
+      refused = this.authorizeLocally(operation, destination, "read");
+    }
+    if (refused) return refused;
+    const request = { principal: this.principal, operation, ...(destination ? { destination } : {}), params };
+    const result = (await this.call("read", { request })) ?? refuse("no-answer");
+    if (result.ok && this.options.alive()) {
+      if (operation === "workspace.list") {
+        const rows = z.object({ workspaces: z.array(WorkspaceRowSchema) }).safeParse(result.result);
+        if (rows.success) this.controller.learnWorkspaces(this.host.hostId, rows.data.workspaces, true);
+      } else if (operation === "workspace.get") {
+        const row = WorkspaceRowSchema.safeParse(result.result);
+        if (row.success) this.controller.learnWorkspaces(this.host.hostId, [row.data], false);
+      }
+    }
+    return result;
   }
 
   async answer(answer: Record<string, unknown>, response: Record<string, unknown>): Promise<RemoteCallResult> {
     const refused = this.refusal();
     if (refused) return refused;
-    return (await this.call("answer", { request: { principal: this.principal, answer, response } })) ?? { ok: false, reason: "uncertain" };
+    return (await this.call("answer", { request: { principal: this.principal, answer, response } })) ?? refuse("uncertain");
   }
 
   async pending(): Promise<RemoteCallResult> {
-    if (this.closed) return { ok: false, reason: "not-connected" };
-    return (await this.call("pending", {})) ?? { ok: false, reason: "no-answer" };
+    if (this.refusal()) return refuse("not-connected");
+    return (await this.call("pending", {})) ?? refuse("no-answer");
   }
 }

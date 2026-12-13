@@ -8,7 +8,9 @@ import { remoteHostStateOf } from "../connection-state";
 import { openSshCarrier, recordSshHostPin, sshCarrierArgs, sshConfigPath, type SshCarrierTarget } from "../ssh-carrier";
 import { loopbackSshdAvailability, startLoopbackSshd, tcpListeners, type LoopbackSshd } from "./loopback-sshd";
 import { RemoteChallengeSchema } from "@zeros/protocol/remote-pairing";
-import { admitThrough, introduce, runCarrierJourney, startServedHost, type OpenCarrier } from "./journey";
+import { admitThrough, introduce, reviewOnHost, runCarrierJourney, startServedHost, waitConfirmed, type OpenCarrier } from "./journey";
+import type { RemoteHostSession } from "../controller";
+import { testController } from "./controller-fixtures";
 import { testHostKey } from "./ssh-keys";
 
 const availability = loopbackSshdAvailability();
@@ -23,7 +25,7 @@ function running(pid: number): boolean {
 }
 /** Set by the designated Linux CI lane: there, a run that can't reach real OpenSSH fails instead of skipping. */
 const REQUIRED = process.env.ZEROS_REQUIRE_LOOPBACK_SSHD === "1";
-const REAL_SCENARIOS = 5;
+const REAL_SCENARIOS = 6;
 let ran = 0;
 const FLAG = "ZEROS_HOST_DEVICE_ADMISSION";
 const saved = process.env[FLAG];
@@ -104,6 +106,80 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
     expect(await back.session.connection.ended).toMatchObject({ kind: "ended" });
     // Each run's private known_hosts is gone once ssh exits.
     expect(fs.readdirSync(s.controller).filter(name => name.startsWith("zeros-ssh-"))).toEqual([]);
+    ran += 1;
+  }, 240_000);
+
+  it("runs the controller client end to end through real OpenSSH: pairing, work, replay, Host not running, resync and Forget", async () => {
+    const s = await setup("none");
+    const served = await startServedHost(s.host.profile);
+    cleanups.push(served.end);
+    // The controller's own profile, under the same awkward folder name.
+    const userData = path.join(s.controller, "userData");
+    fs.mkdirSync(userData, { mode: 0o700 });
+    let runs = "";
+    const c = await testController(target => openSshCarrier(target, { sshPath: s.sshd.ssh, agentSocket: s.sshd.agentSocket, sessionDirectory: runs }), {
+      dir: userData, timeoutMs: 30_000,
+    });
+    runs = c.profile.sshRuns;
+    const sessions: RemoteHostSession[] = [];
+    cleanups.push(async () => {
+      for (const session of sessions) session.close();
+    });
+
+    let code = "";
+    const pairing = c.controller.pair({
+      ssh: { user: s.sshd.user, host: "127.0.0.1", port: s.sshd.port, identityFile: s.target.identityFile },
+      sshPin: s.sshd.hostKey, controllerName: "Loopback Mac",
+      confirmCode: async view => {
+        code = view.code;
+        return true;
+      },
+    });
+    await waitConfirmed(s.host.profile);
+    expect(await reviewOnHost(s.host.profile, [code, "read create-workspace run-agent", "yes"])).toBe(0);
+    const paired = await pairing;
+    if (!paired.ok) throw new Error(`pairing failed: ${paired.reason} ${JSON.stringify(paired.reading)}`);
+    const hostId = paired.host.hostId;
+    expect(paired.host.grant.repositories).toEqual({ web: ["read", "create-workspace", "run-agent"] });
+
+    const connect = async () => {
+      const outcome = await c.controller.connect(hostId);
+      if (!outcome.ok) throw new Error(JSON.stringify(outcome.reading));
+      sessions.push(outcome.session);
+      return outcome.session;
+    };
+    const first = await connect();
+    expect(first.mode).toBe("resynced");
+    const created = await first.operate("workspace.create", { kind: "repository", hostId, repositoryId: "web" }, {});
+    expect(created.ok).toBe(true);
+    const workspaceId = (created.result as { workspaceId: string }).workspaceId;
+    expect(await first.read("workspace.list")).toMatchObject({ ok: true, result: { workspaces: [{ workspaceId }] } });
+    // Refused locally: Edit was not granted, so nothing reaches the host.
+    expect(await first.operate("git.stage", { kind: "workspace", hostId, workspaceId }, { paths: ["README.md"] }))
+      .toEqual({ ok: false, reason: "capability-not-granted" });
+    first.close();
+    await first.ended;
+
+    const second = await connect();
+    expect(second.mode).toBe("replayed");
+    second.close();
+    await second.ended;
+
+    await served.end();
+    expect(await c.controller.connect(hostId)).toEqual({ ok: false, reading: { state: "host-not-running" } });
+    const restarted = await startServedHost(s.host.profile);
+    cleanups.push(restarted.end);
+    const third = await connect();
+    expect(third.mode).toBe("resynced");
+    expect((third.snapshot as { workspaces: Array<{ workspaceId: string }> }).workspaces.map(row => row.workspaceId)).toEqual([workspaceId]);
+    third.close();
+    await third.ended;
+
+    // Every ssh run's private known_hosts is gone, and Forget removes this pairing's pin and key.
+    expect(fs.readdirSync(c.profile.sshRuns)).toEqual([]);
+    c.controller.forget(hostId);
+    expect(fs.readdirSync(c.profile.pins)).toEqual([]);
+    expect(fs.readdirSync(c.profile.keys)).toEqual([]);
     ran += 1;
   }, 240_000);
 

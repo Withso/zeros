@@ -67,7 +67,7 @@ describe("the controller client: pairing and admission", () => {
     const host = await pairWithHarness(h, c, { web: FULL });
     expect(host).toMatchObject({ hostId: HOST, hostKey: h.hostSigner!.publicKey, grant: { grantEpoch: 1, repositories: { web: FULL } } });
     expect(c.store.list()).toEqual([host]);
-    expect(h.controllers.deviceKey(host.controllerId)).toBe(c.signer.publicKey);
+    expect(h.controllers.deviceKey(host.controllerId)).toBe(host.controllerKey);
 
     const session = await connected(c);
     expect(session.mode).toBe("resynced");
@@ -102,10 +102,10 @@ describe("the controller client: pairing and admission", () => {
     const h = await deviceHarness();
     const a = await testController(socketCarrier(() => h.socketPath));
     const b = await testController(socketCarrier(() => h.socketPath));
-    expect(a.signer.publicKey).not.toBe(b.signer.publicKey);
     const hostA = await pairWithHarness(h, a, { web: FULL });
     const hostB = await pairWithHarness(h, b, { docs: ["read", "create-workspace", "run-agent"] });
     expect(hostA.controllerId).not.toBe(hostB.controllerId);
+    expect(hostA.controllerKey).not.toBe(hostB.controllerKey);
 
     const seenA: unknown[] = [];
     const seenB: unknown[] = [];
@@ -116,9 +116,9 @@ describe("the controller client: pairing and admission", () => {
     await settle(60);
     expect(textOf(seenA).join()).toContain("only for a");
     expect(seenB).toEqual([]);
-    // A's workspace is in a repository B holds nothing in.
+    // A's workspace is in a repository B holds nothing in, and B never saw it: refused before anything is sent.
     const refused = await sb.operate("AGENT_PROMPT", workspaceDestination(turn.workspaceId), { chatId: turn.chatId, prompt: "x" });
-    expect(refused.ok).toBe(false);
+    expect(refused).toEqual({ ok: false, reason: "unknown-workspace" });
     expect(h.port.starts).toBe(1);
     expect(b.controller.uncertainSends(HOST)).toEqual([]);
 
@@ -183,7 +183,7 @@ describe("the controller client: reconnection", () => {
     first.close();
     await first.ended;
     const again = await testController(socketCarrier(() => h.socketPath), { dir: c.dir, sealing });
-    expect(again.signer.publicKey).toBe(c.signer.publicKey);
+    expect(again.store.get(HOST)?.controllerKey).toBe(c.store.get(HOST)?.controllerKey);
     const session = await connected(again);
     expect(session.mode).toBe("resynced");
   });
@@ -203,7 +203,7 @@ describe("the controller client: uncertain sends", () => {
     session.close();
     const lost = await sent;
     expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
-    expect(c.controller.uncertainSends(HOST)).toEqual([{ operationId: lost.operationId, operation: "workspace.create", status: null }]);
+    expect(c.controller.uncertainSends(HOST)).toEqual([{ operationId: lost.operationId, operation: "workspace.create", status: "sent", sentAt: expect.any(Number) }]);
     release();
     h.port.holdCreate = null;
     await settle(60);
@@ -246,34 +246,39 @@ describe("the controller client: states that need the owner", () => {
     harnesses.splice(harnesses.indexOf(h), 1);
     h = await restartHarness(h, generateDeviceKey().signer);
     harnesses.push(h);
-    const signatures = c.signer.signatures;
+    const signatures = c.keys.signatures;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const outcome = await c.controller.connect(HOST);
       expect(outcome).toEqual({ ok: false, reading: { state: "device-key-changed", cause: "device-key-changed" } });
     }
-    expect(c.signer.signatures).toBe(signatures);
+    expect(c.keys.signatures).toBe(signatures);
     expect(remoteHostStateBlocksExecution(c.controller.status(HOST).reading!.state)).toBe(true);
     expect(c.store.get(HOST)?.hostKey).not.toBe(h.hostSigner!.publicKey);
 
     // Only the owner's explicit forget and a new pairing clear it.
     c.controller.forget(HOST);
     expect(fs.readdirSync(c.profile.pins)).toEqual([]);
+    expect(fs.readdirSync(c.profile.keys)).toEqual([]);
     await pairWithHarness(h, c, { web: FULL });
     const session = await connected(c);
     expect(session.host.hostKey).toBe(h.hostSigner!.publicKey);
   });
 
-  it("refuses a run whose SSH key differs from the one confirmed at pairing, as Verify SSH key again", async () => {
+  it("refuses a run whose SSH key differs from the one confirmed at pairing before anything launches, as Verify SSH key again", async () => {
     const h = await deviceHarness();
     const carrier = socketCarrier(() => h.socketPath);
     const c = await testController(carrier);
     const host = await pairWithHarness(h, c, { web: FULL });
-    // The pin file is replaced behind the controller's back.
+    // The pin file is replaced behind the controller's back by a complete, valid Ed25519 host key.
     fs.rmSync(`${c.profile.pins}/${host.ssh.hostKeyAlias}.pin`);
-    recordSshHostPin(c.profile.pins, host.ssh.hostKeyAlias, testHostKey());
-    const signatures = c.signer.signatures;
+    const replacement = testHostKey();
+    expect(replacement.algorithm).toBe("ssh-ed25519");
+    expect(recordSshHostPin(c.profile.pins, host.ssh.hostKeyAlias, replacement)).toBe("recorded");
+    const signatures = c.keys.signatures;
+    const launched = carrier.launched;
     expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "verify-ssh-key", cause: "ssh-host-key-pin-mismatch" } });
-    expect(c.signer.signatures).toBe(signatures);
+    expect(c.keys.signatures).toBe(signatures);
+    expect(carrier.launched).toBe(launched);
 
     fs.rmSync(`${c.profile.pins}/${host.ssh.hostKeyAlias}.pin`);
     expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "verify-ssh-key", cause: "ssh-host-key-missing" } });
@@ -322,18 +327,20 @@ describe("the controller client: states that need the owner", () => {
       fs.mkdirSync(path.join(dir, "ssh"));
       const fake = replayingSsh(path.join(dir, "ssh"), stderr, 255);
       const c = await testController(target => openSshCarrier(target, { sshPath: fake.path, agentSocket: null, sessionDirectory: os.tmpdir() }), { dir: path.join(dir, "c") });
+      const alias = `zeros-${randomUUID()}`;
+      const key = await c.keys.create(alias);
       c.store.add({
         hostId: HOST, profileId: "00000000-0000-4000-8000-000000000002", hostKey: generateDeviceKey().signer.publicKey,
-        controllerId: randomUUID(), ssh: { ...SSH, hostKeyAlias: "zeros-paired" }, sshPin: SSH_PIN,
+        controllerId: randomUUID(), controllerKey: key.publicKey, ssh: { ...SSH, hostKeyAlias: alias }, sshPin: SSH_PIN,
         grant: { grantEpoch: 1, repositories: { web: ["read"] } }, pairedAt: 1, lastSeen: null,
       });
-      recordSshHostPin(c.profile.pins, "zeros-paired", SSH_PIN);
+      recordSshHostPin(c.profile.pins, alias, SSH_PIN);
       expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state } });
       expect(fake.argv()).not.toBeNull();
-      expect(c.signer.signatures).toBe(0);
+      expect(c.keys.signatures).toBe(0);
       expect(remoteHostStateBlocksExecution(c.controller.status(HOST).reading!.state)).toBe(blocks);
       // The pin is never touched by what a connection reports.
-      expect(fs.readFileSync(path.join(c.profile.pins, "zeros-paired.pin"), "utf8")).toBe(`zeros-paired ${SSH_PIN.algorithm} ${SSH_PIN.key}\n`);
+      expect(fs.readFileSync(path.join(c.profile.pins, `${alias}.pin`), "utf8")).toBe(`${alias} ${SSH_PIN.algorithm} ${SSH_PIN.key}\n`);
     }
   });
 

@@ -248,16 +248,19 @@ export async function startHarness(
     snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
     /** Admit with the v2 device-key handshake instead of fixture credentials. */
     device?: { signer?: RemoteDeviceSigner; pairingTtlMs?: number };
+    /** Another host than HOST, for a controller paired with several. */
+    hostId?: string;
   } = {},
 ): Promise<Harness> {
   const clock = options.clock ?? { now: START };
   const now = () => clock.now;
+  const hostId = options.hostId ?? HOST;
   const runtimeDir = path.join(dir, "runtime");
   fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
   const bootId = randomUUID();
   const db = openHostStateDb(path.join(dir, "host.db"), { bootId, now });
   const port = options.port ?? new ScriptedPort();
-  const controllers = new HostControllers(db, { hostId: HOST, profileId: PROFILE }, { now });
+  const controllers = new HostControllers(db, { hostId, profileId: PROFILE }, { now });
   const bindings = new HostWorkspaceBindings(db, now);
   const hostSigner = options.device ? options.device.signer ?? generateDeviceKey().signer : null;
   const pairings = hostSigner
@@ -265,7 +268,7 @@ export async function startHarness(
     : null;
   const sink: { transport?: RemoteHostTransport } = {};
   const adapter = new HostAdapter({
-    hostId: HOST, profileId: PROFILE, ledger: new HostReceiptLedger(db, bootId), bindings, port,
+    hostId, profileId: PROFILE, ledger: new HostReceiptLedger(db, bootId), bindings, port,
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
@@ -274,7 +277,7 @@ export async function startHarness(
   });
   port.emit = event => adapter.onAgentEvent(event);
   const transport = sink.transport = new RemoteHostTransport({
-    hostId: HOST, profileId: PROFILE, bootId, runtimeDir,
+    hostId, profileId: PROFILE, bootId, runtimeDir,
     authority: controllerAuthority(controllers), adapter,
     repositoryApproved: repositoryId => port.repositoryApproved(repositoryId),
     binding: workspaceId => bindings.get(workspaceId),

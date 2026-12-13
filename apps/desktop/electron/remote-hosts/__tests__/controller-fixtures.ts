@@ -11,18 +11,25 @@ import { Duplex } from "node:stream";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { startHarness, settle, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { encodeRemoteFrame, RemoteFrameDecoder } from "../../../src/engine/transport/remote-frames";
 import { RemoteHostController, type OpenCarrier } from "../controller";
-import { controllerProfile, loadControllerDeviceKey, type ControllerProfile, type DeviceKeySealing } from "../controller-identity";
+import { controllerProfile, sealedPairingKeys, type ControllerProfile, type DeviceKeySealing, type PairingKeys } from "../controller-identity";
 import { PairedHostStore } from "../paired-hosts";
+import { UncertainSendStore } from "../uncertain-sends";
 import { readSshHostPin, type SshCarrierEvidence, type SshHostPin } from "../ssh-carrier";
 import { testHostKey } from "./ssh-keys";
 
 /** AES-GCM under a key held in memory: a stand-in for the Keychain. One instance is one Mac's keychain. */
-export function fixtureSealing(options: { available?: boolean } = {}): DeviceKeySealing & { available(): Promise<boolean>; setAvailable(value: boolean): void; seals: number } {
+export function fixtureSealing(options: { available?: boolean } = {}): DeviceKeySealing & {
+  available(): Promise<boolean>; setAvailable(value: boolean): void; seals: number;
+  /** Set: every unseal asks for the record to be sealed again, as after an OS key rotation. */
+  rotate: boolean;
+} {
   const key = randomBytes(32);
   let available = options.available ?? true;
   const sealing = {
     seals: 0,
+    rotate: false,
     setAvailable(value: boolean) {
       available = value;
     },
@@ -41,7 +48,7 @@ export function fixtureSealing(options: { available?: boolean } = {}): DeviceKey
       if (!available) throw new Error("sealing unavailable");
       const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, 12));
       decipher.setAuthTag(sealed.subarray(12, 28));
-      return Buffer.concat([decipher.update(sealed.subarray(28)), decipher.final()]).toString("utf8");
+      return { plainText: Buffer.concat([decipher.update(sealed.subarray(28)), decipher.final()]).toString("utf8"), shouldReEncrypt: sealing.rotate };
     },
   };
   return sealing;
@@ -53,9 +60,37 @@ export const SSH = { user: "owner", host: "studio.local", port: 22, identityFile
 /** Drops the next frame written while armed: a send that never reaches the host. */
 export interface DropGate { dropNext: boolean }
 
-function droppingStream(socket: net.Socket, gate: DropGate): Duplex {
-  const duplex = new Duplex({
-    write(chunk, _encoding, callback) {
+type Frame = Record<string, unknown>;
+
+/** How a carrier passes the host's frames to the controller, to reproduce how a byte stream may split or join them. */
+export interface CarrierScript {
+  /** Each frame from the host: forward it, hold it (and everything after it) until release(), or replace it. */
+  inbound?(frame: Frame): "pass" | "hold" | Frame[];
+  /** Each frame the controller sends. */
+  outbound?(frame: Frame): void;
+  /** Forwarded bytes are delivered one byte per chunk. */
+  bytewise?: boolean;
+}
+
+function scriptedStream(socket: net.Socket, gate: DropGate, script: CarrierScript, releases: Set<() => void>): Duplex {
+  const fromHost = new RemoteFrameDecoder();
+  const fromController = new RemoteFrameDecoder();
+  const held: Buffer[] = [];
+  const push = (bytes: Buffer) => {
+    if (!script.bytewise) {
+      duplex.push(bytes);
+      return;
+    }
+    for (const byte of bytes) duplex.push(Buffer.from([byte]));
+  };
+  const release = () => {
+    if (!held.length) return;
+    // Everything held arrives in one chunk.
+    push(Buffer.concat(held.splice(0)));
+  };
+  const duplex: Duplex = new Duplex({
+    write(chunk: Buffer, _encoding, callback) {
+      if (script.outbound) for (const frame of fromController.push(chunk)) script.outbound(frame as Frame);
       if (gate.dropNext) {
         gate.dropNext = false;
         callback();
@@ -69,47 +104,91 @@ function droppingStream(socket: net.Socket, gate: DropGate): Duplex {
       callback();
     },
     destroy(error, callback) {
+      releases.delete(release);
       socket.destroy();
       callback(error);
     },
   });
-  socket.on("data", chunk => duplex.push(chunk));
-  socket.on("end", () => duplex.push(null));
+  releases.add(release);
+  socket.on("data", (chunk: Buffer) => {
+    if (!script.inbound && !script.bytewise) {
+      duplex.push(chunk);
+      return;
+    }
+    const out: Buffer[] = [];
+    for (const frame of fromHost.push(chunk)) {
+      const decision = script.inbound?.(frame as Frame) ?? "pass";
+      const frames = decision === "pass" || decision === "hold" ? [frame] : decision;
+      const bytes = frames.map(item => encodeRemoteFrame(item));
+      if (decision === "hold" || held.length) held.push(...bytes);
+      else out.push(...bytes);
+    }
+    if (out.length) push(Buffer.concat(out));
+  });
+  socket.on("end", () => {
+    release();
+    duplex.push(null);
+  });
   socket.on("close", () => duplex.destroy());
   socket.on("error", () => undefined);
   return duplex;
 }
 
+export type TestCarrier = OpenCarrier & {
+  /** Calls to open. */
+  opened: number;
+  /** Runs that actually reached a host: what an ssh launch would be. */
+  launched: number;
+  /** Per pairing alias, which host socket it reaches; others reach the default. */
+  routes: Map<string, string>;
+  /** Delivers every held frame, in one chunk. */
+  release(): void;
+};
+
 /**
  * A carrier straight to a harness's controller socket. It checks the pin
- * file the way the SSH carrier does and reports the run's pin; its end is an
- * ordinary `ended`.
+ * file and the confirmed key the way the SSH carrier does and reports the
+ * run's pin; its end is an ordinary `ended`.
  */
-export function socketCarrier(socketPath: () => string, gate: DropGate = { dropNext: false }): OpenCarrier & { opened: number } {
+export function socketCarrier(socketPath: () => string, gate: DropGate = { dropNext: false }, script: CarrierScript = {}): TestCarrier {
+  const releases = new Set<() => void>();
   const open = ((target) => {
     open.opened += 1;
     const reading = readSshHostPin(target.pinDirectory, target.hostKeyAlias);
     if (reading.kind === "none") return { ok: false, evidence: { kind: "ssh-host-key-unpinned" } };
     if (reading.kind === "unverifiable") return { ok: false, evidence: { kind: "ssh-host-key-pin-unverifiable" } };
-    const socket = net.createConnection(socketPath());
+    if (reading.pin.algorithm !== target.expectedPin.algorithm || reading.pin.key !== target.expectedPin.key)
+      return { ok: false, evidence: { kind: "ssh-host-key-pin-mismatch" } };
+    open.launched += 1;
+    const socket = net.createConnection(open.routes.get(target.hostKeyAlias) ?? socketPath());
     const ended = new Promise<SshCarrierEvidence>(resolve => socket.once("close", () => resolve({ kind: "ended", code: 0, signal: null })));
-    const stream = droppingStream(socket, gate);
+    const stream = scriptedStream(socket, gate, script, releases);
     return { ok: true, connection: { stream, ended, close: () => socket.end(), pin: reading.pin } };
-  }) as OpenCarrier & { opened: number };
+  }) as TestCarrier;
   open.opened = 0;
+  open.launched = 0;
+  open.routes = new Map();
+  open.release = () => {
+    for (const release of [...releases]) release();
+  };
   return open;
 }
 
-/** Counts signatures, to prove nothing was signed for a host that failed its pin. */
-export function countingSigner(signer: RemoteDeviceSigner): RemoteDeviceSigner & { signatures: number } {
+/** Counts signatures by every pairing key, to prove nothing was signed for a host that failed its pin. */
+export function countingKeys(keys: PairingKeys): PairingKeys & { signatures: number } {
   const counted = {
-    publicKey: signer.publicKey,
     signatures: 0,
+    forget: (alias: string) => keys.forget(alias),
+    create: async (alias: string) => wrap(await keys.create(alias)),
+    load: async (alias: string) => wrap(await keys.load(alias)),
+  };
+  const wrap = (signer: RemoteDeviceSigner): RemoteDeviceSigner => ({
+    publicKey: signer.publicKey,
     sign(message: Uint8Array) {
       counted.signatures += 1;
       return signer.sign(message);
     },
-  };
+  });
   return counted;
 }
 
@@ -117,20 +196,25 @@ export interface TestController {
   dir: string;
   profile: ControllerProfile;
   store: PairedHostStore;
-  signer: RemoteDeviceSigner & { signatures: number };
+  sealing: DeviceKeySealing;
+  keys: PairingKeys & { signatures: number };
+  notices: UncertainSendStore;
   controller: RemoteHostController;
 }
 
-/** A controller with its own profile folder and sealed device key. */
+/** A controller with its own profile folder; each pairing gets its own sealed device key. */
 export async function testController(open: OpenCarrier, options: { dir?: string; sealing?: DeviceKeySealing; timeoutMs?: number; now?: () => number } = {}): Promise<TestController> {
   const dir = options.dir ?? tempDir("zrc-");
   const profile = controllerProfile(dir);
   const store = new PairedHostStore(profile.hosts);
-  const signer = countingSigner(await loadControllerDeviceKey(profile, options.sealing ?? fixtureSealing()));
+  const sealing = options.sealing ?? fixtureSealing();
+  const keys = countingKeys(sealedPairingKeys(profile, sealing));
+  const notices = new UncertainSendStore(profile.uncertain, sealing);
   const controller = new RemoteHostController({
-    profile, store, signer, open, timeoutMs: options.timeoutMs ?? 5_000, ...(options.now ? { now: options.now } : {}),
+    profile, store, keys, notices, open, timeoutMs: options.timeoutMs ?? 5_000, ...(options.now ? { now: options.now } : {}),
   });
-  return { dir, profile, store, signer, controller };
+  await controller.restoreUncertain();
+  return { dir, profile, store, sealing, keys, notices, controller };
 }
 
 /** Pairs, with the owner approving these repositories on the host once the controller confirmed the code. */
