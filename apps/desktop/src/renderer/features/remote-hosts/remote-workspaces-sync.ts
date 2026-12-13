@@ -19,7 +19,7 @@ type CallResult = { ok: boolean; reason?: string; result?: unknown };
 
 /** Each command by its literal name: scripts/check-preload-allowlist.mjs reads these call sites. */
 export const nativeRemoteHostCommands: RemoteHostCommands = {
-  list: () => nativeInvoke<{ enabled: boolean; hosts: RemoteHostView[] }>("remote_hosts_list"),
+  list: () => nativeInvoke<{ enabled: boolean; revalidating?: boolean; hosts: RemoteHostView[] }>("remote_hosts_list"),
   connect: hostId => nativeInvoke<CallResult>("remote_hosts_connect", { hostId }),
   read: (hostId, operation, destination, params) =>
     nativeInvoke<CallResult>("remote_hosts_read", { hostId, operation, ...(destination ? { destination } : {}), params }),
@@ -38,7 +38,11 @@ export interface RemoteWorkspacesRuntime {
   report: (enabled: boolean) => Promise<unknown>;
   listen: (handler: (message: RemoteHostsMessage) => void) => Promise<() => void>;
   active: () => boolean;
+  /** Waits before asking main again when it could not read the account's role (a failed read, not a no). */
+  retryDelaysMs?: readonly number[];
 }
+
+const ENABLE_RETRY_DELAYS_MS: readonly number[] = [2_000, 10_000, 30_000];
 
 const nativeRuntime: RemoteWorkspacesRuntime = {
   commands: nativeRemoteHostCommands,
@@ -63,8 +67,34 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     if (live) unlisten = stop;
     else stop();
   });
-  void runtime.report(true).then(() => (live ? bridge.refresh() : undefined)).catch(() => {});
+  // Main stays the judge: a refused or failed turn-on is asked again only a bounded number of times, and only
+  // when main could not read the role. A "no" is final for this gate-on period.
+  const delays = runtime.retryDelaysMs ?? ENABLE_RETRY_DELAYS_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const enable = (attempt: number): void => {
+    void runtime.report(true).then(
+      result => {
+        if (!live) return;
+        const reason = (result as { enabled?: unknown; reason?: unknown } | undefined)?.reason;
+        if ((result as { enabled?: unknown } | undefined)?.enabled === false && reason === "entitlement-unknown") retry(attempt);
+        else void bridge.refresh().catch(() => {});
+      },
+      () => {
+        if (live) retry(attempt);
+      },
+    );
+  };
+  const retry = (attempt: number): void => {
+    const delay = delays[attempt];
+    if (delay === undefined) return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (live) enable(attempt + 1);
+    }, delay);
+  };
+  enable(0);
   return () => {
+    if (timer !== null) clearTimeout(timer);
     live = false;
     bridge.close();
     setRemoteRouter(null);

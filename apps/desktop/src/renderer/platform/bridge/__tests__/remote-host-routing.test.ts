@@ -515,4 +515,64 @@ describe("routing follows the effective gate", () => {
     expect(rt.fake.read).not.toHaveBeenCalled();
     stop();
   });
+  it("asks main again, a bounded number of times, only while main could not read the role", async () => {
+    const rt = runtime();
+    const answers: Array<Record<string, unknown> | Error> = [
+      { enabled: false, reason: "entitlement-unknown" }, new Error("ipc"), { enabled: true },
+    ];
+    rt.report.mockImplementation(async (enabled: boolean) => {
+      if (!enabled) return {};
+      const next = answers.shift() ?? { enabled: true };
+      if (next instanceof Error) throw next;
+      return next;
+    });
+    rt.value.retryDelaysMs = [0, 0];
+    const stop = startRemoteWorkspaces(rt.value);
+    const routed = remoteRouter() as RemoteHostBridge;
+    await vi.waitFor(() => expect(routed.host(HOST_A)).toBeDefined());
+    expect(rt.report.mock.calls).toEqual([[true], [true], [true]]);
+    stop();
+  });
+
+  it("stops asking after the last retry, and never asks again after a no", async () => {
+    for (const answer of [{ enabled: false, reason: "entitlement-unknown" }, { enabled: false, reason: "not-entitled" }]) {
+      const rt = runtime();
+      rt.report.mockImplementation(async (enabled: boolean) => (enabled ? answer : {}));
+      rt.value.retryDelaysMs = [0];
+      const stop = startRemoteWorkspaces(rt.value);
+      const asked = answer.reason === "entitlement-unknown" ? 2 : 1;
+      await vi.waitFor(() => expect(rt.report.mock.calls.length).toBe(asked));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(rt.report.mock.calls.length, answer.reason).toBe(asked);
+      stop();
+    }
+  });
+});
+
+describe("remote host list while main revalidates", () => {
+  it("keeps the last confirmed list and epoch when main says the list is unknown", async () => {
+    let release!: (value: { ok: boolean; result: unknown }) => void;
+    const fake = commands({
+      list: vi.fn(async () => ({ enabled: true, revalidating: true, hosts: [] })),
+      read: vi.fn(() => new Promise<{ ok: boolean; result: unknown }>(resolve => (release = resolve))),
+    });
+    const { instance } = bridge({ commands: fake });
+    const read = instance.workspace(remoteKey);
+    await instance.refresh();
+    expect(instance.host(HOST_A)).toEqual(hostView());
+    // A reply main held for the decision still lands: the epoch did not move.
+    release({ ok: true, result: hostRead("workspace.get", 1) });
+    expect((await read).key).toBe(remoteKey);
+  });
+
+  it("ends a Connect whose host list came back after the bridge closed", async () => {
+    let answer!: (value: { enabled: boolean; hosts: RemoteHostView[] }) => void;
+    const fake = commands({ list: vi.fn(() => new Promise<{ enabled: boolean; hosts: RemoteHostView[] }>(resolve => (answer = resolve))) });
+    const { instance } = bridge({ commands: fake });
+    const connecting = instance.connect(HOST_A);
+    await vi.waitFor(() => expect(fake.list).toHaveBeenCalled());
+    instance.close();
+    answer({ enabled: true, hosts: [hostView()] });
+    await expect(connecting).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+  });
 });

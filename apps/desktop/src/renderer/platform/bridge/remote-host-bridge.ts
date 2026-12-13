@@ -50,7 +50,7 @@ const minimalOutcome = (result: CallResult): CallResult => ({
 
 /** The main-process commands, by literal name (the preload allowlist reads these call sites). */
 export interface RemoteHostCommands {
-  list(): Promise<{ enabled: boolean; hosts: RemoteHostView[] }>;
+  list(): Promise<{ enabled: boolean; revalidating?: boolean; hosts: RemoteHostView[] }>;
   connect(hostId: string): Promise<CallResult>;
   read(hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>): Promise<CallResult>;
   operate(hostId: string, operation: string, destination: RemoteDestination, params: Record<string, unknown>): Promise<CallResult>;
@@ -272,7 +272,9 @@ export class RemoteHostBridge implements RemoteRouter {
     const listed = await this.deps.commands.list();
     // A list asked for before any later report (an off report, a disconnect, a revocation) or a close is older than it.
     if (reports !== this.reports || this.closed) return;
-    this.apply({ kind: "hosts", ...listed });
+    // Main is reading the owner's role again: the list is unknown, not empty, so the last confirmed one and the epoch stay.
+    if (listed.revalidating) return;
+    this.apply({ kind: "hosts", enabled: listed.enabled, hosts: listed.hosts });
   }
 
   host(hostId: string): RemoteHostView | undefined {
@@ -297,8 +299,11 @@ export class RemoteHostBridge implements RemoteRouter {
   /** The owner's explicit Connect: the only thing that starts admission. */
   async connect(hostId: string): Promise<CallResult> {
     if (!this.live() || !this.hosts.has(hostId)) throw remoteUnavailableError();
+    const epoch = this.epoch;
     const result = await this.settled(() => this.deps.commands.connect(hostId), hostId, "change");
     await this.refresh();
+    // A close or an off report while the host list was out ends this Connect too.
+    if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
     return result;
   }
 
