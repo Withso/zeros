@@ -54,9 +54,11 @@ final class LaunchTests: XCTestCase {
     func testANewWorkspaceStartsFromHomeWithItsFirstMessage() throws {
         let app = fixtureApp()
         app.launch()
-        // Home's first fixture page holds no workspace you can send in; opening one makes its agents known.
-        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
-        XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
+        // Home's first fixture page holds no workspace you can send in; the next page lists one, whose agents a new
+        // workspace offers too.
+        openAllAgents(app)
+        app.buttons["Load more"].tap()
+        XCTAssertTrue(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
         app.buttons["New Workspace"].tap()
