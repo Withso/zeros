@@ -47,7 +47,10 @@ function hostRead(op: string, reads: number, params: Record<string, unknown> = {
 }
 
 const hostView = (change: Partial<RemoteHostView> = {}): RemoteHostView =>
-  ({ hostId: HOST_A, connected: true, state: null, grant: { repositories: { web: ["read"] } }, ...change });
+  ({
+    hostId: HOST_A, name: "studio.local", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: "SHA256:ssh", lastSeen: null,
+    repositoryLabels: {}, connected: true, state: null, grant: { repositories: { web: ["read"] } }, ...change,
+  });
 
 function commands(change: Partial<RemoteHostCommands> = {}) {
   let reads = 0;

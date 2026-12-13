@@ -591,7 +591,10 @@ describe("pairing keys, cancellation and lost verdicts", () => {
     const lost = await pairLost(h, c);
     expect(lost).toMatchObject({ ok: false, reason: "approval-unknown", pending: expect.stringMatching(/^zeros-/) });
     const alias = (lost as { pending: string }).pending;
-    expect(c.controller.pendingPairings()).toEqual([{ alias, hostId: HOST, startedAt: expect.any(Number), expiresAt: expect.any(Number) }]);
+    expect(c.controller.pendingPairings()).toEqual([{
+      alias, hostId: HOST, name: SSH.host, hostKeyFingerprint: expect.stringMatching(/^SHA256:/),
+      sshKeyFingerprint: expect.stringMatching(/^SHA256:/), startedAt: expect.any(Number), expiresAt: expect.any(Number),
+    }]);
     const pending = c.store.getPending(alias)!;
     // The host approved it: its owner reads the controller id there.
     const grant = h.controllers.byDeviceKey(pending.controllerKey)!;

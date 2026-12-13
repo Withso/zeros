@@ -16,7 +16,20 @@ const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][
 const time = z.number().nonnegative().finite();
 const fingerprint = z.string().regex(/^SHA256:[A-Za-z0-9+/_-]{1,64}$/);
 const GrantSchema = z.object({ repositories: z.record(z.string(), z.array(z.string())), expiresAt: time.optional() }).strict();
-const HostSchema = z.object({ hostId: uuid, connected: z.boolean(), state: z.string().nullable(), grant: GrantSchema }).strict();
+const sshFingerprint = z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/);
+const label = z.string().min(1).max(256);
+/** A paired host as main shows it: names and fingerprints only, never a key, path, alias or SSH user. */
+const HostSchema = z.object({
+  hostId: uuid,
+  name: label,
+  hostKeyFingerprint: fingerprint,
+  sshKeyFingerprint: sshFingerprint,
+  lastSeen: time.nullable(),
+  repositoryLabels: z.record(z.string(), label),
+  connected: z.boolean(),
+  state: z.string().nullable(),
+  grant: GrantSchema,
+}).strict();
 const CodeSchema = z.object({
   code: z.string().min(1).max(32),
   hostId: uuid,
@@ -34,7 +47,15 @@ const ProgressSchema = z.discriminatedUnion("step", [
 ]);
 const PairingMessageSchema = z.object({ kind: z.literal("pairing"), pairingId: uuid, progress: ProgressSchema }).strict();
 const SshKeySchema = z.object({ algorithm: z.string(), key: z.string(), fingerprint: z.string() }).strict();
-const PendingPairingSchema = z.object({ alias: z.string(), hostId: uuid, startedAt: time, expiresAt: time }).strict();
+const PendingPairingSchema = z.object({
+  alias: z.string().regex(/^zeros-[0-9a-f-]{36}$/),
+  hostId: uuid,
+  name: label,
+  hostKeyFingerprint: fingerprint,
+  sshKeyFingerprint: sshFingerprint,
+  startedAt: time,
+  expiresAt: time,
+}).strict();
 const PairingStateSchema = z.object({
   active: z.array(z.object({ pairingId: uuid, progress: ProgressSchema }).strict()),
   pending: z.array(PendingPairingSchema),

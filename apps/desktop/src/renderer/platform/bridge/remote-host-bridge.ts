@@ -29,6 +29,11 @@ import { remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote
 /** A paired host as main reports it (see electron/remote-hosts/service.ts). */
 export interface RemoteHostView {
   hostId: string;
+  name: string;
+  hostKeyFingerprint: string;
+  sshKeyFingerprint: string;
+  lastSeen: number | null;
+  repositoryLabels: Record<string, string>;
   connected: boolean;
   state: string | null;
   grant: { repositories: Record<string, string[]>; expiresAt?: number };

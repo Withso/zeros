@@ -15,6 +15,7 @@ import {
 } from "../service";
 import type { ConnectOptions, RemoteHostController, RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type TestController } from "./controller-fixtures";
+import { fakePairedHost } from "./fake-host";
 
 type Frame = Record<string, unknown>;
 
@@ -308,7 +309,8 @@ describe("main owns admission", () => {
     const session = { close: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
     let shutdowns = 0;
     const controller = {
-      paired: () => [{ hostId: HOST, grant: { repositories: { web: [...FULL] } } }],
+      paired: () => [fakePairedHost(HOST, { web: [...FULL] })],
+      repositoryLabels: () => ({}),
       status: () => ({ paired: true, connected: true, reading: null }),
       connect: async (_hostId: string, given: ConnectOptions = {}) => {
         options = given;
@@ -336,13 +338,24 @@ describe("main owns admission", () => {
     expect(shutdowns).toBe(1);
   });
 
-  it("lists paired hosts with their grant and nothing about keys or SSH", async () => {
+  it("lists paired hosts with their name, fingerprints and grant, and no key, SSH user, identity path or alias", async () => {
     const { service, c } = await setup();
     service.setEnabled(OWNER, true);
     const listed = service.hosts(OWNER);
-    expect(listed).toEqual({ enabled: true, hosts: [{ hostId: HOST, connected: false, state: null, grant: { repositories: { web: [...FULL] } } }] });
+    expect(listed).toEqual({
+      enabled: true,
+      hosts: [{
+        hostId: HOST, name: expect.any(String), hostKeyFingerprint: expect.stringMatching(/^SHA256:/),
+        sshKeyFingerprint: expect.stringMatching(/^SHA256:/), lastSeen: expect.any(Number), repositoryLabels: {},
+        connected: false, state: null, grant: { repositories: { web: [...FULL] } },
+      }],
+    });
     const text = JSON.stringify(listed);
-    for (const secret of ["studio.local", "identityFile", "owner", c.controller.paired()[0]!.ssh.hostKeyAlias]) expect(text).not.toContain(secret);
+    const stored = c.controller.paired()[0]!;
+    expect(listed.hosts[0]!.name).toBe(stored.ssh.host);
+    for (const secret of ["identityFile", "owner", stored.ssh.hostKeyAlias, stored.hostKey, stored.controllerKey, stored.sshPin.key]) {
+      expect(text).not.toContain(secret);
+    }
   });
 });
 
@@ -420,7 +433,8 @@ describe("gate-off cancels admission in progress", () => {
     let options: ConnectOptions = {};
     const session = { close: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
     const controller = {
-      paired: () => [{ hostId: HOST, grant: { repositories: { web: [...FULL] } } }],
+      paired: () => [fakePairedHost(HOST, { web: [...FULL] })],
+      repositoryLabels: () => ({}),
       status: () => ({ paired: true, connected: true, reading: null }),
       connect: async (_hostId: string, given: ConnectOptions = {}) => {
         options = given;
@@ -519,7 +533,8 @@ describe("an authorization change being revalidated", () => {
     let closed = 0;
     const session = { close: () => void (closed += 1), closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
     const controller = {
-      paired: () => [{ hostId: HOST, grant: { repositories: { web: [...FULL] } } }],
+      paired: () => [fakePairedHost(HOST, { web: [...FULL] })],
+      repositoryLabels: () => ({}),
       status: () => ({ paired: true, connected: true, reading: null }),
       connect: async () => {
         await gate;

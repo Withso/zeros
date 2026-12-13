@@ -35,12 +35,14 @@ import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/hos
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostStateReading } from "./connection-state";
+import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
 import { PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
 import {
   forgetSshHostPin, recordSshHostPin,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
 } from "./ssh-carrier";
+import { sshKeyFingerprint } from "./ssh-enrollment";
 import type { UncertainNotice, UncertainSendStore } from "./uncertain-sends";
 
 /**
@@ -106,6 +108,18 @@ export interface PairInput {
   onWaiting?(view: PairCodeView): void;
   /** Cancels the pairing at any step; the host is told whenever it can be. */
   signal?: AbortSignal;
+}
+
+/** A pending pairing as the owner may see it. */
+export interface RemotePendingPairingView {
+  alias: string;
+  hostId: string;
+  /** The SSH host name the owner typed. */
+  name: string;
+  hostKeyFingerprint: string;
+  sshKeyFingerprint: string;
+  startedAt: number;
+  expiresAt: number;
 }
 
 export type PairOutcome =
@@ -511,6 +525,8 @@ export class RemoteHostController {
    * what was learned before it was asked.
    */
   private readonly workspaceRepositories = new Map<string, Map<string, { repositoryId: string; at: number }>>();
+  /** Per host, the names its repositories were last read under: labels only, never a path. */
+  private readonly repositoryNames = new Map<string, Map<string, string>>();
   private learned = 0;
   /** @internal */
   readonly uncertain = new Map<string, UncertainSend>();
@@ -534,11 +550,30 @@ export class RemoteHostController {
     return this.deps.store.list();
   }
 
-  /** Pairings whose verdict never arrived; each can be recovered or abandoned. */
-  pendingPairings(): Array<{ alias: string; hostId: string; startedAt: number; expiresAt: number }> {
+  /**
+   * Pairings whose verdict never arrived; each can be recovered or abandoned.
+   * Only what the owner needs to recognise one: the host name they typed and
+   * both fingerprints, never a key, the SSH user or the identity file's path.
+   */
+  pendingPairings(): RemotePendingPairingView[] {
     return this.deps.store.pending().map(entry => ({
-      alias: entry.ssh.hostKeyAlias, hostId: entry.hostId, startedAt: entry.startedAt, expiresAt: entry.expiresAt,
+      alias: entry.ssh.hostKeyAlias, hostId: entry.hostId, name: entry.ssh.host,
+      hostKeyFingerprint: deviceKeyFingerprint(entry.hostKey), sshKeyFingerprint: sshKeyFingerprint(entry.sshPin.key),
+      startedAt: entry.startedAt, expiresAt: entry.expiresAt,
     }));
+  }
+
+  /** The names this host's granted repositories were last read under; a repository never read has none. */
+  repositoryLabels(hostId: string): Record<string, string> {
+    const host = this.deps.store.get(hostId);
+    const names = this.repositoryNames.get(hostId);
+    if (!host || !names) return {};
+    const labels: Record<string, string> = {};
+    for (const repositoryId of Object.keys(host.grant.repositories)) {
+      const name = names.get(repositoryId);
+      if (name) labels[repositoryId] = name;
+    }
+    return labels;
   }
 
   /** The host's state as last read from evidence, or connected. */
@@ -886,6 +921,7 @@ export class RemoteHostController {
     this.cursors.delete(hostId);
     this.readings.delete(hostId);
     this.workspaceRepositories.delete(hostId);
+    this.repositoryNames.delete(hostId);
     for (const [operationId, send] of this.uncertain) if (send.hostId === hostId) this.settleSend(operationId);
   }
 
@@ -1099,8 +1135,12 @@ export class RemoteHostController {
    * created) is newer than that list and stays.
    */
   learnWorkspaces(
-    hostId: string, rows: ReadonlyArray<{ workspaceId: string; repository: { repositoryId: string } }>, replace: boolean, since = Infinity,
+    hostId: string, rows: ReadonlyArray<{ workspaceId: string; repository: { repositoryId: string; name?: string } }>, replace: boolean,
+    since = Infinity,
   ): void {
+    const names = this.repositoryNames.get(hostId) ?? new Map<string, string>();
+    for (const row of rows) if (row.repository.name) names.set(row.repository.repositoryId, row.repository.name);
+    this.repositoryNames.set(hostId, names);
     const previous = this.workspaceRepositories.get(hostId);
     const known = new Map(replace ? [] : previous ?? []);
     if (replace && previous) for (const [workspaceId, entry] of previous) if (entry.at > since) known.set(workspaceId, entry);

@@ -6,7 +6,7 @@ import type {
   PairCodeView, PairOutcome, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
 } from "./controller";
 import type { SshHostPin } from "./ssh-carrier";
-import { readSshIdentity, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
+import { readSshIdentity, sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
 
 /**
  * The Electron-main side of remote workspaces: the only place a window
@@ -22,9 +22,23 @@ import { readSshIdentity, type SshHostScanner, type SshIdentityResult, type SshS
  * it arrives and is read again from the host when needed.
  */
 
-/** What the window may know about a paired host. No keys, no SSH details. */
+/**
+ * What the window may know about a paired host: how to recognise it and
+ * what it allows. No keys, no SSH user, identity file or alias, and nothing
+ * about administering the host (approval and revoking stay on the host).
+ */
 export interface RemoteHostView {
   hostId: string;
+  /** The SSH host name the owner typed when pairing. */
+  name: string;
+  /** The Zeros device key the host proved, as `zeros host` prints it. */
+  hostKeyFingerprint: string;
+  /** The SSH host key the owner confirmed, as OpenSSH prints it. */
+  sshKeyFingerprint: string;
+  /** When the host last admitted this Mac; null if never since pairing. */
+  lastSeen: number | null;
+  /** Names the granted repositories were last read under; a repository not read yet has none. */
+  repositoryLabels: Record<string, string>;
   connected: boolean;
   /** The connection state as last read from evidence; null while connected or never tried. */
   state: RemoteHostConnectionState | null;
@@ -441,6 +455,11 @@ export class RemoteHostsService {
       const connected = status.connected && this.sessions.has(host.hostId);
       return {
         hostId: host.hostId,
+        name: host.ssh.host,
+        hostKeyFingerprint: deviceKeyFingerprint(host.hostKey),
+        sshKeyFingerprint: sshKeyFingerprint(host.sshPin.key),
+        lastSeen: host.lastSeen,
+        repositoryLabels: controller.repositoryLabels(host.hostId),
         connected,
         state: connected ? null : status.reading?.state ?? null,
         grant: {
@@ -733,7 +752,12 @@ export class RemoteHostsService {
     return { ok: true };
   }
 
-  /** Cancels a pairing at any step; the host is told whenever it can be. A pairing whose verdict may still come stays pending. */
+  /**
+   * Cancels a pairing at any step by stopping its run; the host is told
+   * whenever it can be. It never abandons the pairing: once the confirmation
+   * left, the host may already have approved, so its verdict still decides,
+   * and a verdict that never comes leaves the pairing pending to recover.
+   */
   cancelPairing(caller: RemoteHostsCaller, pairingId: string): RemoteCallResult {
     const refused = this.refusal(caller);
     if (refused) return refused;

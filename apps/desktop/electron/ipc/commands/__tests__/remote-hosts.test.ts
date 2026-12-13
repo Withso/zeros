@@ -35,6 +35,7 @@ import { testHostKey } from "../../../remote-hosts/__tests__/ssh-keys";
 import { RemoteHostsService } from "../../../remote-hosts/service";
 import { RemoteHostsEntitlements } from "../../../remote-hosts/entitlement";
 import type { RemoteHostController } from "../../../remote-hosts/controller";
+import { fakePairedHost } from "../../../remote-hosts/__tests__/fake-host";
 
 const HOST = "00000000-0000-4000-8000-000000000001";
 const WORKSPACE = "00000000-0000-4000-8000-000000000002";
@@ -74,7 +75,8 @@ const reload = (sender: Contents) => {
 function fixtureController() {
   const state = { connects: 0, built: 0 };
   const controller = {
-    paired: () => [{ hostId: HOST, grant: { repositories: { web: ["read"] } } }],
+    paired: () => [fakePairedHost(HOST, { web: ["read"] })],
+    repositoryLabels: () => ({}),
     status: () => ({ paired: true, connected: true, reading: null }),
     connect: async () => {
       state.connects += 1;
@@ -636,7 +638,8 @@ describe("remote_hosts_* Add a Mac", () => {
   function pairingService() {
     const calls = { pairs: [] as unknown[], forgot: [] as string[], abandoned: [] as string[], recovered: [] as string[] };
     const controller = {
-      paired: () => [{ hostId: HOST, grant: { repositories: { web: ["read"] } } }],
+      paired: () => [fakePairedHost(HOST, { web: ["read"] })],
+      repositoryLabels: () => ({}),
       status: () => ({ paired: true, connected: false, reading: null }),
       pendingPairings: () => [],
       pair: (input: unknown) => {

@@ -111,5 +111,15 @@ describe("Add a Mac from the window", () => {
     s.window.apply({ kind: "pairing", pairingId: "x", progress: { step: "approved" } });
     s.window.apply({ kind: "pairing", pairingId: "00000000-0000-4000-8000-000000000001", progress: { step: "confirm-code", code: { code: "ABC" } } });
     expect(s.window.snapshot()).toBe(before);
+    // A host shown with anything beyond names, fingerprints and its grant (here an identity path) is not taken either.
+    const host = {
+      hostId: "00000000-0000-4000-8000-000000000002", name: "studio.local", hostKeyFingerprint: "SHA256:abc",
+      sshKeyFingerprint: `SHA256:${"A".repeat(43)}`, lastSeen: null, repositoryLabels: {}, connected: false, state: null,
+      grant: { repositories: { web: ["read"] } },
+    };
+    s.window.apply({ kind: "pairing", pairingId: "00000000-0000-4000-8000-000000000003", progress: { step: "approved", host: { ...host, identityFile: "/Users/owner/.ssh/id.pub" } } });
+    expect(s.window.snapshot()).toBe(before);
+    s.window.apply({ kind: "pairing", pairingId: "00000000-0000-4000-8000-000000000003", progress: { step: "approved", host } });
+    expect(s.window.snapshot()).not.toBe(before);
   });
 });
