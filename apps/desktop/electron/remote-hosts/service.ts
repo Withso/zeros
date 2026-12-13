@@ -55,6 +55,17 @@ export interface RemoteHostsOwner extends RemoteHostsIdentity {
   document: number;
 }
 
+/**
+ * One window request to turn the feature on or off, numbered when main
+ * received it. Turning on may wait for main's entitlement read; a later
+ * request from the app window (a gate-off, or another turn-on) supersedes it,
+ * and so does a change of the account session main holds meanwhile.
+ */
+export interface RemoteHostsRequest {
+  number: number;
+  identity: RemoteHostsIdentity | null;
+}
+
 export interface RemoteHostsAuthorizer {
   /**
    * Whether this signed-in account may use remote workspaces, from what main
@@ -89,6 +100,15 @@ export interface RemoteHostsServiceDeps {
 
 const refuse = (reason: string): RemoteCallResult => ({ ok: false, reason });
 
+/** Whether an operation or answer happened, and its id to follow an uncertain one up; nothing the host returned with it. */
+function minimalOutcome(result: RemoteCallResult & { operationId?: string }): RemoteCallResult & { operationId?: string } {
+  return {
+    ok: result.ok,
+    ...(result.reason === undefined ? {} : { reason: result.reason }),
+    ...(result.operationId === undefined ? {} : { operationId: result.operationId }),
+  };
+}
+
 export class RemoteHostsService {
   private owner: RemoteHostsOwner | null = null;
   private controller: RemoteHostController | null = null;
@@ -98,6 +118,17 @@ export class RemoteHostsService {
   private readonly sessions = new Map<string, RemoteHostSession>();
   /** Account sessions being signed out: none of them is admitted again, whatever a window asks meanwhile. */
   private readonly retiring = new Set<string>();
+  /** The app window's latest feature request: only it may still decide. */
+  private requests = 0;
+  /**
+   * Set while main reads the owner's entitlement again after an authorization
+   * change: no command is sent and no host event is delivered until a
+   * matching yes resumes the admission. `token` is the newest revalidation;
+   * only its result decides. `settled` resolves once it is decided either way.
+   */
+  private suspension: { token: number; settled: Promise<void>; release: () => void } | null = null;
+  /** Counts suspensions: a connect that saw one start meanwhile is not handed out. */
+  private suspensions = 0;
 
   constructor(private readonly deps: RemoteHostsServiceDeps) {}
 
@@ -114,6 +145,11 @@ export class RemoteHostsService {
     return sameIdentity(this.owner, this.deps.identity());
   }
 
+  /** True while an authorization change is being revalidated. */
+  get suspended(): boolean {
+    return this.suspension !== null;
+  }
+
   private owns(caller: RemoteHostsCaller): boolean {
     const owner = this.owner;
     return !!owner && caller.appWindow && caller.contents === owner.contents && caller.document === owner.document && this.ownerCurrent();
@@ -122,7 +158,18 @@ export class RemoteHostsService {
   /** The refusal for a caller that is not the owner, or null when it is. */
   private refusal(caller: RemoteHostsCaller): RemoteCallResult | null {
     if (!this.owner) return refuse("feature-off");
-    return this.owns(caller) ? null : refuse("not-authorized");
+    if (!this.owns(caller)) return refuse("not-authorized");
+    return this.suspension ? refuse("revalidating") : null;
+  }
+
+  /**
+   * Numbers a window's feature request as main receives it. A request from
+   * the app window supersedes every earlier one; any other sender's is
+   * refused by {@link setEnabled} and supersedes nothing.
+   */
+  request(caller: RemoteHostsCaller): RemoteHostsRequest {
+    if (caller.appWindow) this.requests += 1;
+    return { number: this.requests, identity: this.deps.identity() };
   }
 
   /**
@@ -130,15 +177,18 @@ export class RemoteHostsService {
    * signed-in account and the authorizer's yes; off is taken only from the
    * owner, so another window can neither take nor end its admission.
    */
-  setEnabled(caller: RemoteHostsCaller, enabled: boolean): { enabled: boolean; reason?: string } {
+  setEnabled(caller: RemoteHostsCaller, enabled: boolean, request: RemoteHostsRequest = this.request(caller)): { enabled: boolean; reason?: string } {
     if (!enabled) {
       if (!this.owner) return { enabled: false };
       if (!this.owns(caller)) return { enabled: false, reason: "not-authorized" };
       this.invalidate(true);
       return { enabled: false };
     }
-    if (this.owns(caller)) return { enabled: true };
     const identity = this.deps.identity();
+    // A turn-on that waited for the entitlement read: a later request, or another account session, decides instead.
+    const sameSession = request.identity === null ? identity === null : sameIdentity(request.identity, identity);
+    if (request.number !== this.requests || !sameSession) return { enabled: false, reason: "superseded" };
+    if (this.owns(caller)) return { enabled: true };
     if (!caller.appWindow || identity === null) return { enabled: false, reason: "not-authorized" };
     if (this.retiring.has(identityKey(identity))) return { enabled: false, reason: "signing-out" };
     if (!this.deps.authorizer.entitled(identity)) return { enabled: false, reason: "not-entitled" };
@@ -162,6 +212,40 @@ export class RemoteHostsService {
   /** The account's authorization changed and main read it again: an owner no longer entitled loses the feature. */
   reauthorize(): void {
     if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true);
+  }
+
+  /**
+   * The owner's authorization changed and main is reading it again: from now
+   * until {@link resume} with the returned token, no command is sent, a host
+   * event ends its connection (the next Connect replays it) and work in
+   * flight waits for the decision before anything is handed back. Null when
+   * the feature is off. A newer suspension replaces the token.
+   */
+  suspend(): number | null {
+    if (!this.owner) return null;
+    this.suspensions += 1;
+    if (this.suspension) {
+      this.suspension.token = this.suspensions;
+    } else {
+      let release!: () => void;
+      const settled = new Promise<void>(resolve => (release = resolve));
+      this.suspension = { token: this.suspensions, settled, release };
+    }
+    return this.suspensions;
+  }
+
+  /**
+   * The revalidation started with `token` finished. Only the newest decides:
+   * the owner resumes only if the authorizer still entitles it; otherwise the
+   * admission ends.
+   */
+  resume(token: number): void {
+    const suspension = this.suspension;
+    if (!suspension || suspension.token !== token) return;
+    this.suspension = null;
+    if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true);
+    else this.publish();
+    suspension.release();
   }
 
   /**
@@ -196,6 +280,10 @@ export class RemoteHostsService {
     const owner = this.owner;
     this.generation += 1;
     this.owner = null;
+    const suspension = this.suspension;
+    this.suspension = null;
+    // Work waiting on a revalidation wakes to the new generation and is dropped.
+    suspension?.release();
     const controller = this.controller;
     this.controller = null;
     this.sessions.clear();
@@ -221,7 +309,7 @@ export class RemoteHostsService {
    * admission itself.
    */
   private emitFrom(generation: number, event: RemoteHostsEvent): void {
-    if (this.generation !== generation || !this.owner) return;
+    if (this.generation !== generation || !this.owner || this.suspension) return;
     if (!this.ownerCurrent()) {
       // Not from inside the host's callback: the shutdown it causes closes that same session.
       queueMicrotask(() => this.accountChanged());
@@ -231,6 +319,7 @@ export class RemoteHostsService {
   }
 
   private publish(): void {
+    if (this.suspension) return;
     this.emitFrom(this.generation, { kind: "hosts", enabled: true, hosts: this.views() });
   }
 
@@ -276,13 +365,23 @@ export class RemoteHostsService {
       existing.close();
     }
     const generation = this.generation;
+    const suspensions = this.suspensions;
     const outcome = await controller.connect(hostId, {
-      onEvent: event => this.emitFrom(generation, { kind: "event", hostId, event }),
+      onEvent: event => {
+        // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
+        if (this.suspension && this.generation === generation) throw new Error("revalidating");
+        this.emitFrom(generation, { kind: "event", hostId, event });
+      },
       onSync: sync => this.emitFrom(generation, { kind: "sync", hostId, mode: sync.mode, requests: sync.requests }),
     });
     if (this.generation !== generation || !this.owns(caller)) {
       if (outcome.ok) outcome.session.close();
       return refuse("feature-off");
+    }
+    if (this.suspensions !== suspensions) {
+      // A revalidation started while it connected: its sync may have been dropped, so this session is never handed out.
+      if (outcome.ok) outcome.session.close();
+      return refuse("revalidating");
     }
     if (!outcome.ok) {
       this.publish();
@@ -315,8 +414,8 @@ export class RemoteHostsService {
    */
   private async on(
     caller: RemoteHostsCaller, hostId: string, destination: RemoteDestination | undefined, kind: "read" | "change",
-    work: (session: RemoteHostSession) => Promise<RemoteCallResult>,
-  ): Promise<RemoteCallResult> {
+    work: (session: RemoteHostSession) => Promise<RemoteCallResult & { operationId?: string }>,
+  ): Promise<RemoteCallResult & { operationId?: string }> {
     const refused = this.refusal(caller);
     if (refused) return refused;
     if (destination !== undefined && destination.hostId !== hostId) return refuse("wrong-host");
@@ -329,12 +428,25 @@ export class RemoteHostsService {
     if (!session || session.closed) return refuse("not-connected");
     const generation = this.generation;
     const result = await work(session);
+    // A revalidation that started meanwhile decides first: nothing is handed back before a matching yes.
+    while (this.suspension && this.generation === generation) await this.suspension.settled;
     if (this.generation !== generation || !this.owns(caller)) return refuse("feature-off");
-    if (kind === "read" && (this.sessions.get(hostId) !== session || session.closed)) return refuse("host-changed");
-    return result;
+    const changed = this.sessions.get(hostId) !== session || session.closed;
+    if (kind === "read") {
+      if (changed) return refuse("host-changed");
+      // The grant can lapse while the read is out, with nothing else changing: checked again at delivery.
+      const now = controller.paired().find(entry => entry.hostId === hostId);
+      if (!now) return refuse("host-changed");
+      if (now.grant.expiresAt !== undefined && now.grant.expiresAt <= this.now()) return refuse("expired");
+      return result;
+    }
+    // The outcome happened on the host and stays; the content it carries (ids to open, rows) is dropped once access changed.
+    return changed ? minimalOutcome(result) : result;
   }
 
-  async operate(caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination, params: unknown): Promise<RemoteCallResult> {
+  async operate(
+    caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination, params: unknown,
+  ): Promise<RemoteCallResult & { operationId?: string }> {
     return this.on(caller, hostId, destination, "change", session => session.operate(operation, destination, params));
   }
 

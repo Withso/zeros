@@ -143,7 +143,7 @@ import {
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
-import { remoteHostsAuthorizationChanged } from "./ipc/commands/remote-hosts";
+import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal } from "./ipc/commands/remote-hosts";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, accountStreamTopic, installAccountStream } from "./cloud-account-stream/install";
@@ -1933,7 +1933,7 @@ app.whenReady().then(async () => {
       clearSession: clearWorkOSSessionAfterServerRevocation,
       emit: (name, payload) => {
         // Remote workspaces read the account's entitlement again; nothing else about them goes through here.
-        if (name === "auth-security-event" && (payload as { kind?: unknown } | null)?.kind === "account.authorization_changed")
+        if (remoteHostsAuthorizationSignal(name, payload))
           void remoteHostsAuthorizationChanged().catch(() => console.warn("[remote-hosts] entitlement refresh failed"));
         emitEvent(name, payload);
       },

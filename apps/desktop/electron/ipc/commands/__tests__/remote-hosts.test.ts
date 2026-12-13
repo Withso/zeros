@@ -23,7 +23,7 @@ vi.mock("../auth-session", () => ({
 }));
 
 import {
-  installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsConnect, remoteHostsFeature,
+  installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsFeature,
   remoteHostsForTests, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsRead, setRemoteHostsServiceForTests,
 } from "../remote-hosts";
 import { RemoteHostsService } from "../../../remote-hosts/service";
@@ -335,7 +335,8 @@ describe("remote_hosts_* entitlement", () => {
     const first = remoteHostsFeature({ enabled: true }, from(app));
     const second = remoteHostsFeature({ enabled: true }, from(app));
     release();
-    expect(await first).toEqual({ enabled: true });
+    // One read for both; the newer request is the one that decides.
+    expect(await first).toEqual({ enabled: false, reason: "superseded" });
     expect(await second).toEqual({ enabled: true });
     expect(lookups.count).toBe(1);
     // Production has no controller: an entitled account sees no hosts and reaches none.
@@ -373,9 +374,100 @@ describe("remote_hosts_* entitlement", () => {
     // Main's session moved to account B while A's read ran; the read reports B.
     native.user = { accountId: "account-b", sessionId: "session-1" };
     release();
-    expect(await asked).toEqual({ enabled: false, reason: "not-entitled" });
+    expect(await asked).toEqual({ enabled: false, reason: "superseded" });
+    // B asks for itself: A's read taught nothing about B, so B is read on its own.
+    const count = lookups.count;
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    expect(lookups.count).toBe(count + 1);
+    expect(await remoteHostsFeature({ enabled: false }, from(app))).toEqual({ enabled: false });
     native.user = null;
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "not-authorized" });
+  });
+
+  it("a gate-off while a turn-on waits for the role supersedes it; an immediate re-enable shares the read and wins", async () => {
+    lookups.roles.set("account-a", "developer");
+    let release!: () => void;
+    lookups.hold = new Promise(resolve => (release = resolve));
+    const first = remoteHostsFeature({ enabled: true }, from(app));
+    expect(await remoteHostsFeature({ enabled: false }, from(app))).toEqual({ enabled: false });
+    release();
+    expect(await first).toEqual({ enabled: false, reason: "superseded" });
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+    // Again, with a re-enable right after the gate-off: the newest request decides, over the one shared read.
+    await remoteHostsAuthorizationChanged();
+    const count = lookups.count;
+    lookups.hold = new Promise(resolve => (release = resolve));
+    const held = remoteHostsFeature({ enabled: true }, from(app));
+    expect(await remoteHostsFeature({ enabled: false }, from(app))).toEqual({ enabled: false });
+    const again = remoteHostsFeature({ enabled: true }, from(app));
+    release();
+    expect(await held).toEqual({ enabled: false, reason: "superseded" });
+    expect(await again).toEqual({ enabled: true });
+    expect(lookups.count).toBe(count + 1);
+  });
+
+  it("with the feature off, an authorization change forgets the role without reading it", async () => {
+    lookups.roles.set("account-a", "developer");
+    await remoteHostsAuthorizationChanged();
+    expect(lookups.count).toBe(0);
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    expect(await remoteHostsFeature({ enabled: false }, from(app))).toEqual({ enabled: false });
+    await remoteHostsAuthorizationChanged();
+    expect(lookups.count).toBe(1);
+    // Forgotten: the next turn-on reads it afresh.
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    expect(lookups.count).toBe(2);
+  });
+
+  it("stops the owner's commands at once while the role is read again, and only the newest read decides", async () => {
+    // Each read waits for the test to answer it, with the role as of that answer.
+    const reads: Array<(role: string | null) => void> = [];
+    remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({
+      lookup: () => new Promise(resolve => reads.push(role => resolve({ accountId: "account-a", staffRole: role }))),
+      api: () => "https://control-plane.test",
+    }));
+    const enabling = remoteHostsFeature({ enabled: true }, from(app));
+    reads[0]!("developer");
+    expect(await enabling).toEqual({ enabled: true });
+    // The production service has no controller: "not-available" means a command got past the suspension.
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: false, reason: "not-available" });
+
+    // A delayed older read must not decide: it says the role is still there, the newer one says it was taken away.
+    const older = remoteHostsAuthorizationChanged();
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: false, reason: "revalidating" });
+    const newer = remoteHostsAuthorizationChanged();
+    reads[1]!("developer");
+    await older;
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: false, reason: "revalidating" });
+    reads[2]!(null);
+    await newer;
+    expect(app.sent.at(-1)).toEqual({ name: "remote-hosts", payload: { kind: "hosts", enabled: false, hosts: [] } });
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: false, reason: "feature-off" });
+
+    // The other order: the newer read answers first and keeps the role; the older one's downgrade arrives late and is ignored.
+    // The role is given back; with the feature off, that change is only forgotten, never read.
+    await remoteHostsAuthorizationChanged();
+    expect(reads).toHaveLength(3);
+    const again = remoteHostsFeature({ enabled: true }, from(app));
+    reads[3]!("developer");
+    expect(await again).toEqual({ enabled: true });
+    const late = remoteHostsAuthorizationChanged();
+    const current = remoteHostsAuthorizationChanged();
+    reads[5]!("platform_owner");
+    await current;
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: false, reason: "not-available" });
+    reads[4]!(null);
+    await late;
+    expect(await remoteHostsList({}, from(app))).toMatchObject({ enabled: true });
+  });
+
+  it("treats the security monitor's authorization event and a changed reconciliation snapshot as authorization changes", () => {
+    expect(remoteHostsAuthorizationSignal("auth-security-event", { kind: "account.authorization_changed" })).toBe(true);
+    // The reconciliation found the account's revision moved: an event the stream missed is recovered here.
+    expect(remoteHostsAuthorizationSignal("auth-security-event", { kind: "snapshot.changed", organizationId: null })).toBe(true);
+    expect(remoteHostsAuthorizationSignal("auth-security-event", { kind: "workspace.data_changed" })).toBe(false);
+    expect(remoteHostsAuthorizationSignal("account-stream", { kind: "account.authorization_changed" })).toBe(false);
+    expect(remoteHostsAuthorizationSignal("auth-security-event", null)).toBe(false);
   });
 
   it("accepts the Local development fixture only in the Local development launch", () => {

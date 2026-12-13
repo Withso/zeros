@@ -92,17 +92,41 @@ function wireAuth(): void {
   });
 }
 
+/** Moved on by every authorization change: only the newest one's read decides. */
+let authorizationChanges = 0;
+
 /**
- * The account's authorization changed (`account.authorization_changed`, or a
- * revocation main learned of): the entitlement is read again, and an owner no
- * longer entitled loses the feature.
+ * The account's authorization may have changed (`account.authorization_changed`,
+ * or the security monitor's reconciliation found the account's revision
+ * moved): the entitlement is forgotten. With the feature off nothing more
+ * happens; the next turn-on reads it afresh. With it on, the owner's commands
+ * and host events stop at once and resume only after the newest read says
+ * the same account session is still entitled; otherwise the admission ends.
  */
 export async function remoteHostsAuthorizationChanged(): Promise<void> {
+  const change = ++authorizationChanges;
   entitlements.invalidate();
+  const suspension = service.suspend();
+  if (suspension === null) return;
   const current = identity();
-  if (!current) return;
-  await entitlements.ensure(current);
-  service.reauthorize();
+  try {
+    if (current && service.authorizer === entitlements) await entitlements.ensure(current);
+  } finally {
+    // A newer change took over the suspension with its own token; this read no longer decides.
+    if (change === authorizationChanges) service.resume(suspension);
+  }
+}
+
+/**
+ * The security monitor's signals that the account's authorization may have
+ * changed: the event itself, or a reconciliation snapshot that differs from
+ * the last one (its account revision moved), which recovers an event the
+ * stream missed.
+ */
+export function remoteHostsAuthorizationSignal(name: string, payload: unknown): boolean {
+  if (name !== "auth-security-event" || typeof payload !== "object" || payload === null) return false;
+  const kind = (payload as { kind?: unknown }).kind;
+  return kind === "account.authorization_changed" || kind === "snapshot.changed";
 }
 
 /**
@@ -211,12 +235,15 @@ function parsed<T>(schema: z.ZodType<T>, args: unknown): T {
 export const remoteHostsFeature: CommandHandler = async (args, event) => {
   const { enabled } = parsed(FeatureArgs, args);
   const caller = callerOf(event);
+  // Numbered on arrival: a gate-off or another request from the app window while this one waits supersedes it.
+  const request = service.request(caller);
+  if (!enabled) return service.setEnabled(caller, false, request);
   const current = identity();
-  // Turning on may need the account session's one entitlement read; the sender is checked again after it.
-  if (enabled && caller.appWindow && current && service.authorizer === entitlements) await entitlements.ensure(current);
+  // Turning on may need the account session's one entitlement read (shared with every caller); the sender is checked again after it.
+  if (caller.appWindow && current && service.authorizer === entitlements) await entitlements.ensure(current);
   const after = callerOf(event);
   if (after.document !== caller.document || after.appWindow !== caller.appWindow) return { enabled: false, reason: "not-authorized" };
-  return service.setEnabled(after, enabled);
+  return service.setEnabled(after, true, request);
 };
 export const remoteHostsList: CommandHandler = (args, event) => {
   parsed(NoArgs, args);
