@@ -15,7 +15,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     }
 
     public let id: String
-    public let body: Data
+    public fileprivate(set) var body: Data
     public let text: String
     /// Names of the photos and files sent with it.
     public let attachments: [String]
@@ -23,6 +23,8 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     public fileprivate(set) var state: State
     /// The server's error code when it refused the message.
     public fileprivate(set) var reason: String?
+    /// Send now: it goes ahead of the queue and joins the running turn (the server runs it next if it can't).
+    public fileprivate(set) var steer = false
 
     public init(_ pending: CloudPendingSend, id: String, text: String, attachments: [String] = [], createdAt: Date) {
         self.id = id
@@ -33,7 +35,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         state = .waiting
     }
 
-    private enum CodingKeys: String, CodingKey { case id, body, text, attachments, createdAt, state, reason }
+    private enum CodingKeys: String, CodingKey { case id, body, text, attachments, createdAt, state, reason, steer }
 
     // A queue saved by an earlier version has no attachment names.
     public init(from decoder: any Decoder) throws {
@@ -45,6 +47,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         state = try container.decode(State.self, forKey: .state)
         reason = try container.decodeIfPresent(String.self, forKey: .reason)
+        steer = try container.decodeIfPresent(Bool.self, forKey: .steer) ?? false
     }
 
     /// Only a message the server cannot hold may be edited or deleted.
@@ -119,10 +122,21 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     public var isEmpty: Bool { entries.isEmpty && delivered == nil && pendingStop == nil }
 
     /// The message to post now, if any. `busy`: the chat has a turn running or waiting that this phone did not start.
+    /// A Send now message goes first and doesn't wait for the running turn; only a Stop on its way holds it.
     public func next(busy: Bool) -> QueuedSend? {
-        guard !busy, !pausedAfterStop, pendingStop == nil, delivered == nil, let head = entries.first,
-              head.state == .waiting else { return nil }
+        guard pendingStop == nil else { return nil }
+        if let steer = entries.first(where: { $0.steer && $0.state == .waiting }) { return steer }
+        guard !busy, !pausedAfterStop, delivered == nil, let head = entries.first, head.state == .waiting else { return nil }
         return head
+    }
+
+    /// Send now while a turn runs. The message never reached the server (it is still waiting), so its saved request
+    /// can still change: `body` is the same request marked as a steer, under the same id. Persist before posting.
+    @discardableResult public mutating func sendNow(_ id: String, body: Data) -> Bool {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].state == .waiting else { return false }
+        entries[index].body = body
+        entries[index].steer = true
+        return true
     }
 
     /// A message the person sent resumes a queue paused by Stop, as on the Mac.
@@ -132,10 +146,11 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         pausedAfterStop = false
     }
 
-    /// Mark the head as posted. Persist the result before the request leaves.
+    /// Mark the head, or a Send now message, as posted. Persist the result before the request leaves.
     @discardableResult public mutating func begin(_ id: String) -> Bool {
-        guard let head = entries.first, head.id == id, head.state == .waiting else { return false }
-        entries[0].state = .sending
+        guard let index = entries.firstIndex(where: { $0.id == id }), index == 0 || entries[index].steer,
+              entries[index].state == .waiting else { return false }
+        entries[index].state = .sending
         return true
     }
 

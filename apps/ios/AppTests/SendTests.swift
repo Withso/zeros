@@ -99,6 +99,69 @@ struct SendTests {
         try await waitUntil { await transport.posts.count == 1 }
     }
 
+    @Test func sendNowSteersTheRunningTurnUnderTheSameID() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions(agent: .codex, model: "gpt-5"))
+        try await sender.send("second", options: SendOptions(agent: .codex, model: "gpt-5"))
+        await sender.drain()
+        #expect(await transport.posts.isEmpty)
+
+        let second = try #require(sender.queue.entries.last)
+        let queued = try JSONDecoder().decode(CloudPromptRequest.self, from: second.body)
+        #expect(queued.mode == nil)
+        await sender.sendNow(second.id)
+        try await waitUntil { await transport.posts.count == 1 }
+        let post = try #require(await transport.posts.first)
+        #expect(post.savedID == second.id && post.savedState == .sending)
+        let steer = try JSONDecoder().decode(CloudPromptRequest.self, from: post.body)
+        #expect(steer.mode == .steer && steer.userMessageId == second.id && steer.agentId == .codex && steer.model == "gpt-5")
+        #expect(steer.startedAt == queued.startedAt)
+        try await waitUntil { sender.queue.delivered?.id == second.id }
+        #expect(sender.queue.entries.map(\.text) == ["first"])
+        // A relaunch keeps the steer it saved.
+        #expect(try await journal.sendQueue(Self.key).delivered?.id == second.id)
+    }
+
+    @Test func sendNowAfterStopSendsItFirstAsANewTurn() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions())
+        try await sender.send("second", options: SendOptions())
+        await sender.stopTurn()
+        sender.live = nil
+        #expect(sender.queue.pausedAfterStop)
+        await sender.drain()
+        #expect(await transport.posts.isEmpty)
+
+        let second = try #require(sender.queue.entries.last)
+        await sender.sendNow(second.id)
+        try await waitUntil { await transport.posts.count == 1 }
+        let post = try #require(await transport.posts.first)
+        #expect(post.savedID == second.id)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: post.body).mode == nil)
+        #expect(!sender.queue.pausedAfterStop && sender.queue.entries.map(\.text) == ["first"])
+    }
+
+    @Test func sendNowLeavesAMessageThatMayHaveArrivedAlone() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        await transport.failReads(true)
+        await transport.answer(.lost)
+        try await sender.send("maybe", options: SendOptions())
+        try await waitUntil { sender.queue.entries.first?.state == .unconfirmed }
+        let entry = try #require(sender.queue.entries.first)
+        sender.live = .working
+        await sender.sendNow(entry.id)
+        #expect(await transport.posts.count == 1)
+        #expect(sender.queue.entries.first?.body == entry.body && sender.queue.entries.first?.steer == false)
+    }
+
     @Test func savedMessagesGoOnAfterARelaunchWithoutDoubleSending() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)

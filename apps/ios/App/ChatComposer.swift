@@ -361,6 +361,13 @@ private struct QueueCard: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if entry.state == .waiting && !entry.steer {
+                Button { Task { await sender.sendNow(entry.id) } } label: {
+                    Image(systemName: "arrow.up.circle").frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.borderless).accessibilityLabel("Send now")
+                .accessibilityIdentifier("send-now-" + entry.id)
+            }
             if entry.editable {
                 Button { Task { await editEntry(entry.id) } } label: {
                     Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44)
@@ -382,6 +389,9 @@ private struct QueueCard: View {
             if entry.editable {
                 Button("Edit", systemImage: "pencil") { Task { await editEntry(entry.id) } }
                 if entry.state == .waiting {
+                    if !entry.steer {
+                        Button("Send now", systemImage: "arrow.up.circle") { Task { await sender.sendNow(entry.id) } }
+                    }
                     Button("Move to top", systemImage: "arrow.up") { Task { await sender.moveToTop(entry.id) } }
                 }
                 Button("Delete", systemImage: "trash", role: .destructive) { Task { _ = await sender.remove(entry.id) } }

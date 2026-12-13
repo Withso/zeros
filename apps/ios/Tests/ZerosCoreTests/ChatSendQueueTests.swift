@@ -194,6 +194,74 @@ struct ChatSendQueueTests {
         #expect(queue.pausedAfterStop && queue.next(busy: false) == nil)
     }
 
+    private func steered(_ entry: QueuedSend) throws -> Data {
+        try CloudPendingSend(JSONDecoder().decode(CloudPromptRequest.self, from: entry.body).steering).body
+    }
+
+    @Test func sendNowGoesAheadOfTheQueueAndJoinsTheRunningTurn() throws {
+        var queue = ChatSendQueue()
+        for id in ["a", "b", "c"] { queue.enqueue(try send(id)) }
+        queue.begin("a")
+        queue.settle("a", .accepted(try receipt("a")), at: now)
+        #expect(queue.next(busy: true) == nil)
+
+        let c = try #require(queue.entries.last)
+        let steering = queue.sendNow("c", body: try steered(c))
+        #expect(steering)
+        let next = try #require(queue.next(busy: true))
+        #expect(next.id == "c" && next.steer)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: next.body).mode == .steer)
+        let began = queue.begin("c")
+        #expect(began)
+        #expect(queue.entries.map(\.state) == [.waiting, .sending])
+        // Only one post at a time: b still waits for the turn.
+        #expect(queue.next(busy: true) == nil)
+
+        queue.settle("c", .accepted(try receipt("c")), at: now)
+        #expect(queue.entries.map(\.id) == ["b"])
+        #expect(queue.delivered?.id == "c")
+        #expect(queue.next(busy: false) == nil)
+    }
+
+    @Test func sendNowStillWaitsForAStopOnItsWayButNotForResume() throws {
+        var queue = ChatSendQueue()
+        for id in ["a", "b"] { queue.enqueue(try send(id)) }
+        let b = try #require(queue.entries.last)
+        queue.requestStop(through: "3")
+        let steering = queue.sendNow("b", body: try steered(b))
+        #expect(steering)
+        #expect(queue.next(busy: true) == nil)
+        queue.stopped(through: "3")
+        #expect(queue.pausedAfterStop)
+        #expect(queue.next(busy: false)?.id == "b")
+    }
+
+    @Test func onlyAMessageThatNeverLeftCanBeSentNow() throws {
+        var queue = ChatSendQueue()
+        for id in ["a", "b"] { queue.enqueue(try send(id)) }
+        let a = try #require(queue.entries.first)
+        queue.begin("a")
+        let posted = queue.sendNow("a", body: try steered(a)), missing = queue.sendNow("missing", body: Data())
+        #expect(!posted && !missing)
+        #expect(queue.entries.first?.body == a.body && queue.entries.allSatisfy { !$0.steer })
+        // A post that never arrived goes again as it was saved.
+        queue.settle("a", .lost, at: now)
+        let unconfirmed = queue.sendNow("a", body: try steered(a))
+        #expect(!unconfirmed)
+    }
+
+    @Test func steeringChangesOnlyTheMode() throws {
+        let request = CloudPromptRequest(chatId: "chat", userMessageId: "a", agentId: .codex, model: "gpt-5", effort: "high",
+                                         permissionMode: .plan, prompt: [.text(text: "hi", annotations: nil)],
+                                         startedAt: 1_790_000_000_000)
+        func json(_ value: CloudPromptRequest) throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+        }
+        var steer = try json(request.steering)
+        #expect(steer.removeValue(forKey: "mode") as? String == "steer")
+        #expect(NSDictionary(dictionary: steer) == NSDictionary(dictionary: try json(request)))
+    }
+
     @Test func aQueueSavedBeforeStopsWereSavedStillOpens() throws {
         let old = Data(#"{"entries":[],"pausedAfterStop":true}"#.utf8)
         let queue = try JSONDecoder().decode(ChatSendQueue.self, from: old)
@@ -205,11 +273,12 @@ struct ChatSendQueueTests {
         queue.enqueue(try send("a"))
         var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(queue)) as? [String: Any])
         var entries = try #require(json["entries"] as? [[String: Any]])
-        #expect(entries[0]["attachments"] != nil)
+        #expect(entries[0]["attachments"] != nil && entries[0]["steer"] != nil)
         entries[0]["attachments"] = nil
+        entries[0]["steer"] = nil
         json["entries"] = entries
         let restored = try JSONDecoder().decode(ChatSendQueue.self, from: JSONSerialization.data(withJSONObject: json))
-        #expect(restored.entries.map(\.id) == ["a"] && restored.entries[0].attachments.isEmpty)
+        #expect(restored.entries.map(\.id) == ["a"] && restored.entries[0].attachments.isEmpty && !restored.entries[0].steer)
     }
 
     @Test func aRelaunchTurnsAnUnansweredPostIntoAQuestion() throws {

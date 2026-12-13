@@ -305,6 +305,36 @@ final class ChatSender {
         return PromptAttachment.recover(request)
     }
 
+    /// A turn is running that a Send now can join.
+    var canSteer: Bool {
+        guard !holdsQueue, queue.pendingStop == nil else { return false }
+        switch live {
+        case .queued, .working, .waiting: return true
+        case .stopping: return false
+        case .idle, .failed, nil: return queue.delivered != nil
+        }
+    }
+
+    /// Sends a queued message now, as on the Mac. While a turn runs it steers that turn: the same saved request, marked as
+    /// a steer, goes ahead of the queue (the server runs it as the next turn if it can't join). Otherwise it moves to the top
+    /// and the queue goes on, also after Stop.
+    func sendNow(_ id: String) async {
+        guard loaded, valid, let entry = queue.entries.first(where: { $0.id == id }), entry.state == .waiting else { return }
+        let previous = queue
+        if canSteer {
+            guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.body),
+                  let pending = try? CloudPendingSend(request.steering), queue.sendNow(id, body: pending.body) else { return }
+        } else {
+            queue.moveToTop(id)
+            queue.resume()
+        }
+        do { try await persist() } catch {
+            queue = previous
+            return
+        }
+        await drain()
+    }
+
     func moveToTop(_ id: String) async {
         queue.moveToTop(id)
         try? await persist()

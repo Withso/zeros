@@ -186,6 +186,36 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
+    func testSendNowSendsAQueuedMessageIntoTheRunningTurn() throws {
+        let app = fixtureApp()
+        app.launch()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        app.buttons["Planning session"].tap()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        composer.typeText("Run the parity tests")
+        app.buttons["send"].tap()
+        let card = app.buttons["queue-card"]
+        expect(card, label: "Waiting for agent")
+        composer.tap()
+        composer.typeText("Also check the iOS build")
+        app.buttons["send"].tap()
+        expect(card, label: "1 queued")
+        app.scrollViews["transcript-timeline"].swipeUp()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+
+        card.tap()
+        let sendNow = app.buttons["Send now"]
+        XCTAssertTrue(sendNow.waitForExistence(timeout: 5))
+        // As in the send test, only the composer area is judged for Dynamic Type once the timeline has scrolled.
+        try auditNamingIssues(app, dynamicTypeExcept: CGRect(x: 0, y: 0, width: app.frame.width, height: card.frame.minY - 1))
+        sendNow.tap()
+        expect(card, label: "Waiting for agent")
+        XCTAssertFalse(sendNow.exists)
+    }
+
+    @MainActor
     func testAgentAndModelArePickedFromWhatTheWorkspaceOffers() throws {
         let app = fixtureApp()
         app.launch()
