@@ -144,7 +144,15 @@ final class SessionStore {
         uuid = UUID.init
     }
 
-    func open() async {
+    /// Reads the account's organizations again, as on the no-organization screen after one was made elsewhere.
+    func checkAgain() async {
+        // The answer on screen stays while the new one is read, and stays if that read fails.
+        guard scope == nil, identity.value != nil else { return }
+        await open(fresh: true)
+    }
+
+    /// `fresh` reads the server even when sign-in already gave the app this account's organizations.
+    func open(fresh: Bool = false) async {
         let current: ChatCacheKey.Account
         let transport: any ShellTransport
         var bound: CloudMeResponse?
@@ -167,14 +175,14 @@ final class SessionStore {
             account = current
         }
         let request = identity
-        if let bound { request.retain(bound) }
-        if request.value == nil {
-            await request.load { [transport] in
-                let result = try await transport.identity(for: current)
-                guard result.user.id == current.accountID else { throw ShellError.mismatchedOwner }
-                return result
-            }
+        // Sign-in's copy only seeds an empty read: a later open must not put it back over a newer server answer.
+        if let bound, !fresh, request.value == nil { request.retain(bound) }
+        let read: @MainActor @Sendable () async throws -> CloudMeResponse = { [transport] in
+            let result = try await transport.identity(for: current)
+            guard result.user.id == current.accountID else { throw ShellError.mismatchedOwner }
+            return result
         }
+        if fresh { await request.reload(read) } else if request.value == nil { await request.load(read) }
         guard identity === request, scope == nil, let id = organizations.first?.id else { return }
         // The server's complete membership list: chats and queued messages of an organization it no longer names go
         // before any of this account's queues can resume.
