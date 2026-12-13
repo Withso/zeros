@@ -4,16 +4,20 @@
 // its run, and pairing lifecycles never cross.
 
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import {
   FULL, HOST, repoDestination, settle, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import {
-  RemoteHostController, type CarrierConnection, type ConnectOptions, type OpenCarrier, type RemoteHostEventView, type RemoteHostSession,
+  RemoteHostController, type CarrierConnection, type ConnectOptions, type OpenCarrier, type RemoteCallResult, type RemoteHostEventView,
+  type RemoteHostSession,
 } from "../controller";
+import { PairedHostStoreError } from "../paired-hosts";
 import {
-  pairWithHarness, socketCarrier, SSH, SSH_PIN, testController, type CarrierScript, type DropGate, type TestController,
+  hostReceipt, pairWithHarness, socketCarrier, SSH, SSH_PIN, testController, type CarrierScript, type DropGate, type TestController,
 } from "./controller-fixtures";
 
 const harnesses: Harness[] = [];
@@ -27,8 +31,11 @@ afterEach(async () => {
   }
 });
 
-async function deviceHarness(options: { hostId?: string } = {}) {
-  const h = await startHarness(tempDir(), { device: {}, ...(options.hostId ? { hostId: options.hostId } : {}) });
+async function deviceHarness(options: { hostId?: string; pairingTtlMs?: number } = {}) {
+  const h = await startHarness(tempDir(), {
+    device: { ...(options.pairingTtlMs ? { pairingTtlMs: options.pairingTtlMs } : {}) },
+    ...(options.hostId ? { hostId: options.hostId } : {}),
+  });
   harnesses.push(h);
   return h;
 }
@@ -240,8 +247,13 @@ describe("a send that may have run stays visible", () => {
     const h = await deviceHarness();
     let reply: Record<string, unknown> | null = null;
     let operateId: string | null = null;
+    let rewriteParams = false;
     const c = await testController(socketCarrier(() => h.socketPath, undefined, {
-      outbound: frame => void (frame.type === "operate" && (operateId = String(frame.id))),
+      outbound: frame => {
+        if (frame.type !== "operate") return;
+        operateId = String(frame.id);
+        return rewriteParams ? { ...frame, params: { baseBranch: "../main" } } : undefined;
+      },
       inbound: frame => (reply && frame.type === "result" && frame.id === operateId ? [{ ...frame, result: reply }] : "pass"),
     }));
     await pairWithHarness(h, c, { web: FULL });
@@ -260,15 +272,24 @@ describe("a send that may have run stays visible", () => {
     ]);
     expect(h.port.workspaces.size).toBe(2);
 
-    // A failure the host recorded, and a refusal before any receipt, are conclusive.
+    // A failure the host recorded is conclusive.
     reply = { ok: false, reason: "failed", error: { code: "host-operation-failed", message: "The host could not do that." } };
     await session.operate("workspace.create", repoDestination("web"), {});
-    reply = { ok: false, reason: "invalid-params" };
-    await session.operate("workspace.create", repoDestination("web"), {});
     expect(c.controller.uncertainSends(HOST)).toHaveLength(2);
+    reply = null;
+    expect(h.port.workspaces.size).toBe(3);
+
+    // So is a refusal the host gives before it claims a receipt: params the host does not admit, put on the wire in place of the ones sent.
+    rewriteParams = true;
+    const refusedBefore = await session.operate("workspace.create", repoDestination("web"), {});
+    rewriteParams = false;
+    expect(refusedBefore).toMatchObject({ ok: false, reason: "invalid-params" });
+    expect(h.port.workspaces.size).toBe(3);
+    expect(hostReceipt(h, refusedBefore.operationId!)).toBeUndefined();
+    expect(c.controller.uncertainSends(HOST)).toHaveLength(2);
+    expect(fs.readdirSync(c.profile.uncertain)).not.toContain(`${refusedBefore.operationId}.json`);
 
     // The host's receipt resolves one of them; the other stays until the owner dismisses it.
-    reply = null;
     expect(await session.statusOf(refusedAfter.operationId!)).toMatchObject({ ok: true, result: { state: "succeeded" } });
     expect(c.controller.uncertainSends(HOST)).toEqual([expect.objectContaining({ operationId: bareFailure.operationId })]);
   });
@@ -278,12 +299,16 @@ describe("a send that may have run stays visible", () => {
     const gate: DropGate = { dropNext: false };
     const statusIds: string[] = [];
     let holdFirst = false;
+    let heldFirst = false;
     let answer: Record<string, unknown> | null = null;
     const carrier = socketCarrier(() => h.socketPath, gate, {
       outbound: frame => void (frame.type === "status" && statusIds.push(String(frame.id))),
       inbound: frame => {
         if (frame.type !== "result" || !statusIds.includes(String(frame.id))) return "pass";
-        if (holdFirst && frame.id === statusIds[0]) return "hold";
+        if (holdFirst && frame.id === statusIds[0]) {
+          heldFirst = true;
+          return "hold";
+        }
         return answer ? [{ ...frame, result: answer }] : "pass";
       },
     });
@@ -295,8 +320,8 @@ describe("a send that may have run stays visible", () => {
     holdFirst = true;
     const older = session.statusOf(lost.operationId!);
     const newer = session.statusOf(lost.operationId!);
-    await settle(80);
-    // The second lookup waits for the first: its answer can never arrive before the older one's.
+    await until(() => heldFirst, "the first status answer, held");
+    // The second lookup waits for the first: while the first answer is held, it has not been asked.
     expect(statusIds).toHaveLength(1);
     answer = { ok: true, result: { state: "accepted" } };
     holdFirst = false;
@@ -372,15 +397,18 @@ describe("a create resolved through its status", () => {
     const c = await testController(socketCarrier(() => h.socketPath, gate), { timeoutMs: 400 });
     await pairWithHarness(h, c, { web: FULL });
     const session = await connected(c);
-    let release!: () => void;
-    h.port.holdCreate = new Promise<void>(resolve => (release = resolve));
-    const sent = session.operate("workspace.create", repoDestination("web"), {});
-    await settle(80);
-    session.close();
-    const lost = await sent;
-    release();
-    h.port.holdCreate = null;
-    await settle(60);
+    const hold = h.port.holdCreates();
+    let lost: Awaited<ReturnType<RemoteHostSession["operate"]>>;
+    try {
+      const sent = session.operate("workspace.create", repoDestination("web"), {});
+      // The host is creating when the connection drops.
+      await hold.entered;
+      session.close();
+      lost = await sent;
+    } finally {
+      hold.release();
+    }
+    await vi.waitFor(() => expect(hostReceipt(h, lost.operationId!)?.state).toBe("succeeded"));
     // Same boot: it replays rather than resyncs, so only the status can teach it the new workspace.
     const back = await connected(c);
     expect(back.mode).toBe("replayed");
@@ -396,7 +424,9 @@ describe("pairing lifecycles never cross", () => {
     const open = socketCarrier(() => h.socketPath);
     const c = await testController(open);
     let sealed!: () => void;
+    let sealing!: () => void;
     const slow = new Promise<void>(resolve => (sealed = resolve));
+    const inCreate = new Promise<void>(resolve => (sealing = resolve));
     const controller = new RemoteHostController({
       profile: c.profile, store: c.store, notices: c.notices, open,
       keys: {
@@ -404,6 +434,7 @@ describe("pairing lifecycles never cross", () => {
         load: alias => c.keys.load(alias),
         create: async (alias): Promise<RemoteDeviceSigner> => {
           const signer = await c.keys.create(alias);
+          sealing();
           await slow;
           return signer;
         },
@@ -411,7 +442,8 @@ describe("pairing lifecycles never cross", () => {
     });
     const abort = new AbortController();
     const pairing = controller.pair({ ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac", signal: abort.signal, confirmCode: async () => true });
-    await settle(20);
+    // Cancelled while the key is being made, not before.
+    await inCreate;
     abort.abort();
     sealed();
     expect(await pairing).toEqual({ ok: false, reason: "cancelled" });
@@ -466,5 +498,244 @@ describe("pairing lifecycles never cross", () => {
     expect(restarted.controller.uncertainSends(HOST)).toEqual([expect.objectContaining({ operationId: mine, status: "may-have-run" })]);
     // Never lost: the owner can still dismiss it.
     expect(restarted.controller.dismissUncertain(earlier)).toBe(true);
+  });
+});
+
+describe("a notice that can't be removed", () => {
+  it("never hides a confirmed result, and keeps a dismissal retryable until its notice is gone", async () => {
+    const h = await deviceHarness();
+    const gate: DropGate = { dropNext: false };
+    const c = await testController(socketCarrier(() => h.socketPath, gate), { timeoutMs: 400 });
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const remove = c.notices.remove.bind(c.notices);
+    let removable = false;
+    c.notices.remove = operationId => {
+      if (!removable) throw new Error("EIO");
+      remove(operationId);
+    };
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    expect(created).toMatchObject({ ok: true, result: { workspaceId: expect.any(String) } });
+    // Learned from the confirmed result: usable at once.
+    const workspaceId = (created.result as { workspaceId: string }).workspaceId;
+    expect(await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } })).toMatchObject({ ok: true });
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+    expect(fs.readdirSync(c.profile.uncertain)).toHaveLength(2);
+    // This controller knows they settled: their leftover notices never come back as uncertain.
+    await c.controller.restoreUncertain();
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+    expect(c.controller.unreadableNotices()).toEqual([]);
+
+    gate.dropNext = true;
+    const lost = await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } });
+    expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
+    expect(() => c.controller.dismissUncertain(lost.operationId!)).toThrow("EIO");
+    expect(c.controller.uncertainSends(HOST)).toEqual([expect.objectContaining({ operationId: lost.operationId })]);
+    removable = true;
+    expect(c.controller.dismissUncertain(lost.operationId!)).toBe(true);
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+    // The next settle removes the notices left before.
+    expect(await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } })).toMatchObject({ ok: true });
+    expect(fs.readdirSync(c.profile.uncertain)).toEqual([]);
+  });
+});
+
+describe("pairing records the store replaced but could not sync", () => {
+  it("acts on what the store shows: a completed pairing is paired, a forgotten host and an abandoned pairing lose their pin and key", async () => {
+    const h = await deviceHarness();
+    const c = await testController(socketCarrier(() => h.socketPath));
+    const complete = c.store.completePending.bind(c.store);
+    c.store.completePending = (alias, record) => {
+      complete(alias, record);
+      throw new PairedHostStoreError("sync failed", true);
+    };
+    const host = await pairWithHarness(h, c, { web: FULL });
+    expect(c.store.get(HOST)).toEqual(host);
+    expect(c.controller.pendingPairings()).toEqual([]);
+
+    const forget = c.store.forget.bind(c.store);
+    c.store.forget = hostId => {
+      forget(hostId);
+      throw new PairedHostStoreError("sync failed", true);
+    };
+    c.controller.forget(HOST);
+    expect(c.store.list()).toEqual([]);
+    expect(fs.readdirSync(c.profile.pins)).toEqual([]);
+    expect(fs.readdirSync(c.profile.keys)).toEqual([]);
+  });
+
+  it("keeps a pairing recoverable when completing it replaced nothing, and abandons one whose removal replaced the file", async () => {
+    const h = await deviceHarness();
+    const carrier = socketCarrier(() => h.socketPath, undefined, { inbound: frame => (frame.type === "pair-verdict" ? [] : "pass") });
+    const c = await testController(carrier, { timeoutMs: 2_000 });
+    const pairing = c.controller.pair({ ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac", confirmCode: async () => true });
+    await until(() => h.pairings!.pending()[0]?.state === "confirmed", "the confirmed pairing");
+    expect(h.pairings!.approve(h.pairings!.pending()[0]!.pairingId, { repositories: { web: FULL } }).ok).toBe(true);
+    const lost = await pairing as { pending: string };
+    const controllerId = h.controllers.byDeviceKey(c.store.getPending(lost.pending)!.controllerKey)!.controllerId;
+    const complete = c.store.completePending.bind(c.store);
+    c.store.completePending = () => {
+      throw new PairedHostStoreError("disk full");
+    };
+    expect(await c.controller.recoverPairing(lost.pending, controllerId)).toEqual({ ok: false, reason: "store-unavailable", pending: lost.pending });
+    expect(c.controller.pendingPairings()).toEqual([expect.objectContaining({ alias: lost.pending })]);
+    c.store.completePending = complete;
+
+    const removePending = c.store.removePending.bind(c.store);
+    c.store.removePending = alias => {
+      removePending(alias);
+      throw new PairedHostStoreError("sync failed", true);
+    };
+    expect(c.controller.abandonPairing(lost.pending)).toBe(true);
+    expect(c.store.pending()).toEqual([]);
+    expect(fs.readdirSync(c.profile.pins)).toEqual([]);
+    expect(fs.readdirSync(c.profile.keys)).toEqual([]);
+  });
+
+  it("removes a forgotten pairing's key even when its pin can't be removed, and removes the pin on the next try", async () => {
+    const h = await deviceHarness();
+    const c = await testController(socketCarrier(() => h.socketPath));
+    const host = await pairWithHarness(h, c, { web: FULL });
+    const pinFile = path.join(c.profile.pins, `${host.ssh.hostKeyAlias}.pin`);
+    // A pin name unlink refuses: a folder with something in it.
+    fs.rmSync(pinFile);
+    fs.mkdirSync(pinFile, { mode: 0o700 });
+    fs.writeFileSync(path.join(pinFile, "inside"), "", { mode: 0o600, flag: "wx" });
+    c.controller.forget(HOST);
+    expect(c.store.list()).toEqual([]);
+    expect(fs.readdirSync(c.profile.keys)).toEqual([]);
+    expect(fs.readdirSync(c.profile.pins)).toEqual([`${host.ssh.hostKeyAlias}.pin`]);
+
+    fs.rmSync(pinFile, { recursive: true });
+    fs.writeFileSync(pinFile, "pin", { mode: 0o600, flag: "wx" });
+    expect(c.controller.abandonPairing(`zeros-${randomUUID()}`)).toBe(false);
+    expect(fs.readdirSync(c.profile.pins)).toEqual([]);
+  });
+});
+
+describe("pairing deadlines and abandonment", () => {
+  it("never hands back an alias abandoned while its first attempt waits for the verdict", async () => {
+    const h = await deviceHarness();
+    const carrier = socketCarrier(() => h.socketPath, undefined, { inbound: frame => (frame.type === "pair-verdict" ? [] : "pass") });
+    const c = await testController(carrier, { timeoutMs: 2_000 });
+    const pairing = c.controller.pair({ ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac", confirmCode: async () => true });
+    await until(() => h.pairings!.pending()[0]?.state === "confirmed", "the confirmed pairing");
+    const [waiting] = c.controller.pendingPairings();
+    expect(c.controller.abandonPairing(waiting!.alias)).toBe(true);
+    expect(await pairing).toEqual({ ok: false, reason: "abandoned" });
+    expect(c.store.pending()).toEqual([]);
+    expect(fs.readdirSync(c.profile.pins)).toEqual([]);
+    expect(fs.readdirSync(c.profile.keys)).toEqual([]);
+  });
+
+  it("cancels when the owner's answer is processed after the deadline, and confirms nothing", async () => {
+    const h = await deviceHarness({ pairingTtlMs: 60_000 });
+    const script = counting();
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, script), { now: () => h.clock.now });
+    const outcome = await c.controller.pair({
+      ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac",
+      confirmCode: async view => {
+        // The owner answered, but the answer is handled only at the deadline.
+        h.clock.now = view.expiresAt;
+        return true;
+      },
+    });
+    expect(outcome).toEqual({ ok: false, reason: "expired" });
+    expect(script.sent["pair-confirm"] ?? 0).toBe(0);
+    expect(script.sent["pair-cancel"]).toBe(1);
+    expect(c.store.pending()).toEqual([]);
+  });
+});
+
+describe("what a session learns and delivers", () => {
+  it("keeps a workspace it created while an older list was out", async () => {
+    const h = await deviceHarness();
+    const c = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const first = await session.operate("workspace.create", repoDestination("web"), {});
+    expect(first.ok).toBe(true);
+    const hold = h.port.holdGets();
+    let list: Promise<RemoteCallResult>;
+    let created: Awaited<ReturnType<RemoteHostSession["operate"]>>;
+    try {
+      list = session.read("workspace.list");
+      // The host read its bindings and waits on the workspace: a create now is newer than this list.
+      await hold.entered;
+      created = await session.operate("workspace.create", repoDestination("web"), {});
+      expect(created.ok).toBe(true);
+    } finally {
+      hold.release();
+    }
+    const listed = await list as { ok: true; result: { workspaces: Array<{ workspaceId: string }> } };
+    const workspaceId = (created.result as { workspaceId: string }).workspaceId;
+    expect(listed.result.workspaces.map(row => row.workspaceId)).not.toContain(workspaceId);
+    expect(await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId: randomUUID() } })).toMatchObject({ ok: true });
+  });
+
+  it("lets a consumer answer a prompt from inside the event callback", async () => {
+    const h = await deviceHarness();
+    const c = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: FULL });
+    let answered: Promise<RemoteCallResult> | null = null;
+    const session: RemoteHostSession = await connected(c, {
+      onEvent: event => {
+        if (event.kind !== "permission" || answered) return;
+        answered = session.answer({
+          destination: { hostId: HOST, workspaceId: event.workspaceId }, requestId: event.requestId,
+          resolverEpoch: event.resolverEpoch, turnId: event.turnId, kind: "permission",
+        }, { decision: "allow" });
+      },
+    });
+    const turn = await startTurn(session);
+    h.port.permission(turn.turnId);
+    await until(() => answered !== null, "the permission prompt");
+    expect(await answered).toEqual({ ok: true, result: { answered: true } });
+    expect(h.port.answers).toHaveLength(1);
+  });
+
+  it("shows a permission title the host cut to fit, and stays connected", async () => {
+    const h = await deviceHarness();
+    const c = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: FULL });
+    const events: RemoteHostEventView[] = [];
+    const session = await connected(c, { onEvent: event => events.push(event) });
+    const turn = await startTurn(session);
+    h.port.permission(turn.turnId, "x".repeat(5_000));
+    await until(() => events.some(event => event.kind === "permission"), "the permission prompt");
+    const shown = events.find(event => event.kind === "permission") as { title: string };
+    expect(shown.title).toHaveLength(4096);
+    expect(shown.title.endsWith("\u2026")).toBe(true);
+    expect(session.closed).toBe(false);
+    const pending = await session.pending() as { ok: true; result: { requests: Array<{ title?: string }> } };
+    expect(pending.result.requests[0]?.title).toBe(shown.title);
+  });
+
+  it("accepts a diff whose binary files have no line counts", async () => {
+    const h = await deviceHarness();
+    let diffId: string | null = null;
+    const diff = { files: [{ path: "logo.png", additions: null, deletions: null }, { path: "README.md", additions: 1, deletions: 1 }], patch: "", truncated: false };
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => void (frame.type === "read" && (frame.request as { operation: string }).operation === "git.diff" && (diffId = String(frame.id))),
+      inbound: frame => (frame.type === "result" && frame.id === diffId ? [{ ...frame, result: { ok: true, result: diff } }] : "pass"),
+    }));
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const created = await session.operate("workspace.create", repoDestination("web"), {});
+    const workspaceId = (created.result as { workspaceId: string }).workspaceId;
+    expect(await session.read("git.diff", workspaceDestination(workspaceId))).toEqual({ ok: true, result: diff });
+    expect(session.closed).toBe(false);
+  });
+
+  it("tells a caller that joins a live connection that its options were not registered", async () => {
+    const h = await deviceHarness();
+    const c = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: FULL });
+    const first = await c.controller.connect(HOST);
+    expect(first.ok && first.reused).toBeUndefined();
+    if (first.ok) sessions.push(first.session);
+    const again = await c.controller.connect(HOST, { onEvent: () => undefined });
+    expect(again).toMatchObject({ ok: true, reused: true });
+    expect(again.ok && first.ok && again.session === first.session).toBe(true);
   });
 });

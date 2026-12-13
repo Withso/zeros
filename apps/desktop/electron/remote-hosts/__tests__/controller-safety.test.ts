@@ -6,6 +6,7 @@ import {
   FULL, HOST, repoDestination, settle, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { remoteLocalRefusal, type ConnectOptions, type RemoteHostSession } from "../controller";
+import { readPrivateFile } from "../controller-identity";
 import { recordSshHostPin } from "../ssh-carrier";
 import {
   fixtureSealing, pairWithHarness, profileText, socketCarrier, SSH, SSH_PIN, testController,
@@ -148,8 +149,12 @@ describe("Forget and publishing", () => {
     await pairWithHarness(h, c, { web: FULL });
     const one = c.controller.connect(HOST);
     const two = c.controller.connect(HOST);
+    const settled: string[] = [];
+    void one.then(() => settled.push("one"));
+    void two.then(() => settled.push("two"));
     await until(() => script.held > 0, "the held snapshot");
-    // Still syncing: not connected, and not handed out.
+    // Still syncing: not connected, and neither caller has a session.
+    expect(settled).toEqual([]);
     expect(c.controller.status(HOST).connected).toBe(false);
     expect(carrier.launched).toBe(2);
     carrier.release();
@@ -157,6 +162,7 @@ describe("Forget and publishing", () => {
     if (!a.ok || !b.ok) throw new Error("not connected");
     sessions.push(a.session);
     expect(b.session).toBe(a.session);
+    expect(b.reused).toBe(true);
     expect(a.session.mode).toBe("resynced");
     expect(c.controller.status(HOST).connected).toBe(true);
   });
@@ -319,18 +325,21 @@ describe("snapshot and event ordering", () => {
 
   it("refuses a snapshot, resume or result that is not in the host's shape, and exposes nothing of it", async () => {
     const h = await deviceHarness();
-    let mode: "snapshot" | "result" | null = null;
+    let mode: "snapshot" | "resume" | "result" | null = null;
     let snapshotId: string | null = null;
+    let resumeId: string | null = null;
     let operateId: string | null = null;
     const script: CarrierScript = {
       outbound: frame => {
         if (frame.type === "snapshot") snapshotId = String(frame.id);
+        if (frame.type === "resume") resumeId = String(frame.id);
         if (frame.type === "operate") operateId = String(frame.id);
       },
       inbound: frame => {
         if (frame.type !== "result") return "pass";
-        if (mode === "snapshot" && frame.id === snapshotId)
-          return [{ type: "result", id: frame.id, result: { ok: true, result: { ...((frame.result as { result: object }).result), extra: "x" } } }];
+        const extra = () => [{ type: "result", id: frame.id, result: { ok: true, result: { ...((frame.result as { result: object }).result), extra: "x" } } }];
+        if (mode === "snapshot" && frame.id === snapshotId) return extra();
+        if (mode === "resume" && frame.id === resumeId) return extra();
         if (mode === "result" && frame.id === operateId) return [{ type: "result", id: frame.id, result: { ok: "yes" } }];
         return "pass";
       },
@@ -339,6 +348,14 @@ describe("snapshot and event ordering", () => {
     await pairWithHarness(h, c, { web: FULL });
     mode = "snapshot";
     expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "unreachable", cause: "invalid-snapshot" } });
+    // A session that caught up leaves a cursor on this boot, so the next connection resumes.
+    mode = null;
+    const caughtUp = await connected(c);
+    caughtUp.close();
+    await caughtUp.ended;
+    mode = "resume";
+    expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "unreachable", cause: "invalid-resume" } });
+    expect(resumeId).not.toBeNull();
     mode = "result";
     const session = await connected(c);
     const sent = await session.operate("workspace.create", repoDestination("web"), {});
@@ -400,15 +417,25 @@ describe("uncertain sends", () => {
     const h = await deviceHarness();
     const sealing = fixtureSealing();
     const gate: DropGate = { dropNext: false };
-    const c = await testController(socketCarrier(() => h.socketPath, gate), { timeoutMs: 400, sealing });
+    // The notices on disk at the moment each operation frame leaves the controller.
+    let uncertainDir = "";
+    const atSend = new Map<string, string[]>();
+    const c = await testController(socketCarrier(() => h.socketPath, gate, {
+      outbound: frame => {
+        if (frame.type === "operate") atSend.set((frame.request as { operationId: string }).operationId, fs.readdirSync(uncertainDir));
+      },
+    }), { timeoutMs: 400, sealing });
+    uncertainDir = c.profile.uncertain;
     await pairWithHarness(h, c, { web: FULL });
     const session = await connected(c);
     const created = await session.operate("workspace.create", repoDestination("web"), {});
+    expect(atSend.get(created.operationId!)).toEqual([`${created.operationId}.json`]);
     expect(fs.readdirSync(c.profile.uncertain)).toEqual([]);
     const workspaceId = (created.result as { workspaceId: string }).workspaceId;
     const chatId = randomUUID();
     gate.dropNext = true;
     const lost = await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId, title: "secret title" } });
+    expect(atSend.get(lost.operationId!)).toEqual([`${lost.operationId}.json`]);
     expect(fs.readdirSync(c.profile.uncertain)).toEqual([`${lost.operationId}.json`]);
     session.close();
 
@@ -504,7 +531,8 @@ describe("pairing keys, cancellation and lost verdicts", () => {
     pairingWith = two.socketPath;
     const other = await pairWithHarness(two, c, { web: FULL });
     carrier.routes.set(other.ssh.hostKeyAlias, two.socketPath);
-    const otherKey = fs.readFileSync(`${c.profile.keys}/${other.ssh.hostKeyAlias}.json`, "utf8");
+    const otherKey = readPrivateFile(`${c.profile.keys}/${other.ssh.hostKeyAlias}.json`);
+    expect(otherKey).not.toBeNull();
 
     one.controllers.revoke(first.controllerId);
     expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "access-revoked" } });
@@ -517,7 +545,7 @@ describe("pairing keys, cancellation and lost verdicts", () => {
     expect((await connected(c, HOST)).principal.controllerId).toBe(again.controllerId);
 
     // The other host's pairing is untouched and still admitted.
-    expect(fs.readFileSync(`${c.profile.keys}/${other.ssh.hostKeyAlias}.json`, "utf8")).toBe(otherKey);
+    expect(readPrivateFile(`${c.profile.keys}/${other.ssh.hostKeyAlias}.json`)).toBe(otherKey);
     expect(c.store.get(uuid(9))).toMatchObject({ controllerKey: other.controllerKey });
     expect((await connected(c, uuid(9))).principal.controllerId).toBe(other.controllerId);
   });

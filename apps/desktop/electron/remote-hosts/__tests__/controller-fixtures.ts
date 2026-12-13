@@ -11,6 +11,7 @@ import { Duplex } from "node:stream";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { startHarness, settle, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { HostReceiptLedger } from "../../../src/engine/host/receipt-ledger";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../../src/engine/transport/remote-frames";
 import { RemoteHostController, type OpenCarrier } from "../controller";
 import { controllerProfile, sealedPairingKeys, type ControllerProfile, type DeviceKeySealing, type PairingKeys } from "../controller-identity";
@@ -66,8 +67,8 @@ type Frame = Record<string, unknown>;
 export interface CarrierScript {
   /** Each frame from the host: forward it, hold it (and everything after it) until release(), or replace it. */
   inbound?(frame: Frame): "pass" | "hold" | Frame[];
-  /** Each frame the controller sends. */
-  outbound?(frame: Frame): void;
+  /** Each frame the controller sends; a frame returned is sent in its place. */
+  outbound?(frame: Frame): void | Frame;
   /** Forwarded bytes are delivered one byte per chunk. */
   bytewise?: boolean;
 }
@@ -90,13 +91,23 @@ function scriptedStream(socket: net.Socket, gate: DropGate, script: CarrierScrip
   };
   const duplex: Duplex = new Duplex({
     write(chunk: Buffer, _encoding, callback) {
-      if (script.outbound) for (const frame of fromController.push(chunk)) script.outbound(frame as Frame);
+      let bytes = chunk;
+      if (script.outbound) {
+        let replaced = false;
+        const frames = fromController.push(chunk).map(frame => {
+          const replacement = script.outbound!(frame as Frame);
+          if (!replacement) return frame;
+          replaced = true;
+          return replacement;
+        });
+        if (replaced) bytes = Buffer.concat(frames.map(frame => encodeRemoteFrame(frame)));
+      }
       if (gate.dropNext) {
         gate.dropNext = false;
         callback();
         return;
       }
-      socket.write(chunk, callback);
+      socket.write(bytes, callback);
     },
     read() {},
     final(callback) {
@@ -250,16 +261,29 @@ export async function restartHarness(h: Harness, signer: RemoteDeviceSigner | un
   return startHarness(h.dir, { clock: h.clock, port: h.port, device: { ...(signer ? { signer } : {}) } });
 }
 
-/** Every file in a folder, recursively, as text. */
+/** Every regular file in a folder, recursively, as text: each opened once without following a link and read through that descriptor. */
 export function profileText(dir: string): string {
   const out: string[] = [];
   const walk = (folder: string) => {
     for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
       const full = path.join(folder, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) out.push(fs.readFileSync(full, "latin1"));
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      const fd = fs.openSync(full, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      try {
+        if (fs.fstatSync(fd).isFile()) out.push(fs.readFileSync(fd, "latin1"));
+      } finally {
+        fs.closeSync(fd);
+      }
     }
   };
   walk(dir);
   return out.join("\n");
+}
+
+/** The host's receipt of one operation, as its ledger holds it now. */
+export function hostReceipt(h: Harness, operationId: string) {
+  return new HostReceiptLedger(h.db, h.bootId).get(operationId);
 }

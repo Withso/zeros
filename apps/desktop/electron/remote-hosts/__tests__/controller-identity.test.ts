@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { nodeRemoteCrypto as crypto } from "../../../src/engine/host/device-keys";
 import { tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import {
-  controllerProfile, createPairingKey, forgetPairingKey, loadPairingKey, pairingKeyAliases, safeStorageSealing, ControllerIdentityError,
+  controllerProfile, createPairingKey, forgetPairingKey, loadPairingKey, pairingKeyAliases, readPrivateFile, safeStorageSealing,
+  writeNewPrivateFile, ControllerIdentityError,
 } from "../controller-identity";
 import { PAIRED_HOSTS_LIMIT, PairedHostStore, PairedHostStoreError, type PairedHost, type PendingPairing } from "../paired-hosts";
 import { UncertainSendStore, type UncertainNotice } from "../uncertain-sends";
@@ -30,6 +31,20 @@ const errorCode = async (work: Promise<unknown>) => {
   return "resolved";
 };
 
+/** One file, opened once without following a link: its mode, identity and contents through that descriptor. */
+const fileRecord = (file: string) => {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const stat = fs.fstatSync(fd);
+    return { mode: stat.mode & 0o777, ino: stat.ino, text: fs.readFileSync(fd, "utf8") };
+  } finally {
+    fs.closeSync(fd);
+  }
+};
+
+/** Runs as a user the file mode applies to: root reads and syncs whatever the mode says. */
+const asOwner = process.getuid?.() !== 0;
+
 const ALIAS = "zeros-00000000-0000-4000-8000-0000000000a1";
 const keyFile = (profile: ReturnType<typeof controllerProfile>, alias = ALIAS) => path.join(profile.keys, `${alias}.json`);
 
@@ -43,10 +58,11 @@ describe("the controller's sealed pairing keys", () => {
     expect(sealing.seals).toBe(1);
     const message = new TextEncoder().encode("challenge");
     expect(crypto.verify(first.publicKey, message, again.sign(message))).toBe(true);
-    expect(fs.statSync(keyFile(profile)).mode & 0o777).toBe(0o600);
+    const key = fileRecord(keyFile(profile));
+    expect(key.mode).toBe(0o600);
     expect(fs.statSync(profile.keys).mode & 0o777).toBe(0o700);
     // Only the sealed form is on disk.
-    const onDisk = fs.readFileSync(keyFile(profile), "utf8");
+    const onDisk = key.text;
     expect(onDisk).not.toContain("PRIVATE KEY");
     expect(JSON.parse(onDisk)).toEqual({ version: 1, publicKey: first.publicKey, sealed: expect.any(String) });
     expect(fs.readdirSync(profile.keys).filter(name => name.endsWith(".tmp"))).toEqual([]);
@@ -102,17 +118,16 @@ describe("the controller's sealed pairing keys", () => {
     const profile = controllerProfile(fresh());
     const sealing = fixtureSealing();
     const made = await createPairingKey(profile, sealing, ALIAS);
-    const before = fs.readFileSync(keyFile(profile), "utf8");
-    const inodeBefore = fs.statSync(keyFile(profile)).ino;
+    const before = fileRecord(keyFile(profile));
     sealing.rotate = true;
     const loaded = await loadPairingKey(profile, sealing, ALIAS);
     expect(loaded.publicKey).toBe(made.publicKey);
-    const after = fs.readFileSync(keyFile(profile), "utf8");
+    const after = fileRecord(keyFile(profile));
     // A new sealed record, replaced whole, for the same public key.
-    expect(after).not.toBe(before);
-    expect(JSON.parse(after).publicKey).toBe(made.publicKey);
-    expect(fs.statSync(keyFile(profile)).ino).not.toBe(inodeBefore);
-    expect(fs.statSync(keyFile(profile)).mode & 0o777).toBe(0o600);
+    expect(after.text).not.toBe(before.text);
+    expect(JSON.parse(after.text).publicKey).toBe(made.publicKey);
+    expect(after.ino).not.toBe(before.ino);
+    expect(after.mode).toBe(0o600);
     expect(fs.readdirSync(profile.keys).filter(name => name.endsWith(".tmp"))).toEqual([]);
     sealing.rotate = false;
     expect((await loadPairingKey(profile, sealing, ALIAS)).publicKey).toBe(made.publicKey);
@@ -193,6 +208,27 @@ describe("the controller's sealed pairing keys", () => {
     fs.renameSync(keyFile(symlinked.profile), elsewhere);
     fs.symlinkSync(elsewhere, keyFile(symlinked.profile));
     expect(await errorCode(loadPairingKey(symlinked.profile, symlinked.sealing, ALIAS))).toBe("unverifiable");
+  });
+
+  it("never links a sealed key that would not load again", async () => {
+    const profile = controllerProfile(fresh());
+    const sealing = fixtureSealing();
+    sealing.seal = async () => Buffer.alloc(0);
+    expect(await errorCode(createPairingKey(profile, sealing, ALIAS))).toBe("unverifiable");
+    expect(fs.readdirSync(profile.keys)).toEqual([]);
+  });
+
+  it("writes files the profile can read back, whatever the umask", () => {
+    const profile = controllerProfile(fresh());
+    const file = path.join(profile.root, "probe.json");
+    const umask = process.umask(0o422);
+    try {
+      writeNewPrivateFile(file, "{}");
+    } finally {
+      process.umask(umask);
+    }
+    expect(fileRecord(file)).toMatchObject({ mode: 0o600, text: "{}" });
+    expect(readPrivateFile(file)).toBe("{}");
   });
 
   it("refuses a profile folder that is shared or a link", () => {
@@ -285,24 +321,64 @@ describe("the paired-host records: limits and pending pairings", () => {
     expect(fs.readFileSync(profile.hosts, "utf8")).toBe(full);
     expect(store.list()).toHaveLength(PAIRED_HOSTS_LIMIT);
     expect(fs.readdirSync(profile.root).filter(name => name.endsWith(".tmp"))).toEqual([]);
-    // Within the count but past the byte limit: an identity file path near its 4 KiB bound on every record.
+    // Within the count but past the byte limit: large records that are each valid, until the file would be too large to read.
     const big = controllerProfile(fresh());
     const bigStore = new PairedHostStore(big.hosts);
     const long = `/Users/owner/${"x".repeat(4000)}.pub`;
-    let refused = false;
-    for (let n = 1; n <= PAIRED_HOSTS_LIMIT && !refused; n += 1) {
-      const before = fs.existsSync(big.hosts) ? fs.readFileSync(big.hosts, "utf8") : null;
-      const host = record(n, { ssh: { ...SSH, identityFile: long, hostKeyAlias: alias(n) }, grant: { grantEpoch: 1, repositories: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`repository-${"r".repeat(200)}-${i}`, ["read", "edit", "create-workspace", "commit-local", "push-publish", "run-agent", "terminal"]])) } });
+    const repositories: PairedHost["grant"]["repositories"] = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [
+      `repository-${"r".repeat(200)}-${i}`, ["read", "edit", "create-workspace", "commit-local", "push-publish", "run-agent", "terminal"],
+    ]));
+    const large = (n: number) => record(n, { ssh: { ...SSH, identityFile: long, hostKeyAlias: alias(n) }, grant: { grantEpoch: 1, repositories: { ...repositories } } });
+    let written = 0;
+    let error: unknown = null;
+    let before: string | null = null;
+    for (let n = 1; n <= PAIRED_HOSTS_LIMIT; n += 1) {
+      before = readPrivateFile(big.hosts);
       try {
-        bigStore.add(host);
-      } catch (error) {
-        expect(error).toBeInstanceOf(PairedHostStoreError);
-        expect(before === null ? null : fs.readFileSync(big.hosts, "utf8")).toBe(before);
-        refused = true;
+        bigStore.add(large(n));
+        written += 1;
+      } catch (caught) {
+        error = caught;
+        break;
       }
     }
-    expect(refused).toBe(true);
-    expect(() => bigStore.list()).not.toThrow();
+    // The same shape was written before, and the host count was still valid when the size refused the next one.
+    expect(written).toBeGreaterThan(0);
+    expect(written).toBeLessThan(PAIRED_HOSTS_LIMIT);
+    expect(error).toBeInstanceOf(PairedHostStoreError);
+    expect((error as Error).message).toMatch(/too large/);
+    expect(readPrivateFile(big.hosts)).toBe(before);
+    expect(bigStore.list()).toHaveLength(written);
+  });
+
+  it("holds a paired-host slot for every pending pairing, so an approval can always be recorded", () => {
+    const profile = controllerProfile(fresh());
+    const store = new PairedHostStore(profile.hosts);
+    for (let n = 1; n < PAIRED_HOSTS_LIMIT; n += 1) store.add(record(n));
+    store.addPending(pending(1));
+    const before = readPrivateFile(profile.hosts);
+    // 63 hosts and one pending pairing fill every slot.
+    expect(() => store.addPending(pending(2))).toThrow(PairedHostStoreError);
+    expect(readPrivateFile(profile.hosts)).toBe(before);
+    store.completePending(alias(101), record(PAIRED_HOSTS_LIMIT, { ssh: pending(1).ssh }));
+    expect(store.list()).toHaveLength(PAIRED_HOSTS_LIMIT);
+    expect(() => store.addPending(pending(2))).toThrow(PairedHostStoreError);
+  });
+
+  it.runIf(asOwner)("refuses a change whose folder can't be synced, and replaces nothing", () => {
+    const profile = controllerProfile(fresh());
+    const store = new PairedHostStore(profile.hosts);
+    store.add(record(1));
+    const before = readPrivateFile(profile.hosts);
+    // Writable and searchable but not readable: entries can change, but the folder can't be opened to sync.
+    fs.chmodSync(profile.root, 0o300);
+    try {
+      expect(() => store.add(record(2))).toThrow();
+    } finally {
+      fs.chmodSync(profile.root, 0o700);
+    }
+    expect(readPrivateFile(profile.hosts)).toBe(before);
+    expect(fs.readdirSync(profile.root).filter(name => name.endsWith(".tmp"))).toEqual([]);
   });
 
   it("keeps a confirmed pairing until it completes or is abandoned, and never lets two entries share an alias", () => {
@@ -351,5 +427,19 @@ describe("the sealed notices of sends that may have run", () => {
     sealing.setAvailable(false);
     await expect(store.record(notice(4))).rejects.toThrow(ControllerIdentityError);
     expect(fs.readdirSync(profile.uncertain)).toHaveLength(1);
+  });
+
+  it.runIf(asOwner)("keeps no notice for a send it refused because the folder can't be synced", async () => {
+    const profile = controllerProfile(fresh());
+    const store = new UncertainSendStore(profile.uncertain, fixtureSealing());
+    await store.record(notice(1));
+    fs.chmodSync(profile.uncertain, 0o300);
+    try {
+      await expect(store.record(notice(2))).rejects.toThrow();
+    } finally {
+      fs.chmodSync(profile.uncertain, 0o700);
+    }
+    // The earlier notice stays; the refused one never reads as a send that may have run.
+    expect(await store.list()).toEqual([{ ok: true, notice: notice(1) }]);
   });
 });

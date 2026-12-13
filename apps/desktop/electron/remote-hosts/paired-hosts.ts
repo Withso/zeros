@@ -3,7 +3,9 @@ import { renameSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { RemoteDeviceKeySchema, RemoteGrantSummarySchema } from "@zeros/protocol/remote-pairing";
-import { CONTROLLER_FILE_LIMIT, PAIRING_ALIAS, readPrivateFile, syncDirectory, writeNewPrivateFile } from "./controller-identity";
+import {
+  CONTROLLER_FILE_LIMIT, DirectorySyncError, PAIRING_ALIAS, changeDirectory, readPrivateFile, writeNewPrivateFile,
+} from "./controller-identity";
 import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "./ssh-carrier";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
@@ -84,6 +86,14 @@ type Store = z.infer<typeof StoreSchema>;
 
 export class PairedHostStoreError extends Error {
   readonly code = "PAIRED_HOSTS_UNVERIFIABLE";
+  /**
+   * The new records replaced the old ones and are what every reader sees
+   * now, but the folder's sync failed: after a crash the previous records
+   * may come back. False when nothing was replaced.
+   */
+  constructor(message: string, readonly committed = false) {
+    super(message);
+  }
 }
 
 /**
@@ -94,7 +104,9 @@ export class PairedHostStoreError extends Error {
  * reader applies, before it replaces anything: a write that would make the
  * file unreadable is refused and the previous file stays. Writes go to a new
  * private file that is synced and renamed over the old one, so a reader sees
- * the old records or the new ones, never a mix.
+ * the old records or the new ones, never a mix. A write that replaced the
+ * file but could not sync its folder throws with `committed` set: callers
+ * act on the records now visible, which are the new ones.
  */
 export class PairedHostStore {
   constructor(private readonly file: string) {}
@@ -137,9 +149,15 @@ export class PairedHostStore {
     this.write({ ...store, hosts: [...store.hosts, record] });
   }
 
-  /** Records a confirmed pairing whose verdict is still to come. */
+  /**
+   * Records a confirmed pairing whose verdict is still to come. Each pending
+   * pairing holds a paired-host slot, so an approval the owner gives can
+   * always be recorded.
+   */
   addPending(entry: PendingPairing): void {
     const store = this.read();
+    if (store.hosts.length + store.pending.length >= PAIRED_HOSTS_LIMIT)
+      throw new PairedHostStoreError("This Mac is already paired with as many hosts as it can keep.");
     this.write({ ...store, pending: [...store.pending, entry] });
   }
 
@@ -187,13 +205,19 @@ export class PairedHostStore {
       throw new PairedHostStoreError("These paired-host records would be too large to read, so they were not written.");
     const dir = path.dirname(this.file);
     const temp = path.join(dir, `.hosts.${randomUUID()}.tmp`);
-    writeNewPrivateFile(temp, content);
     try {
-      renameSync(temp, this.file);
+      changeDirectory(dir, () => {
+        writeNewPrivateFile(temp, content);
+        try {
+          renameSync(temp, this.file);
+        } catch (error) {
+          unlinkSync(temp);
+          throw error;
+        }
+      });
     } catch (error) {
-      unlinkSync(temp);
+      if (error instanceof DirectorySyncError) throw new PairedHostStoreError(error.message, true);
       throw error;
     }
-    syncDirectory(dir);
   }
 }

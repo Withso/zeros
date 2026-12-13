@@ -353,27 +353,41 @@ export function recordSshHostPin(
     throw error;
   }
   closeSync(fd);
+  // Opened before the link: a folder that can't be synced refuses the pin instead of leaving it unsynced.
+  let folder: number;
   try {
-    linkSync(temp, final);
+    folder = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const existing = readSshHostPin(dir, alias, uid);
-    return existing.kind === "pinned" && existing.pin.algorithm === pin.algorithm && existing.pin.key === pin.key ? "already-recorded" : "conflict";
-  } finally {
     unlinkSync(temp);
+    throw error;
   }
-  const folder = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
-    fsyncSync(folder);
+    try {
+      linkSync(temp, final);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const existing = readSshHostPin(dir, alias, uid);
+      return existing.kind === "pinned" && existing.pin.algorithm === pin.algorithm && existing.pin.key === pin.key ? "already-recorded" : "conflict";
+    } finally {
+      unlinkSync(temp);
+    }
+    try {
+      fsyncSync(folder);
+    } catch (error) {
+      // Only the name this call linked is removed; a pin that was already there never is.
+      unlinkSync(final);
+      throw error;
+    }
+    return "recorded";
   } finally {
     closeSync(folder);
   }
-  return "recorded";
 }
 
 /**
- * Removes a host's pin. Only the owner forgetting a host (to pair it again)
- * does this; connecting never does.
+ * Removes a pairing's pin: the owner forgot the host, or the pairing was
+ * cancelled or abandoned without approval. Connecting never removes or
+ * replaces a pin.
  */
 export function forgetSshHostPin(pinDirectory: string, alias: string, uid: number | undefined = process.getuid?.()): void {
   if (!ALIAS.test(alias)) throw new SshCarrierError("The host key name is not valid.");

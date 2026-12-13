@@ -57,7 +57,10 @@ export class ScriptedPort implements HostEnginePort {
     return `ws_${(0xabc000 + this.allocated).toString(16)}-task-${this.allocated}`;
   }
   async createWorkspace(input: { nativeWorkspaceId: string; repositoryId: string }) {
-    if (this.holdCreate) await this.holdCreate;
+    if (this.holdCreate) {
+      this.createHeld?.();
+      await this.holdCreate;
+    }
     this.workspaces.set(input.nativeWorkspaceId, { repositoryId: input.repositoryId });
     return { nativeWorkspaceId: input.nativeWorkspaceId };
   }
@@ -68,6 +71,10 @@ export class ScriptedPort implements HostEnginePort {
     return !this.retired.has(repositoryId);
   }
   async getWorkspace(native: string) {
+    if (this.holdGet) {
+      this.getHeld?.();
+      await this.holdGet;
+    }
     return this.workspaces.has(native) ? { branch: "task", title: null, status: "ready" } : null;
   }
   async chatWorkspace(chatId: string) {
@@ -109,6 +116,42 @@ export class ScriptedPort implements HostEnginePort {
   /** A create or a turn start waits for these while set, for tests of lost acknowledgements. */
   holdCreate: Promise<void> | null = null;
   holdStart: Promise<void> | null = null;
+  /** A workspace read waits for this while set. */
+  holdGet: Promise<void> | null = null;
+  private createHeld: (() => void) | null = null;
+  private getHeld: (() => void) | null = null;
+
+  /** Holds creates until released; `entered` settles once a create is waiting on the hold. */
+  holdCreates(): { entered: Promise<void>; release(): void } {
+    const hold = this.gate();
+    this.holdCreate = hold.wait;
+    this.createHeld = hold.enter;
+    return { entered: hold.entered, release: () => {
+      this.holdCreate = null;
+      this.createHeld = null;
+      hold.open();
+    } };
+  }
+
+  /** Holds workspace reads until released; `entered` settles once one is waiting on the hold. */
+  holdGets(): { entered: Promise<void>; release(): void } {
+    const hold = this.gate();
+    this.holdGet = hold.wait;
+    this.getHeld = hold.enter;
+    return { entered: hold.entered, release: () => {
+      this.holdGet = null;
+      this.getHeld = null;
+      hold.open();
+    } };
+  }
+
+  private gate() {
+    let enter!: () => void;
+    let open!: () => void;
+    const entered = new Promise<void>(resolve => (enter = resolve));
+    const wait = new Promise<void>(resolve => (open = resolve));
+    return { entered, enter, wait, open };
+  }
   async diff(native: string) {
     return this.workspaces.has(native) ? { files: [], patch: "", truncated: false } : null;
   }

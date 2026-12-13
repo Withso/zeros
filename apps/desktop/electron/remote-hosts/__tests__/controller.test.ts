@@ -2,19 +2,20 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { testHostKey } from "./ssh-keys";
 import type { RemoteEventCursor } from "@zeros/protocol/remote-host";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
 import {
-  FULL, HOST, repoDestination, settle, startHarness, tempDir, workspaceDestination, type Harness,
+  FULL, HOST, repoDestination, startHarness, tempDir, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { remoteHostStateBlocksExecution } from "../connection-state";
 import type { RemoteHostSession } from "../controller";
-import { openSshCarrier, recordSshHostPin } from "../ssh-carrier";
+import { readPrivateFile } from "../controller-identity";
+import { openSshCarrier, readSshHostPin, recordSshHostPin } from "../ssh-carrier";
 import { replayingSsh } from "./fake-ssh";
 import {
-  fixtureSealing, pairWithHarness, SSH, SSH_PIN, profileText, restartHarness, socketCarrier, testController, type DropGate,
+  fixtureSealing, hostReceipt, pairWithHarness, SSH, SSH_PIN, profileText, restartHarness, socketCarrier, testController, type DropGate,
 } from "./controller-fixtures";
 
 const harnesses: Harness[] = [];
@@ -57,8 +58,8 @@ async function startTurn(session: RemoteHostSession) {
   return { workspaceId, chatId, turnId: (started.result as { turnId: string }).turnId };
 }
 
-const textOf = (events: unknown[]) => events.filter(event => (event as { kind?: string }).kind === "text")
-  .map(event => JSON.stringify(event));
+const textsOf = (events: unknown[]) => events.filter(event => (event as { kind?: string }).kind === "text")
+  .map(event => (event as { text: string }).text);
 
 describe("the controller client: pairing and admission", () => {
   it("pairs with the owner's approval, records only the host's identity and grant, and is admitted with its device key", async () => {
@@ -113,8 +114,9 @@ describe("the controller client: pairing and admission", () => {
     const sb = await connected(b, HOST, event => seenB.push(event));
     const turn = await startTurn(sa);
     h.port.text(turn.turnId, "only for a");
-    await settle(60);
-    expect(textOf(seenA).join()).toContain("only for a");
+    await vi.waitFor(() => expect(textsOf(seenA)).toEqual(["only for a"]));
+    // A round trip on B's connection: anything the host sent B before answering it has arrived.
+    expect((await sb.pending()).ok).toBe(true);
     expect(seenB).toEqual([]);
     // A's workspace is in a repository B holds nothing in, and B never saw it: refused before anything is sent.
     const refused = await sb.operate("AGENT_PROMPT", workspaceDestination(turn.workspaceId), { chatId: turn.chatId, prompt: "x" });
@@ -129,11 +131,11 @@ describe("the controller client: pairing and admission", () => {
     expect((await sb.operate("chats.upsert", workspaceDestination(docsWorkspace), { chat: { chatId } })).ok).toBe(true);
     const started = await sb.operate("AGENT_PROMPT", workspaceDestination(docsWorkspace), { chatId, prompt: "docs" });
     h.port.text((started.result as { turnId: string }).turnId, "only for b");
-    await settle(60);
-    expect(textOf(seenB).join()).toContain("only for b");
-    expect(textOf(seenA).join()).not.toContain("only for b");
-    expect(fs.readFileSync(a.profile.hosts, "utf8")).not.toContain(hostB.controllerId);
-    expect(fs.readFileSync(b.profile.hosts, "utf8")).not.toContain(hostA.controllerId);
+    await vi.waitFor(() => expect(textsOf(seenB)).toEqual(["only for b"]));
+    expect((await sa.pending()).ok).toBe(true);
+    expect(textsOf(seenA)).toEqual(["only for a"]);
+    expect(readPrivateFile(a.profile.hosts)).not.toContain(hostB.controllerId);
+    expect(readPrivateFile(b.profile.hosts)).not.toContain(hostA.controllerId);
   });
 });
 
@@ -143,21 +145,23 @@ describe("the controller client: reconnection", () => {
     const signer = h.hostSigner!;
     const c = await testController(socketCarrier(() => h.socketPath));
     await pairWithHarness(h, c, { web: FULL });
-    const seen: unknown[] = [];
-    const first = await connected(c, HOST, event => seen.push(event));
+    const seenFirst: unknown[] = [];
+    const first = await connected(c, HOST, event => seenFirst.push(event));
     const turn = await startTurn(first);
     h.port.text(turn.turnId, "before");
-    await settle(40);
+    await vi.waitFor(() => expect(textsOf(seenFirst)).toEqual(["before"]));
     first.close();
     await first.ended;
 
     // Events while the controller is away wait in the host's stream for this run.
     h.port.text(turn.turnId, "while away");
-    await settle(20);
-    const second = await connected(c, HOST, event => seen.push(event));
+    const seenSecond: unknown[] = [];
+    const second = await connected(c, HOST, event => seenSecond.push(event));
     expect(second.mode).toBe("replayed");
     expect(second.replayed).toBeGreaterThanOrEqual(1);
-    expect(textOf(seen).join()).toContain("while away");
+    // Replayed before the session is handed out: only what this controller missed, nothing it already had.
+    expect(textsOf(seenSecond)).toEqual(["while away"]);
+    expect(textsOf(seenFirst)).toEqual(["before"]);
     second.close();
     await second.ended;
 
@@ -195,18 +199,21 @@ describe("the controller client: uncertain sends", () => {
     const c = await testController(socketCarrier(() => h.socketPath));
     await pairWithHarness(h, c, { web: FULL });
     const session = await connected(c);
-    let release!: () => void;
-    h.port.holdCreate = new Promise<void>(resolve => (release = resolve));
-    const sent = session.operate("workspace.create", repoDestination("web"), {});
-    await settle(80);
-    // The connection drops while the host is still creating.
-    session.close();
-    const lost = await sent;
-    expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
-    expect(c.controller.uncertainSends(HOST)).toEqual([{ operationId: lost.operationId, operation: "workspace.create", status: "sent", sentAt: expect.any(Number) }]);
-    release();
-    h.port.holdCreate = null;
-    await settle(60);
+    const hold = h.port.holdCreates();
+    let lost: Awaited<ReturnType<RemoteHostSession["operate"]>>;
+    try {
+      const sent = session.operate("workspace.create", repoDestination("web"), {});
+      // The host is creating: the request reached it.
+      await hold.entered;
+      // The connection drops while the host is still creating.
+      session.close();
+      lost = await sent;
+      expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
+      expect(c.controller.uncertainSends(HOST)).toEqual([{ operationId: lost.operationId, operation: "workspace.create", status: "sent", sentAt: expect.any(Number) }]);
+    } finally {
+      hold.release();
+    }
+    await vi.waitFor(() => expect(hostReceipt(h, lost.operationId!)?.state).toBe("succeeded"));
     expect(h.port.workspaces.size).toBe(1);
 
     const back = await connected(c);
@@ -340,7 +347,7 @@ describe("the controller client: states that need the owner", () => {
       expect(c.keys.signatures).toBe(0);
       expect(remoteHostStateBlocksExecution(c.controller.status(HOST).reading!.state)).toBe(blocks);
       // The pin is never touched by what a connection reports.
-      expect(fs.readFileSync(path.join(c.profile.pins, `${alias}.pin`), "utf8")).toBe(`${alias} ${SSH_PIN.algorithm} ${SSH_PIN.key}\n`);
+      expect(readSshHostPin(c.profile.pins, alias)).toEqual({ kind: "pinned", pin: SSH_PIN });
     }
   });
 

@@ -15,6 +15,20 @@ import { z } from "zod";
  */
 export const TRANSCRIPT_ENTRY_MAX_BYTES = 100_000;
 
+/**
+ * The longest permission title and question prompt a host offers a remote
+ * controller, in UTF-16 code units. The host cuts a longer one to fit before
+ * it records or publishes the prompt, and the controller admits exactly
+ * these, so every prompt the host offers can be shown and answered.
+ */
+export const REMOTE_PROMPT_LIMITS = { title: 4096, prompt: 16_384 } as const;
+
+/** Text cut to at most `max` code units, ending in an ellipsis when cut, never in half a surrogate pair. */
+export function boundRemoteText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}\u2026`;
+}
+
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
 const text = (max: number) => z.string().max(max);
 const branchName = z.string().min(1).max(255).regex(/^(?!-)[A-Za-z0-9._/-]+$/).refine(value => !value.includes(".."));

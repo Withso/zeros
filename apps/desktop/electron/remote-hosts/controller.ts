@@ -32,11 +32,11 @@ import {
   type RemotePinnedHost,
 } from "@zeros/protocol/remote-pairing";
 import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/host/device-keys";
-import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../src/engine/host/operation-params";
+import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostStateReading } from "./connection-state";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
-import type { PairedHost, PairedHostStore, PendingPairing } from "./paired-hosts";
+import { PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
 import {
   forgetSshHostPin, recordSshHostPin,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
@@ -111,7 +111,8 @@ export type PairOutcome =
   | { ok: false; reason: string; reading?: RemoteHostStateReading; pending?: string };
 
 export type ConnectOutcome =
-  | { ok: true; session: RemoteHostSession }
+  /** `reused`: the caller joined a connection that was live or being made; its options were not registered. */
+  | { ok: true; session: RemoteHostSession; reused?: true }
   | { ok: false; reading: RemoteHostStateReading };
 
 export type RemoteCallResult = { ok: boolean; reason?: string; result?: unknown; replayed?: true; error?: { code: string; message: string } };
@@ -238,8 +239,8 @@ const transcriptWindow = { chatId: uuid, entries: z.array(TranscriptEntrySchema)
 const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
 const prompt = { ...eventBase, requestId: uuid, resolverEpoch: z.number().int().positive().safe(), expiresAt: time };
 const PromptSchema = z.discriminatedUnion("kind", [
-  z.object({ ...prompt, kind: z.literal("permission"), title: z.string().max(4096) }).strict(),
-  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string().max(16_384) }).strict(),
+  z.object({ ...prompt, kind: z.literal("permission"), title: z.string().max(REMOTE_PROMPT_LIMITS.title) }).strict(),
+  z.object({ ...prompt, kind: z.literal("question"), prompt: z.string().max(REMOTE_PROMPT_LIMITS.prompt) }).strict(),
 ]);
 type RemotePrompt = z.infer<typeof PromptSchema>;
 export type RemoteHostPrompt = RemotePrompt;
@@ -287,7 +288,8 @@ const READ_RESULTS = {
   "workspace.get": WorkspaceRowSchema,
   "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
   "git.diff": z.object({
-    files: z.array(z.object({ path: z.string().min(1).max(4096), additions: count, deletions: count }).strict()),
+    // Null for a binary file, whose line counts Git does not know.
+    files: z.array(z.object({ path: z.string().min(1).max(4096), additions: count.nullable(), deletions: count.nullable() }).strict()),
     patch: z.string(),
     truncated: z.boolean(),
   }).strict(),
@@ -445,6 +447,9 @@ export function pairingInstruction(code: string): string {
 
 const FORGOTTEN: RemoteHostStateReading = { state: "not-set-up", cause: "forgotten" };
 
+/** The store replaced its file but could not sync it: what it shows now is the new state. */
+const committed = (error: unknown) => error instanceof PairedHostStoreError && error.committed;
+
 function keyFailure(error: unknown): string {
   return error instanceof ControllerIdentityError ? `controller-key-${error.code}` : "controller-key-failed";
 }
@@ -467,17 +472,30 @@ export class RemoteHostController {
    * first, so nothing started before a Forget acts after it.
    */
   private readonly generations = new Map<string, number>();
-  /** Each pending pairing's generation: abandoning it moves it on, so a recovery in flight can no longer complete it. */
+  /**
+   * Each pending pairing's generation: abandoning it moves it on, so neither
+   * the pairing still waiting for its verdict nor a recovery in flight can
+   * complete it.
+   */
   private readonly pairingGenerations = new Map<string, number>();
-  /** The carrier run of each pairing recovery in progress, so abandoning the pairing can end it. */
+  /** The carrier run of each pending pairing in progress (its first attempt or a recovery), so abandoning the pairing can end it. */
   private readonly recoveries = new Map<string, FrameLink>();
   /** In memory only: a restarted controller has no cursor and resyncs from a snapshot. */
   private readonly cursors = new Map<string, RemoteEventCursor>();
-  /** Which repository each workspace the host showed belongs to, for the local grant check. */
-  private readonly workspaceRepositories = new Map<string, Map<string, string>>();
+  /**
+   * Which repository each workspace the host showed belongs to, for the
+   * local grant check, and when each was learned: a full list replaces only
+   * what was learned before it was asked.
+   */
+  private readonly workspaceRepositories = new Map<string, Map<string, { repositoryId: string; at: number }>>();
+  private learned = 0;
   /** @internal */
   readonly uncertain = new Map<string, UncertainSend>();
   private unreadable: string[] = [];
+  /** Settled sends whose notice could not be removed yet: retried, and never restored as uncertain by this controller. */
+  private readonly settledNotices = new Set<string>();
+  /** Ended pairings whose pin or key could not be removed yet: retried on the next pairing change. */
+  private readonly leftovers = new Set<string>();
 
   constructor(private readonly deps: RemoteControllerDeps) {
     this.now = deps.now ?? Date.now;
@@ -522,6 +540,7 @@ export class RemoteHostController {
    */
   async pair(input: PairInput): Promise<PairOutcome> {
     if (input.signal?.aborted) return { ok: false, reason: "cancelled" };
+    this.retryLeftovers();
     const pins = this.deps.profile.pins;
     const alias = `zeros-${randomUUID()}`;
     if (recordSshHostPin(pins, alias, input.sshPin) !== "recorded") return { ok: false, reason: "ssh-pin-conflict" };
@@ -549,15 +568,43 @@ export class RemoteHostController {
       }
     } finally {
       // A pairing that ended without approval leaves nothing: no pin, no key, no pending record.
-      if (!keep) {
-        try {
-          this.deps.store.removePending(alias);
-        } finally {
-          forgetSshHostPin(pins, alias);
-          this.deps.keys.forget(alias);
-        }
-      }
+      if (!keep) this.discardPairing(alias);
     }
+  }
+
+  private discardPairing(alias: string): void {
+    try {
+      this.deps.store.removePending(alias);
+    } catch (error) {
+      if (!committed(error)) throw error;
+    } finally {
+      this.removePairingFiles(alias);
+    }
+  }
+
+  /**
+   * Removes an ended pairing's pin and key, each tried even when the other
+   * fails. An alias with anything left is kept and tried again on the next
+   * pair, abandon or forget: its record is gone, so nothing else names it.
+   */
+  private removePairingFiles(alias: string): void {
+    let failed = false;
+    try {
+      forgetSshHostPin(this.deps.profile.pins, alias);
+    } catch {
+      failed = true;
+    }
+    try {
+      this.deps.keys.forget(alias);
+    } catch {
+      failed = true;
+    }
+    if (failed) this.leftovers.add(alias);
+    else this.leftovers.delete(alias);
+  }
+
+  private retryLeftovers(): void {
+    for (const alias of [...this.leftovers]) this.removePairingFiles(alias);
   }
 
   /** Resolves with the owner's answer, "expired" at the pairing's deadline, or "aborted". */
@@ -614,6 +661,8 @@ export class RemoteHostController {
     };
     const answer = await this.untilExpiry(input.confirmCode(view), offer.expiresAt, signal);
     if (answer !== true) return cancel(answer === "expired" ? "expired" : "cancelled");
+    // A late timer can let an answer win the race after the deadline: the deadline still decides.
+    if (this.now() >= offer.expiresAt) return cancel("expired");
     if (generation !== this.generationOf(hostId)) return cancel("forgotten");
 
     // Kept before the confirmation leaves: from then on the owner may approve,
@@ -622,20 +671,30 @@ export class RemoteHostController {
       hostId, profileId, hostKey, controllerKey: signer.publicKey, pairingId: offer.pairingId,
       ssh: { ...input.ssh, hostKeyAlias: alias }, sshPin: { ...input.sshPin }, startedAt: this.now(), expiresAt: offer.expiresAt,
     };
+    const pairingGeneration = this.pairingGenerations.get(alias) ?? 0;
+    const abandoned = () => pairingGeneration !== (this.pairingGenerations.get(alias) ?? 0);
     try {
       this.deps.store.addPending(pending);
     } catch {
       return cancel("store-unavailable");
     }
-    link.send(signRemotePairConfirm(crypto, signer, signed.transcript, offer.pairingId));
-    input.onWaiting?.(view);
-    const wait = Math.min(Math.max(0, offer.expiresAt - this.now()), REMOTE_PAIRING_TTL_MS) + this.timeoutMs;
-    let verdictFrame = await link.next(frame => frame.type === "pair-verdict", wait, signal);
-    if (!verdictFrame && signal?.aborted && !link.closed) {
-      // The owner may still have approved before the cancel arrives: the verdict decides.
-      link.send(signRemotePairCancel(crypto, signer, signed.transcript, offer.pairingId));
-      verdictFrame = await link.next(frame => frame.type === "pair-verdict", this.timeoutMs);
+    let verdictFrame: Frame | null;
+    this.recoveries.set(alias, link);
+    try {
+      link.send(signRemotePairConfirm(crypto, signer, signed.transcript, offer.pairingId));
+      input.onWaiting?.(view);
+      const wait = Math.min(Math.max(0, offer.expiresAt - this.now()), REMOTE_PAIRING_TTL_MS) + this.timeoutMs;
+      verdictFrame = await link.next(frame => frame.type === "pair-verdict", wait, signal);
+      if (!verdictFrame && signal?.aborted && !link.closed) {
+        // The owner may still have approved before the cancel arrives: the verdict decides.
+        link.send(signRemotePairCancel(crypto, signer, signed.transcript, offer.pairingId));
+        verdictFrame = await link.next(frame => frame.type === "pair-verdict", this.timeoutMs);
+      }
+    } finally {
+      if (this.recoveries.get(alias) === link) this.recoveries.delete(alias);
     }
+    // The owner abandoned this pairing while it waited: its alias is never handed out again, whatever the verdict.
+    if (abandoned()) return fail("abandoned");
     const unknown = (reason: string) => ({ outcome: { ok: false as const, reason, pending: alias }, kept: true });
     if (!verdictFrame) return unknown("approval-unknown");
     const verdict = verifyRemotePairVerdict(crypto, hostKey, signed.transcript, offer.pairingId, verdictFrame);
@@ -655,8 +714,9 @@ export class RemoteHostController {
     };
     try {
       this.deps.store.completePending(alias, host);
-    } catch {
-      return unknown("store-unavailable");
+    } catch (error) {
+      // Replaced but not synced: the host is paired now, and a crash would bring back the pending pairing, which can still be recovered.
+      if (!committed(error)) return unknown("store-unavailable");
     }
     this.readings.delete(hostId);
     return { outcome: { ok: true, host }, kept: true };
@@ -701,7 +761,11 @@ export class RemoteHostController {
         hostId: pending.hostId, profileId: pending.profileId, hostKey: pending.hostKey, controllerId,
         controllerKey: pending.controllerKey, ssh: pending.ssh, sshPin: pending.sshPin, grant: admitted.grant, pairedAt: now, lastSeen: now,
       };
-      this.deps.store.completePending(alias, host);
+      try {
+        this.deps.store.completePending(alias, host);
+      } catch (error) {
+        if (!committed(error)) return { ok: false, reason: "store-unavailable", pending: alias };
+      }
       return { ok: true, host };
     } finally {
       if (this.recoveries.get(alias) === link) this.recoveries.delete(alias);
@@ -710,23 +774,33 @@ export class RemoteHostController {
     }
   }
 
-  /** Ends a pairing that will not be recovered: its record, pin and key, and any recovery of it in flight. */
+  /**
+   * Ends a pairing that will not be recovered: its record, pin and key, and
+   * the pairing's carrier run in flight, its first attempt or a recovery.
+   */
   abandonPairing(alias: string): boolean {
     this.pairingGenerations.set(alias, (this.pairingGenerations.get(alias) ?? 0) + 1);
     this.recoveries.get(alias)?.close();
     this.recoveries.delete(alias);
-    const removed = this.deps.store.removePending(alias);
+    this.retryLeftovers();
+    let removed: boolean;
+    try {
+      removed = this.deps.store.removePending(alias) !== undefined;
+    } catch (error) {
+      // A store that could not replace its file still lists the pairing, so abandoning it can be tried again.
+      if (!committed(error)) throw error;
+      removed = true;
+    }
     if (!removed) return false;
-    forgetSshHostPin(this.deps.profile.pins, alias);
-    this.deps.keys.forget(alias);
+    this.removePairingFiles(alias);
     return true;
   }
 
   /**
    * Forgets a host: its record, its SSH pin and its pairing's device key.
    * The owner's explicit step before pairing again after a key change or a
-   * revocation; nothing else removes a pin. Any connection to it, published
-   * or still in progress, ends here and can no longer act.
+   * revocation; connecting never removes a pin. Any connection to it,
+   * published or still in progress, ends here and can no longer act.
    */
   forget(hostId: string): void {
     this.generations.set(hostId, this.generationOf(hostId) + 1);
@@ -735,19 +809,21 @@ export class RemoteHostController {
     this.connecting.delete(hostId);
     this.sessions.get(hostId)?.close();
     this.sessions.delete(hostId);
-    const removed = this.deps.store.forget(hostId);
-    if (removed) {
-      forgetSshHostPin(this.deps.profile.pins, removed.ssh.hostKeyAlias);
-      this.deps.keys.forget(removed.ssh.hostKeyAlias);
+    this.retryLeftovers();
+    const record = this.deps.store.get(hostId);
+    let removed: PairedHost | undefined;
+    try {
+      removed = this.deps.store.forget(hostId);
+    } catch (error) {
+      // A store that could not replace its file still lists the host, so Forget can be tried again.
+      if (!committed(error)) throw error;
+      removed = record;
     }
+    if (removed) this.removePairingFiles(removed.ssh.hostKeyAlias);
     this.cursors.delete(hostId);
     this.readings.delete(hostId);
     this.workspaceRepositories.delete(hostId);
-    for (const [operationId, send] of this.uncertain) {
-      if (send.hostId !== hostId) continue;
-      this.uncertain.delete(operationId);
-      this.deps.notices.remove(operationId);
-    }
+    for (const [operationId, send] of this.uncertain) if (send.hostId === hostId) this.settleSend(operationId);
   }
 
   /**
@@ -756,12 +832,15 @@ export class RemoteHostController {
    * boot it resumes and replays; otherwise (first connection, controller
    * restart, a new host boot or `snapshot-required`) it resyncs from the
    * host's snapshot. The session is handed out only once it caught up.
+   * `options` are registered only by the call that starts the admission;
+   * every caller that joins it gets the same session with `reused` set.
    */
   connect(hostId: string, options: ConnectOptions = {}): Promise<ConnectOutcome> {
+    // Options belong to the admission that uses them: a caller that joins a live or pending connection is told so.
     const live = this.sessions.get(hostId);
-    if (live && !live.closed) return Promise.resolve({ ok: true, session: live });
+    if (live && !live.closed) return Promise.resolve({ ok: true, session: live, reused: true });
     const pending = this.connecting.get(hostId);
-    if (pending) return pending;
+    if (pending) return pending.then(outcome => (outcome.ok ? { ...outcome, reused: true as const } : outcome));
     const generation = this.generationOf(hostId);
     const attempt: Promise<ConnectOutcome> = this.admit(hostId, options, generation).finally(() => {
       if (this.connecting.get(hostId) === attempt) this.connecting.delete(hostId);
@@ -838,8 +917,8 @@ export class RemoteHostController {
       if (!current()) return { ok: false, reading: FORGOTTEN };
       try {
         this.deps.store.seen(hostId, { lastSeen: this.now(), grant: admitted.grant });
-      } catch {
-        return this.settle(hostId, { state: "unreachable", cause: "store-unavailable" }, generation);
+      } catch (error) {
+        if (!committed(error)) return this.settle(hostId, { state: "unreachable", cause: "store-unavailable" }, generation);
       }
 
       const session = new RemoteHostSession(this, host, link, admitted.principal, admitted.grant, admitted.transcript, admitted.bootId, {
@@ -900,13 +979,27 @@ export class RemoteHostController {
 
   /** @internal */
   repositoryOf(hostId: string, workspaceId: string): string | undefined {
-    return this.workspaceRepositories.get(hostId)?.get(workspaceId);
+    return this.workspaceRepositories.get(hostId)?.get(workspaceId)?.repositoryId;
   }
 
-  /** @internal Rows from a snapshot or a full list replace what was known; single rows add to it. */
-  learnWorkspaces(hostId: string, rows: ReadonlyArray<{ workspaceId: string; repository: { repositoryId: string } }>, replace: boolean): void {
-    const known = replace ? new Map<string, string>() : this.workspaceRepositories.get(hostId) ?? new Map<string, string>();
-    for (const row of rows) known.set(row.workspaceId, row.repository.repositoryId);
+  /** @internal A mark taken before a full list is asked: what is learned after it outlives that list. */
+  learnedMark(): number {
+    return this.learned;
+  }
+
+  /**
+   * @internal Rows from a snapshot or a full list replace what was known
+   * when it was asked (`since`, by default everything); single rows add to
+   * it. A workspace learned after a list was asked (one this controller just
+   * created) is newer than that list and stays.
+   */
+  learnWorkspaces(
+    hostId: string, rows: ReadonlyArray<{ workspaceId: string; repository: { repositoryId: string } }>, replace: boolean, since = Infinity,
+  ): void {
+    const previous = this.workspaceRepositories.get(hostId);
+    const known = new Map(replace ? [] : previous ?? []);
+    if (replace && previous) for (const [workspaceId, entry] of previous) if (entry.at > since) known.set(workspaceId, entry);
+    for (const row of rows) known.set(row.workspaceId, { repositoryId: row.repository.repositoryId, at: ++this.learned });
     this.workspaceRepositories.set(hostId, known);
   }
 
@@ -917,10 +1010,22 @@ export class RemoteHostController {
     await this.deps.notices.record(notice);
   }
 
-  /** @internal The send's fate is known: nothing about it is kept. */
+  /**
+   * @internal The send's fate is known: nothing about it is kept. A notice
+   * that can't be removed now never changes the result the caller gets; its
+   * removal is tried again on the next settle.
+   */
   settleSend(operationId: string): void {
     this.uncertain.delete(operationId);
-    this.deps.notices.remove(operationId);
+    this.settledNotices.add(operationId);
+    for (const id of [...this.settledNotices]) {
+      try {
+        this.deps.notices.remove(id);
+        this.settledNotices.delete(id);
+      } catch {
+        // Kept for the next settle.
+      }
+    }
   }
 
   /**
@@ -932,11 +1037,11 @@ export class RemoteHostController {
     const unreadable: string[] = [];
     for (const stored of await this.deps.notices.list()) {
       if (!stored.ok) {
-        unreadable.push(stored.operationId);
+        if (!this.settledNotices.has(stored.operationId)) unreadable.push(stored.operationId);
         continue;
       }
       const { notice } = stored;
-      if (this.uncertain.has(notice.operationId)) continue;
+      if (this.uncertain.has(notice.operationId) || this.settledNotices.has(notice.operationId)) continue;
       this.uncertain.set(notice.operationId, {
         hostId: notice.hostId, alias: notice.alias, controllerId: notice.controllerId, operationId: notice.operationId,
         operation: notice.operation, sentAt: notice.sentAt, status: "may-have-run", issued: 0, applied: 0,
@@ -961,13 +1066,17 @@ export class RemoteHostController {
     return [...this.unreadable];
   }
 
-  /** The owner has seen an uncertain send and dismisses it; nothing is sent. */
+  /**
+   * The owner has seen an uncertain send and dismisses it; nothing is sent.
+   * The notice goes first: if it can't be removed this throws and the send
+   * stays listed, so dismissing it can be tried again.
+   */
   dismissUncertain(operationId: string): boolean {
     const known = this.uncertain.has(operationId) || this.unreadable.includes(operationId);
     if (!known) return false;
+    this.deps.notices.remove(operationId);
     this.uncertain.delete(operationId);
     this.unreadable = this.unreadable.filter(id => id !== operationId);
-    this.deps.notices.remove(operationId);
     return true;
   }
 }
@@ -1190,16 +1299,19 @@ export class RemoteHostSession {
     if (this.last && entry.cursor.sequence <= this.last.sequence) return true;
     if (!this.options.alive() || this.closed) return false;
     const { event } = entry;
+    const prompted = event.kind === "permission" || event.kind === "question";
+    // Answerable before the consumer hears of it: a consumer may answer from inside the callback.
+    if (prompted) this.notePrompt(event, entry.cursor.sequence);
     try {
       this.options.onEvent?.(event, entry.cursor);
     } catch {
+      if (prompted) this.forgetPrompt(event.requestId);
       this.deliveryFailed = true;
       this.link.close();
       return false;
     }
     this.last = entry.cursor;
-    if (event.kind === "permission" || event.kind === "question") this.notePrompt(event, entry.cursor.sequence);
-    else if (event.kind === "done")
+    if (event.kind === "done")
       for (const [requestId, prompt] of this.prompts) if (prompt.turnId === event.turnId) this.retirePrompt(requestId);
     this.options.onCursor(entry.cursor);
     return true;
@@ -1496,6 +1608,7 @@ export class RemoteHostSession {
     if (!isReadName(operation)) return refuse("not-available");
     if (asked === null || !paramsAdmitted(operation, asked)) return refuse("invalid-params");
     const request = { principal: this.principal, operation, ...(target ? { destination: target } : {}), params: asked };
+    const askedAt = this.controller.learnedMark();
     const result = await this.call("read", { request });
     if (!result) return refuse("no-answer");
     if (!result.ok) return result;
@@ -1503,7 +1616,7 @@ export class RemoteHostSession {
     if (!parsed.success || !answersRequest(operation, target, asked, parsed.data)) return this.malformed() ?? refuse("invalid-response");
     if (this.options.alive()) {
       if (operation === "workspace.list") {
-        this.controller.learnWorkspaces(this.host.hostId, (parsed.data as z.infer<(typeof READ_RESULTS)["workspace.list"]>).workspaces, true);
+        this.controller.learnWorkspaces(this.host.hostId, (parsed.data as z.infer<(typeof READ_RESULTS)["workspace.list"]>).workspaces, true, askedAt);
       } else if (operation === "workspace.get") {
         this.controller.learnWorkspaces(this.host.hostId, [parsed.data as z.infer<typeof WorkspaceRowSchema>], false);
       }

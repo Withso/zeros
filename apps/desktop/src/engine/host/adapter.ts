@@ -25,7 +25,9 @@ import {
 } from "@zeros/protocol/remote-host";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import type { WorkspaceReservation } from "./bindings";
-import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, type HostOperationName, type HostReadName } from "./operation-params";
+import {
+  HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
+} from "./operation-params";
 import type { HostFixtureEdits, HostTranscript, HostTranscriptWindow } from "./transcript";
 
 /**
@@ -562,8 +564,8 @@ export class HostAdapter {
         const requestId = this.newId();
         const expiresAt = this.promptExpiry(turn, event.deadline);
         const shown: Pending["event"] = event.kind === "permission"
-          ? { kind: "permission", ...base, requestId, resolverEpoch: 1, expiresAt, title: event.title }
-          : { kind: "question", ...base, requestId, resolverEpoch: 1, expiresAt, prompt: event.prompt };
+          ? { kind: "permission", ...base, requestId, resolverEpoch: 1, expiresAt, title: boundRemoteText(event.title, REMOTE_PROMPT_LIMITS.title) }
+          : { kind: "question", ...base, requestId, resolverEpoch: 1, expiresAt, prompt: boundRemoteText(event.prompt, REMOTE_PROMPT_LIMITS.prompt) };
         const pending: Pending = {
           requestId, kind: event.kind, workspaceId: turn.workspaceId, repositoryId: turn.repositoryId,
           nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,

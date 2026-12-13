@@ -2,7 +2,7 @@ import { readdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
-  ControllerIdentityError, PAIRING_ALIAS, readPrivateFile, syncDirectory, writeNewPrivateFile, type DeviceKeySealing,
+  ControllerIdentityError, DirectorySyncError, PAIRING_ALIAS, changeDirectory, readPrivateFile, writeNewPrivateFile, type DeviceKeySealing,
 } from "./controller-identity";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
@@ -53,19 +53,26 @@ export class UncertainSendStore {
     if (!(await this.sealing.available()))
       throw new ControllerIdentityError("encryption-unavailable", "This Mac can't protect a send notice right now.");
     const sealed = (await this.sealing.seal(JSON.stringify(checked))).toString("base64");
-    writeNewPrivateFile(this.file(checked.operationId), JSON.stringify({ version: 1, sealed }));
-    syncDirectory(this.dir);
+    const file = this.file(checked.operationId);
+    try {
+      changeDirectory(this.dir, () => writeNewPrivateFile(file, JSON.stringify({ version: 1, sealed })));
+    } catch (error) {
+      // The send never leaves, so a notice this attempt made but could not sync must not read as "may have run" later.
+      if (error instanceof DirectorySyncError) unlinkSync(file);
+      throw error;
+    }
   }
 
   /** Drops a notice once the send's fate is known, or the owner dismissed it. */
   remove(operationId: string): void {
-    try {
-      unlinkSync(this.file(operationId));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw error;
-    }
-    syncDirectory(this.dir);
+    const file = this.file(operationId);
+    changeDirectory(this.dir, () => {
+      try {
+        unlinkSync(file);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    });
   }
 
   async list(): Promise<StoredNotice[]> {

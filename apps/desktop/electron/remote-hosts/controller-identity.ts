@@ -1,6 +1,6 @@
 import { createPrivateKey, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
-  closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync,
+  closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync,
   unlinkSync, writeSync,
 } from "node:fs";
 import path from "node:path";
@@ -39,10 +39,20 @@ export class ControllerIdentityError extends Error {
 
 const currentUid = () => process.getuid?.();
 
-/** A private folder of this user, never a link; created 0700 when missing. */
+/**
+ * A private folder of this user, never a link; created 0700 when missing.
+ * Each folder it creates is synced into its parent before it returns, so a
+ * file later synced inside it is reachable after a crash.
+ */
 export function ensurePrivateDirectory(dir: string): string {
   if (!path.isAbsolute(dir)) throw new ControllerIdentityError("unsafe-profile", "The controller profile must be an absolute path.");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const created = mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (created !== undefined) {
+    for (let made = dir; ; made = path.dirname(made)) {
+      syncDirectory(path.dirname(made));
+      if (made === created || path.dirname(made) === made) break;
+    }
+  }
   const stat = lstatSync(dir);
   const uid = currentUid();
   if (!stat.isDirectory() || (stat.mode & 0o077) !== 0 || (uid !== undefined && stat.uid !== uid))
@@ -121,6 +131,8 @@ export function readPrivateFileWithIdentity(file: string, limit = FILE_LIMIT): P
 export function writeNewPrivateFile(file: string, content: string): void {
   const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
+    // The umask can take the owner's read bit from the requested mode; a file this profile can't read back is never published.
+    fchmodSync(fd, 0o600);
     const bytes = Buffer.from(content, "utf8");
     for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset, bytes.length - offset, offset);
     fsyncSync(fd);
@@ -136,6 +148,34 @@ export function syncDirectory(dir: string): void {
   const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** A change to a folder's entries is visible, but its sync failed: it may not survive a crash. */
+export class DirectorySyncError extends Error {
+  constructor(error: unknown) {
+    super(`A controller folder could not be synced (${(error as NodeJS.ErrnoException).code ?? "error"}).`);
+  }
+}
+
+/**
+ * Makes a change to a folder's entries, then syncs the folder. The folder is
+ * opened before the change, so a folder that can't be synced refuses the
+ * change instead of leaving it made but unsynced. A sync that still fails
+ * after the change throws {@link DirectorySyncError}.
+ */
+export function changeDirectory<T>(dir: string, change: () => T): T {
+  const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    const result = change();
+    try {
+      fsyncSync(fd);
+    } catch (error) {
+      throw new DirectorySyncError(error);
+    }
+    return result;
   } finally {
     closeSync(fd);
   }
@@ -274,10 +314,13 @@ export async function createPairingKey(profile: ControllerProfile, sealing: Devi
   const signer = deviceSigner(privateKey);
   const pem = privateKey.export({ format: "pem", type: "pkcs8" }).toString();
   const record = JSON.stringify({ version: 1, publicKey: signer.publicKey, sealed: (await sealing.seal(pem)).toString("base64") });
+  // A record that would not load again is never linked, so a host never registers a key this Mac can't use.
+  const check = await unsealed(file, record, sealing);
+  if (check.signer.publicKey !== signer.publicKey) throw new ControllerIdentityError("unverifiable", "The sealed device key does not match.");
   const temp = path.join(profile.keys, `.key.${randomUUID()}.tmp`);
   writeNewPrivateFile(temp, record);
   try {
-    linkSync(temp, file);
+    changeDirectory(profile.keys, () => linkSync(temp, file));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST")
       throw new ControllerIdentityError("unverifiable", "A device key already exists for this pairing.");
@@ -285,7 +328,6 @@ export async function createPairingKey(profile: ControllerProfile, sealing: Devi
   } finally {
     unlinkSync(temp);
   }
-  syncDirectory(profile.keys);
   return signer;
 }
 
@@ -343,13 +385,14 @@ async function resealPairingKey(
 
 /** Removes a pairing's device key: the owner forgot the host, or the pairing ended without approval. */
 export function forgetPairingKey(profile: ControllerProfile, alias: string): void {
-  try {
-    unlinkSync(keyFile(profile, alias));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
-  }
-  syncDirectory(profile.keys);
+  const file = keyFile(profile, alias);
+  changeDirectory(profile.keys, () => {
+    try {
+      unlinkSync(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  });
 }
 
 /** The pairings that have a device key. */

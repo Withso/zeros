@@ -4,6 +4,7 @@
 // moves past an event only once the consumer took it.
 
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import {
@@ -174,6 +175,35 @@ describe("a request leaves only in a shape the host admits", () => {
     expect(await session.operate("AGENT_PROMPT", shifting as RemoteDestination, { chatId, prompt: "fix it" }))
       .toEqual({ ok: false, reason: "unknown-workspace" });
     expect(s.sent.operate ?? 0).toBe(operates);
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+  });
+
+  it("checks the grant again once the notice is kept: a grant that expired while the notice was written stops the send", async () => {
+    const h = await deviceHarness();
+    const s = scripted();
+    const c = await testController(s.carrier, { now: () => h.clock.now });
+    await pairWithHarness(h, c, { web: FULL }, h.clock.now + 60_000);
+    const session = await connected(c);
+    const { workspaceId, chatId } = await workspace(session);
+    const operates = s.sent.operate ?? 0;
+    const record = c.notices.record.bind(c.notices);
+    let entered!: () => void;
+    let open!: () => void;
+    const writing = new Promise<void>(resolve => (entered = resolve));
+    const held = new Promise<void>(resolve => (open = resolve));
+    c.notices.record = async notice => {
+      entered();
+      await held;
+      return record(notice);
+    };
+    const sent = session.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "fix it" });
+    // Past the first check and writing the notice when the grant runs out.
+    await writing;
+    h.clock.now += 60_000;
+    open();
+    expect(await sent).toEqual({ ok: false, reason: "expired" });
+    expect(s.sent.operate ?? 0).toBe(operates);
+    expect(fs.readdirSync(c.profile.uncertain)).toEqual([]);
     expect(c.controller.uncertainSends(HOST)).toEqual([]);
   });
 });
