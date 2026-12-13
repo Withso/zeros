@@ -889,10 +889,10 @@ export class HostAdapter {
     if (!still.ok) return refuse(still.reason);
     const approved = this.approvalOnce();
     const rows = collected.filter(row => this.recheck(session, "read", row.target, row.workspaceId, approved).ok);
-    const requests = [...this.pending.values()]
+    const offered = [...this.pending.values()]
       .filter(pending => this.promptOffered(session, pending, approved) && pending.expiresAt > now)
-      .sort((a, b) => a.expiresAt - b.expiresAt || a.requestId.localeCompare(b.requestId))
-      .map(pending => ({ ...pending.event }));
+      .sort((a, b) => a.expiresAt - b.expiresAt || a.requestId.localeCompare(b.requestId));
+    const requests = offered.map(pending => ({ ...pending.event }));
     const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8") + 1;
     // Fixed parts first: the flags, then the prompts, which are few and the owner's alone.
     let budget = limits.maxBytes - SNAPSHOT_ENVELOPE_BYTES
@@ -938,11 +938,20 @@ export class HostAdapter {
         transcripts.push(entry);
       }
     }
-    const last = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+    const deliveredAt = this.now();
+    const last = remoteGrantStanding(this.deps.grant(session.controllerId), session, deliveredAt);
     if (!last.ok) return refuse(last.reason);
+    // The same final check as pendingRequests(): a prompt that expired or was
+    // answered while the transcripts were read is not delivered. Leaving one
+    // out only shrinks what the budget already allowed for.
+    const delivered = offered
+      .filter(pending => pending.expiresAt > deliveredAt && this.pending.get(pending.requestId) === pending)
+      .map(pending => ({ ...pending.event }));
     return {
       ok: true,
-      result: { workspaces, requests, transcripts, transcriptsTruncated, ...(workspacesTruncated ? { workspacesTruncated } : {}) },
+      result: {
+        workspaces, requests: delivered, transcripts, transcriptsTruncated, ...(workspacesTruncated ? { workspacesTruncated } : {}),
+      },
     };
   }
 

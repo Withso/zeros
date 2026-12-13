@@ -26,6 +26,8 @@ import { HostReceiptLedger } from "../receipt-ledger";
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 const HOST = uuid(1), PROFILE = uuid(2), ME = uuid(3), OTHER = uuid(4);
 const NOW = 1_800_000_000_000;
+/** The adapter's clock; a test may move it, and it is reset after each one. */
+const clock = { now: NOW };
 const sha256 = (input: string) => createHash("sha256").update(input).digest("hex");
 const me: RemotePrincipal = { hostId: HOST, profileId: PROFILE, controllerId: ME, grantEpoch: 1 };
 const other: RemotePrincipal = { hostId: HOST, profileId: PROFILE, controllerId: OTHER, grantEpoch: 1 };
@@ -173,6 +175,7 @@ class FakePort implements HostEnginePort {
 const dirs: string[] = [];
 const handles: Database.Database[] = [];
 afterEach(() => {
+  clock.now = NOW;
   for (const handle of handles.splice(0)) handle.close();
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -197,7 +200,7 @@ function setup(
   const adapter = sink.adapter = new HostAdapter({
     hostId: HOST, profileId: PROFILE, ledger, bindings, port,
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
-    digest: sha256, now: () => NOW, transcript, fixtureEdits: edits,
+    digest: sha256, now: () => clock.now, transcript, fixtureEdits: edits,
   });
   return { adapter, port, bindings, ledger, events, grants, db, dir, sink, transcript, edits };
 }
@@ -1293,6 +1296,33 @@ describe("host adapter step 2.2b proof operations", () => {
     expect(await restarted.adapter.operate(me, turn.prompt.input, turn.prompt.params)).toMatchObject({ ok: true, replayed: true });
     expect(host.port.writes).toHaveLength(1);
     expect(restarted.edits.claim({ operationId: turn.prompt.input.operationId, turnId: "t", workspaceId: turn.workspaceId, path: "README.md" })).toBe(false);
+  });
+
+  it("leaves out of a snapshot a prompt that expired while its transcripts were read", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const turnId = await startTurn(host, workspaceId, chatId);
+    const prompt = permissionOf(host, turnId);
+    const pending = await host.adapter.pendingRequests(me) as { result: { requests: Array<{ requestId: string; expiresAt: number }> } };
+    expect(pending.result.requests.map(request => request.requestId)).toEqual([prompt.requestId]);
+    const expiresAt = pending.result.requests[0]!.expiresAt;
+    const window = host.transcript.window.bind(host.transcript);
+    let reads = 0;
+    host.transcript.window = input => {
+      reads += 1;
+      // The prompt's deadline passes while the snapshot reads the transcript.
+      clock.now = expiresAt;
+      return window(input);
+    };
+    const prepared = await host.adapter.prepareSnapshot(me);
+    if (!prepared.ok) throw new Error(prepared.reason);
+    const captured = prepared.capture() as { ok: true; result: { requests: unknown[]; transcripts: Array<{ chatId: string }> } };
+    expect(reads).toBeGreaterThan(0);
+    expect(captured.ok).toBe(true);
+    expect(captured.result.requests).toEqual([]);
+    expect(captured.result.transcripts.map(entry => entry.chatId)).toEqual([chatId]);
+    expect(await host.adapter.pendingRequests(me)).toEqual({ ok: true, result: { requests: [] } });
   });
 
   it("prepares a snapshot again when chat membership moved between its collection and its capture", async () => {
