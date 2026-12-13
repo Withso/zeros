@@ -634,6 +634,81 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
     expect(readmes(b.moved, b.checkout)).toEqual({ [b.moved]: "changed in place\n", [b.checkout]: "sibling change\n" });
   });
 
+  {
+    const changes: Array<[string, (b: Awaited<ReturnType<typeof bound>>) => () => void]> = [
+      ["the file is moved away and another takes its name", b => {
+        const readme = path.join(b.checkout, "README.md");
+        const away = path.join(b.w.t, "moved-readme");
+        fs.renameSync(readme, away);
+        fs.writeFileSync(readme, "planted\n");
+        return () => expect([fs.readFileSync(away, "utf8"), fs.readFileSync(readme, "utf8")]).toEqual(["changed in place\n", "planted\n"]);
+      }],
+      ["the file gains a second name", b => {
+        const second = path.join(b.w.t, "second-name");
+        fs.linkSync(path.join(b.checkout, "README.md"), second);
+        return () => expect(fs.readFileSync(second, "utf8")).toBe("changed in place\n");
+      }],
+      ["the checkout is replaced by another managed checkout", b => {
+        fs.renameSync(b.checkout, b.moved);
+        fs.renameSync(b.sibling, b.checkout);
+        return () => expect(readmes(b.moved, b.checkout)).toEqual({ [b.moved]: "changed in place\n", [b.checkout]: "sibling change\n" });
+      }],
+      ["the folder stays, but Git now names it another worktree", b => {
+        const gitFile = path.join(b.checkout, ".git");
+        fs.writeFileSync(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
+        return () => expect(readmes(b.checkout, b.sibling)).toEqual({ [b.checkout]: "changed in place\n", [b.sibling]: "sibling change\n" });
+      }],
+      ["the folder stays, but its worktree registration moves to another branch", b => {
+        const admin = fs.readFileSync(path.join(b.checkout, ".git"), "utf8").replace(/^gitdir: /, "").trim();
+        fs.writeFileSync(path.join(admin, "HEAD"), "ref: refs/heads/elsewhere\n");
+        return () => expect(readmes(b.checkout)).toEqual({ [b.checkout]: "changed in place\n" });
+      }],
+    ];
+    for (const [name, change] of changes) it(`checks again after authorization, which may run Git, and writes nothing when ${name}`, async () => {
+      const b = await bound();
+      let unchanged: (() => void) | undefined;
+      const providerRequestId = await b.editRequest();
+      const outcome = await b.port.writeFixtureFile({
+        nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId,
+        // Authorization is the slow step: it verifies the repository with Git.
+        authorize: () => {
+          unchanged = change(b);
+          return true;
+        },
+      });
+      expect(unchanged).toBeDefined();
+      expect(outcome).toBe("refused");
+      unchanged!();
+    });
+  }
+
+  it("delivers no diff and makes no edit when Git's ownership of the checkout changes while the folder stays", async () => {
+    const b = await bound();
+    const gitFile = path.join(b.checkout, ".git");
+    const own = fs.readFileSync(gitFile);
+    const port = b.port as unknown as { readDiff: (...args: unknown[]) => Promise<unknown>; ownedCheckout: (...args: unknown[]) => Promise<unknown> };
+    const readDiff = port.readDiff.bind(b.port);
+    port.readDiff = async (...args) => {
+      const read = await readDiff(...args);
+      fs.writeFileSync(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
+      return read;
+    };
+    expect(await b.port.diff(b.native, "a", LIMITS)).toBeNull();
+    port.readDiff = readDiff;
+    fs.writeFileSync(gitFile, own);
+    expect(await b.port.diff(b.native, "a", LIMITS)).not.toBeNull();
+    // Once the edit's ownership proof has returned.
+    const owned = port.ownedCheckout.bind(b.port);
+    port.ownedCheckout = async (...args) => {
+      const proof = await owned(...args);
+      fs.writeFileSync(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
+      return proof;
+    };
+    const providerRequestId = await b.editRequest();
+    expect(await b.port.writeFixtureFile({ nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId, authorize: () => true })).toBe("refused");
+    expect(readmes(b.checkout, b.sibling)).toEqual({ [b.checkout]: "changed in place\n", [b.sibling]: "sibling change\n" });
+  });
+
   it("reports a write that failed after it started as uncertain, records it before the provider reports, and never retries", async () => {
     const b = await bound();
     const order: string[] = [];

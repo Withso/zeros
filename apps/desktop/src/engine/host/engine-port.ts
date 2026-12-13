@@ -1,4 +1,4 @@
-import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, realpathSync, writeSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, writeSync } from "node:fs";
 import path from "node:path";
 import { runGitRead } from "../git/git-exec";
 import { getChat, listChatsForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
@@ -152,14 +152,20 @@ export class RealHostEnginePort implements HostEnginePort {
     const identity = directoryIdentity(ws.path);
     if (!identity) return null;
     if (realpathSync(ws.path) !== path.resolve(ws.path)) return null;
-    return { nativeWorkspaceId, repositoryId, path: ws.path, ...identity };
+    const git = managedGitIdentity(ws.path);
+    if (!git) return null;
+    return { nativeWorkspaceId, repositoryId, path: ws.path, ...identity, git };
   }
 
-  /** The proven folder is still at its path, under the same row and approved repository. Never awaits. */
+  /**
+   * The proven folder is still at its path, under the same row and approved
+   * repository, with the same managed Git identity (its `.git` link file and
+   * the worktree's administrative directory) that Git vouched for. Never awaits.
+   */
   private stillOwned(proof: CheckoutProof): boolean {
     try {
       const again = this.checkoutShape(proof.nativeWorkspaceId, proof.repositoryId);
-      return again !== null && again.path === proof.path && again.dev === proof.dev && again.ino === proof.ino;
+      return again !== null && again.path === proof.path && again.dev === proof.dev && again.ino === proof.ino && again.git === proof.git;
     } catch {
       return false;
     }
@@ -310,6 +316,15 @@ export class RealHostEnginePort implements HostEnginePort {
     return outcome;
   }
 
+  /** The descriptor is a regular, singly linked file, and the very file now at `full` (no link on the way). */
+  private openedAt(fd: number, full: string): boolean {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.nlink !== 1) return false;
+    if (realpathSync(full) !== full) return false;
+    const there = lstatSync(full);
+    return there.dev === opened.dev && there.ino === opened.ino;
+  }
+
   /** Answers a pending edit request as refused without touching the checkout (the host is stopping). */
   declineFixtureEdit(providerRequestId: string): void {
     if (!this.edits.delete(providerRequestId)) return;
@@ -319,12 +334,15 @@ export class RealHostEnginePort implements HostEnginePort {
   /**
    * Writes one tracked file inside the workspace's proven checkout. The
    * checkout's ownership is proven first and proven again (without awaiting)
-   * after Git answers and immediately before the bytes go out. The file is
-   * opened without following a link and without blocking, then proven to be
-   * the regular, singly linked file at the contained path, and `authorize` is
-   * asked immediately before the bytes go to that same descriptor. Anything
-   * unproven writes nothing (`refused`); a failure once the file was
-   * truncated may have changed it (`uncertain`).
+   * after Git answers. The file is opened without following a link and
+   * without blocking, and proven to be the regular, singly linked file at the
+   * contained path. Then the slow verification runs (`authorize`, which may
+   * verify the repository with Git), and only after it the inexpensive final
+   * checks, immediately before the bytes go to that same descriptor: the
+   * checkout's folder and managed Git identity, the path, and the
+   * descriptor's identity and link count. Anything unproven writes nothing
+   * (`refused`); a failure once the file was truncated may have changed it
+   * (`uncertain`).
    */
   private async containedWrite(
     nativeWorkspaceId: string, repositoryId: string, relative: string, content: string, authorize: () => boolean,
@@ -348,13 +366,11 @@ export class RealHostEnginePort implements HostEnginePort {
       return "refused";
     }
     try {
-      const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.nlink !== 1) return "refused";
-      if (realpathSync(full) !== full) return "refused";
-      const there = lstatSync(full);
-      if (there.dev !== opened.dev || there.ino !== opened.ino) return "refused";
-      if (!this.stillOwned(proof)) return "refused";
+      if (!this.openedAt(fd, full)) return "refused";
+      // The slow verification first: it may run Git, and anything can move meanwhile.
       if (!authorize()) return "refused";
+      // Then the inexpensive final checks, with nothing awaited between them and the write.
+      if (!this.stillOwned(proof) || !this.openedAt(fd, full)) return "refused";
       const bytes = Buffer.from(content, "utf8");
       try {
         this.beforeWrite?.(fd);
@@ -374,7 +390,52 @@ export class RealHostEnginePort implements HostEnginePort {
 /** `uncertain`: the write started and failed, so the file may have changed. */
 export type HostFixtureWriteOutcome = "written" | "refused" | "uncertain";
 
-type CheckoutProof = { nativeWorkspaceId: string; repositoryId: string; path: string; dev: number; ino: number };
+type CheckoutProof = { nativeWorkspaceId: string; repositoryId: string; path: string; dev: number; ino: number; git: string };
+
+const GIT_LINK_MAX_BYTES = 4096;
+
+/** A small regular file's identity and bytes, read from a descriptor opened without following a link or blocking. */
+function smallFile(file: string): { dev: number; ino: number; text: string } | null {
+  let fd: number;
+  try {
+    fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > GIT_LINK_MAX_BYTES) return null;
+    const bytes = Buffer.alloc(GIT_LINK_MAX_BYTES + 1);
+    let length = 0;
+    for (let read = -1; read !== 0 && length <= GIT_LINK_MAX_BYTES;) {
+      read = readSync(fd, bytes, length, bytes.length - length, length);
+      length += read;
+    }
+    if (length > GIT_LINK_MAX_BYTES) return null;
+    return { dev: stat.dev, ino: stat.ino, text: bytes.subarray(0, length).toString("utf8") };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * A linked checkout's managed Git identity, read without running Git: its
+ * `.git` file and the worktree administrative directory that file names,
+ * with that directory's HEAD, common directory and link back to the checkout.
+ * Any change to which repository or worktree registration owns the folder
+ * changes it, even while the folder itself stays in place.
+ */
+function managedGitIdentity(checkout: string): string | null {
+  const link = smallFile(path.join(checkout, ".git"));
+  const named = link?.text.match(/^gitdir: (.+)\n?$/);
+  if (!link || !named) return null;
+  const admin = path.resolve(checkout, named[1]!);
+  const directory = directoryIdentity(admin);
+  if (!directory) return null;
+  const parts = [smallFile(path.join(admin, "HEAD")), smallFile(path.join(admin, "commondir")), smallFile(path.join(admin, "gitdir"))];
+  if (parts.some(part => part === null)) return null;
+  return JSON.stringify([link, admin, directory, ...parts]);
+}
 
 /** A directory's identity, read from a descriptor opened without following a link. */
 function directoryIdentity(dir: string): { dev: number; ino: number } | null {
