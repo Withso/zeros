@@ -210,7 +210,9 @@ const ownedByUs = (stat: Stats) => !process.getuid || stat.uid === process.getui
 function readPrivateToken(tokenFile: string): string {
   let fd: number;
   try {
-    fd = openSync(tokenFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // O_NONBLOCK: a FIFO planted in place of the token would otherwise block the
+    // open before fstat can refuse it.
+    fd = openSync(tokenFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") throw new HostNotRunningError("The host is not running.");

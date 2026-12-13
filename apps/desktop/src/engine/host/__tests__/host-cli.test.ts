@@ -277,6 +277,16 @@ describe("zeros host administers only the profile it names", () => {
     expect((await grantsOf(b))[0]?.revokedAt).toBeUndefined();
   });
 
+  it("refuses a FIFO in place of the admin token without blocking", async () => {
+    const b = tempProfile();
+    provision(b);
+    await startHost(b);
+    const paths = hostAdminPaths(hostProfileLayout(b).runtimeDir);
+    fs.rmSync(paths.tokenFile);
+    execFileSync("mkfifo", ["-m", "600", paths.tokenFile]);
+    await expect(callHostAdmin(b, { op: "status" })).rejects.toThrow(/admin token is not a private file/);
+  });
+
   it("answers no request that names another profile, even with this run's token", async () => {
     const b = tempProfile();
     const { issued } = provision(b);
