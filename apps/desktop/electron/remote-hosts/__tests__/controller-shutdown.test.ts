@@ -241,6 +241,33 @@ describe("controller shutdown", () => {
     }
   });
 
+  it("stops a pairing whose code was confirmed just before shutdown: no confirmation or cancel is signed, nothing is kept", async () => {
+    const h = await startHarness(tempDir(), { device: {} });
+    harnesses.push(h);
+    const carrier = socketCarrier(() => h.socketPath);
+    const c = await testController(carrier);
+    // The owner's yes is in, and shutdown lands before the pairing takes its next step.
+    const paused = c.controller as unknown as { untilExpiry: (...args: unknown[]) => Promise<unknown> };
+    const untilExpiry = paused.untilExpiry.bind(c.controller);
+    let signed = -1;
+    paused.untilExpiry = async (...args: unknown[]) => {
+      const answer = await untilExpiry(...args);
+      expect(answer).toBe(true);
+      signed = c.keys.signatures;
+      c.controller.shutdown();
+      return answer;
+    };
+    const pairing = c.controller.pair({ ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac", confirmCode: async () => true });
+    expect(await pairing).toEqual({ ok: false, reason: "cancelled" });
+    await settle(40);
+    expect(signed).toBeGreaterThan(0);
+    expect(c.keys.signatures).toBe(signed);
+    expect(c.controller.pendingPairings()).toEqual([]);
+    expect(readdirSync(c.profile.keys)).toEqual([]);
+    expect(readdirSync(c.profile.pins)).toEqual([]);
+    expect(h.pairings!.pending().filter(entry => entry.state === "confirmed")).toEqual([]);
+  });
+
   it("while a pairing waits for its verdict: the pairing stays pending with its key and pin, to be recovered later", async () => {
     const h = await startHarness(tempDir(), { device: {} });
     harnesses.push(h);

@@ -690,8 +690,8 @@ export class RemoteHostController {
       return fail(reason);
     };
     const answer = await this.untilExpiry(input.confirmCode(view), offer.expiresAt, signal);
-    // Stopped by shutdown, which closed the run: nothing is signed after it, and the host's unconfirmed offer just expires.
-    if (answer !== true && link.closed) return fail("cancelled");
+    // Stopped by shutdown, which closed the run, even right after a yes: nothing is signed after it, and the host's unconfirmed offer just expires.
+    if (link.closed) return fail("cancelled");
     if (answer !== true) return cancel(answer === "expired" ? "expired" : "cancelled");
     // A late timer can let an answer win the race after the deadline: the deadline still decides.
     if (this.now() >= offer.expiresAt) return cancel("expired");
