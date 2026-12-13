@@ -206,9 +206,14 @@ struct SendTests {
         // The stream still shows the stopped turn.
         let second = try #require(sender.queue.entries.last)
         await sender.sendNow(second.id)
+        #expect(!sender.queue.pausedAfterStop && sender.queue.entries.map(\.text) == ["second", "first"])
+        #expect(sender.queue.entries.first?.body == second.body && sender.queue.entries.first?.steer == false)
+        // It goes first, as a plain prompt, once the stream shows the turn ended.
+        sender.live = nil
         try await waitUntil { await transport.posts.count == 1 }
-        #expect(await transport.posts.first?.savedID == second.id)
-        #expect(!sender.queue.pausedAfterStop && sender.queue.entries.map(\.text) == ["first"])
+        let post = try #require(await transport.posts.first)
+        #expect(post.savedID == second.id)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: post.body).mode == nil)
     }
 
     @Test func aStopSeenWhileASendNowIsSavedHoldsItBeforeItLeaves() async throws {

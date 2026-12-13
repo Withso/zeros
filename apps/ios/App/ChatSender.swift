@@ -314,7 +314,8 @@ final class ChatSender {
 
     /// A turn is running that a Send now can join.
     var canSteer: Bool {
-        guard !holdsQueue, queue.pendingStop == nil else { return false }
+        // A confirmed Stop wins over a stream that still shows the stopped turn.
+        guard !holdsQueue, queue.pendingStop == nil, !queue.pausedAfterStop else { return false }
         switch live {
         case .queued, .working, .waiting: return true
         case .stopping: return false
