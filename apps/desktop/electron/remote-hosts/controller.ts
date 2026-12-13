@@ -299,14 +299,15 @@ const isReadName = (name: string): name is keyof typeof READ_RESULTS => Object.h
 
 const PendingResultSchema = z.object({ requests: z.array(PromptSchema) }).strict();
 const AnsweredSchema = z.object({ answered: z.boolean() }).strict();
-const AnswerSchema = z.object({
+/** A prompt answer's identity: the prompt exactly as it was shown. */
+export const RemoteAnswerSchema = z.object({
   destination: z.object({ hostId: uuid, workspaceId: uuid }).strict(),
   requestId: uuid,
   resolverEpoch: z.number().int().positive().safe(),
   turnId: uuid,
   kind: z.enum(["permission", "question"]),
 }).strict();
-const AnswerResponseSchema = z.union([
+export const RemoteAnswerResponseSchema = z.union([
   z.object({ decision: z.enum(["allow", "deny"]) }).strict(),
   z.object({ text: z.string().max(4096) }).strict(),
 ]);
@@ -1676,8 +1677,8 @@ export class RemoteHostSession {
   async answer(answer: unknown, response: unknown): Promise<RemoteCallResult> {
     const refused = this.refusal();
     if (refused) return refused;
-    const target = AnswerSchema.safeParse(answer);
-    const reply = AnswerResponseSchema.safeParse(response);
+    const target = RemoteAnswerSchema.safeParse(answer);
+    const reply = RemoteAnswerResponseSchema.safeParse(response);
     if (!target.success || !reply.success) return refuse("invalid-request");
     const { destination, requestId } = target.data;
     if (destination.hostId !== this.principal.hostId) return refuse("wrong-host");
