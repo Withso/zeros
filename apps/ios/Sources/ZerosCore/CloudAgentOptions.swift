@@ -71,6 +71,17 @@ extension CloudAgentOptions {
         return AgentChoice(agent: agent.id, model: model.id, effort: effort, permissionMode: mode)
     }
 
+    /// A chat keeps the agent it started with: the server refuses another one (chat_agent_mismatch). With a saved
+    /// agent, only that agent's models, efforts and modes are chosen; nil when the workspace no longer offers it.
+    public func choice(preferring preferred: AgentChoice?, keepingAgent saved: String?) -> AgentChoice? {
+        guard let saved else { return choice(preferring: preferred) }
+        guard offeredAgents.contains(where: { $0.id == saved }) else { return nil }
+        guard let preferred, preferred.agent == saved else {
+            return choice(preferring: AgentChoice(agent: saved, model: "", permissionMode: preferred?.permissionMode ?? ""))
+        }
+        return choice(preferring: preferred)
+    }
+
     public func agent(_ id: String) -> Agent? { agents.first { $0.id == id } }
     public func model(_ choice: AgentChoice) -> Model? { agent(choice.agent)?.models.first { $0.id == choice.model } }
 }

@@ -14,6 +14,21 @@ struct AgentChoiceTests {
         #expect(try options().choice(preferring: preferred) == preferred)
     }
 
+    @Test func aChatKeepsTheAgentItStartedWith() throws {
+        let options = try options()
+        let picked = AgentChoice(agent: "claude", model: "claude-sonnet-5-5", permissionMode: "plan")
+        // Another agent's pick keeps the chat's agent and its mode, with that agent's default model.
+        #expect(options.choice(preferring: picked, keepingAgent: "cursor")
+                == AgentChoice(agent: "cursor", model: "grok-4.7", effort: "xhigh", permissionMode: "plan"))
+        // A saved agent with no saved model gets that agent's default model, not the workspace's first agent.
+        #expect(options.choice(preferring: AgentChoice(agent: "cursor", model: "", permissionMode: ""), keepingAgent: "cursor")?.agent
+                == "cursor")
+        #expect(options.choice(preferring: picked, keepingAgent: "claude") == options.choice(preferring: picked))
+        #expect(options.choice(preferring: picked, keepingAgent: nil) == options.choice(preferring: picked))
+        // An agent the workspace no longer offers can't continue the chat.
+        #expect(options.choice(preferring: nil, keepingAgent: "codex") == nil)
+    }
+
     @Test func withoutAPreferenceTheFirstOfferedAgentAndItsDefaultsAreChosen() throws {
         let choice = try options().choice(preferring: nil)
         #expect(choice == AgentChoice(agent: "claude", model: "claude-opus-5-5[1m]", effort: "medium", permissionMode: "bypass"))

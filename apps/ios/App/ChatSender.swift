@@ -18,7 +18,7 @@ nonisolated struct SendOptions: Equatable, Sendable {
         self.permissionMode = permissionMode
     }
 
-    /// A choice from the workspace's agent options. Nil for an agent or mode this version can't send.
+    /// A choice from the workspace's agent options. Nil for an agent this version can't send; an unknown mode is left out.
     init?(_ choice: AgentChoice) {
         guard let agent = CloudAgentID(rawValue: choice.agent) else { return nil }
         self.init(agent: agent, model: choice.model, effort: choice.effort,

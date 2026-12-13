@@ -36,20 +36,24 @@ final class ChatStore {
 
     /// What this chat last ran with, from its summary.
     var lastRun: AgentChoice? {
-        guard let chat = metadata else { return nil }
-        func text(_ key: String) -> String? {
-            guard case .string(let value) = chat.fields[key], !value.isEmpty else { return nil }
-            return value
-        }
-        guard let agent = text("agentId"), let model = text("model") else { return nil }
-        return AgentChoice(agent: agent, model: model, effort: text("effort"), permissionMode: text("permissionMode") ?? "")
+        guard let agent = savedAgent else { return nil }
+        return AgentChoice(agent: agent, model: field("model") ?? "", effort: field("effort"),
+                           permissionMode: field("permissionMode") ?? "")
+    }
+
+    /// The agent the chat started with. The server refuses a message for another agent in the same chat.
+    var savedAgent: String? { field("agentId") }
+
+    private func field(_ key: String) -> String? {
+        guard case .string(let value) = metadata?.fields[key], !value.isEmpty else { return nil }
+        return value
     }
 
     /// What the next message runs with: your pick, else what the chat last ran with, kept to what the workspace offers.
     /// Nil when the workspace offers no agent this app can use, so nothing can be sent.
     func sendOptions(_ read: AgentOptionsRead?) -> SendOptions? {
         guard case .options(let options) = read else { return SendOptions(continuing: metadata) }
-        return options.choice(preferring: picked ?? lastRun).flatMap { SendOptions($0) }
+        return options.choice(preferring: picked ?? lastRun, keepingAgent: savedAgent).flatMap { SendOptions($0) }
     }
 
     func open(older: Bool = false) async {

@@ -13,6 +13,19 @@ struct ChatComposerArea: View {
     private var agentOptions: AgentOptionsRead? { workspaces.agentOptions(key)?.value }
     /// The workspace answered with no agent this app can send with.
     private var noAgent: Bool { store.sendOptions(agentOptions) == nil }
+    /// The list couldn't be read and nothing is known yet. Sending continues the chat's own agent meanwhile.
+    private var optionsFailed: Bool {
+        guard let read = workspaces.agentOptions(key) else { return false }
+        return read.failed && read.value == nil
+    }
+
+    private var agentNotice: LocalizedStringKey? {
+        if noAgent {
+            return store.savedAgent == nil ? "No agent set up. Connect one in Zeros on your Mac."
+                : "This session’s agent isn’t set up for this workspace. Connect it in Zeros on your Mac."
+        }
+        return optionsFailed ? "Couldn’t load the agents this workspace offers." : nil
+    }
 
     var body: some View {
         if case .unavailableInThisVersion = workspaces.detail(key)?.value {
@@ -34,9 +47,9 @@ struct ChatComposerArea: View {
                         Label("Couldn’t save the message on this iPhone. Try again.", systemImage: "exclamationmark.triangle")
                             .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
                     }
-                    if noAgent {
+                    if let agentNotice {
                         HStack {
-                            Label("No agent set up. Connect one in Zeros on your Mac.", systemImage: "sparkle")
+                            Label(agentNotice, systemImage: "sparkle")
                                 .font(.footnote).fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
                             Button("Check again") { Task { await workspaces.loadAgentOptions(key, again: true) } }
@@ -109,7 +122,8 @@ private struct ChatComposer: View {
     /// The workspace's options and what the next message runs with; nil while unknown or on an older server.
     private var agentChoice: (options: CloudAgentOptions, choice: AgentChoice)? {
         guard case .options(let options) = agentOptions,
-              let choice = options.choice(preferring: store.picked ?? store.lastRun) else { return nil }
+              let choice = options.choice(preferring: store.picked ?? store.lastRun, keepingAgent: store.savedAgent)
+        else { return nil }
         return (options, choice)
     }
 
@@ -140,10 +154,12 @@ private struct ChatComposer: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
         .sheet(isPresented: $choosingAgent) {
             if let agentChoice {
-                AgentSheet(options: agentChoice.options, choice: agentChoice.choice) { store.picked = $0 }
+                AgentSheet(options: agentChoice.options, choice: agentChoice.choice, savedAgent: store.savedAgent) { store.picked = $0 }
                     .task { await refreshAgents() }
             }
         }
+        // A refresh can leave no agent to pick; close the sheet rather than leave it empty.
+        .onChange(of: agentChoice == nil) { _, gone in if gone { choosingAgent = false } }
     }
 
     private func agentChip(_ options: CloudAgentOptions, _ choice: AgentChoice) -> some View {
@@ -341,12 +357,15 @@ private struct QueueCard: View {
 private struct AgentSheet: View {
     let options: CloudAgentOptions
     @State var choice: AgentChoice
+    /// The agent this chat started with. Another agent needs a new session.
+    let savedAgent: String?
     let pick: (AgentChoice) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    init(options: CloudAgentOptions, choice: AgentChoice, pick: @escaping (AgentChoice) -> Void) {
+    init(options: CloudAgentOptions, choice: AgentChoice, savedAgent: String?, pick: @escaping (AgentChoice) -> Void) {
         self.options = options
         _choice = State(initialValue: choice)
+        self.savedAgent = savedAgent
         self.pick = pick
     }
 
@@ -354,19 +373,27 @@ private struct AgentSheet: View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(options.offeredAgents, id: \.id) { agent in
-                        row(agent.name, selected: agent.id == choice.agent, id: "agent-\(agent.id)") {
-                            choose(AgentChoice(agent: agent.id, model: "", permissionMode: choice.permissionMode))
+                    if let saved = options.agent(choice.agent), savedAgent != nil {
+                        row(saved.name, selected: true, id: "agent-\(saved.id)") {}
+                    } else {
+                        ForEach(options.offeredAgents, id: \.id) { agent in
+                            row(agent.name, selected: agent.id == choice.agent, id: "agent-\(agent.id)") {
+                                choose(AgentChoice(agent: agent.id, model: "", permissionMode: choice.permissionMode))
+                            }
+                        }
+                        ForEach(options.unofferedAgents, id: \.id) { agent in
+                            HStack {
+                                Text(agent.name)
+                                Spacer()
+                                Text("Not set up")
+                            }
                         }
                     }
-                    ForEach(options.unofferedAgents, id: \.id) { agent in
-                        HStack {
-                            Text(agent.name)
-                            Spacer()
-                            Text("Not set up")
-                        }
-                    }
-                } header: { sectionTitle("Agent") }
+                } header: {
+                    sectionTitle("Agent")
+                } footer: {
+                    if savedAgent != nil { Text("A session keeps the agent it started with.").foregroundStyle(.primary) }
+                }
                 if let agent = options.agent(choice.agent) {
                     Section {
                         ForEach(agent.models, id: \.id) { model in
@@ -408,6 +435,10 @@ private struct AgentSheet: View {
             }
         }
         .presentationDetents([.large])
+        // A refresh while the sheet is open can retire the model shown; show what the next message will use.
+        .onChange(of: options) { _, latest in
+            if let next = latest.choice(preferring: choice, keepingAgent: savedAgent), next != choice { choice = next }
+        }
     }
 
     /// The default grey section header fails the accessibility audit's contrast check.
@@ -416,7 +447,7 @@ private struct AgentSheet: View {
     }
 
     private func choose(_ preferred: AgentChoice) {
-        guard let next = options.choice(preferring: preferred) else { return }
+        guard let next = options.choice(preferring: preferred, keepingAgent: savedAgent) else { return }
         choice = next
         pick(next)
     }

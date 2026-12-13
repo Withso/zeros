@@ -46,6 +46,24 @@ struct AgentOptionsTests {
                 SendOptions(agent: .claude, model: "opus", effort: "medium", permissionMode: .plan))
     }
 
+    @Test func aChatNeverSwitchesAgentBecauseTheServerRefusesIt() throws {
+        let both = try Self.options(#"""
+            {"id":"claude","name":"Claude","available":true,"defaultModel":"opus","models":[{"id":"opus","label":"Opus","effortLevels":[]}]},
+            {"id":"codex","name":"Codex","available":true,"defaultModel":"gpt","models":[{"id":"gpt","label":"GPT","effortLevels":[]}]}
+            """#)
+        let store = store(try chat(#","agentId":"codex""#))
+        // A saved agent without a saved model keeps the agent and takes its default model.
+        #expect(store.sendOptions(.options(both)) == SendOptions(agent: .codex, model: "gpt", permissionMode: .bypass))
+        store.picked = AgentChoice(agent: "claude", model: "opus", permissionMode: "plan")
+        #expect(store.sendOptions(.options(both)) == SendOptions(agent: .codex, model: "gpt", permissionMode: .plan))
+        // Once the workspace stops offering the chat's agent, the chat can't send rather than switch.
+        #expect(store.sendOptions(.options(try Self.options())) == nil)
+        // A chat with no agent yet may take any offered one.
+        let fresh = self.store(try chat(""))
+        fresh.picked = AgentChoice(agent: "codex", model: "gpt", permissionMode: "bypass")
+        #expect(fresh.sendOptions(.options(both))?.agent == .codex)
+    }
+
     @Test func anOlderServerOrAnUnreadListKeepsTheChatsOwnAgent() throws {
         let store = store(try chat(#","agentId":"codex","model":"gpt-5","effort":"high""#))
         let fallback = SendOptions(agent: .codex, model: "gpt-5", effort: "high")
