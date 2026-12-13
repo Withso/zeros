@@ -61,11 +61,11 @@ struct AttachmentTests {
         let second = PromptAttachment(id: "b", name: "b.jpg", content: .image(Data(count: half / 4 * 3), mimeType: "image/jpeg"))
         store.attachments = [DraftAttachment(id: "a", name: "a.jpg", state: .preparing),
                              DraftAttachment(id: "b", name: "b.jpg", state: .preparing)]
-        #expect(!store.attachments.contains(where: \.canSend))
+        #expect(!store.attachments.contains { $0.canSend })
         store.place(DraftAttachment(id: "a", name: "a.jpg", state: .ready(first)))
         store.place(DraftAttachment(id: "b", name: "b.jpg", state: .ready(second)))
         #expect(store.attachments.map(\.state) == [.ready(first), .tooLarge])
-        #expect(store.attachments.allSatisfy(\.canSend))
+        #expect(store.attachments.allSatisfy { $0.canSend })
         store.invalidate()
         #expect(store.attachments.isEmpty)
     }
