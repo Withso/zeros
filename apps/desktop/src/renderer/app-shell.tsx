@@ -96,6 +96,7 @@ import { recordShellTabWorkbench } from "./shell/shell-tabs-store";
 import { ConversationPane } from "./shell/conversation/conversation-pane";
 import { WorkbenchPane } from "./shell/workbench/workbench-pane";
 import { useWorkspacePrSync } from "./shell/pr/use-workspace-pr-sync";
+import { useMergedArchiveCoordinator } from "./shell/pr/merged-archive";
 import { useProjectCapabilitiesRefresh } from "./shell/use-project-capabilities-refresh";
 import { useEditHistoryMenu } from "./shell/use-edit-history-menu";
 import { workspaceIsReadOnly } from "./state/workspace-history";
@@ -819,6 +820,12 @@ function WorkspacePrSync({ workspace }: { workspace: Parameters<typeof useWorksp
   return null;
 }
 
+/** Notices PRs merged outside Zeros on any page and runs Archive on merge. */
+function MergedArchiveCoordinator(): null {
+  useMergedArchiveCoordinator();
+  return null;
+}
+
 // History retains chats while keeping workspace tools and agent admission unmounted.
 function MainShellBody({
   workbenchCollapsed,
@@ -942,6 +949,7 @@ function MainShellBody({
     >
       <GitRefreshCoordinator />
       <WorkspacePrSync workspace={prSyncWorkspace} />
+      <MergedArchiveCoordinator />
       {/* Always mounted: the sidebar also owns app-wide navigation keepers
           (project sync, run activity, workspace validation). Collapsing it or
           opening Settings (which shows its own section nav in its place) only
