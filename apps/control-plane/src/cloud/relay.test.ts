@@ -521,9 +521,12 @@ describe("cloud v2 relay", () => {
       expect(dials).toBe(0);
       ticketWake = true;
       await app();
-      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 1_000, interval: 10 });
-      expect(dials).toBe(1);
+      // The worker server sees the connection before the relay's dial resolves; the relay clears the hold, then
+      // reports the carrier to live recovery, in one step once its own dial resolves.
+      await vi.waitFor(() => expect(recovery.connected).toHaveBeenCalledWith(replacement()), { timeout: 1_000, interval: 10 });
       expect(backoff.blocked(replacement())).toBe(false);
+      expect(connectedWorkers).toHaveLength(1);
+      expect(dials).toBe(1);
       expect(recovery.failed).not.toHaveBeenCalled();
       expect(recovery.exhausted).not.toHaveBeenCalled();
     });
