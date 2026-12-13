@@ -7,7 +7,7 @@ nonisolated enum CreateFailure: Equatable {
     case refused(String)
     /// No answer, or a passing failure. Trying again reuses the same create, so nothing is made twice.
     case unreachable
-    /// The create couldn't be saved on this iPhone before it left, so it wasn't sent.
+    /// The create couldn’t be read from or saved on this iPhone before it left, so it wasn’t sent.
     case notSaved
     /// The workspace exists, but its first session couldn't start here.
     case noSession
@@ -17,7 +17,7 @@ nonisolated enum CreateFailure: Equatable {
     var message: LocalizedStringKey {
         switch self {
         case .unreachable: return "Couldn’t reach Zeros. Your message is still here. Try again."
-        case .notSaved: return "Couldn’t save this on your iPhone, so nothing was sent. Try again."
+        case .notSaved: return "Couldn’t use this iPhone’s storage, so nothing was sent. Try again."
         case .noSession: return "The workspace was created, but your message wasn’t sent. Open it from Home."
         case .unsent: return "The workspace was created, but your message wasn’t sent yet. Open the session to send it."
         case .refused(let code): return Self.refusal(code)
@@ -60,6 +60,7 @@ final class WorkspaceDraft: AttachmentComposer {
     private var intent = CloudCreateIntent()
     /// Whether `intent` holds what was saved for this organization yet.
     private var restored = false
+    private var valid = true
     private let journal: (any CreateJournal)?
     private let owner: OrganizationKey?
     private let uuid: () -> UUID
@@ -102,12 +103,17 @@ final class WorkspaceDraft: AttachmentComposer {
         creating = true
         failure = nil
         defer { creating = false }
-        // A create cut short when the app closed is saved: the same request again reuses its key.
-        if !restored, let journal, let owner,
-           let saved = try? await journal.createIntent(owner.account, organizationID: owner.organizationID) {
-            intent = saved
+        // A create cut short when the app closed is saved: the same request again reuses its key. Until the journal
+        // answers, it is unknown whether one is saved, so nothing gets a new key.
+        if !restored, let journal, let owner {
+            do { intent = try await journal.createIntent(owner.account, organizationID: owner.organizationID) } catch {
+                failure = .notSaved
+                return nil
+            }
             restored = true
         }
+        // The account or organization changed meanwhile: this draft no longer speaks for it.
+        guard valid else { return nil }
         // Kept after a refusal too: a replay can be refused after the server already made the workspace, and the
         // same key then finds it instead of making another.
         let key = intent.key(for: request) { uuid().uuidString.lowercased() }
@@ -181,6 +187,7 @@ final class WorkspaceDraft: AttachmentComposer {
         // What was saved went with the account's data, or stays for this organization's next visit.
         intent = CloudCreateIntent()
         restored = false
+        valid = false
     }
 
     /// The creator screen on display, so a create finishing after you left doesn't move a later one.
