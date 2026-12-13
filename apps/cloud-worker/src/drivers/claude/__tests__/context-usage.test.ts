@@ -64,6 +64,32 @@ it("refreshes settled foreground and turnless runs, but not child, replayed or b
   await tick(); expect(read).toHaveBeenCalledTimes(2);
 });
 
+it("refreshes after top-level replies during a run, throttled, one read at a time, never for child agents", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const pending = deferred(), read = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(snapshot(40));
+  const t = await setup(read), turn = t.driver.prompt(text("Read the files")), query = t.queries[0];
+  const message = await query.read();
+  let reply = 0;
+  const assistant = (fields: Record<string, unknown> = {}) => query.push({ type: "assistant", session_id: nativeId,
+    message: { id: `reply-${++reply}`, role: "assistant", content: [{ type: "text", text: "Reading" }] }, ...fields });
+  query.push({ type: "system", subtype: "init", session_id: nativeId });
+  assistant(); await tick();
+  expect(read).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(4_000); assistant(); await tick();
+  expect(read).toHaveBeenCalledTimes(1);
+  pending.resolve(snapshot(30)); await tick();
+  expect(t.readings().map(value => value.used)).toEqual([30]);
+  assistant({ parent_tool_use_id: "child-tool" }); assistant({ agent_id: "child-agent" }); await tick();
+  expect(read).toHaveBeenCalledTimes(1);
+  assistant(); await tick();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(t.readings().map(value => value.used)).toEqual([30, 40]);
+  assistant(); await tick();
+  expect(read).toHaveBeenCalledTimes(2);
+  query.push(result(message.uuid, { uuid: "mid-run-result" })); await turn; await tick();
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
 it.each(["config", "model"] as const)("refreshes after a %s model change without another prompt", async (control) => {
   const read = vi.fn().mockResolvedValueOnce({ ...snapshot(84_000), maxTokens: 1_000_000 })
     .mockResolvedValueOnce({ ...snapshot(84_000), maxTokens: 200_000 });
