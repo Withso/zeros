@@ -1,7 +1,10 @@
-import { getChat, listChats, upsertChat, type ChatRow } from "../db/chats";
+import { getChat, listChatsForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
+import { generateWorkspaceId } from "../git/naming";
 import { createWorkspace } from "../git/worktree";
-import { getWorkspaceById, getWorkspaceByPath } from "../git/state";
-import type { HostAgentEvent, HostAnswerResponse, HostChatView, HostEnginePort, HostWorkspaceView } from "./adapter";
+import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle } from "../git/state";
+import type {
+  HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostEnginePort, HostWorkspaceView,
+} from "./adapter";
 import { FixtureProvider, type FixtureEvent } from "./fixture-provider";
 import type { HostRepositories } from "./repositories";
 
@@ -41,7 +44,16 @@ export class RealHostEnginePort implements HostEnginePort {
     });
   }
 
-  async createWorkspace(input: { repositoryId: string; baseBranch?: string; prompt?: string; agentId?: string }) {
+  allocateNativeWorkspaceId(prompt?: string): string {
+    return generateWorkspaceId(prompt);
+  }
+
+  /** Creates exactly the reserved native id, so the engine's create journal for
+   * that id is the record of how far this operation got. */
+  async createWorkspace(input: {
+    operationId: string; nativeWorkspaceId: string; repositoryId: string;
+    baseBranch?: string; prompt?: string; agentId?: string;
+  }) {
     if (input.agentId !== undefined && input.agentId !== FIXTURE_AGENT)
       throw new HostEnginePortError("This host runs the fixture agent only.");
     const repoRoot = this.repositories.root(input.repositoryId);
@@ -52,10 +64,21 @@ export class RealHostEnginePort implements HostEnginePort {
       placement: "local",
       automation: "off",
       agentId: FIXTURE_AGENT,
+      preparedId: input.nativeWorkspaceId,
       ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
       ...(input.prompt ? { prompt: input.prompt } : {}),
     });
     return { nativeWorkspaceId: created.workspaceId };
+  }
+
+  async workspaceCreation(nativeWorkspaceId: string): Promise<"complete" | "incomplete" | "absent"> {
+    if (getWorkspaceLifecycle(nativeWorkspaceId)) return "incomplete";
+    return getWorkspaceById(nativeWorkspaceId) ? "complete" : "absent";
+  }
+
+  /** Approved, not retired, and still the recorded checkout (folder and Git directory identity). */
+  repositoryApproved(repositoryId: string): boolean {
+    return this.repositories.isActive(repositoryId);
   }
 
   async getWorkspace(nativeWorkspaceId: string): Promise<HostWorkspaceView | null> {
@@ -72,20 +95,22 @@ export class RealHostEnginePort implements HostEnginePort {
   async listChats(nativeWorkspaceId: string): Promise<HostChatView[]> {
     const ws = getWorkspaceById(nativeWorkspaceId);
     if (!ws) return [];
-    return listChats().filter(row => row.folder === ws.path && !row.archived).map(chatView);
+    return listChatsForFolder(ws.path).map(chatView);
   }
 
-  async upsertChat(nativeWorkspaceId: string, chat: { chatId: string; title?: string; agentId?: string }): Promise<HostChatView> {
+  async upsertChatIfOwnedOrAbsent(
+    nativeWorkspaceId: string,
+    chat: { chatId: string; title?: string; agentId?: string },
+  ): Promise<HostChatClaim> {
     const ws = getWorkspaceById(nativeWorkspaceId);
     if (!ws) throw new HostEnginePortError("Workspace not found.");
     if (chat.agentId !== undefined && chat.agentId !== FIXTURE_AGENT)
       throw new HostEnginePortError("This host runs the fixture agent only.");
-    const existing = getChat(chat.chatId);
-    if (existing && existing.folder !== ws.path) throw new HostEnginePortError("That chat belongs to another workspace.");
     const now = this.now();
-    // The host builds the whole row: nothing a controller sends picks the
-    // folder, extra directories, provider binding or permission posture.
-    const row: ChatRow = {
+    // One immediate transaction reads the stored row, decides, and writes. The
+    // host builds the whole row: nothing a controller sends picks the folder,
+    // extra directories, provider binding or permission posture.
+    const claim = upsertChatIfOwnedOrAbsent(chat.chatId, ws.path, (existing): ChatRow => ({
       id: chat.chatId,
       folder: ws.path,
       agentId: FIXTURE_AGENT,
@@ -107,11 +132,8 @@ export class RealHostEnginePort implements HostEnginePort {
       archived: false,
       sourceChatId: null,
       kind: null,
-    };
-    upsertChat(row);
-    const saved = getChat(chat.chatId);
-    if (!saved) throw new HostEnginePortError("The chat was not saved.");
-    return chatView(saved);
+    }));
+    return claim.status === "saved" ? { status: "saved", chat: chatView(claim.chat) } : { status: claim.status };
   }
 
   async startTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string }): Promise<void> {
@@ -120,12 +142,12 @@ export class RealHostEnginePort implements HostEnginePort {
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });
   }
 
-  async cancelTurn(input: { nativeWorkspaceId: string; chatId: string }): Promise<{ cancelled: boolean }> {
+  async cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }> {
     if ((await this.chatWorkspace(input.chatId)) !== input.nativeWorkspaceId) return { cancelled: false };
-    return { cancelled: this.provider.cancel(input.chatId) };
+    return { cancelled: this.provider.cancel(input.chatId, input.turnId) };
   }
 
   async answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean> {
-    return this.provider.answer(input.providerRequestId, input.kind);
+    return this.provider.answer(input.providerRequestId, input.kind, input.response);
   }
 }

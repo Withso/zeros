@@ -476,7 +476,7 @@ async function resolveWorktreeBase(
     const commit = internal.exactBaseCommit.toLowerCase();
     if (
       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) ||
-      !(await refExists(input.repoRoot, `${commit}^{commit}`))
+      !(await localCommitAvailable(input.repoRoot, commit))
     ) {
       throw new GitError({
         code: "VALIDATION_FAILED",
@@ -546,13 +546,20 @@ async function resolveOfflineWorktreeBase(
       base = { baseRef: head, baseBranch: head };
     }
   }
-  if (base.baseRef === null || !(await refExists(input.repoRoot, `${base.baseRef}^{commit}`))) {
+  if (base.baseRef !== null) assertSafeGitRef(base.baseRef, "baseRef");
+  if (base.baseRef === null || !(await localCommitAvailable(input.repoRoot, base.baseRef))) {
     throw new GitError({
       code: "VALIDATION_FAILED",
       message: "The workspace base isn't available in this repository on the host.",
     });
   }
   return base;
+}
+
+/** The start point already resolves to a commit in this repository. Shared by
+ * every path that must not fetch: exact copy bases and host-mode creates. */
+async function localCommitAvailable(repoRoot: string, ref: string): Promise<boolean> {
+  return refExists(repoRoot, `${ref}^{commit}`);
 }
 
 /** A picker ref's plain branch name, and its remote for a remote-tracking ref. */
@@ -578,6 +585,13 @@ async function resolveDefaultWorktreeBase(
   unborn: boolean,
   remote: string,
 ): Promise<WorktreeBase> {
+  // Host mode never fetches; resolveOfflineWorktreeBase is its only base path.
+  if (input.automation === "off") {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "createWorkspace: a host-mode base is resolved from local refs only",
+    });
+  }
   const {
     baseBranch: settingBase,
     baseBranchExplicit,
@@ -842,7 +856,9 @@ export interface CreateWorkspaceInput extends CreateWorkspaceOptions {
   /** A workspace id previously reserved by prepareWorkspaceCreate. The id is
    *  the ONLY identity the caller passes back — the path is always re-derived
    *  from trusted repo/branch metadata here, so a tampered path can't escape.
-   *  Prepare is metadata-only; `git worktree add` creates the directory. */
+   *  Prepare is metadata-only; `git worktree add` creates the directory.
+   *  With `automation: "off"` the host reserves this id on its own, without a
+   *  prepared branch, so an interrupted create can be matched to its journal. */
   preparedId?: string;
   /** The branch name reserved alongside `preparedId` — the renderer shows it
    *  as the workspace's display name from the first frame, so the create must
@@ -1623,7 +1639,7 @@ async function createWorkspaceInner(
   if (automationOff) {
     if (
       internal || input.setupScript || input.copyPaths?.length || input.symlinkPaths?.length ||
-      input.basePullRequest || input.continueSource || input.preparedId || input.preparedBranch ||
+      input.basePullRequest || input.continueSource || input.preparedBranch ||
       input.optimisticChatId || input.allowAutoSetup || input.runRepoScripts === true ||
       (input.kind !== undefined && input.kind !== "code") || input.placement === "cloud"
     ) {
@@ -1640,7 +1656,9 @@ async function createWorkspaceInner(
       message: `createWorkspace: ${input.repoRoot} is not a git repository`,
     });
   }
-  if (Boolean(input.preparedId) !== Boolean(input.preparedBranch)) {
+  // Host mode reserves only the id (so a crash can be matched to its journal);
+  // its branch is always allocated here.
+  if (!automationOff && Boolean(input.preparedId) !== Boolean(input.preparedBranch)) {
     throw new GitError({
       code: "VALIDATION_FAILED",
       message:

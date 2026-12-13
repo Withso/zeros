@@ -16,6 +16,8 @@ export type FixtureEvent =
   | { kind: "question"; sessionId: string; turnId: string; requestId: string; prompt: string }
   | { kind: "done"; sessionId: string; turnId: string; stopReason: "end_turn" | "cancelled" };
 
+export type FixtureAnswer = { decision: "allow" | "deny" } | { text: string };
+
 export const DEFAULT_FIXTURE_SCRIPT: readonly FixtureStep[] = Object.freeze([
   { kind: "text", text: "Looking at the workspace." },
   { kind: "permission", title: "Edit README.md" },
@@ -38,6 +40,8 @@ export class FixtureProviderError extends Error {
 export class FixtureProvider {
   /** Times a turn was started; a retried operation must never raise it. */
   invocations = 0;
+  /** Every answer the provider received, exactly as delivered. */
+  readonly received: Array<{ turnId: string; kind: "permission" | "question"; answer: FixtureAnswer }> = [];
   private readonly turns = new Map<string, Turn>();
   private requests = 0;
 
@@ -56,11 +60,16 @@ export class FixtureProvider {
     this.advance(turn);
   }
 
-  answer(requestId: string, kind: "permission" | "question"): boolean {
+  answer(requestId: string, kind: "permission" | "question", answer: FixtureAnswer): boolean {
     for (const turn of this.turns.values()) {
       if (turn.finished || turn.waiting?.requestId !== requestId) continue;
-      if (turn.waiting.kind !== kind) return false;
+      if (turn.waiting.kind !== kind || ("decision" in answer) !== (kind === "permission")) return false;
       turn.waiting = undefined;
+      this.received.push({ turnId: turn.turnId, kind, answer });
+      this.emit({
+        kind: "text", sessionId: turn.sessionId, turnId: turn.turnId,
+        text: "decision" in answer ? `Permission ${answer.decision === "allow" ? "allowed" : "denied"}.` : `Answer: ${answer.text}`,
+      });
       turn.step += 1;
       this.advance(turn);
       return true;
@@ -68,9 +77,10 @@ export class FixtureProvider {
     return false;
   }
 
-  cancel(sessionId: string): boolean {
+  /** Cancels only the named turn: a late Stop never ends a newer turn in the same session. */
+  cancel(sessionId: string, turnId: string): boolean {
     const turn = this.turns.get(sessionId);
-    if (!turn || turn.finished) return false;
+    if (!turn || turn.finished || turn.turnId !== turnId) return false;
     turn.finished = true;
     turn.waiting = undefined;
     this.emit({ kind: "done", sessionId, turnId: turn.turnId, stopReason: "cancelled" });

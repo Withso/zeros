@@ -20,12 +20,19 @@ vi.mock("../../git/default-branch", async importOriginal => {
   };
 });
 
-import { getWorkspaceById } from "../../git/state";
+import { randomUUID } from "node:crypto";
+import { deleteChat, upsertChat as upsertEngineChat, getChat } from "../../db/chats";
+import { getWorkspaceById, getWorkspaceLifecycle } from "../../git/state";
 import { gitProcessOptions } from "../../git/git-process-options";
 import { runFile } from "../../git/git-exec";
 import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-environment";
 import { createWorkspace } from "../../git/worktree";
 import { RealHostEnginePort, HostEnginePortError } from "../engine-port";
+
+/** What the adapter does for a create: reserve a native id, then create exactly it. */
+function createVia(port: RealHostEnginePort, repositoryId: string, extra: { agentId?: string; baseBranch?: string } = {}) {
+  return port.createWorkspace({ operationId: randomUUID(), nativeWorkspaceId: port.allocateNativeWorkspaceId("task"), repositoryId, ...extra });
+}
 import { HostRepositories, HostRepositoryError } from "../repositories";
 import { hostProfileEnv, hostProfileLayout } from "../profile";
 import { openHostProfile, type OpenHostProfile } from "../start";
@@ -139,7 +146,13 @@ describe("host workspace creation with automation off", () => {
     const events: unknown[] = [];
     const port = new RealHostEnginePort(w.repositories, event => events.push(event));
 
-    const { nativeWorkspaceId } = await port.createWorkspace({ repositoryId: "repo-1" });
+    const reserved = port.allocateNativeWorkspaceId("task");
+    const { nativeWorkspaceId } = await port.createWorkspace({ operationId: randomUUID(), nativeWorkspaceId: reserved, repositoryId: "repo-1" });
+    // Exactly the id the host reserved, with its create journal closed.
+    expect(nativeWorkspaceId).toBe(reserved);
+    expect(getWorkspaceLifecycle(reserved)).toBeNull();
+    expect(await port.workspaceCreation(reserved)).toBe("complete");
+    expect(await port.workspaceCreation(port.allocateNativeWorkspaceId("other"))).toBe("absent");
     const ws = getWorkspaceById(nativeWorkspaceId);
     expect(ws).not.toBeNull();
     const wsPath = ws!.path;
@@ -184,6 +197,7 @@ describe("host workspace creation with automation off", () => {
     ["a design workspace", { kind: "design" as const }, /automation, which is off/],
     // Refused even earlier, by the organization placement check.
     ["a cloud placement", { placement: "cloud" as const }, /cloud|automation, which is off/],
+    ["a prepared branch", { preparedId: "ws_abc123-task", preparedBranch: "abc-task" }, /automation, which is off/],
   ])("refuses %s when automation is off", async (_label, extra, message) => {
     const w = world();
     await expect(createWorkspace({ repoRoot: w.repo, kind: "code", placement: "local", automation: "off", ...extra } as never))
@@ -252,26 +266,59 @@ describe("approved repositories", () => {
     expect(r.approve("a", w.repo)).toBe(w.repo);
     expect(() => r.approve("a", w.repo)).toThrow(/already approved/);
     expect(() => r.approve("b", w.repo)).toThrow(/already approved/);
-    expect(r.list()).toEqual([{ repositoryId: "a", root: w.repo }]);
+    expect(r.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false }]);
   });
 
-  it("re-verifies the folder on every use and forgets a revoked one", () => {
+  it("re-verifies the folder on every use and never reuses a retired id", () => {
     const w = world();
     w.repositories.approve("a", w.repo);
     expect(w.repositories.root("a")).toBe(w.repo);
     fs.renameSync(w.repo, `${w.repo}-moved`);
     expect(() => w.repositories.root("a")).toThrow(HostRepositoryError);
+    expect(w.repositories.isActive("a")).toBe(false);
     fs.renameSync(`${w.repo}-moved`, w.repo);
-    expect(w.repositories.revoke("a")).toBe(true);
+    expect(w.repositories.isActive("a")).toBe(true);
+    expect(w.repositories.retire("a")).toBe(true);
+    expect(w.repositories.retire("a")).toBe(false);
     expect(w.repositories.root("a")).toBeNull();
+    expect(w.repositories.isActive("a")).toBe(false);
+    // The retired id can't come back, even for the same checkout; a new id can.
+    expect(() => w.repositories.approve("a", w.repo)).toThrow(/already used/);
+    expect(w.repositories.approve("b", w.repo)).toBe(w.repo);
+    expect(w.repositories.list()).toEqual([
+      { repositoryId: "a", root: w.repo, retired: true },
+      { repositoryId: "b", root: w.repo, retired: false },
+    ]);
+  });
+
+  it("refuses an id whose folder now holds a different Git repository", () => {
+    const w = world();
+    w.repositories.approve("a", w.repo);
+    fs.renameSync(w.repo, `${w.repo}-old`);
+    git(w.t, "clone", "-q", w.remote, w.repo);
+    expect(() => w.repositories.root("a")).toThrow(/moved or changed/);
+    expect(w.repositories.isActive("a")).toBe(false);
+    const port = new RealHostEnginePort(w.repositories, () => {});
+    expect(port.repositoryApproved("a")).toBe(false);
+    // The original checkout returning to its folder is the approved one again.
+    fs.renameSync(w.repo, `${w.repo}-other`);
+    fs.renameSync(`${w.repo}-old`, w.repo);
+    expect(port.repositoryApproved("a")).toBe(true);
   });
 
   it("keeps an approved row fixed", () => {
     const w = world();
     w.repositories.approve("a", w.repo);
-    expect(() => host!.hostDb.prepare("UPDATE host_repositories SET root = '/tmp' WHERE repository_id = 'a'").run()).toThrow();
-    expect(() => host!.hostDb.prepare("INSERT OR REPLACE INTO host_repositories (repository_id, root, approved_at) VALUES ('a', '/tmp', 1)").run()).toThrow();
+    const db = host!.hostDb;
+    expect(() => db.prepare("UPDATE host_repositories SET root = '/tmp' WHERE repository_id = 'a'").run()).toThrow();
+    expect(() => db.prepare("UPDATE host_repositories SET git_ino = '1' WHERE repository_id = 'a'").run()).toThrow();
+    expect(() => db.prepare(
+      "INSERT OR REPLACE INTO host_repositories (repository_id, root, git_dir, git_dev, git_ino, approved_at) VALUES ('a', '/tmp', '/tmp/.git', '1', '1', 1)",
+    ).run()).toThrow();
+    expect(() => db.prepare("DELETE FROM host_repositories WHERE repository_id = 'a'").run()).toThrow();
     expect(w.repositories.root("a")).toBe(w.repo);
+    w.repositories.retire("a");
+    expect(() => db.prepare("UPDATE host_repositories SET retired_at = NULL WHERE repository_id = 'a'").run()).toThrow();
   });
 });
 
@@ -279,9 +326,11 @@ describe("real engine port", () => {
   it("refuses an unapproved repository and a non-fixture agent", async () => {
     const w = world();
     const port = new RealHostEnginePort(w.repositories, () => {});
-    await expect(port.createWorkspace({ repositoryId: "nope" })).rejects.toThrow(HostEnginePortError);
+    await expect(createVia(port, "nope")).rejects.toThrow(HostEnginePortError);
+    expect(port.repositoryApproved("nope")).toBe(false);
     w.repositories.approve("a", w.repo);
-    await expect(port.createWorkspace({ repositoryId: "a", agentId: "claude" })).rejects.toThrow(/fixture agent only/);
+    expect(port.repositoryApproved("a")).toBe(true);
+    await expect(createVia(port, "a", { agentId: "claude" })).rejects.toThrow(/fixture agent only/);
   });
 
   it("scopes chats to their workspace and runs turns on the fixture", async () => {
@@ -289,23 +338,52 @@ describe("real engine port", () => {
     w.repositories.approve("a", w.repo);
     const events: Array<{ kind: string }> = [];
     const port = new RealHostEnginePort(w.repositories, event => events.push(event));
-    const one = (await port.createWorkspace({ repositoryId: "a" })).nativeWorkspaceId;
-    const two = (await port.createWorkspace({ repositoryId: "a" })).nativeWorkspaceId;
+    const one = (await createVia(port, "a")).nativeWorkspaceId;
+    const two = (await createVia(port, "a")).nativeWorkspaceId;
     expect(one).not.toBe(two);
     expect(await port.getWorkspace(one)).toMatchObject({ status: expect.any(String), branch: expect.any(String) });
     expect(Object.keys((await port.getWorkspace(one))!).sort()).toEqual(["branch", "status", "title"]);
 
-    const chat = await port.upsertChat(one, { chatId: "chat-1", title: "First" });
-    expect(chat).toMatchObject({ chatId: "chat-1", title: "First", agentId: "fixture" });
+    const chat = await port.upsertChatIfOwnedOrAbsent(one, { chatId: "chat-1", title: "First" });
+    expect(chat).toMatchObject({ status: "saved", chat: { chatId: "chat-1", title: "First", agentId: "fixture" } });
     expect(await port.chatWorkspace("chat-1")).toBe(one);
     expect((await port.listChats(one)).map(c => c.chatId)).toEqual(["chat-1"]);
     expect(await port.listChats(two)).toEqual([]);
-    await expect(port.upsertChat(two, { chatId: "chat-1" })).rejects.toThrow(/another workspace/);
-    await expect(port.upsertChat(one, { chatId: "chat-2", agentId: "claude" })).rejects.toThrow(/fixture agent only/);
+    expect(await port.upsertChatIfOwnedOrAbsent(two, { chatId: "chat-1", title: "Stolen" })).toEqual({ status: "foreign" });
+    expect(getChat("chat-1")).toMatchObject({ folder: getWorkspaceById(one)!.path, title: "First" });
+    expect(await port.upsertChatIfOwnedOrAbsent(one, { chatId: "chat-1", title: "Renamed" })).toMatchObject({ status: "saved", chat: { title: "Renamed" } });
+    await expect(port.upsertChatIfOwnedOrAbsent(one, { chatId: "chat-2", agentId: "claude" })).rejects.toThrow(/fixture agent only/);
 
     await expect(port.startTurn({ nativeWorkspaceId: two, chatId: "chat-1", turnId: "t1", prompt: "hi" })).rejects.toThrow(/another workspace/);
-    expect(await port.cancelTurn({ nativeWorkspaceId: two, chatId: "chat-1" })).toEqual({ cancelled: false });
+    expect(await port.cancelTurn({ nativeWorkspaceId: two, chatId: "chat-1", turnId: "t1" })).toEqual({ cancelled: false });
     await port.startTurn({ nativeWorkspaceId: one, chatId: "chat-1", turnId: "t1", prompt: "hi" });
     await vi.waitFor(() => expect(events.length).toBeGreaterThan(0));
+    // Cancel names the turn: another turn id in the same chat cancels nothing.
+    expect(await port.cancelTurn({ nativeWorkspaceId: one, chatId: "chat-1", turnId: "t0" })).toEqual({ cancelled: false });
+    expect(await port.cancelTurn({ nativeWorkspaceId: one, chatId: "chat-1", turnId: "t1" })).toEqual({ cancelled: true });
+  });
+
+  it("claims an absent chat id for exactly one workspace and refuses unbound and deleted ids", async () => {
+    const w = world();
+    w.repositories.approve("a", w.repo);
+    const port = new RealHostEnginePort(w.repositories, () => {});
+    const one = (await createVia(port, "a")).nativeWorkspaceId;
+    const two = (await createVia(port, "a")).nativeWorkspaceId;
+    const claims = await Promise.all([
+      port.upsertChatIfOwnedOrAbsent(one, { chatId: "race", title: "one" }),
+      port.upsertChatIfOwnedOrAbsent(two, { chatId: "race", title: "two" }),
+    ]);
+    expect(claims.map(claim => claim.status).sort()).toEqual(["foreign", "saved"]);
+    expect(getChat("race")).toMatchObject({ title: "one", folder: getWorkspaceById(one)!.path });
+
+    // A chat the desktop saved with no folder is not adopted by a workspace.
+    upsertEngineChat({ ...getChat("race")!, id: "loose", folder: "" });
+    expect(await port.upsertChatIfOwnedOrAbsent(one, { chatId: "loose" })).toEqual({ status: "unbound" });
+    expect(getChat("loose")!.folder).toBe("");
+
+    // A deleted id is not revived.
+    deleteChat("race");
+    expect(await port.upsertChatIfOwnedOrAbsent(one, { chatId: "race" })).toEqual({ status: "tombstoned" });
+    expect(getChat("race")).toBeNull();
   });
 });
