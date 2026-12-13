@@ -24,7 +24,7 @@ final class ChatStore {
     /// A message here was accepted, so the server has this session even before its summary is read.
     private(set) var created = false
     /// The summary lookup the last accepted message started.
-    @ObservationIgnored private(set) var lookup: Task<Void, Never>?
+    @ObservationIgnored private(set) var summaryLookup: Task<Void, Never>?
     var metadata: CloudChatSummary? { lookup(key) }
     private let cache: any AppCache
     private let transport: any ShellTransport
@@ -44,7 +44,7 @@ final class ChatStore {
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
         sender.accepted = { [weak self] in
             guard let self else { return }
-            lookup = Task { await self.accepted() }
+            summaryLookup = Task { await self.accepted() }
         }
     }
 

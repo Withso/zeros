@@ -320,7 +320,7 @@ struct StoreTests {
         try await store.sender.send("Start the parity run", options: SendOptions())
         await store.sender.posting?.value
         #expect(store.created)
-        await store.lookup?.value
+        await store.summaryLookup?.value
         #expect(store.metadata?.id == chat.chatID)
         #expect(scope.workspaces.sessions(in: writable)?.value?.chats.count == listed + 1)
         #expect(store.transcript.value?.groups.isEmpty == true)
@@ -362,7 +362,7 @@ struct StoreTests {
         #expect(scope.authorizes(.chat(chat)))
         let store = try #require(scope.chats.store(for: chat))
         await store.sender.posting?.value
-        await store.lookup?.value
+        await store.summaryLookup?.value
         #expect(store.metadata?.id == chat.chatID)
         #expect(store.draft.isEmpty)
         // Choosing another repository forgets the branch picked for the last one.
