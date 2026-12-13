@@ -81,6 +81,7 @@ const originalOrder = [
   "design-canvas-refinements",
   "design-playback",
   "design-system",
+  "design-live-page",
   "design-style-refinements",
   "design-pages",
   "design-workspace-canvas",

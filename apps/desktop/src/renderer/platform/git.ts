@@ -165,7 +165,7 @@ import {
   type DesignApiMutationReplyWire,
   type DesignFrameGeometryWire,
   type DesignFrameInUseWire,
-  type DesignTextFrameSeedWire,
+  type DesignFrameSeedWire,
   type DesignFrameSummaryWire,
   type DesignLintReportWire,
   type DesignMutationReplyWire,
@@ -196,6 +196,7 @@ export type {
   DesignFrameGeometryWire,
   DesignFrameInUseWire,
   DesignTextFrameSeedWire,
+  DesignFrameSeedWire,
   DesignFrameSummaryWire,
   DesignFoundationRevisionWire,
   DesignFoundationOpenWire,
@@ -758,7 +759,7 @@ export async function designCreateFrame(
   workspaceId: string,
   title?: string,
   geometry?: DesignFrameGeometryWire,
-  seed?: DesignTextFrameSeedWire,
+  seed?: DesignFrameSeedWire,
   pageId?: string,
 ): Promise<{
   frame: DesignFrameSummaryWire;

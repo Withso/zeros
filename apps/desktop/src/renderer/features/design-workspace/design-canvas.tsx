@@ -22,6 +22,7 @@ import {
   Heading,
   Image as ImageIcon,
   Link2,
+  Globe,
   MousePointer2,
   Play,
   Square,
@@ -61,6 +62,7 @@ import {
   designFrame,
   type DesignCanvasFrameWire,
   type DesignFrameGeometryWire,
+  type DesignFrameSeedWire,
 } from "../../platform/git";
 import { cn } from "../../shared/ui/cn";
 import { getLastInputModality } from "../../shared/ui/overlay-focus";
@@ -73,7 +75,12 @@ import {
 } from "./design-canvas-items";
 import { designCanvasItemsPageId, designPageItems } from "./state/design-canvas-items";
 import { setDesignCanvasItemSelection, useDesignCanvasItemSelection } from "./state/design-canvas-item-selection";
-import { DESIGN_CANVAS_ITEMS_CAPABILITY } from "@zeros/protocol/design-canvas-items";
+import { DESIGN_CANVAS_ITEMS_CAPABILITY, type DesignCanvasLiveItem } from "@zeros/protocol/design-canvas-items";
+import type { DesignLiveCapture } from "./design-canvas-live-page";
+
+/** A captured part keeps its size on the page, within what a frame can hold. */
+const LIVE_FRAME_MIN_SIZE = 40;
+const LIVE_FRAME_MAX_SIZE = 4096;
 import { warmWorkspaceFiles } from "../../shell/workspace-files-cache";
 import { createMenuAnchor, type MenuAnchor } from "../../shared/ui/menu-anchor";
 import {
@@ -717,6 +724,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     () => designFramesAtPresentedGeometry(confirmedFrameViews, active ? historyGeometry?.frames : null),
     [active, confirmedFrameViews, historyGeometry],
   );
+  const frameViewsRef = useRef(frameViews);
+  frameViewsRef.current = frameViews;
   const preparedFrames = useMemo(() => frameViews.filter(isPreparedDesignFrame), [frameViews]);
   const selectedDescription = view.selectedFrame === null ? frameViews[0] : frameViews.find((frame) => frame.file === view.selectedFrame);
   const selectedFrame = selectedDescription && isPreparedDesignFrame(selectedDescription) ? selectedDescription : null;
@@ -2044,7 +2053,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
    * inspector moves straight to its full properties; the drawn rectangle
    * covers the canvas until the frame paints. */
   const createFrame = useCallback(
-    async (geometry?: DesignFrameGeometryWire, title?: string, fitCreated = false) => {
+    async (geometry?: DesignFrameGeometryWire, title?: string, fitCreated = false, seed?: DesignFrameSeedWire) => {
       if (!workspaceId || creatingFrameRef.current) return null;
       creatingFrameRef.current = true;
       setCreatingFrame(true);
@@ -2056,7 +2065,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           workspaceId,
           title,
           geometry,
-          undefined,
+          seed,
           canvasPageOwner?.pageId,
         );
         created = result.snapshot.frames.find(
@@ -2088,6 +2097,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     },
     [fitFrames, publishSelection, workspaceId, canvasPageOwner],
   );
+
+  /** Make frame on a live page: the captured part becomes a frame beside the
+   * page, at the size it had there. */
+  const makeLiveFrame = useCallback(async (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => {
+    const size = (value: number) => Math.min(LIVE_FRAME_MAX_SIZE, Math.max(LIVE_FRAME_MIN_SIZE, Math.round(value)));
+    await createFrame({
+      x: item.x + item.width + 64,
+      y: item.y,
+      w: size(capture.width),
+      h: size(capture.height),
+      z: Math.min(DESIGN_MAX_FRAMES_PER_PAGE, Math.max(0, ...frameViewsRef.current.map((frame) => frame.z + 1))),
+    }, capture.title, false, { kind: "capture", html: capture.html });
+  }, [createFrame]);
 
   /** Title edits are surgical source splices; filenames remain Git-stable. */
   /** Enter and blur both finish a rename; Escape cancels it. One gesture is
@@ -9932,6 +9954,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               panning={spacePanning}
               focusCanvas={focusCanvas}
               onOpenFile={onOpenFile}
+              onMakeFrame={makeLiveFrame}
             />
           ) : null}
           {workspaceId && snapshot ? (
@@ -10192,7 +10215,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                       label="More tools"
                       tooltipSide="top"
                       tool
-                      data-active={activeTool === "section" || activeTool === "link" ? "" : undefined}
+                      data-active={activeTool === "section" || activeTool === "link" || activeTool === "live" ? "" : undefined}
                       onPointerEnter={() => warmWorkspaceFiles(folder ?? undefined)}
                       onFocus={() => warmWorkspaceFiles(folder ?? undefined)}
                     >
@@ -10210,6 +10233,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                     <DropdownMenuItem aria-label="Link card tool" onSelect={() => activateTool("link")}>
                       <Link2 />
                       <span>Link card</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem aria-label="Live page tool" onSelect={() => activateTool("live")}>
+                      <Globe />
+                      <span>Live page</span>
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>

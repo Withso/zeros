@@ -280,6 +280,11 @@ export const scenarioRegistry = [
     "runDesignSystemSmoke",
   ),
   shared(
+    "design-live-page",
+    "design-live-page",
+    "runDesignLivePageSmoke",
+  ),
+  shared(
     "design-style-refinements",
     "design-style-refinements",
     "runDesignStyleRefinementsSmoke",

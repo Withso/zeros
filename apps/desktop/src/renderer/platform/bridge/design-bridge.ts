@@ -244,6 +244,15 @@ export interface DesignTextFrameSeedWire {
   typography?: Record<string, string>;
 }
 
+/** Markup captured from a live page; the engine checks it like any HTML write
+ * and places it inside the new frame's root. */
+export interface DesignCaptureFrameSeedWire {
+  kind: "capture";
+  html: string;
+}
+
+export type DesignFrameSeedWire = DesignTextFrameSeedWire | DesignCaptureFrameSeedWire;
+
 export interface DesignAssetWire {
   path: string;
   name: string;
@@ -1150,7 +1159,7 @@ export async function bridgeDesignCreateFrame(
   workspaceId: string,
   title?: string,
   geometry?: DesignFrameGeometryWire,
-  seed?: DesignTextFrameSeedWire,
+  seed?: DesignFrameSeedWire,
   pageId?: string,
 ): Promise<{
   frame: DesignFrameSummaryWire;
@@ -1162,7 +1171,9 @@ export async function bridgeDesignCreateFrame(
     ...(pageId !== undefined ? { pageId } : {}),
     ...(title ? { title } : {}),
     ...(geometry ? geometry : {}),
-    ...(seed
+    ...(seed?.kind === "capture"
+      ? { kind: "capture", html: seed.html }
+      : seed
       ? {
           kind: seed.kind,
           textNodeId: seed.nodeId,

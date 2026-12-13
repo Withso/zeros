@@ -45,7 +45,7 @@ import {
   type DesignCanvasFrameWire,
   type DesignFrameGeometryWire,
   type DesignFrameInUseWire,
-  type DesignTextFrameSeedWire,
+  type DesignFrameSeedWire,
   type DesignFrameDocumentWire,
   type DesignFoundationRevisionWire,
   type DesignFoundationOpenWire,
@@ -1704,7 +1704,7 @@ export async function createDesignFrameAndRefresh(
   workspaceId: string,
   title?: string,
   geometry?: DesignFrameGeometryWire,
-  seed?: DesignTextFrameSeedWire,
+  seed?: DesignFrameSeedWire,
   pageId?: string,
 ): Promise<{
   frame: DesignFrameSummaryWire;

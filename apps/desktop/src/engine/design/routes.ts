@@ -1536,7 +1536,9 @@ export async function handleDesignWorkspaceRoute(
                 ...(params.textTypography === undefined ? {} : { typography: designMutationStyles(params.textTypography) }),
               },
             }
-          : {}),
+          : params.kind === "capture"
+            ? { seed: { kind: "capture" as const, html: reqStr(params, "html") } }
+            : {}),
       });
       host.recordDesignHistory(
         workspace.path,
