@@ -5,7 +5,8 @@ import { TERMINAL_PROMPT_MARK_COMMAND } from "@zeros/protocol/terminal-keyboard"
 import { zerosStateRoot } from "../db/paths";
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { stripEngineAuthorityEnv } from "../agents/adapters/shared/config-isolation";
-import { workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
+import { workspaceLinkEnv, workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
+import { applyDirenvChanges, DIRENV_BLOCKED_NOTICE, loadDirenv } from "../env/direnv";
 import {
   pruneLauncherScriptEnv,
   sanitizeProbedPath,
@@ -266,7 +267,8 @@ export function buildPtyEnv(opts?: {
   delete env.OLDPWD;
   delete env.ZEROS_WORKSPACE_CANONICAL_ID;
   delete env.ZEROS_WORKSPACE_ROOT;
-  Object.assign(env, workspaceScriptIdentity(opts?.cwd, opts?.workspace));
+  delete env.ZEROS_WORKSPACE_URL;
+  Object.assign(env, workspaceScriptIdentity(opts?.cwd, opts?.workspace), workspaceLinkEnv(opts?.cwd));
   if (opts?.workspaceId) env.ZEROS_WORKSPACE_ID = opts.workspaceId;
   pruneInheritedZdotdir(env);
   const zdotdir = ensureZerosZdotdir();
@@ -281,13 +283,23 @@ export async function buildRunCommandEnv(ctx: {
   workspaceId: string | null;
   repoRoot?: string | null;
   workspace?: ScriptWorkspaceIdentity | null;
+  /** Receives a one-line message for the Run tab, such as a blocked .envrc. */
+  onNotice?: (text: string) => void;
 }): Promise<Record<string, string>> {
-  const env = buildPtyEnv({ cwd: ctx.cwd, workspaceId: ctx.workspaceId, workspace: ctx.workspace });
+  let env = buildPtyEnv({ cwd: ctx.cwd, workspaceId: ctx.workspaceId, workspace: ctx.workspace });
   try {
     const loginPath = sanitizeProbedPath(await getLoginShellPath());
     if (loginPath) env.PATH = loginPath;
   } catch {
     /* keep the inherited PATH — the interactive login shell still fixes it */
+  }
+  // A one-shot shell never reaches a prompt, so direnv's hook cannot load the workspace .envrc.
+  const direnv = await loadDirenv(ctx.cwd, env);
+  if (direnv.kind === "blocked") ctx.onNotice?.(DIRENV_BLOCKED_NOTICE);
+  if (direnv.kind === "loaded") {
+    const identity = new Set(Object.keys(env).filter((name) => name.startsWith("ZEROS_")));
+    identity.add("ZDOTDIR");
+    env = withLoopbackProxyBypass(stripEngineAuthorityEnv(applyDirenvChanges(env, direnv.changes, identity)));
   }
   env.FORCE_COLOR = "1";
   if (ctx.repoRoot) env.ZEROS_REPO_ROOT = ctx.repoRoot;

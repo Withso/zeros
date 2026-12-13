@@ -185,6 +185,56 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(card.waitForNonExistence(timeout: 5))
     }
 
+    @MainActor
+    func testAgentAndModelArePickedFromWhatTheWorkspaceOffers() throws {
+        let app = fixtureApp()
+        app.launch()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        app.buttons["Planning session"].tap()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        composer.typeText("Plan the parity run")
+        let chip = app.buttons["agent-chip"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        expect(chip, label: "Claude Opus 5.5")
+        chip.tap()
+        XCTAssertTrue(app.buttons["model-claude-opus-5-5"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["model-claude-opus-5-5"].isSelected)
+        XCTAssertTrue(app.staticTexts["Not set up"].exists)
+        XCTAssertFalse(app.buttons["agent-cursor"].exists)
+        XCTAssertTrue(app.navigationBars["Agent"].waitForExistence(timeout: 5))
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["Done"])
+        XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 5), .completed)
+        let bar = app.navigationBars["Agent"].frame
+        try app.performAccessibilityAudit { issue in
+            // The system navigation bar's Done caps its text size and offers the large content viewer instead.
+            if issue.auditType == .dynamicType, let element = issue.element, bar.intersects(element.frame) { return true }
+            // Names the element in the test log; the issue still fails the test.
+            let element = issue.element
+            XCTContext.runActivity(named: "Audit issue: \(issue.compactDescription) on \(element?.elementType.rawValue ?? 0) "
+                + "'\(element?.identifier ?? "")' '\(element?.label ?? "")' \(element?.frame ?? .zero)") { _ in }
+            return false
+        }
+        app.buttons["agent-codex"].tap()
+        XCTAssertTrue(app.buttons["model-gpt-5.5"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["model-gpt-5.5"].isSelected)
+        XCTAssertTrue(reveal(app.buttons["effort-high"], in: app).isSelected)
+        reveal(app.buttons["mode-plan"], in: app).tap()
+        XCTAssertTrue(app.buttons["mode-plan"].isSelected)
+        app.buttons["Done"].tap()
+        expect(chip, label: "GPT-5.5")
+    }
+
+    /// Scrolls the sheet's list until the row is on screen.
+    @MainActor @discardableResult private func reveal(_ element: XCUIElement, in app: XCUIApplication) -> XCUIElement {
+        for _ in 0..<4 where !(element.exists && element.isHittable) {
+            app.descendants(matching: .any)["agent-sheet"].firstMatch.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(element.isHittable)
+        return element
+    }
+
     /// A slow drag; a fast swipe doesn't always pull far enough to refresh.
     @MainActor private func pullToRefresh(_ scrollView: XCUIElement) {
         let top = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))

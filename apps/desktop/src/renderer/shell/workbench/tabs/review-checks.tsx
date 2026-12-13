@@ -7,8 +7,9 @@
 // Failed → Expected → Running → Passed groups (failures first — they're why
 // you're here); a check the base branch requires carries Required, and a
 // required check that hasn't reported waits in Expected. A failed row's Add to
-// chat drops a fix-it brief (buildFixCheckPrompt) into the active composer; one
-// whose run output says why it failed opens to show that reason.
+// chat drops a fix-it brief (buildFixCheckPrompt) into the active composer. A
+// failed check run opens to show why: its run output's reason, or else its
+// annotations, read from GitHub only when it first opens.
 // Durations come from the check-run timing the engine forwards, and the
 // section re-renders live off the store's fast checks lane, so runs complete
 // in place. Deployments close the tab as cards with their state and Open.
@@ -46,6 +47,8 @@ import {
   OutcomeGlyph,
 } from "./review-shared-components";
 import { REVIEW_CARD, ReviewSection } from "./review-overview";
+import type { CheckAnnotationsReader } from "./review-check-annotations";
+import { checkRunExplained } from "../../../../../shared/check-run-reason";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 
 function checkDuration(c: PrCheck, now = Date.now()): string {
@@ -63,6 +66,7 @@ export function ReviewChecksSection({
   onAddToChat,
   onRetry,
   onRerunFailed,
+  checkAnnotations,
 }: {
   data: PrChecksResult | null;
   loading: boolean;
@@ -74,6 +78,8 @@ export function ReviewChecksSection({
   /** Present when the provider can start failed runs again. Reports its own
    *  failure and resolves once the write settles. */
   onRerunFailed?: () => Promise<void>;
+  /** Reads a failed check run's annotations when it opens without a reason. */
+  checkAnnotations?: CheckAnnotationsReader;
 }) {
   // Groups with failures open failed+running and tuck passed away; an
   // all-green run shows everything.
@@ -84,9 +90,12 @@ export function ReviewChecksSection({
     () => new Set(),
   );
   const reasonIdBase = useId();
+  const expandable = (c: PrCheck) =>
+    !!c.reason ||
+    (!!checkAnnotations && c.checkRunId !== undefined && checkRunExplained(c.conclusion));
   // A check that stops failing forgets it was open, so failing again starts closed.
   const explainedFailures = (data?.checks ?? [])
-    .filter((c) => c.reason && checkOutcome(c) === "failed")
+    .filter((c) => expandable(c) && checkOutcome(c) === "failed")
     .map((c) => c.name)
     .join("\n");
   useEffect(() => {
@@ -96,6 +105,17 @@ export function ReviewChecksSection({
       return next.size === prev.size ? prev : next;
     });
   }, [explainedFailures]);
+
+  // An open check whose run changed (a new head or re-run) reads the new run's annotations.
+  const unreadOpen = (data?.checks ?? [])
+    .filter((c) => openReasons.has(c.name) && !c.reason && c.checkRunId !== undefined && expandable(c) &&
+      checkOutcome(c) === "failed" && !checkAnnotations?.get(c.checkRunId))
+    .map((c) => c.checkRunId)
+    .join(",");
+  useEffect(() => {
+    if (!unreadOpen || !checkAnnotations) return;
+    for (const id of unreadOpen.split(",")) checkAnnotations.load(Number(id));
+  }, [unreadOpen, checkAnnotations]);
 
   if (loading && !data) return <div className="min-h-24" aria-busy="true" />;
   if (error && !data) return <ErrorCallout text={error} onRetry={onRetry} />;
@@ -117,13 +137,18 @@ export function ReviewChecksSection({
       else next.add(id);
       return next;
     });
-  const toggleReason = (name: string) =>
+  const toggleReason = (c: PrCheck) => {
+    const opening = !openReasons.has(c.name);
     setOpenReasons((prev) => {
       const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
+      if (next.has(c.name)) next.delete(c.name);
+      else next.add(c.name);
       return next;
     });
+    if (!opening || c.reason || c.checkRunId === undefined || !checkAnnotations) return;
+    const state = checkAnnotations.get(c.checkRunId);
+    if (!state || state.status === "error") checkAnnotations.load(c.checkRunId);
+  };
   // Passed is collapsed by default only while something else needs attention;
   // a required check that hasn't reported still blocks the merge.
   const passedDefaultClosed =
@@ -140,8 +165,8 @@ export function ReviewChecksSection({
 
   const row = (c: PrCheck, i: number, failed = false) => {
     const key = `${c.name}-${i}`;
-    const reason = failed ? c.reason : undefined;
-    const reasonOpen = !!reason && openReasons.has(c.name);
+    const disclosure = failed && expandable(c);
+    const reasonOpen = disclosure && openReasons.has(c.name);
     const reasonId = `${reasonIdBase}-${i}`;
     const label = (
       <>
@@ -156,17 +181,17 @@ export function ReviewChecksSection({
         data-review-check={c.name}
         className={cn(
           "group hover:bg-bg1-hover flex h-9 min-w-0 items-center gap-2.5 rounded-md px-2.5 transition-colors duration-fast ease-out",
-          reason && LIST_ROW_GROUP_FOCUS,
+          disclosure && LIST_ROW_GROUP_FOCUS,
         )}
       >
-        {reason ? (
+        {disclosure ? (
           <ListRow
             data-list-row-disclosure=""
             data-review-check-disclosure=""
             aria-expanded={reasonOpen}
             aria-controls={reasonOpen ? reasonId : undefined}
             aria-description="Why it failed"
-            onClick={() => toggleReason(c.name)}
+            onClick={() => toggleReason(c)}
             className={cn(LIST_ROW_IN_GROUP, "flex-1 gap-2.5 self-stretch")}
           >
             <span className="relative inline-flex size-3.5 shrink-0 items-center justify-center">
@@ -212,19 +237,27 @@ export function ReviewChecksSection({
         )}
       </div>
     );
-    if (!reason) return line;
+    if (!disclosure) return line;
+    const details = reasonOpen ? checkDetails(c, checkAnnotations) : null;
     return (
       <div key={key} className="flex min-w-0 flex-col">
         {line}
-        {reasonOpen && (
+        {details && (
           <div className="flex min-w-0 gap-2.5 px-2.5 pb-2">
             <span aria-hidden className="size-3.5 shrink-0" />
             <p
               id={reasonId}
               data-review-check-reason=""
-              className="text-fg2 m-0 min-w-0 text-xs break-words whitespace-pre-line"
+              data-review-check-details={details.state}
+              role="status"
+              aria-live="polite"
+              aria-busy={details.state === "loading" || undefined}
+              className={cn(
+                "m-0 min-w-0 text-xs break-words whitespace-pre-line",
+                details.state === "reason" ? "text-fg2" : "text-fg3",
+              )}
             >
-              {reason}
+              {details.text}
             </p>
           </div>
         )}
@@ -319,6 +352,20 @@ export function ReviewChecksSection({
       )}
     </>
   );
+}
+
+/** What an open failed check shows: its run output's reason, else what its annotations read found. */
+function checkDetails(
+  c: PrCheck,
+  annotations: CheckAnnotationsReader | undefined,
+): { state: "reason" | "loading" | "empty" | "error"; text: string } {
+  if (c.reason) return { state: "reason", text: c.reason };
+  const read = c.checkRunId === undefined ? undefined : annotations?.get(c.checkRunId);
+  if (!read || read.status === "loading") return { state: "loading", text: "Loading…" };
+  if (read.status === "error") return { state: "error", text: "Couldn’t load details." };
+  return read.reason
+    ? { state: "reason", text: read.reason }
+    : { state: "empty", text: "No details from GitHub." };
 }
 
 const SUMMARY_PARTS = [

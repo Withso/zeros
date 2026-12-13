@@ -10,6 +10,22 @@ struct ChatComposerArea: View {
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
     private var sender: ChatSender { store.sender }
+    private var agentOptions: AgentOptionsRead? { workspaces.agentOptions(key)?.value }
+    /// The workspace answered with no agent this app can send with.
+    private var noAgent: Bool { store.sendOptions(agentOptions) == nil }
+    /// The list couldn't be read and nothing is known yet. Sending continues the chat's own agent meanwhile.
+    private var optionsFailed: Bool {
+        guard let read = workspaces.agentOptions(key) else { return false }
+        return read.failed && read.value == nil
+    }
+
+    private var agentNotice: LocalizedStringKey? {
+        if noAgent {
+            return store.savedAgent == nil ? "No agent set up. Connect one in Zeros on your Mac."
+                : "This session’s agent isn’t set up for this workspace. Connect it in Zeros on your Mac."
+        }
+        return optionsFailed ? "Couldn’t load the agents this workspace offers." : nil
+    }
 
     var body: some View {
         if case .unavailableInThisVersion = workspaces.detail(key)?.value {
@@ -31,10 +47,26 @@ struct ChatComposerArea: View {
                         Label("Couldn’t save the message on this iPhone. Try again.", systemImage: "exclamationmark.triangle")
                             .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
                     }
-                    ChatComposer(store: store, send: send)
+                    if let agentNotice {
+                        HStack {
+                            Label(agentNotice, systemImage: "sparkle")
+                                .font(.footnote).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button("Check again") { Task { await workspaces.loadAgentOptions(key, again: true) } }
+                                .frame(minHeight: 44).accessibilityIdentifier("check-agents")
+                        }
+                        .padding(.horizontal, 18)
+                    }
+                    ChatComposer(store: store, agentOptions: agentOptions, canSend: !noAgent, send: send) {
+                        await workspaces.loadAgentOptions(key, again: true)
+                    }
                 }
                 .padding(.horizontal, 12).padding(.bottom, 8)
-                .task(id: store.key) { await sender.load() }
+                .task(id: store.key) {
+                    async let options: Void = workspaces.loadAgentOptions(key)
+                    await sender.load()
+                    await options
+                }
             }
         }
     }
@@ -64,7 +96,7 @@ struct ChatComposerArea: View {
 
     private func send() {
         let text = store.draft
-        let options = SendOptions(continuing: store.metadata)
+        guard let options = store.sendOptions(agentOptions) else { return }
         sendFailed = false
         Task {
             do {
@@ -80,8 +112,20 @@ struct ChatComposerArea: View {
 
 private struct ChatComposer: View {
     @Bindable var store: ChatStore
+    let agentOptions: AgentOptionsRead?
+    let canSend: Bool
     let send: () -> Void
+    let refreshAgents: () async -> Void
     @FocusState private var focused: Bool
+    @State private var choosingAgent = false
+
+    /// The workspace's options and what the next message runs with; nil while unknown or on an older server.
+    private var agentChoice: (options: CloudAgentOptions, choice: AgentChoice)? {
+        guard case .options(let options) = agentOptions,
+              let choice = options.choice(preferring: store.picked ?? store.lastRun, keepingAgent: store.savedAgent)
+        else { return nil }
+        return (options, choice)
+    }
 
     private var sender: ChatSender { store.sender }
     private var hasText: Bool { !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -93,16 +137,44 @@ private struct ChatComposer: View {
     }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField(placeholder, text: $store.draft, axis: .vertical)
-                .lineLimit(1...8)
-                .focused($focused)
-                .padding(.vertical, 12)
-                .padding(.leading, 18)
-                .accessibilityIdentifier("composer")
-            trailing.padding(6)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(placeholder, text: $store.draft, axis: .vertical)
+                    .lineLimit(1...8)
+                    .focused($focused)
+                    .padding(.vertical, 12)
+                    .padding(.leading, 18)
+                    .accessibilityIdentifier("composer")
+                trailing.padding(6)
+            }
+            if let agentChoice, focused || hasText {
+                agentChip(agentChoice.options, agentChoice.choice).padding(.leading, 8).padding(.bottom, 4)
+            }
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .sheet(isPresented: $choosingAgent) {
+            if let agentChoice {
+                AgentSheet(options: agentChoice.options, choice: agentChoice.choice, savedAgent: store.savedAgent) { store.picked = $0 }
+                    .task { await refreshAgents() }
+            }
+        }
+        // A refresh can leave no agent to pick; close the sheet rather than leave it empty.
+        .onChange(of: agentChoice == nil) { _, gone in if gone { choosingAgent = false } }
+    }
+
+    private func agentChip(_ options: CloudAgentOptions, _ choice: AgentChoice) -> some View {
+        let model = options.model(choice)?.label ?? choice.model
+        return Button { choosingAgent = true } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "sparkle").imageScale(.small)
+                Text(model).font(.subheadline)
+                Image(systemName: "chevron.down").imageScale(.small).accessibilityHidden(true)
+            }
+            .padding(.horizontal, 10).frame(minHeight: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Agent and model, \(model)"))
+        .accessibilityIdentifier("agent-chip")
     }
 
     @ViewBuilder private var trailing: some View {
@@ -111,7 +183,7 @@ private struct ChatComposer: View {
                 Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 32, height: 32)
             }
             .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
-            .disabled(sender.submitting)
+            .disabled(sender.submitting || !canSend)
             .accessibilityLabel("Send").accessibilityIdentifier("send")
         } else if sender.stop == .stopping {
             ProgressView().frame(width: 44, height: 44).accessibilityLabel("Stopping")
@@ -276,6 +348,132 @@ private struct QueueCard: View {
         case "http_403", "http_404", "mismatched_owner": "You no longer have access"
         case "agent_credentials_unavailable": "The agent isn’t set up for this workspace"
         default: "Couldn’t send"
+        }
+    }
+}
+
+/// Agent, model, effort and mode in one short sheet. Only what the workspace offers can be picked; an agent the
+/// organization hasn't set up for this workspace is listed but can't be chosen.
+private struct AgentSheet: View {
+    let options: CloudAgentOptions
+    @State var choice: AgentChoice
+    /// The agent this chat started with. Another agent needs a new session.
+    let savedAgent: String?
+    let pick: (AgentChoice) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    init(options: CloudAgentOptions, choice: AgentChoice, savedAgent: String?, pick: @escaping (AgentChoice) -> Void) {
+        self.options = options
+        _choice = State(initialValue: choice)
+        self.savedAgent = savedAgent
+        self.pick = pick
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if let saved = options.agent(choice.agent), savedAgent != nil {
+                        row(saved.name, selected: true, id: "agent-\(saved.id)") {}
+                    } else {
+                        ForEach(options.offeredAgents, id: \.id) { agent in
+                            row(agent.name, selected: agent.id == choice.agent, id: "agent-\(agent.id)") {
+                                choose(AgentChoice(agent: agent.id, model: "", permissionMode: choice.permissionMode))
+                            }
+                        }
+                        ForEach(options.unofferedAgents, id: \.id) { agent in
+                            HStack {
+                                Text(agent.name)
+                                Spacer()
+                                Text("Not set up")
+                            }
+                        }
+                    }
+                } header: {
+                    sectionTitle("Agent")
+                } footer: {
+                    if savedAgent != nil { Text("A session keeps the agent it started with.").foregroundStyle(.primary) }
+                }
+                if let agent = options.agent(choice.agent) {
+                    Section {
+                        ForEach(agent.models, id: \.id) { model in
+                            row(model.label, selected: model.id == choice.model, id: "model-\(model.id)") {
+                                choose(AgentChoice(agent: choice.agent, model: model.id, effort: choice.effort,
+                                                   permissionMode: choice.permissionMode))
+                            }
+                        }
+                    } header: { sectionTitle("Model") }
+                }
+                if let model = options.model(choice), !model.effortLevels.isEmpty {
+                    Section {
+                        ForEach(model.effortLevels, id: \.self) { level in
+                            row(Self.effortLabel(level), selected: level == choice.effort, id: "effort-\(level)") {
+                                var next = choice
+                                next.effort = level
+                                choose(next)
+                            }
+                        }
+                    } header: { sectionTitle("Effort") }
+                }
+                if options.permissionModes.count > 1 {
+                    Section {
+                        ForEach(options.permissionModes, id: \.id) { mode in
+                            row(mode.label, selected: mode.id == choice.permissionMode, id: "mode-\(mode.id)") {
+                                var next = choice
+                                next.permissionMode = mode.id
+                                choose(next)
+                            }
+                        }
+                    } header: { sectionTitle("Mode") }
+                }
+            }
+            .accessibilityIdentifier("agent-sheet")
+            .navigationTitle("Agent")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
+            }
+        }
+        .presentationDetents([.large])
+        // A refresh while the sheet is open can retire the model shown; show what the next message will use.
+        .onChange(of: options) { _, latest in
+            if let next = latest.choice(preferring: choice, keepingAgent: savedAgent), next != choice { choice = next }
+        }
+    }
+
+    /// The default grey section header fails the accessibility audit's contrast check.
+    private func sectionTitle(_ title: LocalizedStringKey) -> some View {
+        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil)
+    }
+
+    private func choose(_ preferred: AgentChoice) {
+        guard let next = options.choice(preferring: preferred, keepingAgent: savedAgent) else { return }
+        choice = next
+        pick(next)
+    }
+
+    private func row(_ title: String, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(id)
+    }
+
+    static func effortLabel(_ level: String) -> String {
+        switch level {
+        case "low": String(localized: "Low")
+        case "medium": String(localized: "Medium")
+        case "high": String(localized: "High")
+        case "xhigh": String(localized: "Extra high")
+        case "max": String(localized: "Max")
+        default: level.prefix(1).uppercased() + level.dropFirst()
         }
     }
 }

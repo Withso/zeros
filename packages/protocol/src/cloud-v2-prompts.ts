@@ -9,6 +9,8 @@ export const CLOUD_V2_PROMPT_PUSH_POLL_MS = 60_000;
 export const CLOUD_PROMPT_ACTIVITY_FEATURE = "prompt-activity-v1";
 /** A begin also acknowledges its delivery (no separate ack), once a pull reply offers it with `beginAcks`. */
 export const CLOUD_PROMPT_BEGIN_ACK_FEATURE = "prompt-begin-ack-v1";
+/** Accepts `senderName` on a delivery and prefixes the agent-facing prompt with it. */
+export const CLOUD_PROMPT_SENDER_NAME_FEATURE = "prompt-sender-name-v1";
 /** Byte-bearing HTTP attachment courier. The VM materializes it as an ordinary
  * file reference before provider dispatch; it is never a provider resource. */
 export function cloudPromptAttachmentFile(uri: string): { id: string; name: string; path: string } {
@@ -107,7 +109,10 @@ export const CloudV2PromptDeliverySchema = z.object({ receipt: CloudV2PromptRece
   sessionName: CloudV2SessionNameSchema.optional(),
   personActivity: z.literal(false).optional(),
   /** Team sharing slice B, activated workspaces only: who sent it (the actor is chosen later, at begin). */
-  senderUserId: z.string().uuid().optional() }).strict();
+  senderUserId: z.string().uuid().optional(),
+  /** Activated workspaces only, sent only to workers advertising prompt-sender-name-v1: the sender's name, which the
+   * worker tells the agent before the message. Never shown in the bubble. */
+  senderName: z.string().min(1).max(200).optional() }).strict();
 export type CloudV2PromptDelivery = z.infer<typeof CloudV2PromptDeliverySchema>;
 /** chat-edit-v1: a control-plane rename or archive of an existing chat. A
  * worker applies it once per version and acknowledges it in history. */

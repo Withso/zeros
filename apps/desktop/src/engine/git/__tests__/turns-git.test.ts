@@ -144,6 +144,31 @@ describe("turns-git", () => {
     expect(await blobOid(root, pre!, "missing.txt")).toBeNull();
   });
 
+  it("leaves untracked .context files out of turn snapshots but keeps tracked ones and archives", async () => {
+    await mkdir(path.join(root, ".context", "shared"), { recursive: true });
+    await writeFile(path.join(root, ".context", "shared", "plan.md"), "v1\n");
+    await exec("git", ["add", ".context/shared/plan.md"], { cwd: root });
+    await exec("git", ["commit", "-q", "-m", "share plan"], { cwd: root });
+
+    const pre = (await snapshotWorkingTree(root, snapshotRef("c", "t", "pre")))!;
+    await mkdir(path.join(root, ".context", "task"), { recursive: true });
+    await writeFile(path.join(root, ".context", "task", "notes.md"), "notes\n");
+    await writeFile(path.join(root, ".context", "shared", "plan.md"), "v2\n");
+    await writeFile(path.join(root, "a.txt"), "source\n");
+    const post = (await snapshotWorkingTree(root, snapshotRef("c", "t", "post")))!;
+
+    const diffs = await turnFileDiffs(root, pre, post);
+    expect(diffs.map((file) => file.path).sort()).toEqual([".context/shared/plan.md", "a.txt"]);
+    expect(await blobOid(root, post, ".context/task/notes.md")).toBeNull();
+
+    const reset = await applyTurnReset(root, "c", [".context/task/notes.md", "a.txt"], pre, post);
+    expect(reset.conflicts).toHaveLength(0);
+    expect(await read(root, ".context/task/notes.md")).toBe("notes\n");
+
+    const archive = (await snapshotWorkingTree(root, "refs/zeros/archive/test", { keepContext: true }))!;
+    expect(await blobOid(root, archive, ".context/task/notes.md")).toBeTruthy();
+  });
+
   it("computes per-turn ± counts and a patch restricted to authored paths", async () => {
     await writeFile(path.join(root, "a.txt"), "1\n2\n");
     const pre = (await snapshotWorkingTree(

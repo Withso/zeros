@@ -8,12 +8,13 @@ import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { showShellTabNumber } from "./shell-tabs-actions";
 
 /** ⌥⌘↑/↓ step through the sidebar's owner-filtered, sorted projection, even
- * while the sidebar itself is collapsed; ⌘1–9 pick workspace tabs. Capture
- * precedes editor keys. */
-export function useWorkspaceNavigationHotkeys({ workspaces, onSelect, onCreate }: {
+ * while the sidebar itself is collapsed; ⌘1–9 pick workspace tabs; ⌘N opens
+ * Create and ⇧⌘N opens it with its source picker. Capture precedes editor keys. */
+export function useWorkspaceNavigationHotkeys({ workspaces, onSelect, onCreate, onCreateFromSource }: {
   workspaces: readonly Workspace[];
   onSelect: (workspace: Workspace) => void;
   onCreate: () => void;
+  onCreateFromSource?: () => void;
 }): void {
   const organizationId = getActiveOrganizationIdSnapshot();
   useEffect(() => {
@@ -27,6 +28,13 @@ export function useWorkspaceNavigationHotkeys({ workspaces, onSelect, onCreate }
         event.preventDefault();
         event.stopPropagation();
         onCreate();
+        return;
+      }
+      if (shortcut.kind === "create-workspace-from-source") {
+        if (!onCreateFromSource) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onCreateFromSource();
         return;
       }
       // ⌘1–⌘8 go to that tab and ⌘9 to the last one.
@@ -53,5 +61,5 @@ export function useWorkspaceNavigationHotkeys({ workspaces, onSelect, onCreate }
     };
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
-  }, [organizationId, workspaces, onSelect, onCreate]);
+  }, [organizationId, workspaces, onSelect, onCreate, onCreateFromSource]);
 }

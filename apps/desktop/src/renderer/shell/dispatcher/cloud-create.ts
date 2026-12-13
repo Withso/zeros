@@ -18,6 +18,7 @@ import type { CloudComputerRepository } from "../../features/settings/cloud-comp
 import { useGithubLevels } from "../../features/settings/cloud-github-levels";
 import { warmCloudProject, type CloudProject } from "../../platform/cloud-github-levels";
 import { useCloudProjectSelection } from "./cloud-project-selection";
+import { useCloudBranchPrefix } from "../../features/settings/use-cloud-branch-prefix";
 
 /** Create's branch control for a project works on its first repository, as it did on a repository. */
 export function projectFirstRepository(project: CloudProject): CloudComputerRepository {
@@ -86,6 +87,7 @@ export function useCloudCreate(
   const computerMode = placement
     ? placement === "cloud"
     : Boolean(availability.cloudOrganization || getActiveCloudOrganizationIdSnapshot() !== null);
+  const branchPrefix = useCloudBranchPrefix(active && computerMode);
   const selection = useComputerRepositorySelection(computer.key ?? null, computer.repositories, active, preferredRepositoryId, selectionIntent);
   // Projects (the control plane lists them): Create picks a project; one repository works exactly as a repository did.
   const identity = computer.key ? JSON.parse(computer.key) as [string, string] : null;
@@ -153,6 +155,7 @@ export function useCloudCreate(
     repository,
     baseBranch: source.baseBranch,
     targetBranch: source.targetBranch,
+    branchPrefix,
     computerMode,
     computerOwner: computer.key,
     computerRepository,

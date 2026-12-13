@@ -85,6 +85,7 @@ import {
 } from "../tab-status";
 import { ReviewCommitsSection } from "./review-commits";
 import { ReviewChecksSection } from "./review-checks";
+import { useReviewCheckAnnotations } from "./review-check-annotations";
 import { useReviewCommitChats } from "./review-commit-chats";
 import { ReviewTimelineSection } from "./review-timeline";
 import type { ReviewSubtab } from "../tab-model";
@@ -230,6 +231,11 @@ export function ReviewView({
     prNumber,
     refreshKey,
     active,
+  });
+  const checkAnnotations = useReviewCheckAnnotations({
+    provider,
+    workspaceId,
+    prNumber,
   });
   const islandKind = usePrIslandKind(workspaceId, prNumber);
   const acting = useWorkspaceGitActionClaim(workspaceId);
@@ -844,6 +850,7 @@ export function ReviewView({
               onAddToChat={addToChat}
               onRetry={() => void refresh()}
               onRerunFailed={rerunFailedChecks && !savedCopy ? runRerunFailed : undefined}
+              checkAnnotations={checkAnnotations}
             />
           </div>
         )}

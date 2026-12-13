@@ -67,17 +67,20 @@ import {
   DEFAULT_CLAUDE_AUTO_MEMORY_ENABLED,
   DEFAULT_CLAUDE_IDLE_COMPACTION_ENABLED,
   DEFAULT_CLAUDE_IDLE_TIMEOUT_MINUTES,
+  getClaudeAutoCompactWindow,
   getClaudeAutoMemoryEnabled,
   getClaudeIdleCompactionEnabled,
   getClaudeIdleTimeoutMinutes,
   getClaudeOutputStyle,
   isClaudeIdleTimeoutMinutes,
+  setClaudeAutoCompactWindow,
   setClaudeAutoMemoryEnabled,
   setClaudeIdleCompactionEnabled,
   setClaudeIdleTimeoutMinutes,
   setClaudeOutputStyle,
 } from "./reliability-settings";
 import { DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import { isClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import type { ChatEffort, ChatPermissionMode } from "../../state/store";
 
 /** Legacy per-family effort cache. It is read once to migrate the selected
@@ -353,6 +356,7 @@ function buildModelsTable(): Record<string, unknown> {
       auto_memory_enabled: getClaudeAutoMemoryEnabled(),
       idle_compaction_enabled: getClaudeIdleCompactionEnabled(),
       output_style: getClaudeOutputStyle() === DEFAULT_CLAUDE_OUTPUT_STYLE ? null : getClaudeOutputStyle(),
+      auto_compact_window: getClaudeAutoCompactWindow(),
     },
     codex: { default_thinking_level: null },
   };
@@ -515,6 +519,8 @@ export function hydrateModelsFromSettings(
     }
     const outputStyle = isClaudeOutputStyle(cc?.output_style) ? cc.output_style : DEFAULT_CLAUDE_OUTPUT_STYLE;
     if (getClaudeOutputStyle() !== outputStyle) setClaudeOutputStyle(outputStyle);
+    const autoCompactWindow = isClaudeAutoCompactWindow(cc?.auto_compact_window) ? cc.auto_compact_window : null;
+    if (getClaudeAutoCompactWindow() !== autoCompactWindow) setClaudeAutoCompactWindow(autoCompactWindow);
   } finally {
     suppressMirror = false;
     lastProjectedModels = buildModelsTable();
@@ -536,6 +542,7 @@ export function hasModelDefaults(): boolean {
   if (getClaudeIdleCompactionEnabled() !== DEFAULT_CLAUDE_IDLE_COMPACTION_ENABLED)
     return true;
   if (getClaudeOutputStyle() !== DEFAULT_CLAUDE_OUTPUT_STYLE) return true;
+  if (getClaudeAutoCompactWindow() !== null) return true;
   // Legacy values count only until the exact-model migration marker lands.
   if (!hasModelPreferenceStorage()) {
     const effort = readEffortMap();

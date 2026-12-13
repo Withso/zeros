@@ -20,7 +20,7 @@ import { useWorkspaceStore } from "../state/store";
 import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { acceptCloudWorkspaceDocument } from "../state/cloud-workspace-catalog";
 import { fileMediaType } from "@zeros/protocol/file-media";
-import { slashCommandKind } from "@zeros/protocol/builtin-commands";
+import { bareInlineSlashCommand, slashCommandKind } from "@zeros/protocol/builtin-commands";
 import { registerLiveChatFileStager } from "../features/agent/composer-file-attachment-delivery";
 import { bornChatThread } from "../state/spawn-default-chat";
 import { toMessageSegments } from "../features/agent/composer-editor/serialize";
@@ -291,6 +291,16 @@ function Harness() {
   );
   const workbench = useWorkspaceStore(state => state.workbenchByScope[cwd]);
   const tab = workbench?.tabs.find(tab => tab.id === workbench.activeId);
+  // Stand-in for agent-chat's runInlineSlashCommand, shared by pick and send.
+  const runSlashCommand = (name: string) => {
+    if (slashCommandKind(agentId, name) === "inline" && ["compact", "clear", "plan"].includes(name)) {
+      composerActionCalls.push(`${name}-action`);
+      return true;
+    }
+    if (name !== "model") return false;
+    composerActionCalls.push("model-action");
+    return true;
+  };
   const composer = useComposerEditor({
     agentId,
     agentName: null,
@@ -301,18 +311,19 @@ function Harness() {
     originUrl: null,
     availableCommands: codexSlashCollision
       ? [{ name: "review-agent", description: "Review the diff from a file prompt", kind: "command" }]
-      : suggestionsFixture ? [{ name: "review-agent", description: "Review the source", kind: "skill" }, { name: "model", description: "A skill sharing a built-in name", kind: "skill" }] : [],
+      : suggestionsFixture ? [{ name: "review-agent", description: "Review the source", kind: "skill" }, { name: "model", description: "A skill sharing a built-in name", kind: "skill" }, { name: "plan", description: "Toggle Plan mode", kind: "command" }] : [],
     placeholder: "Message",
-    onSubmit: () => { composerActionCalls.push("submit"); },
-    onSlashCommand: name => {
-      if (name === "compact" && slashCommandKind(agentId, name) === "inline") {
-        composerActionCalls.push("compact-action");
-        return true;
+    // Mirrors agent-chat's bare-command send: a bare inline command runs instead of sending.
+    onSubmit: () => {
+      const value = window.__composerHarness?.serialize();
+      const inline = value && bareInlineSlashCommand(agentId, value.displayText, value.attachments.length > 0);
+      if (inline && runSlashCommand(inline)) {
+        window.__composerHarness?.clear();
+        return;
       }
-      if (name !== "model") return false;
-      composerActionCalls.push("model-action");
-      return true;
+      composerActionCalls.push("submit");
     },
+    onSlashCommand: runSlashCommand,
     initialContent,
   });
   useLayoutEffect(() => {

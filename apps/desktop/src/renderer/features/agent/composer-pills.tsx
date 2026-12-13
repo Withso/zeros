@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type MutableRefObject,
 } from "react";
 import {
   Map as MapIcon,
@@ -411,7 +412,12 @@ type NativePermissionToggleProps = {
   /** A cycle lands on the NEXT native mode id — the caller switches the live
    *  session (session/set_mode) and persists chat.lastModeId. */
   onSelectMode: (modeId: string) => void;
+  /** Receives the cycle action while the toggle is shown, so the composer's
+   *  Shift+Tab does exactly what a click does. Returns false when hidden. */
+  cycleRef?: MutableRefObject<(() => boolean) | null>;
 };
+
+export const PERMISSION_MODE_CYCLE_SHORTCUT = "⇧Tab";
 
 export function PermissionToggle(props: NativePermissionToggleProps | LiveComposerOptionProps) {
   if ("option" in props) {
@@ -429,6 +435,7 @@ function NativePermissionToggle({
   advertisedModes,
   currentModeId,
   onSelectMode,
+  cycleRef,
 }: NativePermissionToggleProps) {
   // Same click-armed contract as EffortPill's labelAnimKey. One key drives the
   // icon and the transient name label, so rapid clicks replay both in lockstep;
@@ -470,6 +477,19 @@ function NativePermissionToggle({
     },
     [],
   );
+  useLayoutEffect(() => {
+    if (!cycleRef) return;
+    const cycle = () => {
+      const trigger = triggerRef.current;
+      if (!trigger) return false;
+      trigger.click();
+      return true;
+    };
+    cycleRef.current = cycle;
+    return () => {
+      if (cycleRef.current === cycle) cycleRef.current = null;
+    };
+  }, [cycleRef]);
 
   const measureFeedbackPlacement = useCallback(() => {
     const trigger = triggerRef.current;
@@ -547,6 +567,7 @@ function NativePermissionToggle({
     <span className="relative inline-flex shrink-0 items-center">
       <Tooltip
         label={current.label}
+        shortcut={cycleRef ? PERMISSION_MODE_CYCLE_SHORTCUT : undefined}
         disabled={labelVisible}
         open={labelVisible ? false : tooltipOpen}
         onOpenChange={setTooltipOpen}

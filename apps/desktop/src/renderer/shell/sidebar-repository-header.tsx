@@ -52,6 +52,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "../shared/ui/primitives/dropdown-menu";
 import { useAddProject } from "./add-project-provider";
@@ -250,6 +251,7 @@ export function SidebarRepositoryHeader({
                     >
                       <Link2 />
                       <span>Create from…</span>
+                      <DropdownMenuShortcut>⇧⌘N</DropdownMenuShortcut>
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       onSelect={() => {

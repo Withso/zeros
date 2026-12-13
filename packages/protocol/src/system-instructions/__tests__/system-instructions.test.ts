@@ -21,6 +21,14 @@ describe("buildWorkspacePreamble", () => {
     expect(out).not.toMatch(/\.context\/(local|shared)/);
     expect(out).not.toContain("gitignored");
   });
+  it("tells agents to embed workspace images and to confirm misdirected messages", () => {
+    const out = buildWorkspacePreamble({ workspaceDir: "/ws" });
+    expect(out).toContain("Markdown image syntax");
+    expect(out).toContain("![description](.context/<task>/image.png)");
+    expect(out).toContain("Images outside the workspace do not display");
+    expect(out).toContain("If a message clearly concerns a different repository, branch or task");
+    expect(out).toContain("ask the user to confirm before changing anything");
+  });
   it("fills workspace dir + target branch", () => {
     const out = buildWorkspacePreamble({
       workspaceDir: "/ws/foo",

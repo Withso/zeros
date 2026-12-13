@@ -121,6 +121,8 @@ import {
   browserSessionShouldRemainAlive,
   browserSurfaceShouldBeVisible,
   captureBrowserSurface,
+  restoreBrowserPageMarks,
+  runBrowserPageMarksScript,
   browserSurfaceHoverAfterAttach,
   browserSurfaceDetachAllowed,
   browserViewportAfterExplicitResize,
@@ -3439,25 +3441,23 @@ async function screenshotResult(
   // Queue this after the working-state injection and restore it after capture,
   // so screenshots contain requested annotations but never the cyan tint or
   // Zeros cursor.
-  await lease.view.webContents
-    .executeJavaScript(
-      agentDecorationVisibilityScript(
-        [lease.workingOverlayId, lease.pointerOverlayId],
-        false,
-      ),
-      true,
-    )
-    .catch(() => undefined);
+  await runBrowserPageMarksScript(
+    lease.view.webContents,
+    agentDecorationVisibilityScript(
+      [lease.workingOverlayId, lease.pointerOverlayId],
+      false,
+    ),
+  );
   try {
     if (annotations.length > 0) {
       const result = asRecord(
-        await lease.view.webContents.executeJavaScript(
+        await runBrowserPageMarksScript(
+          lease.view.webContents,
           annotationOverlayScript(
             lease.refAttribute,
             lease.annotationOverlayId,
             annotations,
           ),
-          true,
         ),
       );
       if (result.ok !== true) {
@@ -3505,25 +3505,15 @@ async function screenshotResult(
       ],
     };
   } finally {
-    if (annotations.length > 0 && !lease.view.webContents.isDestroyed()) {
-      await lease.view.webContents
-        .executeJavaScript(
-          annotationCleanupScript(lease.annotationOverlayId),
-          true,
-        )
-        .catch(() => undefined);
-    }
-    if (!lease.view.webContents.isDestroyed()) {
-      await lease.view.webContents
-        .executeJavaScript(
-          agentDecorationVisibilityScript(
-            [lease.workingOverlayId, lease.pointerOverlayId],
-            true,
-          ),
-          true,
-        )
-        .catch(() => undefined);
-    }
+    await restoreBrowserPageMarks(lease.view.webContents, [
+      ...(annotations.length > 0
+        ? [annotationCleanupScript(lease.annotationOverlayId)]
+        : []),
+      agentDecorationVisibilityScript(
+        [lease.workingOverlayId, lease.pointerOverlayId],
+        true,
+      ),
+    ]);
   }
 }
 

@@ -118,6 +118,8 @@ export function CloudComputerSourcePicker({
   onChange,
   active,
   disabled,
+  openRequestId = null,
+  onOpenRequestHandled,
 }: {
   readKey: string | null;
   repository: CloudComputerRepository | null;
@@ -126,6 +128,10 @@ export function CloudComputerSourcePicker({
   onChange: (base: DispatcherBase | null) => void;
   active: boolean;
   disabled: boolean;
+  /** One-shot request to open the picker ("Create from…" or ⇧⌘N). Each new
+   *  id opens it once; the caller clears it via onOpenRequestHandled. */
+  openRequestId?: number | null;
+  onOpenRequestHandled?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState("branches");
@@ -148,6 +154,18 @@ export function CloudComputerSourcePicker({
   const warm = () => {
     if (active && !disabled && readKey) warmComputerSources(readKey);
   };
+  // A requested open behaves like clicking the trigger. Keyed by request id
+  // only; the caller clears the id once handled so a remount never reopens it.
+  useEffect(() => {
+    if (openRequestId == null) return;
+    onOpenRequestHandled?.();
+    if (!active || disabled || !repository) return;
+    setQuery("");
+    setTab(value?.kind === "pr" ? "prs" : "branches");
+    warm();
+    setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequestId]);
   const q = query.trim().toLowerCase();
   const branchRows = searchBranches(computerBranchRows(
     branches.data ?? EMPTY_BRANCHES,

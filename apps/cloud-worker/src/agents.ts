@@ -1,4 +1,5 @@
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle, type ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import { claudeAutoCompactWindowFromEnv, type ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import { cursorCommitCreditFromEnv } from "@zeros/protocol/cursor-commit-credit";
 import type { SessionToolQuery, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
@@ -18,7 +19,8 @@ import { CodexModelAvailability, creatorModelMetadata, type ModelDiscoveryOption
 import { distinctProviderLog, isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { preparePromptFiles } from "./prompt-files";
-import type { DriverMcpServers } from "./mcp/gateway";
+import { driverMcpKey, type DriverMcpServers, type McpConnectionOutcome } from "./mcp/gateway";
+import { withCloudMcp } from "./mcp/session-inventory";
 import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-tools";
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
@@ -46,6 +48,8 @@ interface Runtime {
   id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean; speed?: ChatSpeed;
   /** Claude's output style (ZEROS_CLAUDE_OUTPUT_STYLE) when this chat's route opened; not persisted. */
   outputStyle?: ClaudeOutputStyle;
+  /** Claude's auto-compact window (ZEROS_CLAUDE_AUTO_COMPACT_WINDOW); carried by every open and update, not persisted. */
+  autoCompactWindow?: ClaudeAutoCompactWindow;
   /** The model's context size (ZEROS_MODEL_CONTEXT); carried by every open and update, not persisted. */
   modelContext?: string;
   /** Cursor's commit credit (ZEROS_CURSOR_COMMIT_CREDIT), as the app last sent it. */
@@ -79,6 +83,9 @@ interface Runtime {
   backgroundRefresh?: Promise<void>;
   mcpExecutionId?: string;
   mcpFailures?: Set<string>;
+  /** Organization servers this execution's driver received, by provider name, and the latest connection outcome of each. */
+  mcpServers?: Map<string, { id: string; name: string }>;
+  mcpConnections?: Map<string, McpConnectionOutcome>;
   workspaceTools?: WorkspaceToolGrant;
   /** Team sharing (activated): the person this turn runs as, from its lease. The driver lives only as long as it. */
   context?: { id: string; lease: CloudV2TurnLease; env?: { directory: string; variables: Record<string, string>; unexported?: Unexported }; ended?: CloudV2ContextReason; backgroundHeld?: true };
@@ -205,6 +212,10 @@ export class Agents {
       await this.store.fold(route.chatId, notification, ownsFailure);
       if (ownsFailure()) await this.update(route, notification);
     }).catch(() => { if (ownsFailure()) this.cancelForInput(route, INPUT_CANCELLED); });
+  }
+  mcpConnection(executionId: string, serverId: string, outcome: McpConnectionOutcome): void {
+    const route = [...this.routes.values()].find(value => value.mcpExecutionId === executionId);
+    if (route && !route.closed && this.chats.get(route.chatId) === route) route.mcpConnections?.set(serverId, outcome);
   }
   /** The memory watchdog stopped a process this chat's agent started. */
   processStopped(chatId: string, message: string): void {
@@ -451,7 +462,7 @@ export class Agents {
           const joined = !this.acting || await this.leaseSteer(route, entry, assigned);
           if (route.closed || stopping !== route.stopping) outcome = "interrupted";
           else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveMode() || route.interactions?.blocking) outcome = "queued";
-          else outcome = await route.driver!.steer(content);
+          else outcome = await route.driver!.steer(this.withSender(entry, content));
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
         if (outcome === "delivered") await this.update(route, { sessionId: route.id,
@@ -634,6 +645,7 @@ export class Agents {
           const fast = speed !== "off";
           if (model) route.model = model;
           route.effort = effort; route.fast = fast; route.speed = speed; route.modelContext = modelContext(message.env);
+          if (route.agentId === "claude") route.autoCompactWindow = claudeAutoCompactWindowFromEnv(message.env);
           route.commitCredit = cursorCommitCreditFromEnv(message.env) ?? route.commitCredit;
           await this.store.update(route.chatId, draft => {
             this.assertCurrent(route);
@@ -649,7 +661,8 @@ export class Agents {
           // its provider's live-versus-next-prompt application boundary.
           await route.driver?.updateConfig?.({ ...(route.model ? { model: route.model } : {}), effort: route.effort, ...(route.speed === "ultrafast" ? { speed: route.speed } : {}), fast: route.fast === true,
             ...(route.modelContext ? { context: route.modelContext } : {}),
-            ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}) });
+            ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
+            ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}) });
           return;
         }
         case "AGENT_COMPACT": return await this.compact(message);
@@ -755,7 +768,9 @@ export class Agents {
     const result = await driver.toolsInventory();
     this.assertCurrent(route);
     if (driver !== route.driver) throw new WorkspaceError("session-expired", "Tool inventory changed. Refresh to retry.");
-    return result;
+    if (route.agentId === "codex") return result;
+    return withCloudMcp(result, [...route.mcpServers ?? []].map(([key, server]) => ({ key, name: server.name, connection: route.mcpConnections?.get(server.id) })),
+      new Set(Object.keys(route.workspaceTools?.servers ?? {})));
   }
 
   private route(message: { agentId: string; sessionId: string; executionId?: string; chatId?: string }): Runtime {
@@ -852,6 +867,7 @@ export class Agents {
         selected.model = chat.model ?? undefined; selected.effort = chat.effort || undefined; selected.fast = chat.fast; selected.speed = chat.speed;
         selected.modelContext = modelContext(message.env);
         selected.outputStyle = agentId === "claude" ? claudeOutputStyle(message.env) : undefined;
+        selected.autoCompactWindow = agentId === "claude" ? claudeAutoCompactWindowFromEnv(message.env) : undefined;
         selected.commitCredit = cursorCommitCreditFromEnv(message.env);
         selected.permissionMode = (message.env?.ZEROS_PERMISSION_MODE ?? chat.permissionMode) === "plan" ? "plan" : "bypass";
       })();
@@ -928,7 +944,7 @@ export class Agents {
         publish: frame => this.broadcast(frame), update: event => this.update(route, event), activity: () => this.activity(),
         timeout: reason => this.cancelForInput(route, reason),
       }) : undefined;
-      route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set();
+      route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set(); route.mcpServers = undefined; route.mcpConnections = new Map();
       route.unsubscribe = driver.onEvent((event) => {
         if (route.closed || route.driver !== driver) return;
         if (event.update.sessionUpdate === "current_mode_update" && this.provisionalPlanModes.has(route)) return;
@@ -1045,6 +1061,8 @@ export class Agents {
         const mcpServers = await (context ? this.mcpProviders?.(route.mcpExecutionId, { contextId: context.id, servers: context.lease.mcpServers ?? [] })
           : this.mcpProviders?.(route.mcpExecutionId));
         const executionId = route.mcpExecutionId;
+        route.mcpServers = new Map(((context ? context.lease.mcpServers : this.config.mcpServers) ?? [])
+          .map(server => [driverMcpKey(server), { id: server.id, name: server.name }] as const).filter(([key]) => mcpServers?.[key]));
         const assertExecutionCurrent = () => {
           this.assertCurrent(route);
           if (route.driver !== driver || route.mcpExecutionId !== executionId) throw new WorkspaceError("session-expired", "This execution's tools have been retired.");
@@ -1064,7 +1082,7 @@ export class Agents {
         const catalogRevision = this.config.loginRevision;
         const instructions = await this.instructions?.().catch(() => undefined);
         this.assertCurrent(route);
-        const native = await driver.open({ ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}),
+        const native = await driver.open({ ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
           ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
           onCodexCatalog: models => {
@@ -1281,6 +1299,12 @@ export class Agents {
     return personal;
   }
 
+  /** Activated: names a shared workspace's sender to the agent. Recorded and mirrored messages stay as sent. */
+  private withSender<T extends { type: string }>(entry: Pick<InboxEntry, "senderName">, content: T[]): Array<T | { type: "text"; text: string }> {
+    const name = entry.senderName?.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
+    return this.acting && name ? [{ type: "text", text: `Message from ${name}:` }, ...content] : content;
+  }
+
   /** Wire "Personal env files in shared mode": one line, for the driver only, naming where the repository's expected env files are. */
   private withEnvNotice<T extends { type: string }>(route: Runtime, content: T[]): Array<T | { type: "text"; text: string }> {
     const files = route.context?.env ? route.context.lease.environment?.files ?? [] : [];
@@ -1494,7 +1518,7 @@ export class Agents {
                       route.driver !== reusedDriver || route.modeRevision !== modeRevision || !this.canReuseTurnContext(route, admittedEntry)))
                     return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
                   route.nativeRunning = true; route.activePermissionMode = route.permissionMode ?? "bypass";
-                  const completion = route.driver!.prompt(this.withEnvNotice(route, content)); void completion.catch(() => {});
+                  const completion = route.driver!.prompt(this.withEnvNotice(route, this.withSender(admittedEntry, content))); void completion.catch(() => {});
                   // Release mode admission immediately; a live turn still accepts mode controls.
                   return { completion };
                 });

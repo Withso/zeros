@@ -1,9 +1,12 @@
+import type { ReviewDraftPersistence } from "./review-draft-persistence";
+
 export interface ReviewDraftSnapshot {
   body: string;
   busy: boolean;
   error: string | null;
 }
 interface DraftRecord {
+  key: string;
   snapshot: ReviewDraftSnapshot;
   listeners: Set<() => void>;
   requestBody?: string;
@@ -16,16 +19,25 @@ const EMPTY_DRAFT: ReviewDraftSnapshot = Object.freeze({
   error: null,
 });
 
-/** Ephemeral, bounded drafts survive Pierre/CodeMirror virtual slot remounts. */
+/** Bounded drafts survive Pierre/CodeMirror virtual slot remounts. With
+ *  persistence, unsent text also survives a restart until it is sent or
+ *  cancelled. */
 export class ReviewDraftStore {
   private readonly records = new Map<string, DraftRecord>();
-  constructor(private readonly maxEntries = 128) {}
+  constructor(
+    private readonly maxEntries = 128,
+    private readonly persistence?: ReviewDraftPersistence,
+  ) {}
   get size(): number {
     return this.records.size;
   }
 
-  getSnapshot = (key: string): ReviewDraftSnapshot =>
-    this.records.get(key)?.snapshot ?? EMPTY_DRAFT;
+  getSnapshot = (key: string): ReviewDraftSnapshot => {
+    const record = this.records.get(key);
+    if (record) return record.snapshot;
+    if (!this.persistence?.get(key)) return EMPTY_DRAFT;
+    return this.record(key).snapshot;
+  };
 
   subscribe = (key: string, listener: () => void): (() => void) => {
     const record = this.record(key);
@@ -45,6 +57,14 @@ export class ReviewDraftStore {
     const record = this.record(key);
     if (record.snapshot.body === body) return;
     this.publish(record, { ...record.snapshot, body, error: null });
+  }
+
+  /** Cancel drops the text, here and on disk. */
+  discard(key: string): void {
+    const record = this.records.get(key);
+    if (record?.snapshot.busy) return;
+    if (record) this.publish(record, EMPTY_DRAFT);
+    else this.persistence?.set(key, "");
   }
 
   requestFocus(key: string): void {
@@ -96,13 +116,22 @@ export class ReviewDraftStore {
 
   private record(key: string): DraftRecord {
     let record = this.records.get(key);
-    if (!record) record = { snapshot: EMPTY_DRAFT, listeners: new Set() };
+    if (!record) {
+      const body = this.persistence?.get(key);
+      record = {
+        key,
+        snapshot: body ? { ...EMPTY_DRAFT, body } : EMPTY_DRAFT,
+        listeners: new Set(),
+      };
+    }
     this.records.delete(key);
     this.records.set(key, record);
     this.prune(key);
     return record;
   }
   private publish(record: DraftRecord, snapshot: ReviewDraftSnapshot): void {
+    if (record.snapshot.body !== snapshot.body)
+      this.persistence?.set(record.key, snapshot.body);
     record.snapshot = snapshot;
     for (const listener of record.listeners) listener();
   }

@@ -11,7 +11,7 @@ import { getActiveBridge } from "./bridge/active-bridge";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
 import { refuseRemoteFile, refuseRemoteValues } from "./bridge/cloud-runtime-wire";
 import { requestCloudGithubPrFor } from "./cloud-github-pr";
-import { readCloudPr } from "./cloud-pr-direct";
+import { readCloudPr, readCloudPrCheckAnnotations } from "./cloud-pr-direct";
 import { cloudGithubPrScope } from "./cloud-github-pr-scope";
 import { rememberPrMergeAccess } from "./pr-merge-access";
 import {
@@ -57,6 +57,7 @@ import {
   bridgeGhAuthStatus,
   bridgeGhPrSync,
   bridgeGhPrChecks,
+  bridgeGhPrCheckAnnotations,
   bridgeGhPrRerunFailed,
   bridgeGhPrCommits,
   bridgeGhPrReviews,
@@ -2205,6 +2206,13 @@ export interface PrCheck {
   rerunnable?: boolean;
   /** Plain text from a failed run's output; absent for other runs and older engines. */
   reason?: string;
+  /** Check run ID, for reading its annotations; absent for commit statuses and older readers. */
+  checkRunId?: number;
+}
+
+/** A failed check run's annotations as plain text; null when GitHub has none with text. */
+export interface PrCheckAnnotations {
+  reason: string | null;
 }
 
 export interface PrDeployment {
@@ -2277,6 +2285,21 @@ export async function ghPrChecks(args: {
   });
   inflightPrChecks.set(key, request);
   return request;
+}
+
+/** A failed check run's annotations, read only when someone opens it. A reader without this read (an older engine or
+ *  control plane) rejects. */
+export async function ghPrCheckAnnotations(args: {
+  workspaceId: string;
+  prNumber: number;
+  checkRunId: number;
+}): Promise<PrCheckAnnotations> {
+  const cloud = readCloudPrCheckAnnotations(args.workspaceId, args.prNumber, args.checkRunId,
+    () => requestCloudGithubPrFor(args.workspaceId, "gh.prCheckAnnotations", args));
+  const reply: unknown = await (cloud ?? bridgeGhPrCheckAnnotations(requireBridge("read check details"), args));
+  const reason = (reply as { reason?: unknown } | null)?.reason;
+  if (reason !== null && typeof reason !== "string") throw new Error("Check details are unavailable.");
+  return { reason: reason || null };
 }
 
 /** Refuse to rerun failures if the pull request no longer points at the displayed head. */

@@ -326,6 +326,7 @@ private actor SendScript: ShellTransport {
         if stopsHeld { await withCheckedContinuation { heldStop = $0 } }
         return .epochAdvanced
     }
+    func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? { nil }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
         throw ShellError.missingFixture

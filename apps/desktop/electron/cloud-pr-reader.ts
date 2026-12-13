@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { mainCloudRequestCensus } from "./cloud-request-census";
 import type { CloudPrDeclineReason } from "../shared/cloud-request-census";
-import { checkRunExplained, checkRunReason } from "../shared/check-run-reason";
+import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunExplained, checkRunReason } from "../shared/check-run-reason";
 import { z } from "zod";
 import type { PrCodeAnnotation, PrInlineReview, PrReviewThread } from "@zeros/protocol/github-review";
 
@@ -64,6 +64,9 @@ export type CloudPrPart = "status" | "commits" | "timeline" | "inline";
 export type CloudPrStatusRequest = z.infer<typeof CloudPrStatusRequestSchema>;
 /** A cloud workspace repository's branch, to find its PR: the status request without a PR. */
 export const CloudPrDiscoverRequestSchema = CloudPrStatusRequestSchema.omit({ prNumber: true, parts: true, retry: true }).strict();
+/** A failed check run of a cloud workspace's PR, to read its annotations: the status request for one check run. */
+export const CloudPrCheckAnnotationsRequestSchema = CloudPrStatusRequestSchema.omit({ parts: true, retry: true })
+  .extend({ checkRunId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict();
 type TargetRequest = z.infer<typeof CloudPrDiscoverRequestSchema>;
 /** What main reads: the control plane's pin for that repository and the cloud connection's GitHub account. */
 type ReadTarget = { repository: string; repositoryId: string; branch: string; githubUserId: string };
@@ -123,7 +126,7 @@ export type CloudPrReadCode = "MAC_READ_UNAVAILABLE" | "GITHUB_RATE_LIMITED" | "
 export type CloudPrDiffUnavailable = "too_large" | "diff_unavailable";
 /** Which of a command's GitHub requests failed (`lookup`), and why, as closed names: the request timed out, the fetch
  * itself failed, GitHub answered a non-OK `status`, or its reply could not be read. */
-export type CloudPrLookupName = "status" | "summaries" | "discover" | "revision" | "diff" | "sources";
+export type CloudPrLookupName = "status" | "summaries" | "discover" | "revision" | "diff" | "sources" | "annotations";
 export type CloudPrFailure = { cause: "timeout" | "fetch" | "status" | "unreadable"; status?: number; lookup: CloudPrLookupName };
 /** Errors the renderer may see: fixed codes and fixed copy. */
 export class CloudPrReadError extends Error {
@@ -146,22 +149,24 @@ const thrown = (error: unknown): CloudPrFailure["cause"] => (error as { name?: u
 /** The control-plane reads a failed command stands for, as the renderer names them when it reads through Zeros. */
 const GH_READS: Record<CloudPrPart, string> = { status: "gh.prGet,gh.prChecks", commits: "gh.prCommits", timeline: "gh.prReviews",
   inline: "gh.prInlineReview" };
-export type CloudPrCommand = "cloud_pr_status" | "cloud_pr_review_diff" | "cloud_pr_discover" | "cloud_source_read";
+export type CloudPrCommand = "cloud_pr_status" | "cloud_pr_review_diff" | "cloud_pr_discover" | "cloud_source_read"
+  | "cloud_pr_check_annotations";
 /** One main.log line for a read that failed with GITHUB_API_ERROR: closed names and GitHub's status only, never a token,
  * URL or upstream text. */
 export function describeCloudPrFailure(command: CloudPrCommand, args: unknown, error: unknown): string {
   const asked = (args as { parts?: unknown } | null)?.parts;
   const parts = Array.isArray(asked) ? asked.filter((part): part is CloudPrPart => typeof part === "string" && Object.hasOwn(GH_READS, part)) : [];
   const reads = command === "cloud_pr_status" ? (parts.length ? parts : ["status" as const]).map(part => GH_READS[part]).join(",")
-    : command === "cloud_pr_review_diff" ? "gh.prReviewDiff" : command === "cloud_pr_discover" ? "gh.prSync" : null;
+    : command === "cloud_pr_review_diff" ? "gh.prReviewDiff" : command === "cloud_pr_discover" ? "gh.prSync"
+    : command === "cloud_pr_check_annotations" ? "gh.prCheckAnnotations" : null;
   const why = error instanceof CloudPrReadError ? error.failure : undefined;
   return `github_failed command=${command}${reads ? ` reads=${reads}` : ""}` + (why
     ? ` step=${why.lookup} cause=${why.cause}${why.status !== undefined ? ` status=${why.status}` : ""}` : " cause=other");
 }
 
 const contexts = (inline: boolean) => `totalCount pageInfo{hasNextPage} nodes{__typename
-  ... on CheckRun{id name status conclusion title detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{app{slug}}${inline
-    ? " databaseId url annotations(first:100){totalCount nodes{path location{start{line} end{line}} annotationLevel title message}}" : ""}}
+  ... on CheckRun{id databaseId name status conclusion title detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{app{slug}}${inline
+    ? " url annotations(first:100){totalCount nodes{path location{start{line} end{line}} annotationLevel title message}}" : ""}}
   ... on StatusContext{context state targetUrl description isRequired(pullRequestNumber:$number)}}`;
 const COMMITS = `allCommits: commits(first:100){totalCount nodes{commit{oid message author{name email date user{login avatarUrl}}
   committer{date} statusCheckRollup{state}}}}`;
@@ -290,7 +295,7 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
       .map(label => ({ name: label.name as string, color: typeof label.color === "string" ? label.color : null })),
   };
   type Check = { name: string; status: string; conclusion: string | null; detailsUrl: string | null; startedAt: number | null;
-    completedAt: number | null; required?: boolean; rerunnable?: boolean; reason?: string };
+    completedAt: number | null; required?: boolean; rerunnable?: boolean; reason?: string; checkRunId?: number };
   const commits = nodes<{ commit?: { statusCheckRollup?: { contexts?: unknown } | null } }>(raw.commits);
   const rollup = commits[0]?.commit?.statusCheckRollup;
   const contexts = record(rollup?.contexts);
@@ -308,7 +313,8 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
       checks.push({ name: node.name, status: String(node.status ?? "").toLowerCase(), conclusion,
         detailsUrl: typeof node.detailsUrl === "string" ? node.detailsUrl : null, startedAt: time(node.startedAt),
         completedAt: time(node.completedAt), required: node.isRequired === true,
-        rerunnable: (node.checkSuite as { app?: { slug?: unknown } } | null)?.app?.slug === "github-actions", ...(reason ? { reason } : {}) });
+        rerunnable: (node.checkSuite as { app?: { slug?: unknown } } | null)?.app?.slug === "github-actions", ...(reason ? { reason } : {}),
+        ...(Number.isSafeInteger(node.databaseId) && (node.databaseId as number) > 0 ? { checkRunId: node.databaseId as number } : {}) });
     } else if (node.__typename === "StatusContext" && typeof node.context === "string") {
       const githubStatus = String(node.state ?? "").toLowerCase(), pending = githubStatus === "pending" || githubStatus === "expected";
       const url = typeof node.targetUrl === "string" ? node.targetUrl : null;
@@ -581,6 +587,8 @@ export function projectCloudPrInlineReview(data: unknown): PrInlineReview {
 type Lookup<T> = { name: CloudPrLookupName; query: string; variables: Record<string, unknown>; maxBytes: number;
   /** A REST path under the pinned repository read as a diff, in place of the GraphQL query; `project` gets its text. */
   diffPath?: string;
+  /** A REST path under the pinned repository read as JSON, in place of the GraphQL query; `project` gets its body. */
+  restPath?: string;
   project(data: unknown, errors: Array<Record<string, unknown> | null>, held: CloudPrReaderCredential): T };
 
 /** The body as text, or null once it passes `maxBytes` (the rest is not read). */
@@ -854,6 +862,10 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
         method: "GET", redirect: "error", signal: AbortSignal.timeout(30_000),
         headers: { authorization: `Bearer ${credential.accessToken}`, accept: "application/vnd.github.diff", "user-agent": "zeros-desktop" },
       });
+      if (lookup.restPath) return await deps.githubFetch(`${api}/repos/${owner}/${name}${lookup.restPath}`, {
+        method: "GET", redirect: "error", signal: AbortSignal.timeout(15_000),
+        headers: { authorization: `Bearer ${credential.accessToken}`, accept: "application/vnd.github+json", "user-agent": "zeros-desktop" },
+      });
       return await deps.githubFetch(`${api}/graphql`, {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
         headers: { authorization: `Bearer ${credential.accessToken}`, "content-type": "application/json", "user-agent": "zeros-desktop" },
@@ -932,7 +944,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     }
     // A diff is read only up to its limit, as the control plane reads it.
     let unread: CloudPrFailure["cause"] = "unreadable";
-    const text = lookup.diffPath ? await boundedText(response, lookup.maxBytes).catch((error: unknown) => {
+    const text = lookup.diffPath || lookup.restPath ? await boundedText(response, lookup.maxBytes).catch((error: unknown) => {
       throw failure.unavailable({ cause: thrown(error), lookup: lookup.name });
     })
       : await response.text().catch((error: unknown) => { unread = thrown(error); return ""; });
@@ -941,6 +953,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     if (lookup.diffPath) return lookup.project(text, [], held);
     let body: { data?: unknown; errors?: unknown };
     try { body = JSON.parse(text); } catch { throw failure.unavailable({ cause: unread, lookup: lookup.name }); }
+    if (lookup.restPath) return lookup.project(body, [], held);
     const errors = Array.isArray(body.errors) ? body.errors.map(record) : [];
     if (errors.some(error => error?.type === "RATE_LIMITED")) {
       // GitHub's own reset: from the reply's rateLimit, else its headers, else a minute.
@@ -1018,6 +1031,17 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   });
   const diffLookup = (prNumber: number): Lookup<string> => ({
     name: "diff", query: "", variables: {}, diffPath: `/pulls/${prNumber}`, maxBytes: MAX_DIFF_BYTES, project: text => String(text),
+  });
+  /** A check run's first page of annotations in the pinned repository, as one plain-text reason. */
+  const annotationsLookup = (checkRunId: number): Lookup<{ reason: string | null }> => ({
+    name: "annotations", query: "", variables: {}, restPath: `/check-runs/${checkRunId}/annotations?per_page=${CHECK_ANNOTATIONS_PAGE}`,
+    maxBytes: 4 * 1024 * 1024,
+    project: data => {
+      if (!Array.isArray(data)) throw failure.fallback();
+      const text = (value: unknown) => typeof value === "string" ? value : null;
+      return { reason: checkRunAnnotationsReason(data.map(record).filter((row): row is Record<string, unknown> => row !== null).map(row =>
+        ({ annotation_level: text(row.annotation_level), title: text(row.title), message: text(row.message) }))) ?? null };
+    },
   });
   /** A cloud create's branches or open PRs, only for exactly the requested repository as the connection's account. */
   const sourcesLookup = (request: ReadTarget, kind: CloudSourceRequest["kind"]): Lookup<CloudSourceBranch[] | CloudSourcePr[]> => ({
@@ -1128,6 +1152,22 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       if (after.headSha !== before.headSha || after.baseSha !== before.baseSha) throw failure.fallback();
       if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
       return { ...before, patch };
+    },
+    /** A failed check run's annotations, as the control plane's `gh.prCheckAnnotations` reads them: only while the PR is
+     * the pinned branch's own, read as the cloud connection's account. */
+    async annotations(value: unknown): Promise<{ reason: string | null }> {
+      const parsed = CloudPrCheckAnnotationsRequestSchema.safeParse(value);
+      if (!parsed.success) throw failure.fallback("invalid_request");
+      const started = epoch;
+      const resolved = await target(parsed.data);
+      if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
+      const before = await run(resolved.read, revisionLookup(resolved.read, parsed.data.prNumber), started);
+      const result = await run(resolved.read, annotationsLookup(parsed.data.checkRunId), started);
+      // As for a diff: the PR must still be the pinned branch's own, at the same revision, once the read is done.
+      const after = await run(resolved.read, revisionLookup(resolved.read, parsed.data.prNumber), started);
+      if (after.headSha !== before.headSha || after.baseSha !== before.baseSha) throw failure.fallback();
+      if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
+      return result;
     },
     /** The PR the control plane's lookup (`gh.prSync`) would find for this repository's branch, or null for none. */
     async discover(value: unknown): Promise<CloudPrFound | null> {

@@ -45,6 +45,13 @@ const EMPTY: readonly StoredBrowserNotice[] = [];
 let sequence = 0;
 const hosts = new Map<string, readonly StoredBrowserNotice[]>();
 const listeners = new Map<string, Set<() => void>>();
+/** Feedback time runs here rather than in its card: a card unmounts while its
+ * tab is hidden, and a timer kept by the card would start over when the tab
+ * shows again, bringing back feedback whose time already ran out. */
+const feedbackTimers = new Map<
+  string,
+  Map<string, { ms: number; timer: ReturnType<typeof setTimeout> }>
+>();
 
 export function browserNoticeTabHost(scope: string, tabId: string): string {
   return JSON.stringify(["tab", scope, tabId]);
@@ -61,13 +68,27 @@ function notify(host: string): void {
 function write(host: string, next: readonly StoredBrowserNotice[]): void {
   hosts.delete(host);
   if (next.length > 0) hosts.set(host, next);
+  pruneFeedbackTimers(host, next);
   while (hosts.size > MAX_HOSTS) {
     const oldest = hosts.keys().next().value as string | undefined;
     if (oldest === undefined) break;
     hosts.delete(oldest);
+    pruneFeedbackTimers(oldest, EMPTY);
     notify(oldest);
   }
   notify(host);
+}
+
+/** Stops the time of notices that left, or whose feedback time changed. */
+function pruneFeedbackTimers(host: string, notices: readonly StoredBrowserNotice[]): void {
+  const timers = feedbackTimers.get(host);
+  if (!timers) return;
+  for (const [id, entry] of timers) {
+    if (notices.some((notice) => notice.id === id && notice.autoDismissMs === entry.ms)) continue;
+    clearTimeout(entry.timer);
+    timers.delete(id);
+  }
+  if (timers.size === 0) feedbackTimers.delete(host);
 }
 
 /** What the person sees; handlers can change without a re-render. */
@@ -163,6 +184,35 @@ export function closeBrowserNotice(host: string, id: string): void {
   if (!notice) return;
   dismissBrowserNotice(host, id);
   notice.onClose?.();
+}
+
+/** Starts a shown feedback notice's time, unless it is already running: it
+ * keeps running while the card is off screen, then the notice closes. */
+export function startBrowserNoticeTimer(host: string, id: string): void {
+  const ms = latest(host, id)?.autoDismissMs;
+  if (!ms) return;
+  let timers = feedbackTimers.get(host);
+  if (timers?.get(id)?.ms === ms) return;
+  if (!timers) {
+    timers = new Map();
+    feedbackTimers.set(host, timers);
+  }
+  const timer = setTimeout(() => {
+    feedbackTimers.get(host)?.delete(id);
+    closeBrowserNotice(host, id);
+  }, ms);
+  timers.set(id, { ms, timer });
+}
+
+/** Holds a feedback notice while the person is on it; its next start gives
+ * it its whole time again. */
+export function holdBrowserNoticeTimer(host: string, id: string): void {
+  const timers = feedbackTimers.get(host);
+  const entry = timers?.get(id);
+  if (!timers || !entry) return;
+  clearTimeout(entry.timer);
+  timers.delete(id);
+  if (timers.size === 0) feedbackTimers.delete(host);
 }
 
 function subscribe(host: string, listener: () => void): () => void {
@@ -354,6 +404,10 @@ export function useBrowserNoticeStackInset(host: string): number {
 
 /** Tests only. */
 export function resetBrowserNoticesForTests(): void {
+  for (const timers of feedbackTimers.values()) {
+    for (const { timer } of timers.values()) clearTimeout(timer);
+  }
+  feedbackTimers.clear();
   hosts.clear();
   layouts.clear();
   insets.clear();

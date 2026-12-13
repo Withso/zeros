@@ -64,6 +64,7 @@ export interface PaletteCapabilities {
   localNative: boolean;
   workspace: boolean;
   codeWorkspace: boolean;
+  chatSteps: boolean;
   terminalAgent: boolean;
   browser: boolean;
   review: boolean;
@@ -88,6 +89,7 @@ export function paletteCapabilities(input: {
   /** A non-terminal chat is active; copying works in read-only history too. */
   activeChat: boolean;
   feedback: boolean;
+  chatSteps: boolean;
 }): PaletteCapabilities {
   const cloud = isCloudWorkspace(input.folder ?? undefined);
   const workspace =
@@ -106,6 +108,7 @@ export function paletteCapabilities(input: {
     localNative: (input.localOwner || localWorkShowsEverywhere()) && input.native,
     workspace,
     codeWorkspace,
+    chatSteps: input.onWorkspacePage && input.chatSteps,
     terminalAgent: codeWorkspace && input.terminalAgents,
     browser: workspace && !cloud,
     review: workspace && !!input.workspace?.prNumber,
@@ -132,6 +135,15 @@ const ACTIONS = [
     icon: "plus",
     when: "createWorkspace",
     keywords: ["new", "project", "agent"],
+  },
+  {
+    id: "create-workspace-from-source",
+    label: "Create workspace from branch…",
+    group: "Navigation",
+    icon: "plus",
+    shortcut: "⇧⌘N",
+    when: "createWorkspace",
+    keywords: ["new", "pull request", "pr", "existing"],
   },
   {
     id: "settings",
@@ -261,6 +273,15 @@ const ACTIONS = [
     group: "Workspace actions",
     icon: "folder",
     when: "revealFolder",
+  },
+  {
+    id: "toggle-all-steps",
+    label: "Open or fold all steps",
+    group: "View",
+    icon: "chat",
+    shortcut: "⌃O",
+    when: "chatSteps",
+    keywords: ["expand", "collapse", "work", "tool calls", "thinking"],
   },
   {
     id: "toggle-sidebar",

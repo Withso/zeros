@@ -145,6 +145,7 @@ export {
   DEFAULT_BRANCH_PREFIX,
   allocatedNameSuffix,
   branchDisplayName,
+  branchPrefixFor,
   deriveBranchNameFromPrompt,
   isValidBranchName,
   joinBranchPrefix,

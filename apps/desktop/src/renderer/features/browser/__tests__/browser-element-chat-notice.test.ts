@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { MessageSquare } from "lucide-react";
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useWorkspaceStore, type Action } from "../../../state/workspace-store";
@@ -10,6 +12,7 @@ import {
   showElementAddedToChat,
   showElementWithoutChat,
 } from "../browser-element-chat-notice";
+import { BrowserNoticeStack } from "../browser-notice-stack";
 import {
   BROWSER_FEEDBACK_MS,
   browserNoticeTabHost,
@@ -44,6 +47,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("element added to chat card", () => {
@@ -90,6 +94,45 @@ describe("element added to chat card", () => {
     expect(cards[0]!.id).not.toBe(first.id);
     // Other cards of the tab stay.
     expect(browserNotices(HOST).map((notice) => notice.id)).toContain("annotate:1");
+  });
+
+  it("does not show the card again after its 4 s ran out with the tab hidden", () => {
+    vi.useFakeTimers();
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const stack = (hidden: boolean) => React.createElement(BrowserNoticeStack, { host: HOST, hidden });
+    const shownIds = () =>
+      [...container.querySelectorAll("[data-browser-notice]")].map((card) =>
+        card.getAttribute("data-browser-notice"),
+      );
+    try {
+      act(() => root.render(stack(false)));
+      act(() => showElementAddedToChat(HOST, { chatId: "chat-1", elementName: "h2", dispatch }));
+      act(() => vi.advanceTimersByTime(1_000));
+      act(() => root.render(stack(true)));
+      act(() => vi.advanceTimersByTime(10_000));
+      act(() => root.render(stack(false)));
+      expect(shownIds()).toEqual([]);
+      expect(elementCards()).toHaveLength(0);
+      // A new ⌥click shows a fresh card for its full 4 s.
+      act(() => showElementAddedToChat(HOST, { chatId: "chat-1", elementName: "h2", dispatch }));
+      act(() => vi.advanceTimersByTime(BROWSER_FEEDBACK_MS - 1));
+      expect(shownIds()).toEqual([elementCards()[0]!.id]);
+      act(() => vi.advanceTimersByTime(1));
+      expect(elementCards()).toHaveLength(0);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
   });
 
   it("keeps each tab's card to its own tab", () => {

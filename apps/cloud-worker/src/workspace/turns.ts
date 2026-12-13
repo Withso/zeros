@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
 import { authoredPathsFromMessages, commitShasFromMessages } from "@zeros/protocol/turn-attribution";
 import { isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT, type TurnCommitLink } from "@zeros/protocol/turns";
 import { changesHistorySchema, turnHistoryCursorSchema } from "@zeros/protocol/changes-history";
@@ -139,6 +140,13 @@ export class TurnService {
         await git(["update-index", "--no-skip-worktree", "-z", "--stdin"], paths);
       }
       await git(["-c", "core.sparseCheckout=false", "add", "--sparse", "-A", "--", "."]);
+      // Untracked .context files are agents' working files: leave them out as an ignore rule would.
+      const captured = (await git(["ls-files", "-z", "--", `:(literal)${CONTEXT_FOLDER}`])).split("\0").filter(Boolean);
+      if (captured.length) {
+        const tracked = new Set((await this.git(repository, ["ls-files", "-z", "--", `:(literal)${CONTEXT_FOLDER}`])).split("\0"));
+        const untracked = captured.filter(path => !tracked.has(path));
+        if (untracked.length) await git(["update-index", "--force-remove", "-z", "--stdin"], `${untracked.join("\0")}\0`);
+      }
       const tree = (await git(["write-tree"])).trim();
       if (reference) await git(["update-ref", "--no-deref", reference, tree]);
       return tree;

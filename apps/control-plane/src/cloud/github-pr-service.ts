@@ -221,6 +221,9 @@ export class CloudGithubPrService {
       case "gh.prChecks":
         result = await api.checks(canonical, request.params.prNumber);
         break;
+      case "gh.prCheckAnnotations":
+        result = await api.checkAnnotations(canonical, request.params.prNumber, request.params.checkRunId);
+        break;
       case "gh.prCommits":
         result = await api.commits(canonical, request.params.prNumber);
         break;

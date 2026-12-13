@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import type { Options, Query, Settings, SDKUserMessage, PermissionResult, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
+import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
+import type { SessionToolInventoryEntry, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
 import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
@@ -22,6 +23,7 @@ import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
 import { unsupportedInputNotice } from "../shared/unsupported-input";
 import { CLOUD_INPUT_TIMEOUT_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
+import { mcpInventory, mcpRowIdentity } from "../../mcp/session-inventory";
 
 export const CLAUDE_VERSION = "0.3.341";
 interface NativeQuery extends AsyncIterable<unknown> {
@@ -30,6 +32,7 @@ interface NativeQuery extends AsyncIterable<unknown> {
   setPermissionMode?: Query["setPermissionMode"];
   getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
   supportedCommands?: () => Promise<unknown[]>;
+  mcpServerStatus?: Query["mcpServerStatus"];
 }
 /** The SDK's 1.3 MB entry and its dependencies load once, on first use. */
 let sdkQuery: Promise<NonNullable<ClaudeOptions["query"]>> | undefined;
@@ -61,9 +64,26 @@ interface Process {
   modeId: "plan" | "bypass"; planExitApproved?: boolean; abort: AbortController; questions: Map<string, { response: Promise<QuestionResponse>; tool: boolean }>;
   contextRead?: { revision: number; expired: boolean; timer?: ReturnType<typeof setTimeout> };
   skills?: Set<string>; commandRevision?: number;
+  /** The auto-compact window this query's flag layer holds; absent = none. */
+  autoCompactWindow?: number;
 }
 interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean }
 interface Receipt extends Deferred<SteerOutcome> { timer?: ReturnType<typeof setTimeout> }
+/** Local's edit family: the SDK suggests only a mode change for these, so the
+ * workspace choice saves one explicit allow rule per edit tool. Bash and other
+ * tools never get a synthesized tool-wide rule. */
+const EDIT_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"] as const;
+
+/** The rule "Allow for this workspace" saves, written to the checkout's
+ * `.claude/settings.local.json` in this VM only. */
+function claudeWorkspaceRules(name: string, suggestions: PermissionUpdate[] | undefined): { name: string; rules: PermissionUpdate[] } | undefined {
+  const scoped = (suggestions ?? []).filter(update => update.type === "addRules" && update.behavior === "allow")
+    .map(update => ({ ...update, destination: "localSettings" as const }));
+  if (scoped.length) return { name: "Allow for this workspace", rules: scoped };
+  if (!(EDIT_TOOLS as readonly string[]).includes(name)) return undefined;
+  return { name: "Allow all edits in this workspace",
+    rules: [{ type: "addRules", rules: EDIT_TOOLS.map(toolName => ({ toolName })), behavior: "allow", destination: "localSettings" }] };
+}
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 /** One persistent SDK query owns a conversation, including native background
@@ -80,6 +100,7 @@ export class ClaudeDriver implements Driver {
   private effort?: string;
   private fast = false;
   private outputStyle?: string;
+  private autoCompactWindow?: number;
   private pendingRestart = false;
   private configRevision = 0;
   private modeRevision = 0;
@@ -110,6 +131,7 @@ export class ClaudeDriver implements Driver {
     this.input = input; this.nativeSessionId = input.nativeSessionId && !fresh ? input.nativeSessionId : randomUUID();
     this.resumed = !!input.nativeSessionId && !fresh; this.model = input.model;
     this.effort = input.effort; this.fast = input.fast === true; this.outputStyle = input.outputStyle;
+    this.autoCompactWindow = input.autoCompactWindow;
     if (input.modeId !== undefined && input.modeId !== "plan" && input.modeId !== "bypass") throw new Error("Invalid Claude mode.");
     this.modeId = input.modeId ?? "bypass";
     this.mapper = new ClaudeStreamTranslator({ sessionId: input.sessionId, streamPartials: true,
@@ -195,6 +217,29 @@ export class ClaudeDriver implements Driver {
     return { settled: compaction.done.promise };
   }
 
+  /** The live query's MCP servers, as Local reads them. Without one, Claude
+   * starts them with the next message. */
+  async toolsInventory(): Promise<SessionToolsInventorySnapshot> {
+    this.ready();
+    const process = this.process;
+    if (!process?.query.mcpServerStatus) return mcpInventory([], "partial", "Claude reports its MCP servers after the next message starts.");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const servers = await Promise.race([process.query.mcpServerStatus(), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Tool status timed out.")), 5_000);
+      })]);
+      if (this.process !== process || this.disposed) throw new Error("Claude session changed.");
+      return mcpInventory(servers.filter(server => server.status !== "disabled").map((server): SessionToolInventoryEntry => ({
+        ...mcpRowIdentity(server.name),
+        // Upstream error text can carry private configuration; never show it.
+        ...(server.status === "connected" ? { status: "connected" } : server.status === "pending" ? { status: "connecting" }
+          : server.status === "needs-auth" ? { status: "needs-auth", detail: "This server needs sign-in." }
+          : { status: "error", detail: "Claude could not connect to this server." }),
+      })), "ready");
+    } catch { throw new Error("Could not read this chat's tool connections. Refresh to retry."); }
+    finally { clearTimeout(timer); }
+  }
+
   async steer(content: ContentBlock[]): Promise<SteerOutcome> {
     const process = this.process, turn = this.active;
     if (!process || !turn || this.stopping || this.disposed || this.steers.size >= 128) return "queued";
@@ -238,7 +283,7 @@ export class ClaudeDriver implements Driver {
     this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "current_mode_update", currentModeId: modeId } });
   }
 
-  async updateConfig(config: { model?: string; effort?: string; fast: boolean }): Promise<void> {
+  async updateConfig(config: { model?: string; effort?: string; fast: boolean; autoCompactWindow?: number }): Promise<void> {
     this.ready();
     if (config.model !== undefined && (!config.model.trim() || config.model.length > 200 || /\s/.test(config.model))) throw new Error("Invalid Claude model.");
     const process = this.process, revision = ++this.configRevision;
@@ -247,20 +292,24 @@ export class ClaudeDriver implements Driver {
     // The complete typed snapshot is authoritative even if a live control is
     // rejected or its query ends while the reply is in flight.
     if (config.model !== undefined) this.model = config.model;
-    this.effort = config.effort; this.fast = config.fast;
+    this.effort = config.effort; this.fast = config.fast; this.autoCompactWindow = config.autoCompactWindow;
     if (maxEffortToggled) this.pendingRestart = true;
     if (modelChanged) {
       try { if (process) await this.setQueryModel(process, config.model!); }
       catch { console.warn("[claude] Live model update failed; selection remains set for the next query."); }
     }
     if (!process || this.disposed || this.process !== process || this.configRevision !== revision || maxEffortToggled) return;
+    const windowChanged = config.autoCompactWindow !== process.autoCompactWindow;
     try {
       await process.query.applyFlagSettings({
         ...claudeSettings(config.effort, config.fast),
         // The native SDK shallow-merges settings. Omission cannot clear an
         // effort override, while explicit false revokes Fast and ultracode.
         ...(!config.effort?.trim() ? { effortLevel: null } : {}),
+        // Only a changed window is sent; null clears it so Claude's own rule applies.
+        ...(windowChanged ? { autoCompactWindow: config.autoCompactWindow ?? null } : {}),
       });
+      process.autoCompactWindow = config.autoCompactWindow;
     } catch { console.warn("[claude] Live settings update failed; selections remain set for the next query."); }
   }
 
@@ -316,7 +365,8 @@ export class ClaudeDriver implements Driver {
     const options: Options = {
       cwd: session.cwd, ...(model ? { model } : {}),
       ...(session.mcpServers ? { mcpServers: session.mcpServers } : {}),
-      settings: { ...claudeSettings(this.effort, this.fast), ...(this.outputStyle ? { outputStyle: this.outputStyle } : {}) },
+      settings: { ...claudeSettings(this.effort, this.fast), ...(this.outputStyle ? { outputStyle: this.outputStyle } : {}),
+        ...(this.autoCompactWindow !== undefined ? { autoCompactWindow: this.autoCompactWindow } : {}) },
       ...(this.effort?.trim() === "max" ? { effort: "max" as const } : {}),
       ...(this.resumed ? { resume: this.nativeSessionId } : { sessionId: this.nativeSessionId }),
       env: this.childEnvironment(session),
@@ -371,7 +421,8 @@ export class ClaudeDriver implements Driver {
       },
       pathToClaudeCodeExecutable: this.options.executable ?? pinnedExecutable(),
     };
-    process = { reviewModel, query: start({ prompt: input, options }), input, modeId: this.modeId, abort: new AbortController(), questions: new Map() };
+    process = { reviewModel, query: start({ prompt: input, options }), input, modeId: this.modeId, abort: new AbortController(), questions: new Map(),
+      ...(this.autoCompactWindow !== undefined ? { autoCompactWindow: this.autoCompactWindow } : {}) };
     this.mapper!.beginProcess(); this.process = process;
     void this.consume(process);
     return process;
@@ -416,15 +467,30 @@ export class ClaudeDriver implements Driver {
     }
     const session = this.input!, nativeId = options.toolUseID ?? randomUUID();
     const signal = AbortSignal.any([process.abort.signal, options.signal]);
-    const request = { sessionId: session.sessionId, nativeRequestId: nativeId, allowLocalPolicies: false,
-      ...(claudeRequiresExplicitApproval(options) ? { requiresExplicitApproval: true } : {}), ...claudeAutoUncheckedGate(options),
+    const native = claudeRequiresExplicitApproval(options), unchecked = claudeAutoUncheckedGate(options);
+    // Like Local: a plan exit and an explicit native gate stay once-only.
+    // Otherwise the chat choice is the renderer's chat policy, and the
+    // workspace choice saves Claude's scoped rule in this VM's local settings.
+    const broad = !native && !unchecked.requiresExplicitApproval && name !== "ExitPlanMode";
+    const workspace = broad ? claudeWorkspaceRules(name, options.suggestions) : undefined;
+    const request = { sessionId: session.sessionId, nativeRequestId: nativeId, ...(broad ? {} : { allowLocalPolicies: false }),
+      ...(native ? { requiresExplicitApproval: true } : {}), ...unchecked,
       toolCall: { toolCallId: this.mapper!.toolCallIdFor(nativeId) ?? nativeId, nativeToolCallId: nativeId, title: name,
         kind: name === "ExitPlanMode" ? "switch_mode" as const : "other" as const, rawInput: payload, status: "pending" as const },
       options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" as const },
+        ...(broad ? [{ optionId: "allow_always", name: "Allow for this chat", kind: "allow_always" as const }] : []),
+        ...(workspace ? [{ optionId: "allow_project", name: workspace.name, kind: "allow_always_project" as const }] : []),
         { optionId: "reject_once", name: "Deny", kind: "reject_once" as const }] };
     const response = await nativeInputResponse(session.onPermission ? () => session.onPermission!(cleanInteraction(request, session), signal) : undefined,
       signal, { outcome: { outcome: "cancelled" } } as import("@zeros/protocol/agent-events").RequestPermissionResponse);
-    if (response.outcome.outcome === "selected" && response.outcome.optionId === "allow_once") {
+    const optionId = response.outcome.outcome === "selected" ? response.outcome.optionId : undefined;
+    // A stale choice must not grant more than this request offered.
+    if (!request.options.some(option => option.optionId === optionId)) return { behavior: "deny", message: "User denied this tool call." };
+    if (optionId === "allow_project" && workspace) {
+      this.mapper!.noteProjectRuleTool(options.toolUseID);
+      return { behavior: "allow", updatedInput: payload, updatedPermissions: workspace.rules };
+    }
+    if (optionId === "allow_once" || optionId === "allow_always") {
       if (name === "ExitPlanMode") process.planExitApproved = true;
       return { behavior: "allow", updatedInput: payload };
     }

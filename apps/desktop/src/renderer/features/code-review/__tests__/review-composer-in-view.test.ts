@@ -104,3 +104,20 @@ describe("review comment box while typing", () => {
     expect(frames).toHaveLength(0);
   });
 });
+
+describe("review comment box Cancel", () => {
+  it.each(["button", "Escape"] as const)("drops the typed text on Cancel (%s)", (how) => {
+    const { store, textarea } = setup();
+    type(textarea, "Not this one");
+    expect(store.getSnapshot("new:a").body).toBe("Not this one");
+    if (how === "button") {
+      const cancel = [...document.querySelectorAll("button")].find((button) => button.textContent === "Cancel")!;
+      act(() => cancel.click());
+    } else {
+      act(() => {
+        textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+    }
+    expect(store.getSnapshot("new:a").body).toBe("");
+  });
+});

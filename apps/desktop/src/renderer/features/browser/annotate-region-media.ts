@@ -18,7 +18,9 @@ import {
 /** Drawings are red (A11), the seventh pick colour. The page overlay uses the
  * matching `annotate-7` token; the composited picture needs the value. */
 export const ANNOTATE_DRAW_COLOR_INDEX = 6;
-/** Every region one full note can hold keeps its picture. At most
+/** Regions kept with their pictures, across every note and tab: as many as
+ * one full note can hold, oldest out first, so a region of one note can lose
+ * its picture to regions added in others. At most
  * ANNOTATE_REGION_PICTURE_MAX each for the screenshot and for the picture
  * with drawings. */
 export const ANNOTATE_REGION_MEDIA_MAX = ANNOTATE_NOTE_ITEMS_MAX;

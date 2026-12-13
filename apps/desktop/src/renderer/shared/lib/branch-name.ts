@@ -19,6 +19,7 @@
 
 export {
   branchDisplayName,
+  branchPrefixFor,
   deriveBranchNameFromPrompt,
   DEFAULT_BRANCH_PREFIX,
   joinBranchPrefix,

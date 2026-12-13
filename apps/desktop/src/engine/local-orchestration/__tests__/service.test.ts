@@ -312,6 +312,17 @@ describe("Local CLI visibility", () => {
     expect(ws.link).toBe("zeros-dev://workspace/ws_a");
   });
 
+  it("gives a terminal folder the link `link current` returns there", async () => {
+    const current = ok<{ link: string }>(await call(parent, "link", { target: "current" }));
+    expect(service.workspaceLinkForFolder(path.join(WS_A, "src"))).toBe(current.link);
+    ports.managed = ports.managed.map((w) => (w.id === "ws_a" ? { ...w, number: 12 } : w));
+    await Promise.resolve();
+    expect(service.workspaceLinkForFolder(WS_A)).toBe("zeros-dev://local/w/12");
+    expect(service.workspaceLinkForFolder(OTHER_REPO)).toBe("zeros-dev://workspace/folder%3Aproj_other");
+    expect(service.workspaceLinkForFolder(WS_ORG)).toBeNull();
+    expect(service.workspaceLinkForFolder("/tmp/zeros-local-svc-unregistered")).toBeNull();
+  });
+
   it("links a numbered workspace as local/w/<n> and its chats by session", async () => {
     ports.managed = ports.managed.map((w) =>
       w.id === "ws_a" ? { ...w, number: 12, title: "Add canvas zoom" } : w.id === "ws_b" ? { ...w, number: 13 } : w,

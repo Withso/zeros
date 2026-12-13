@@ -417,6 +417,13 @@ export class LocalOrchestrationService {
       : formatLocalLink(this.ports.linkScheme(), "workspace", workspaceId);
   }
 
+  /** The link `zeros local link current` gives a chat in `folder`, for its
+   * terminals and scripts; null outside a Local workspace. */
+  workspaceLinkForFolder(folder: string): string | null {
+    const owner = this.linkOwnerIndex()?.ownerOfFolder(folder) ?? null;
+    return owner && owner !== "foreign" ? this.workspaceLink(owner.id, owner) : null;
+  }
+
   private lastTurn(chatId: string): LocalTurnSummary | null {
     const turn = listTurnsForChat(chatId).at(-1);
     return turn

@@ -1635,6 +1635,18 @@ export async function bridgeGhPrChecks(
   })) as PrChecksResult;
 }
 
+export async function bridgeGhPrCheckAnnotations(
+  bridge: RuntimeClient,
+  args: { workspaceId: string; checkRunId: number },
+): Promise<unknown> {
+  return workspaceOp(
+    bridge,
+    "gh.prCheckAnnotations",
+    { workspaceId: args.workspaceId, checkRunId: args.checkRunId },
+    NETWORK_GIT_TIMEOUT_MS,
+  );
+}
+
 export async function bridgeGhPrRerunFailed(
   bridge: RuntimeClient,
   args: { workspaceId: string; prNumber: number; headSha: string },

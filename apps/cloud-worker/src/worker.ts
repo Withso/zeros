@@ -1,6 +1,8 @@
 import { sessionToolQuerySchema, legacySessionToolInventory, SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
 import { filterRunActionsForPlatform, parseRunActions } from "@zeros/protocol/run-actions";
 import { CLOUD_AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
+import { formatCloudWorkspaceLink } from "@zeros/protocol/cloud-workspace-link";
+import type { LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { writeWorkspaceInstructions } from "./workspace/instructions";
@@ -88,6 +90,8 @@ interface WorkerOptions {
   /** Context renewal cadence override (tests); 10 s otherwise. */
   contextRenewMs?: number;
   workspaceId?: string;
+  /** The paired desktop's link scheme from the boot settings, for ZEROS_WORKSPACE_URL. */
+  linkScheme?: LocalLinkScheme;
   runtimeResume?: { instanceId: string; handoffId?: string; ready?(): void };
   runtimePermit?: RuntimePermit;
   runtimeClock?: () => number;
@@ -304,7 +308,8 @@ export class CloudWorker {
       const transport = this.options.transport;
       const created = new McpGateway({ workspaceRoot, admit: async () => this.runtimeGate.admit(),
         ...(transport.mcpAuthorization ? { authorization: (id: string, force?: boolean, signal?: AbortSignal) => transport.mcpAuthorization!(id, force, signal, contextId) } : {}),
-        onFailure: (executionId, failure) => agents.mcpFailure(executionId, failure) });
+        onFailure: (executionId, failure) => agents.mcpFailure(executionId, failure),
+        onConnection: (executionId, serverId, outcome) => agents.mcpConnection(executionId, serverId, outcome) });
       gateway = created.configure(context.servers, contextId).then(() => created, async error => { await created.dispose(); throw error; });
       this.contextMcp.set(contextId, gateway);
       this.contexts.onEnd(contextId, () => {
@@ -1001,7 +1006,8 @@ export class CloudWorker {
       if (this.disposed || this.stopping) return false;
       const application = new ApplicationEnvironment(config.environment && { variables: config.environment.variables, files: config.environment.files });
       application.protect([config.api?.token, config.workspace.devFixture?.capability]);
-      const workspaceApi = new WorkspaceApiEnvironment(scope.workspace.id);
+      const workspaceApi = new WorkspaceApiEnvironment(scope.workspace.id,
+        this.options.linkScheme && formatCloudWorkspaceLink(this.options.linkScheme, { organizationId: scope.workspace.organizationId, workspaceId: scope.workspace.id }));
       workspaceApi.configure(config.api);
       const restoreMarker = join(this.options.directory, "restored-from-checkpoint");
       const restored = await access(restoreMarker).then(() => true, (error: NodeJS.ErrnoException) => {
@@ -1060,7 +1066,8 @@ export class CloudWorker {
       await writeWorkspaceInstructions(scope).catch(() => this.options.log?.("[repositories] workspace instructions could not be written"));
       if (this.disposed || this.stopping) { await Promise.allSettled([...repositories.values()].map(entry => entry.dispose())); return false; }
       mcp = new McpGateway({ workspaceRoot: rootScope.root, authorization: this.options.transport.mcpAuthorization?.bind(this.options.transport), admit: async () => this.runtimeGate.admit(),
-        onFailure: (executionId, failure) => agents?.mcpFailure(executionId, failure) });
+        onFailure: (executionId, failure) => agents?.mcpFailure(executionId, failure),
+        onConnection: (executionId, serverId, outcome) => agents?.mcpConnection(executionId, serverId, outcome) });
       await measureStartup("worker_services_mcp", () => mcp!.configure(config.mcpServers ?? [], config.loginRevision), timing);
       if (this.disposed || this.stopping) return false;
       const currentGitEnvironment = () => this.workspaceGitEnvironment(config.workspace.repository);

@@ -123,11 +123,37 @@ function checkRunReason(
 ): string | undefined {
   if (!EXPLAINED_CONCLUSIONS.has(conclusion ?? "")) return undefined;
   const title = plainText(output?.title), summary = plainText(output?.summary);
-  const reason = [title, summary === title ? "" : summary].filter(Boolean).join("\n");
+  return bounded([title, summary === title ? "" : summary].filter(Boolean).join("\n"));
+}
+
+function bounded(reason: string): string | undefined {
   if (!reason) return undefined;
   if (reason.length <= CHECK_REASON_MAX_LENGTH) return reason;
   const cut = reason.slice(0, CHECK_REASON_MAX_LENGTH - 1).replace(/[\uD800-\uDBFF]$/, ""), space = cut.lastIndexOf(" ");
   return `${(space > CHECK_REASON_MAX_LENGTH - 60 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/** How many annotations one read asks GitHub for: its first page. */
+const CHECK_ANNOTATIONS_PAGE = 50;
+const ANNOTATION_LEVELS = ["failure", "warning", "notice"];
+
+/** Why a check run failed, from its annotations (where GitHub Actions puts a job's failure): failures first, then
+ * warnings and notices, each message once as plain text on its own line; undefined when none has text. */
+function checkRunAnnotationsReason(
+  annotations: ReadonlyArray<{
+    annotation_level?: string | null | undefined; title?: string | null | undefined; message?: string | null | undefined;
+  }>,
+): string | undefined {
+  const rank = (level: string | null | undefined) => {
+    const index = ANNOTATION_LEVELS.indexOf(level ?? "");
+    return index < 0 ? ANNOTATION_LEVELS.length : index;
+  };
+  const lines = new Set<string>();
+  for (const annotation of [...annotations].sort((a, b) => rank(a.annotation_level) - rank(b.annotation_level))) {
+    const line = plainText(annotation.message) || plainText(annotation.title);
+    if (line) lines.add(line);
+  }
+  return bounded([...lines].join("\n"));
 }
 
 function projection(p: Pull) {
@@ -799,12 +825,27 @@ export class CloudGithubApi {
     return { rerun };
   }
 
+  /** A failed check run's first page of annotations as one plain-text reason, read only while the PR is the workspace
+   * branch's own. */
+  async checkAnnotations(target: CloudGithubPrTarget, number: number, checkRunId: number) {
+    if (!Number.isSafeInteger(checkRunId) || checkRunId <= 0)
+      throw new HttpError(422, "invalid_input", "Invalid check run.");
+    const { repo } = await this.readPull(target, number);
+    const text = z.string().max(65_536).nullable().optional().catch(null);
+    const rows = await this.http.json(
+      `${repoPath(repo)}/check-runs/${checkRunId}/annotations?per_page=${CHECK_ANNOTATIONS_PAGE}`,
+      z.array(z.object({ annotation_level: text, title: text, message: text })).max(100),
+    );
+    return { reason: checkRunAnnotationsReason(rows) ?? null };
+  }
+
   async checks(target: CloudGithubPrTarget, number: number) {
     const { repo, pull } = await this.readPull(target, number),
       path = repoPath(repo),
       sha = pull.head.sha;
     const requiredNames = this.requiredCheckNames(path, pull.base.ref).catch(() => null);
     const check = z.object({
+      id: z.number().int().positive().safe().optional().catch(undefined),
       name: z.string().max(512),
       status: z.string().max(64),
       conclusion: z.string().max(64).nullable(),
@@ -851,6 +892,7 @@ export class CloudGithubApi {
     );
     const checks: {
       name: string;
+      checkRunId?: number;
       status: string;
       conclusion: string | null;
       detailsUrl: string | null;
@@ -863,6 +905,7 @@ export class CloudGithubApi {
       const reason = checkRunReason(row.conclusion, row.output);
       return {
         name: row.name,
+        ...(row.id !== undefined ? { checkRunId: row.id } : {}),
         status: row.status,
         conclusion: row.conclusion,
         detailsUrl: row.details_url ?? row.html_url ?? null,

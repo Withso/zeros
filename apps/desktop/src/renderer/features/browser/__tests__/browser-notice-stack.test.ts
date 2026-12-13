@@ -202,6 +202,64 @@ describe("BrowserNoticeStack", () => {
     expect(cards(view)).toContain("broken");
   });
 
+  it("does not bring back feedback whose time ran out while its tab was hidden", () => {
+    vi.useFakeTimers();
+    const onClose = vi.fn();
+    showBrowserNotice(TAB, notice("saved", { tone: "ok", autoDismissMs: 4_000, onClose }));
+    showBrowserNotice(TAB, notice("broken", { tone: "error" }));
+    const view = mount(h(BrowserNoticeStack, { host: TAB }));
+    act(() => vi.advanceTimersByTime(1_000));
+    act(() => root!.render(h(BrowserNoticeStack, { host: TAB, hidden: true })));
+    act(() => vi.advanceTimersByTime(10_000));
+    act(() => root!.render(h(BrowserNoticeStack, { host: TAB })));
+    expect(cards(view)).toEqual(["broken"]);
+    expect(browserNotices(TAB).map((entry) => entry.id)).toEqual(["broken"]);
+    // Its owner hears it left, as when the card times out in view.
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the rest of a feedback card's time when its tab comes back sooner", () => {
+    vi.useFakeTimers();
+    showBrowserNotice(TAB, notice("saved", { tone: "ok", autoDismissMs: 4_000 }));
+    const view = mount(h(BrowserNoticeStack, { host: TAB }));
+    act(() => vi.advanceTimersByTime(1_000));
+    act(() => root!.render(h(BrowserNoticeStack, { host: TAB, hidden: true })));
+    act(() => vi.advanceTimersByTime(1_000));
+    act(() => root!.render(h(BrowserNoticeStack, { host: TAB })));
+    act(() => vi.advanceTimersByTime(1_999));
+    expect(cards(view)).toEqual(["saved"]);
+    act(() => vi.advanceTimersByTime(1));
+    expect(cards(view)).toEqual([]);
+  });
+
+  it("lets a held feedback card leave once its tab is hidden", () => {
+    vi.useFakeTimers();
+    showBrowserNotice(TAB, notice("saved", { tone: "ok", autoDismissMs: 4_000 }));
+    const view = mount(h(BrowserNoticeStack, { host: TAB }));
+    const close = view.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')!;
+    act(() => close.focus());
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(cards(view)).toEqual(["saved"]);
+    act(() => root!.render(h(BrowserNoticeStack, { host: TAB, hidden: true })));
+    act(() => vi.advanceTimersByTime(4_000));
+    act(() => root!.render(h(BrowserNoticeStack, { host: TAB })));
+    expect(cards(view)).toEqual([]);
+  });
+
+  it("starts a waiting feedback card's time only once it shows", () => {
+    vi.useFakeTimers();
+    showBrowserNotice(TAB, notice("queued", { tone: "ok", autoDismissMs: 4_000 }));
+    for (const id of ["a", "b", "c"]) showBrowserNotice(TAB, notice(id, { tone: "error" }));
+    const view = mount(h(BrowserNoticeStack, { host: TAB }));
+    act(() => vi.advanceTimersByTime(10_000));
+    act(() => closeBrowserNotice(TAB, "c"));
+    expect(cards(view)).toContain("queued");
+    act(() => vi.advanceTimersByTime(3_999));
+    expect(cards(view)).toContain("queued");
+    act(() => vi.advanceTimersByTime(1));
+    expect(cards(view)).not.toContain("queued");
+  });
+
   it("hides with its tab and holds no room while hidden", () => {
     showBrowserNotice(TAB, notice("a"));
     let layout: ReturnType<typeof useBrowserNoticeLayout> | null = null;

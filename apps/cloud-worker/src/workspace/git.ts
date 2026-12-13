@@ -181,7 +181,7 @@ export class GitService {
     return null;
   }
 
-  private async status(params: Record<string, unknown> = {}) {
+  private async status(params: Record<string, unknown> = {}, { keepContext = false } = {}) {
     const paths = params.paths === undefined ? [] : this.literal(this.paths(params.paths, 256));
     const [raw, conflictState, tracking, shallow, trackedUrl] = await Promise.all([
       this.git(["status", "--porcelain=v1", "-z", "-uall", ...(paths.length ? ["--", ...paths] : [])], { readOnly: true }),
@@ -197,7 +197,7 @@ export class GitService {
     const firstPush = destination?.branch && destination.repository?.toLowerCase() === repository.toLowerCase()
       ? { branch: destination.branch, committed: Boolean(await this.probe(["ls-tree", "--name-only", "HEAD"])) }
       : null;
-    return { ...(this.options.archiveOnMerge?.() ? { archiveOnMerge: true } : {}), ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
+    return { ...(this.options.archiveOnMerge?.() ? { archiveOnMerge: true } : {}), ...bucketPorcelain(raw, { keepContext }), conflictState, ...tracking, shallow: shallow === "true",
       ...(firstPushProbeNeeded === undefined ? {} : { firstPushProbeNeeded }),
       ...(destination === undefined ? {} : { firstPush, firstPushRequired: destination?.empty === true, firstPushProbeUnavailable: destination === null }) };
   }
@@ -568,7 +568,7 @@ export class GitService {
         if (op === "git.stage") await this.git(["add", "-A", "--", ...literal]);
         else if (op === "git.unstage") await this.git(await this.head() ? ["reset", "HEAD", "--", ...literal] : ["rm", "--cached", "--ignore-unmatch", "--", ...literal]);
         else {
-          const status = await this.status({ paths, includeTracking: false }), untracked = new Set(status.untracked);
+          const status = await this.status({ paths, includeTracking: false }, { keepContext: true }), untracked = new Set(status.untracked);
           const tracked = paths.filter(path => !untracked.has(path));
           if (tracked.length) await this.git(["restore", "--worktree", "--", ...this.literal(tracked)]);
           if (untracked.size) await this.git(["clean", "-f", "--", ...this.literal([...untracked])]);

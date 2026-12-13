@@ -132,6 +132,42 @@ describe("cloud v2 create", () => {
       repository: { owner: "Example", name: "Fixture" }, sourceBranch: "fix/gone" })).rejects.toThrow("does not exist");
     expect(refused).toHaveBeenCalledTimes(1);
   });
+  it("sends the creator's branch prefix, empty for none", async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ workspace: workspace("main") }, { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+    await createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-prefix", repository: { owner: "Example", name: "Fixture" },
+      sourceBranch: "main", branchPrefix: "jordan" });
+    expect(body(fetch)).toEqual({ organizationId, repository: "Example/Fixture", sourceBranch: "main", branchPrefix: "jordan" });
+    await createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-none", repository: { owner: "Example", name: "Fixture" }, branchPrefix: null });
+    expect(body(fetch, 1)).toEqual({ organizationId, repository: "Example/Fixture", branchPrefix: "" });
+  });
+  it("asks a control plane that predates branchPrefix without it, then without sourceBranch", async () => {
+    const older = Response.json.bind(Response, { error: { code: "invalid_request", message: "Invalid cloud workspace request" } }, { status: 400 });
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => fetch.mock.calls.length === 1 ? older()
+      : Response.json({ workspace: workspace("main") }, { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+    await createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-prefix", repository: { owner: "Example", name: "Fixture" },
+      sourceBranch: "main", branchPrefix: "jordan" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(body(fetch, 1)).toEqual({ organizationId, repository: "Example/Fixture", sourceBranch: "main" });
+    expect((fetch.mock.calls[1]![1] as RequestInit).headers).toMatchObject({ "idempotency-key": "create-prefix:unprefixed" });
+    // A control plane that predates both.
+    const oldest = vi.fn(async (_url: string, _init?: RequestInit) => oldest.mock.calls.length < 3 ? older()
+      : Response.json({ workspace: workspace("main") }, { status: 201 }));
+    vi.stubGlobal("fetch", oldest);
+    await createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-oldest", repository: { owner: "Example", name: "Fixture" },
+      sourceBranch: "main", branchPrefix: "jordan" });
+    expect(oldest).toHaveBeenCalledTimes(3);
+    expect(body(oldest, 2)).toEqual({ organizationId, repository: "Example/Fixture", baseBranch: "main" });
+    expect((oldest.mock.calls[2]![1] as RequestInit).headers).toMatchObject({ "idempotency-key": "create-oldest:unprefixed:previous" });
+    // Any other refusal is the answer.
+    const refused = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ error: { code: "repository_branch_not_found", message: "Branch main does not exist" } }, { status: 404 }));
+    vi.stubGlobal("fetch", refused);
+    await expect(createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-gone", repository: { owner: "Example", name: "Fixture" },
+      branchPrefix: "jordan" })).rejects.toThrow("does not exist");
+    expect(refused).toHaveBeenCalledTimes(1);
+  });
   it("omits the base branch so the server applies the Cloud Computer's branch", async () => {
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ workspace: workspace("trunk") }, { status: 201 }));
     vi.stubGlobal("fetch", fetch);

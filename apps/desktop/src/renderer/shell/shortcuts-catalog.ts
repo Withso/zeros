@@ -49,6 +49,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["search", "commands", "workspaces", "chats", "files", "actions", "settings"],
       },
       {
+        id: "search-files",
+        label: "Search files",
+        keys: ["⌘P"],
+        keywords: ["open", "find", "go to file", "quick open", "palette"],
+      },
+      {
         id: "show-shortcuts",
         label: "Show all shortcuts",
         keys: ["⌥⌘/"],
@@ -112,6 +118,24 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Open Browser",
         keys: ["⇧⌘B"],
         keywords: ["web", "url", "site", "internet", "right panel"],
+      },
+      {
+        id: "focus-terminal",
+        label: "Focus terminal, or back to composer",
+        keys: ["⌃`"],
+        keywords: ["terminal", "shell", "panel", "composer", "jump"],
+      },
+      {
+        id: "toggle-terminal-panel",
+        label: "Toggle terminal panel",
+        keys: ["⌘J"],
+        keywords: ["terminal", "shell", "bottom", "panel", "collapse", "expand"],
+      },
+      {
+        id: "terminal-tab-by-number",
+        label: "Go to terminal panel tab 1–9",
+        keys: ["⇧⌘1–9"],
+        keywords: ["terminal", "shell", "setup", "run", "switch", "tab", "number"],
       },
       {
         id: "toggle-theme",
@@ -227,6 +251,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["model", "fast", "speed"],
       },
       {
+        id: "cycle-permission-mode",
+        label: "Cycle the agent's mode (in composer)",
+        keys: ["⇧Tab"],
+        keywords: ["permission", "plan", "mode", "approval", "bypass"],
+      },
+      {
         id: "composer-line-boundary",
         label: "Move caret to start or end of line",
         keys: ["⌘←", "⌘→"],
@@ -249,6 +279,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Scroll agent panel to bottom",
         keys: ["⇧⌘↓"],
         keywords: ["chat", "conversation", "end", "latest", "down"],
+      },
+      {
+        id: "toggle-all-steps",
+        label: "Open or fold all steps",
+        keys: ["⌃O"],
+        keywords: ["expand", "collapse", "work", "tool calls", "thinking"],
       },
       {
         id: "send-message",
@@ -293,10 +329,28 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["new", "page", "composer", "tab"],
       },
       {
+        id: "create-workspace-from-source",
+        label: "Create a workspace from a branch or PR",
+        keys: ["⇧⌘N"],
+        keywords: ["new", "pull request", "existing", "tab"],
+      },
+      {
         id: "close-tab",
         label: "Close tab",
         keys: ["⌘W"],
         keywords: ["workspace", "tab"],
+      },
+      {
+        id: "close-terminal",
+        label: "Close terminal (in a terminal)",
+        keys: ["⌘W"],
+        keywords: ["terminal", "shell", "tab"],
+      },
+      {
+        id: "new-terminal",
+        label: "New terminal (in a terminal)",
+        keys: ["⌘T"],
+        keywords: ["terminal", "shell", "tab"],
       },
       {
         id: "workspace-by-number",

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CHECK_REASON_MAX_LENGTH, checkRunReason } from "../../../../shared/check-run-reason";
+import { CHECK_REASON_MAX_LENGTH, checkRunAnnotationsReason, checkRunReason } from "../../../../shared/check-run-reason";
 
 describe("check run reason", () => {
   it.each(["failure", "cancelled", "timed_out", "startup_failure"])("explains a %s run", (conclusion) => {
@@ -75,10 +75,48 @@ describe("check run reason", () => {
   it("matches the control plane's copy, which cloud workspaces read through", () => {
     const body = (path: string) => {
       const text = readFileSync(resolve(__dirname, path), "utf8").replace(/^export /gm, "");
-      const start = text.indexOf("/** Conclusions whose"), end = text.indexOf("\n}\n", text.indexOf("function checkRunReason("));
+      const start = text.indexOf("/** Conclusions whose"), end = text.indexOf("\n}\n", text.indexOf("function checkRunAnnotationsReason("));
       expect(start).toBeGreaterThanOrEqual(0);
       return text.slice(start, end);
     };
     expect(body("../../../../../control-plane/src/cloud/github-api.ts")).toBe(body("../../../../shared/check-run-reason.ts"));
+  });
+
+  describe("from annotations", () => {
+    it("puts failures first, then warnings and notices, one per line", () => {
+      expect(checkRunAnnotationsReason([
+        { annotation_level: "notice", title: null, message: "Cache restored" },
+        { annotation_level: "warning", title: null, message: "Node 16 is deprecated" },
+        { annotation_level: "failure", title: null, message: "Process completed with exit code 1." },
+      ])).toBe("Process completed with exit code 1.\nNode 16 is deprecated\nCache restored");
+    });
+
+    it("keeps GitHub's order within a level and drops repeats after cleaning", () => {
+      expect(checkRunAnnotationsReason([
+        { annotation_level: "failure", title: null, message: "**Tests** failed" },
+        { annotation_level: "failure", title: null, message: "Process completed with exit code 1." },
+        { annotation_level: "failure", title: null, message: "Tests failed" },
+        { annotation_level: "warning", title: null, message: "Process completed with exit code 1." },
+      ])).toBe("Tests failed\nProcess completed with exit code 1.");
+    });
+
+    it("cleans Markdown and HTML and falls back to the title", () => {
+      expect(checkRunAnnotationsReason([
+        { annotation_level: "failure", title: "Billing", message: " " },
+        { annotation_level: "failure", title: "ignored", message: "See <a href=\"https://example.test\">settings</a> &amp; retry" },
+      ])).toBe("Billing\nSee settings & retry");
+    });
+
+    it("gives nothing for no text", () => {
+      expect(checkRunAnnotationsReason([])).toBeUndefined();
+      expect(checkRunAnnotationsReason([{ annotation_level: "failure", title: null, message: "<!-- x -->" }])).toBeUndefined();
+    });
+
+    it("bounds many messages at the reason limit", () => {
+      const reason = checkRunAnnotationsReason(Array.from({ length: 20 }, (_, index) =>
+        ({ annotation_level: "failure", title: null, message: `${index} ${"word ".repeat(20)}` })))!;
+      expect(reason.length).toBeLessThanOrEqual(CHECK_REASON_MAX_LENGTH);
+      expect(reason.endsWith("…")).toBe(true);
+    });
   });
 });
