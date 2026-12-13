@@ -15,6 +15,7 @@ import { RemoteHostController, type OpenCarrier } from "../controller";
 import { controllerProfile, loadControllerDeviceKey, type ControllerProfile, type DeviceKeySealing } from "../controller-identity";
 import { PairedHostStore } from "../paired-hosts";
 import { readSshHostPin, type SshCarrierEvidence, type SshHostPin } from "../ssh-carrier";
+import { testHostKey } from "./ssh-keys";
 
 /** AES-GCM under a key held in memory: a stand-in for the Keychain. One instance is one Mac's keychain. */
 export function fixtureSealing(options: { available?: boolean } = {}): DeviceKeySealing & { available(): Promise<boolean>; setAvailable(value: boolean): void; seals: number } {
@@ -46,7 +47,7 @@ export function fixtureSealing(options: { available?: boolean } = {}): DeviceKey
   return sealing;
 }
 
-export const SSH_PIN: SshHostPin = { algorithm: "ssh-ed25519", key: "AAAAC3NzaC1lZDI1NTE5AAAAIGq9QfJcI0yRk0Tqv1xYz3lmyQbH8C9p7bZ0QfY0aB1c" };
+export const SSH_PIN: SshHostPin = testHostKey();
 export const SSH = { user: "owner", host: "studio.local", port: 22, identityFile: "/Users/owner/.ssh/zeros_controller_ed25519.pub" };
 
 /** Drops the next frame written while armed: a send that never reaches the host. */

@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { testHostKey } from "./ssh-keys";
 import type { RemoteEventCursor } from "@zeros/protocol/remote-host";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
 import {
@@ -85,7 +86,7 @@ describe("the controller client: pairing and admission", () => {
     const c = await testController(socketCarrier(() => h.socketPath));
     const outcome = await c.controller.pair({
       ssh: { user: "owner", host: "studio.local", port: 22, identityFile: "/Users/owner/.ssh/id.pub" },
-      sshPin: { algorithm: "ssh-ed25519", key: "AAAAC3NzaC1lZDI1NTE5AAAAIGq9QfJcI0yRk0Tqv1xYz3lmyQbH8C9p7bZ0QfY0aB1c" },
+      sshPin: testHostKey(),
       controllerName: "Studio Mac",
       confirmCode: async () => false,
     });
@@ -269,7 +270,7 @@ describe("the controller client: states that need the owner", () => {
     const host = await pairWithHarness(h, c, { web: FULL });
     // The pin file is replaced behind the controller's back.
     fs.rmSync(`${c.profile.pins}/${host.ssh.hostKeyAlias}.pin`);
-    recordSshHostPin(c.profile.pins, host.ssh.hostKeyAlias, { algorithm: "ssh-ed25519", key: "AAAAC3NzaC1lZDI1NTE5AAAAIBBBB" });
+    recordSshHostPin(c.profile.pins, host.ssh.hostKeyAlias, testHostKey());
     const signatures = c.signer.signatures;
     expect(await c.controller.connect(HOST)).toEqual({ ok: false, reading: { state: "verify-ssh-key", cause: "ssh-host-key-pin-mismatch" } });
     expect(c.signer.signatures).toBe(signatures);

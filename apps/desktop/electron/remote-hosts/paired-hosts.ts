@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { RemoteDeviceKeySchema, RemoteGrantSummarySchema } from "@zeros/protocol/remote-pairing";
 import { readPrivateFile, syncDirectory, writeNewPrivateFile } from "./controller-identity";
-import { SSH_PIN_ALGORITHMS } from "./ssh-carrier";
+import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "./ssh-carrier";
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), "Use the lowercase form of this id");
 const time = z.number().int().nonnegative().safe();
@@ -30,7 +30,8 @@ export const PairedHostSchema = z.object({
     identityFile: z.string().min(1).max(4096).refine(value => path.isAbsolute(value) && !/[\0\n\r"'\\]/.test(value)),
   }).strict(),
   /** The SSH host key pin the owner confirmed; the pin file must hold exactly this key. */
-  sshPin: z.object({ algorithm: z.enum(SSH_PIN_ALGORITHMS), key: z.string().min(1).max(16 * 1024).regex(/^[A-Za-z0-9+/]+={0,2}$/) }).strict(),
+  sshPin: z.object({ algorithm: z.enum(SSH_PIN_ALGORITHMS), key: z.string() }).strict()
+    .refine(pin => sshHostKeyValid(pin.algorithm, pin.key), "not a complete SSH public key of its type"),
   /** What the host last confirmed in a signed approval or welcome. */
   grant: RemoteGrantSummarySchema,
   pairedAt: time,
