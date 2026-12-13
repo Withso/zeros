@@ -29,10 +29,10 @@ function relayCarrier(profile: string): { open: OpenCarrier; argvOf: () => strin
   const target: SshCarrierTarget = {
     user: "owner", host: "studio.local", port: 22,
     identityFile: path.join(controller, "controller_ed25519.pub"),
-    knownHostsFile: path.join(controller, "known_hosts"),
+    pinDirectory: path.join(controller, "pins"),
     hostKeyAlias: "zeros-host-journey",
   };
-  recordSshHostPin(target.knownHostsFile, target.hostKeyAlias, { algorithm: "ssh-ed25519", key: "AAAAC3NzaC1lZDI1NTE5AAAAIGq9QfJcI0yRk0Tqv1xYz3lmyQbH8C9p7bZ0QfY0aB1c" });
+  recordSshHostPin(target.pinDirectory, target.hostKeyAlias, { algorithm: "ssh-ed25519", key: "AAAAC3NzaC1lZDI1NTE5AAAAIGq9QfJcI0yRk0Tqv1xYz3lmyQbH8C9p7bZ0QfY0aB1c" });
   const open: OpenCarrier = () => {
     const opened = openSshCarrier(target, { sshPath: relay.path, agentSocket: null });
     if (!opened.ok) return { evidence: opened.evidence };
@@ -60,7 +60,7 @@ describe("a full fixture journey through the SSH carrier (fake-ssh relay)", () =
     if ("evidence" in attempt) throw new Error(attempt.evidence.kind);
     const evidence = await attempt.connection.ended;
     expect(evidence).toEqual({ kind: "host-not-running" });
-    expect(remoteHostStateOf(evidence)).toEqual({ state: "host-not-running" });
+    expect(remoteHostStateOf(evidence, { paired: true })).toEqual({ state: "host-not-running" });
 
     // Restarted, the same paired key is admitted again.
     const restarted = await startServedHost(host.profile);

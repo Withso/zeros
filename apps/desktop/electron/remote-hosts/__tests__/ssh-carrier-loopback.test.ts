@@ -1,14 +1,19 @@
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { cleanUpHostProcesses, provisioned, tempDir } from "../../../src/engine/host/__tests__/host-process-fixtures";
 import { Client } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { remoteHostStateOf } from "../connection-state";
-import { openSshCarrier, recordSshHostPin, type SshCarrierTarget } from "../ssh-carrier";
+import { openSshCarrier, recordSshHostPin, sshCarrierArgs, sshConfigPath, type SshCarrierTarget } from "../ssh-carrier";
 import { loopbackSshdAvailability, startLoopbackSshd, type LoopbackSshd } from "./loopback-sshd";
-import { runCarrierJourney, startServedHost, type OpenCarrier } from "./journey";
+import { admitThrough, runCarrierJourney, startServedHost, type OpenCarrier } from "./journey";
 
 const availability = loopbackSshdAvailability();
+/** Set by the designated Linux CI lane: there, a run that can't reach real OpenSSH fails instead of skipping. */
+const REQUIRED = process.env.ZEROS_REQUIRE_LOOPBACK_SSHD === "1";
+const REAL_SCENARIOS = 4;
+let ran = 0;
 const FLAG = "ZEROS_HOST_DEVICE_ADMISSION";
 const saved = process.env[FLAG];
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -18,35 +23,51 @@ afterEach(async () => {
   if (saved === undefined) delete process.env[FLAG];
   else process.env[FLAG] = saved;
 });
+afterAll(() => {
+  if (REQUIRED && ran !== REAL_SCENARIOS) throw new Error(`only ${ran} of ${REAL_SCENARIOS} real OpenSSH scenarios ran`);
+});
 
 describe("loopback sshd fixture availability", () => {
-  it("reports whether real OpenSSH can run here, and never installs it", () => {
+  it("reports whether real OpenSSH can run here, and fails where the run requires it", () => {
     // Surfaced in the run's output so a skipped suite is never mistaken for a pass.
     console.info(availability.available ? "loopback sshd: available" : `loopback sshd: skipped, ${availability.reason}`);
+    if (REQUIRED) expect(availability).toEqual({ available: true });
     expect(typeof availability.available).toBe("boolean");
   });
 });
 
 describe.skipIf(!availability.available)("the SSH carrier through a real loopback sshd (Linux fixture)", () => {
+  /**
+   * The controller's files live where a macOS profile keeps them: under a
+   * folder with a space, here with a `%` and a `#` too, which OpenSSH would
+   * otherwise split, expand or cut.
+   */
+  function controllerFolder(): string {
+    const dir = path.join(tempDir("zsc-"), "Application Support", "Zeros %h #1");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  }
+
   async function setup(pinned: "right" | "wrong" | "none" = "right", identity: "controller" | "stranger" = "controller") {
     process.env[FLAG] = "1";
     const host = provisioned();
     const sshd: LoopbackSshd = await startLoopbackSshd(tempDir("zsl-"), host.profile);
     cleanups.push(sshd.stop);
-    const controller = tempDir("zsc-");
+    const controller = controllerFolder();
+    const identityFile = path.join(controller, "controller ed25519.pub");
+    fs.copyFileSync(identity === "controller" ? sshd.identityFile : sshd.strangerIdentityFile, identityFile);
     const target: SshCarrierTarget = {
-      user: sshd.user, host: "127.0.0.1", port: sshd.port,
-      identityFile: identity === "controller" ? sshd.identityFile : sshd.strangerIdentityFile,
-      knownHostsFile: path.join(controller, "known_hosts"), hostKeyAlias: "zeros-loopback",
+      user: sshd.user, host: "127.0.0.1", port: sshd.port, identityFile,
+      pinDirectory: path.join(controller, "ssh pins"), hostKeyAlias: "zeros-loopback",
     };
-    if (pinned === "right") recordSshHostPin(target.knownHostsFile, target.hostKeyAlias, sshd.hostKey);
-    if (pinned === "wrong") recordSshHostPin(target.knownHostsFile, target.hostKeyAlias, { algorithm: "ssh-ed25519", key: "AAAAC3NzaC1lZDI1NTE5AAAAIGq9QfJcI0yRk0Tqv1xYz3lmyQbH8C9p7bZ0QfY0aB1c" });
+    if (pinned === "right") expect(recordSshHostPin(target.pinDirectory, target.hostKeyAlias, sshd.hostKey)).toBe("recorded");
+    if (pinned === "wrong") recordSshHostPin(target.pinDirectory, target.hostKeyAlias, { algorithm: "ssh-ed25519", key: "AAAAC3NzaC1lZDI1NTE5AAAAIGq9QfJcI0yRk0Tqv1xYz3lmyQbH8C9p7bZ0QfY0aB1c" });
     const open: OpenCarrier = () => {
-      const opened = openSshCarrier(target, { sshPath: sshd.ssh, agentSocket: sshd.agentSocket });
+      const opened = openSshCarrier(target, { sshPath: sshd.ssh, agentSocket: sshd.agentSocket, sessionDirectory: controller });
       if (!opened.ok) return { evidence: opened.evidence };
       return { client: Client.over(opened.connection.stream), connection: opened.connection };
     };
-    return { host, sshd, target, open };
+    return { host, sshd, target, open, controller };
   }
 
   const endedWith = async (open: OpenCarrier) => {
@@ -55,35 +76,73 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
     return attempt.connection.ended;
   };
 
-  it("runs the full fixture journey through real OpenSSH and the forced command", async () => {
+  it("runs the full fixture journey through real OpenSSH and the forced command, then through a host restart and re-admission", async () => {
     const s = await setup();
     const served = await startServedHost(s.host.profile);
     cleanups.push(served.end);
-    await runCarrierJourney(s.open, s.host);
+    const journey = await runCarrierJourney(s.open, s.host);
     await served.end();
     expect(await endedWith(s.open)).toEqual({ kind: "host-not-running" });
-  }, 180_000);
+    // Restarted, the same paired device key is admitted again through real OpenSSH.
+    const restarted = await startServedHost(s.host.profile);
+    cleanups.push(restarted.end);
+    const back = await admitThrough(s.open, journey.key, journey.controllerId, journey.pin);
+    expect(back.principal.controllerId).toBe(journey.controllerId);
+    back.session.connection.close();
+    expect(await back.session.connection.ended).toMatchObject({ kind: "ended" });
+    // Each run's private known_hosts is gone once ssh exits.
+    expect(fs.readdirSync(s.controller).filter(name => name.startsWith("zeros-ssh-"))).toEqual([]);
+    ran += 1;
+  }, 240_000);
 
-  it("tells a changed host key, a missing pin, a refused key and a closed port apart", async () => {
-    expect(remoteHostStateOf(await endedWith((await setup("wrong")).open))).toEqual({ state: "ssh-key-changed" });
+  it("tells a changed host key, a missing pin, a refused key and a stopped server apart", async () => {
+    const paired = { paired: true };
+    expect(remoteHostStateOf(await endedWith((await setup("wrong")).open), paired)).toEqual({ state: "ssh-key-changed" });
     expect(await endedWith((await setup("none")).open)).toEqual({ kind: "ssh-host-key-unpinned" });
-    expect(remoteHostStateOf(await endedWith((await setup("right", "stranger")).open))).toEqual({ state: "ssh-access-denied" });
+    expect(remoteHostStateOf(await endedWith((await setup("right", "stranger")).open), paired)).toEqual({ state: "ssh-access-denied" });
     const closed = await setup();
+    // stop() resolves only once sshd exited and its port accepts nothing.
     await closed.sshd.stop();
-    await new Promise(resolve => setTimeout(resolve, 100));
-    expect(remoteHostStateOf(await endedWith(closed.open))).toMatchObject({ state: "unreachable" });
+    expect(remoteHostStateOf(await endedWith(closed.open), paired)).toMatchObject({ state: "unreachable" });
+    ran += 1;
   }, 180_000);
 
   it("runs only the forced command, whatever the client asks", async () => {
     const s = await setup();
+    const known = path.join(s.controller, "known hosts");
+    fs.writeFileSync(known, `${s.target.hostKeyAlias} ${s.sshd.hostKey.algorithm} ${s.sshd.hostKey.key}\n`, { mode: 0o600, flag: "wx" });
     // The system client, asked for a shell command, still gets only the helper (here: host not running).
     const run = spawnSync(s.sshd.ssh, [
-      "-F", "none", "-o", "BatchMode=yes", "-o", `IdentityFile=${s.target.identityFile}`, "-o", "IdentitiesOnly=yes",
-      "-o", `UserKnownHostsFile=${s.target.knownHostsFile}`, "-o", `HostKeyAlias=${s.target.hostKeyAlias}`, "-o", "StrictHostKeyChecking=yes",
+      "-F", "none", "-o", "BatchMode=yes", "-o", `IdentityFile=${sshConfigPath(s.target.identityFile)}`, "-o", "IdentitiesOnly=yes",
+      "-o", `UserKnownHostsFile=${sshConfigPath(known)}`, "-o", `HostKeyAlias=${s.target.hostKeyAlias}`, "-o", "StrictHostKeyChecking=yes",
       "-p", String(s.sshd.port), "-l", s.sshd.user, "127.0.0.1", "echo", "not-the-helper",
     ], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", SSH_AUTH_SOCK: s.sshd.agentSocket }, timeout: 30_000 });
     expect(run.stdout).not.toContain("not-the-helper");
     expect(run.status).toBe(3);
     expect(run.stderr).toContain("zeros-attach: host not running");
+    ran += 1;
+  }, 120_000);
+
+  it("gives the real client the carrier's exact argument vector, which it reads as one identity file and one known_hosts file", async () => {
+    const s = await setup();
+    const known = path.join(s.controller, "known hosts");
+    // `ssh -G` prints the configuration the real client resolved from these exact arguments, and connects to nothing.
+    const run = spawnSync(s.sshd.ssh, ["-G", ...sshCarrierArgs(s.target, s.sshd.hostKey, known)], {
+      encoding: "utf8", env: { PATH: "/usr/bin:/bin" }, timeout: 30_000,
+    });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    const lines = run.stdout.split("\n");
+    // Expanded or not, each is exactly the one path given: never split at the space, cut at `#` or expanded from `%h`.
+    const one = (key: string, file: string) => {
+      const found = lines.filter(line => line.startsWith(`${key} `));
+      expect(found, key).toHaveLength(1);
+      expect([`${key} ${file}`, `${key} ${file.replace(/%/g, "%%")}`], key).toContain(found[0]);
+    };
+    one("userknownhostsfile", known);
+    one("identityfile", s.target.identityFile);
+    expect(lines).toContain("hostkeyalias zeros-loopback");
+    expect(lines).toContain("globalknownhostsfile /dev/null");
+    ran += 1;
   }, 120_000);
 });

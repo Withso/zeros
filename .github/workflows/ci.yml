@@ -488,6 +488,12 @@ jobs:
           VITEST_PART: ${{ matrix.part }}
         run: bash scripts/ci/with-userns.sh pnpm test:git --shard="${VITEST_PART}/4"
 
+      - name: Real OpenSSH loopback carrier (remote hosts)
+        # Provisions a disposable loopback sshd and runs the SSH carrier's real
+        # OpenSSH scenarios, failing (never skipping) when they can't run.
+        if: matrix.part == 1
+        run: bash scripts/ci/remote-ssh-loopback.sh
+
       - name: Code + Design authoring contracts
         # Keep transactional Design API, Local native authoring, lifecycle
         # and coding-agent capability contracts. Cloud API authoring is policy,

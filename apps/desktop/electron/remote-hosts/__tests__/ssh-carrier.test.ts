@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,10 +6,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { HOST_ATTACH_NOT_RUNNING_LINE } from "../../../src/engine/host/attach-contract";
 import { remoteHostStateBlocksExecution, remoteHostStateOf, type RemoteHostConnectionState, type RemoteHostEvidence } from "../connection-state";
 import {
-  classifySshExit, openSshCarrier, readSshHostPin, recordSshHostPin, sshCarrierArgs, SshCarrierError,
+  classifySshExit, openSshCarrier, readSshHostPin, recordSshHostPin, sshCarrierArgs, SshCarrierError, sshConfigPath,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
 } from "../ssh-carrier";
-import { replayingSsh } from "./fake-ssh";
+import { REPO_ROOT, replayingSsh } from "./fake-ssh";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -28,7 +28,7 @@ function target(dir: string, change: Partial<SshCarrierTarget> = {}): SshCarrier
   return {
     user: "owner", host: "studio.local", port: 22,
     identityFile: path.join(dir, "controller_ed25519.pub"),
-    knownHostsFile: path.join(dir, "known_hosts"),
+    pinDirectory: path.join(dir, "pins"),
     hostKeyAlias: "zeros-host-1", ...change,
   };
 }
@@ -74,13 +74,14 @@ describe("SSH carrier argument vector", () => {
   it("uses no personal configuration, one identity, strict pinned checking, and no sharing, forwarding or local command", () => {
     const dir = tempDir();
     const t = target(dir);
-    const args = sshCarrierArgs(t, PIN);
+    const known = path.join(dir, "session", "known_hosts");
+    const args = sshCarrierArgs(t, PIN, known);
     expect(args.slice(0, 6)).toEqual(["-F", "none", "-T", "-a", "-x", "-k"]);
     expect(args.slice(-6)).toEqual(["-p", "22", "-l", "owner", "--", "studio.local"]);
     const options = Object.fromEntries(args.flatMap((arg, index) => args[index - 1] === "-o" ? [arg.split(/=(.*)/s).slice(0, 2)] : []));
     expect(options).toMatchObject({
-      IdentityFile: t.identityFile, IdentitiesOnly: "yes", BatchMode: "yes", StrictHostKeyChecking: "yes",
-      UserKnownHostsFile: t.knownHostsFile, GlobalKnownHostsFile: "/dev/null", HostKeyAlias: ALIAS, HostKeyAlgorithms: "ssh-ed25519",
+      IdentityFile: `"${t.identityFile}"`, IdentitiesOnly: "yes", BatchMode: "yes", StrictHostKeyChecking: "yes",
+      UserKnownHostsFile: `"${known}"`, GlobalKnownHostsFile: "/dev/null", HostKeyAlias: ALIAS, HostKeyAlgorithms: "ssh-ed25519",
       UpdateHostKeys: "no", CheckHostIP: "no", ControlMaster: "no", ControlPath: "none", ClearAllForwardings: "yes",
       ForwardAgent: "no", ForwardX11: "no", PermitLocalCommand: "no", ProxyCommand: "none", ProxyJump: "none",
       RequestTTY: "no", EscapeChar: "none", PasswordAuthentication: "no", KbdInteractiveAuthentication: "no",
@@ -94,29 +95,93 @@ describe("SSH carrier argument vector", () => {
 
   it("refuses a destination that could be read as an option or a second command", () => {
     const dir = tempDir();
+    const known = path.join(dir, "known_hosts");
     for (const change of [
       { host: "-oProxyCommand=sh" }, { host: "studio local" }, { user: "-l" }, { user: "a b" }, { port: 0 }, { port: 70_000 },
-      { hostKeyAlias: "-x" }, { identityFile: "relative.pub" }, { knownHostsFile: "/tmp/a\nb" },
-    ]) expect(() => sshCarrierArgs(target(dir, change as Partial<SshCarrierTarget>), PIN)).toThrow(SshCarrierError);
+      { hostKeyAlias: "-x" }, { hostKeyAlias: "Zeros-Host" }, { identityFile: "relative.pub" }, { pinDirectory: "/tmp/a\nb" },
+      { identityFile: '/tmp/a"b.pub' }, { identityFile: "/tmp/a\\b.pub" }, { identityFile: "/tmp/a'b.pub" },
+    ]) expect(() => sshCarrierArgs(target(dir, change as Partial<SshCarrierTarget>), PIN, known), JSON.stringify(change)).toThrow(SshCarrierError);
+    expect(() => sshCarrierArgs(target(dir), PIN, '/tmp/"known')).toThrow(SshCarrierError);
+  });
+
+  it("quotes each path as one OpenSSH value and doubles every %, so macOS profile paths reach ssh whole", () => {
+    expect(sshConfigPath("/Users/me/Library/Application Support/Zeros/controller.pub")).toBe('"/Users/me/Library/Application Support/Zeros/controller.pub"');
+    expect(sshConfigPath("/Users/me/Zeros %h #1/known_hosts")).toBe('"/Users/me/Zeros %%h #1/known_hosts"');
+    const dir = tempDir();
+    const args = sshCarrierArgs(target(dir, { identityFile: "/Users/me/Library/Application Support/Zeros/id.pub" }), PIN, "/Users/me/Library/Application Support/Zeros/s/known_hosts");
+    expect(args).toContain('IdentityFile="/Users/me/Library/Application Support/Zeros/id.pub"');
+    expect(args).toContain('UserKnownHostsFile="/Users/me/Library/Application Support/Zeros/s/known_hosts"');
   });
 });
 
-describe("SSH host pins in Zeros' known_hosts", () => {
+describe("SSH host pins: one file per host, recorded once", () => {
+  const pinFile = (dir: string, alias = ALIAS) => path.join(dir, "pins", `${alias}.pin`);
+
   it("records a confirmed pin once and never replaces it with another", () => {
     const dir = tempDir();
-    const file = path.join(dir, "known_hosts");
-    expect(readSshHostPin(file, ALIAS)).toBeNull();
-    expect(recordSshHostPin(file, ALIAS, PIN)).toBe(true);
-    expect(recordSshHostPin(file, ALIAS, PIN)).toBe(true);
-    expect(recordSshHostPin(file, ALIAS, OTHER_PIN)).toBe(false);
-    expect(recordSshHostPin(file, "zeros-host-2", OTHER_PIN)).toBe(true);
-    expect(readSshHostPin(file, ALIAS)).toEqual(PIN);
-    expect(readSshHostPin(file, "zeros-host-2")).toEqual(OTHER_PIN);
-    expect(fs.readFileSync(file, "utf8")).toBe(`${ALIAS} ssh-ed25519 ${PIN.key}\nzeros-host-2 ssh-ed25519 ${OTHER_PIN.key}\n`);
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    const pins = path.join(dir, "pins");
+    expect(readSshHostPin(pins, ALIAS)).toEqual({ kind: "none" });
+    expect(recordSshHostPin(pins, ALIAS, PIN)).toBe("recorded");
+    expect(recordSshHostPin(pins, ALIAS, PIN)).toBe("already-recorded");
+    expect(recordSshHostPin(pins, ALIAS, OTHER_PIN)).toBe("conflict");
+    expect(recordSshHostPin(pins, "zeros-host-2", OTHER_PIN)).toBe("recorded");
+    expect(readSshHostPin(pins, ALIAS)).toEqual({ kind: "pinned", pin: PIN });
+    expect(readSshHostPin(pins, "zeros-host-2")).toEqual({ kind: "pinned", pin: OTHER_PIN });
+    expect(fs.readFileSync(pinFile(dir), "utf8")).toBe(`${ALIAS} ssh-ed25519 ${PIN.key}\n`);
+    expect(fs.statSync(pinFile(dir)).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(pins).mode & 0o777).toBe(0o700);
+    // No temporary file is left behind.
+    expect(fs.readdirSync(pins).sort()).toEqual([`${ALIAS}.pin`, "zeros-host-2.pin"]);
   });
 
-  it("refuses a known_hosts that is a link, a FIFO, writable by others or has a second name, without blocking", () => {
+  it("refuses conflicting, ambiguous or malformed pin records, runs nothing for them, and never re-pins over them", async () => {
+    const records: Array<[string, string]> = [
+      ["two keys for the host", `${ALIAS} ssh-ed25519 ${PIN.key}\n${ALIAS} ssh-ed25519 ${OTHER_PIN.key}\n`],
+      ["the same key twice", `${ALIAS} ssh-ed25519 ${PIN.key}\n${ALIAS} ssh-ed25519 ${PIN.key}\n`],
+      ["another host's name", `zeros-host-2 ssh-ed25519 ${PIN.key}\n`],
+      ["a wildcard name", `* ssh-ed25519 ${PIN.key}\n`],
+      ["a marker line", `@cert-authority ${ALIAS} ssh-ed25519 ${PIN.key}\n`],
+      ["a key type the carrier never accepts", `${ALIAS} ssh-rsa ${PIN.key}\n`],
+      ["a comment after the key", `${ALIAS} ssh-ed25519 ${PIN.key} note\n`],
+      ["a partial write", `${ALIAS} ssh-ed25519 ${PIN.key.slice(0, 20)}`],
+      ["an empty file", ""],
+    ];
+    for (const [name, text] of records) {
+      const dir = tempDir();
+      fs.mkdirSync(path.join(dir, "pins"), { mode: 0o700 });
+      fs.writeFileSync(pinFile(dir), text, { mode: 0o600, flag: "wx" });
+      expect(readSshHostPin(path.join(dir, "pins"), ALIAS), name).toEqual({ kind: "unverifiable" });
+      expect(recordSshHostPin(path.join(dir, "pins"), ALIAS, PIN), name).toBe("conflict");
+      expect(fs.readFileSync(pinFile(dir), "utf8"), name).toBe(text);
+      const fake = replayingSsh(dir, "", 0);
+      expect(openSshCarrier(target(dir), { sshPath: fake.path }), name).toEqual({ ok: false, evidence: { kind: "ssh-host-key-pin-unverifiable" } });
+      expect(fake.argv(), name).toBeNull();
+    }
+  });
+
+  it("records exactly one of many concurrent registrations for a host, from separate processes", async () => {
+    const dir = tempDir();
+    const pins = path.join(dir, "pins");
+    const keys = Array.from({ length: 6 }, (_, index) => `AAAAC3NzaC1lZDI1NTE5AAAAI${String(index).repeat(43)}`.slice(0, 68));
+    const child = path.join(__dirname, "fixtures", "record-pin-child.ts");
+    const start = Date.now() + 1_500;
+    const results = await Promise.all(keys.map(key => new Promise<string>((resolve, reject) => {
+      const run = spawn(process.execPath, ["--import", "tsx", child, pins, ALIAS, key, String(start)], { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      let err = "";
+      run.stdout.on("data", chunk => (out += chunk));
+      run.stderr.on("data", chunk => (err += chunk));
+      run.once("error", reject);
+      run.once("close", code => (code === 0 ? resolve(out.trim()) : reject(new Error(err))));
+    })));
+    expect(results.filter(result => result === "recorded")).toHaveLength(1);
+    expect(results.filter(result => result === "conflict")).toHaveLength(keys.length - 1);
+    const winner = keys[results.indexOf("recorded")]!;
+    expect(readSshHostPin(pins, ALIAS)).toEqual({ kind: "pinned", pin: { algorithm: "ssh-ed25519", key: winner } });
+    expect(fs.readdirSync(pins)).toEqual([`${ALIAS}.pin`]);
+  }, 60_000);
+
+  it("refuses a pin that is a link, a FIFO, open to others or has a second name, and a pin folder that is a link, without blocking", () => {
     const cases: Array<(file: string, dir: string) => void> = [
       (file, dir) => {
         fs.writeFileSync(path.join(dir, "real"), `${ALIAS} ssh-ed25519 ${PIN.key}\n`, { mode: 0o600, flag: "wx" });
@@ -125,7 +190,7 @@ describe("SSH host pins in Zeros' known_hosts", () => {
       file => execFileSync("mkfifo", ["-m", "600", file]),
       file => {
         fs.writeFileSync(file, `${ALIAS} ssh-ed25519 ${PIN.key}\n`, { mode: 0o600, flag: "wx" });
-        fs.chmodSync(file, 0o666);
+        fs.chmodSync(file, 0o644);
       },
       (file, dir) => {
         fs.writeFileSync(file, `${ALIAS} ssh-ed25519 ${PIN.key}\n`, { mode: 0o600, flag: "wx" });
@@ -134,11 +199,46 @@ describe("SSH host pins in Zeros' known_hosts", () => {
     ];
     for (const plant of cases) {
       const dir = tempDir();
-      const file = path.join(dir, "known_hosts");
-      plant(file, dir);
-      expect(() => readSshHostPin(file, ALIAS)).toThrow(SshCarrierError);
-      expect(() => recordSshHostPin(file, ALIAS, PIN)).toThrow(SshCarrierError);
+      fs.mkdirSync(path.join(dir, "pins"), { mode: 0o700 });
+      plant(pinFile(dir), dir);
+      expect(readSshHostPin(path.join(dir, "pins"), ALIAS)).toEqual({ kind: "unverifiable" });
+      expect(recordSshHostPin(path.join(dir, "pins"), ALIAS, PIN)).toBe("conflict");
     }
+    const dir = tempDir();
+    fs.mkdirSync(path.join(dir, "elsewhere"), { mode: 0o700 });
+    fs.symlinkSync(path.join(dir, "elsewhere"), path.join(dir, "pins"));
+    expect(readSshHostPin(path.join(dir, "pins"), ALIAS)).toEqual({ kind: "unverifiable" });
+    expect(() => recordSshHostPin(path.join(dir, "pins"), ALIAS, PIN)).toThrow(SshCarrierError);
+  });
+
+  it("gives ssh a known_hosts holding only the selected pin, unaffected by a pin store replaced after selection", async () => {
+    const dir = tempDir();
+    const t = target(dir);
+    recordSshHostPin(t.pinDirectory, ALIAS, PIN);
+    // A fake ssh that saves the known_hosts file it was given.
+    const copy = path.join(dir, "seen_known_hosts");
+    const fake = path.join(dir, "ssh");
+    const script = [
+      "#!/bin/sh",
+      "for arg in \"$@\"; do",
+      "  case \"$arg\" in UserKnownHostsFile=*) f=$(printf '%s' \"$arg\" | sed -e 's/^UserKnownHostsFile=\"//' -e 's/\"$//');; esac",
+      "done",
+      `cat "$f" > '${copy}'`,
+      `ls -ld "$(dirname "$f")" | cut -c1-10 > '${copy}.mode'`,
+      "exit 0",
+    ];
+    fs.writeFileSync(fake, `${script.join("\n")}\n`, { mode: 0o700, flag: "wx" });
+    const opened = openSshCarrier(t, { sshPath: fake, sessionDirectory: dir });
+    if (!opened.ok) throw new Error(opened.evidence.kind);
+    // Replaced between selection and the client reading its file.
+    fs.rmSync(path.join(t.pinDirectory, `${ALIAS}.pin`));
+    fs.writeFileSync(path.join(t.pinDirectory, `${ALIAS}.pin`), `${ALIAS} ssh-ed25519 ${OTHER_PIN.key}\n`, { mode: 0o600, flag: "wx" });
+    expect(await opened.connection.ended).toEqual({ kind: "ended", code: 0, signal: null });
+    expect(opened.connection.pin).toEqual(PIN);
+    expect(fs.readFileSync(copy, "utf8")).toBe(`${ALIAS} ssh-ed25519 ${PIN.key}\n`);
+    expect(fs.readFileSync(`${copy}.mode`, "utf8").trim()).toBe("drwx------");
+    // The run's private folder is removed once ssh exits.
+    expect(fs.readdirSync(dir).filter(name => name.startsWith("zeros-ssh-"))).toEqual([]);
   });
 });
 
@@ -155,11 +255,14 @@ describe("SSH carrier evidence", () => {
         const dir = tempDir();
         const fake = replayingSsh(dir, stderr, code);
         const t = target(dir);
-        recordSshHostPin(t.knownHostsFile, ALIAS, PIN);
-        const opened = openSshCarrier(t, { sshPath: fake.path, agentSocket: "/tmp/agent.sock" });
+        recordSshHostPin(t.pinDirectory, ALIAS, PIN);
+        const opened = openSshCarrier(t, { sshPath: fake.path, agentSocket: "/tmp/agent.sock", sessionDirectory: dir });
         if (!opened.ok) throw new Error(name);
         expect(await opened.connection.ended, name).toEqual(evidence);
-        expect(fake.argv(), name).toEqual(sshCarrierArgs(t, PIN));
+        const argv = fake.argv()!;
+        const known = argv.find(arg => arg.startsWith("UserKnownHostsFile="))!.replace(/^UserKnownHostsFile="(.*)"$/, "$1");
+        expect(path.dirname(path.dirname(known)), name).toBe(dir);
+        expect(argv, name).toEqual(sshCarrierArgs(t, PIN, known));
         const env = Object.fromEntries(fake.env()!.map(line => line.split(/=(.*)/s).slice(0, 2)));
         expect(env, name).toMatchObject({ PATH: "/usr/bin:/bin", LC_ALL: "C", SSH_AUTH_SOCK: "/tmp/agent.sock" });
         expect(Object.keys(env).filter(key => !["PATH", "LC_ALL", "SSH_AUTH_SOCK", "PWD", "SHLVL", "_", "OLDPWD"].includes(key)), name).toEqual([]);
@@ -174,10 +277,10 @@ describe("SSH carrier evidence", () => {
     const fake = replayingSsh(dir, CHANGED, 255);
     const t = target(dir);
     expect(openSshCarrier(t, { sshPath: fake.path })).toEqual({ ok: false, evidence: { kind: "ssh-host-key-unpinned" } });
-    recordSshHostPin(t.knownHostsFile, "zeros-host-2", PIN);
+    recordSshHostPin(t.pinDirectory, "zeros-host-2", PIN);
     expect(openSshCarrier(t, { sshPath: fake.path })).toEqual({ ok: false, evidence: { kind: "ssh-host-key-unpinned" } });
     expect(fake.argv()).toBeNull();
-    recordSshHostPin(t.knownHostsFile, ALIAS, PIN);
+    recordSshHostPin(t.pinDirectory, ALIAS, PIN);
     const opened = openSshCarrier(t, { sshPath: fake.path });
     if (!opened.ok) throw new Error("not opened");
     expect(await opened.connection.ended).toEqual({ kind: "ssh-host-key-changed" });
@@ -186,27 +289,49 @@ describe("SSH carrier evidence", () => {
 });
 
 describe("remote host connection state", () => {
-  it("maps each state from its own evidence and never infers rotation, denial or revocation", () => {
+  it("maps each state from its own evidence and never infers rotation, denial, revocation or a pin", () => {
+    const paired = { paired: true };
     const expected: Array<[RemoteHostEvidence, RemoteHostConnectionState]> = [
       [{ kind: "ssh-host-key-changed" }, "ssh-key-changed"],
       [{ kind: "device-key-changed" }, "device-key-changed"],
       [{ kind: "host-not-running" }, "host-not-running"],
-      [{ kind: "access-ended", verified: true, reason: "revoked" }, "access-revoked"],
       [{ kind: "ssh-auth-denied" }, "ssh-access-denied"],
-      [{ kind: "ssh-host-key-unpinned" }, "unreachable"],
-      [{ kind: "ssh-host-key-unknown" }, "unreachable"],
+      [{ kind: "access-ended", verified: true, reason: "revoked" }, "access-revoked"],
+      [{ kind: "access-ended", verified: true, reason: "expired" }, "access-expired"],
+      [{ kind: "access-ended", verified: true, reason: "grant-changed" }, "permissions-changed"],
+      [{ kind: "ssh-host-key-unpinned" }, "verify-ssh-key"],
+      [{ kind: "ssh-host-key-unknown" }, "verify-ssh-key"],
+      [{ kind: "ssh-host-key-pin-unverifiable" }, "verify-ssh-key"],
       [{ kind: "ssh-host-key-unverified" }, "unreachable"],
       [{ kind: "ssh-unreachable", cause: "unknown" }, "unreachable"],
       [{ kind: "ssh-unreachable", cause: "refused" }, "unreachable"],
       [{ kind: "ended", code: 0, signal: null }, "unreachable"],
     ];
-    for (const [evidence, state] of expected) expect(remoteHostStateOf(evidence).state, JSON.stringify(evidence)).toBe(state);
-    // A missing pin and a changed pin read differently.
-    expect(remoteHostStateOf({ kind: "ssh-host-key-unpinned" })).toEqual({ state: "unreachable", cause: "ssh-host-key-not-pinned" });
-    expect(remoteHostStateOf({ kind: "ssh-host-key-unverified" })).toEqual({ state: "unreachable", cause: "ssh-host-key-unverified" });
+    for (const [evidence, state] of expected) expect(remoteHostStateOf(evidence, paired).state, JSON.stringify(evidence)).toBe(state);
+    // A host never paired has nothing to verify: it is not set up, whatever SSH reported about a missing key.
+    for (const kind of ["ssh-host-key-unpinned", "ssh-host-key-unknown", "ssh-host-key-pin-unverifiable"] as const)
+      expect(remoteHostStateOf({ kind }, { paired: false }).state, kind).toBe("not-set-up");
+    // Connection failures read the same before and after pairing.
+    expect(remoteHostStateOf({ kind: "ssh-host-key-changed" }, { paired: false }).state).toBe("ssh-key-changed");
+    expect(remoteHostStateOf({ kind: "ssh-host-key-unverified" }, paired)).toEqual({ state: "unreachable", cause: "ssh-host-key-unverified" });
     // Every bare exit 255 is Unreachable.
-    expect(remoteHostStateOf(classifySshExit(255, null, "")).state).toBe("unreachable");
-    expect(["ssh-key-changed", "device-key-changed", "access-revoked"].every(state => remoteHostStateBlocksExecution(state as RemoteHostConnectionState))).toBe(true);
-    expect(["unreachable", "host-not-running", "ssh-access-denied"].some(state => remoteHostStateBlocksExecution(state as RemoteHostConnectionState))).toBe(false);
+    expect(remoteHostStateOf(classifySshExit(255, null, ""), paired).state).toBe("unreachable");
+    const owner: RemoteHostConnectionState[] = ["not-set-up", "verify-ssh-key", "ssh-key-changed", "device-key-changed", "access-revoked", "access-expired", "permissions-changed"];
+    expect(owner.every(state => remoteHostStateBlocksExecution(state))).toBe(true);
+    expect((["unreachable", "host-not-running", "ssh-access-denied"] as const).some(state => remoteHostStateBlocksExecution(state))).toBe(false);
+  });
+
+  it("never records a pin while reading a missing one as Verify SSH key again", async () => {
+    const dir = tempDir();
+    const t = target(dir);
+    const fake = replayingSsh(dir, "", 0);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const opened = openSshCarrier(t, { sshPath: fake.path });
+      expect(opened).toEqual({ ok: false, evidence: { kind: "ssh-host-key-unpinned" } });
+      if (!opened.ok) expect(remoteHostStateOf(opened.evidence, { paired: true }).state).toBe("verify-ssh-key");
+    }
+    expect(readSshHostPin(t.pinDirectory, ALIAS)).toEqual({ kind: "none" });
+    expect(fs.existsSync(t.pinDirectory)).toBe(false);
+    expect(fake.argv()).toBeNull();
   });
 });

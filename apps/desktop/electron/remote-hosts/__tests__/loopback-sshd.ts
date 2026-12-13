@@ -2,8 +2,9 @@
 // fixture evidence, never a substitute for the native macOS checkpoint). It
 // runs as the test's own user with disposable keys, a temporary HOME, no PAM,
 // and one authorized key restricted to the attach helper as its forced
-// command. Nothing is installed: when OpenSSH isn't on the machine the tests
-// that need it are skipped, with the reason.
+// command. Nothing is installed here: when OpenSSH isn't on the machine the
+// tests that need it are skipped with the reason, unless the run requires
+// them (ZEROS_REQUIRE_LOOPBACK_SSHD=1, the designated CI lane), when it fails.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
@@ -46,6 +47,7 @@ export interface LoopbackSshd {
   strangerIdentityFile: string;
   agentSocket: string;
   ssh: string;
+  /** Ends sshd (with its sessions) and the agent, awaited and bounded. */
   stop(): Promise<void>;
 }
 
@@ -62,8 +64,81 @@ function freePort(): Promise<number> {
 
 const quote = (value: string) => `"${value.replace(/(["\\])/g, "\\$1")}"`;
 
-/** Starts sshd on 127.0.0.1 with the attach helper for `profile` as the controller key's forced command. */
+/** Resolves once the child has exited; true if it did within `ms`. */
+function exited(child: ChildProcess, ms: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      child.off("exit", done);
+      resolve(false);
+    }, ms);
+    const done = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    child.once("exit", done);
+  });
+}
+
+/**
+ * Ends a fixture process and everything it started (each runs in its own
+ * process group, so sshd's per-connection children go too): SIGTERM, then
+ * SIGKILL if it outlives the grace period. Resolves only once it has exited;
+ * throws if it never does.
+ */
+async function terminate(child: ChildProcess, graceMs = 5_000): Promise<void> {
+  const signal = (name: NodeJS.Signals) => {
+    try {
+      if (child.pid !== undefined) process.kill(-child.pid, name);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  };
+  if (child.exitCode !== null || child.signalCode !== null) {
+    signal("SIGKILL");
+    return;
+  }
+  signal("SIGTERM");
+  if (await exited(child, graceMs)) {
+    signal("SIGKILL");
+    return;
+  }
+  signal("SIGKILL");
+  if (!(await exited(child, graceMs))) throw new Error(`fixture process ${child.pid} did not exit`);
+}
+
+/** Whether something accepts connections on 127.0.0.1:port right now. */
+function accepting(port: number): Promise<boolean> {
+  return new Promise(resolve => {
+    const probe = net.createConnection({ host: "127.0.0.1", port }, () => {
+      probe.destroy();
+      resolve(true);
+    });
+    probe.once("error", () => resolve(false));
+  });
+}
+
+/**
+ * Starts sshd on 127.0.0.1 with the attach helper for `profile` as the
+ * controller key's forced command. A failure at any point ends whatever was
+ * already started before it throws.
+ */
 export async function startLoopbackSshd(dir: string, profile: string): Promise<LoopbackSshd> {
+  const started: ChildProcess[] = [];
+  const stopAll = async () => {
+    const results = await Promise.allSettled(started.splice(0).reverse().map(child => terminate(child)));
+    const failed = results.find(result => result.status === "rejected");
+    if (failed) throw (failed as PromiseRejectedResult).reason;
+  };
+  try {
+    return await startUnder(dir, profile, started, stopAll);
+  } catch (error) {
+    await stopAll().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function startUnder(dir: string, profile: string, started: ChildProcess[], stopAll: () => Promise<void>): Promise<LoopbackSshd> {
   const home = path.join(dir, "home");
   fs.mkdirSync(home, { mode: 0o700 });
   const keygen = (file: string) => execFileSync(BINARIES.sshKeygen, ["-q", "-t", "ed25519", "-N", "", "-C", "zeros-fixture", "-f", file]);
@@ -95,36 +170,33 @@ export async function startLoopbackSshd(dir: string, profile: string): Promise<L
     "",
   ].join("\n"), { mode: 0o600, flag: "wx" });
   const agentSocket = path.join(dir, "agent.sock");
-  const agent: ChildProcess = spawn(BINARIES.sshAgent, ["-D", "-a", agentSocket], { stdio: "ignore", env: { PATH: "/usr/bin:/bin", HOME: home } });
-  for (let i = 0; i < 200; i += 1) {
+  const agent = spawn(BINARIES.sshAgent, ["-D", "-a", agentSocket], { stdio: "ignore", env: { PATH: "/usr/bin:/bin", HOME: home }, detached: true });
+  started.push(agent);
+  for (let i = 0; ; i += 1) {
     try {
       if (fs.lstatSync(agentSocket).isSocket()) break;
     } catch { /* not yet */ }
+    if (i > 200 || agent.exitCode !== null) throw new Error("ssh-agent did not start");
     await new Promise(resolve => setTimeout(resolve, 10));
   }
   for (const key of [clientKey, strangerKey])
     execFileSync(BINARIES.sshAdd, ["-q", key], { env: { PATH: "/usr/bin:/bin", HOME: home, SSH_AUTH_SOCK: agentSocket } });
-  const sshd = spawn(BINARIES.sshd, ["-D", "-e", "-f", config], { stdio: ["ignore", "ignore", "pipe"], env: { PATH: "/usr/bin:/bin", HOME: home } });
+  const sshd = spawn(BINARIES.sshd, ["-D", "-e", "-f", config], { stdio: ["ignore", "ignore", "pipe"], env: { PATH: "/usr/bin:/bin", HOME: home }, detached: true });
+  started.push(sshd);
   let stderr = "";
   sshd.stderr!.on("data", chunk => (stderr += chunk));
-  for (let i = 0; ; i += 1) {
-    const listening = await new Promise<boolean>(resolve => {
-      const probe = net.createConnection({ host: "127.0.0.1", port }, () => {
-        probe.destroy();
-        resolve(true);
-      });
-      probe.once("error", () => resolve(false));
-    });
-    if (listening) break;
+  for (let i = 0; !(await accepting(port)); i += 1) {
     if (i > 200 || sshd.exitCode !== null) throw new Error(`sshd did not start: ${stderr}`);
     await new Promise(resolve => setTimeout(resolve, 25));
   }
   const [, key] = fs.readFileSync(`${hostKeyFile}.pub`, "utf8").trim().split(/\s+/);
-  const stop = async () => {
-    for (const child of [sshd, agent]) if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
-  };
   return {
     port, user: os.userInfo().username, hostKey: { algorithm: "ssh-ed25519", key: key! },
-    identityFile: `${clientKey}.pub`, strangerIdentityFile: `${strangerKey}.pub`, agentSocket, ssh: BINARIES.ssh, stop,
+    identityFile: `${clientKey}.pub`, strangerIdentityFile: `${strangerKey}.pub`, agentSocket, ssh: BINARIES.ssh,
+    // Resolves once sshd and the agent have exited and the port accepts nothing.
+    stop: async () => {
+      await stopAll();
+      if (await accepting(port)) throw new Error(`127.0.0.1:${port} still accepts connections after sshd stopped`);
+    },
   };
 }
