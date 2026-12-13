@@ -76,6 +76,26 @@ describe("More styles rows", () => {
     expect(rows.map((row) => row.property)).toEqual(["animation-name", "animation-duration"]);
   });
 
+  it("lists an animation this directory wrote on a type selector, not an imported reset's", () => {
+    const own = designAdvancedStyleRows({
+      authoredStyleProperties: ["animation", "color"],
+      baseStyleProperties: ["animation", "color"],
+      authoredStyles: {
+        animation: { origin: "frame", selector: "main", scope: "base", value: "wash 18s linear infinite" },
+        color: { origin: "frame", selector: "main", scope: "base", value: "red" },
+      },
+      styles: {},
+    });
+    expect(own.map((row) => [row.property, row.value])).toEqual([["animation", "wash 18s linear infinite"]]);
+    const imported = designAdvancedStyleRows({
+      authoredStyleProperties: ["animation-name"],
+      baseStyleProperties: ["animation-name"],
+      authoredStyles: { "animation-name": { origin: "source", sourceId: "app", selector: "*", scope: "base", value: "none" } },
+      styles: { animationName: "none" },
+    });
+    expect(imported).toEqual([]);
+  });
+
   it("lists a zero margin, which Layout's Margin group does not show", () => {
     const zero = designAdvancedStyleRows({
       authoredStyleProperties: ["margin-top"],

@@ -72,6 +72,8 @@ export interface DesignAdvancedStyleRow {
   authored?: DesignRuntimeAuthoredStyle;
 }
 
+const ANIMATION_PROPERTY = /^animation(?:-|$)/;
+
 /** Engine-owned layout markers ride on authored style but are not design
  * properties a person sets. */
 function internalProperty(property: string): boolean {
@@ -94,17 +96,21 @@ export function designAdvancedStyleRows(
   const marginShown = designLayerHasMargin(details);
   for (const raw of details.authoredStyleProperties ?? []) {
     const property = canonicalDesignCssProperty(raw);
+    const authored = details.authoredStyles?.[property];
+    // No section edits animations, so one this directory wrote on a type
+    // selector (`main { animation: … }`) still lists; an imported reset's
+    // does not.
+    const sharedReset = (base.has(property) || authored?.scope === "base") &&
+      !(ANIMATION_PROPERTY.test(property) && authored?.origin !== "source");
     if (
       seen.has(property) ||
-      base.has(property) ||
+      sharedReset ||
       DESIGN_STYLE_FIELD_PROPERTIES.has(property) ||
       (marginShown && MARGIN_PROPERTIES.has(property)) ||
       internalProperty(property)
     )
       continue;
     seen.add(property);
-    const authored = details.authoredStyles?.[property];
-    if (authored?.scope === "base") continue;
     // An imported framework's own variables (Tailwind's --tw-*) implement its
     // utilities; custom properties authored in this directory stay listed.
     if (property.startsWith("--") && authored?.origin === "source") continue;
