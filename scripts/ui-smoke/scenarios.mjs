@@ -275,6 +275,11 @@ export const scenarioRegistry = [
     "runDesignFramePlaybackSmoke",
   ),
   shared(
+    "design-system",
+    "design-system",
+    "runDesignSystemSmoke",
+  ),
+  shared(
     "design-style-refinements",
     "design-style-refinements",
     "runDesignStyleRefinementsSmoke",

@@ -247,3 +247,31 @@ export function designComponentOptionsFixBrief(input: {
     ].join("\n"),
   };
 }
+
+const DESIGN_SYSTEM_PROCEDURE = 'Follow "Set up the design system" in the Zeros Design skill';
+
+/** Write, or bring up to date, the design-system folder of a Design directory. */
+export function designSystemSetupBrief(directory: string, existing: boolean): DesignAgentBrief {
+  const folder = `${directory}/design-system`;
+  return {
+    label: existing ? "Update the design system from this repo" : "Set up the design system from this repo",
+    text: [
+      `${existing ? "Update" : "Set up"} the design system for the Design directory ${quoted(directory)} in ${quoted(folder)}.`,
+      `${DESIGN_SYSTEM_PROCEDURE}: read this repository's tokens, themes, type styles and components, write README.md, tokens.json (every token with a value per theme and a usage note) and one folder per component with README.md and preview.html, and tell me what you found and anything I need to decide.`,
+      CODE_RULE,
+    ].join("\n"),
+  };
+}
+
+/** Change one part of the design system: a token, a scale or a component. */
+export function designSystemChangeBrief(input: { directory: string; section: string; item?: string }): DesignAgentBrief {
+  const target = input.item ? `${quoted(input.item)} in ${quoted(input.section)}` : quoted(input.section);
+  return {
+    label: `Change ${inline(input.item ?? input.section)} in the design system`,
+    text: [
+      `I want to change ${target} in the design system ${quoted(`${input.directory}/design-system`)}. Ask me what should change before you edit.`,
+      `${DESIGN_SYSTEM_PROCEDURE}: keep tokens.json, the component READMEs and the application's own token files in step.`,
+      CODE_RULE,
+    ].join("\n"),
+  };
+}

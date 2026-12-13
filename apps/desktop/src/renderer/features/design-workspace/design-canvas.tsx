@@ -10230,14 +10230,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           </div>
         </div>
         {headerActions ? createPortal(
-          <Tooltip label={`Design system · ${themeView.label(view.activeTheme)}`} shortcut="⌥T" side="bottom" disabled={themeEditorOpen}>
+          <Tooltip label={`Themes · ${themeView.label(view.activeTheme)}`} shortcut="⌥T" side="bottom" disabled={themeEditorOpen}>
             <IconButton
               ref={themeEditorTriggerRef}
               data-design-theme-trigger=""
               label="Open theme editor"
               size="standard"
               className="hover:bg-bg1-hover"
-              disabled={!workspaceId || !selectedFrame}
+              disabled={!active || !workspaceId || !selectedFrame}
               aria-haspopup="dialog"
               aria-expanded={themeEditorOpen}
               aria-keyshortcuts="Alt+T"

@@ -46,6 +46,7 @@ Each turn Zeros names the active folder, the page open in the Design tab and a v
 | Page and frame records, assets, components, options, slots, limits | [`reference/format.md`](reference/format.md) |
 | Layout, type, recreating a reference | [`reference/craft.md`](reference/craft.md) |
 | Tokens, themes, fonts, style sources, tidying hand edits | [`reference/styling.md`](reference/styling.md) |
+| The design-system folder and setting it up from the repo | [`reference/design-system.md`](reference/design-system.md) |
 | States and variants | [`reference/states.md`](reference/states.md) |
 | What the inspector writes and how markup appears in it | [`reference/editor.md`](reference/editor.md) |
 | Checks, captures and preview | [`reference/verify.md`](reference/verify.md) |
