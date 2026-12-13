@@ -35,7 +35,8 @@ struct WorkspaceHome: View {
                         CloudOff(personal: store.isPersonal)
                     }
                 }
-                if store.page(store.activeFilter)?.value != nil { archivedRow(store) }
+                // Without cloud there is nothing to unarchive into, so the row appears only when it holds something.
+                if store.page(store.activeFilter)?.value != nil, cloud || (store.archivedCount ?? 0) > 0 { archivedRow(store) }
             } else {
                 Section { smartLists(active.map(store.status(of:))) }
                     .listRowInsets(EdgeInsets())
@@ -245,13 +246,16 @@ extension CloudWorkspaceDocument {
 private struct CloudOff: View {
     let personal: Bool
 
+    // Plain wrapping text: ContentUnavailableView in a list row clipped its title in the accessibility audit.
     var body: some View {
-        ContentUnavailableView {
-            Label("Cloud workspaces are off", systemImage: "cloud")
-        } description: {
+        VStack(spacing: 8) {
+            Image(systemName: "cloud").font(.largeTitle).accessibilityHidden(true)
+            Text("Cloud workspaces are off").font(.headline).accessibilityIdentifier("cloud-off")
             Text(personal ? "Personal doesn’t include cloud workspaces. Workspaces on your Mac stay there."
                           : "An owner of this organization can turn them on.")
         }
-        .accessibilityIdentifier("cloud-off")
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
     }
 }
