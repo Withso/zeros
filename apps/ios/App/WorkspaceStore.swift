@@ -311,15 +311,18 @@ final class WorkspaceStore {
         return owner.workspace(row.id)
     }
 
-    /// The agents a new workspace will offer, read from the newest workspace you created here that you can send in,
-    /// listed or opened: both lists come from your own agent logins. The new workspace's own list decides once it exists.
+    /// The agents a new workspace will offer, read from the most recently active workspace you created here that you can
+    /// send in, listed or opened: both lists come from your own agent logins. The new workspace's own list decides once
+    /// it exists.
     var agentSource: ChatCacheKey.Workspace? {
         let account = owner.account.accountID
         func yours(_ row: CloudWorkspaceDocument) -> Bool {
             row.archivedAt == nil && row.creatorUserId == account && row.access(for: account).allowsExecution
         }
+        // Every list read so far counts, not only the page Home shows now: a refresh keeps only the first page.
+        let listed = confirmed.values.filter { yours($0.document) }.max { $0.activity < $1.activity }?.document
         let opened = details.keys.sorted { $0.workspaceID < $1.workspaceID }.compactMap(document)
-        return (documents(activeFilter).first(where: yours) ?? opened.first(where: yours)).map { owner.workspace($0.id) }
+        return (listed ?? opened.first(where: yours)).map { owner.workspace($0.id) }
     }
 
     func sessions(in workspace: ChatCacheKey.Workspace) -> Resource<CloudChatListResult>? {
