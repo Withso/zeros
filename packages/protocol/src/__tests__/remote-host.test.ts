@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
-  acceptRemoteOperation, admitRemoteHello, authorizeRemote, authorizeRemoteAnswer, authorizeRemoteResume,
+  acceptRemoteOperation, admitRemoteHello, canonicalRemoteJson, lookupRemoteOperationStatus, authorizeRemote, authorizeRemoteAnswer, authorizeRemoteResume,
   canonicalRemoteOperationInput, isRemoteDestinationValue, negotiateRemoteVersion, parseRemoteScopedId,
   parseRemoteWorkspaceKey, reconcileRemoteOperation, REMOTE_OPERATIONS, REMOTE_PROTOCOL, RemoteCapabilitySchema,
   RemoteEventCursorSchema, RemoteGrantSchema, RemoteHelloSchema, RemoteOperationReceiptSchema,
@@ -9,7 +9,7 @@ import {
   remoteOperationParamsAllowed, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
   type RemoteAnswer, type RemoteCapability, type RemoteGrant, type RemoteOperationAcceptance, type RemoteOperationLedger,
   type RemoteOperationReceipt, type RemoteOperationRequest, type RemotePendingAnswer, type RemotePrincipal,
-  type RemoteWorkspaceBinding,
+  type RemoteStatusRequest, type RemoteWorkspaceBinding,
 } from '../remote-host';
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
@@ -707,5 +707,84 @@ describe('two hosts with identical names', () => {
       .toMatchObject({ action: 'execute', target: TARGET });
     expect(rows.size).toBe(0);
     expect(ledgerB.rows.get(OP)?.hostId).toBe(HOST_B);
+  });
+});
+
+describe('remote operation status lookup', () => {
+  const receipt = (change: Partial<RemoteOperationReceipt> = {}): RemoteOperationReceipt => RemoteOperationReceiptSchema.parse({
+    operationId: OP, controllerId: ME, hostId: HOST_A, profileId: PROFILE, payloadDigest: signed().payloadDigest,
+    target: TARGET, state: 'accepted', recordedAt: NOW, ...change,
+  });
+  /** A reader that fails the test if anything but a read happens. */
+  const reader = (row?: RemoteOperationReceipt) => {
+    const reads: string[] = [];
+    return {
+      reads,
+      receipts: {
+        get(operationId: string) { reads.push(operationId); return row && row.operationId === operationId ? row : undefined; },
+        claim() { throw new Error('status must never claim'); },
+        settle() { throw new Error('status must never settle'); },
+      },
+    };
+  };
+  const lookup = (row: RemoteOperationReceipt | undefined, change: Partial<RemoteStatusRequest> = {}) => {
+    const { receipts, reads } = reader(row);
+    const result = lookupRemoteOperationStatus({
+      receipts, input: signed(), params: PARAMS, authenticated: me,
+      grant: () => grant(), binding: id => (id === WS ? BINDING : undefined), digest: sha256, now: () => NOW,
+      ...change,
+    });
+    return { result, reads };
+  };
+
+  it('reports every receipt state by reading only, with the stored outcome for a settled one', async () => {
+    expect(await lookup(undefined).result).toEqual({ ok: true, status: { state: 'missing' }, target: TARGET, capability: 'run-agent' });
+    expect(await lookup(receipt()).result).toMatchObject({ ok: true, status: { state: 'accepted' } });
+    expect(await lookup(receipt({ state: 'unknown' })).result).toMatchObject({ ok: true, status: { state: 'unknown' } });
+    expect(await lookup(receipt({ state: 'succeeded', outcome: { result: { turnId: 't1' } } })).result)
+      .toMatchObject({ ok: true, status: { state: 'succeeded', outcome: { result: { turnId: 't1' } } } });
+    const error = { code: 'host-operation-failed', message: 'The host could not finish this.' };
+    expect(await lookup(receipt({ state: 'failed', outcome: { error } })).result)
+      .toMatchObject({ ok: true, status: { state: 'failed', outcome: { error } } });
+  });
+
+  it("refuses to reveal another controller's receipt, or one taken for different params or another binding", async () => {
+    expect(await lookup(receipt({ controllerId: OTHER })).result).toEqual({ ok: false, reason: 'identity-changed' });
+    expect(await lookup(receipt({ profileId: uuid(9) })).result).toEqual({ ok: false, reason: 'identity-changed' });
+    expect(await lookup(receipt({ payloadDigest: 'f'.repeat(64) })).result).toEqual({ ok: false, reason: 'payload-changed' });
+    expect(await lookup(receipt({ target: { ...TARGET, bindingGeneration: 2 } })).result).toEqual({ ok: false, reason: 'binding-changed' });
+    expect(await lookup(receipt({ target: { kind: 'repository', repositoryId: 'web' } })).result).toEqual({ ok: false, reason: 'binding-changed' });
+  });
+
+  it('recomputes the digest from the params, so a renamed operation or edited params cannot read an outcome', async () => {
+    const settled = receipt({ state: 'succeeded', outcome: { result: 'secret' } });
+    // Same digest claimed, different operation: the recomputed digest no longer matches.
+    expect(await lookup(settled, { input: { ...signed(), operation: 'git.status' } }).result).toEqual({ ok: false, reason: 'payload-changed' });
+    expect(await lookup(settled, { params: { ...PARAMS, prompt: 'other' } }).result).toEqual({ ok: false, reason: 'payload-changed' });
+  });
+
+  it("authorizes the original operation's capability and the current grant and binding before reading", async () => {
+    const settled = receipt({ state: 'succeeded', outcome: { result: 'secret' } });
+    const cases: Array<[Partial<RemoteStatusRequest>, string]> = [
+      [{ grant: () => undefined }, 'revoked'],
+      [{ grant: () => grant({ repositories: { web: ['read'] } }) }, 'capability-not-granted'],
+      [{ grant: () => grant({ expiresAt: NOW }) }, 'expired'],
+      [{ grant: () => grant({ epoch: 3 }) }, 'stale-grant'],
+      [{ binding: () => undefined }, 'unknown-workspace'],
+      [{ authenticated: { ...me, controllerId: OTHER } }, 'identity-changed'],
+      [{ input: { ...signed(), operation: 'fs.listDir' } }, 'unknown-operation'],
+      [{ input: { nope: true } }, 'invalid-request'],
+    ];
+    for (const [change, reason] of cases) {
+      const { result, reads } = lookup(settled, change);
+      expect(await result, reason).toEqual({ ok: false, reason });
+      expect(reads, reason).toEqual([]);
+    }
+  });
+
+  it('encodes signed payloads as sorted-key JSON and refuses values that are not plain JSON', () => {
+    expect(canonicalRemoteJson({ b: 1, a: [true, null, { d: 'x', c: 2 }] })).toBe('{"a":[true,null,{"c":2,"d":"x"}],"b":1}');
+    expect(canonicalRemoteJson(undefined)).toBe('null');
+    expect(() => canonicalRemoteJson({ when: new Date(0) })).toThrow(/canonical/);
   });
 });

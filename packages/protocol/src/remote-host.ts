@@ -498,6 +498,12 @@ export function canonicalRemoteOperationInput(
   }, new Set()));
 }
 
+/** Sorted-key JSON of a plain JSON value; the encoding remote signatures cover.
+ * Throws for anything that is not plain JSON. */
+export function canonicalRemoteJson(value: unknown): string {
+  return JSON.stringify(canonical(value === undefined ? null : value, new Set()));
+}
+
 /** What the host resolved the destination to when it admitted the operation:
  * the repository, and for a workspace destination the native workspace and
  * binding generation. */
@@ -603,7 +609,10 @@ type Resolved = { ok: true; target: RemoteResolvedTarget } | { ok: false; reason
 
 /** What an operation touches, decided by the host: from its own workspace
  * binding, or from the repository destination of a create. */
-async function resolveTarget(request: RemoteOperationRequest, accept: RemoteOperationAcceptance): Promise<Resolved> {
+/** What target resolution and authorization read; shared by acceptance and the read-only status lookup. */
+type AuthorizationContext = Pick<RemoteOperationAcceptance, 'authenticated' | 'grant' | 'binding' | 'now'>;
+
+async function resolveTarget(request: RemoteOperationRequest, accept: AuthorizationContext): Promise<Resolved> {
   const { destination } = request;
   if (destination.hostId !== accept.authenticated.hostId) return { ok: false, reason: 'wrong-host' };
   if (destination.kind === 'repository')
@@ -622,7 +631,7 @@ async function resolveTarget(request: RemoteOperationRequest, accept: RemoteOper
 async function authorizeAcceptance(
   request: RemoteOperationRequest,
   capability: RemoteCapability,
-  accept: RemoteOperationAcceptance,
+  accept: AuthorizationContext,
 ): Promise<Resolved> {
   const resolved = await resolveTarget(request, accept);
   if (!resolved.ok) return resolved;
@@ -692,4 +701,80 @@ export async function acceptRemoteOperation(accept: RemoteOperationAcceptance): 
   return existing
     ? reconcileRemoteOperation(existing, request, after.target)
     : { action: 'execute', receipt, target: after.target, capability };
+}
+
+/** Read-only access to stored receipts. */
+export interface RemoteReceiptReader {
+  get(operationId: string): Awaitable<RemoteOperationReceipt | undefined>;
+}
+
+/**
+ * What the host knows about one operation, for a controller that is unsure
+ * whether its send arrived. `missing` means acceptance cannot be confirmed and
+ * nothing ran; `unknown` means work may have started and its end was never
+ * recorded, so only an explicit new submission (with a new operation id) may
+ * run it again.
+ */
+export type RemoteOperationStatus =
+  | { state: 'missing' }
+  | { state: 'accepted' }
+  | { state: 'unknown' }
+  | { state: 'succeeded' | 'failed'; outcome: RemoteOperationOutcome };
+
+export type RemoteStatusLookup =
+  | { ok: true; status: RemoteOperationStatus; target: RemoteResolvedTarget; capability: RemoteCapability }
+  | { ok: false; reason: RemoteDenial };
+
+export interface RemoteStatusRequest extends AuthorizationContext {
+  receipts: RemoteReceiptReader;
+  /** The original request as the controller sent it. */
+  input: unknown;
+  /** The original params; the digest is recomputed from them, which binds the
+   * operation name and so the capability the receipt was taken under. */
+  params: unknown;
+  digest: (canonical: string) => Awaitable<string>;
+}
+
+/**
+ * Looks up an operation's receipt without claiming one, so checking status can
+ * never start work. The same checks as acceptance run first (principal,
+ * capability of the original operation, destination, current grant and
+ * binding, recomputed digest), and an existing receipt must match the
+ * controller, host, profile, digest and target it recorded.
+ */
+export async function lookupRemoteOperationStatus(lookup: RemoteStatusRequest): Promise<RemoteStatusLookup> {
+  const parsed = RemoteOperationRequestSchema.safeParse(lookup.input);
+  if (!parsed.success) return { ok: false, reason: 'invalid-request' };
+  const request = parsed.data;
+  if (!samePrincipal(request.principal, lookup.authenticated)) return { ok: false, reason: 'identity-changed' };
+
+  const capability = remoteOperationCapability(request.operation);
+  if (!capability) return { ok: false, reason: 'unknown-operation' };
+  if ((capability === 'create-workspace') !== (request.destination.kind === 'repository'))
+    return { ok: false, reason: 'invalid-request' };
+  if (!remoteOperationParamsAllowed(request.operation, lookup.params)) return { ok: false, reason: 'invalid-request' };
+
+  const resolved = await authorizeAcceptance(request, capability, lookup);
+  if (!resolved.ok) return resolved;
+
+  let input: string;
+  try {
+    input = canonicalRemoteOperationInput(request, lookup.params);
+  } catch {
+    return { ok: false, reason: 'invalid-request' };
+  }
+  if (await lookup.digest(input) !== request.payloadDigest) return { ok: false, reason: 'payload-changed' };
+
+  const receipt = await lookup.receipts.get(request.operationId);
+  if (!receipt) return { ok: true, status: { state: 'missing' }, target: resolved.target, capability };
+  if (receipt.operationId !== request.operationId) throw new Error('Receipt lookup returned another operation');
+  const { principal } = request;
+  if (receipt.controllerId !== principal.controllerId || receipt.hostId !== principal.hostId || receipt.profileId !== principal.profileId)
+    return { ok: false, reason: 'identity-changed' };
+  if (receipt.payloadDigest !== request.payloadDigest) return { ok: false, reason: 'payload-changed' };
+  if (!sameTarget(receipt.target, resolved.target)) return { ok: false, reason: 'binding-changed' };
+  const status: RemoteOperationStatus = receipt.state === 'succeeded' || receipt.state === 'failed'
+    ? { state: receipt.state, outcome: receipt.outcome ?? {} }
+    : { state: receipt.state };
+  return { ok: true, status, target: resolved.target, capability };
 }

@@ -1,0 +1,506 @@
+/**
+ * Device-key admission and pairing for `zeros.remote` (version 2).
+ *
+ * The controller speaks first with a bounded introduction; the host answers
+ * with a challenge held only by that connection. Every later signature covers
+ * one canonical transcript of both identities, both keys, both nonces, the
+ * host's boot and the offered and negotiated versions, under a context string
+ * that differs per message, so a signature made for one purpose never verifies
+ * for another. Version 1 is the gate 1 fixture credential and is never
+ * negotiated here.
+ *
+ * Crypto is injected (`RemoteCryptoSuite`, `RemoteDeviceSigner`) so this module
+ * stays platform-neutral; the host and Electron supply Ed25519 from node:crypto.
+ */
+import { z } from 'zod';
+import {
+  canonicalRemoteJson,
+  REMOTE_PROTOCOL,
+  RemoteCapabilitySchema,
+  RemotePrincipalSchema,
+  type RemoteCapability,
+  type RemotePrincipal,
+} from './remote-host';
+
+/** Gate 1's shared-secret fixture admission. Test harness only. */
+export const REMOTE_FIXTURE_VERSION = 1;
+/** Device-key admission and pairing. */
+export const REMOTE_DEVICE_KEY_VERSION = 2;
+export const REMOTE_DEVICE_KEY_VERSIONS: readonly number[] = Object.freeze([REMOTE_DEVICE_KEY_VERSION]);
+/** An introduction larger than this is not answered. */
+export const MAX_REMOTE_INTRODUCTION_BYTES = 1024;
+export const REMOTE_CHALLENGE_TTL_MS = 30_000;
+
+export const REMOTE_SIGNATURE_CONTEXTS = Object.freeze({
+  controllerHello: 'zeros.remote.v2/controller-hello',
+  hostWelcome: 'zeros.remote.v2/host-welcome',
+  controllerPairRequest: 'zeros.remote.v2/controller-pair-request',
+  hostPairOffer: 'zeros.remote.v2/host-pair-offer',
+  hostPairingVerdict: 'zeros.remote.v2/host-pairing-verdict',
+});
+export type RemoteSignatureContext = (typeof REMOTE_SIGNATURE_CONTEXTS)[keyof typeof REMOTE_SIGNATURE_CONTEXTS];
+
+const COMPARISON_CONTEXT = 'zeros.remote.v2/comparison-code';
+const TRANSCRIPT_TAG = 'zeros.remote.transcript.v2';
+
+// ── Crypto seam ─────────────────────────────────────────
+
+/** SHA-256 and Ed25519 verification. Keys are raw 32-byte public keys and
+ * signatures raw 64-byte Ed25519 signatures, both base64url without padding. */
+export interface RemoteCryptoSuite {
+  sha256(data: Uint8Array): Uint8Array;
+  verify(publicKey: string, message: Uint8Array, signature: string): boolean;
+}
+
+/** A device's own key: the public half and a way to sign with the private half. */
+export interface RemoteDeviceSigner {
+  readonly publicKey: string;
+  sign(message: Uint8Array): string;
+}
+
+// ── Schemas ─────────────────────────────────────────────
+
+const b64url = (bytes: number) => {
+  const length = Math.ceil((bytes * 4) / 3);
+  return z.string().regex(new RegExp(`^[A-Za-z0-9_-]{${length}}$`));
+};
+export const RemoteDeviceKeySchema = b64url(32);
+const nonce = b64url(32);
+const signature = b64url(64);
+const uuid = z.uuid().refine(value => value === value.toLowerCase(), 'Use the lowercase form of this id');
+const time = z.number().int().nonnegative().safe();
+const version = z.number().int().positive().safe();
+const versions = z.array(version).min(1).max(8);
+
+/** Printable text only: no control, format (bidi) or line/paragraph separator characters. */
+const DISPLAY_NAME = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]{1,64}$/u;
+export const RemoteDeviceNameSchema = z.string().regex(DISPLAY_NAME).refine(value => value.trim() === value && value.length > 0);
+
+export const RemoteIntroductionSchema = z.object({
+  type: z.literal('introduce'),
+  protocol: z.literal(REMOTE_PROTOCOL),
+  mode: z.enum(['admit', 'pair']),
+  versions,
+  nonce,
+}).strict();
+export type RemoteIntroduction = z.infer<typeof RemoteIntroductionSchema>;
+
+export const RemoteChallengeSchema = z.object({
+  type: z.literal('challenge'),
+  protocol: z.literal(REMOTE_PROTOCOL),
+  version,
+  hostVersions: versions,
+  hostId: uuid,
+  profileId: uuid,
+  bootId: uuid,
+  hostKey: RemoteDeviceKeySchema,
+  nonce,
+  expiresAt: time,
+}).strict();
+export type RemoteChallenge = z.infer<typeof RemoteChallengeSchema>;
+
+export const RemoteDeviceHelloSchema = z.object({
+  type: z.literal('hello'),
+  controllerId: uuid,
+  controllerKey: RemoteDeviceKeySchema,
+  signature,
+}).strict();
+export type RemoteDeviceHello = z.infer<typeof RemoteDeviceHelloSchema>;
+
+/** What the host confirms a controller may do, as signed in a welcome or an approval. */
+export const RemoteGrantSummarySchema = z.object({
+  grantEpoch: z.number().int().positive().safe(),
+  repositories: z.record(z.string().min(1).max(256), z.array(RemoteCapabilitySchema).min(1).max(7))
+    .refine(value => Object.keys(value).length > 0, 'A grant names at least one repository'),
+  expiresAt: time.optional(),
+}).strict();
+export type RemoteGrantSummary = z.infer<typeof RemoteGrantSummarySchema>;
+
+export const RemoteDeviceWelcomeSchema = z.object({
+  type: z.literal('welcome'),
+  principal: RemotePrincipalSchema,
+  grant: RemoteGrantSummarySchema,
+  signature,
+}).strict();
+export type RemoteDeviceWelcome = z.infer<typeof RemoteDeviceWelcomeSchema>;
+
+export const RemotePairRequestSchema = z.object({
+  type: z.literal('pair-request'),
+  controllerKey: RemoteDeviceKeySchema,
+  controllerName: RemoteDeviceNameSchema,
+  signature,
+}).strict();
+export type RemotePairRequest = z.infer<typeof RemotePairRequestSchema>;
+
+export const RemotePairOfferSchema = z.object({
+  type: z.literal('pair-offer'),
+  pairingId: uuid,
+  expiresAt: time,
+  signature,
+}).strict();
+export type RemotePairOffer = z.infer<typeof RemotePairOfferSchema>;
+
+export const RemotePairingVerdictSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('approved'), controllerId: uuid, grant: RemoteGrantSummarySchema }).strict(),
+  z.object({ kind: z.enum(['refused', 'expired', 'cancelled']) }).strict(),
+]);
+export type RemotePairingVerdict = z.infer<typeof RemotePairingVerdictSchema>;
+
+export const RemotePairVerdictFrameSchema = z.object({
+  type: z.literal('pair-verdict'),
+  pairingId: uuid,
+  verdict: RemotePairingVerdictSchema,
+  signature,
+}).strict();
+export type RemotePairVerdictFrame = z.infer<typeof RemotePairVerdictFrameSchema>;
+
+// ── Introduction and challenge (host) ───────────────────
+
+/**
+ * The host's reading of a connection's first frame. Anything other than a
+ * well-formed, small, version-2 introduction returns null and the host writes
+ * nothing: no error frame, no version list, no identity.
+ */
+export function parseRemoteIntroduction(frame: unknown, frameBytes: number): RemoteIntroduction | null {
+  if (!Number.isSafeInteger(frameBytes) || frameBytes <= 0 || frameBytes > MAX_REMOTE_INTRODUCTION_BYTES) return null;
+  const parsed = RemoteIntroductionSchema.safeParse(frame);
+  return parsed.success ? parsed.data : null;
+}
+
+/** Highest device-key version both sides offer; the fixture version is never a candidate. */
+export function negotiateDeviceKeyVersion(offered: readonly number[], hostVersions: readonly number[]): number | null {
+  const host = new Set(hostVersions.filter(value => value >= REMOTE_DEVICE_KEY_VERSION));
+  const common = offered.filter(value => value >= REMOTE_DEVICE_KEY_VERSION && host.has(value));
+  return common.length ? Math.max(...common) : null;
+}
+
+export interface RemoteHostHandshakeIdentity {
+  hostId: string;
+  profileId: string;
+  bootId: string;
+  hostKey: string;
+  versions: readonly number[];
+}
+
+/**
+ * One connection's challenge. It lives only in that connection's state, is
+ * consumed by the first answer whatever its outcome, and expires.
+ */
+export interface RemoteChallengeState {
+  readonly introduction: RemoteIntroduction;
+  readonly challenge: RemoteChallenge;
+  used: boolean;
+}
+
+export function issueRemoteChallenge(
+  introduction: RemoteIntroduction,
+  host: RemoteHostHandshakeIdentity,
+  hostNonce: string,
+  now: number,
+): RemoteChallengeState | null {
+  const negotiated = negotiateDeviceKeyVersion(introduction.versions, host.versions);
+  if (negotiated === null) return null;
+  const challenge = RemoteChallengeSchema.parse({
+    type: 'challenge', protocol: REMOTE_PROTOCOL, version: negotiated,
+    hostVersions: host.versions.filter(value => value >= REMOTE_DEVICE_KEY_VERSION),
+    hostId: host.hostId, profileId: host.profileId, bootId: host.bootId, hostKey: host.hostKey,
+    nonce: hostNonce, expiresAt: now + REMOTE_CHALLENGE_TTL_MS,
+  });
+  return { introduction, challenge, used: false };
+}
+
+/** Marks the challenge used and reports whether it was still answerable. */
+function consumeChallenge(state: RemoteChallengeState, now: number): 'ok' | 'challenge-used' | 'challenge-expired' {
+  if (state.used) return 'challenge-used';
+  state.used = true;
+  return now < state.challenge.expiresAt ? 'ok' : 'challenge-expired';
+}
+
+// ── Transcript and signatures ───────────────────────────
+
+/**
+ * The exact bytes both sides agree on. A fixed-order JSON array, so no field
+ * can be moved, dropped or reinterpreted. `controllerId` is null while pairing,
+ * before the host has issued one.
+ */
+export function remoteHandshakeTranscript(
+  handshake: { introduction: RemoteIntroduction; challenge: RemoteChallenge },
+  controller: { controllerId: string | null; controllerKey: string },
+): string {
+  const { introduction: intro, challenge } = handshake;
+  return JSON.stringify([
+    TRANSCRIPT_TAG, intro.mode, challenge.version, intro.versions, challenge.hostVersions,
+    challenge.hostId, challenge.profileId, challenge.bootId, challenge.hostKey, challenge.nonce,
+    intro.nonce, controller.controllerId, controller.controllerKey,
+  ]);
+}
+
+const utf8 = (text: string) => new TextEncoder().encode(text);
+
+function concat(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+/** `context ‖ 0x00 ‖ SHA-256(transcript) ‖ canonical(payload)`. Contexts contain no NUL. */
+export function remoteSignedMessage(
+  crypto: RemoteCryptoSuite,
+  context: RemoteSignatureContext,
+  transcript: string,
+  payload: unknown,
+): Uint8Array {
+  return concat(utf8(context), new Uint8Array([0]), crypto.sha256(utf8(transcript)), utf8(canonicalRemoteJson(payload)));
+}
+
+function verifySigned(
+  crypto: RemoteCryptoSuite, key: string, context: RemoteSignatureContext, transcript: string, payload: unknown, sig: string,
+): boolean {
+  try {
+    return crypto.verify(key, remoteSignedMessage(crypto, context, transcript, payload), sig);
+  } catch {
+    return false;
+  }
+}
+
+const sign = (crypto: RemoteCryptoSuite, signer: RemoteDeviceSigner, context: RemoteSignatureContext, transcript: string, payload: unknown) =>
+  signer.sign(remoteSignedMessage(crypto, context, transcript, payload));
+
+// ── Admission ───────────────────────────────────────────
+
+export type RemoteHelloRefusal =
+  | 'invalid' | 'wrong-mode' | 'challenge-used' | 'challenge-expired' | 'unknown-controller' | 'key-mismatch' | 'bad-signature';
+
+/** The controller's signed answer to an admit challenge. */
+export function signRemoteDeviceHello(
+  crypto: RemoteCryptoSuite,
+  signer: RemoteDeviceSigner,
+  handshake: { introduction: RemoteIntroduction; challenge: RemoteChallenge },
+  controllerId: string,
+): RemoteDeviceHello {
+  const transcript = remoteHandshakeTranscript(handshake, { controllerId, controllerKey: signer.publicKey });
+  return {
+    type: 'hello', controllerId, controllerKey: signer.publicKey,
+    signature: sign(crypto, signer, REMOTE_SIGNATURE_CONTEXTS.controllerHello, transcript, null),
+  };
+}
+
+/**
+ * Host-side admission. The challenge is consumed by this call whatever its
+ * outcome. The key must be the one the host registered for this controller;
+ * the frame's key is never trusted on its own.
+ */
+export function verifyRemoteDeviceHello(
+  crypto: RemoteCryptoSuite,
+  state: RemoteChallengeState,
+  frame: unknown,
+  registeredKey: (controllerId: string) => string | undefined,
+  now: number,
+): { ok: true; controllerId: string; transcript: string } | { ok: false; reason: RemoteHelloRefusal } {
+  const consumed = consumeChallenge(state, now);
+  if (consumed !== 'ok') return { ok: false, reason: consumed };
+  if (state.introduction.mode !== 'admit') return { ok: false, reason: 'wrong-mode' };
+  const parsed = RemoteDeviceHelloSchema.safeParse(frame);
+  if (!parsed.success) return { ok: false, reason: 'invalid' };
+  const hello = parsed.data;
+  const registered = registeredKey(hello.controllerId);
+  if (registered === undefined) return { ok: false, reason: 'unknown-controller' };
+  if (registered !== hello.controllerKey) return { ok: false, reason: 'key-mismatch' };
+  const transcript = remoteHandshakeTranscript(state, { controllerId: hello.controllerId, controllerKey: hello.controllerKey });
+  if (!verifySigned(crypto, registered, REMOTE_SIGNATURE_CONTEXTS.controllerHello, transcript, null, hello.signature))
+    return { ok: false, reason: 'bad-signature' };
+  return { ok: true, controllerId: hello.controllerId, transcript };
+}
+
+export function signRemoteWelcome(
+  crypto: RemoteCryptoSuite,
+  signer: RemoteDeviceSigner,
+  transcript: string,
+  body: { principal: RemotePrincipal; grant: RemoteGrantSummary },
+): RemoteDeviceWelcome {
+  const principal = RemotePrincipalSchema.parse(body.principal);
+  const grant = RemoteGrantSummarySchema.parse(body.grant);
+  return {
+    type: 'welcome', principal, grant,
+    signature: sign(crypto, signer, REMOTE_SIGNATURE_CONTEXTS.hostWelcome, transcript, { principal, grant }),
+  };
+}
+
+/** What a controller has pinned for a paired host. */
+export interface RemotePinnedHost {
+  hostId: string;
+  profileId: string;
+  hostKey: string;
+}
+
+export type RemoteChallengeRefusal = 'invalid' | 'version-not-offered' | 'wrong-host' | 'wrong-profile' | 'device-key-changed';
+
+/**
+ * Controller-side reading of the challenge. Against a pinned host, a different
+ * host or profile id is refused and a different key reports
+ * `device-key-changed`, which blocks execution until the host is paired again.
+ */
+export function acceptRemoteChallenge(
+  introduction: RemoteIntroduction,
+  frame: unknown,
+  pinned: RemotePinnedHost | null,
+): { ok: true; challenge: RemoteChallenge } | { ok: false; reason: RemoteChallengeRefusal } {
+  const parsed = RemoteChallengeSchema.safeParse(frame);
+  if (!parsed.success) return { ok: false, reason: 'invalid' };
+  const challenge = parsed.data;
+  if (challenge.version < REMOTE_DEVICE_KEY_VERSION || !introduction.versions.includes(challenge.version) ||
+    !challenge.hostVersions.includes(challenge.version))
+    return { ok: false, reason: 'version-not-offered' };
+  if (pinned) {
+    if (challenge.hostId !== pinned.hostId) return { ok: false, reason: 'wrong-host' };
+    if (challenge.profileId !== pinned.profileId) return { ok: false, reason: 'wrong-profile' };
+    if (challenge.hostKey !== pinned.hostKey) return { ok: false, reason: 'device-key-changed' };
+  }
+  return { ok: true, challenge };
+}
+
+/** Controller-side check of the welcome: the pinned host's key signed this
+ * transcript, for this controller on this host and profile. */
+export function verifyRemoteWelcome(
+  crypto: RemoteCryptoSuite,
+  pinned: RemotePinnedHost,
+  transcript: string,
+  controllerId: string,
+  frame: unknown,
+): { ok: true; principal: RemotePrincipal; grant: RemoteGrantSummary } | { ok: false; reason: 'invalid' | 'wrong-principal' | 'bad-signature' } {
+  const parsed = RemoteDeviceWelcomeSchema.safeParse(frame);
+  if (!parsed.success) return { ok: false, reason: 'invalid' };
+  const { principal, grant } = parsed.data;
+  if (principal.hostId !== pinned.hostId || principal.profileId !== pinned.profileId || principal.controllerId !== controllerId ||
+    principal.grantEpoch !== grant.grantEpoch)
+    return { ok: false, reason: 'wrong-principal' };
+  if (!verifySigned(crypto, pinned.hostKey, REMOTE_SIGNATURE_CONTEXTS.hostWelcome, transcript, { principal, grant }, parsed.data.signature))
+    return { ok: false, reason: 'bad-signature' };
+  return { ok: true, principal, grant };
+}
+
+// ── Pairing ─────────────────────────────────────────────
+
+/** The controller's pairing request, signed with the key it asks to register:
+ * proof that it holds the private half. */
+export function signRemotePairRequest(
+  crypto: RemoteCryptoSuite,
+  signer: RemoteDeviceSigner,
+  handshake: { introduction: RemoteIntroduction; challenge: RemoteChallenge },
+  controllerName: string,
+): RemotePairRequest {
+  const transcript = remoteHandshakeTranscript(handshake, { controllerId: null, controllerKey: signer.publicKey });
+  return {
+    type: 'pair-request', controllerKey: signer.publicKey, controllerName,
+    signature: sign(crypto, signer, REMOTE_SIGNATURE_CONTEXTS.controllerPairRequest, transcript, { controllerName }),
+  };
+}
+
+export function verifyRemotePairRequest(
+  crypto: RemoteCryptoSuite,
+  state: RemoteChallengeState,
+  frame: unknown,
+  now: number,
+): { ok: true; controllerKey: string; controllerName: string; transcript: string } |
+  { ok: false; reason: 'invalid' | 'wrong-mode' | 'challenge-used' | 'challenge-expired' | 'bad-signature' } {
+  const consumed = consumeChallenge(state, now);
+  if (consumed !== 'ok') return { ok: false, reason: consumed };
+  if (state.introduction.mode !== 'pair') return { ok: false, reason: 'wrong-mode' };
+  const parsed = RemotePairRequestSchema.safeParse(frame);
+  if (!parsed.success) return { ok: false, reason: 'invalid' };
+  const { controllerKey, controllerName } = parsed.data;
+  const transcript = remoteHandshakeTranscript(state, { controllerId: null, controllerKey });
+  if (!verifySigned(crypto, controllerKey, REMOTE_SIGNATURE_CONTEXTS.controllerPairRequest, transcript, { controllerName }, parsed.data.signature))
+    return { ok: false, reason: 'bad-signature' };
+  return { ok: true, controllerKey, controllerName, transcript };
+}
+
+/** The host's offer, signed with its device key: proof that it holds the key
+ * the challenge named. */
+export function signRemotePairOffer(
+  crypto: RemoteCryptoSuite,
+  signer: RemoteDeviceSigner,
+  transcript: string,
+  offer: { pairingId: string; expiresAt: number },
+): RemotePairOffer {
+  const body = { pairingId: offer.pairingId, expiresAt: offer.expiresAt };
+  return { type: 'pair-offer', ...body, signature: sign(crypto, signer, REMOTE_SIGNATURE_CONTEXTS.hostPairOffer, transcript, body) };
+}
+
+export function verifyRemotePairOffer(
+  crypto: RemoteCryptoSuite,
+  hostKey: string,
+  transcript: string,
+  frame: unknown,
+): { ok: true; pairingId: string; expiresAt: number } | { ok: false; reason: 'invalid' | 'bad-signature' } {
+  const parsed = RemotePairOfferSchema.safeParse(frame);
+  if (!parsed.success) return { ok: false, reason: 'invalid' };
+  const body = { pairingId: parsed.data.pairingId, expiresAt: parsed.data.expiresAt };
+  if (!verifySigned(crypto, hostKey, REMOTE_SIGNATURE_CONTEXTS.hostPairOffer, transcript, body, parsed.data.signature))
+    return { ok: false, reason: 'bad-signature' };
+  return { ok: true, ...body };
+}
+
+export function signRemotePairVerdict(
+  crypto: RemoteCryptoSuite,
+  signer: RemoteDeviceSigner,
+  transcript: string,
+  pairingId: string,
+  verdict: RemotePairingVerdict,
+): RemotePairVerdictFrame {
+  const checked = RemotePairingVerdictSchema.parse(verdict);
+  return {
+    type: 'pair-verdict', pairingId, verdict: checked,
+    signature: sign(crypto, signer, REMOTE_SIGNATURE_CONTEXTS.hostPairingVerdict, transcript, { pairingId, verdict: checked }),
+  };
+}
+
+/** Controller-side: a verdict counts only when the offering host's key signed
+ * it for this pairing and transcript. */
+export function verifyRemotePairVerdict(
+  crypto: RemoteCryptoSuite,
+  hostKey: string,
+  transcript: string,
+  pairingId: string,
+  frame: unknown,
+): { ok: true; verdict: RemotePairingVerdict } | { ok: false; reason: 'invalid' | 'wrong-pairing' | 'bad-signature' } {
+  const parsed = RemotePairVerdictFrameSchema.safeParse(frame);
+  if (!parsed.success) return { ok: false, reason: 'invalid' };
+  if (parsed.data.pairingId !== pairingId) return { ok: false, reason: 'wrong-pairing' };
+  const { verdict } = parsed.data;
+  if (!verifySigned(crypto, hostKey, REMOTE_SIGNATURE_CONTEXTS.hostPairingVerdict, transcript, { pairingId, verdict }, parsed.data.signature))
+    return { ok: false, reason: 'bad-signature' };
+  return { ok: true, verdict };
+}
+
+// ── Comparison code ─────────────────────────────────────
+
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/**
+ * Six Crockford base32 characters (30 bits) that both screens show and the
+ * owner compares. Derived from the transcript and pairing id; never sent. A
+ * human verification aid: the independently verified SSH host key remains what
+ * keeps an active intermediary out.
+ */
+export function remoteComparisonCode(crypto: RemoteCryptoSuite, transcript: string, pairingId: string): string {
+  const digest = crypto.sha256(concat(utf8(COMPARISON_CONTEXT), new Uint8Array([0]), crypto.sha256(utf8(transcript)), utf8(pairingId)));
+  let bits = 0, value = 0, out = '';
+  for (const byte of digest) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5 && out.length < 6) {
+      out += CROCKFORD[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+    value &= (1 << bits) - 1;
+    if (out.length === 6) break;
+  }
+  return out;
+}
+
+export type { RemoteCapability };
