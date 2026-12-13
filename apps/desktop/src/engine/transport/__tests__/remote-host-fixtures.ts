@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { Duplex } from "node:stream";
 import type Database from "better-sqlite3";
 import {
   admitRemoteHello,
@@ -138,7 +139,7 @@ export class ScriptedPort implements HostEnginePort {
 export type Frame = { type: string; id?: string; [key: string]: unknown };
 export type EventFrame = { type: "event"; cursor: RemoteEventCursor; event: RemoteHostEvent };
 
-/** A controller on the real Unix socket. Records every byte the host wrote. */
+/** A controller on the real Unix socket (or another byte stream to it). Records every byte the host wrote. */
 export class Client {
   readonly frames: Frame[] = [];
   bytes = 0;
@@ -148,7 +149,7 @@ export class Client {
   private waiters: Array<() => void> = [];
   private ids = 0;
 
-  private constructor(readonly socket: net.Socket) {
+  private constructor(readonly socket: Duplex) {
     this.done = new Promise(resolve => socket.on("close", () => {
       this.closed = true;
       this.wake();
@@ -160,6 +161,11 @@ export class Client {
       for (const frame of this.decoder.push(chunk)) this.frames.push(frame as Frame);
       this.wake();
     });
+  }
+
+  /** A controller over any byte stream to the host, such as an SSH carrier's. */
+  static over(stream: Duplex): Client {
+    return new Client(stream);
   }
 
   static connect(socketPath: string): Promise<Client> {
@@ -205,10 +211,10 @@ export class Client {
   }
 
   /** Sends one request frame and waits for its result. */
-  async call(type: string, body: Record<string, unknown>): Promise<{ ok: boolean; reason?: string; result?: unknown; replayed?: true }> {
+  async call(type: string, body: Record<string, unknown>, timeoutMs = 2_000): Promise<{ ok: boolean; reason?: string; result?: unknown; replayed?: true }> {
     const id = `r${++this.ids}`;
     this.send({ type, id, ...body });
-    const frame = await this.waitFor(candidate => candidate.type === "result" && candidate.id === id);
+    const frame = await this.waitFor(candidate => candidate.type === "result" && candidate.id === id, timeoutMs);
     return frame.result as { ok: boolean; reason?: string; result?: unknown };
   }
 
