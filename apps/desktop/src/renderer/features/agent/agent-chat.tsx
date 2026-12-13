@@ -23,6 +23,8 @@ import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBoundary } from "./chat-scroll-navigation";
 import { createStepDisclosures, isToggleStepsShortcut, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
+import { closeCanvasComposer, useCanvasComposerSlot } from "./canvas-composer-slot";
+import { CanvasComposerPlaceholder, withCanvasComposerSlot } from "./canvas-composer-placeholder";
 import { useTranscriptHistoryStatus } from "./use-transcript-history-status";
 import { presentLeadingPrompt } from "./transcript-leading-prompt";
 import React, {
@@ -491,6 +493,8 @@ function AgentChatBody({
   const dispatch = useWorkspaceDispatch();
   const activeChatId = useActiveChatId();
   const transcriptActive = surfaceActive && activeChatId === chatId;
+  // Ask agent on the Design canvas hosts this composer over the canvas.
+  const canvasComposerSlot = useCanvasComposerSlot(interactive ? chatId : null);
   const transcriptBenchmarkEnabled = transcriptPaintBenchmarkEnabled;
   const transcriptWindowVersion = transcriptBenchmarkEnabled ? localTranscriptPerformance.windowVersion(chatId) : undefined;
   const transcriptAcceptedRevision = transcriptBenchmarkEnabled ? localTranscriptPerformance.acceptedRevision(chatId) : null;
@@ -2149,6 +2153,10 @@ function AgentChatBody({
   const clearComposer = clearComposerEditor;
   const queuedEditHasContent = !composerEmpty || Boolean(editingQueuedId && cloudComputerV2 && isCloudWorkspace(chatThread?.folder) && session.getQueuedDraft?.(editingQueuedId)?.prepareAdditional);
   composerFocusRef.current = focusComposer;
+  // Opening Ask agent moves the composer onto the canvas and puts the caret in it.
+  useEffect(() => {
+    if (canvasComposerSlot) queueMicrotask(() => focusComposer());
+  }, [canvasComposerSlot, focusComposer]);
   // The composer stays editable in every session state, because sending from a
   // failed chat is the retry. Only saved history is read-only.
   useEffect(() => {
@@ -3636,7 +3644,7 @@ function AgentChatBody({
   // In an unfocused split pane the composer is its Ask pill. Every card above
   // it stays; pressing the pill, dropping files on it or any click in the pane
   // makes this the active chat, which focuses the pane and expands it.
-  const askCollapsed = interactive && composerCollapsed;
+  const askCollapsed = interactive && composerCollapsed && !canvasComposerSlot;
   const askAgentName = askPillAgentName(
     chatThread?.agentId ?? session.agentId,
     chatThread?.agentName ?? session.agentName,
@@ -5513,7 +5521,8 @@ function AgentChatBody({
             the card (ModelPill) to close while the composer is concealed —
             their portaled content would otherwise strand at the viewport
             origin once this card goes display:none. */}
-          <ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>
+          {canvasComposerSlot ? <CanvasComposerPlaceholder onBringBack={() => closeCanvasComposer()} /> : null}
+          {withCanvasComposerSlot(canvasComposerSlot, <ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>
             <div
               ref={composerCardRef}
               data-composer-ask={askCollapsed ? "pill" : "composer"}
@@ -5725,7 +5734,7 @@ function AgentChatBody({
               </PromptInput>
               </div>
             </div>
-          </ComposerConcealedContext.Provider>
+          </ComposerConcealedContext.Provider>)}
           {/* Keeps the same height as EmptyComposer's toolbar so the chrome doesn't
               jump between them. */}
         </div>

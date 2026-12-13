@@ -82,6 +82,7 @@ const originalOrder = [
   "design-playback",
   "design-system",
   "design-live-page",
+  "design-ask-agent",
   "design-style-refinements",
   "design-pages",
   "design-workspace-canvas",
