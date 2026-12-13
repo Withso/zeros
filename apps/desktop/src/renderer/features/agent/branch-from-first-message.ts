@@ -2,16 +2,21 @@
 // renames its numbered branch (`<prefix>/w-310`) to a name derived from the
 // message (`<prefix>/fix-login-redirect-loop`), once, before the first push.
 // Local asks the engine, which keeps any branch that is not the unpushed
-// numbered placeholder. Cloud renames through the worker once the workspace is
-// running, and the worker refuses a pushed branch or a taken name. A failure is
-// quiet: the numbered name stays, as with the setting off.
+// numbered placeholder (a Local workspace holds one repository). Cloud renames
+// through the worker once the workspace is running: every repository of a
+// workspace of several, each on its own, so one that was pushed, has a pull
+// request, was renamed or whose new name is taken keeps its branch while the
+// others still rename. The worker refuses a pushed branch or a taken name. A
+// failure is quiet: the numbered name stays, as with the setting off.
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { isCloudWorkspace, parseCloudWorkspaceKey, cloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import type { CloudWorkspaceDocument } from "../../platform/cloud-workspace-contract";
 import { gitListBranches, gitRenameBranch, workspaceProposeBranchName, type Workspace } from "../../platform/git";
 import { deriveBranchNameFromPrompt } from "../../shared/lib/branch-name";
 import {
   canBackgroundSyncCloudWorkspace,
   cloudWorkspaceDocument,
+  cloudWorkspaceRepositories,
   subscribeCloudWorkspaces,
 } from "../../state/cloud-workspace-catalog";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
@@ -49,11 +54,17 @@ export function isFirstChatMessage(input: {
   );
 }
 
+/** A running cloud workspace and the repositories it may rename: each one's Git key and whether it has a pull request. */
+export interface CloudReady {
+  workspaceId: string;
+  repositories: readonly { target: string; hasPullRequest: boolean }[];
+}
+
 export interface BranchFromFirstMessageDeps {
   enabled: () => Promise<boolean>;
   localWorkspace: (folder: string) => Workspace | null;
   proposeLocal: typeof workspaceProposeBranchName;
-  cloudReady: (folder: string) => Promise<{ workspaceId: string } | null>;
+  cloudReady: (folder: string) => Promise<CloudReady | null>;
   checkedOutBranch: (key: string) => Promise<string | null>;
   rename: typeof gitRenameBranch;
   refreshed: (folder: string, workspaceId: string, cloud: boolean) => void;
@@ -109,24 +120,47 @@ async function nameCloudBranch(folder: string, prompt: string, deps: BranchFromF
   const key = cloudWorkspaceKey(target);
   if (!claim(key) || !(await deps.enabled())) return;
   const ready = await deps.cloudReady(folder);
-  if (!ready) return;
-  const current = await deps.checkedOutBranch(key);
-  // The control plane's own name, `<prefix><name>-<first 8 of the id>`; a continued or renamed branch never ends so.
-  if (!current || !current.endsWith(`-${ready.workspaceId.slice(0, 8)}`)) return;
   const name = deriveBranchNameFromPrompt(prompt);
-  if (!name) return;
-  const renamed = await deps.rename({ workspaceId: key, newName: name, expectedBranch: current, unpublishedOnly: true });
-  if (renamed && renamed !== current) deps.refreshed(folder, key, true);
+  if (!ready || !name) return;
+  // The control plane's own name, `<prefix><name>-<first 8 of the id>`, one name in every repository; a continued or
+  // renamed branch never ends so. Each repository keeps its own prefix: the worker renames within it.
+  const suffix = `-${ready.workspaceId.slice(0, 8)}`;
+  const renamed = await Promise.all(ready.repositories.map(async (repository) => {
+    if (repository.hasPullRequest) return false;
+    try {
+      const current = await deps.checkedOutBranch(repository.target);
+      if (!current || !current.endsWith(suffix)) return false;
+      const branch = await deps.rename({ workspaceId: repository.target, newName: name, expectedBranch: current, unpublishedOnly: true });
+      if (!branch || branch === current) return false;
+      if (repository.target !== key) deps.refreshed(repository.target, key, true);
+      return true;
+    } catch {
+      // Pushed, taken or unavailable: this repository keeps its name; the others still rename.
+      return false;
+    }
+  }));
+  if (renamed.some(Boolean)) deps.refreshed(folder, key, true);
 }
 
-/** Resolves when the workspace runs; null when it never will, holds several repositories, or has a pull request. */
-function waitForRunningCloudWorkspace(folder: string): Promise<{ workspaceId: string } | null> {
+/** Every repository a cloud workspace's first message may rename, by its Git key: the workspace's own key with one
+ * repository, `<key>/<folder>` for each of several. Null when a workspace of several has no usable layout. */
+export function cloudBranchRepositories(doc: CloudWorkspaceDocument, key: string): CloudReady["repositories"] | null {
+  if ((doc.repositories?.length ?? 0) < 2) return [{ target: key, hasPullRequest: doc.github?.prNumber != null }];
+  const entries = cloudWorkspaceRepositories(doc, key);
+  // A pull request on any branch the repository was on: never rename it.
+  return entries?.map((entry, index) => ({ target: entry.target,
+    hasPullRequest: doc.repositories![index]!.github?.prNumber != null || (index === 0 && doc.github?.prNumber != null) })) ?? null;
+}
+
+/** Resolves when the workspace runs; null when it never will. A workspace of several repositories lists each one. */
+function waitForRunningCloudWorkspace(folder: string): Promise<CloudReady | null> {
   const target = parseCloudWorkspaceKey(folder);
   if (!target) return Promise.resolve(null);
+  const key = cloudWorkspaceKey(target);
   return new Promise((resolve) => {
     let settled = false;
     let stop = () => {};
-    const finish = (value: { workspaceId: string } | null) => {
+    const finish = (value: CloudReady | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -135,9 +169,10 @@ function waitForRunningCloudWorkspace(folder: string): Promise<{ workspaceId: st
     };
     const check = () => {
       const doc = cloudWorkspaceDocument(target);
-      if (!doc || doc.deletedAt !== null || !doc.capabilities.canWrite || (doc.repositories?.length ?? 0) > 1 || doc.github?.prNumber != null)
-        return finish(null);
-      if (canBackgroundSyncCloudWorkspace(target)) finish({ workspaceId: doc.id });
+      if (!doc || doc.deletedAt !== null || !doc.capabilities.canWrite) return finish(null);
+      const repositories = cloudBranchRepositories(doc, key);
+      if (!repositories || repositories.every(repository => repository.hasPullRequest)) return finish(null);
+      if (canBackgroundSyncCloudWorkspace(target)) finish({ workspaceId: doc.id, repositories });
     };
     const timer = setTimeout(() => finish(null), CLOUD_READY_WAIT_MS);
     stop = subscribeCloudWorkspaces(check);

@@ -1416,7 +1416,9 @@ export class CloudWorker {
           await asStarter(() => (this.options.cloneCheckout ?? cloneMissingCheckout)(repositoryScope.workspace, entry.repository, this.gitEnvironment));
         const checkout = this.options.runtimeResume ? undefined
           : await asStarter(async () => this.withSubmodules(position, scope.workspace.submodules, entry.checkoutPath,
-            await (this.options.prepareCheckout ?? prepareCheckout)(repositoryScope.workspace, this.gitEnvironment, timing)));
+            await (this.options.prepareCheckout ?? prepareCheckout)(repositoryScope.workspace, this.gitEnvironment, timing,
+              // Its own saved state, as for the first: a wake keeps the branch it was renamed to (or switched to) with work.
+              { owned: await hasWorkspaceState(directory), resumed: await workspaceStateNames(directory, scope.workspace.id) })));
         runtime.refresh = checkout?.refresh; runtime.createdBranch = checkout?.createdBranch === true;
         runtime.checkoutRoot = await realpath(repositoryScope.root);
         await this.seedRepositoryEnvironment(repositoryScope, directory, entry);

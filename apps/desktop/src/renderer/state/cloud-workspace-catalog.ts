@@ -906,7 +906,7 @@ subscribeWorkspaceReadOnly(workspaceId => {
 
 /** A workspace of several repositories' repositories, each a folder of its project
  * folder keyed `<workspace key>/<folder>`; undefined for one repository. */
-function cloudWorkspaceRepositories(doc: CloudWorkspaceDocument, key: string): WorkspaceRepository[] | undefined {
+export function cloudWorkspaceRepositories(doc: CloudWorkspaceDocument, key: string): WorkspaceRepository[] | undefined {
   const root = doc.root, list = doc.repositories;
   if (!root || !list || list.length < 2) return undefined;
   const entries = list.map(entry => {
