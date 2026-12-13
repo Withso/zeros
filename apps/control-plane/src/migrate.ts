@@ -43,7 +43,7 @@ export class MigrationOperatorError extends MigrationDiagnosticError {}
 // migration raises for it. The database's message and hint are never printed, whatever they say.
 const POSITION_INDEX = "CREATE INDEX CONCURRENTLY IF NOT EXISTS cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id)";
 const MIGRATION_OPERATOR_INSTRUCTIONS: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map([
-  ["0315_cloud_v2_message_positions.sql", new Map([
+  ["0318_cloud_v2_message_positions.sql", new Map([
     ["55000", "cloud_v2_messages is too large to index inside a migration, or cloud_v2_messages_position is invalid or "
       + "defined differently. Build it first without blocking writes, dropping a different or invalid one with "
       + `DROP INDEX CONCURRENTLY cloud_v2_messages_position: ${POSITION_INDEX}; then run the migration again.`],
