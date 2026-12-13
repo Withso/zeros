@@ -44,10 +44,10 @@ nonisolated enum AttachmentImport {
     static func image(_ data: Data, name: String, id: String) -> (PromptAttachment, preview: Data?)? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = thumbnail(source, maxPixels: maxPixels),
-              let jpeg = jpeg(image, quality: 0.8) else { return nil }
+              let encoded = jpeg(image, quality: 0.8) else { return nil }
         let base = (name as NSString).deletingPathExtension
         let attachment = PromptAttachment(id: id, name: (base.isEmpty ? "Photo" : base) + ".jpg",
-                                          content: .image(jpeg, mimeType: "image/jpeg"))
+                                          content: .image(encoded, mimeType: "image/jpeg"))
         return (attachment, thumbnail(source, maxPixels: 180).flatMap { jpeg($0, quality: 0.7) })
     }
 
