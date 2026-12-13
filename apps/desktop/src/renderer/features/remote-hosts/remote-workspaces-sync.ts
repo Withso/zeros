@@ -1,7 +1,8 @@
 // Installs remote workspace routing only while the internal feature is
-// effectively on (staff role AND the flag), and reports that same gate to
-// Electron main, which refuses every remote_hosts_* call and closes every
-// session while it is off. Turning it off uninstalls the router first, so a
+// effectively on (staff role AND the flag), and asks Electron main to turn it
+// on for this window. Main decides: it admits only the app window's current
+// document for an account it entitles, and refuses every remote_hosts_* call
+// and closes every session otherwise. Turning it off uninstalls the router first, so a
 // remote id falls back to the gate 0 refusal and never to Local or Cloud.
 import { useEffect } from "react";
 import { isElectron, nativeInvoke, nativeListen } from "../../platform/runtime";
@@ -65,6 +66,7 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   void runtime.report(true).then(() => (live ? bridge.refresh() : undefined)).catch(() => {});
   return () => {
     live = false;
+    bridge.close();
     setRemoteRouter(null);
     unlisten?.();
     void runtime.report(false).catch(() => {});
@@ -76,7 +78,7 @@ export function RemoteWorkspacesSync(): null {
   const active = useInternalFeatureActive("remoteWorkspaces");
   useEffect(() => {
     if (!isElectron()) return;
-    // Off is reported too: main may still hold an earlier window's "on".
+    // Off is reported too: main may still hold this document's earlier "on".
     if (!active) {
       void reportRemoteWorkspacesGate(false).catch(() => {});
       return;

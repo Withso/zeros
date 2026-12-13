@@ -1,16 +1,23 @@
-import { parseRemoteWorkspaceKey, remoteTargetForValue, type RemoteDestination, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
+import { z } from "zod";
+import {
+  parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
+  type RemoteDestination, type RemoteWorkspaceTarget,
+} from "@zeros/protocol/remote-host";
 import { namesRemote, remoteIdentityValues } from "./cloud-runtime-wire";
 import { remoteUnavailableError } from "./remote-unavailable";
-import type { RemoteRouter, RemoteWireRecord } from "./remote-router";
+import { remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote-router";
 
 /**
- * Routes the window's requests for remote workspaces to Electron main, which
- * holds the only controller. A request dispatches only while the internal
+ * The window's side of remote workspaces. Installed as the remote router, it
+ * claims every request naming a remote host and refuses it: generic
+ * workspace calls expect Local shapes a host does not return, so nothing
+ * remote reaches Local or Cloud and nothing is translated. Remote-aware
+ * callers use the typed reads instead, which return remote result types
+ * under qualified identities. Each dispatches only while the internal
  * feature is active, for a host main reports as paired, connected and
- * granted, and only for a request this bridge can express as one host
- * operation; anything else fails closed and never falls through to Local or
- * Cloud. Replies are handed back as they arrive and are never cached: the
- * next read goes to the host again.
+ * granted; a reply that lands after main turned the feature off or this
+ * bridge closed is dropped. Replies are never cached: the next read goes to
+ * the host again.
  */
 
 /** A paired host as main reports it (see electron/remote-hosts/service.ts). */
@@ -45,15 +52,6 @@ export interface RemoteHostBridgeDeps {
   now?: () => number;
 }
 
-/** Workspace requests this bridge can send as a host read: the op, and the host read it becomes. */
-const WORKSPACE_READS: Readonly<Record<string, string>> = Object.freeze({
-  "git.diff": "git.diff",
-  "workspace.get": "workspace.get",
-});
-
-const record = (value: unknown): Record<string, unknown> =>
-  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-
 /**
  * The one remote workspace a request is for. Every identity in the envelope
  * must name it: a Local or Cloud id beside it, a second remote workspace, or
@@ -77,21 +75,153 @@ export function remoteRequestTarget(message: RemoteWireRecord): RemoteWorkspaceT
   return target;
 }
 
+const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+const time = z.number().nonnegative().finite();
+const count = z.number().int().nonnegative().safe();
+const WorkspaceRowSchema = z.object({
+  workspaceId: uuid,
+  branch: z.string(),
+  title: z.string().nullable(),
+  status: z.string(),
+  repository: z.object({ repositoryId: z.string().min(1), name: z.string() }).strict(),
+}).strict();
+const ChatRowSchema = z.object({ chatId: uuid, title: z.string().nullable(), agentId: z.string().nullable(), updatedAt: time }).strict();
+const entry = { seq: count, turnId: uuid, recordedAt: time };
+const TranscriptEntrySchema = z.discriminatedUnion("kind", [
+  z.object({ ...entry, kind: z.literal("user"), text: z.string() }).strict(),
+  z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
+  z.object({ ...entry, kind: z.literal("done"), stopReason: z.string() }).strict(),
+  z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
+]);
+const READ_RESULTS = {
+  "workspace.list": z.object({ workspaces: z.array(WorkspaceRowSchema) }).strict(),
+  "workspace.get": WorkspaceRowSchema,
+  "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
+  "git.diff": z.object({
+    files: z.array(z.object({ path: z.string().min(1), additions: count, deletions: count }).strict()),
+    patch: z.string(),
+    truncated: z.boolean(),
+  }).strict(),
+  "messages.window": z.object({
+    chatId: uuid, entries: z.array(TranscriptEntrySchema), hasOlder: z.boolean(), unrecorded: count.optional(),
+  }).strict(),
+} as const;
+type RemoteRead = keyof typeof READ_RESULTS;
+
+/**
+ * A workspace on a host, named by its qualified identity. It has no native
+ * path: nothing here can be handed to Local or Cloud as a folder.
+ */
+export interface RemoteWorkspaceView {
+  /** `remote://<host>/<workspace>`. */
+  key: string;
+  hostId: string;
+  workspaceId: string;
+  branch: string;
+  title: string | null;
+  status: string;
+  repository: { repositoryId: string; name: string };
+}
+
+/** The workspace's uncommitted changes against HEAD, as the host bounds them. Not the Local diff shape: there are no hunks. */
+export interface RemoteDiffView {
+  key: string;
+  files: Array<{ path: string; additions: number; deletions: number }>;
+  patch: string;
+  truncated: boolean;
+}
+
+export interface RemoteChatView {
+  /** `remote:<host>:<workspace>:<chat>`. */
+  key: string;
+  chatId: string;
+  title: string | null;
+  agentId: string | null;
+  updatedAt: number;
+}
+
+export type RemoteTranscriptEntry = z.infer<typeof TranscriptEntrySchema>;
+
+/** One page of the host-owned transcript of a chat, newest last. */
+export interface RemoteMessagesWindow {
+  key: string;
+  entries: RemoteTranscriptEntry[];
+  hasOlder: boolean;
+  unrecorded?: number;
+}
+
+/** The host answered, and refused. */
+export class RemoteRefusedError extends Error {
+  readonly code = "REMOTE_REFUSED";
+  constructor(readonly reason: string) {
+    super(`The remote host refused this request (${reason}).`);
+  }
+}
+
+const workspaceTarget = (key: string): RemoteWorkspaceTarget => {
+  let parsed: ReturnType<typeof parseRemoteWorkspaceKey>;
+  try {
+    parsed = parseRemoteWorkspaceKey(key);
+  } catch {
+    throw remoteUnavailableError();
+  }
+  // The whole workspace: a path inside it is never a read target here.
+  if (!parsed || parsed.relativePath !== "") throw remoteUnavailableError();
+  return { hostId: parsed.hostId, workspaceId: parsed.workspaceId };
+};
+
+const workspaceView = (hostId: string, row: z.infer<typeof WorkspaceRowSchema>): RemoteWorkspaceView => ({
+  key: remoteWorkspaceKey({ hostId, workspaceId: row.workspaceId }),
+  hostId, workspaceId: row.workspaceId, branch: row.branch, title: row.title, status: row.status,
+  repository: { repositoryId: row.repository.repositoryId, name: row.repository.name },
+});
+
 export class RemoteHostBridge implements RemoteRouter {
   private hosts = new Map<string, RemoteHostView>();
   private enabled = false;
+  /**
+   * Moved on whenever main reports the feature off or this bridge is closed:
+   * a reply to a request sent before that is dropped, never handed back.
+   */
+  private epoch = 0;
+  private closed = false;
 
   constructor(private readonly deps: RemoteHostBridgeDeps) {}
 
   /** Applies main's report. A disabled report drops every host. */
   apply(message: RemoteHostsMessage): void {
-    if (message.kind !== "hosts") return;
+    if (message.kind !== "hosts" || this.closed) return;
+    if (!message.enabled) this.epoch += 1;
     this.enabled = message.enabled;
     this.hosts = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);
   }
 
+  /** This gate-on period ended: nothing more is sent or handed back. */
+  close(): void {
+    this.closed = true;
+    this.epoch += 1;
+    this.enabled = false;
+    this.hosts = new Map();
+  }
+
+  private live(): boolean {
+    return !this.closed && this.deps.active() && this.enabled;
+  }
+
+  /** Runs one main call and hands back its reply only if nothing invalidated this bridge meanwhile. */
+  private async settled<T>(call: () => Promise<T>): Promise<T> {
+    const epoch = this.epoch;
+    const result = await call();
+    if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
+    return result;
+  }
+
   async refresh(): Promise<void> {
+    if (this.closed) return;
+    const epoch = this.epoch;
     const listed = await this.deps.commands.list();
+    // A list asked for before an off report or a close is older than it.
+    if (epoch !== this.epoch || this.closed) return;
     this.apply({ kind: "hosts", ...listed });
   }
 
@@ -105,7 +235,7 @@ export class RemoteHostBridge implements RemoteRouter {
 
   /** Paired, connected and granted, with the gate active; otherwise the request fails closed. */
   private dispatchable(hostId: string): RemoteHostView {
-    if (!this.deps.active() || !this.enabled) throw remoteUnavailableError();
+    if (!this.live()) throw remoteUnavailableError();
     const host = this.hosts.get(hostId);
     if (!host || !host.connected) throw remoteUnavailableError();
     const now = this.deps.now?.() ?? Date.now();
@@ -114,50 +244,99 @@ export class RemoteHostBridge implements RemoteRouter {
     return host;
   }
 
+  /** The owner's explicit Connect: the only thing that starts admission. */
   async connect(hostId: string): Promise<CallResult> {
-    if (!this.deps.active() || !this.enabled || !this.hosts.has(hostId)) throw remoteUnavailableError();
-    const result = await this.deps.commands.connect(hostId);
+    if (!this.live() || !this.hosts.has(hostId)) throw remoteUnavailableError();
+    const result = await this.settled(() => this.deps.commands.connect(hostId));
     await this.refresh();
     return result;
   }
 
-  async request(message: RemoteWireRecord): Promise<RemoteWireRecord> {
-    const target = remoteRequestTarget(message);
-    this.dispatchable(target.hostId);
-    if (message.type !== "WORKSPACE_REQUEST" || typeof message.op !== "string" || !Object.hasOwn(WORKSPACE_READS, message.op))
+  /**
+   * Generic workspace requests stay refused for remote ids: their callers
+   * expect Local shapes (native paths, hunks) a host does not return. Remote
+   * callers use the typed reads below. Claiming them here keeps every one
+   * away from Local and Cloud.
+   */
+  async request(_message: RemoteWireRecord): Promise<RemoteWireRecord> {
+    throw remoteUnavailableError();
+  }
+
+  private async read<R extends RemoteRead>(
+    operation: R, hostId: string, destination: RemoteDestination | undefined, params: Record<string, unknown> = {},
+  ): Promise<z.infer<(typeof READ_RESULTS)[R]>> {
+    this.dispatchable(hostId);
+    const result = await this.settled(() => this.deps.commands.read(hostId, operation, destination, params));
+    if (!result.ok) throw new RemoteRefusedError(result.reason ?? "refused");
+    const parsed = READ_RESULTS[operation].safeParse(result.result);
+    if (!parsed.success) throw new RemoteRefusedError("invalid-response");
+    return parsed.data as z.infer<(typeof READ_RESULTS)[R]>;
+  }
+
+  /** Every workspace the host shows this Mac. */
+  async workspaces(hostId: string): Promise<RemoteWorkspaceView[]> {
+    const listed = await this.read("workspace.list", hostId, undefined);
+    return listed.workspaces.map(row => workspaceView(hostId, row));
+  }
+
+  async workspace(key: string): Promise<RemoteWorkspaceView> {
+    const target = workspaceTarget(key);
+    const row = await this.read("workspace.get", target.hostId, { kind: "workspace", ...target });
+    if (row.workspaceId !== target.workspaceId) throw new RemoteRefusedError("invalid-response");
+    return workspaceView(target.hostId, row);
+  }
+
+  async diff(key: string): Promise<RemoteDiffView> {
+    const target = workspaceTarget(key);
+    const diff = await this.read("git.diff", target.hostId, { kind: "workspace", ...target });
+    return { key: remoteWorkspaceKey(target), files: diff.files, patch: diff.patch, truncated: diff.truncated };
+  }
+
+  async chats(key: string): Promise<RemoteChatView[]> {
+    const target = workspaceTarget(key);
+    const listed = await this.read("chats.list", target.hostId, { kind: "workspace", ...target });
+    return listed.chats.map(chat => ({ key: remoteScopedId(target, chat.chatId), ...chat }));
+  }
+
+  /** A chat named by its qualified id: the host, workspace and chat it belongs to come from the id alone. */
+  async messages(chatKey: string, page: { before?: number; limit?: number } = {}): Promise<RemoteMessagesWindow> {
+    let chat: ReturnType<typeof parseRemoteScopedId>;
+    try {
+      chat = parseRemoteScopedId(chatKey);
+    } catch {
       throw remoteUnavailableError();
-    const op = message.op;
-    const params = record(message.params);
-    // The whole workspace, as the host reads it: no path, paging or other option rides along unread.
-    const key = parseRemoteWorkspaceKey(params.workspaceId);
-    if (Object.keys(params).some(name => name !== "workspaceId") || !key || key.relativePath !== "")
-      throw remoteUnavailableError();
-    const destination: RemoteDestination = { kind: "workspace", hostId: target.hostId, workspaceId: target.workspaceId };
-    const result = await this.deps.commands.read(target.hostId, WORKSPACE_READS[op]!, destination, {});
-    if (!this.deps.active()) throw remoteUnavailableError();
-    if (!result.ok) return { type: "WORKSPACE_ERROR", op, code: "REMOTE_REFUSED", message: result.reason ?? "refused" };
-    return { type: "WORKSPACE_RESPONSE", op, result: result.result };
+    }
+    if (!chat || !uuid.safeParse(chat.id).success) throw remoteUnavailableError();
+    const target = { hostId: chat.hostId, workspaceId: chat.workspaceId };
+    const params = { chatId: chat.id, ...(page.before === undefined ? {} : { before: page.before }), ...(page.limit === undefined ? {} : { limit: page.limit }) };
+    const window = await this.read("messages.window", target.hostId, { kind: "workspace", ...target }, params);
+    if (window.chatId !== chat.id) throw new RemoteRefusedError("invalid-response");
+    return {
+      key: remoteScopedId(target, chat.id), entries: window.entries, hasOlder: window.hasOlder,
+      ...(window.unrecorded === undefined ? {} : { unrecorded: window.unrecorded }),
+    };
   }
 
   /** For remote-aware callers: one host operation, with the same checks. */
   async operate(destination: RemoteDestination, operation: string, params: Record<string, unknown> = {}): Promise<CallResult> {
     this.dispatchable(destination.hostId);
-    return this.deps.commands.operate(destination.hostId, operation, destination, params);
+    return this.settled(() => this.deps.commands.operate(destination.hostId, operation, destination, params));
   }
 
-  async read(hostId: string, operation: string, destination?: RemoteDestination, params: Record<string, unknown> = {}): Promise<CallResult> {
+  async answer(hostId: string, answer: { destination: { hostId: string } }, response: unknown): Promise<CallResult> {
     this.dispatchable(hostId);
-    if (destination && destination.hostId !== hostId) throw remoteUnavailableError();
-    return this.deps.commands.read(hostId, operation, destination, params);
-  }
-
-  async answer(hostId: string, answer: unknown, response: unknown): Promise<CallResult> {
-    this.dispatchable(hostId);
-    return this.deps.commands.answer(hostId, answer, response);
+    if (answer.destination.hostId !== hostId) throw remoteUnavailableError();
+    return this.settled(() => this.deps.commands.answer(hostId, answer, response));
   }
 
   async pending(hostId: string): Promise<CallResult> {
     this.dispatchable(hostId);
-    return this.deps.commands.pending(hostId);
+    return this.settled(() => this.deps.commands.pending(hostId));
   }
+}
+
+/** The installed bridge while remote workspaces are on, for remote-aware callers; null otherwise. */
+export function activeRemoteHostBridge(): RemoteHostBridge | null {
+  const router = remoteRouter();
+  return router instanceof RemoteHostBridge ? router : null;
 }
