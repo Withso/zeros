@@ -30,6 +30,9 @@ import {
   browserSurfaceHoverAfterAttach,
   browserSurfaceCaptureDataUrl,
   captureBrowserSurface,
+  BROWSER_PAGE_MARKS_SCRIPT_TIMEOUT_MS,
+  restoreBrowserPageMarks,
+  runBrowserPageMarksScript,
   browserSurfaceDetachAllowed,
   browserViewportAfterExplicitResize,
   browserViewportForAttachedBounds,
@@ -387,6 +390,62 @@ describe("Zeros native browser surface", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("restores the page's marks after a screenshot without waiting on a renderer that never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      // Electron settles executeJavaScript only on the renderer's reply: a hung
+      // renderer, or one destroyed mid-call, never answers.
+      const page = {
+        isDestroyed: () => false,
+        executeJavaScript: vi.fn((_code: string, _userGesture: boolean) => new Promise<unknown>(() => {})),
+      };
+      let settled = false;
+      const restored = restoreBrowserPageMarks(page, ["remove annotations", "show agent marks"]).then(() => {
+        settled = true;
+      });
+      // Both restores are asked for at once, in order, not one after the other.
+      expect(page.executeJavaScript.mock.calls.map(([code]) => code)).toEqual([
+        "remove annotations",
+        "show agent marks",
+      ]);
+      await vi.advanceTimersByTimeAsync(BROWSER_PAGE_MARKS_SCRIPT_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await restored;
+      expect(settled).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("runs page mark scripts best-effort: an answer, else nothing", async () => {
+    const answering = {
+      isDestroyed: () => false,
+      executeJavaScript: vi.fn(async () => ({ ok: true })),
+    };
+    await expect(runBrowserPageMarksScript(answering, "draw")).resolves.toEqual({ ok: true });
+    expect(answering.executeJavaScript).toHaveBeenCalledWith("draw", true);
+    const failing = {
+      isDestroyed: () => false,
+      executeJavaScript: vi.fn(async () => {
+        throw new Error("Script failed to execute");
+      }),
+    };
+    await expect(runBrowserPageMarksScript(failing, "draw")).resolves.toBeUndefined();
+    const throwing = {
+      isDestroyed: () => false,
+      executeJavaScript: vi.fn((): Promise<unknown> => {
+        throw new Error("Render frame was disposed");
+      }),
+    };
+    await expect(runBrowserPageMarksScript(throwing, "draw")).resolves.toBeUndefined();
+    const destroyed = { isDestroyed: () => true, executeJavaScript: vi.fn() };
+    await expect(runBrowserPageMarksScript(destroyed, "draw")).resolves.toBeUndefined();
+    await restoreBrowserPageMarks(destroyed, ["show agent marks"]);
+    expect(destroyed.executeJavaScript).not.toHaveBeenCalled();
   });
 
   it("returns a page snapshot taken within the deadline", async () => {
