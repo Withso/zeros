@@ -61,7 +61,7 @@ import { warmWorkspaceFiles } from "@/renderer/shell/workspace-files-cache";
 import { nativeInvoke, useNativeRuntime } from "@/renderer/platform/runtime";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
-import { scheduleComposerFocus } from "./composer-focus-handoff";
+import { listenForComposerFocusRequests, scheduleComposerFocus } from "./composer-focus-handoff";
 import {
   useWorkspaceStore,
   useWorkspaceDispatch,
@@ -3651,6 +3651,18 @@ function AgentChatBody({
       cardHoldsKeyboard: cardHoldsKeyboardRef.current,
     }), () => composerFocusRef.current());
   }, [chatId, activeChatId, composerConcealed, cardHoldsKeyboard, composerEditor]);
+
+  // An explicit request (hiding the side panel that held focus) hands the keyboard to the active
+  // chat's composer under the same rules.
+  useEffect(() => {
+    if (!composerEditor) return;
+    return listenForComposerFocusRequests(composerEditor.view.dom, () => composerOwnsFocus({
+      chatId,
+      activeChatId: useWorkspaceStore.getState().activeChatId,
+      composerConcealed: composerConcealedRef.current,
+      cardHoldsKeyboard: cardHoldsKeyboardRef.current,
+    }), () => composerFocusRef.current());
+  }, [chatId, composerEditor]);
 
   // A click inside the active window that blurs the composer returns focus to it,
   // except for the workbench, other panes, text selection and real inputs,

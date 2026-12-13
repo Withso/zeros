@@ -79,6 +79,7 @@ import {
   type WorkbenchColumnEvent,
   type WorkbenchColumnState,
 } from "./shell/workbench/workbench-visibility-controller";
+import { useWorkbenchHideFocusHandoff } from "./shell/workbench/workbench-hide-focus";
 import { isFeedbackConfigured } from "./features/feedback/submit-feedback";
 import { BrowserConfirmationController } from "./features/browser/browser-confirmation-controller";
 import { AgentControlConfirmationController } from "./features/agent-control/agent-control-confirmation-controller";
@@ -656,10 +657,11 @@ function ShellRouter() {
     },
     [workspaceToolsAvailable],
   );
-  const toggleWorkbench = React.useCallback(
-    () => updateWorkbenchColumn("toggle"),
-    [updateWorkbenchColumn],
-  );
+  const noteWorkbenchToggle = useWorkbenchHideFocusHandoff(workbenchCollapsed);
+  const toggleWorkbench = React.useCallback(() => {
+    noteWorkbenchToggle();
+    updateWorkbenchColumn("toggle");
+  }, [noteWorkbenchToggle, updateWorkbenchColumn]);
   const revealWorkbench = React.useCallback(
     () => updateWorkbenchColumn("reveal"),
     [updateWorkbenchColumn],
