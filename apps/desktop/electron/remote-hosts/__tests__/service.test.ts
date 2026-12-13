@@ -5,19 +5,21 @@
 // the gate goes off, connects only on an explicit Connect, and keeps nothing
 // a host sends for a second read.
 
+import { readdirSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   FULL, HOST, START, repoDestination, settle, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import {
-  denyRemoteHosts, RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsOwner,
+  denyRemoteHosts, RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
 } from "../service";
 import type { ConnectOptions, RemoteHostController, RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type TestController } from "./controller-fixtures";
 
 type Frame = Record<string, unknown>;
 
-const ACCOUNT = "account-a:session-1";
+const A = { account: "account-a", session: "session-1" };
+const B = { account: "account-b", session: "session-1" };
 const OWNER: RemoteHostsCaller = { contents: 1, document: 0, appWindow: true };
 /** The same window after a reload: same contents, a new document. */
 const RELOADED: RemoteHostsCaller = { contents: 1, document: 1, appWindow: true };
@@ -44,7 +46,8 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
 }
 
 /** A fixture authorizer: entitles exactly the accounts it lists. */
-const entitling = (...accounts: string[]) => ({ entitled: (account: string) => accounts.includes(account) });
+const entitling = (...accounts: string[]) => ({ entitled: (identity: RemoteHostsIdentity) => accounts.includes(identity.account) });
+const ownerOf = (caller: RemoteHostsCaller, identity: RemoteHostsIdentity) => ({ contents: caller.contents, document: caller.document, ...identity });
 
 /** A paired controller over a device harness, with every frame it sends counted and results holdable. */
 async function setup(options: { expiresAt?: number } = {}) {
@@ -68,26 +71,30 @@ async function setup(options: { expiresAt?: number } = {}) {
   };
   const now = () => h.clock.now;
   const carrier = socketCarrier(() => h.socketPath, undefined, script);
-  const c: TestController = await testController(carrier, { now });
+  // Each account's controller has its own folders in the same Electron profile; only account A paired.
+  const c: TestController = await testController(carrier, { now, account: A.account });
   const host = await pairWithHarness(h, c, { web: FULL }, options.expiresAt);
+  const other: TestController = await testController(carrier, { now, dir: c.dir, account: B.account, sealing: c.sealing });
   // Pairing used the carrier: what follows is counted from here.
   const opened = carrier.opened;
   sent.length = 0;
   const emitted: Array<{ owner: RemoteHostsOwner; event: RemoteHostsEvent }> = [];
-  const account = { key: ACCOUNT as string | null };
+  const account = { key: A as RemoteHostsIdentity | null };
   let built = 0;
+  const builtFor: string[] = [];
   const service = new RemoteHostsService({
-    controller: () => {
+    controller: id => {
       built += 1;
-      return c.controller;
+      builtFor.push(id);
+      return id === A.account ? c.controller : id === B.account ? other.controller : null;
     },
-    authorizer: entitling(ACCOUNT, "account-b:session-1"),
-    account: () => account.key,
+    authorizer: entitling(A.account, B.account),
+    identity: () => account.key,
     emit: (owner, event) => emitted.push({ owner, event }),
     now,
   });
   const events = () => emitted.map(entry => entry.event);
-  return { h, c, host, carrier, sent, hold, emitted, events, account, service, built: () => built, opened: () => carrier.opened - opened };
+  return { h, c, other, host, carrier, sent, hold, emitted, events, account, service, builtFor, built: () => built, opened: () => carrier.opened - opened };
 }
 
 const reads = (sent: Frame[], operation: string) =>
@@ -126,19 +133,19 @@ describe("main owns admission", () => {
     const controller = () => {
       throw new Error("no controller may be built");
     };
-    const signedIn = new RemoteHostsService({ controller, authorizer: denyRemoteHosts, account: () => ACCOUNT, emit: () => {} });
+    const signedIn = new RemoteHostsService({ controller, authorizer: denyRemoteHosts, identity: () => A, emit: () => {} });
     expect(signedIn.setEnabled(OWNER, true)).toEqual({ enabled: false, reason: "not-entitled" });
     expect(signedIn.hosts(OWNER)).toEqual({ enabled: false, hosts: [] });
-    const signedOut = new RemoteHostsService({ controller, authorizer: entitling(ACCOUNT), account: () => null, emit: () => {} });
+    const signedOut = new RemoteHostsService({ controller, authorizer: entitling(A.account), identity: () => null, emit: () => {} });
     expect(signedOut.setEnabled(OWNER, true)).toEqual({ enabled: false, reason: "not-authorized" });
-    const other = new RemoteHostsService({ controller, authorizer: entitling(ACCOUNT), account: () => "account-c:session-1", emit: () => {} });
+    const other = new RemoteHostsService({ controller, authorizer: entitling(A.account), identity: () => ({ account: "account-c", session: "session-1" }), emit: () => {} });
     expect(other.setEnabled(OWNER, true)).toEqual({ enabled: false, reason: "not-entitled" });
   });
 
   it("reports not-available, and reaches nothing, where the build has no controller", async () => {
     const emitted: RemoteHostsEvent[] = [];
     const service = new RemoteHostsService({
-      controller: () => null, authorizer: entitling(ACCOUNT), account: () => ACCOUNT, emit: (_owner, event) => emitted.push(event),
+      controller: () => null, authorizer: entitling(A.account), identity: () => A, emit: (_owner, event) => emitted.push(event),
     });
     expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
     expect(service.hosts(OWNER)).toEqual({ enabled: true, hosts: [] });
@@ -164,7 +171,7 @@ describe("main owns admission", () => {
     expect(opened()).toBe(before);
     expect(sent).toEqual([]);
     // Every event went to the owner's document.
-    expect(emitted.map(entry => entry.owner)).toEqual(emitted.map(() => ({ contents: OWNER.contents, document: OWNER.document, account: ACCOUNT })));
+    expect(emitted.map(entry => entry.owner)).toEqual(emitted.map(() => ownerOf(OWNER, A)));
     expect(events().every(event => event.kind === "hosts")).toBe(true);
   });
 
@@ -189,26 +196,127 @@ describe("main owns admission", () => {
     expect(await service.connect(SECOND, HOST)).toEqual({ ok: false, reason: "not-authorized" });
     expect(opened()).toBe(before);
     expect(await service.connect(RELOADED, HOST)).toEqual({ ok: true });
-    expect(emitted.at(-1)!.owner).toEqual({ contents: 1, document: 1, account: ACCOUNT });
+    expect(emitted.at(-1)!.owner).toEqual(ownerOf(RELOADED, A));
   });
 
-  it("an account change or sign-out ends the admission and tells the owner it is off", async () => {
+  it("an account change ends the admission and tells the owner it is off", async () => {
     const { service, c, account, events } = await connectedService();
     service.accountChanged();
     expect(service.active).toBe(true);
-    account.key = "account-b:session-1";
+    account.key = B;
     // Checked on every command, before main hears of the change.
     expect(await service.pending(OWNER, HOST)).toEqual({ ok: false, reason: "not-authorized" });
     service.accountChanged();
     expect(service.active).toBe(false);
     expect(c.controller.status(HOST).connected).toBe(false);
     expect(events().at(-1)).toEqual({ kind: "hosts", enabled: false, hosts: [] });
-
+    // A new sign-in of the same account is a new session: the admission ends, its pairings stay.
+    account.key = A;
     expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
-    service.accountChanged(true);
+    account.key = { ...A, session: "session-2" };
+    service.accountChanged();
     expect(service.active).toBe(false);
     expect(c.controller.status(HOST).connected).toBe(false);
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+    expect(service.hosts(OWNER).hosts.map(host => host.hostId)).toEqual([HOST]);
+  });
+
+  it("keeps each account's pairings to itself: B sees none of A's hosts or notices and cannot reach A's host; A gets them back", async () => {
+    const { service, c, other, account, opened, sent, builtFor } = await setup();
+    await c.controller.noteSend({
+      hostId: HOST, alias: c.store.get(HOST)!.ssh.hostKeyAlias, controllerId: c.store.get(HOST)!.controllerId,
+      operationId: uuid(60), operation: "workspace.create", sentAt: START, lastStatus: "sent",
+    });
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    account.key = B;
+    service.accountChanged();
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+    expect(service.hosts(OWNER)).toEqual({ enabled: true, hosts: [] });
+    const before = { opened: opened(), sent: sent.length };
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: false, reason: "not-paired" });
+    expect(await service.read(OWNER, HOST, "workspace.list", undefined, {})).toEqual({ ok: false, reason: "not-paired" });
+    expect(await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {})).toEqual({ ok: false, reason: "not-paired" });
+    expect({ opened: opened(), sent: sent.length }).toEqual(before);
+    // B's controller is over B's own folders: none of A's records, keys, pins or notices are there.
+    expect(other.profile.root).not.toBe(c.profile.root);
+    expect(other.controller.paired()).toEqual([]);
+    expect(other.controller.uncertainSends(HOST)).toEqual([]);
+    expect(await other.notices.list()).toEqual([]);
+    expect(readdirSync(other.profile.keys)).toEqual([]);
+    expect(readdirSync(other.profile.pins)).toEqual([]);
+    // Back to A: its pairing, notice and host are there again.
+    account.key = A;
+    service.accountChanged();
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+    expect(service.hosts(OWNER).hosts.map(host => host.hostId)).toEqual([HOST]);
+    expect((await c.notices.list()).map(stored => (stored.ok ? stored.notice.operationId : null))).toEqual([uuid(60)]);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(builtFor).toEqual([A.account, B.account, A.account]);
+  });
+
+  it("retiring a parked account leaves the active owner connected; retiring the owner's session ends it", async () => {
+    const { service, c, events } = await connectedService();
+    const told = events().length;
+    service.sessionRetired(B);
+    service.sessionRetired({ ...A, session: "session-0" });
+    expect(service.active).toBe(true);
+    expect(c.controller.status(HOST).connected).toBe(true);
+    expect(events().length).toBe(told);
+    expect((await service.pending(OWNER, HOST)).ok).toBe(true);
+    service.sessionRetired(A);
+    expect(service.active).toBe(false);
+    expect(c.controller.status(HOST).connected).toBe(false);
+    expect(events().at(-1)).toEqual({ kind: "hosts", enabled: false, hosts: [] });
+  });
+
+  it("signing out ends the admission at once and refuses re-admission for that session until main holds another", async () => {
+    const { service, c, account } = await connectedService();
+    service.signingOut();
+    expect(service.active).toBe(false);
+    expect(c.controller.status(HOST).connected).toBe(false);
+    // The session is still the one main holds while its sign-out runs: no window can turn the feature back on for it.
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: false, reason: "signing-out" });
+    expect(service.setEnabled(RELOADED, true)).toEqual({ enabled: false, reason: "signing-out" });
+    // Signed out: the session is retired. A new sign-in of the account is admitted again.
+    service.sessionRetired(A);
+    account.key = null;
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: false, reason: "not-authorized" });
+    account.key = { ...A, session: "session-2" };
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+  });
+
+  it("drops host events and sync for an owner whose account changed before main announced it, and then ends the admission", async () => {
+    let options: ConnectOptions = {};
+    const session = { close: () => {}, closed: false, ended: new Promise(() => {}) } as unknown as RemoteHostSession;
+    let shutdowns = 0;
+    const controller = {
+      paired: () => [{ hostId: HOST, grant: { repositories: { web: [...FULL] } } }],
+      status: () => ({ paired: true, connected: true, reading: null }),
+      connect: async (_hostId: string, given: ConnectOptions = {}) => {
+        options = given;
+        return { ok: true, session };
+      },
+      shutdown: () => void (shutdowns += 1),
+    } as unknown as RemoteHostController;
+    const emitted: RemoteHostsEvent[] = [];
+    let identity: RemoteHostsIdentity = A;
+    const service = new RemoteHostsService({
+      controller: () => controller, authorizer: entitling(A.account, B.account), identity: () => identity, emit: (_owner, event) => emitted.push(event),
+    });
+    service.setEnabled(OWNER, true);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    options.onEvent?.({ kind: "text" } as never, {} as never);
+    expect(emitted.filter(event => event.kind === "event")).toHaveLength(1);
+    // Main's auth listener has not run yet: the account under the owner is already B.
+    identity = B;
+    options.onEvent?.({ kind: "text" } as never, {} as never);
+    options.onSync?.({ mode: "replayed", requests: [] } as never);
+    expect(emitted.filter(event => event.kind !== "hosts")).toHaveLength(1);
+    await settle(5);
+    expect(service.active).toBe(false);
+    expect(shutdowns).toBe(1);
   });
 
   it("lists paired hosts with their grant and nothing about keys or SSH", async () => {
@@ -307,7 +415,7 @@ describe("gate-off cancels admission in progress", () => {
     } as unknown as RemoteHostController;
     const emitted: RemoteHostsEvent[] = [];
     const service = new RemoteHostsService({
-      controller: () => controller, authorizer: entitling(ACCOUNT), account: () => ACCOUNT, emit: (_owner, event) => emitted.push(event),
+      controller: () => controller, authorizer: entitling(A.account), identity: () => A, emit: (_owner, event) => emitted.push(event),
     });
     service.setEnabled(OWNER, true);
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
@@ -372,6 +480,49 @@ describe("connection lifecycle", () => {
     expect(opened()).toBe(1);
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
     expect(opened()).toBe(2);
+  });
+
+  it("drops a read result once the host session it ran on ended, and still hands back an operation's outcome", async () => {
+    const { service, hold, carrier, c } = await connectedService();
+    const workspaceId = await workspace(service);
+    hold.type = "read";
+    const read = service.read(OWNER, HOST, "workspace.get", workspaceDestination(workspaceId), {});
+    await until(() => hold.held, "the read result to be held");
+    // The host session ends (a disconnect, or a revoked grant) while the result is in flight; the feature stays on.
+    const live = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
+    live.session.close();
+    hold.type = null;
+    hold.ids.clear();
+    carrier.release();
+    expect(await read).toEqual({ ok: false, reason: "host-changed" });
+    expect(service.active).toBe(true);
+    // A pending read on a replaced session is dropped the same way.
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    hold.type = "pending";
+    hold.held = false;
+    const pending = service.pending(OWNER, HOST);
+    await until(() => hold.held, "the pending result to be held");
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    const replaced = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
+    replaced.session.close();
+    hold.type = null;
+    hold.ids.clear();
+    carrier.release();
+    expect(await pending).toEqual({ ok: false, reason: "host-changed" });
+    // An operation's outcome is a fact on the host: it is handed back, and nothing is left uncertain for it.
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    hold.type = "operate";
+    hold.held = false;
+    const created = service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+    await until(() => hold.held, "the operation result to be held");
+    const again = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
+    again.session.close();
+    hold.type = null;
+    hold.ids.clear();
+    carrier.release();
+    const outcome = await created;
+    expect(outcome.ok || outcome.reason === "uncertain").toBe(true);
+    if (!outcome.ok) expect(c.controller.uncertainSends(HOST).length).toBe(1);
   });
 
   it("reads content from the host every time: nothing is kept for the next read", async () => {

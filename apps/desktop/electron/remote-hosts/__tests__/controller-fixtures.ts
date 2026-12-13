@@ -14,7 +14,7 @@ import { startHarness, settle, tempDir, type Harness } from "../../../src/engine
 import { HostReceiptLedger } from "../../../src/engine/host/receipt-ledger";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../../src/engine/transport/remote-frames";
 import { RemoteHostController, type OpenCarrier } from "../controller";
-import { controllerProfile, sealedPairingKeys, type ControllerProfile, type DeviceKeySealing, type PairingKeys } from "../controller-identity";
+import { accountControllerProfile, controllerProfile, sealedPairingKeys, type ControllerProfile, type DeviceKeySealing, type PairingKeys } from "../controller-identity";
 import { PairedHostStore } from "../paired-hosts";
 import { UncertainSendStore } from "../uncertain-sends";
 import { readSshHostPin, type SshCarrierEvidence, type SshHostPin } from "../ssh-carrier";
@@ -214,9 +214,11 @@ export interface TestController {
 }
 
 /** A controller with its own profile folder; each pairing gets its own sealed device key. */
-export async function testController(open: OpenCarrier, options: { dir?: string; sealing?: DeviceKeySealing; timeoutMs?: number; now?: () => number } = {}): Promise<TestController> {
+export async function testController(
+  open: OpenCarrier, options: { dir?: string; account?: string; sealing?: DeviceKeySealing; timeoutMs?: number; now?: () => number } = {},
+): Promise<TestController> {
   const dir = options.dir ?? tempDir("zrc-");
-  const profile = controllerProfile(dir);
+  const profile = options.account === undefined ? controllerProfile(dir) : accountControllerProfile(dir, options.account);
   const store = new PairedHostStore(profile.hosts);
   const sealing = options.sealing ?? fixtureSealing();
   const keys = countingKeys(sealedPairingKeys(profile, sealing));

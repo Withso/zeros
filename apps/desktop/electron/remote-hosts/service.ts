@@ -7,10 +7,12 @@ import type { RemoteCallResult, RemoteHostController, RemoteHostEventView, Remot
  * reaches a host. Main decides who may use it. A window asks to turn it on;
  * main admits the request only from the app's own window, for the account
  * main holds, when its authorizer entitles that account. The admission
- * belongs to that one window document and account: every command and every
- * event is bound to it, and a reload, navigation, closed window, account
- * change, sign-out or gate-off ends it, stopping all connection work in
- * progress. Nothing a host sends is kept here: content goes to the window as
+ * belongs to that one window document and account session: every command and
+ * every event is bound to it, and a reload, navigation, closed window,
+ * account or session change, sign-out or gate-off ends it, stopping all
+ * connection work in progress. Each account reaches hosts only through a
+ * controller over its own pairings, so another account signed in on this
+ * Mac never sees or reaches them. Nothing a host sends is kept here: content goes to the window as
  * it arrives and is read again from the host when needed.
  */
 
@@ -39,11 +41,18 @@ export interface RemoteHostsCaller {
   appWindow: boolean;
 }
 
-/** The one window document and account the feature is on for. */
-export interface RemoteHostsOwner {
+/** The signed-in account main holds, and the session it is signed in with. */
+export interface RemoteHostsIdentity {
+  /** The stable account id: the controller's pairings, keys, pins and notices belong to it. */
+  account: string;
+  /** This sign-in of the account: a new one ends the admission but keeps the account's pairings. */
+  session: string;
+}
+
+/** The one window document and account session the feature is on for. */
+export interface RemoteHostsOwner extends RemoteHostsIdentity {
   contents: number;
   document: number;
-  account: string;
 }
 
 export interface RemoteHostsAuthorizer {
@@ -51,22 +60,28 @@ export interface RemoteHostsAuthorizer {
    * Whether this signed-in account may use remote workspaces, from what main
    * already holds. Asked when a window turns the feature on, never per command.
    */
-  entitled(account: string): boolean;
+  entitled(identity: RemoteHostsIdentity): boolean;
 }
 
-/** Live device admission is not approved: no account is entitled in any build. */
+const sameIdentity = (a: RemoteHostsIdentity | null, b: RemoteHostsIdentity | null) =>
+  !!a && !!b && a.account === b.account && a.session === b.session;
+const identityKey = (identity: RemoteHostsIdentity) => JSON.stringify([identity.account, identity.session]);
+
+/** Entitles nobody. */
 export const denyRemoteHosts: RemoteHostsAuthorizer = { entitled: () => false };
 
 export interface RemoteHostsServiceDeps {
   /**
-   * Builds the controller the first time the feature is on. Null where this
-   * build may not reach hosts: live device admission is not enabled yet, so
-   * only fixtures provide one.
+   * Builds the controller for one account the first time the feature is on
+   * for it, over that account's own pairings, keys, pins and notices: another
+   * account's are never reachable through it. Null where this build may not
+   * reach hosts: live device admission is not enabled yet, so only fixtures
+   * provide one.
    */
-  controller: () => RemoteHostController | null;
+  controller: (account: string) => RemoteHostController | null;
   authorizer: RemoteHostsAuthorizer;
-  /** The signed-in account and session main holds, as one key; null when signed out. */
-  account: () => string | null;
+  /** The signed-in account and session main holds; null when signed out. */
+  identity: () => RemoteHostsIdentity | null;
   /** Main → the owner's window document only. */
   emit: (owner: RemoteHostsOwner, event: RemoteHostsEvent) => void;
   now?: () => number;
@@ -81,6 +96,8 @@ export class RemoteHostsService {
   private generation = 0;
   /** The session each host was explicitly connected with, under the current generation. */
   private readonly sessions = new Map<string, RemoteHostSession>();
+  /** Account sessions being signed out: none of them is admitted again, whatever a window asks meanwhile. */
+  private readonly retiring = new Set<string>();
 
   constructor(private readonly deps: RemoteHostsServiceDeps) {}
 
@@ -88,10 +105,18 @@ export class RemoteHostsService {
     return this.owner !== null;
   }
 
+  get authorizer(): RemoteHostsAuthorizer {
+    return this.deps.authorizer;
+  }
+
+  /** The owner's account session is still the one main holds. Checked on every command and every event. */
+  private ownerCurrent(): boolean {
+    return sameIdentity(this.owner, this.deps.identity());
+  }
+
   private owns(caller: RemoteHostsCaller): boolean {
     const owner = this.owner;
-    return !!owner && caller.appWindow && caller.contents === owner.contents && caller.document === owner.document &&
-      this.deps.account() === owner.account;
+    return !!owner && caller.appWindow && caller.contents === owner.contents && caller.document === owner.document && this.ownerCurrent();
   }
 
   /** The refusal for a caller that is not the owner, or null when it is. */
@@ -113,12 +138,13 @@ export class RemoteHostsService {
       return { enabled: false };
     }
     if (this.owns(caller)) return { enabled: true };
-    const account = this.deps.account();
-    if (!caller.appWindow || account === null) return { enabled: false, reason: "not-authorized" };
-    if (!this.deps.authorizer.entitled(account)) return { enabled: false, reason: "not-entitled" };
+    const identity = this.deps.identity();
+    if (!caller.appWindow || identity === null) return { enabled: false, reason: "not-authorized" };
+    if (this.retiring.has(identityKey(identity))) return { enabled: false, reason: "signing-out" };
+    if (!this.deps.authorizer.entitled(identity)) return { enabled: false, reason: "not-entitled" };
     // An older document of the app window, or an older account, is replaced, never shared.
     if (this.owner) this.invalidate(false);
-    this.owner = { contents: caller.contents, document: caller.document, account };
+    this.owner = { contents: caller.contents, document: caller.document, account: identity.account, session: identity.session };
     this.publish();
     return { enabled: true };
   }
@@ -128,10 +154,37 @@ export class RemoteHostsService {
     if (this.owner?.contents === contents) this.invalidate(false);
   }
 
-  /** Main's account or session changed, or is being signed out of. */
-  accountChanged(signingOut = false): void {
-    if (!this.owner) return;
-    if (signingOut || this.deps.account() !== this.owner.account) this.invalidate(true);
+  /** Main's active account or session changed: an owner that is no longer the one main holds ends. */
+  accountChanged(): void {
+    if (this.owner && !this.ownerCurrent()) this.invalidate(true);
+  }
+
+  /** The account's authorization changed and main read it again: an owner no longer entitled loses the feature. */
+  reauthorize(): void {
+    if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true);
+  }
+
+  /**
+   * An account session was retired: signed out, revoked or replaced. Only
+   * the owner's own session ends the admission; retiring a parked account
+   * leaves the active one connected.
+   */
+  sessionRetired(retired: RemoteHostsIdentity): void {
+    this.retiring.delete(identityKey(retired));
+    if (sameIdentity(this.owner, retired)) this.invalidate(true);
+    else this.accountChanged();
+  }
+
+  /**
+   * The active account session is about to be signed out. Its admission ends
+   * now, and no window can re-enable it for that session until main holds
+   * another one.
+   */
+  signingOut(): void {
+    const identity = this.deps.identity();
+    if (!identity) return;
+    this.retiring.add(identityKey(identity));
+    if (sameIdentity(this.owner, identity)) this.invalidate(true);
   }
 
   /**
@@ -153,7 +206,7 @@ export class RemoteHostsService {
 
   private current(): RemoteHostController | null {
     if (!this.owner) return null;
-    this.controller ??= this.deps.controller();
+    this.controller ??= this.deps.controller(this.owner.account);
     return this.controller;
   }
 
@@ -161,9 +214,20 @@ export class RemoteHostsService {
     return this.deps.now?.() ?? Date.now();
   }
 
-  /** Emits to the owner only while the generation the work started under is current. */
+  /**
+   * Emits to the owner only while the generation the work started under is
+   * current and the owner's account session is still the one main holds. An
+   * account change main has not announced yet drops the event and ends the
+   * admission itself.
+   */
   private emitFrom(generation: number, event: RemoteHostsEvent): void {
-    if (this.generation === generation && this.owner) this.deps.emit(this.owner, event);
+    if (this.generation !== generation || !this.owner) return;
+    if (!this.ownerCurrent()) {
+      // Not from inside the host's callback: the shutdown it causes closes that same session.
+      queueMicrotask(() => this.accountChanged());
+      return;
+    }
+    this.deps.emit(this.owner, event);
   }
 
   private publish(): void {
@@ -241,10 +305,16 @@ export class RemoteHostsService {
   /**
    * Runs work on the host's explicitly connected session. Never connects:
    * without a live session the call is refused, and its answer is delivered
-   * only if the admission it started under still stands.
+   * only if the admission it started under still stands. A read is also
+   * bound to the host session it ran on: once that session ended or was
+   * replaced (the host disconnected, renewed or revoked the grant), its
+   * content is dropped. An operation's or answer's outcome is still
+   * delivered then, because it already happened on the host and the
+   * controller settled its notice on it; an outcome that is not known keeps
+   * its notice either way.
    */
   private async on(
-    caller: RemoteHostsCaller, hostId: string, destination: RemoteDestination | undefined,
+    caller: RemoteHostsCaller, hostId: string, destination: RemoteDestination | undefined, kind: "read" | "change",
     work: (session: RemoteHostSession) => Promise<RemoteCallResult>,
   ): Promise<RemoteCallResult> {
     const refused = this.refusal(caller);
@@ -260,25 +330,26 @@ export class RemoteHostsService {
     const generation = this.generation;
     const result = await work(session);
     if (this.generation !== generation || !this.owns(caller)) return refuse("feature-off");
+    if (kind === "read" && (this.sessions.get(hostId) !== session || session.closed)) return refuse("host-changed");
     return result;
   }
 
   async operate(caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination, params: unknown): Promise<RemoteCallResult> {
-    return this.on(caller, hostId, destination, session => session.operate(operation, destination, params));
+    return this.on(caller, hostId, destination, "change", session => session.operate(operation, destination, params));
   }
 
   async read(
     caller: RemoteHostsCaller, hostId: string, operation: string, destination: RemoteDestination | undefined, params: Record<string, unknown>,
   ): Promise<RemoteCallResult> {
-    return this.on(caller, hostId, destination, session => session.read(operation, destination, params));
+    return this.on(caller, hostId, destination, "read", session => session.read(operation, destination, params));
   }
 
   async answer(caller: RemoteHostsCaller, hostId: string, answer: { destination: { hostId: string } }, response: unknown): Promise<RemoteCallResult> {
     if (answer.destination.hostId !== hostId) return this.refusal(caller) ?? refuse("wrong-host");
-    return this.on(caller, hostId, undefined, session => session.answer(answer, response));
+    return this.on(caller, hostId, undefined, "change", session => session.answer(answer, response));
   }
 
   async pending(caller: RemoteHostsCaller, hostId: string): Promise<RemoteCallResult> {
-    return this.on(caller, hostId, undefined, session => session.pending());
+    return this.on(caller, hostId, undefined, "read", session => session.pending());
   }
 }
