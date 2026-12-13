@@ -134,14 +134,12 @@ final class LaunchTests: XCTestCase {
         // The agent chip arriving reflows the chips; an audit taken mid-animation fails their contrast.
         waitUntilStill(app.buttons["repository-chip"])
         try auditNamingIssues(app)
-        entry.tap()
-        entry.typeText("Plan the next change")
+        type("Plan the next change", into: entry)
         let create = app.buttons["create-workspace"]
         XCTAssertFalse(create.isEnabled)
         app.buttons["repository-chip"].tap()
         let search = app.searchFields.firstMatch
-        search.tap()
-        search.typeText("notes")
+        type("notes", into: search)
         XCTAssertFalse(app.buttons["repo-example/project"].exists)
         app.buttons["repo-example/notes"].tap()
         expect(app.buttons["repository-chip"], label: "example/notes")
@@ -239,15 +237,13 @@ final class LaunchTests: XCTestCase {
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["stop"].exists)
-        composer.tap()
-        composer.typeText("Run the parity tests")
+        type("Run the parity tests", into: composer)
         app.buttons["send"].tap()
         let card = app.buttons["queue-card"]
         expect(card, label: "Waiting for agent")
         XCTAssertTrue(app.buttons["stop"].exists)
 
-        composer.tap()
-        composer.typeText("Then open a PR")
+        type("Then open a PR", into: composer)
         app.buttons["send"].tap()
         expect(card, label: "1 queued")
         // Scrolling the chat puts the keyboard away.
@@ -286,13 +282,11 @@ final class LaunchTests: XCTestCase {
         app.buttons["Planning session"].tap()
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        composer.tap()
-        composer.typeText("Run the parity tests")
+        type("Run the parity tests", into: composer)
         app.buttons["send"].tap()
         let card = app.buttons["queue-card"]
         expect(card, label: "Waiting for agent")
-        composer.tap()
-        composer.typeText("Also check the iOS build")
+        type("Also check the iOS build", into: composer)
         app.buttons["send"].tap()
         expect(card, label: "1 queued")
         app.scrollViews["transcript-timeline"].swipeUp()
@@ -322,8 +316,7 @@ final class LaunchTests: XCTestCase {
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         try auditNamingIssues(app)
-        composer.tap()
-        composer.typeText("Start the parity run")
+        type("Start the parity run", into: composer)
         app.buttons["send"].tap()
         // The server creates the session with its first message; it is then read like any other.
         expect(switcher, label: "Untitled session")
@@ -338,8 +331,7 @@ final class LaunchTests: XCTestCase {
         app.buttons["Planning session"].tap()
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        composer.tap()
-        composer.typeText("Plan the parity run")
+        type("Plan the parity run", into: composer)
         let chip = app.buttons["agent-chip"]
         XCTAssertTrue(chip.waitForExistence(timeout: 5))
         expect(chip, label: "Claude Opus 5.5")
@@ -434,6 +426,17 @@ final class LaunchTests: XCTestCase {
     }
 
     /// Waits until the element's frame holds still across two reads, up to 5 s.
+    /// Taps the field and types once it has focus. A busy simulator can drop the tap, and typing then fails.
+    @MainActor private func type(_ text: String, into field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        func focused() -> Bool { field.value(forKey: "hasKeyboardFocus") as? Bool == true }
+        for _ in 0..<2 where !focused() {
+            field.tap()
+            for _ in 0..<20 where !focused() { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
+        }
+        XCTAssertTrue(focused(), "“\(field.identifier)” never took focus", file: file, line: line)
+        field.typeText(text)
+    }
+
     @MainActor private func waitUntilStill(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         var last = element.frame
         for _ in 0..<20 {
