@@ -64,12 +64,27 @@ export async function saveCloudMcp(key: string, input: { id: string; owner: "org
   cloudMcpCache.invalidate(key);
   return result.extension;
 }
-export async function removeCloudMcp(key: string, extension: CloudMcpExtension): Promise<void> {
+/** `restorable` is true when Zeros keeps the removed server for Undo
+ * (`restoreCloudMcp`); a control plane without restore never says so. */
+export async function removeCloudMcp(key: string, extension: CloudMcpExtension): Promise<{ restorable: boolean }> {
   const organizationId = assertMcpOwnerKey(key);
-  await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(extension.id)}`, z.object({ ok: z.literal(true) }), {
-    method: "DELETE", idempotencyKey: crypto.randomUUID(), body: { expectedRevision: extension.revision },
-  });
+  const result = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(extension.id)}`,
+    z.object({ ok: z.literal(true), restorableUntil: z.string().optional() }), {
+      method: "DELETE", idempotencyKey: crypto.randomUUID(), body: { expectedRevision: extension.revision },
+    });
   assertMcpOwnerKey(key); cloudMcpCache.invalidate(key);
+  return { restorable: result.restorableUntil !== undefined };
+}
+/** Brings back a server `removeCloudMcp` kept: same id, keys and sign-ins. */
+export async function restoreCloudMcp(key: string, id: string): Promise<CloudMcpExtension> {
+  const organizationId = assertMcpOwnerKey(key);
+  const result = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(id)}/mcp/restore`, z.object({ extension: extensionSchema }), {
+    method: "POST", idempotencyKey: crypto.randomUUID(), body: {},
+  });
+  assertMcpOwnerKey(key);
+  if (result.extension.id !== id) throw new Error("MCP response changed identity.");
+  for (const listKey of [cloudMcpKey(organizationId, "local"), cloudMcpKey(organizationId, "cloud")]) cloudMcpCache.invalidate(listKey);
+  return result.extension;
 }
 /** A member's and an owner's choices about one server (control plane
  * `PUT …/:id/mcp/use|required|used-in|account-repositories`). `key` carries the GitHub

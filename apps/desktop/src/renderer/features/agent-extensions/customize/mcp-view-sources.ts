@@ -45,6 +45,7 @@ import {
   readCloudMcp,
   readCloudMcpRepositories,
   removeCloudMcp,
+  restoreCloudMcp,
   saveCloudMcp,
   setCloudMcpAccountRepository,
   setCloudMcpUse,
@@ -490,9 +491,15 @@ export async function writeCloudServer(key: string, input: { row: McpRow | null;
   });
 }
 
-export async function deleteCloudServer(key: string, row: McpRow): Promise<void> {
+/** `restorable`: Zeros keeps the server for Undo (`restoreCloudServer`). */
+export async function deleteCloudServer(key: string, row: McpRow): Promise<{ restorable: boolean }> {
   if (!row.cloud) throw new Error("This server can’t be removed here.");
-  await removeCloudMcp(key, row.cloud);
+  return removeCloudMcp(key, row.cloud);
+}
+
+/** Undo for a removed Zeros server. */
+export async function restoreCloudServer(key: string, id: string): Promise<void> {
+  await restoreCloudMcp(key, id);
 }
 
 /** A member's Use switch on an organization server (D5): only their own chats change. */

@@ -533,6 +533,63 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
     return pending;
   };
 
+  it("adds kept removed MCP servers beside existing ones without rewriting them, ending a turn or reloading a computer", async () => {
+    await reset();
+    const boundary = LADDER.indexOf("0316_mcp_removed_servers.sql");
+    expect(boundary).toBeGreaterThan(0);
+    await applyThrough(boundary);
+    const owner = await seedCredentialOwner(pool), other = await seedCredentialOwner(pool), id = randomUUID(), workspace = randomUUID();
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [owner.organizationId, other.userId]);
+    await pool.query(`INSERT INTO organization_extensions(id,org_id,owner_user_id,kind,repository,revision,config,secret_names,secret_envelope,oauth_binding)
+      VALUES($1,$2,NULL,'mcp',NULL,1,$3,$4,'{}',$5)`, [id, owner.organizationId,
+      { name: "service", transport: "http", url: "https://mcp.example.test/mcp", auth: "oauth" }, { env: [], headers: [], oauthClientSecret: false }, "ab".repeat(32)]);
+    await pool.query("INSERT INTO organization_mcp_member_off(extension_id,org_id,user_id) VALUES($1,$2,$3)", [id, owner.organizationId, other.userId]);
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+      VALUES($1,$2,$3,'Fixture','org/project','work','main','stopped')`, [workspace, owner.organizationId, owner.userId]);
+    const turn = randomUUID(), seeder = await pool.connect();
+    try {
+      await seeder.query("BEGIN; SET LOCAL session_replication_role=replica");
+      await seeder.query(`INSERT INTO cloud_v2_execution_contexts(id,workspace_id,org_id,user_id,kind,chat_id,user_message_id,dispatch_id,generation,chat_epoch,
+      agent,selection,access_epoch,stop_generation,worker_boot_id,worker_token_hash,authority,expires_at)
+      VALUES($1,$2,$3,$4,'turn','chat','message',gen_random_uuid(),1,0,'claude','{}',0,0,gen_random_uuid(),decode(repeat('ab',32),'hex'),'{}',now()+interval '1 hour')`,
+      [turn, workspace, owner.organizationId, owner.userId]);
+      await seeder.query("COMMIT");
+    } finally { seeder.release(); }
+    const observed = async () => (await pool.query(`SELECT (SELECT to_jsonb(e) FROM organization_extensions e WHERE id=$1) AS server,
+      (SELECT jsonb_agg(to_jsonb(o)) FROM organization_mcp_member_off o WHERE extension_id=$1) AS choices,
+      (SELECT login_revision::int FROM cloud_v2_workspaces WHERE id=$2) AS login_revision,
+      (SELECT state FROM cloud_v2_execution_contexts WHERE id=$3) AS state`, [id, workspace, turn])).rows[0];
+    const before = await observed(), listener = await pool.connect(), notices: string[] = [], kept = randomUUID();
+    try {
+      listener.on("notification", message => notices.push(message.channel));
+      await listener.query("LISTEN zeros_cloud_v2_logins");
+      await applyAndRecord(LADDER[boundary]!);
+      // Keeping a removed server writes only the new tables.
+      await pool.query("INSERT INTO organization_mcp_removed(id,org_id,owner_user_id,server) VALUES($1,$2,NULL,'{}')", [kept, owner.organizationId]);
+      await pool.query("INSERT INTO organization_mcp_removed_members(server_id,org_id,user_id) VALUES($1,$2,$3),($1,$2,$4)",
+        [kept, owner.organizationId, owner.userId, other.userId]);
+      await listener.query("SELECT 1");
+      expect(notices).toEqual([]);
+      expect(await observed()).toEqual(before);
+    } finally { listener.release(); }
+    for (const table of ["organization_mcp_removed", "organization_mcp_removed_members"]) {
+      expect((await pool.query("SELECT relrowsecurity AS rls, relforcerowsecurity AS forced FROM pg_class WHERE relname=$1", [table])).rows[0])
+        .toEqual({ rls: true, forced: true });
+      expect((await pool.query(`SELECT count(*)::int AS count FROM ${table}`)).rows[0].count).toBeGreaterThan(0);
+      expect(await withUserTx(pool, owner.userId, tx => tx.query(`SELECT 1 FROM ${table}`))).toMatchObject({ rowCount: 0 });
+    }
+    // Its owner must belong to the organization, and it keeps an object.
+    await expect(pool.query("INSERT INTO organization_mcp_removed(id,org_id,owner_user_id,server) VALUES($1,$2,$3,'{}')",
+      [randomUUID(), owner.organizationId, randomUUID()])).rejects.toMatchObject({ code: "23503" });
+    await expect(pool.query("INSERT INTO organization_mcp_removed(id,org_id,server) VALUES($1,$2,'[]')", [randomUUID(), owner.organizationId]))
+      .rejects.toMatchObject({ code: "23514" });
+    // Leaving the organization forgets that member's kept sign-ins and choices; removing it forgets the server.
+    await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [owner.organizationId, other.userId]);
+    expect((await pool.query("SELECT user_id FROM organization_mcp_removed_members")).rows).toEqual([{ user_id: owner.userId }]);
+    await pool.query("DELETE FROM organization_mcp_removed WHERE id=$1", [kept]);
+    expect((await pool.query("SELECT count(*)::int AS count FROM organization_mcp_removed_members")).rows[0].count).toBe(0);
+  });
+
   it("reads every existing Cloud Computer row unchanged once projects exist, and guards the new receipts", async () => {
     await reset();
     const boundary = LADDER.indexOf("0257_cloud_projects.sql");

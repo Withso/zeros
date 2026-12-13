@@ -81,6 +81,7 @@ import {
   moveLocalServerToCloud,
   prepareLocalConnectionSave,
   repositoryViewRows,
+  restoreCloudServer,
   restoreLocalServer,
   rowOrigin,
   setMemberUse,
@@ -383,13 +384,26 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     ? { ...row.server, enabled } : withToggled([row.server], 0, enabled)[0]!), "Couldn’t update this MCP server.");
   const setTool = (row: McpRow, tool: string, allow: boolean) => void run(writeRow(row, withToolDisabled([row.server], 0, tool, !allow)[0]!), "Couldn’t update this MCP server.");
   // Removing takes effect at once (D3). This computer servers in the local
-  // store are soft-deleted, so Undo brings back their secrets and sign-ins
-  // (D50); Zeros deletes for good, so its servers get no Undo.
+  // store, and Zeros servers on a control plane that keeps them (D75), are
+  // kept, so Undo brings back their secrets and sign-ins (D50). An older
+  // control plane deletes for good and offers no Undo.
   const remove = (row: McpRow) => void run(async () => {
     const name = asString(row.server.name) || "MCP server";
     if (row.storage === "cloud") {
-      await writeRow(row, null)();
-      toast.success("MCP server removed");
+      const key = cloud.key, refresh = cloud.refresh, id = row.cloud?.id;
+      if (!key) throw new Error("Sign in to change this server.");
+      const { restorable } = await deleteCloudServer(key, row);
+      refresh();
+      if (!restorable || !id) { toast.success("MCP server removed"); return; }
+      toast(`Removed ${name}`, {
+        duration: UNDO_TOAST_MS,
+        action: {
+          label: "Undo",
+          onClick: () => void restoreCloudServer(key, id)
+            .then(() => refresh())
+            .catch((error: unknown) => toast.error(error instanceof Error && error.message ? error.message : "Couldn’t restore this MCP server.")),
+        },
+      });
       return;
     }
     const source = row.repoRoot ? repoLocal : local;
