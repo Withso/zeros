@@ -6,7 +6,7 @@ export type MessageNavigation = "previous" | "next" | "first" | "last";
 export type NavigationShortcut =
   | { kind: "workspace-number"; index: number }
   | { kind: "workspace" | "chat-tab" | "side-tab" | "parent-session"; direction: NavigationDirection }
-  | { kind: "create-workspace" }
+  | { kind: "create-workspace" | "create-workspace-from-source" }
   | { kind: "agent-panel-scroll"; direction: "top" | "bottom" }
   | { kind: "message"; direction: MessageNavigation };
 
@@ -26,6 +26,9 @@ export function resolveNavigationShortcut(event: NavigationKey): NavigationShort
     }
     if (event.code === "BracketLeft" || event.code === "BracketRight") {
       return { kind: "chat-tab", direction: event.code === "BracketLeft" ? -1 : 1 };
+    }
+    if (matchesShortcutLetter(event, "n")) {
+      return { kind: "create-workspace-from-source" };
     }
     return null;
   }

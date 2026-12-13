@@ -134,6 +134,15 @@ const ACTIONS = [
     keywords: ["new", "project", "agent"],
   },
   {
+    id: "create-workspace-from-source",
+    label: "Create workspace from branch…",
+    group: "Navigation",
+    icon: "plus",
+    shortcut: "⇧⌘N",
+    when: "createWorkspace",
+    keywords: ["new", "pull request", "pr", "existing"],
+  },
+  {
     id: "settings",
     label: "Open Settings",
     group: "Navigation",

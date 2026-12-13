@@ -201,6 +201,7 @@ import {
 } from "./sidebar-toggle";
 import { useWorkspaceRunActivitySync } from "./terminal/run-activity-store";
 import { useWorkspaceNavigationHotkeys } from "./use-workspace-navigation-hotkeys";
+import { requestCreateFromSource } from "./dispatcher/create-source-request";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
 import { resolveRepoWorkspaceDestination, workspaceLabel } from "./workspace-tabs";
 import { Surface } from "@/renderer/shared/ui/layout/surface";
@@ -882,10 +883,16 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     () => openNewShellTab(contextProject?.id ?? null),
     [contextProject?.id],
   );
+  // ⇧⌘N does the same with its branch and pull request picker open.
+  const handleNewTabFromSource = useCallback(() => {
+    requestCreateFromSource(contextProject?.id ?? null);
+    openNewShellTab(contextProject?.id ?? null);
+  }, [contextProject?.id]);
   useWorkspaceNavigationHotkeys({
     workspaces: drawnWorkspaces,
     onSelect: handleSelectWorkspace,
     onCreate: handleNewTab,
+    onCreateFromSource: handleNewTabFromSource,
   });
 
   const handlePrefetchWorkspace = useCallback(

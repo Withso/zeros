@@ -89,6 +89,7 @@ import {
   type PaletteWorkspaceFilter,
 } from "./command-palette-model";
 import { prepareChatView } from "./conversation/chat-intent";
+import { requestCreateFromSource } from "./dispatcher/create-source-request";
 import { requestFeedbackDialog } from "./feedback-controller";
 import { prefetchWorkspaceSurface } from "./prefetch-workspace-surface";
 import { toggleSidebarCollapsed } from "./sidebar-collapsed";
@@ -295,6 +296,9 @@ function CommandPaletteSession({
       case "home":
         return dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
       case "create-workspace":
+        return addProject.openDispatcher();
+      case "create-workspace-from-source":
+        requestCreateFromSource(null);
         return addProject.openDispatcher();
       case "settings":
         return dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });

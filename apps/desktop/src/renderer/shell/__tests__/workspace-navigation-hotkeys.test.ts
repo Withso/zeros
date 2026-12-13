@@ -121,6 +121,19 @@ describe("workspace navigation from the current sidebar projection", () => {
     expect(onCreate).toHaveBeenCalledOnce();
   });
 
+  it("opens Create with its source picker on Shift+Command+N", () => {
+    const onCreate = vi.fn();
+    const onCreateFromSource = vi.fn();
+    useWorkspaceNavigationHotkeys({ workspaces: [], onSelect: vi.fn(), onCreate, onCreateFromSource });
+    expect(key("KeyN", { key: "N", shiftKey: true }).defaultPrevented).toBe(true);
+    expect(onCreateFromSource).toHaveBeenCalledOnce();
+    expect(onCreate).not.toHaveBeenCalled();
+    key("KeyN", { key: "N", shiftKey: true, altKey: true });
+    key("KeyN", { key: "N", shiftKey: true, metaKey: false, ctrlKey: true });
+    key("KeyN", { key: "N", shiftKey: true }, new Target(true));
+    expect(onCreateFromSource).toHaveBeenCalledOnce();
+  });
+
   it("leaves overlay keys, Control terminal bindings, IME input, and extra modifiers alone", () => {
     const onCreate = vi.fn();
     const onSelect = vi.fn();
