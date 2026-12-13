@@ -6,7 +6,7 @@ import { HostAdapter, type HostAgentEvent, type HostEnginePort } from "./adapter
 import { createHostAdmin, type HostAdmin } from "./admin";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
-import { FixtureFileKeyStore, hostDeviceSigner, type HostKeyStore } from "./device-key-store";
+import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
 import { HostPairings } from "./pairing";
 import { RealHostEnginePort } from "./engine-port";
 import { ensureHostIdentity, type HostIdentity } from "./host-db";
@@ -186,21 +186,45 @@ export interface ComposedHostServices extends HostServices {
 }
 
 /**
- * Device-key admission (the v2 handshake and pairing). Off by default: a host
- * admits gate 1 fixture credentials until it is reviewed. The fixture harness
- * passes it explicitly; `zeros host start` turns it on only with the dev flag
- * ZEROS_HOST_DEVICE_ADMISSION=1, and then only with the fixture key store.
+ * Device-key admission (the v2 handshake and pairing). Gate 2 is fixture-only:
+ * the only key store is the plaintext fixture file, so device admission runs
+ * only on a profile a test harness marked as a fixture, in a source build. The
+ * harness passes it explicitly; `zeros host start` resolves it with
+ * {@link resolveHostAdmission}.
  */
 export interface HostDeviceAdmissionOptions {
   store: HostKeyStore;
   nonce?: () => string;
 }
 
-/** The dev flag that turns device-key admission on for `zeros host start`, with the fixture key store. */
+/** The dev flag that asks `zeros host start` for device-key admission on a fixture profile that has none yet. */
 export const HOST_DEVICE_ADMISSION_FLAG = "ZEROS_HOST_DEVICE_ADMISSION";
 
-export function deviceAdmissionFromEnv(stateRoot: string, env: Record<string, string | undefined> = process.env): HostDeviceAdmissionOptions | undefined {
-  return env[HOST_DEVICE_ADMISSION_FLAG] === "1" ? { store: new FixtureFileKeyStore(stateRoot) } : undefined;
+/**
+ * How a served profile admits controllers.
+ *
+ * - A profile with an established device identity (a recorded host key or a
+ *   paired controller) always uses device admission: dropping the flag never
+ *   falls back to fixture credentials, and its key must load and match.
+ * - Otherwise the flag asks for device admission on a fixture profile.
+ * - Without it, gate 1's fixture credential hello, again only on a fixture profile.
+ *
+ * Anything else refuses to start: this build and profile have no admission
+ * that has been reviewed for use outside the test harness.
+ */
+export function resolveHostAdmission(
+  db: Database.Database,
+  stateRoot: string,
+  env: Record<string, string | undefined> = process.env,
+): HostDeviceAdmissionOptions | undefined {
+  const established = readHostDeviceKey(db) !== null ||
+    db.prepare("SELECT 1 FROM host_controllers WHERE credential_kind = 'device' LIMIT 1").get() !== undefined;
+  if (!hostFixtureKeysAllowedInBuild() || !isHostFixtureProfile(stateRoot))
+    throw new HostDeviceKeyError("HOST_DEVICE_KEY_FIXTURE_ONLY", established
+      ? "This host profile pairs with device keys, which only disposable fixture profiles can hold in this build. It never falls back to fixture credentials."
+      : "Only disposable fixture profiles can serve until device admission is reviewed for real keys.");
+  if (established || env[HOST_DEVICE_ADMISSION_FLAG] === "1") return { store: new FixtureFileKeyStore(stateRoot) };
+  return undefined;
 }
 
 /** Builds the host's adapter and controller transport over an opened profile's host database. */
@@ -266,8 +290,8 @@ export type ServedHostProfile = OpenHostProfile & { identity: HostIdentity };
  */
 export function hostServeSteps(options: {
   root: string; hostId?: string; profileId?: string;
-  /** Device-key admission; by default read from the dev flag. */
-  deviceAdmission?: (stateRoot: string) => HostDeviceAdmissionOptions | undefined;
+  /** Device-key admission; by default resolved from the profile and the dev flag. */
+  deviceAdmission?: (stateRoot: string, db: Database.Database) => HostDeviceAdmissionOptions | undefined;
 }): HostServeSteps<ServedHostProfile, ComposedHostServices> {
   return {
     openProfile: () => {
@@ -293,7 +317,9 @@ export function hostServeSteps(options: {
     }),
     composeServices: profile => composeHostServices(profile, {
       ...profile.identity,
-      deviceAdmission: (options.deviceAdmission ?? deviceAdmissionFromEnv)(profile.layout.stateRoot),
+      deviceAdmission: options.deviceAdmission
+        ? options.deviceAdmission(profile.layout.stateRoot, profile.hostDb)
+        : resolveHostAdmission(profile.hostDb, profile.layout.stateRoot),
     }),
   };
 }

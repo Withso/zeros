@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { constants, closeSync, fstatSync, openSync, readFileSync, writeSync } from "node:fs";
+import { constants, closeSync, fstatSync, fsyncSync, linkSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import path from "node:path";
 import { createPrivateKey, generateKeyPairSync, type KeyObject } from "node:crypto";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
@@ -20,41 +20,128 @@ export interface HostKeyStore {
 }
 
 export class HostDeviceKeyError extends Error {
-  constructor(readonly code: "HOST_DEVICE_KEY_MISSING" | "HOST_DEVICE_KEY_MISMATCH" | "HOST_DEVICE_KEY_UNSAFE", message: string) {
+  constructor(
+    readonly code:
+      | "HOST_DEVICE_KEY_MISSING" | "HOST_DEVICE_KEY_MISMATCH" | "HOST_DEVICE_KEY_UNSAFE"
+      | "HOST_DEVICE_KEY_UNREADABLE" | "HOST_DEVICE_KEY_FIXTURE_ONLY",
+    message: string,
+  ) {
     super(message);
   }
 }
 
 /**
+ * Baked false into every packaged engine (tsup and the compiled sidecar), so a
+ * shipped binary can never use the plaintext fixture key store whatever its
+ * environment says. Undefined only when the source runs directly (tests, tsx).
+ */
+declare const __ZEROS_HOST_FIXTURE_KEYS_BAKED__: boolean | undefined;
+
+export function hostFixtureKeysAllowedInBuild(): boolean {
+  return typeof __ZEROS_HOST_FIXTURE_KEYS_BAKED__ === "boolean" ? __ZEROS_HOST_FIXTURE_KEYS_BAKED__ : true;
+}
+
+/** The file that marks a profile as a disposable fixture profile. Only test harnesses write it. */
+export const HOST_FIXTURE_PROFILE_MARKER = "fixture-profile";
+
+const ownedPrivateFile = (stat: { isFile(): boolean; nlink: number; mode: number; uid: number }, uid: number | undefined) =>
+  stat.isFile() && stat.nlink === 1 && (stat.mode & 0o077) === 0 && (uid === undefined || stat.uid === uid);
+
+/** Test harness only: marks a profile's state directory as a disposable fixture profile. */
+export function markHostFixtureProfile(stateRoot: string): void {
+  let fd: number;
+  try {
+    fd = openSync(path.join(stateRoot, HOST_FIXTURE_PROFILE_MARKER), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
+    throw error;
+  }
+  try {
+    writeAll(fd, Buffer.from("This profile is a disposable test fixture. Its keys are not protected.\n"));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Whether a profile is a marked fixture profile: a private regular file of this user, never followed through a link. */
+export function isHostFixtureProfile(stateRoot: string, uid: number | undefined = process.getuid?.()): boolean {
+  let fd: number;
+  try {
+    fd = openSync(path.join(stateRoot, HOST_FIXTURE_PROFILE_MARKER), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return false;
+  }
+  try {
+    return ownedPrivateFile(fstatSync(fd), uid);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function writeAll(fd: number, bytes: Buffer): void {
+  for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset, bytes.length - offset);
+}
+
+/**
  * FIXTURE ONLY. The host's device private key as a PKCS#8 PEM file, mode 0600,
- * in the profile's state directory. It is created exclusively (never
- * overwritten), never followed through a symlink, and refused if another user
- * owns it, others can read it or it has extra links. A real host keeps its key
- * in the Keychain; this store exists so tests and the dev harness can run the
- * device-key handshake on disposable profiles.
+ * in the profile's state directory. It exists so tests and the dev harness can
+ * run the device-key handshake on disposable profiles, and refuses to exist
+ * anywhere else: only in a source (unpackaged) build, and only in a profile a
+ * test harness marked as a fixture. A real host keeps its key in the Keychain.
+ *
+ * The key is written whole and synced under a separate name, then published by
+ * a hard link that fails rather than overwrite, so the file at `file` is either
+ * absent or complete. It is never followed through a link, never opened in a
+ * way that blocks, and refused if another user owns it, others can read it or
+ * it has another name.
  */
 export class FixtureFileKeyStore implements HostKeyStore {
   readonly kind = "fixture-file" as const;
   readonly file: string;
+  private readonly partial: string;
 
-  constructor(stateRoot: string, private readonly uid: number | undefined = process.getuid?.()) {
+  constructor(
+    private readonly stateRoot: string,
+    private readonly options: {
+      uid?: number;
+      /** Test only: interrupts provisioning after a step, as a crash would. */
+      fault?: (step: "partial-written" | "published") => void;
+    } = {},
+  ) {
+    if (!hostFixtureKeysAllowedInBuild())
+      throw new HostDeviceKeyError("HOST_DEVICE_KEY_FIXTURE_ONLY", "This build has no device key store: the fixture key file is for source builds only.");
+    if (!isHostFixtureProfile(stateRoot, this.uid))
+      throw new HostDeviceKeyError("HOST_DEVICE_KEY_FIXTURE_ONLY", "The fixture device key store is only for profiles a test harness marked as fixtures.");
     this.file = path.join(stateRoot, "fixture-device-key.pem");
+    this.partial = `${this.file}.partial`;
+  }
+
+  private get uid(): number | undefined {
+    return "uid" in this.options ? this.options.uid : process.getuid?.();
   }
 
   load(): KeyObject | null {
     let fd: number;
     try {
-      fd = openSync(this.file, constants.O_RDONLY | constants.O_NOFOLLOW);
+      fd = openSync(this.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw new HostDeviceKeyError("HOST_DEVICE_KEY_UNSAFE", `The fixture device key at ${this.file} could not be opened safely (${(error as Error).message}).`);
     }
     try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0 || (this.uid !== undefined && stat.uid !== this.uid))
+      let stat = fstatSync(fd);
+      // Published but its temporary name not yet removed: finish that step.
+      if (stat.isFile() && stat.nlink === 2 && this.removePartialOf(stat)) stat = fstatSync(fd);
+      if (!ownedPrivateFile(stat, this.uid))
         throw new HostDeviceKeyError("HOST_DEVICE_KEY_UNSAFE", `The fixture device key at ${this.file} must be a private 0600 file owned by this user.`);
-      const key = createPrivateKey({ key: readFileSync(fd), format: "pem" });
-      if (key.asymmetricKeyType !== "ed25519") throw new HostDeviceKeyError("HOST_DEVICE_KEY_UNSAFE", "The fixture device key is not an Ed25519 key.");
+      let key: KeyObject;
+      try {
+        key = createPrivateKey({ key: readFileSync(fd), format: "pem" });
+      } catch {
+        throw new HostDeviceKeyError("HOST_DEVICE_KEY_UNREADABLE", `The fixture device key at ${this.file} is incomplete or unreadable. It is not replaced.`);
+      }
+      if (key.asymmetricKeyType !== "ed25519") throw new HostDeviceKeyError("HOST_DEVICE_KEY_UNREADABLE", "The fixture device key is not an Ed25519 key.");
       return key;
     } finally {
       closeSync(fd);
@@ -63,14 +150,49 @@ export class FixtureFileKeyStore implements HostKeyStore {
 
   create(): KeyObject {
     const { privateKey } = generateKeyPairSync("ed25519");
-    const pem = privateKey.export({ format: "pem", type: "pkcs8" }) as string;
-    const fd = openSync(this.file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    const pem = Buffer.from(privateKey.export({ format: "pem", type: "pkcs8" }) as string);
+    // A partial file is never trusted: one an interrupted earlier attempt left is overwritten.
+    const fd = openSync(this.partial, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
     try {
-      writeSync(fd, pem);
+      writeAll(fd, pem);
+      fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
+    this.options.fault?.("partial-written");
+    linkSync(this.partial, this.file);
+    this.options.fault?.("published");
+    unlinkSync(this.partial);
+    syncDirectory(this.stateRoot);
     return privateKey;
+  }
+
+  /** Removes the temporary name of the key file this descriptor holds, and nothing else. */
+  private removePartialOf(stat: { dev: number; ino: number }): boolean {
+    let fd: number;
+    try {
+      fd = openSync(this.partial, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch {
+      return false;
+    }
+    try {
+      const partial = fstatSync(fd);
+      if (partial.dev !== stat.dev || partial.ino !== stat.ino) return false;
+    } finally {
+      closeSync(fd);
+    }
+    unlinkSync(this.partial);
+    syncDirectory(this.stateRoot);
+    return true;
+  }
+}
+
+function syncDirectory(dir: string): void {
+  const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
   }
 }
 

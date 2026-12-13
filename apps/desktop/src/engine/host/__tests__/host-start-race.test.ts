@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { callHostAdmin } from "../admin-channel";
 import { hostProfileLayout } from "../profile";
-import { cleanUpHostProcesses, REPO_ROOT, tempDir } from "./host-process-fixtures";
+import { cleanUpHostProcesses, markFixtureProfile, REPO_ROOT, tempDir } from "./host-process-fixtures";
 
 const CLI = path.join(REPO_ROOT, "apps", "desktop", "src", "cli.ts");
 const READY = "Zeros host is running";
@@ -46,6 +46,7 @@ function startRacer(profile: string): Racer {
 
 /** Two real `zeros host start` processes on one profile: exactly one serves, the other exits non-zero without touching it. */
 async function race(profile: string) {
+  markFixtureProfile(profile);
   const racers = [startRacer(profile), startRacer(profile)];
   const outcomes = await Promise.all(racers.map(racer => racer.outcome));
   expect(outcomes.filter(outcome => outcome === "ready")).toHaveLength(1);

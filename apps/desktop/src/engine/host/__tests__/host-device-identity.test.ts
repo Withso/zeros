@@ -6,7 +6,9 @@ import type { KeyObject } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { openSqlite } from "../../db/sqlite";
 import { HostControllers } from "../controllers";
-import { FixtureFileKeyStore, HostDeviceKeyError, hostDeviceSigner, readHostDeviceKey, type HostKeyStore } from "../device-key-store";
+import { execFileSync } from "node:child_process";
+import { vi } from "vitest";
+import { FixtureFileKeyStore, HostDeviceKeyError, hostDeviceSigner, markHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "../device-key-store";
 import { deviceSigner, generateDeviceKey } from "../device-keys";
 import { hostMigrations, latestHostSchemaVersion, openHostStateDb } from "../host-db";
 import { downgradeHostDbToVersion4 } from "./host-db-fixtures";
@@ -23,6 +25,12 @@ afterEach(() => {
 function tempDir(): string {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zdk-")));
   dirs.push(dir);
+  return dir;
+}
+/** A state directory a test harness marked as a fixture profile. */
+function fixtureDir(): string {
+  const dir = tempDir();
+  markHostFixtureProfile(dir);
   return dir;
 }
 function open(file: string, options: Partial<Parameters<typeof openHostStateDb>[1]> = {}) {
@@ -49,7 +57,7 @@ const memory = (initial: KeyObject | null = null): HostKeyStore => {
 
 describe("fixture device key store", () => {
   it("creates a private 0600 key once and never overwrites it", () => {
-    const dir = tempDir();
+    const dir = fixtureDir();
     const store = new FixtureFileKeyStore(dir);
     expect(store.load()).toBeNull();
     const key = store.create();
@@ -60,7 +68,7 @@ describe("fixture device key store", () => {
   });
 
   it("refuses a key file readable by others, a link, or one with a second name", () => {
-    const dir = tempDir();
+    const dir = fixtureDir();
     const store = new FixtureFileKeyStore(dir);
     store.create();
     fs.chmodSync(store.file, 0o640);
@@ -73,6 +81,69 @@ describe("fixture device key store", () => {
     fs.renameSync(store.file, path.join(elsewhere, "real.pem"));
     fs.symlinkSync(path.join(elsewhere, "real.pem"), store.file);
     expect(() => store.load()).toThrow(/opened safely/);
+  });
+});
+
+describe("fixture device key store boundary and durability", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("exists only in a source build and a profile a harness marked as a fixture", () => {
+    expect(() => new FixtureFileKeyStore(tempDir())).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_FIXTURE_ONLY" }));
+    const dir = fixtureDir();
+    expect(() => new FixtureFileKeyStore(dir)).not.toThrow();
+    vi.stubGlobal("__ZEROS_HOST_FIXTURE_KEYS_BAKED__", false);
+    expect(() => new FixtureFileKeyStore(dir)).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_FIXTURE_ONLY" }));
+  });
+
+  it("does not accept a marker that is a link or readable by others", () => {
+    const dir = tempDir();
+    const elsewhere = fixtureDir();
+    fs.symlinkSync(path.join(elsewhere, "fixture-profile"), path.join(dir, "fixture-profile"));
+    expect(() => new FixtureFileKeyStore(dir)).toThrow(/marked as fixtures/);
+    const open = fixtureDir();
+    fs.chmodSync(path.join(open, "fixture-profile"), 0o644);
+    expect(() => new FixtureFileKeyStore(open)).toThrow(/marked as fixtures/);
+  });
+
+  it("refuses a FIFO in place of the key without blocking", () => {
+    const dir = fixtureDir();
+    const store = new FixtureFileKeyStore(dir);
+    execFileSync("mkfifo", ["-m", "600", store.file]);
+    expect(() => store.load()).toThrow(/private 0600 file/);
+  });
+
+  it("refuses an incomplete or unreadable key and never replaces it", () => {
+    const dir = fixtureDir();
+    const store = new FixtureFileKeyStore(dir);
+    const pem = (store.create().export({ format: "pem", type: "pkcs8" }) as string);
+    fs.writeFileSync(store.file, pem.slice(0, 40));
+    expect(() => store.load()).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_UNREADABLE" }));
+    const db = open(path.join(tempDir(), "host.db"));
+    expect(() => hostDeviceSigner(db, store)).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_UNREADABLE" }));
+    expect(fs.readFileSync(store.file, "utf8")).toBe(pem.slice(0, 40));
+    expect(readHostDeviceKey(db)).toBeNull();
+    fs.chmodSync(store.file, 0o000);
+    if (process.getuid?.() !== 0) expect(() => store.load()).toThrow(HostDeviceKeyError);
+  });
+
+  it("finishes or restarts a provisioning a crash interrupted, and records only a complete key", () => {
+    const dir = fixtureDir();
+    const db = open(path.join(tempDir(), "host.db"));
+    // Crash after the key was written under its temporary name: nothing is published or recorded.
+    const early = new FixtureFileKeyStore(dir, { fault: step => { if (step === "partial-written") throw new Error("power lost"); } });
+    expect(() => hostDeviceSigner(db, early)).toThrow(/power lost/);
+    expect(early.load()).toBeNull();
+    expect(readHostDeviceKey(db)).toBeNull();
+    // Crash after publishing, before the temporary name went: the next start adopts the published key.
+    const late = new FixtureFileKeyStore(dir, { fault: step => { if (step === "published") throw new Error("power lost"); } });
+    expect(() => hostDeviceSigner(db, late)).toThrow(/power lost/);
+    expect(readHostDeviceKey(db)).toBeNull();
+    const store = new FixtureFileKeyStore(dir);
+    const published = deviceSigner(store.load()!).publicKey;
+    expect(fs.existsSync(`${store.file}.partial`)).toBe(false);
+    expect(fs.statSync(store.file).nlink).toBe(1);
+    expect(hostDeviceSigner(db, store).publicKey).toBe(published);
+    expect(readHostDeviceKey(db)).toBe(published);
   });
 });
 

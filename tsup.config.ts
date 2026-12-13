@@ -72,6 +72,9 @@ export default defineConfig([
       __ZEROS_CLOUD_WORKSPACES_ENABLED_BAKED__: JSON.stringify(
         process.env.ZEROS_CLOUD_WORKSPACES_ENABLED === "true",
       ),
+      // The remote host's plaintext fixture key store is for source runs
+      // only; no packaged engine may use it, whatever its environment.
+      __ZEROS_HOST_FIXTURE_KEYS_BAKED__: "false",
     },
     banner: {
       js: "#!/usr/bin/env node",

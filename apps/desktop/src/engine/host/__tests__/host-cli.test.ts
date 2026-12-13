@@ -14,8 +14,9 @@ import { ensureHostIdentity, HostIdentityAmbiguousError, HostIdentityMismatchErr
 import { hostProfileEnv, hostProfileLayout } from "../profile";
 import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
+import { markHostFixtureProfile } from "../device-key-store";
 import { Client, FULL } from "../../transport/__tests__/remote-host-fixtures";
-import { cleanUpHostProcesses, connectController, createRequest, provisioned } from "./host-process-fixtures";
+import { cleanUpHostProcesses, connectController, createRequest, markFixtureProfile, provisioned } from "./host-process-fixtures";
 import { openSqlite } from "../../db/sqlite";
 import { hostStateDbFile } from "../profile";
 import { randomUUID } from "node:crypto";
@@ -67,6 +68,7 @@ function provision(profile: string) {
   const opened = openHostProfile({ root: profile });
   try {
     const identity = ensureHostIdentity(opened.hostDb);
+    markHostFixtureProfile(opened.layout.stateRoot);
     const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
     repositories.approve("web", repo);
     const controllers = new HostControllers(opened.hostDb, identity, { repositoryActive: id => repositories.isActive(id) });
@@ -156,7 +158,7 @@ describe("zeros host arguments", () => {
 
 describe("zeros host start and the admin channel", () => {
   it("keeps the same host and profile ids across restarts, with a new boot id each run", async () => {
-    const profile = tempProfile();
+    const profile = markFixtureProfile(tempProfile());
     const first = await startHost(profile);
     await first.end();
     const second = await startHost(profile);
@@ -169,7 +171,7 @@ describe("zeros host start and the admin channel", () => {
   });
 
   it("listens in an owner-only folder, refuses a wrong or earlier run's token, and leaves nothing behind when it stops", async () => {
-    const profile = tempProfile();
+    const profile = markFixtureProfile(tempProfile());
     const host = await startHost(profile);
     const paths = hostAdminPaths(hostProfileLayout(profile).runtimeDir);
     expect(fs.statSync(paths.dir).mode & 0o777).toBe(0o700);
@@ -570,6 +572,57 @@ describe("zeros host pairing review and repositories", () => {
     }
     const grants = await cli("grants", "list", "--profile", profile, "--json");
     expect((JSON.parse(grants.out) as { grants: RemoteGrant[] }).grants).toHaveLength(2);
+  });
+
+  it("keeps a device profile on device admission across restarts without the flag, and never falls back", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    const first = await startHost(profile);
+    const paired = await requestPairing(first.status.controllerSocket!);
+    await confirmed(profile);
+    expect((await review(profile, [paired.code, "read", "yes"])).code).toBe(HOST_CLI_EXIT.ok);
+    expect(await paired.verdict()).toMatchObject({ ok: true, verdict: { kind: "approved" } });
+    await paired.client.close();
+    await first.end();
+
+    // Without the flag the profile still pairs by device key: a v2 challenge, not a fixture hello.
+    delete process.env.ZEROS_HOST_DEVICE_ADMISSION;
+    const second = await startHost(profile);
+    const again = await requestPairing(second.status.controllerSocket!);
+    await again.client.close();
+    await second.end();
+
+    const stateRoot = hostProfileLayout(profile).stateRoot;
+    const keyFile = path.join(stateRoot, "fixture-device-key.pem");
+    const original = fs.readFileSync(keyFile);
+    // A compiled build refuses the profile even with the flag back on.
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    vi.stubGlobal("__ZEROS_HOST_FIXTURE_KEYS_BAKED__", false);
+    try {
+      await expect(startHost(profile)).rejects.toThrow(/never falls back to fixture credentials/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    delete process.env.ZEROS_HOST_DEVICE_ADMISSION;
+
+    fs.rmSync(keyFile);
+    await expect(startHost(profile)).rejects.toThrow(/device key|missing/i);
+    expect(fs.existsSync(keyFile)).toBe(false);
+
+    const other = generateDeviceKey().privateKey.export({ type: "pkcs8", format: "pem" });
+    fs.writeFileSync(keyFile, other, { mode: 0o600, flag: "wx" });
+    await expect(startHost(profile)).rejects.toThrow(/device key|match/i);
+    expect(fs.readFileSync(keyFile, "utf8")).toBe(other);
+
+    // Neither a missing nor a different key ever replaced the recorded one.
+    fs.rmSync(keyFile);
+    fs.writeFileSync(keyFile, original, { mode: 0o600, flag: "wx" });
+    const restored = await startHost(profile);
+    await restored.end();
+
+    // An unmarked profile serves nothing, flag or not.
+    fs.rmSync(path.join(stateRoot, "fixture-profile"));
+    await expect(startHost(profile)).rejects.toThrow(/fixture/);
   });
 
   it("approves, lists and retires repositories online and offline", async () => {
