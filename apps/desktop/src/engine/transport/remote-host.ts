@@ -17,6 +17,7 @@
 // no frame here at all; it is an in-process API of the host.
 // ──────────────────────────────────────────────────────────
 
+import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, chmodSync, unlinkSync, type Stats } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import path from "node:path";
@@ -34,8 +35,22 @@ import {
   type RemotePrincipal,
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
+import {
+  MAX_REMOTE_INTRODUCTION_BYTES,
+  REMOTE_DEVICE_KEY_VERSIONS,
+  REMOTE_INTRODUCTION_TIMEOUT_MS,
+  REMOTE_PAIRING_TTL_MS,
+  type RemoteAccessEnded,
+  type RemoteAccessEndedReason,
+  type RemoteCryptoSuite,
+  type RemoteDeviceSigner,
+  type RemoteGrantSummary,
+} from "@zeros/protocol/remote-pairing";
+import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import type { HostAdapter, HostEventRouting, HostResult, RemoteHostEvent } from "../host/adapter";
 import { principalOf, type ControllerAuthority } from "../host/controllers";
+import { HostHandshake, type HostPairing } from "../host/device-keys";
+import type { HostPairings, PairingFinal } from "../host/pairing";
 
 /** Remote protocol versions this host speaks. */
 export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
@@ -90,26 +105,51 @@ export function encodeRemoteFrame(value: unknown): Buffer {
   return Buffer.concat([header, body]);
 }
 
-/** Incremental decoder. Throws on an oversized, empty or malformed frame; the caller closes the connection. */
+/**
+ * Incremental decoder. Throws on an oversized, empty or malformed frame; the
+ * caller closes the connection. `limit` is read from each frame's 4-byte
+ * header as soon as the header arrives, before its body is waited for or
+ * parsed, so a caller can hold an unadmitted connection to a small limit and
+ * raise it once admitted, frame by frame, even within one coalesced chunk.
+ */
 export class RemoteFrameDecoder {
   private buffered: Buffer = Buffer.alloc(0);
 
+  constructor(public limit: number = MAX_BRIDGE_FRAME_BYTES) {}
+
   push(chunk: Buffer): unknown[] {
-    this.buffered = this.buffered.length ? Buffer.concat([this.buffered, chunk]) : chunk;
+    this.append(chunk);
     const frames: unknown[] = [];
-    while (this.buffered.length >= HEADER_BYTES) {
-      const length = this.buffered.readUInt32BE(0);
-      if (length === 0 || length > MAX_BRIDGE_FRAME_BYTES) throw new FrameError("frame size out of bounds");
-      if (this.buffered.length < HEADER_BYTES + length) break;
-      const body = this.buffered.subarray(HEADER_BYTES, HEADER_BYTES + length);
-      this.buffered = this.buffered.subarray(HEADER_BYTES + length);
-      try {
-        frames.push(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)));
-      } catch {
-        throw new FrameError("frame is not JSON");
-      }
-    }
+    for (let next = this.next(); next; next = this.next()) frames.push(next.frame);
     return frames;
+  }
+
+  append(chunk: Buffer): void {
+    this.buffered = this.buffered.length ? Buffer.concat([this.buffered, chunk]) : chunk;
+    this.checkHeader();
+  }
+
+  /** The next complete frame with its wire length, or null until more bytes arrive. */
+  next(): { frame: unknown; bytes: number } | null {
+    if (!this.checkHeader()) return null;
+    const length = this.buffered.readUInt32BE(0);
+    if (this.buffered.length < HEADER_BYTES + length) return null;
+    const body = this.buffered.subarray(HEADER_BYTES, HEADER_BYTES + length);
+    this.buffered = this.buffered.subarray(HEADER_BYTES + length);
+    let frame: unknown;
+    try {
+      frame = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+    } catch {
+      throw new FrameError("frame is not JSON");
+    }
+    return { frame, bytes: length };
+  }
+
+  private checkHeader(): boolean {
+    if (this.buffered.length < HEADER_BYTES) return false;
+    const length = this.buffered.readUInt32BE(0);
+    if (length === 0 || length > Math.min(this.limit, MAX_BRIDGE_FRAME_BYTES)) throw new FrameError("frame size out of bounds");
+    return true;
   }
 }
 
@@ -208,7 +248,25 @@ export interface RemoteHostTransportDeps {
   binding(workspaceId: string): RemoteWorkspaceBinding | undefined;
   now?: () => number;
   replayLimit?: number;
+  /** How long a new connection has to send its first frame (the introduction, or the fixture hello). */
   handshakeTimeoutMs?: number;
+  /**
+   * How controllers are admitted. `fixture` (the default) is gate 1's issued
+   * credential hello, for the test harness. `device` is the v2 device-key
+   * handshake and pairing, enabled only by the fixture harness or the dev
+   * flag until reviewed. A device host refuses the fixture hello and a
+   * fixture host refuses introductions, so neither is negotiated down to.
+   */
+  admission?: { kind: "fixture" } | DeviceAdmission;
+}
+
+export interface DeviceAdmission {
+  kind: "device";
+  signer: RemoteDeviceSigner;
+  pairings: Pick<HostPairings, "open" | "confirm" | "cancel">;
+  nonce?: () => string;
+  crypto?: RemoteCryptoSuite;
+  newId?: () => string;
 }
 
 type Entry = {
@@ -228,6 +286,8 @@ type Session = {
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
+  /** Device sessions only: a signed access-ended bound to this connection's handshake. */
+  accessEnded?: (reason: RemoteAccessEndedReason) => RemoteAccessEnded;
 };
 
 export type RemoteResumeResult =
@@ -251,7 +311,7 @@ export class RemoteHostTransport {
   constructor(private readonly deps: RemoteHostTransportDeps) {
     this.now = deps.now ?? Date.now;
     this.replayLimit = Math.max(1, deps.replayLimit ?? REMOTE_REPLAY_LIMIT);
-    this.handshakeTimeoutMs = deps.handshakeTimeoutMs ?? 5_000;
+    this.handshakeTimeoutMs = deps.handshakeTimeoutMs ?? REMOTE_INTRODUCTION_TIMEOUT_MS;
   }
 
   /** The socket path once started. */
@@ -356,12 +416,15 @@ export class RemoteHostTransport {
       return;
     }
     this.pending.add(socket);
-    const decoder = new RemoteFrameDecoder();
+    // Until admitted, a frame may be no larger than an introduction, checked from its header.
+    const decoder = new RemoteFrameDecoder(MAX_REMOTE_INTRODUCTION_BYTES);
     let session: Session | null = null;
+    const device = this.deps.admission?.kind === "device" ? this.deviceConnection(socket) : null;
     const timer = setTimeout(() => socket.destroy(), this.handshakeTimeoutMs);
     timer.unref?.();
     const drop = () => {
       clearTimeout(timer);
+      device?.closed();
       this.pending.delete(socket);
       // A disconnect only unregisters the session. Turns it started keep
       // running and its pending prompts keep their original expiry.
@@ -370,27 +433,178 @@ export class RemoteHostTransport {
     socket.on("close", drop);
     socket.on("error", () => socket.destroy());
     socket.on("data", (chunk: Buffer) => {
-      let frames: unknown[];
       try {
-        frames = decoder.push(chunk);
+        decoder.append(chunk);
+        for (let next = decoder.next(); next; next = decoder.next()) {
+          if (socket.destroyed) return;
+          if (session) {
+            this.dispatch(session, next.frame);
+            continue;
+          }
+          if (device) {
+            clearTimeout(timer);
+            session = device.frame(next.frame, next.bytes);
+          } else {
+            session = this.admit(socket, next.frame);
+            if (!session) {
+              socket.destroy();
+              return;
+            }
+            clearTimeout(timer);
+          }
+          if (session) decoder.limit = MAX_BRIDGE_FRAME_BYTES;
+        }
       } catch {
         socket.destroy();
-        return;
-      }
-      for (const frame of frames) {
-        if (socket.destroyed) return;
-        if (!session) {
-          session = this.admit(socket, frame);
-          if (!session) {
-            socket.destroy();
-            return;
-          }
-          clearTimeout(timer);
-          continue;
-        }
-        this.dispatch(session, frame);
       }
     });
+  }
+
+  /**
+   * One connection's device-key admission: introduction, challenge, then a
+   * hello (admit) or a pairing request. Anything unexpected closes the
+   * connection; nothing is written to a controller that has not proved it
+   * holds a key the host registered or is asking to pair.
+   */
+  private deviceConnection(socket: Socket): { frame: (frame: unknown, bytes: number) => Session | null; closed: () => void } {
+    const admission = this.deps.admission as DeviceAdmission;
+    const handshake = new HostHandshake({
+      identity: {
+        hostId: this.deps.hostId, profileId: this.deps.profileId, bootId: this.deps.bootId,
+        hostKey: admission.signer.publicKey, versions: REMOTE_DEVICE_KEY_VERSIONS,
+      },
+      signer: admission.signer,
+      // Revoked controllers keep their key, so they can be told their access ended.
+      registeredKey: controllerId => this.deps.authority.deviceKey(controllerId),
+      now: this.now,
+      ...(admission.nonce ? { nonce: admission.nonce } : {}),
+      ...(admission.crypto ? { crypto: admission.crypto } : {}),
+    });
+    let phase: "introduce" | "challenged" | "pairing" | "done" = "introduce";
+    let mode: "admit" | "pair" = "admit";
+    let challengeTimer: ReturnType<typeof setTimeout> | null = null;
+    let pairing: { pairingId: string; handle: Extract<HostPairing, { ok: true }> } | null = null;
+    const finish = () => {
+      phase = "done";
+      if (challengeTimer) clearTimeout(challengeTimer);
+      challengeTimer = null;
+    };
+    // An invalid frame gets no bytes back: the socket is gone before a pairing it ends can answer.
+    const fail = (): null => {
+      finish();
+      socket.destroy();
+      if (pairing) admission.pairings.cancel(pairing.pairingId);
+      return null;
+    };
+    const endWith = (...frames: unknown[]) => {
+      finish();
+      for (const value of frames) socket.write(encodeRemoteFrame(value));
+      socket.end();
+    };
+
+    const frame = (value: unknown, bytes: number): Session | null => {
+      switch (phase) {
+        case "introduce": {
+          const challenge = handshake.introduce(value, bytes);
+          if (!challenge) return fail();
+          mode = (value as { mode: "admit" | "pair" }).mode;
+          phase = "challenged";
+          // The challenge's own lifetime, apart from the introduction timeout and the pairing deadline.
+          challengeTimer = setTimeout(() => socket.destroy(), Math.max(0, challenge.expiresAt - this.now()));
+          challengeTimer.unref?.();
+          socket.write(encodeRemoteFrame(challenge));
+          return null;
+        }
+        case "challenged":
+          if (challengeTimer) clearTimeout(challengeTimer);
+          challengeTimer = null;
+          return mode === "admit" ? this.deviceHello(socket, handshake, value, fail, endWith, finish) : startPairing(value);
+        case "pairing": {
+          if (!pairing) return fail();
+          const decision = pairing.handle.decision(pairing.pairingId, value);
+          if (!decision.ok) return fail();
+          if (decision.kind === "cancel") admission.pairings.cancel(pairing.pairingId);
+          else admission.pairings.confirm(pairing.pairingId);
+          return null;
+        }
+        default:
+          return fail();
+      }
+    };
+
+    const startPairing = (value: unknown): null => {
+      const handle = handshake.pairRequest(value);
+      if (!handle.ok) return fail();
+      const existing = this.deps.authority.byDeviceKey(handle.controllerKey);
+      const newId = admission.newId ?? randomUUID;
+      if (existing) {
+        // The approval committed but its verdict was lost: the same key, proved
+        // again, learns its registration. A revoked one needs a fresh key.
+        const pairingId = newId();
+        const verdict = existing.revokedAt === undefined
+          ? { kind: "approved" as const, controllerId: existing.controllerId, grant: grantSummary(existing) }
+          : { kind: "refused" as const };
+        endWith(handle.offer(pairingId, this.now() + REMOTE_PAIRING_TTL_MS), handle.verdict(pairingId, verdict));
+        return null;
+      }
+      const opened = admission.pairings.open(
+        { controllerKey: handle.controllerKey, controllerName: handle.controllerName, comparisonCode: id => handle.comparisonCode(id) },
+        (final: PairingFinal) => {
+          if (socket.destroyed) return;
+          endWith(handle.verdict(opened.ok ? opened.pairingId : "", final));
+        },
+      );
+      if (!opened.ok) {
+        const pairingId = newId();
+        endWith(handle.offer(pairingId, this.now() + REMOTE_PAIRING_TTL_MS), handle.verdict(pairingId, { kind: "refused" }));
+        return null;
+      }
+      pairing = { pairingId: opened.pairingId, handle };
+      phase = "pairing";
+      socket.write(encodeRemoteFrame(handle.offer(opened.pairingId, opened.expiresAt)));
+      return null;
+    };
+
+    return {
+      frame,
+      // A controller that disconnects mid-pairing has cancelled it.
+      closed: () => {
+        if (pairing && phase === "pairing") admission.pairings.cancel(pairing.pairingId);
+        finish();
+      },
+    };
+  }
+
+  /**
+   * A verified hello. A controller whose access ended (revoked, or its grant
+   * lapsed) gets a signed access-ended bound to this handshake and no session.
+   */
+  private deviceHello(
+    socket: Socket, handshake: HostHandshake, value: unknown,
+    fail: () => null, endWith: (...frames: unknown[]) => void, finish: () => void,
+  ): Session | null {
+    const admitted = handshake.hello(value);
+    if (!admitted.ok) return fail();
+    const record = this.deps.authority.byDeviceKey(admitted.controllerKey);
+    if (!record || record.controllerId !== admitted.controllerId) return fail();
+    if (record.revokedAt !== undefined) {
+      endWith(admitted.accessEnded("revoked"));
+      return null;
+    }
+    const grant = this.deps.authority.grant(admitted.controllerId);
+    const principal = grant && principalOf(grant);
+    if (!grant || !principal || !remoteGrantStanding(grant, principal, this.now()).ok) {
+      endWith(admitted.accessEnded("expired"));
+      return null;
+    }
+    finish();
+    const session: Session = { socket, principal, live: false, inFlight: 0, accessEnded: admitted.accessEnded };
+    this.pending.delete(socket);
+    let set = this.sessions.get(principal.controllerId);
+    if (!set) this.sessions.set(principal.controllerId, set = new Set());
+    set.add(session);
+    this.send(session, admitted.welcome({ principal, grant: grantSummary(grant) }));
+    return session;
   }
 
   /** The first frame. Returns null, having written nothing, unless the credential and hello are good. */
@@ -435,8 +649,12 @@ export class RemoteHostTransport {
   private dispatch(session: Session, frame: unknown): void {
     const parsed = ControllerFrameSchema.safeParse(frame);
     // A frame outside the protocol, an administration request included, ends the connection.
-    if (!this.admitting || !parsed.success || !this.standing(session) || session.inFlight >= MAX_IN_FLIGHT) {
+    if (!this.admitting || !parsed.success || session.inFlight >= MAX_IN_FLIGHT) {
       session.socket.destroy();
+      return;
+    }
+    if (!this.standing(session)) {
+      this.endSession(session);
       return;
     }
     const request = parsed.data;
@@ -572,14 +790,29 @@ export class RemoteHostTransport {
     const grant = this.deps.authority.grant(controllerId);
     const now = this.now();
     for (const session of [...(this.sessions.get(controllerId) ?? [])]) {
-      if (!remoteGrantStanding(grant, session.principal, now).ok) {
-        this.unregister(session);
-        session.socket.destroy();
-      }
+      if (!remoteGrantStanding(grant, session.principal, now).ok) this.endSession(session);
     }
     const stream = this.streams.get(controllerId);
     if (stream && (!grant || grant.epoch !== stream.grantEpoch || !remoteGrantStanding(grant, principalOf(grant), now).ok))
       stream.entries = [];
+  }
+
+  /**
+   * Ends a session whose grant no longer stands. A device session is told why,
+   * signed and bound to its handshake, before it closes; a fixture session
+   * just closes.
+   */
+  private endSession(session: Session): void {
+    this.unregister(session);
+    const { socket } = session;
+    if (!session.accessEnded || socket.destroyed) {
+      socket.destroy();
+      return;
+    }
+    const grant = this.deps.authority.grant(session.principal.controllerId);
+    const reason: RemoteAccessEndedReason = !grant ? "revoked" : grant.epoch !== session.principal.grantEpoch ? "grant-changed" : "expired";
+    socket.write(encodeRemoteFrame(session.accessEnded(reason)));
+    socket.end();
   }
 
   private send(session: Session, value: unknown): boolean {
@@ -600,6 +833,10 @@ export class RemoteHostTransport {
     socket.write(frame);
     return true;
   }
+}
+
+function grantSummary(grant: RemoteGrant): RemoteGrantSummary {
+  return { grantEpoch: grant.epoch, repositories: grant.repositories, ...(grant.expiresAt === undefined ? {} : { expiresAt: grant.expiresAt }) };
 }
 
 const isPrompt = (scope: RemoteEventScope) => scope.kind === "permission" || scope.kind === "question";

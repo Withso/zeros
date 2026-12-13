@@ -1,7 +1,9 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import type { RemoteGrant } from "@zeros/protocol/remote-host";
+import { createHash } from "node:crypto";
+import { RemoteCapabilitySchema, type RemoteCapability, type RemoteGrant } from "@zeros/protocol/remote-host";
 import { callHostAdmin, HostAdminChannel, HostNotRunningError, type HostAdminResult, type HostStatus } from "./admin-channel";
+import type { PairingView } from "./pairing";
 import { HostControllers } from "./controllers";
 import { ensureHostIdentity } from "./host-db";
 import { assertHostProfilePathsSafe, canonicalHostPath, hostLedgerMarkerFile, hostProfileLayout } from "./profile";
@@ -21,13 +23,19 @@ export interface HostCliDeps {
   untilStopped?: () => Promise<void>;
   /** Told once the host serves and its admin channel listens. */
   onReady?: (status: HostStatus) => void;
+  /** Asks the owner one question at the terminal; `pairing review` needs it. Resolves to the typed line. */
+  prompt?: (question: string) => Promise<string>;
 }
 
 const USAGE = `Usage:
   zeros host start --profile <dir>
   zeros host status --profile <dir> [--json]
   zeros host grants list --profile <dir> [--json]
-  zeros host grants revoke <controller-id> --profile <dir>`;
+  zeros host grants revoke <controller-id> --profile <dir>
+  zeros host pairing review --profile <dir>
+  zeros host repositories list --profile <dir> [--json]
+  zeros host repositories approve <repository-id> <folder> --profile <dir>
+  zeros host repositories retire <repository-id> --profile <dir>`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -38,7 +46,13 @@ type Command =
   | { kind: "start"; profile: string }
   | { kind: "status"; profile: string; json: boolean }
   | { kind: "grants-list"; profile: string; json: boolean }
-  | { kind: "grants-revoke"; profile: string; controllerId: string };
+  | { kind: "grants-revoke"; profile: string; controllerId: string }
+  | { kind: "pairing-review"; profile: string }
+  | { kind: "repositories-list"; profile: string; json: boolean }
+  | { kind: "repositories-approve"; profile: string; repositoryId: string; root: string }
+  | { kind: "repositories-retire"; profile: string; repositoryId: string };
+
+const REPOSITORY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 
 class UsageError extends Error {}
 
@@ -76,6 +90,13 @@ export function parseHostArgs(args: readonly string[]): Command {
   if (verb === "grants" && sub === "revoke" && target && rest.length === 0 && !json) {
     if (!UUID.test(target)) throw new UsageError("A controller id is a lowercase UUID.");
     return { kind: "grants-revoke", profile: needProfile(), controllerId: target };
+  }
+  if (verb === "pairing" && sub === "review" && positional.length === 2 && !json) return { kind: "pairing-review", profile: needProfile() };
+  if (verb === "repositories" && sub === "list" && positional.length === 2) return { kind: "repositories-list", profile: needProfile(), json };
+  if (verb === "repositories" && (sub === "approve" || sub === "retire") && target && !json) {
+    if (!REPOSITORY_ID.test(target)) throw new UsageError("A repository id is 1 to 256 letters, digits, dots, dashes or underscores.");
+    if (sub === "retire" && rest.length === 0) return { kind: "repositories-retire", profile: needProfile(), repositoryId: target };
+    if (sub === "approve" && rest.length === 1) return { kind: "repositories-approve", profile: needProfile(), repositoryId: target, root: path.resolve(rest[0]) };
   }
   throw new UsageError(`Unknown command: zeros host ${positional.join(" ")}`);
 }
@@ -119,6 +140,14 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
         return await grantsList(command.profile, command.json, io);
       case "grants-revoke":
         return await grantsRevoke(command.profile, command.controllerId, io);
+      case "pairing-review":
+        return await pairingReview(command.profile, io, deps.prompt ?? (process.stdin.isTTY ? terminalPrompt : undefined));
+      case "repositories-list":
+        return await repositoriesList(command.profile, command.json, io);
+      case "repositories-approve":
+        return await repositoriesApprove(command.profile, command.repositoryId, command.root, io);
+      case "repositories-retire":
+        return await repositoriesRetire(command.profile, command.repositoryId, io);
     }
   } catch (error) {
     io.err(error instanceof HostProfileBusyError
@@ -266,5 +295,169 @@ async function grantsRevoke(profile: string, controllerId: string, io: HostCliIo
     return HOST_CLI_EXIT.failed;
   }
   io.out(`Revoked ${controllerId} (epoch ${grant.epoch}).`);
+  return HOST_CLI_EXIT.ok;
+}
+
+// ── Pairing review ──────────────────────────────────────
+
+/** One line from the owner's terminal. Only used when stdin is a TTY. */
+async function terminalPrompt(question: string): Promise<string> {
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await rl.question(question);
+  } finally {
+    rl.close();
+  }
+}
+
+/** A short, comparable fingerprint of a raw device key. */
+function fingerprint(key: string): string {
+  const digest = createHash("sha256").update(Buffer.from(key, "base64url")).digest("base64url");
+  return `SHA256:${digest.slice(0, 22)}`;
+}
+
+/** Crockford base32 as people type it: case-insensitive, with the usual look-alikes folded. */
+function normalizeCode(typed: string): string {
+  return typed.trim().toUpperCase().replace(/[\s-]/g, "").replace(/[IL]/g, "1").replace(/O/g, "0");
+}
+
+function parseCapabilities(typed: string): RemoteCapability[] | null {
+  const words = typed.split(/[\s,]+/).filter(Boolean);
+  const parsed = words.map(word => RemoteCapabilitySchema.safeParse(word));
+  if (parsed.some(result => !result.success)) return null;
+  return [...new Set(parsed.map(result => result.data as RemoteCapability))];
+}
+
+/**
+ * The owner reviews the waiting pairing at the host's own terminal. Nothing
+ * is preselected: the owner types the code the controller shows (the host
+ * never prints it), then chooses capabilities repository by repository, each
+ * starting empty. An empty or wrong code, an unknown capability, no
+ * repository chosen, or anything but "yes" at the end refuses the pairing.
+ */
+async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps["prompt"]): Promise<number> {
+  if (!prompt) {
+    io.err("Pairing review needs an interactive terminal.");
+    return HOST_CLI_EXIT.usage;
+  }
+  const layout = checkedLayout(profile);
+  let listed: HostAdminResult;
+  try {
+    listed = await callHostAdmin(layout.root, { op: "pairing.pending" });
+  } catch (error) {
+    if (!(error instanceof HostNotRunningError)) throw error;
+    io.out(`No host is running for ${profile}, so no pairing can be waiting.`);
+    return HOST_CLI_EXIT.notRunning;
+  }
+  if (!listed.ok || !("pairings" in listed)) throw new Error("The host could not list pairing requests.");
+  const pairing: PairingView | undefined = listed.pairings[0];
+  if (!pairing) {
+    io.out("No pairing request is waiting.");
+    return HOST_CLI_EXIT.ok;
+  }
+  if (pairing.state !== "confirmed") {
+    io.out(`"${pairing.controllerName}" asked to pair and has not confirmed on its screen yet. Run this again once it has.`);
+    return HOST_CLI_EXIT.ok;
+  }
+  const refuse = async (why: string) => {
+    await callHostAdmin(layout.root, { op: "pairing.refuse", pairingId: pairing.pairingId }).catch(() => undefined);
+    io.err(`Pairing refused: ${why}`);
+    return HOST_CLI_EXIT.failed;
+  };
+  io.out([
+    `Pairing request from "${pairing.controllerName}"`,
+    `  Controller device key  ${fingerprint(pairing.controllerKey)}`,
+    `  This host's device key ${fingerprint(pairing.hostKey)}`,
+    `  Expires                ${new Date(pairing.expiresAt).toISOString()}`,
+  ].join("\n"));
+  const code = normalizeCode(await prompt("Type the 6-character code shown on the controller (Enter to refuse): "));
+  if (!code) return refuse("no code was entered.");
+  if (code !== pairing.comparisonCode) return refuse("the code does not match. Someone else may be in the middle of this connection.");
+
+  const reposResult = await callHostAdmin(layout.root, { op: "repositories.list" });
+  if (!reposResult.ok || !("repositories" in reposResult)) throw new Error("The host could not list its repositories.");
+  const active = reposResult.repositories.filter(row => !row.retired);
+  if (!active.length) return refuse("this host has no approved repositories. Approve one with `zeros host repositories approve`.");
+  io.out(`Capabilities: ${RemoteCapabilitySchema.options.join(", ")}. Each is separate; none is implied by another.`);
+  const repositories: RemoteGrant["repositories"] = {};
+  for (const row of active) {
+    const typed = await prompt(`Capabilities for ${row.repositoryId} (Enter for none): `);
+    const capabilities = parseCapabilities(typed);
+    if (!capabilities) return refuse(`"${typed.trim()}" is not a list of capabilities.`);
+    if (capabilities.length) repositories[row.repositoryId] = capabilities;
+  }
+  if (!Object.keys(repositories).length) return refuse("no repository was chosen.");
+  const summary = Object.entries(repositories).map(([id, caps]) => `${id} (${caps.join(", ")})`).join("; ");
+  const answer = await prompt(`Allow "${pairing.controllerName}": ${summary}? Type yes to approve: `);
+  if (answer.trim() !== "yes") return refuse("not confirmed.");
+  const approved = await callHostAdmin(layout.root, { op: "pairing.approve", pairingId: pairing.pairingId, repositories });
+  if (!approved.ok) {
+    io.err(`The pairing was not approved (${approved.reason}${approved.message ? `: ${approved.message}` : ""}).`);
+    return HOST_CLI_EXIT.failed;
+  }
+  if (!("approved" in approved)) throw new Error("The host answered the approval unexpectedly.");
+  io.out(`Approved "${pairing.controllerName}" as controller ${approved.approved.controllerId}: ${summary}.`);
+  return HOST_CLI_EXIT.ok;
+}
+
+// ── Repositories ────────────────────────────────────────
+
+/** Repository changes reach a running host through its admin channel; otherwise they are written under the profile lock. */
+async function withRepositories<T>(
+  profile: string,
+  online: (profileRoot: string) => Promise<HostAdminResult>,
+  offline: (repositories: HostRepositories) => T,
+): Promise<{ online: HostAdminResult } | { offline: T }> {
+  const layout = checkedLayout(profile);
+  try {
+    return { online: await online(layout.root) };
+  } catch (error) {
+    if (!(error instanceof HostNotRunningError)) throw error;
+  }
+  if (!existsSync(hostLedgerMarkerFile(layout))) throw new Error(`There is no host profile at ${profile}.`);
+  const opened = openHostProfile({ root: layout.root });
+  try {
+    return { offline: offline(new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots })) };
+  } finally {
+    opened.release();
+  }
+}
+
+type RepositoryRow = { repositoryId: string; root: string; retired: boolean };
+
+async function repositoriesList(profile: string, json: boolean, io: HostCliIo): Promise<number> {
+  const outcome = await withRepositories(profile, dir => callHostAdmin(dir, { op: "repositories.list" }), repositories => repositories.list());
+  let rows: RepositoryRow[];
+  if ("offline" in outcome) rows = outcome.offline;
+  else if (outcome.online.ok && "repositories" in outcome.online) rows = outcome.online.repositories;
+  else throw new Error("The host could not list its repositories.");
+  if (json) io.out(JSON.stringify({ repositories: rows }));
+  else io.out(rows.length ? rows.map(row => `${row.repositoryId}  ${row.retired ? "retired" : "approved"}  ${row.root}`).join("\n") : "No repositories are approved on this host.");
+  return HOST_CLI_EXIT.ok;
+}
+
+async function repositoriesApprove(profile: string, repositoryId: string, root: string, io: HostCliIo): Promise<number> {
+  const outcome = await withRepositories(profile,
+    dir => callHostAdmin(dir, { op: "repositories.approve", repositoryId, root }),
+    repositories => repositories.approve(repositoryId, root));
+  if ("online" in outcome && !outcome.online.ok) {
+    io.err(`Not approved: ${outcome.online.message ?? outcome.online.reason}`);
+    return HOST_CLI_EXIT.failed;
+  }
+  io.out(`Approved repository ${repositoryId}.`);
+  return HOST_CLI_EXIT.ok;
+}
+
+async function repositoriesRetire(profile: string, repositoryId: string, io: HostCliIo): Promise<number> {
+  const outcome = await withRepositories(profile,
+    dir => callHostAdmin(dir, { op: "repositories.retire", repositoryId }),
+    repositories => repositories.retire(repositoryId));
+  const retired = "offline" in outcome ? outcome.offline : outcome.online.ok;
+  if (!retired) {
+    io.err(`No approved repository ${repositoryId} is on this host.`);
+    return HOST_CLI_EXIT.failed;
+  }
+  io.out(`Retired repository ${repositoryId}. Its id is never reused.`);
   return HOST_CLI_EXIT.ok;
 }

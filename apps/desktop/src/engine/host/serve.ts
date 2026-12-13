@@ -6,6 +6,8 @@ import { HostAdapter, type HostAgentEvent, type HostEnginePort } from "./adapter
 import { createHostAdmin, type HostAdmin } from "./admin";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
+import { FixtureFileKeyStore, hostDeviceSigner, type HostKeyStore } from "./device-key-store";
+import { HostPairings } from "./pairing";
 import { RealHostEnginePort } from "./engine-port";
 import { ensureHostIdentity, type HostIdentity } from "./host-db";
 import { HostReceiptLedger } from "./receipt-ledger";
@@ -179,6 +181,26 @@ export interface ComposedHostServices extends HostServices {
   repositories: HostRepositories;
   admin: HostAdmin;
   port: HostEnginePort;
+  /** Present only with device-key admission. */
+  pairings: HostPairings | null;
+}
+
+/**
+ * Device-key admission (the v2 handshake and pairing). Off by default: a host
+ * admits gate 1 fixture credentials until it is reviewed. The fixture harness
+ * passes it explicitly; `zeros host start` turns it on only with the dev flag
+ * ZEROS_HOST_DEVICE_ADMISSION=1, and then only with the fixture key store.
+ */
+export interface HostDeviceAdmissionOptions {
+  store: HostKeyStore;
+  nonce?: () => string;
+}
+
+/** The dev flag that turns device-key admission on for `zeros host start`, with the fixture key store. */
+export const HOST_DEVICE_ADMISSION_FLAG = "ZEROS_HOST_DEVICE_ADMISSION";
+
+export function deviceAdmissionFromEnv(stateRoot: string, env: Record<string, string | undefined> = process.env): HostDeviceAdmissionOptions | undefined {
+  return env[HOST_DEVICE_ADMISSION_FLAG] === "1" ? { store: new FixtureFileKeyStore(stateRoot) } : undefined;
 }
 
 /** Builds the host's adapter and controller transport over an opened profile's host database. */
@@ -189,6 +211,7 @@ export function composeHostServices(
     profileId: string;
     createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void) => HostEnginePort;
     now?: () => number;
+    deviceAdmission?: HostDeviceAdmissionOptions;
   },
 ): ComposedHostServices {
   const now = options.now ?? Date.now;
@@ -197,6 +220,9 @@ export function composeHostServices(
   const controllers = new HostControllers(db, { hostId: options.hostId, profileId: options.profileId }, {
     now, repositoryActive: repositoryId => repositories.isActive(repositoryId),
   });
+  // A missing or mismatched device key stops here, before anything listens.
+  const signer = options.deviceAdmission ? hostDeviceSigner(db, options.deviceAdmission.store, now) : null;
+  const pairings = signer ? new HostPairings({ controllers, hostKey: signer.publicKey, now }) : null;
   const bindings = new HostWorkspaceBindings(db, now);
   const ledger = new HostReceiptLedger(db, profile.bootId);
   const sink: { adapter?: HostAdapter; transport?: RemoteHostTransport } = {};
@@ -217,8 +243,17 @@ export function composeHostServices(
     repositoryApproved: repositoryId => port.repositoryApproved(repositoryId),
     binding: workspaceId => bindings.get(workspaceId),
     now,
+    ...(signer && pairings ? {
+      admission: {
+        kind: "device" as const, signer, pairings,
+        ...(options.deviceAdmission?.nonce ? { nonce: options.deviceAdmission.nonce } : {}),
+      },
+    } : {}),
   });
-  return { adapter, transport, controllers, repositories, admin: createHostAdmin({ controllers, repositories }), port };
+  return {
+    adapter, transport, controllers, repositories, port, pairings,
+    admin: createHostAdmin({ controllers, repositories, pairings }),
+  };
 }
 
 /** An opened profile with the ids controllers address it by. */
@@ -229,7 +264,11 @@ export type ServedHostProfile = OpenHostProfile & { identity: HostIdentity };
  * The host and profile ids are the profile's own, recorded the first time it
  * serves; ids passed here only seed that first record and must match it after.
  */
-export function hostServeSteps(options: { root: string; hostId?: string; profileId?: string }): HostServeSteps<ServedHostProfile, ComposedHostServices> {
+export function hostServeSteps(options: {
+  root: string; hostId?: string; profileId?: string;
+  /** Device-key admission; by default read from the dev flag. */
+  deviceAdmission?: (stateRoot: string) => HostDeviceAdmissionOptions | undefined;
+}): HostServeSteps<ServedHostProfile, ComposedHostServices> {
   return {
     openProfile: () => {
       const profile = openHostProfile({ root: options.root });
@@ -252,6 +291,9 @@ export function hostServeSteps(options: { root: string; hostId?: string; profile
       reservations: new HostWorkspaceBindings(profile.hostDb),
       repositories: new HostRepositories(profile.hostDb, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots }),
     }),
-    composeServices: profile => composeHostServices(profile, profile.identity),
+    composeServices: profile => composeHostServices(profile, {
+      ...profile.identity,
+      deviceAdmission: (options.deviceAdmission ?? deviceAdmissionFromEnv)(profile.layout.stateRoot),
+    }),
   };
 }

@@ -160,8 +160,8 @@ describe("host controller credentials", () => {
     const { controllers } = setup();
     const a = controllers.issue({ repositories: { web: ["read"] } });
     const view = controllerAuthority(controllers) as unknown as Record<string, unknown>;
-    expect(Object.keys(view).sort()).toEqual(["activeControllerIds", "authenticate", "grant", "onChange"]);
-    for (const name of ["issue", "regrant", "revoke", "list"]) expect(view[name]).toBeUndefined();
+    expect(Object.keys(view).sort()).toEqual(["activeControllerIds", "authenticate", "byDeviceKey", "deviceKey", "grant", "onChange"]);
+    for (const name of ["issue", "register", "regrant", "revoke", "list"]) expect(view[name]).toBeUndefined();
     expect(Object.isFrozen(view)).toBe(true);
     expect((view.grant as (id: string) => unknown)(a.controllerId)).toEqual(a.grant);
   });

@@ -1,5 +1,6 @@
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import type { HostControllers, IssuedController } from "./controllers";
+import type { HostPairings, PairingApproval, PairingView } from "./pairing";
 import type { HostRepositories } from "./repositories";
 
 /**
@@ -17,13 +18,19 @@ export interface HostAdmin {
   approveRepository(repositoryId: string, root: string): string;
   retireRepository(repositoryId: string): boolean;
   listRepositories(): Array<{ repositoryId: string; root: string; retired: boolean }>;
+  /** Pairings waiting for the owner; empty when device admission is off. */
+  pendingPairings(): PairingView[];
+  /** Effective only for a confirmed pairing; registration and the first grant commit together. */
+  approvePairing(pairingId: string, input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }): PairingApproval;
+  refusePairing(pairingId: string): boolean;
 }
 
 export function createHostAdmin(stores: {
   controllers: Pick<HostControllers, "issue" | "regrant" | "revoke" | "list">;
   repositories: Pick<HostRepositories, "approve" | "retire" | "list">;
+  pairings?: Pick<HostPairings, "pending" | "approve" | "refuse"> | null;
 }): HostAdmin {
-  const { controllers, repositories } = stores;
+  const { controllers, repositories, pairings } = stores;
   return Object.freeze({
     issueController: input => controllers.issue(input),
     regrantController: (controllerId, input) => controllers.regrant(controllerId, input),
@@ -32,5 +39,8 @@ export function createHostAdmin(stores: {
     approveRepository: (repositoryId, root) => repositories.approve(repositoryId, root),
     retireRepository: repositoryId => repositories.retire(repositoryId),
     listRepositories: () => repositories.list(),
+    pendingPairings: () => pairings?.pending() ?? [],
+    approvePairing: (pairingId, input) => pairings ? pairings.approve(pairingId, input) : { ok: false, reason: "unknown" },
+    refusePairing: pairingId => pairings?.refuse(pairingId) ?? false,
   } satisfies HostAdmin);
 }

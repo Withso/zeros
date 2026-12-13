@@ -1,0 +1,185 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type Database from "better-sqlite3";
+import type { KeyObject } from "node:crypto";
+import { afterEach, describe, expect, it } from "vitest";
+import { openSqlite } from "../../db/sqlite";
+import { HostControllers } from "../controllers";
+import { FixtureFileKeyStore, HostDeviceKeyError, hostDeviceSigner, readHostDeviceKey, type HostKeyStore } from "../device-key-store";
+import { deviceSigner, generateDeviceKey } from "../device-keys";
+import { hostMigrations, latestHostSchemaVersion, openHostStateDb } from "../host-db";
+import { downgradeHostDbToVersion4 } from "./host-db-fixtures";
+
+const HOST = "00000000-0000-4000-8000-000000000001";
+const PROFILE = "00000000-0000-4000-8000-000000000002";
+const BOOT = "00000000-0000-4000-8000-000000000009";
+const dirs: string[] = [];
+const handles: Database.Database[] = [];
+afterEach(() => {
+  for (const db of handles.splice(0)) if (db.open) db.close();
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+function tempDir(): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zdk-")));
+  dirs.push(dir);
+  return dir;
+}
+function open(file: string, options: Partial<Parameters<typeof openHostStateDb>[1]> = {}) {
+  const db = openHostStateDb(file, { bootId: BOOT, ...options });
+  handles.push(db);
+  return db;
+}
+/** A store that counts how often a key is created, so a test can prove none was. */
+function counting(inner: HostKeyStore): HostKeyStore & { created: number } {
+  const store = { kind: inner.kind, created: 0, load: () => inner.load(), create: () => { store.created += 1; return inner.create(); } };
+  return store;
+}
+const memory = (initial: KeyObject | null = null): HostKeyStore => {
+  let key = initial;
+  return {
+    kind: "fixture-file",
+    load: () => key,
+    create: () => {
+      if (key) throw new Error("exists");
+      return (key = generateDeviceKey().privateKey);
+    },
+  };
+};
+
+describe("fixture device key store", () => {
+  it("creates a private 0600 key once and never overwrites it", () => {
+    const dir = tempDir();
+    const store = new FixtureFileKeyStore(dir);
+    expect(store.load()).toBeNull();
+    const key = store.create();
+    expect(fs.statSync(store.file).mode & 0o777).toBe(0o600);
+    expect(deviceSigner(store.load()!).publicKey).toBe(deviceSigner(key).publicKey);
+    expect(() => store.create()).toThrow(/EEXIST/);
+    expect(deviceSigner(store.load()!).publicKey).toBe(deviceSigner(key).publicKey);
+  });
+
+  it("refuses a key file readable by others, a link, or one with a second name", () => {
+    const dir = tempDir();
+    const store = new FixtureFileKeyStore(dir);
+    store.create();
+    fs.chmodSync(store.file, 0o640);
+    expect(() => store.load()).toThrow(HostDeviceKeyError);
+    fs.chmodSync(store.file, 0o600);
+    fs.linkSync(store.file, path.join(dir, "second-name"));
+    expect(() => store.load()).toThrow(/private 0600 file/);
+    fs.rmSync(path.join(dir, "second-name"));
+    const elsewhere = tempDir();
+    fs.renameSync(store.file, path.join(elsewhere, "real.pem"));
+    fs.symlinkSync(path.join(elsewhere, "real.pem"), store.file);
+    expect(() => store.load()).toThrow(/opened safely/);
+  });
+});
+
+describe("host device key", () => {
+  it("is created and recorded once, then must match on every start", () => {
+    const db = open(path.join(tempDir(), "host.db"));
+    const store = counting(memory());
+    const first = hostDeviceSigner(db, store);
+    expect(readHostDeviceKey(db)).toBe(first.publicKey);
+    expect(hostDeviceSigner(db, store).publicKey).toBe(first.publicKey);
+    expect(store.created).toBe(1);
+    expect(() => db.prepare("UPDATE host_device_key SET host_key = ?").run(generateDeviceKey().signer.publicKey)).toThrow(/cannot change/);
+    expect(() => db.prepare("DELETE FROM host_device_key").run()).toThrow(/cannot be removed/);
+  });
+
+  it("blocks admission on a missing or different key and never regenerates it", () => {
+    const db = open(path.join(tempDir(), "host.db"));
+    const recorded = hostDeviceSigner(db, memory()).publicKey;
+    const missing = counting(memory());
+    expect(() => hostDeviceSigner(db, missing)).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_MISSING" }));
+    const other = counting(memory(generateDeviceKey().privateKey));
+    expect(() => hostDeviceSigner(db, other)).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_MISMATCH" }));
+    expect(missing.created + other.created).toBe(0);
+    expect(readHostDeviceKey(db)).toBe(recorded);
+  });
+
+  it("adopts a key whose provisioning was interrupted before host.db recorded it", () => {
+    const db = open(path.join(tempDir(), "host.db"));
+    const stored = generateDeviceKey().privateKey;
+    const store = counting(memory(stored));
+    expect(hostDeviceSigner(db, store).publicKey).toBe(deviceSigner(stored).publicKey);
+    expect(store.created).toBe(0);
+    expect(readHostDeviceKey(db)).toBe(deviceSigner(stored).publicKey);
+  });
+});
+
+describe("host.db schema 5", () => {
+  const insert = (db: Database.Database, row: Record<string, unknown>) => db.prepare(`INSERT INTO host_controllers
+    (controller_id, host_id, profile_id, credential_kind, secret_hash, device_key, display_name, grant_epoch, repositories, issued_at, expires_at, revoked_at)
+    VALUES (@controller_id, @host_id, @profile_id, @credential_kind, @secret_hash, @device_key, @display_name, 1, '{"web":["read"]}', 1, NULL, NULL)`)
+    .run({ host_id: HOST, profile_id: PROFILE, secret_hash: null, device_key: null, display_name: null, ...row });
+  const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
+
+  it("ties each credential kind to its own fields and keeps device keys unique, fixed and final", () => {
+    const db = open(path.join(tempDir(), "host.db"));
+    expect(latestHostSchemaVersion()).toBe(5);
+    const key = generateDeviceKey().signer.publicKey;
+    const hash = "a".repeat(64);
+    expect(() => insert(db, { controller_id: id(10), credential_kind: "device", device_key: key })).toThrow(/CHECK/);
+    expect(() => insert(db, { controller_id: id(10), credential_kind: "device", device_key: key, display_name: "M", secret_hash: hash })).toThrow(/CHECK/);
+    expect(() => insert(db, { controller_id: id(10), credential_kind: "fixture", secret_hash: hash, device_key: key })).toThrow(/CHECK/);
+    expect(() => insert(db, { controller_id: id(10), credential_kind: "device", device_key: "short", display_name: "M" })).toThrow(/CHECK/);
+    insert(db, { controller_id: id(10), credential_kind: "device", device_key: key, display_name: "M" });
+    expect(() => insert(db, { controller_id: id(11), credential_kind: "device", device_key: key, display_name: "N" })).toThrow(/UNIQUE/);
+    for (const column of ["device_key", "display_name", "credential_kind"])
+      expect(() => db.prepare(`UPDATE host_controllers SET ${column} = ?, grant_epoch = 2 WHERE controller_id = ?`)
+        .run(column === "device_key" ? generateDeviceKey().signer.publicKey : column === "display_name" ? "Other" : "fixture", id(10)))
+        .toThrow(/cannot change/);
+    db.prepare("UPDATE host_controllers SET grant_epoch = 2, revoked_at = 5 WHERE controller_id = ?").run(id(10));
+    expect(() => db.prepare("UPDATE host_controllers SET grant_epoch = 3, revoked_at = NULL WHERE controller_id = ?").run(id(10))).toThrow(/stays revoked/);
+    expect(() => db.prepare("DELETE FROM host_controllers").run()).toThrow(/never removed/);
+    expect(() => db.prepare("UPDATE host_controllers SET grant_epoch = 5 WHERE controller_id = ?").run(id(10))).toThrow();
+    // Fixture credentials never authenticate a device row.
+    const controllers = new HostControllers(db, { hostId: HOST, profileId: PROFILE });
+    expect(controllers.authenticate(id(10), "x".repeat(43))).toBeUndefined();
+    expect(controllers.deviceKey(id(10))).toBe(key);
+  });
+
+  it("rolls an interrupted migration back to schema 4 with every row intact, and completes it on the next start", () => {
+    const file = path.join(tempDir(), "host.db");
+    const first = open(file);
+    const controllers = new HostControllers(first, { hostId: HOST, profileId: PROFILE });
+    const kept = controllers.issue({ repositories: { web: ["read"] } });
+    const revoked = controllers.issue({ repositories: { web: ["read", "run-agent"] } });
+    controllers.revoke(revoked.controllerId);
+    downgradeHostDbToVersion4(first);
+    const before = first.prepare("SELECT * FROM host_controllers ORDER BY controller_id").all();
+    first.close();
+
+    // The migration fails right after the old table was dropped, inside its transaction.
+    const v5 = hostMigrations().find(m => m.version === 5)!;
+    const crash = (f: string) => {
+      const db = openSqlite(f);
+      const exec = db.exec.bind(db);
+      db.exec = ((sql: string) => {
+        if (sql === v5.sql) {
+          exec(sql.slice(0, sql.indexOf("ALTER TABLE host_controllers_v5")));
+          throw new Error("power lost");
+        }
+        return exec(sql);
+      }) as typeof db.exec;
+      return db;
+    };
+    expect(() => openHostStateDb(file, { bootId: BOOT, open: crash })).toThrow(/power lost/);
+    const check = openSqlite(file);
+    expect((check.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(4);
+    expect(check.prepare("SELECT * FROM host_controllers ORDER BY controller_id").all()).toEqual(before);
+    expect(check.prepare("SELECT name FROM sqlite_master WHERE name IN ('host_controllers_v5', 'host_device_key')").all()).toEqual([]);
+    check.close();
+
+    const again = open(file);
+    expect((again.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(5);
+    const reopened = new HostControllers(again, { hostId: HOST, profileId: PROFILE });
+    expect(reopened.authenticate(kept.controllerId, kept.secret)).toMatchObject({ controllerId: kept.controllerId, epoch: 1 });
+    expect(reopened.record(revoked.controllerId)).toMatchObject({ epoch: 2, revokedAt: expect.any(Number) });
+    expect(reopened.authenticate(revoked.controllerId, revoked.secret)).toBeUndefined();
+    expect(() => again.prepare("UPDATE host_controllers SET secret_hash = ?, grant_epoch = 2 WHERE controller_id = ?").run("b".repeat(64), kept.controllerId))
+      .toThrow(/cannot change/);
+  });
+});

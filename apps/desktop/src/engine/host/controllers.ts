@@ -6,6 +6,7 @@ import {
   type RemoteGrant,
   type RemotePrincipal,
 } from "@zeros/protocol/remote-host";
+import { RemoteDeviceKeySchema, RemoteDeviceNameSchema } from "@zeros/protocol/remote-pairing";
 import { withImmediate } from "./host-db";
 
 /**
@@ -33,6 +34,22 @@ export interface ControllerAuthority {
   activeControllerIds(): string[];
   /** Called after any change to a controller's grant, including revocation. */
   onChange(listener: (controllerId: string) => void): () => void;
+  /**
+   * The device key a paired controller registered, revoked or not, so the host
+   * can verify possession before it tells a revoked controller its access ended.
+   * Undefined for unknown and fixture controllers.
+   */
+  deviceKey(controllerId: string): string | undefined;
+  /** The paired controller that registered this device key, revoked or not. */
+  byDeviceKey(deviceKey: string): RemoteGrant | undefined;
+}
+
+/** A device key registration: the pairing's approval, written in one transaction with its first grant. */
+export interface DeviceRegistration {
+  deviceKey: string;
+  displayName: string;
+  repositories: RemoteGrant["repositories"];
+  expiresAt?: number;
 }
 
 export interface IssuedController {
@@ -46,7 +63,10 @@ type Row = {
   controller_id: string;
   host_id: string;
   profile_id: string;
-  secret_hash: string;
+  credential_kind: "fixture" | "device";
+  secret_hash: string | null;
+  device_key: string | null;
+  display_name: string | null;
   grant_epoch: number;
   repositories: string;
   issued_at: number;
@@ -104,6 +124,49 @@ export class HostControllers implements ControllerAuthority {
         .run(controllerId, grant.hostId, grant.profileId, hash, JSON.stringify(grant.repositories), grant.issuedAt, grant.expiresAt ?? null);
     });
     return { controllerId, secret, grant };
+  }
+
+  /**
+   * Admin only, through an approved pairing. Registers a paired controller's
+   * device key with its first grant in one transaction. `commit` runs inside
+   * that transaction after the insert (the pairing's final state check); if
+   * it throws, nothing is registered. A key registered before, even to a
+   * revoked controller, is refused, so re-pairing needs a fresh key.
+   */
+  register(input: DeviceRegistration, commit: (grant: RemoteGrant) => void = () => undefined): RemoteGrant {
+    if (!RemoteDeviceKeySchema.safeParse(input.deviceKey).success) throw new HostControllerError("That is not a device key.");
+    if (!RemoteDeviceNameSchema.safeParse(input.displayName).success) throw new HostControllerError("That is not a device name.");
+    const controllerId = this.newId();
+    const grant = this.checked({
+      ...this.identity, controllerId, epoch: 1, repositories: input.repositories, issuedAt: this.now(),
+      ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+    });
+    withImmediate(this.db, () => {
+      if (this.db.prepare("SELECT 1 FROM host_controllers WHERE device_key = ?").get(input.deviceKey))
+        throw new HostControllerError("That device key is already registered. Re-pairing needs a fresh device key.");
+      this.db.prepare(`INSERT INTO host_controllers
+        (controller_id, host_id, profile_id, credential_kind, secret_hash, device_key, display_name, grant_epoch, repositories, issued_at, expires_at, revoked_at)
+        VALUES (?, ?, ?, 'device', NULL, ?, ?, 1, ?, ?, ?, NULL)`)
+        .run(controllerId, grant.hostId, grant.profileId, input.deviceKey, input.displayName, JSON.stringify(grant.repositories), grant.issuedAt, grant.expiresAt ?? null);
+      commit(grant);
+    });
+    return grant;
+  }
+
+  deviceKey(controllerId: string): string | undefined {
+    const row = typeof controllerId === "string" ? this.row(controllerId) : undefined;
+    return row?.credential_kind === "device" && row.device_key ? row.device_key : undefined;
+  }
+
+  byDeviceKey(deviceKey: string): RemoteGrant | undefined {
+    const row = this.db.prepare("SELECT * FROM host_controllers WHERE device_key = ? AND host_id = ? AND profile_id = ?")
+      .get(deviceKey, this.identity.hostId, this.identity.profileId) as Row | undefined;
+    return row ? this.fromRow(row) : undefined;
+  }
+
+  /** Admin only. The name a paired controller gave, for listings. */
+  displayName(controllerId: string): string | undefined {
+    return this.row(controllerId)?.display_name ?? undefined;
   }
 
   /** Admin only. Replaces a controller's repositories and lifetime under a new epoch. */
@@ -171,9 +234,10 @@ export class HostControllers implements ControllerAuthority {
     const presented = typeof secret === "string" && SECRET.test(secret)
       ? credentialHash(this.identity.hostId, this.identity.profileId, controllerId, secret)
       : DECOY;
-    const stored = row ? Buffer.from(row.secret_hash, "hex") : DECOY;
+    // A paired controller has no secret: it is admitted only by its device key.
+    const stored = row?.secret_hash ? Buffer.from(row.secret_hash, "hex") : DECOY;
     const matches = stored.length === presented.length && timingSafeEqual(stored, presented);
-    if (!row || !matches || presented === DECOY || row.revoked_at !== null) return undefined;
+    if (!row || row.credential_kind !== "fixture" || !matches || presented === DECOY || row.revoked_at !== null) return undefined;
     const grant = this.fromRow(row);
     if (!grant || !remoteGrantStanding(grant, principalOf(grant), this.now()).ok) return undefined;
     return grant;
@@ -237,5 +301,7 @@ export function controllerAuthority(controllers: ControllerAuthority): Controlle
     grant: (controllerId: string) => controllers.grant(controllerId),
     activeControllerIds: () => controllers.activeControllerIds(),
     onChange: (listener: (controllerId: string) => void) => controllers.onChange(listener),
+    deviceKey: (controllerId: string) => controllers.deviceKey(controllerId),
+    byDeviceKey: (deviceKey: string) => controllers.byDeviceKey(deviceKey),
   });
 }
