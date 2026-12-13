@@ -7,6 +7,7 @@
 // subprocess) for fast, structured commit history.
 
 import { hasIndependentHeadRoots } from "@zeros/protocol/git-review-actions";
+import { isContextFolderPath } from "@zeros/protocol/attachment-policy";
 import { workspacePushTarget } from "./push-target";
 import * as git from "isomorphic-git";
 import nodeFs from "node:fs";
@@ -179,7 +180,7 @@ function bucketPorcelain(entries: PorcelainEntry[]): {
 
   for (const e of entries) {
     if (e.x === "?" && e.y === "?") {
-      untracked.push(e.path);
+      if (!isContextFolderPath(e.path)) untracked.push(e.path);
       continue;
     }
     if (isConflictEntry(e)) {
