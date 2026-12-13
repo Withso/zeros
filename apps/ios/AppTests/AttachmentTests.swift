@@ -73,6 +73,27 @@ struct AttachmentTests {
         #expect(store.attachments.isEmpty)
     }
 
+    @Test func theHundredAndFirstAttachmentWaitsInTheComposer() {
+        let key = ChatCacheKey(environment: "fixture", accountID: "11111111-1111-4111-8111-111111111111",
+                               organizationID: "22222222-2222-4222-8222-222222222222",
+                               workspaceID: "44444444-4444-4444-8444-444444444444", chatID: "chat")
+        let store = ChatStore(key: key, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(), metadata: { _ in nil })
+        func add(_ index: Int) -> PromptAttachment {
+            let file = PromptAttachment(id: "\(index)", name: "\(index).txt", content: .text("x"))
+            store.attachments.append(DraftAttachment(id: file.id, name: file.name, state: .preparing))
+            store.place(DraftAttachment(id: file.id, name: file.name, state: .ready(file)))
+            return file
+        }
+        // A first picker session adds 100; a later one adds the 101st.
+        let first = (0..<100).map(add)
+        #expect(store.attachments.allSatisfy { $0.ready != nil })
+        let late = add(100)
+        #expect(store.attachments.last?.state == .wontFit(late))
+        #expect(store.attachments.compactMap(\.ready).count == PromptAttachment.maxCount)
+        store.removeAttachment(first[0].id)
+        #expect(store.attachments.last?.state == .ready(late))
+    }
+
     @Test func aFileIsReadOnceThroughOneDescriptorAndNotThroughALink() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
