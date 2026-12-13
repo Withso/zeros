@@ -20,6 +20,7 @@ import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 // from useAgentSession.
 
 import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBoundary } from "./chat-scroll-navigation";
+import { createStepDisclosures, isToggleStepsShortcut, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
 import { useTranscriptHistoryStatus } from "./use-transcript-history-status";
 import { presentLeadingPrompt } from "./transcript-leading-prompt";
@@ -3220,6 +3221,29 @@ function AgentChatBody({
     return () => window.removeEventListener("keydown", handler, true);
   }, [chatId, surfaceActive]);
 
+  // ⌃O opens or folds every step in this chat. Unlike the scroll keys it also
+  // works with nothing focused, the usual state after reading the transcript.
+  const [steps] = useState(createStepDisclosures);
+  useEffect(() => {
+    if (transcriptActive) return setActiveChatSteps(steps);
+  }, [transcriptActive, steps]);
+  useEffect(() => {
+    if (!transcriptActive) return;
+    const handler = (e: KeyboardEvent) => {
+      if (!isToggleStepsShortcut(e) || hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return;
+      if (useWorkspaceStore.getState().activePage !== "workspace") return;
+      const owner = scrollRef.current?.closest("[data-pane-root]") ?? scrollRef.current?.closest(".zeros-agent-surface");
+      const target = e.target;
+      const unfocused = target === document.body || target === document.documentElement;
+      if (!owner || !(target instanceof Node) || (!unfocused && !owner.contains(target))) return;
+      if (!steps.toggle()) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [transcriptActive, steps]);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   openPreviewRef.current = openPreview;
   // The editor's onChange mirrors the composer into composerLiveRef, which the
@@ -5201,6 +5225,7 @@ function AgentChatBody({
                 Includes context from parent
               </p>
             )}
+            <StepDisclosuresContext.Provider value={steps}>
             {turns.map((turn, i) => {
               // A steer starts a new VISUAL prompt segment but remains inside
               // the same provider turn. Only the visual tail owns sticky/tail
@@ -5266,6 +5291,7 @@ function AgentChatBody({
                 />
               );
             })}
+            </StepDisclosuresContext.Provider>
             {!readOnly && isCloudWorkspace(session.cwd) && (session.cloudStop?.state === "unconfirmed" || session.cloudStop?.state === "failed") && (
               <AgentNotice
                 data-cloud-stop-notice

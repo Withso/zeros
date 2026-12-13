@@ -275,6 +275,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["chat", "conversation", "end", "latest", "down"],
       },
       {
+        id: "toggle-all-steps",
+        label: "Open or fold all steps",
+        keys: ["⌃O"],
+        keywords: ["expand", "collapse", "work", "tool calls", "thinking"],
+      },
+      {
         id: "send-message",
         label: "Send message",
         keys: ["↵"],

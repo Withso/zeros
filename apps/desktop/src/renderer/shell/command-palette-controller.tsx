@@ -1,6 +1,7 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { isFeatureEnabled } from "../config/release-channel";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
+import { toggleActiveChatSteps, useHasActiveChatSteps } from "../features/agent/step-disclosures";
 import { isFeedbackConfigured } from "../features/feedback/submit-feedback";
 import {
   agentControlAvailability,
@@ -170,6 +171,7 @@ function CommandPaletteSession({
   const activeFile = tabs.find((tab) => tab.id === activeTabId)?.filePath;
   const activeChat = useWorkspaceStore((state) => chatToCopy(state) !== null);
   const [terminalAgents] = useExperimentalFeature("terminalAgents");
+  const chatSteps = useHasActiveChatSteps();
   const computerUseSectionActive = computerUseSectionOpen({
     computerUse: useAgentControlFeatureActive("computerUse"),
     zerosBrowser: useAgentControlFeatureActive("zerosBrowser"),
@@ -229,6 +231,7 @@ function CommandPaletteSession({
     activeFile: !!activeFile,
     activeChat,
     feedback: isFeedbackConfigured(),
+    chatSteps,
   };
   const capabilities = paletteCapabilities(capabilityInput);
   const unifiedSettings = isFeatureEnabled("unified-workspaces");
@@ -377,6 +380,8 @@ function CommandPaletteSession({
         return toggleSidebarCollapsed();
       case "toggle-workbench":
         return toggleWorkbench();
+      case "toggle-all-steps":
+        return toggleActiveChatSteps();
     }
   };
 
