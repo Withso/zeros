@@ -235,6 +235,51 @@ struct SendTests {
         try await waitUntil { await transport.posts.count == 1 }
     }
 
+    @Test func aPhotoIsSavedWithTheMessageAndEditPutsItBack() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        await transport.answer(.neverLeft)
+        let sender = sender(transport, journal: journal)
+        let photo = PromptAttachment(id: "p", name: "IMG_0412.jpg", content: .image(Data([1, 2, 3]), mimeType: "image/jpeg"))
+        try await sender.send("", attachments: [photo], options: SendOptions())
+        try await waitUntil { await transport.posts.count == 1 }
+        let prompt = try JSONDecoder().decode(CloudPromptRequest.self, from: try #require(await transport.posts.first).body)
+        #expect(prompt.bubble?.attachments?.map(\.name) == ["IMG_0412.jpg"])
+        guard case .image(let data, "image/jpeg", nil, nil)? = prompt.prompt.last else { Issue.record("Expected an image"); return }
+        #expect(data == Data([1, 2, 3]).base64EncodedString())
+        try await waitUntil { sender.queue.entries.first?.state == .waiting }
+        let saved = try await journal.sendQueue(Self.key)
+        #expect(saved.entries.first?.attachments == ["IMG_0412.jpg"])
+        let id = try #require(sender.queue.entries.first?.id)
+        let back = try #require(await sender.remove(id))
+        #expect(back.text.isEmpty && back.attachments.map(\.content) == [photo.content])
+    }
+
+    @Test func editPutsNothingBackOnceAccessHasEnded() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        await transport.answer(.neverLeft)
+        let sender = sender(transport, journal: journal)
+        let photo = PromptAttachment(id: "p", name: "IMG_0412.jpg", content: .image(Data([1, 2, 3]), mimeType: "image/jpeg"))
+        try await sender.send("Look", attachments: [photo], options: SendOptions())
+        try await waitUntil { sender.queue.entries.first?.state == .waiting }
+        let id = try #require(sender.queue.entries.first?.id)
+        sender.invalidate()
+        #expect(await sender.remove(id) == nil)
+    }
+
+    @Test func aMessageOverTheServersLimitIsRefusedBeforeItIsSaved() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        let huge = PromptAttachment(id: "h", name: "huge.png",
+                                    content: .image(Data(count: PromptAttachment.maxRequestBytes), mimeType: "image/png"))
+        await #expect(throws: SendError.tooLarge) { try await sender.send("Look", attachments: [huge], options: SendOptions()) }
+        #expect(sender.queue.isEmpty && !sender.submitting)
+        #expect(try await journal.sendQueue(Self.key).isEmpty)
+        #expect(await transport.posts.isEmpty)
+    }
+
     private func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
         for _ in 0..<200 {
             if await condition() { return }

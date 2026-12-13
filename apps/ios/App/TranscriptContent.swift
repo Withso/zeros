@@ -33,9 +33,18 @@ nonisolated struct TranscriptTool: Equatable, Sendable {
     let fullOutput: String
 }
 
+/// A photo or file sent with a message. History keeps only its name, never the bytes.
+nonisolated struct TranscriptAttachment: Equatable, Sendable {
+    /// The full name, for Copy.
+    let name: String
+    /// The name bounded for display.
+    let label: String
+    let isImage: Bool
+}
+
 nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
     enum Content: Equatable, Sendable {
-        case user(TranscriptText), assistant(TranscriptText, [MarkdownBlock]), system(TranscriptText)
+        case user(TranscriptText, [TranscriptAttachment]), assistant(TranscriptText, [MarkdownBlock]), system(TranscriptText)
         case tool(TranscriptTool), thinking(TranscriptText?), question(TranscriptText)
         case notice(TranscriptText, error: Bool), mode(String, TranscriptText?)
         case unsupported, hidden
@@ -67,7 +76,7 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
             guard let text = f["text"]?.string else { content = .unsupported; return }
             let bounded = TranscriptText(text)
             switch f["role"] {
-            case .string("user"): content = .user(bounded)
+            case .string("user"): content = .user(bounded, Self.attachments(f))
             case .string("agent"), .string("assistant"): content = .assistant(bounded, markdown(id, bounded.visible))
             case .string("system"): content = .system(bounded)
             default: content = .unsupported
@@ -107,13 +116,32 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
 
     var copyText: String {
         switch content {
-        case .user(let t), .assistant(let t, _), .system(let t), .question(let t), .notice(let t, _): t.full
+        case .user(let t, let attachments):
+            ([t.full] + attachments.map(\.name)).filter { !$0.isEmpty }.joined(separator: "\n")
+        case .assistant(let t, _), .system(let t), .question(let t), .notice(let t, _): t.full
         case .tool(let t): [t.title, t.detail.full].filter { !$0.isEmpty }.joined(separator: "\n")
         case .thinking(let text): text?.full ?? String(localized: "Thinking (redacted)")
         case let .mode(label, reason): [label, reason?.full].compactMap { $0 }.joined(separator: "\n")
         case .unsupported: String(localized: "This message isn’t supported in this version")
         case .hidden: ""
         }
+    }
+}
+
+extension TranscriptEntry {
+    /// The message's attachment list, or the attachments among its composed segments.
+    nonisolated fileprivate static func attachments(_ fields: [String: CloudJSONValue]) -> [TranscriptAttachment] {
+        func parse(_ items: [CloudJSONValue], segments: Bool) -> [TranscriptAttachment] {
+            items.prefix(100).compactMap { item in
+                guard case .object(let field) = item, let name = field["name"]?.string,
+                      !segments || field["type"] == .string("attachment") else { return nil }
+                return TranscriptAttachment(name: name, label: TranscriptText(name, limit: 200).visible,
+                                            isImage: field["kind"] == .string("image"))
+            }
+        }
+        if case .array(let items) = fields["attachments"], !items.isEmpty { return parse(items, segments: false) }
+        if case .array(let items) = fields["segments"] { return parse(items, segments: true) }
+        return []
     }
 }
 

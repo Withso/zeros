@@ -38,6 +38,8 @@ nonisolated struct SendOptions: Equatable, Sendable {
 
 nonisolated enum SendError: Error, Equatable {
     case empty, notSaved
+    /// The message and its attachments are over the server's request limit.
+    case tooLarge
     /// A message is still being saved; a second tap meanwhile would queue it twice.
     case inProgress
 }
@@ -129,9 +131,9 @@ final class ChatSender {
     }
 
     /// Saves the message on the phone, then sends it when the chat is free.
-    func send(_ text: String, options: SendOptions) async throws {
+    func send(_ text: String, attachments: [PromptAttachment] = [], options: SendOptions) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw SendError.empty }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { throw SendError.empty }
         guard !submitting else { throw SendError.inProgress }
         submitting = true
         defer { submitting = false }
@@ -141,10 +143,13 @@ final class ChatSender {
         let created = now()
         let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
                                          effort: options.effort, permissionMode: options.permissionMode,
-                                         prompt: [.text(text: trimmed, annotations: nil)],
-                                         startedAt: Int((created.timeIntervalSince1970 * 1000).rounded(.down)))
+                                         prompt: PromptAttachment.prompt(text: trimmed, attachments: attachments),
+                                         startedAt: Int((created.timeIntervalSince1970 * 1000).rounded(.down)),
+                                         bubble: PromptAttachment.bubble(text: trimmed, attachments: attachments))
+        let pending: CloudPendingSend
+        do { pending = try CloudPendingSend(request) } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
         let previous = queue
-        queue.enqueue(QueuedSend(try CloudPendingSend(request), id: id, text: trimmed, createdAt: created))
+        queue.enqueue(QueuedSend(pending, id: id, text: trimmed, attachments: attachments.map(\.name), createdAt: created))
         do { try await persist() } catch {
             queue = previous
             throw SendError.notSaved
@@ -285,8 +290,8 @@ final class ChatSender {
         await drain()
     }
 
-    /// Takes a message out of the queue, for Delete or for Edit (which puts its text back in the composer).
-    func remove(_ id: String) async -> String? {
+    /// Takes a message off the queue. Returns what it held, so Edit can put it back in the composer.
+    func remove(_ id: String) async -> (text: String, attachments: [PromptAttachment])? {
         let previous = queue
         guard let removed = queue.remove(id) else { return nil }
         do { try await persist() } catch {
@@ -294,7 +299,10 @@ final class ChatSender {
             return nil
         }
         await drain()
-        return removed.text
+        // The drain can wait on a send; if access ended meanwhile, nothing goes back into the cleared composer.
+        guard valid else { return nil }
+        guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: removed.body) else { return (removed.text, []) }
+        return PromptAttachment.recover(request)
     }
 
     func moveToTop(_ id: String) async {

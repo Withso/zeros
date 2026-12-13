@@ -398,6 +398,10 @@ struct StoreTests {
             ("text", #"{"role":"thought","redacted":true,"text":"omit"}"#, "Thinking (redacted)"),
             ("text", #"{"role":"system","text":"Ready","internal":"omit"}"#, "Ready"),
             ("text", #"{"role":"user","retracted":true,"text":"omit"}"#, ""),
+            ("text", #"{"role":"user","text":"Match this","attachments":[{"name":"IMG.jpg","mimeType":"image/jpeg","kind":"image","thumbnailUri":"data:omit"}]}"#,
+             "Match this\nIMG.jpg"),
+            ("text", #"{"role":"user","text":"","segments":[{"type":"text","text":"x"},{"type":"attachment","name":"spec.md","mimeType":"text/plain","kind":"text"}]}"#,
+             "spec.md"),
             ("text", #"{"role":"agent","display":"quiet","text":"omit"}"#, ""),
             ("error_notice", #"{"severity":"warning","message":"Retry later","rawMessage":"omit"}"#, "Retry later"),
             ("error_notice", #"{"severity":"error","message":"Stop","display":"quiet"}"#, ""),
@@ -413,6 +417,18 @@ struct StoreTests {
             let entry = TranscriptEntry(id: "row", kind: kind, payload: payload) { _, _ in [] }
             #expect(entry.copyText == expected)
         }
+    }
+
+    @Test func copyKeepsAnAttachmentsFullNameWhileTheChipIsBounded() {
+        let first = String(repeating: "a", count: 201) + "-first.txt"
+        let second = String(repeating: "a", count: 201) + "-second.txt"
+        let payload = #"{"role":"user","text":"","attachments":[{"name":"\#(first)","mimeType":"text/plain","kind":"text"},"#
+            + #"{"name":"\#(second)","mimeType":"text/plain","kind":"text"}]}"#
+        let entry = TranscriptEntry(id: "row", kind: "text", payload: payload) { _, _ in [] }
+        #expect(entry.copyText == first + "\n" + second)
+        guard case .user(_, let attachments) = entry.content else { Issue.record("Expected a user message"); return }
+        #expect(attachments.map(\.name) == [first, second])
+        #expect(attachments.allSatisfy { $0.label.count < first.count })
     }
 
     @Test func missingListCountersUseAuthoritativeHistoryNotAnAssumedEmptyChat() async throws {

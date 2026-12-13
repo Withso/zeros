@@ -15,6 +15,8 @@ final class ChatStore {
     var picked: AgentChoice?
     /// Text typed in this chat's composer and not sent yet.
     var draft = ""
+    /// Photos and files in the composer. Kept only in memory, and dropped with the chat's access.
+    var attachments: [DraftAttachment] = []
     /// Only the chat on screen reads on a change notice; a hidden one catches up when it is opened.
     var isVisible = false
     private var wantedRevision = 0
@@ -111,6 +113,7 @@ final class ChatStore {
         markdown = TranscriptMarkdownCache()
         queue.invalidate()
         picked = nil
+        attachments = []
         isVisible = false
         wantedRevision = 0
         sender.invalidate()

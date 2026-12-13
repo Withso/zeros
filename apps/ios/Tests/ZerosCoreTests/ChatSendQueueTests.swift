@@ -200,6 +200,18 @@ struct ChatSendQueueTests {
         #expect(queue.pendingStop == nil && queue.pausedAfterStop)
     }
 
+    @Test func aMessageSavedBeforeAttachmentsStillOpens() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(queue)) as? [String: Any])
+        var entries = try #require(json["entries"] as? [[String: Any]])
+        #expect(entries[0]["attachments"] != nil)
+        entries[0]["attachments"] = nil
+        json["entries"] = entries
+        let restored = try JSONDecoder().decode(ChatSendQueue.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(restored.entries.map(\.id) == ["a"] && restored.entries[0].attachments.isEmpty)
+    }
+
     @Test func aRelaunchTurnsAnUnansweredPostIntoAQuestion() throws {
         var queue = ChatSendQueue()
         queue.enqueue(try send("a"))

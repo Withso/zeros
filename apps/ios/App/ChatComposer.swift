@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 import ZerosCore
 
 /// The bottom of a chat: the queue card, a Stop notice when one is needed, and the composer. A chat you can only read
@@ -7,6 +9,7 @@ struct ChatComposerArea: View {
     let store: ChatStore
     let workspaces: WorkspaceStore
     @State private var sendFailed = false
+    @State private var tooLarge = false
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
     private var sender: ChatSender { store.sender }
@@ -38,13 +41,18 @@ struct ChatComposerArea: View {
             } else {
                 VStack(spacing: 8) {
                     if let status = sender.card(inChat: inChat) {
-                        QueueCard(sender: sender, status: status) { text in
-                            store.draft = store.draft.isEmpty ? text : text + "\n\n" + store.draft
+                        QueueCard(sender: sender, status: status) { text, attachments in
+                            if !text.isEmpty { store.draft = store.draft.isEmpty ? text : text + "\n\n" + store.draft }
+                            store.restore(attachments)
                         }
                     }
                     stopNotice
                     if sendFailed {
                         Label("Couldn’t save the message on this iPhone. Try again.", systemImage: "exclamationmark.triangle")
+                            .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
+                    }
+                    if tooLarge {
+                        Label("The message is too large. It can carry up to 8 MB and 100 photos or files. Remove some and try again.", systemImage: "exclamationmark.triangle")
                             .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
                     }
                     if let agentNotice {
@@ -63,6 +71,11 @@ struct ChatComposerArea: View {
                 }
                 .padding(.horizontal, 12).padding(.bottom, 8)
                 .task(id: store.key) {
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("-fixture-attachments"), store.attachments.isEmpty {
+                        store.addFixtureAttachments()
+                    }
+                    #endif
                     async let options: Void = workspaces.loadAgentOptions(key)
                     await sender.load()
                     await options
@@ -96,13 +109,21 @@ struct ChatComposerArea: View {
 
     private func send() {
         let text = store.draft
-        guard let options = store.sendOptions(agentOptions) else { return }
+        let drafted = store.attachments
+        guard let options = store.sendOptions(agentOptions), drafted.allSatisfy(\.canSend) else { return }
         sendFailed = false
+        tooLarge = false
         Task {
             do {
-                try await sender.send(text, options: options)
+                try await sender.send(text, attachments: drafted.compactMap(\.ready), options: options)
                 if store.draft == text { store.draft = "" }
+                // One that didn't fit stays for the next message; the rest went with this one or can't go at all.
+                let done = Set(drafted.filter { if case .wontFit = $0.state { false } else { true } }.map(\.id))
+                store.attachments.removeAll { done.contains($0.id) }
+                store.refit()
             } catch SendError.empty, SendError.inProgress {
+            } catch SendError.tooLarge {
+                tooLarge = true
             } catch {
                 sendFailed = true
             }
@@ -118,6 +139,10 @@ private struct ChatComposer: View {
     let refreshAgents: () async -> Void
     @FocusState private var focused: Bool
     @State private var choosingAgent = false
+    @State private var choosingPhotos = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var importingFiles = false
+    @State private var usingCamera = false
 
     /// The workspace's options and what the next message runs with; nil while unknown or on an older server.
     private var agentChoice: (options: CloudAgentOptions, choice: AgentChoice)? {
@@ -129,6 +154,8 @@ private struct ChatComposer: View {
 
     private var sender: ChatSender { store.sender }
     private var hasText: Bool { !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// Something to send: text, or a photo or file that is ready.
+    private var hasContent: Bool { hasText || store.attachments.contains { $0.ready != nil } }
 
     private var placeholder: LocalizedStringKey {
         if !sender.queue.entries.isEmpty { return "Add to queue…" }
@@ -138,20 +165,34 @@ private struct ChatComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .bottom, spacing: 8) {
+            if !store.attachments.isEmpty { AttachmentStrip(store: store) }
+            HStack(alignment: .bottom, spacing: 0) {
+                addMenu.padding(.leading, 4).padding(.bottom, 2)
                 TextField(placeholder, text: $store.draft, axis: .vertical)
                     .lineLimit(1...8)
                     .focused($focused)
                     .padding(.vertical, 12)
-                    .padding(.leading, 18)
                     .accessibilityIdentifier("composer")
                 trailing.padding(6)
             }
-            if let agentChoice, focused || hasText {
+            if let agentChoice, focused || hasContent {
                 agentChip(agentChoice.options, agentChoice.choice).padding(.leading, 8).padding(.bottom, 4)
             }
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .onChange(of: store.draft) { if !store.attachments.isEmpty { store.refit() } }
+        .photosPicker(isPresented: $choosingPhotos, selection: $photoItems, maxSelectionCount: 10, matching: .images)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            store.addPhotos(items)
+            photoItems = []
+        }
+        .fileImporter(isPresented: $importingFiles, allowedContentTypes: [.image, .text], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { store.addFiles(urls) }
+        }
+        .fullScreenCover(isPresented: $usingCamera) {
+            CameraPicker { store.addCameraPhoto($0) }.ignoresSafeArea()
+        }
         .sheet(isPresented: $choosingAgent) {
             if let agentChoice {
                 AgentSheet(options: agentChoice.options, choice: agentChoice.choice, savedAgent: store.savedAgent) { store.picked = $0 }
@@ -162,12 +203,26 @@ private struct ChatComposer: View {
         .onChange(of: agentChoice == nil) { _, gone in if gone { choosingAgent = false } }
     }
 
+    private var addMenu: some View {
+        Menu {
+            Button("Photos", systemImage: "photo.on.rectangle") { choosingPhotos = true }
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button("Camera", systemImage: "camera") { usingCamera = true }
+            }
+            Button("Files", systemImage: "folder") { importingFiles = true }
+        } label: {
+            Image(systemName: "plus").font(.body.weight(.medium)).frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .accessibilityLabel("Add photos or files")
+        .accessibilityIdentifier("add-attachment")
+    }
+
     private func agentChip(_ options: CloudAgentOptions, _ choice: AgentChoice) -> some View {
         let model = options.model(choice)?.label ?? choice.model
         return Button { choosingAgent = true } label: {
             HStack(spacing: 5) {
                 Image(systemName: "sparkle").imageScale(.small)
-                Text(model).font(.subheadline)
+                Text(model).font(.subheadline).fixedSize()
                 Image(systemName: "chevron.down").imageScale(.small).accessibilityHidden(true)
             }
             .padding(.horizontal, 10).frame(minHeight: 44).contentShape(.rect)
@@ -178,12 +233,12 @@ private struct ChatComposer: View {
     }
 
     @ViewBuilder private var trailing: some View {
-        if hasText {
+        if hasContent {
             Button(action: send) {
                 Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 32, height: 32)
             }
             .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
-            .disabled(sender.submitting || !canSend)
+            .disabled(sender.submitting || !canSend || !store.attachments.allSatisfy(\.canSend))
             .accessibilityLabel("Send").accessibilityIdentifier("send")
         } else if sender.stop == .stopping {
             ProgressView().frame(width: 44, height: 44).accessibilityLabel("Stopping")
@@ -202,7 +257,7 @@ private struct ChatComposer: View {
 private struct QueueCard: View {
     let sender: ChatSender
     let status: SendCardStatus
-    let edit: (String) -> Void
+    let edit: (String, [PromptAttachment]) -> Void
     @State private var expanded = false
 
     var body: some View {
@@ -299,9 +354,15 @@ private struct QueueCard: View {
 
     private func row(_ entry: QueuedSend) -> some View {
         HStack(spacing: 10) {
-            Text(entry.text).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                if !entry.text.isEmpty { Text(entry.text).font(.subheadline) }
+                if !entry.attachments.isEmpty {
+                    Label(entry.attachments.formatted(.list(type: .and)), systemImage: "photo").font(.footnote)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if entry.editable {
-                Button { Task { if let text = await sender.remove(entry.id) { edit(text) } } } label: {
+                Button { Task { await editEntry(entry.id) } } label: {
                     Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44)
                 }
                 .buttonStyle(.borderless).accessibilityLabel("Edit")
@@ -319,7 +380,7 @@ private struct QueueCard: View {
         }
         .contextMenu {
             if entry.editable {
-                Button("Edit", systemImage: "pencil") { Task { if let text = await sender.remove(entry.id) { edit(text) } } }
+                Button("Edit", systemImage: "pencil") { Task { await editEntry(entry.id) } }
                 if entry.state == .waiting {
                     Button("Move to top", systemImage: "arrow.up") { Task { await sender.moveToTop(entry.id) } }
                 }
@@ -327,6 +388,10 @@ private struct QueueCard: View {
             }
         }
         .accessibilityIdentifier("queued-" + entry.id)
+    }
+
+    private func editEntry(_ id: String) async {
+        if let back = await sender.remove(id) { edit(back.text, back.attachments) }
     }
 
     private static func retryable(_ reason: String?) -> Bool {
