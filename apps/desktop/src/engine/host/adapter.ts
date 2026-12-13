@@ -21,6 +21,7 @@ import {
   type RemoteResolvedTarget,
   type RemoteWorkspaceBinding,
 } from "@zeros/protocol/remote-host";
+import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import type { WorkspaceReservation } from "./bindings";
 
 /**
@@ -128,19 +129,31 @@ export interface HostChatView {
 
 export type HostAnswerResponse = { decision: "allow" | "deny" } | { text: string };
 
-/** Agent activity the engine reports for a turn the adapter started. */
+/** Agent activity the engine reports for a turn the adapter started. A
+ * prompt's `deadline` is the provider's own, when it has one. */
 export type HostAgentEvent =
   | { kind: "text"; turnId: string; text: string }
-  | { kind: "permission"; turnId: string; providerRequestId: string; title: string }
-  | { kind: "question"; turnId: string; providerRequestId: string; prompt: string }
+  | { kind: "permission"; turnId: string; providerRequestId: string; title: string; deadline?: number }
+  | { kind: "question"; turnId: string; providerRequestId: string; prompt: string; deadline?: number }
   | { kind: "done"; turnId: string; stopReason: "end_turn" | "cancelled" };
 
 /** What a controller may see of agent activity: remote ids only. */
 export type RemoteHostEvent =
   | { kind: "text"; workspaceId: string; chatId: string; turnId: string; text: string }
-  | { kind: "permission"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; title: string }
-  | { kind: "question"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; prompt: string }
+  | { kind: "permission"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; title: string }
+  | { kind: "question"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; prompt: string }
   | { kind: "done"; workspaceId: string; chatId: string; turnId: string; stopReason: "end_turn" | "cancelled" };
+
+/**
+ * What routing needs beyond the scope to decide, at every delivery and replay,
+ * whether an event still applies: the binding generation the turn ran under and
+ * the grant epoch of the request that started it.
+ */
+export interface HostEventRouting {
+  workspaceId: string;
+  bindingGeneration: number;
+  turnGrantEpoch: number;
+}
 
 export type HostRefusal =
   | RemoteDenial | "not-available" | "invalid-params" | "outcome-unknown" | "failed" | "repository-unavailable";
@@ -165,7 +178,7 @@ export interface HostAdapterDeps {
   /** The current grant of one controller on this host profile. */
   grant: (controllerId: string) => RemoteGrant | undefined;
   /** Receives every event before any grant filtering; the transport filters with remoteEventVisible. */
-  publish?: (scope: RemoteEventScope, event: RemoteHostEvent) => void;
+  publish?: (scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting) => void;
   digest?: (canonical: string) => string;
   now?: () => number;
   newId?: () => string;
@@ -216,7 +229,12 @@ type Turn = {
   grantEpoch: number;
 };
 
-type Pending = RemotePendingAnswer & { providerRequestId: string; chatId: string };
+/** `expiresAt` is fixed when the prompt is raised and nothing extends it, a reconnect included. */
+type Pending = RemotePendingAnswer & {
+  providerRequestId: string; chatId: string; expiresAt: number;
+  /** Exactly what the owner was shown, for the pending snapshot. */
+  event: Extract<RemoteHostEvent, { kind: "permission" | "question" }>;
+};
 
 const ReadEnvelopeSchema = z.object({
   principal: RemotePrincipalSchema,
@@ -305,8 +323,14 @@ export class HostAdapter {
         return refuse("outcome-unknown");
       case "replay": {
         // The stored state decides, never the shape of the stored outcome.
+        // Verifying the repository can run Git for seconds, so the grant is
+        // read again after it: a settled outcome is kept, never re-executed,
+        // and never returned to a grant that expired meanwhile.
         const { receipt } = decision;
-        if (!this.deps.port.repositoryApproved(receipt.target.repositoryId)) return refuse("repository-unavailable");
+        const capability = remoteOperationCapability(request.operation);
+        if (!capability) return refuse("unknown-operation");
+        const current = this.recheck(session, capability, receipt.target, workspaceId);
+        if (!current.ok) return refuse(current.reason);
         if (receipt.state !== "succeeded")
           return { ok: false, reason: "failed", error: receipt.outcome?.error ?? fixedError("host-operation-failed") };
         return { ok: true, result: receipt.outcome?.result ?? null, replayed: true };
@@ -367,7 +391,21 @@ export class HostAdapter {
       this.deps.bindings.get(answer.destination.workspaceId), this.now(),
     );
     if (!decision.ok) return refuse(decision.reason);
+    if (pending.expiresAt <= this.now()) {
+      await this.expire(pending);
+      return refuse("expired");
+    }
     if (!this.deps.port.repositoryApproved(pending.repositoryId)) return refuse("repository-unavailable");
+    // Verification can take seconds: the grant and the deadline are read again, last, before anything is forwarded.
+    const last = authorizeRemoteAnswer(
+      this.deps.grant(session.controllerId), session, pending, answer,
+      this.deps.bindings.get(answer.destination.workspaceId), this.now(),
+    );
+    if (!last.ok) return refuse(last.reason);
+    if (pending.expiresAt <= this.now()) {
+      await this.expire(pending);
+      return refuse("expired");
+    }
     this.pending.delete(answer.requestId);
     let delivered: boolean;
     try {
@@ -396,17 +434,21 @@ export class HostAdapter {
   onAgentEvent(event: HostAgentEvent): void {
     const turn = this.turns.get(event.turnId);
     if (!turn) return;
-    const publish = (scope: RemoteEventScope, payload: Parameters<NonNullable<HostAdapterDeps["publish"]>>[1]) => {
-      const held = this.starting.get(turn.turnId);
-      if (held) held.push(() => this.deps.publish?.(scope, payload));
-      else this.deps.publish?.(scope, payload);
-    };
     if (event.kind === "done") this.forgetTurn(turn.turnId);
     if (!this.turnBindingCurrent(turn)) return;
     const base = { workspaceId: turn.workspaceId, chatId: turn.chatId, turnId: turn.turnId };
     const scope = (kind: RemoteEventScope["kind"]): RemoteEventScope => ({
       hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: turn.repositoryId, kind, turnOwnerId: turn.ownerId,
     });
+    const routing: HostEventRouting = {
+      workspaceId: turn.workspaceId, bindingGeneration: turn.bindingGeneration, turnGrantEpoch: turn.grantEpoch,
+    };
+    // Held while the turn's start is in flight: a failed start publishes nothing.
+    const publish = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
+      const held = this.starting.get(turn.turnId);
+      if (held) held.push(() => this.deps.publish?.(eventScope, payload, routing));
+      else this.deps.publish?.(eventScope, payload, routing);
+    };
     switch (event.kind) {
       case "text":
         publish(scope("transcript"), { kind: "text", ...base, text: event.text });
@@ -414,20 +456,101 @@ export class HostAdapter {
       case "permission":
       case "question": {
         const requestId = this.newId();
-        this.pending.set(requestId, {
+        const expiresAt = this.promptExpiry(turn, event.deadline);
+        const shown: Pending["event"] = event.kind === "permission"
+          ? { kind: "permission", ...base, requestId, resolverEpoch: 1, expiresAt, title: event.title }
+          : { kind: "question", ...base, requestId, resolverEpoch: 1, expiresAt, prompt: event.prompt };
+        const pending: Pending = {
           requestId, kind: event.kind, workspaceId: turn.workspaceId, repositoryId: turn.repositoryId,
           nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
           turnId: turn.turnId, turnOwnerId: turn.ownerId, grantEpoch: turn.grantEpoch, resolverEpoch: 1,
-          providerRequestId: event.providerRequestId, chatId: turn.chatId,
-        });
-        publish(scope(event.kind), event.kind === "permission"
-          ? { kind: "permission", ...base, requestId, resolverEpoch: 1, title: event.title }
-          : { kind: "question", ...base, requestId, resolverEpoch: 1, prompt: event.prompt });
+          providerRequestId: event.providerRequestId, chatId: turn.chatId, expiresAt, event: shown,
+        };
+        const offer = () => {
+          // A turn that ended while its start was in flight leaves no prompt behind.
+          if (this.turns.get(turn.turnId) !== turn) return;
+          this.pending.set(requestId, pending);
+          this.deps.publish?.(scope(event.kind), shown, routing);
+        };
+        // Until the start succeeds the prompt does not exist for anyone: not in
+        // pending snapshots, not answerable. A failed start discards it unseen.
+        const held = this.starting.get(turn.turnId);
+        if (held) held.push(offer);
+        else offer();
         return;
       }
       case "done":
         publish(scope("transcript"), { kind: "done", ...base, stopReason: event.stopReason });
     }
+  }
+
+  /**
+   * The authoritative list of this controller's own unanswered prompts, as the
+   * host holds them now and with their original deadlines: what a reconnecting
+   * controller uses when its replay buffer can't cover the gap. Only the turn's
+   * owner, under the grant epoch the turn ran under, ever sees a prompt here,
+   * and only while its binding, repository approval and deadline still stand.
+   */
+  async pendingRequests(session: RemotePrincipal): Promise<HostResult> {
+    if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
+    const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+    if (!standing.ok) return refuse(standing.reason);
+    const approved = this.approvalOnce();
+    const offered = [...this.pending.values()].filter(pending => this.promptOffered(session, pending, approved));
+    // Verification can take seconds: the grant and every deadline are read again, last, for the snapshot as returned.
+    const now = this.now();
+    const last = remoteGrantStanding(this.deps.grant(session.controllerId), session, now);
+    if (!last.ok) return refuse(last.reason);
+    const requests = offered
+      .filter(pending => pending.expiresAt > now && this.pending.get(pending.requestId) === pending)
+      .sort((a, b) => a.expiresAt - b.expiresAt || a.requestId.localeCompare(b.requestId))
+      .map(pending => ({ ...pending.event }));
+    return { ok: true, result: { requests } };
+  }
+
+  /** Whether the host still holds this prompt, unanswered and unexpired, at this resolver epoch. */
+  promptLive(requestId: string, resolverEpoch: number): boolean {
+    const pending = this.pending.get(requestId);
+    return !!pending && pending.resolverEpoch === resolverEpoch && pending.expiresAt > this.now();
+  }
+
+  private promptOffered(session: RemotePrincipal, pending: Pending, approved: (repositoryId: string) => boolean): boolean {
+    if (pending.turnOwnerId !== session.controllerId || pending.grantEpoch !== session.grantEpoch) return false;
+    if (pending.expiresAt <= this.now()) return false;
+    const target: RemoteResolvedTarget = {
+      kind: "workspace", repositoryId: pending.repositoryId,
+      nativeWorkspaceId: pending.nativeWorkspaceId, bindingGeneration: pending.bindingGeneration,
+    };
+    return this.recheck(session, "run-agent", target, pending.workspaceId, approved).ok;
+  }
+
+  /**
+   * Ends every turn whose prompt went unanswered past its expiry. Nobody else
+   * answers in the owner's place: the turn is cancelled, and its `done`
+   * reaches controllers like any other. Run periodically while serving.
+   */
+  async expirePending(): Promise<number> {
+    const now = this.now();
+    const expired = [...this.pending.values()].filter(pending => pending.expiresAt <= now);
+    for (const pending of expired) await this.expire(pending);
+    return expired.length;
+  }
+
+  /** The default response window, never longer than the owner's grant or the provider's own deadline. */
+  private promptExpiry(turn: Turn, deadline: number | undefined): number {
+    const limits = [this.now() + PERMISSION_RESPONSE_TIMEOUT_MS];
+    const grantExpiry = this.deps.grant(turn.ownerId)?.expiresAt;
+    if (grantExpiry !== undefined) limits.push(grantExpiry);
+    if (deadline !== undefined && Number.isFinite(deadline)) limits.push(deadline);
+    return Math.min(...limits);
+  }
+
+  private async expire(pending: Pending): Promise<void> {
+    if (this.pending.get(pending.requestId) !== pending) return;
+    this.pending.delete(pending.requestId);
+    await this.endTurnQuietly(pending.turnId, pending.chatId, pending.nativeWorkspaceId);
+    // A provider that reported no `done` for the cancel leaves nothing behind either.
+    this.forgetTurn(pending.turnId);
   }
 
   /**
@@ -482,6 +605,10 @@ export class HostAdapter {
       const workspaces = collected
         .filter(row => this.recheck(session, "read", row.target, row.workspaceId, delivering).ok)
         .map(row => workspaceResult(row.workspaceId, row.view));
+      // Delivery verification runs Git too: a grant that lapsed during it
+      // refuses the whole list rather than returning the rows checked earlier.
+      const delivered = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+      if (!delivered.ok) return refuse(delivered.reason);
       return { ok: true, result: { workspaces } };
     }
 
@@ -505,7 +632,7 @@ export class HostAdapter {
     return { ok: true, result: { chats: chats.map(chatResult) } };
   }
 
-  /** Grant, binding and repository approval as they stand now, for a target resolved earlier. */
+  /** Grant, binding and repository approval as they stand now, for a target resolved earlier; the clock is read last. */
   private recheck(
     session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null,
     approved: (repositoryId: string) => boolean = id => this.deps.port.repositoryApproved(id),
@@ -520,7 +647,8 @@ export class HostAdapter {
         return { ok: false, reason: "binding-changed" };
     }
     if (!approved(target.repositoryId)) return { ok: false, reason: "repository-unavailable" };
-    return { ok: true };
+    // Approval can run Git for seconds: the grant, and with it its expiry, is read again last.
+    return authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
   }
 
   /** Repository approval remembered for one synchronous pass over many rows. */

@@ -410,9 +410,9 @@ describe("host database migrations", () => {
 
   it("opens a new database at the latest version", () => {
     const host = open(tempFile());
-    expect(latestHostSchemaVersion()).toBe(2);
-    expect(versions(host.db)).toEqual([1, 2]);
-    expect(tables(host.db)).toEqual(expect.arrayContaining(["host_repositories", "remote_workspace_reservations"]));
+    expect(latestHostSchemaVersion()).toBe(3);
+    expect(versions(host.db)).toEqual([1, 2, 3]);
+    expect(tables(host.db)).toEqual(expect.arrayContaining(["host_controllers", "host_repositories", "remote_workspace_reservations"]));
   });
 
   it("upgrades a version 1 database with a backup, keeping its ledger identity and replaying its receipts", async () => {
@@ -432,7 +432,7 @@ describe("host database migrations", () => {
     const db = openHostStateDb(file, { bootId: nextBoot, ledgerId, now: () => NOW + 5 });
     handles.push(db);
     const host = { db, bootId: nextBoot, ledger: new HostReceiptLedger(db, nextBoot), bindings: new HostWorkspaceBindings(db, () => NOW) };
-    expect(versions(db)).toEqual([1, 2]);
+    expect(versions(db)).toEqual([1, 2, 3]);
     expect(readHostLedgerId(db)).toBe(ledgerId);
     expect(fs.readdirSync(path.dirname(file)).filter(name => /^host\.db\.pre-migration-v1-.*\.bak$/.test(name))).toHaveLength(1);
     expect(await accept(host)).toEqual({ action: "replay", receipt: settled });

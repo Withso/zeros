@@ -162,6 +162,48 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'An approved repository cannot be replaced'); END;
     `,
   },
+  {
+    version: 3,
+    name: "controller credentials and grants",
+    sql: `
+      -- One row per controller the host's administrator admitted: its grant
+      -- (per-repository capabilities) and the hash of its credential. Gate 1
+      -- issues fixture credentials only; a paired credential is a new kind and
+      -- needs its own migration. The secret itself is never stored.
+      CREATE TABLE host_controllers (
+        controller_id   TEXT PRIMARY KEY CHECK (controller_id = lower(controller_id) AND length(controller_id) = 36),
+        host_id         TEXT NOT NULL CHECK (host_id = lower(host_id) AND length(host_id) = 36),
+        profile_id      TEXT NOT NULL CHECK (profile_id = lower(profile_id) AND length(profile_id) = 36),
+        credential_kind TEXT NOT NULL CHECK (credential_kind = 'fixture'),
+        secret_hash     TEXT NOT NULL CHECK (length(secret_hash) = 64 AND secret_hash = lower(secret_hash)),
+        grant_epoch     INTEGER NOT NULL CHECK (grant_epoch > 0),
+        repositories    TEXT NOT NULL CHECK (json_valid(repositories)),
+        issued_at       INTEGER NOT NULL,
+        expires_at      INTEGER,
+        revoked_at      INTEGER
+      );
+      -- Every change to a grant is a new epoch, so a session, cursor or prompt
+      -- taken under the old grant never applies to the new one.
+      CREATE TRIGGER host_controllers_epoch
+        BEFORE UPDATE ON host_controllers
+        WHEN NEW.grant_epoch <> OLD.grant_epoch + 1
+        BEGIN SELECT RAISE(ABORT, 'A controller grant changes only by a new epoch'); END;
+      CREATE TRIGGER host_controllers_identity_fixed
+        BEFORE UPDATE OF controller_id, host_id, profile_id, credential_kind, secret_hash, issued_at ON host_controllers
+        BEGIN SELECT RAISE(ABORT, 'A controller''s identity and credential cannot change'); END;
+      CREATE TRIGGER host_controllers_revoked_final
+        BEFORE UPDATE ON host_controllers
+        WHEN OLD.revoked_at IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'A revoked controller stays revoked'); END;
+      CREATE TRIGGER host_controllers_kept
+        BEFORE DELETE ON host_controllers
+        BEGIN SELECT RAISE(ABORT, 'A controller is revoked, never removed'); END;
+      CREATE TRIGGER host_controllers_not_replaced
+        BEFORE INSERT ON host_controllers
+        WHEN EXISTS (SELECT 1 FROM host_controllers WHERE controller_id = NEW.controller_id)
+        BEGIN SELECT RAISE(ABORT, 'A controller cannot be replaced'); END;
+    `,
+  },
 ]);
 
 /** The host's migrations, in order. A shipped migration never changes: a
