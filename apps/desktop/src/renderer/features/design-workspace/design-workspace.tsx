@@ -55,6 +55,7 @@ import { updateDesignAgentPageFollow, type DesignAgentPageFollowMemory } from ".
 import { DesignCanvas, EMPTY_NODE_IDS } from "./design-canvas";
 import { DesignSavedEditingContext, DesignSavedEditingSession } from "./design-saved-editing";
 import { DesignDirectoryPill } from "./design-directory-pill";
+import { designLintFindingsByFrame } from "./design-lint-summary";
 import { DesignFloatingPanel } from "./design-floating-panel";
 import { DesignFrameChangesPanel } from "./design-frame-changes-panel";
 import { DesignFrameDeleteDialog, type DesignFrameComponentUsage } from "./design-frame-delete-dialog";
@@ -196,6 +197,19 @@ export function DesignWorkspaceColumn({
     !snapshot.data?.pages?.some(page => page.id === activePageId) ? undefined : presentedCatalog;
   const confirmedPageSnapshot = useDesignPageSnapshot(confirmedCatalog, confirmedActivePageId);
   const pageSnapshot = useDesignPageSnapshot(pageCatalog, activePageId);
+  // Frames no longer carry lint badges: the Properties button says when the
+  // page has findings, so a closed panel never hides them.
+  const pageFindings = useMemo(() => {
+    const byFrame = designLintFindingsByFrame(pageSnapshot?.lint?.violations ?? []);
+    let total = 0;
+    let errors = 0;
+    for (const frame of pageSnapshot?.frames ?? [])
+      for (const finding of byFrame.get(frame.file) ?? []) {
+        total += 1;
+        if (finding.severity === "error") errors += 1;
+      }
+    return { total, errors };
+  }, [pageSnapshot]);
   useLayoutEffect(() => {
     if (!surfaceActive || !workspace || workspace.placement === "cloud" || presentedHistory ||
         bootPreview || !pageSnapshot?.directoryId) return;
@@ -589,6 +603,7 @@ export function DesignWorkspaceColumn({
           active={surfaceActive}
           panelVisible={panelVisible}
           onTogglePanel={togglePanel}
+          findings={pageFindings}
           zoomActionsRef={zoomActionsRef}
           onActionsSlot={setHeaderActions}
         />

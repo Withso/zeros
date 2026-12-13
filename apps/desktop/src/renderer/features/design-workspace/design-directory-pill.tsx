@@ -20,6 +20,7 @@ import { DesignDirectoryMenu } from "./design-directory-menu";
 import { DesignZoomMenu } from "./design-zoom-menu";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import { IconButton, PanelHeader, Tooltip } from "../../shared/ui/primitives";
+import { cn } from "../../shared/ui/cn";
 import { WorkbenchTabToolbar } from "../../shell/workbench/tab-status";
 
 export function DesignDirectoryPill({
@@ -27,6 +28,7 @@ export function DesignDirectoryPill({
   active,
   panelVisible,
   onTogglePanel,
+  findings,
   zoomActionsRef,
   onActionsSlot,
 }: {
@@ -35,6 +37,8 @@ export function DesignDirectoryPill({
   active: boolean;
   panelVisible: boolean;
   onTogglePanel: () => void;
+  /** Lint findings on the active page's frames. */
+  findings?: { total: number; errors: number };
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
   /** Where the canvas mounts the tools it owns: their state lives with it. */
   onActionsSlot: (slot: HTMLElement | null) => void;
@@ -69,16 +73,15 @@ export function DesignDirectoryPill({
           <span ref={onActionsSlot} data-design-header-actions="" className="contents" />
           <Tooltip
             label={
-              panelVisible
-                ? "Hide properties · ⌘\\"
-                : "Properties · ⌘\\"
+              (panelVisible ? "Hide properties · ⌘\\" : "Properties · ⌘\\") +
+              (findings?.total ? ` · ${findings.total} ${findings.total === 1 ? "finding" : "findings"} on this page` : "")
             }
             side="bottom"
           >
             <IconButton
               label="Toggle properties panel"
               size="standard"
-              className="hover:bg-bg1-hover"
+              className="relative hover:bg-bg1-hover"
               aria-pressed={panelVisible}
               aria-controls={`design-panel-${workspace.id}`}
               disabled={!active}
@@ -86,6 +89,16 @@ export function DesignDirectoryPill({
               onClick={onTogglePanel}
             >
               <SlidersHorizontal />
+              {findings?.total ? (
+                <span
+                  data-design-page-findings={findings.errors ? "error" : "warning"}
+                  aria-hidden="true"
+                  className={cn(
+                    "pointer-events-none absolute top-1 right-1 size-1.5 rounded-full",
+                    findings.errors ? "bg-red-text" : "bg-yellow-text",
+                  )}
+                />
+              ) : null}
             </IconButton>
           </Tooltip>
         </div>

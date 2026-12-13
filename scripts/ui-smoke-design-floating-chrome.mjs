@@ -1,3 +1,4 @@
+import { expect } from "@playwright/test";
 import { designCanvasPoint, designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 import { runDesignLayerRenameSmoke } from "./ui-smoke-design-layer-rename.mjs";
 
@@ -48,6 +49,9 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
         '[data-design-frame="home.html"] iframe[data-design-document-ready]',
       )
       .waitFor();
+    // Frames carry no lint badge, so the Properties button marks a page with findings.
+    await expect.poll(() => toggle.locator("[data-design-page-findings]").count()).toBe(1);
+    check("the Properties button marks a page with findings", true);
 
     const geometry = () =>
       page.evaluate(() => {

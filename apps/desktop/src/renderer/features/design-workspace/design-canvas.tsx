@@ -1519,14 +1519,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const layersOpenFiles = useMemo(
     () => [
       ...(currentPlayback ? [currentPlayback.file] : []),
-      ...Object.entries(view.layersDrawerOpen ? layerDisclosures : {})
+      // Layers lives in the properties panel: closed, it consumes no tree.
+      ...Object.entries(view.propertiesOpen && view.layersDrawerOpen ? layerDisclosures : {})
         .filter(([, disclosure]) => disclosure.treeExpanded)
         .map(([file]) => file),
       ...agentDraftFiles,
       ...(nestLiveFile ? [nestLiveFile] : []),
       ...(intentFile && !currentPlayback ? [intentFile] : []),
     ],
-    [agentDraftFiles, currentPlayback, intentFile, layerDisclosures, nestLiveFile, view.layersDrawerOpen],
+    [agentDraftFiles, currentPlayback, intentFile, layerDisclosures, nestLiveFile, view.layersDrawerOpen, view.propertiesOpen],
   );
   // The internal recorded canvas draws every passive frame from its Skia
   // recording on the GPU; bitmap pictures, covers and source surfaces stay off.
@@ -1567,8 +1568,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     // The active frame also serves metadata APIs and remembered navigation.
     // It needs an editor only when something consumes its live document.
     // A cached overview with closed panels must not keep a hidden editor busy.
-    selectedFrame: view.frameSelected || view.selectedNodeIds.length > 0 || view.layersDrawerOpen ||
-      view.propertiesOpen || activeTool === "text" || motionTimelineOpen || pendingEdits
+    selectedFrame: view.frameSelected || view.selectedNodeIds.length > 0 || view.propertiesOpen || activeTool === "text" || motionTimelineOpen || pendingEdits
       ? selectedDescription?.file ?? null : null,
     requiredFiles: layersOpenFiles, pictured, covered, devicePixelRatio,
     sourceSurfacesEnabled: !!snapshot?.protocolCapability && !gpuCanvas,
@@ -10394,7 +10394,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         <div
           data-design-canvas-tools-rail=""
           data-motion-open={motionTimelineOpen ? "" : undefined}
-          className="zd-design-tools-rail pointer-events-none absolute z-chrome flex"
+          className="zd-design-tools-rail pointer-events-none absolute flex"
         >
           <div className="relative">
           <Toolbar

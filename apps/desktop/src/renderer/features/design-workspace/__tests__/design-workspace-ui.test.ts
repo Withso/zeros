@@ -19,6 +19,13 @@ describe("design workspace UI memory", () => {
     for (const selectedFrame of ["page-1/sub/home.html", "meta/home.html", "page-1%2fhome.html"])
       expect(normalizeDesignWorkspaceView({ selectedFrame }).selectedFrame).toBeNull();
   });
+  it("starts with the properties panel closed, whatever an older view stored", () => {
+    const view = normalizeDesignWorkspaceView({ inspectorVisible: true } as never);
+    expect(view.propertiesOpen).toBe(false);
+    expect(view).not.toHaveProperty("inspectorVisible");
+    expect(normalizeDesignWorkspaceView({ propertiesOpen: "yes" } as never).propertiesOpen).toBe(false);
+    expect(normalizeDesignWorkspaceView({ propertiesOpen: true }).propertiesOpen).toBe(true);
+  });
   beforeEach(() => {
     resetDesignWorkspaceUiForTests();
     vi.restoreAllMocks();
