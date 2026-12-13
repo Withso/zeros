@@ -1,119 +1,29 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
-import * as fs from "node:fs";
-import * as os from "node:os";
+import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-import { canonicalRemoteOperationInput, type RemotePrincipal } from "@zeros/protocol/remote-host";
-import { setHostGitEnvironment } from "../../git/host-git-environment";
+import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import { listWorkspaceLifecycles } from "../../git/state";
-import { HostControllers } from "../controllers";
-import { ensureHostIdentity, type HostIdentity } from "../host-db";
-import { hostProfileEnv, hostProfileLayout } from "../profile";
-import { HostRepositories } from "../repositories";
+import { hostProfileLayout } from "../profile";
 import { hostServeSteps, serveHost } from "../serve";
-import { openHostProfile } from "../start";
-import { Client, FULL } from "../../transport/__tests__/remote-host-fixtures";
+import {
+  branches, cleanUpHostProcesses, connectController, createRequest, gitWorktrees, provisioned, spawnHostProcess, stopAfterTest,
+  type ProvisionedHost,
+} from "./host-process-fixtures";
 
-const repoRoot = path.resolve(__dirname, "../../../../../..");
 const CHILD = path.join(__dirname, "fixtures", "host-crash-child.ts");
-const ENV_NAMES = [...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR"];
-const savedEnv = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]]));
-const dirs: string[] = [];
-const children: ChildProcess[] = [];
-const stops: Array<() => Promise<void>> = [];
 
-afterEach(async () => {
-  for (const stop of stops.splice(0)) await stop();
-  for (const child of children.splice(0)) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-  setHostGitEnvironment(null);
-  for (const [name, value] of Object.entries(savedEnv)) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
-  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
-});
+afterEach(cleanUpHostProcesses);
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], {
-    cwd, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: "/nonexistent", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
-  }).trim();
-}
-
-/** A profile with one approved repository and one admitted controller, provisioned while no host runs. */
-function provisioned() {
-  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zh-crash-")));
-  dirs.push(t);
-  const seed = path.join(t, "seed");
-  fs.mkdirSync(seed);
-  git(seed, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(seed, "README.md"), "x\n");
-  git(seed, "add", "README.md");
-  git(seed, "commit", "-q", "-m", "x");
-  const remote = path.join(t, "remote.git");
-  git(t, "clone", "-q", "--bare", seed, remote);
-  const repo = path.join(t, "repo");
-  git(t, "clone", "-q", remote, repo);
-  const profile = path.join(t, "p");
-  const opened = openHostProfile({ root: profile });
-  try {
-    const identity = ensureHostIdentity(opened.hostDb);
-    const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
-    repositories.approve("web", repo);
-    const controllers = new HostControllers(opened.hostDb, identity, { repositoryActive: id => repositories.isActive(id) });
-    return { profile, repo, identity, issued: controllers.issue({ repositories: { web: FULL } }) };
-  } finally {
-    opened.release();
-  }
-}
-
-/** Starts the real host process and waits until it admits controllers. */
-async function spawnHost(profile: string, point: string): Promise<{ child: ChildProcess; socketPath: string; exited: Promise<NodeJS.Signals | number | null> }> {
-  const child = spawn(process.execPath, ["--import", "tsx", CHILD, profile, point], { cwd: repoRoot, stdio: ["ignore", "pipe", "pipe"] });
-  children.push(child);
-  const exited = new Promise<NodeJS.Signals | number | null>(resolve => child.once("exit", (code, signal) => resolve(signal ?? code)));
-  let stdout = "";
-  let stderr = "";
-  child.stderr!.on("data", chunk => (stderr += chunk));
-  const socketPath = await new Promise<string>((resolve, reject) => {
-    child.stdout!.on("data", chunk => {
-      stdout += chunk;
-      const line = stdout.split("\n").find(candidate => candidate.startsWith("{"));
-      if (line) resolve((JSON.parse(line) as { socketPath: string }).socketPath);
-    });
-    void exited.then(code => reject(new Error(`host exited (${String(code)}) before it was ready: ${stderr}`)));
+/** The real host process, killing itself at `point`; resolves once it admits controllers. */
+async function spawnHost(profile: string, point: string) {
+  let socketPath = "";
+  const host = await spawnHostProcess([process.execPath, "--import", "tsx", CHILD, profile, point], line => {
+    if (!line.startsWith("{")) return false;
+    socketPath = (JSON.parse(line) as { socketPath: string }).socketPath;
+    return true;
   });
-  return { child, socketPath, exited };
-}
-
-async function connect(socketPath: string, identity: HostIdentity, issued: { controllerId: string; secret: string }) {
-  const client = await Client.connect(socketPath);
-  client.send({
-    type: "hello", hello: { protocol: "zeros.remote", versions: [1], hostId: identity.hostId, profileId: identity.profileId },
-    controllerId: issued.controllerId, credential: issued.secret,
-  });
-  const welcome = await client.waitFor(frame => frame.type === "welcome", 10_000);
-  return { client, principal: welcome.principal as RemotePrincipal };
-}
-
-function createRequest(principal: RemotePrincipal, operationId: string, params: Record<string, unknown> = {}) {
-  const unsigned = { operationId, principal, destination: { kind: "repository" as const, hostId: principal.hostId, repositoryId: "web" }, operation: "workspace.create" };
-  const payloadDigest = createHash("sha256").update(canonicalRemoteOperationInput(unsigned, params)).digest("hex");
-  return { request: { ...unsigned, payloadDigest }, params };
-}
-
-/** Worktrees Git knows for the repository, besides its main checkout. */
-function gitWorktrees(repo: string): string[] {
-  return git(repo, "worktree", "list", "--porcelain").split("\n")
-    .filter(line => line.startsWith("worktree "))
-    .map(line => line.slice("worktree ".length))
-    .filter(worktree => worktree !== repo)
-    .sort();
-}
-
-function branches(repo: string): string[] {
-  return git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").filter(Boolean).sort();
+  return { ...host, socketPath };
 }
 
 /** Each point, with what the dead process left on disk: the journal phase, Git's worktrees and branches, the binding and the receipt. */
@@ -127,7 +37,7 @@ const CRASH_POINTS = [
 ] as const;
 
 /** Read-only look at what the killed process committed, before anything restarts. */
-function leftBehind(world: ReturnType<typeof provisioned>, operationId: string) {
+function leftBehind(world: ProvisionedHost, operationId: string) {
   const layout = hostProfileLayout(world.profile);
   const engine = new Database(path.join(layout.dataDir, "zeros.db"), { readonly: true });
   const host = new Database(path.join(layout.dataDir, "host.db"), { readonly: true });
@@ -153,7 +63,7 @@ describe("a host killed during a workspace create", () => {
     it(`converges after SIGKILL at ${point}: Git and the database agree, and the receipt reports outcome unknown`, async () => {
       const world = provisioned();
       const host = await spawnHost(world.profile, point);
-      const { client, principal } = await connect(host.socketPath, world.identity, world.issued);
+      const { client, principal } = await connectController(host.socketPath, world.identity, world.issued);
       const operationId = randomUUID();
       const request = createRequest(principal, operationId);
       client.send({ type: "operate", id: "create", ...request });
@@ -169,7 +79,7 @@ describe("a host killed during a workspace create", () => {
   it("replays the stored outcome when killed after the create settled", async () => {
     const world = provisioned();
     const host = await spawnHost(world.profile, "settled");
-    const { client, principal } = await connect(host.socketPath, world.identity, world.issued);
+    const { client, principal } = await connectController(host.socketPath, world.identity, world.issued);
     const operationId = randomUUID();
     const request = createRequest(principal, operationId);
     const created = await client.call("operate", request);
@@ -188,7 +98,7 @@ describe("a host killed during a workspace create", () => {
  * same operation id replays and a changed payload under it is refused.
  */
 async function expectConverged(
-  world: ReturnType<typeof provisioned>,
+  world: ProvisionedHost,
   crashed: RemotePrincipal,
   operationId: string,
   request: ReturnType<typeof createRequest>,
@@ -197,7 +107,7 @@ async function expectConverged(
   storedResult?: unknown,
 ) {
   const running = await serveHost(hostServeSteps({ root: world.profile }));
-  stops.push(() => running.stop());
+  stopAfterTest(() => running.stop());
   const { db, hostDb } = running.profile;
   expect(running.profile.identity).toEqual(world.identity);
 
@@ -223,7 +133,7 @@ async function expectConverged(
   expect(receipt.state).toBe(receiptState);
 
   // The same controller, on its unchanged grant, retries over the restarted host.
-  const { client, principal } = await connect(running.services.transport.socketPath!, world.identity, world.issued);
+  const { client, principal } = await connectController(running.services.transport.socketPath!, world.identity, world.issued);
   expect(principal).toEqual(crashed);
   const replay = await client.call("operate", request);
   if (receiptState === "unknown") expect(replay).toEqual({ ok: false, reason: "outcome-unknown" });
