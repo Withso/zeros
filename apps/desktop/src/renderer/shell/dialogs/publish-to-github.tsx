@@ -194,12 +194,8 @@ export function PublishToGithubDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="max-w-[520px]"
-        onKeyDown={(e) => {
-          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canSubmit) {
-            e.preventDefault();
-            void handlePublish();
-          }
-        }}
+        onSubmitShortcut={() => void handlePublish()}
+        submitDisabled={!canSubmit}
       >
         <DialogHeader>
           <DialogTitle className="font-medium">

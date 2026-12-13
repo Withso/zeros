@@ -385,3 +385,55 @@ it("does not show a healthy verdict after required reads fail", () => {
   expect(html).toContain('data-review-pr-status="unavailable"');
   expect(html).not.toContain("Ready to merge");
 });
+
+it("holds every PR status action while Review shows a saved copy", () => {
+  const pr = {
+    number: 9,
+    state: "draft",
+    headBranch: "feature",
+    mergeableState: "draft",
+  } as unknown as PR;
+  const view = derivePrStatusView({ pr, branch: pr.headBranch, checks: null, timeline: null });
+  const props = {
+    view,
+    provider: {} as unknown as ReviewProvider,
+    pr,
+    islandKind: "draft",
+    agentWorking: false,
+    acting: null,
+    busy: false,
+    commitCount: null,
+    baseBranch: "main",
+    onMerge: () => {},
+    onMarkReady: () => {},
+    onAddToChat: () => {},
+    confirmed: false,
+  };
+  expect(view.action).toBe("ready");
+  const loading = renderToString(createElement(PrStatusCard, { ...props, loading: true }));
+  expect(loading).toContain('data-review-pr-status="loading"');
+  expect(loading).not.toContain("Ready for review");
+  const failed = renderToString(createElement(PrStatusCard, { ...props, unavailable: true }));
+  expect(failed).toContain('data-review-pr-status="unavailable"');
+  expect(failed).not.toContain("Ready for review");
+});
+
+it("labels a saved copy in the header only when it is given", () => {
+  const pr = {
+    state: "ready",
+    number: 9,
+    title: "Saved title",
+    createdAt: Date.now() - 86_400_000,
+    updatedAt: Date.now(),
+    headBranch: "feature",
+    baseBranch: "main",
+    authorLogin: "contributor",
+    authorAvatarUrl: null,
+    url: null,
+  } as unknown as PR;
+  const props = { pr, repoSlug: null, hostLabel: "GitHub", prUrl: null, changes: null, onRefresh: () => {} };
+  expect(renderToString(createElement(ReviewHeader, props))).not.toContain("data-review-saved-copy");
+  const saved = renderToString(createElement(ReviewHeader, { ...props, savedAt: Date.now() - 2 * 3_600_000 }));
+  expect(saved).toContain('data-review-saved-copy=""');
+  expect(saved).toContain("Saved copy from 2h ago");
+});

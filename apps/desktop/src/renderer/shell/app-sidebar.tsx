@@ -1098,8 +1098,8 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         key={item.key}
         workspace={item.workspace}
         project={item.project}
-        repositoryName={unifiedPlacements && isCloudWorkspace(item.project.repoRoot)
-          ? projectDisplayName(item.project, projectGroupLookup(projects)) : undefined}
+        repositoryName={isCloudWorkspace(item.project.repoRoot)
+          ? projectDisplayName(item.project, unifiedPlacements ? projectGroupLookup(projects) : null) : undefined}
         grouped={grouped}
         active={active}
         surfaceActive={!hidden}

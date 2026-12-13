@@ -32,6 +32,38 @@ describe("lists name one repository once", () => {
     expect(workspacePaletteEntries([cloudRow], projects, "all")[0].detail).toContain("zeros");
   });
 
+  it("name a cloud repository after its named project only while no Local clone is joined", () => {
+    const named = { ...cloud, cloudProjectName: "Zeros App" };
+    const bySlug = new Map([[named.repoSlug, named]]);
+    // A lone side has no group, so this also stands for the lookup being off.
+    const lookup = projectGroupLookup([named]);
+    expect(dashboardRowBuilder([named], [], new Map(), lookup)(cloudRow)).toMatchObject({ project: named, repoName: "Zeros App" });
+    expect(dashboardPendingRepository({ repoSlug: named.repoSlug }, bySlug, lookup)).toEqual({ project: named, repoName: "Zeros App" });
+    expect(workspacePaletteEntries([cloudRow], [named], "all", lookup)[0].detail).toContain("Zeros App");
+    const joined = [local, named];
+    expect(dashboardRowBuilder(joined, [], new Map(), projectGroupLookup(joined))(cloudRow)).toMatchObject({ project: local, repoName: "Zeros" });
+    expect(workspacePaletteEntries([cloudRow], joined, "all", projectGroupLookup(joined))[0].detail).not.toContain("Zeros App");
+  });
+
+  it("the palette names each organization's cloud row by its own group, and a Local clone by its own name", () => {
+    const orgB = "33333333-3333-4333-8333-333333333333";
+    const named = { ...cloud, cloudProjectName: "Zeros App" };
+    const cloudB: Project = { ...cloud, id: `cloud-repository:${orgB}:github.com:withso/zeros`, repoSlug: `cloud-${orgB}:github.com:withso/zeros`,
+      repoRoot: `cloud://${orgB}/44444444-4444-4444-8444-444444444444`, addedAt: 3 };
+    const rowB = { ...cloudRow, id: cloudB.repoRoot, path: cloudB.repoRoot, repoRoot: cloudB.repoRoot, repoSlug: cloudB.repoSlug, organizationId: orgB } as Workspace;
+    const everyProject = [named, cloudB];
+    // Organization B active: its lookup holds only its own cloud group.
+    const detailB = workspacePaletteEntries([rowB], everyProject, "all", projectGroupLookup([cloudB]))[0].detail;
+    expect(detailB).toContain("zeros");
+    expect(detailB).not.toContain("Zeros App");
+    // Personal: a Local clone keeps its name, joined or not.
+    const clone = { ...local, name: "Zeros Clone" };
+    const localRow = { ...cloudRow, id: "/repos/zeros-ws", path: "/repos/zeros-ws", repoRoot: clone.repoRoot, repoSlug: clone.repoSlug,
+      placement: "local", organizationId: null } as unknown as Workspace;
+    for (const lookup of [projectGroupLookup([clone]), projectGroupLookup([clone, named])])
+      expect(workspacePaletteEntries([localRow], [clone, named], "all", lookup)[0].detail).toContain("Zeros Clone");
+  });
+
   it("name the repository rather than a clone folder named after its path", () => {
     const clone = { ...local, name: "zz-vlater-batch2-folder", repoRoot: "/repos/zz-vlater-batch2-folder" };
     const joined = [clone, cloud];

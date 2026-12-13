@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { removeCloudProject, type CloudProject } from "../../platform/cloud-github-levels";
-import { Button, Dialog, DialogBody, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "../../shared/ui/primitives";
+import { Button, Dialog, DialogBody, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, Tooltip } from "../../shared/ui/primitives";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { ControlPlaneError } from "../team/control-plane";
 import { getOrganizationStoreGeneration } from "../team/team-store";
@@ -58,7 +58,7 @@ export function DeleteCloudProjectSection({ organization, project, active, disab
             </DialogTrigger>
           </SettingsRow>
         </SettingsGroup>
-        <DialogContent size="sm" showCloseButton={false} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}>
+        <DialogContent size="sm" showCloseButton={false} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }} onSubmitShortcut={() => void remove()} submitDisabled={busy || disabled}>
           <DialogHeader>
             <DialogTitle>{`Delete ${project.name}?`}</DialogTitle>
             <DialogDescription>{hint}</DialogDescription>
@@ -68,9 +68,11 @@ export function DeleteCloudProjectSection({ organization, project, active, disab
             <DialogClose asChild>
               <Button variant="ghost" disabled={busy}>Cancel</Button>
             </DialogClose>
-            <Button variant="destructive" loading={busy} disabled={disabled} onClick={() => void remove()}>
-              {busy ? "Deleting…" : "Delete cloud project"}
-            </Button>
+            <Tooltip label="Delete cloud project" shortcut="⌘↩">
+              <Button variant="destructive" loading={busy} disabled={disabled} onClick={() => void remove()} aria-keyshortcuts="Meta+Enter Control+Enter">
+                {busy ? "Deleting…" : "Delete cloud project"}
+              </Button>
+            </Tooltip>
           </DialogFooter>
         </DialogContent>
       </Dialog>

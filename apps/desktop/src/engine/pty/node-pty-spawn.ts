@@ -4,6 +4,7 @@ import {
   buildLoginArgs,
   buildOneShotArgs,
   buildPtyEnv,
+  buildRepositoryScriptLaunch,
   configureInteractiveShell,
   pickShell,
 } from "./shell-setup";
@@ -26,11 +27,14 @@ export function cloudHumanPtyLaunch(
 
 export function createNodePtyShell(req: PtySpawnRequest): PtyHandle {
   // Interactive one-shots need the same startup environment as the terminal so Run can find the user's tools.
-  const shell = pickShell();
   const oneShot = typeof req.command === "string" && req.command.length > 0;
-  const args = oneShot
+  const script = oneShot && req.repositoryScript === true
+    ? buildRepositoryScriptLaunch(req.command as string, req.interactive === true, req.noInput === true)
+    : null;
+  const shell = script?.shell ?? pickShell();
+  const args = script?.args ?? (oneShot
     ? buildOneShotArgs(shell, req.command as string, req.interactive === true, req.noInput === true)
-    : buildLoginArgs();
+    : buildLoginArgs());
   const env = req.env ? { ...req.env } : buildPtyEnv({ scrub: req.scrubEnv === true, cwd: req.cwd });
   if (!oneShot) configureInteractiveShell(shell, args, env);
   const launch = req.wrapSpawn
