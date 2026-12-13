@@ -10,8 +10,8 @@ function immediateNativeFailure(failObservation = false) {
   let nativeFrame = false;
   let response: Promise<void> | undefined;
   let evaluations = 0;
-  // The Layers drawer helper opens the properties panel, then takes the
-  // first fold, opens it and waits for the tree.
+  // The Layers helper opens the properties panel, then selects its Layers
+  // tab and waits for the tree.
   const locator = {
     first: () => locator,
     locator: () => locator,
@@ -19,6 +19,7 @@ function immediateNativeFailure(failObservation = false) {
     getAttribute: async () => null,
     count: async () => 0,
     evaluate: async () => {},
+    dispatchEvent: async () => {},
   };
   const page = {
     url: () => "http://127.0.0.1:4100/harness.html",
