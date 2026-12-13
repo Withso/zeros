@@ -461,10 +461,39 @@ describe("remote_hosts_* entitlement", () => {
     expect(await remoteHostsList({}, from(app))).toMatchObject({ enabled: true });
   });
 
+  it("a parked account retiring while the owner's role is read again leaves that read, and the admission, standing", async () => {
+    const reads: Array<(role: string | null) => void> = [];
+    remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({
+      lookup: () => new Promise(resolve => reads.push(role => resolve({ accountId: "account-a", staffRole: role }))),
+      api: () => "https://control-plane.test",
+    }));
+    const enabling = remoteHostsFeature({ enabled: true }, from(app));
+    reads[0]!("developer");
+    expect(await enabling).toEqual({ enabled: true });
+    const revalidating = remoteHostsAuthorizationChanged();
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: false, reason: "revalidating" });
+    // Account B, parked, is signed out while A's read is out.
+    for (const listener of native.retired) listener({ accountId: "account-b", sessionId: "session-9" });
+    reads[1]!("developer");
+    await revalidating;
+    expect(reads).toHaveLength(2);
+    expect(await remoteHostsList({}, from(app))).toMatchObject({ enabled: true });
+    // Past the suspension: the production service has no controller.
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: false, reason: "not-available" });
+    // The owner's own session retiring still forgets its role and ends the admission.
+    for (const listener of native.retired) listener({ accountId: "account-a", sessionId: "session-1" });
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+  });
+
   it("treats the security monitor's authorization event and a changed reconciliation snapshot as authorization changes", () => {
     expect(remoteHostsAuthorizationSignal("auth-security-event", { kind: "account.authorization_changed" })).toBe(true);
     // The reconciliation found the account's revision moved: an event the stream missed is recovered here.
-    expect(remoteHostsAuthorizationSignal("auth-security-event", { kind: "snapshot.changed", organizationId: null })).toBe(true);
+    expect(remoteHostsAuthorizationSignal("auth-security-event", { kind: "snapshot.changed", organizationId: null, accountRevisionChanged: true }))
+      .toBe(true);
+    // Only organization or workspace data moved: no role read and no interruption.
+    expect(remoteHostsAuthorizationSignal("auth-security-event", { kind: "snapshot.changed", organizationId: null, accountRevisionChanged: false }))
+      .toBe(false);
+    expect(remoteHostsAuthorizationSignal("auth-security-event", { kind: "snapshot.changed", organizationId: null })).toBe(false);
     expect(remoteHostsAuthorizationSignal("auth-security-event", { kind: "workspace.data_changed" })).toBe(false);
     expect(remoteHostsAuthorizationSignal("account-stream", { kind: "account.authorization_changed" })).toBe(false);
     expect(remoteHostsAuthorizationSignal("auth-security-event", null)).toBe(false);

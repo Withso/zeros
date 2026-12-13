@@ -727,6 +727,8 @@ export class WorkOSDesktopSecurityMonitor {
         this.options.emit("auth-security-event", {
           kind: "snapshot.changed",
           organizationId: null,
+          // Only the account's own revision says its authorization may have changed; organization and workspace data do not.
+          accountRevisionChanged: prior.account.revision !== snapshot.account.revision,
         });
       }
       // The snapshot cursor is global. Advancing to it on renewal would skip committed

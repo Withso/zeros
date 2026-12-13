@@ -63,4 +63,14 @@ export class RemoteHostsEntitlements implements RemoteHostsAuthorizer {
     this.known = null;
     this.inflight = null;
   }
+
+  /**
+   * Forgets what is known or being read for this one account session only:
+   * retiring a parked account must not discard the active account's role,
+   * nor a read of it that is still out.
+   */
+  invalidateFor(identity: RemoteHostsIdentity): void {
+    const key = this.key(identity);
+    if (this.known?.key === key || this.inflight?.key === key) this.invalidate();
+  }
 }

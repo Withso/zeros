@@ -34,6 +34,21 @@ describe("desktop WorkOS security lifecycle", () => {
     expect(emit).toHaveBeenCalledWith("auth-security-event",expect.objectContaining({kind:"snapshot.changed"}));
     await monitor.stop();
   });
+  it("says whether a changed reconciliation snapshot moved the account's own revision, or only organization and workspace data",async()=>{
+    let accountRevision=1,dataRevision=1;
+    const emit=vi.fn(),monitor=new WorkOSDesktopSecurityMonitor({baseUrl:"https://api.example.test",connectStreams:false,
+      getSession:async()=>({provider:"workos",accessToken:"test-access",accountId:"account",sessionId:"session"}),clearSession:()=>false,emit,
+      fetch:async()=>Response.json({account:{id:"account",status:"active",revision:accountRevision},session:{id:"session",status:"active"},organizations:[],
+        workspaces:[{id:"workspace",organizationId:"org",role:"viewer",accessRevision:1,dataRevision}],workspacesTruncated:false,cursor:1})});
+    expect(await monitor.revalidate("launch",true)).toBe("active");
+    dataRevision=2;
+    expect(await monitor.revalidate("reconnect",true)).toBe("active");
+    expect(emit).toHaveBeenLastCalledWith("auth-security-event",expect.objectContaining({kind:"snapshot.changed",accountRevisionChanged:false}));
+    accountRevision=2;
+    expect(await monitor.revalidate("reconnect",true)).toBe("active");
+    expect(emit).toHaveBeenLastCalledWith("auth-security-event",expect.objectContaining({kind:"snapshot.changed",accountRevisionChanged:true}));
+    await monitor.stop();
+  });
   it("keeps a Zeros Dev preview's router path and refuses any other path", async () => {
     const preview = "https://dev-api.zeros.build/p/zd-2/0123456789ab";
     const fetcher = vi.fn(async () => Response.json({ error: { code: "unavailable" } }, { status: 503 }));

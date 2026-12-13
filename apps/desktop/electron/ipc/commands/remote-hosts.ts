@@ -83,8 +83,10 @@ function wireAuth(): void {
     service.accountChanged();
   });
   onMainAuthSessionRetired(retired => {
-    entitlements.invalidate();
-    service.sessionRetired({ account: retired.accountId, session: retired.sessionId });
+    const identity = { account: retired.accountId, session: retired.sessionId };
+    // Only that session's role is forgotten: a parked account retiring leaves the active one's role, and any read of it, alone.
+    entitlements.invalidateFor(identity);
+    service.sessionRetired(identity);
   });
   onBeforeMainSignOut(async () => {
     entitlements.invalidate();
@@ -119,14 +121,14 @@ export async function remoteHostsAuthorizationChanged(): Promise<void> {
 
 /**
  * The security monitor's signals that the account's authorization may have
- * changed: the event itself, or a reconciliation snapshot that differs from
- * the last one (its account revision moved), which recovers an event the
- * stream missed.
+ * changed: the event itself, or a reconciliation snapshot whose account
+ * revision moved, which recovers an event the stream missed. A snapshot that
+ * changed only in organization or workspace data is not one.
  */
 export function remoteHostsAuthorizationSignal(name: string, payload: unknown): boolean {
   if (name !== "auth-security-event" || typeof payload !== "object" || payload === null) return false;
-  const kind = (payload as { kind?: unknown }).kind;
-  return kind === "account.authorization_changed" || kind === "snapshot.changed";
+  const { kind, accountRevisionChanged } = payload as { kind?: unknown; accountRevisionChanged?: unknown };
+  return kind === "account.authorization_changed" || (kind === "snapshot.changed" && accountRevisionChanged === true);
 }
 
 /**
