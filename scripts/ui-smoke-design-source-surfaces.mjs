@@ -467,9 +467,14 @@ async function runOverviewEditorDemandChecks({ page, check, sourceReadySelector 
     useDesignLayerDisclosureStore.getState().updateFrame('ws_design_harness', 'surface-1.html', current => ({ ...current, treeExpanded: true }));
   });
   await expect(editors).toHaveCount(0);
+  // Layers lives in the properties panel: an open drawer in a closed panel
+  // consumes no tree, so it keeps no editor.
   await panels({ layersDrawerOpen: true });
+  await page.waitForTimeout(300);
+  await expect(editors).toHaveCount(0);
+  await panels({ propertiesOpen: true });
   await expect(page.locator('[data-design-frame="surface-1.html"] iframe[data-design-document-buffer]')).toHaveCount(1);
-  await panels({ layersDrawerOpen: false });
+  await panels({ propertiesOpen: false, layersDrawerOpen: false });
   await expect(editors).toHaveCount(0);
   await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setViewport('ws_design_harness', { zoom: .4, panX: 32, panY: 96 }));
   await page.locator('[data-design-frame="home.html"]').click({ position: { x: 130, y: 80 } });
