@@ -4,7 +4,7 @@ import { RemoteDestinationSchema } from "@zeros/protocol/remote-host";
 import type { CommandHandler } from "../router";
 import { getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
-  getSessionUserForMain, getValidAccessTokenForMain, onBeforeMainSignOut, onMainAuthSessionChanged, onMainAuthSessionRetired,
+  getSessionUserForMain, getValidAccessTokenForMain, onBeforeMainSignOut, onMainAuthSessionChanged, onMainAuthSessionRetired, onMainSignOutFailed,
 } from "./auth-session";
 import { IS_LOCAL_DEVELOPMENT, IS_PACKAGED } from "../../runtime-mode";
 import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-desktop-account";
@@ -38,6 +38,8 @@ const documents = new Map<number, number>();
  * never the app window, so it cannot admit itself again for its replacement.
  */
 const navigating = new Set<number>();
+/** Cross-document main-frame navigations each web contents started, committed or not. */
+const navigations = new Map<number, number>();
 const tracked = new WeakSet<WebContents>();
 let service: RemoteHostsService;
 
@@ -88,14 +90,29 @@ function wireAuth(): void {
     entitlements.invalidateFor(identity);
     service.sessionRetired(identity);
   });
+  let signingOut: RemoteHostsIdentity | null = null;
   onBeforeMainSignOut(async () => {
+    signingOut = identity();
     entitlements.invalidate();
     service.signingOut();
+  });
+  onMainSignOutFailed(() => {
+    // That same session is still held: the block ends, and the next enable reads its role afresh.
+    const attempt = signingOut;
+    signingOut = null;
+    if (attempt) service.signOutFailed(attempt);
   });
 }
 
 /** Moved on by every authorization change: only the newest one's read decides. */
 let authorizationChanges = 0;
+/**
+ * Waits before each new read after a read that failed (a network error is
+ * not a removed role). Commands stay held throughout; the admission ends only
+ * once the role is read and no longer entitles it, or every retry failed.
+ */
+let authorizationRetryDelaysMs: readonly number[] = [2_000, 10_000, 30_000];
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /**
  * The account's authorization may have changed (`account.authorization_changed`,
@@ -112,7 +129,16 @@ export async function remoteHostsAuthorizationChanged(): Promise<void> {
   if (suspension === null) return;
   const current = identity();
   try {
-    if (current && service.authorizer === entitlements) await entitlements.ensure(current);
+    if (current && service.authorizer === entitlements) {
+      await entitlements.ensure(current);
+      for (const delay of authorizationRetryDelaysMs) {
+        if (entitlements.decided(current) || change !== authorizationChanges || !service.suspendedBy(suspension)) break;
+        await wait(delay);
+        // A gate-off, an owner change or a newer change ended this wait: nothing more is read for it.
+        if (change !== authorizationChanges || !service.suspendedBy(suspension) || !sameIdentityOf(identity(), current)) break;
+        await entitlements.ensure(current);
+      }
+    }
   } finally {
     // A newer change took over the suspension with its own token; this read no longer decides.
     if (change === authorizationChanges) service.resume(suspension);
@@ -125,6 +151,10 @@ export async function remoteHostsAuthorizationChanged(): Promise<void> {
  * revision moved, which recovers an event the stream missed. A snapshot that
  * changed only in organization or workspace data is not one.
  */
+function sameIdentityOf(a: RemoteHostsIdentity | null, b: RemoteHostsIdentity): boolean {
+  return !!a && a.account === b.account && a.session === b.session;
+}
+
 export function remoteHostsAuthorizationSignal(name: string, payload: unknown): boolean {
   if (name !== "auth-security-event" || typeof payload !== "object" || payload === null) return false;
   const { kind, accountRevisionChanged } = payload as { kind?: unknown; accountRevisionChanged?: unknown };
@@ -157,9 +187,12 @@ export function setRemoteHostsServiceForTests(next: RemoteHostsService): void {
 export const remoteHostsForTests = {
   sendToOwner,
   identity: signedInIdentity,
-  setEntitlements(next: RemoteHostsEntitlements) {
+  setAuthorizationRetryDelays(next: readonly number[]) {
+    authorizationRetryDelaysMs = next;
+  },
+  setEntitlements(next: RemoteHostsEntitlements, controller: (account: string) => RemoteHostController | null = () => null) {
     entitlements = next;
-    service = new RemoteHostsService({ controller: () => null, authorizer: next, identity: () => identity(), emit: sendToOwner });
+    service = new RemoteHostsService({ controller, authorizer: next, identity: () => identity(), emit: sendToOwner });
   },
 };
 
@@ -175,6 +208,8 @@ function track(contents: WebContents): void {
   };
   contents.on("did-start-navigation", details => {
     if (!details.isMainFrame || details.isSameDocument) return;
+    // Moved on as a cross-document navigation starts, even one that never commits: an enable sent before it needs sending again.
+    navigations.set(id, (navigations.get(id) ?? 0) + 1);
     // The admission ends as the navigation starts; the document number moves only when the next one commits.
     navigating.add(id);
     service.contentsEnded(id);
@@ -190,6 +225,7 @@ function track(contents: WebContents): void {
     ended();
     navigating.delete(id);
     documents.delete(id);
+    navigations.delete(id);
   });
 }
 
@@ -241,10 +277,13 @@ export const remoteHostsFeature: CommandHandler = async (args, event) => {
   const request = service.request(caller);
   if (!enabled) return service.setEnabled(caller, false, request);
   const current = identity();
+  const navigation = navigations.get(caller.contents) ?? 0;
   // Turning on may need the account session's one entitlement read (shared with every caller); the sender is checked again after it.
   if (caller.appWindow && current && service.authorizer === entitlements) await entitlements.ensure(current);
   const after = callerOf(event);
-  if (after.document !== caller.document || after.appWindow !== caller.appWindow) return { enabled: false, reason: "not-authorized" };
+  if (after.document !== caller.document || after.appWindow !== caller.appWindow || (navigations.get(caller.contents) ?? 0) !== navigation) {
+    return { enabled: false, reason: "not-authorized" };
+  }
   return service.setEnabled(after, true, request);
 };
 export const remoteHostsList: CommandHandler = (args, event) => {

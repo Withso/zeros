@@ -72,6 +72,8 @@ export interface RemoteHostsAuthorizer {
    * already holds. Asked when a window turns the feature on, never per command.
    */
   entitled(identity: RemoteHostsIdentity): boolean;
+  /** Whether a read decided this account session's role; false while it is unknown (never read, or the read failed). */
+  decided?(identity: RemoteHostsIdentity): boolean;
 }
 
 const sameIdentity = (a: RemoteHostsIdentity | null, b: RemoteHostsIdentity | null) =>
@@ -193,7 +195,11 @@ export class RemoteHostsService {
     if (this.owns(caller)) return { enabled: true };
     if (!caller.appWindow || identity === null) return { enabled: false, reason: "not-authorized" };
     if (this.retiring.has(identityKey(identity))) return { enabled: false, reason: "signing-out" };
-    if (!this.deps.authorizer.entitled(identity)) return { enabled: false, reason: "not-entitled" };
+    if (!this.deps.authorizer.entitled(identity)) {
+      // A role that could not be read is not a no: the window may ask again, and is never admitted meanwhile.
+      const unknown = this.deps.authorizer.decided?.(identity) === false;
+      return { enabled: false, reason: unknown ? "entitlement-unknown" : "not-entitled" };
+    }
     // An older document of the app window, or an older account, is replaced, never shared.
     if (this.owner) this.invalidate(false);
     this.owner = { contents: caller.contents, document: caller.document, account: identity.account, session: identity.session };
@@ -245,9 +251,18 @@ export class RemoteHostsService {
     const suspension = this.suspension;
     if (!suspension || suspension.token !== token) return;
     this.suspension = null;
-    if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true);
-    else this.publish();
-    suspension.release();
+    try {
+      if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true);
+      else this.publish();
+    } finally {
+      // Released even when the host list can't be published: each waiter checks the generation and owner itself.
+      suspension.release();
+    }
+  }
+
+  /** Whether the revalidation started with `token` is still the one main is waiting on. */
+  suspendedBy(token: number): boolean {
+    return this.suspension?.token === token;
   }
 
   /**
@@ -271,6 +286,15 @@ export class RemoteHostsService {
     if (!identity) return;
     this.retiring.add(identityKey(identity));
     if (sameIdentity(this.owner, identity)) this.invalidate(true);
+  }
+
+  /**
+   * A sign-out of `identity` failed and its session is still the one main
+   * holds: the block ends, so a window may enable again. The admission it
+   * ended stays ended, and the role is read afresh first.
+   */
+  signOutFailed(identity: RemoteHostsIdentity): void {
+    if (sameIdentity(this.deps.identity(), identity)) this.retiring.delete(identityKey(identity));
   }
 
   /**
@@ -302,6 +326,12 @@ export class RemoteHostsService {
 
   private now(): number {
     return this.deps.now?.() ?? Date.now();
+  }
+
+  /** Whether the host's confirmed grant has lapsed (or the host is no longer paired). */
+  private lapsed(hostId: string): boolean {
+    const host = this.controller?.paired().find(entry => entry.hostId === hostId);
+    return !host || (host.grant.expiresAt !== undefined && host.grant.expiresAt <= this.now());
   }
 
   /**
@@ -353,7 +383,9 @@ export class RemoteHostsService {
     });
   }
 
-  hosts(caller: RemoteHostsCaller): { enabled: boolean; hosts: RemoteHostView[] } {
+  hosts(caller: RemoteHostsCaller): { enabled: boolean; revalidating?: true; hosts: RemoteHostView[] } {
+    // The owner's list while its role is read again is unknown, not empty: the window keeps the one it last had.
+    if (this.owner && this.owns(caller) && this.suspension) return { enabled: true, revalidating: true, hosts: [] };
     if (this.refusal(caller)) return { enabled: false, hosts: [] };
     return { enabled: true, hosts: this.views() };
   }
@@ -400,6 +432,8 @@ export class RemoteHostsService {
      */
     const valid = () =>
       this.generation === generation && this.owns(caller) && this.suspension === null && (handedOut || this.suspensions === suspensions);
+    /** Content the host sent is handed over only under a grant that has not lapsed; a Connect can still find a renewed one. */
+    const deliverable = () => valid() && !this.lapsed(hostId);
     let finish!: () => void;
     const done = new Promise<void>(resolve => (finish = resolve));
     const entry = { generation, suspensions, done };
@@ -409,13 +443,13 @@ export class RemoteHostsService {
       outcome = await controller.connect(hostId, {
         onEvent: event => {
           // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
-          if (this.generation === generation && !valid()) this.undeliverable();
+          if (this.generation === generation && !deliverable()) this.undeliverable();
           this.emitFrom(generation, { kind: "event", hostId, event });
         },
         onSync: sync => {
           // Refused the same way: the controller installs nothing and keeps its cursor, so the next Connect syncs again.
           // A revalidation that started and already ended while the snapshot was held still invalidates it.
-          if (this.generation === generation && !valid()) this.undeliverable();
+          if (this.generation === generation && !deliverable()) this.undeliverable();
           this.emitFrom(generation, { kind: "sync", hostId, mode: sync.mode, requests: sync.requests });
         },
         // Checked by the controller at the moment of sending, after any wait the send made (such as sealing its notice),

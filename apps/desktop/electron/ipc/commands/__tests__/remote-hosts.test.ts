@@ -1,7 +1,8 @@
 // remote_hosts_*: main identifies each sender itself and admits only the app
 // window's current document for the signed-in account its authorizer
 // entitles; arguments are checked with the host's own schemas before
-// anything else; the production build entitles nobody and reaches no host.
+// anything else; production entitles staff accounts, but its controller
+// factory returns null, so an entitled account still reaches no host.
 
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ const native = vi.hoisted(() => ({
   changed: [] as Array<() => void>,
   retired: [] as Array<(session: { accountId: string; sessionId: string }) => void>,
   signOut: [] as Array<() => Promise<void>>,
+  signOutFailed: [] as Array<() => void>,
 }));
 vi.mock("../../events", () => ({ getMainWindow: () => native.window, IPC_EVENT_CHANNEL: "zeros:event" }));
 vi.mock("../auth-session", () => ({
@@ -20,6 +22,7 @@ vi.mock("../auth-session", () => ({
   onMainAuthSessionRetired: (listener: (session: { accountId: string; sessionId: string }) => void) => native.retired.push(listener),
   getValidAccessTokenForMain: async () => (native.user ? "synthetic-access" : null),
   onBeforeMainSignOut: (listener: () => Promise<void>) => native.signOut.push(listener),
+  onMainSignOutFailed: (listener: () => void) => native.signOutFailed.push(listener),
 }));
 
 import {
@@ -100,7 +103,13 @@ beforeEach(() => {
   native.user = { accountId: "account-a", sessionId: "session-1" };
 });
 /** The `/v1/me` reads the production entitlement makes, and the role each account has. */
-const lookups = { count: 0, roles: new Map<string, string | null>(), hold: null as Promise<void> | null };
+const lookups = {
+  count: 0, roles: new Map<string, string | null>(), hold: null as Promise<void> | null,
+  /** Answers as this account instead of the one signed in, or fails the read. */
+  answerAs: null as string | null, fail: false,
+  /** The next this many reads fail, then reads answer again. */
+  failures: 0,
+};
 function productionService() {
   // As production builds it, over a counted /v1/me.
   remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({
@@ -109,15 +118,41 @@ function productionService() {
       const user = native.user;
       await lookups.hold;
       if (!user) throw new Error("signed out");
-      return { accountId: user.accountId, staffRole: lookups.roles.get(user.accountId) ?? null };
+      if (lookups.fail) throw new Error("network");
+      const accountId = lookups.answerAs ?? user.accountId;
+      return { accountId, staffRole: lookups.roles.get(accountId) ?? null };
     },
     api: () => "https://control-plane.test",
   }));
+}
+/** The production entitlement, read through the counted /v1/me, over the fixture controller. */
+function entitledServiceOverEntitlements(fixture = fixtureController()) {
+  const entitlements = new RemoteHostsEntitlements({
+    lookup: async () => {
+      lookups.count += 1;
+      const user = native.user;
+      await lookups.hold;
+      if (!user) throw new Error("signed out");
+      if (lookups.fail) throw new Error("network");
+      if (lookups.failures > 0) {
+        lookups.failures -= 1;
+        throw new Error("network");
+      }
+      return { accountId: user.accountId, staffRole: lookups.roles.get(user.accountId) ?? null };
+    },
+    api: () => "https://control-plane.test",
+  });
+  remoteHostsForTests.setEntitlements(entitlements, () => fixture.controller);
+  return fixture.state;
 }
 beforeEach(() => {
   lookups.count = 0;
   lookups.roles = new Map();
   lookups.hold = null;
+  lookups.answerAs = null;
+  lookups.fail = false;
+  lookups.failures = 0;
+  remoteHostsForTests.setAuthorizationRetryDelays([]);
   productionService();
 });
 
@@ -296,6 +331,19 @@ describe("remote_hosts_* committed documents", () => {
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
     expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: true });
   });
+
+  it("a turn-on sent before a navigation that never committed is refused; the surviving document must ask again", async () => {
+    lookups.roles.set("account-a", "developer");
+    let release!: () => void;
+    lookups.hold = new Promise(resolve => (release = resolve));
+    const before = remoteHostsFeature({ enabled: true }, from(app));
+    startNavigation(app);
+    app.emit("did-stop-loading");
+    release();
+    expect(await before).toEqual({ enabled: false, reason: "not-authorized" });
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+  });
 });
 
 describe("remote_hosts_* account sessions", () => {
@@ -324,6 +372,28 @@ describe("remote_hosts_* account sessions", () => {
     native.user = { accountId: "account-a", sessionId: "session-2" };
     for (const listener of native.changed) listener();
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+  });
+
+  it("a sign-out that failed with the session still held ends the block; the admission it ended stays ended", async () => {
+    lookups.roles.set("account-a", "developer");
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    await Promise.all(native.signOut.map(listener => listener()));
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "signing-out" });
+    for (const listener of native.signOutFailed) listener();
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+    // Enabled again only by a fresh request (the sign-out forgot the role, which was read again before this).
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+  });
+
+  it("a failed sign-out of another session does not lift this session's block", async () => {
+    lookups.roles.set("account-a", "developer");
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    await Promise.all(native.signOut.map(listener => listener()));
+    // Main moved to another session before the failure was reported: that session was never blocked, the old one stays blocked.
+    native.user = { accountId: "account-a", sessionId: "session-2" };
+    for (const listener of native.signOutFailed) listener();
+    native.user = { accountId: "account-a", sessionId: "session-1" };
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "signing-out" });
   });
 });
 
@@ -366,20 +436,67 @@ describe("remote_hosts_* entitlement", () => {
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "not-entitled" });
   });
 
-  it("learns nothing from a read that answered for another account, and fails closed when the read fails", async () => {
-    lookups.roles.set("account-b", "developer");
+  it("a read that fails after an authorization change is retried while commands stay held; a later yes keeps the owner", async () => {
+    remoteHostsForTests.setAuthorizationRetryDelays([0, 0]);
+    lookups.roles.set("account-a", "developer");
+    const state = entitledServiceOverEntitlements();
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: true });
+    // The first two reads fail; the third answers.
+    lookups.failures = 2;
     let release!: () => void;
     lookups.hold = new Promise(resolve => (release = resolve));
-    const asked = remoteHostsFeature({ enabled: true }, from(app));
-    // Main's session moved to account B while A's read ran; the read reports B.
-    native.user = { accountId: "account-b", sessionId: "session-1" };
+    const count = lookups.count;
+    const change = remoteHostsAuthorizationChanged();
+    // Held while the role is unknown: the list is "revalidating", not empty, and commands are refused.
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: true, revalidating: true, hosts: [] });
+    expect(await remoteHostsPending({ hostId: HOST }, from(app))).toEqual({ ok: false, reason: "revalidating" });
     release();
-    expect(await asked).toEqual({ enabled: false, reason: "superseded" });
-    // B asks for itself: A's read taught nothing about B, so B is read on its own.
+    await change;
+    expect(lookups.count).toBe(count + 3);
+    expect(await remoteHostsList({}, from(app))).toMatchObject({ enabled: true });
+    expect(await remoteHostsPending({ hostId: HOST }, from(app))).toEqual({ ok: true, result: { requests: [] } });
+    expect(state.connects).toBe(1);
+  });
+
+  it("ends the admission once every retry of a failed read failed", async () => {
+    remoteHostsForTests.setAuthorizationRetryDelays([0]);
+    lookups.roles.set("account-a", "developer");
+    entitledServiceOverEntitlements();
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    lookups.fail = true;
+    const count = lookups.count;
+    await remoteHostsAuthorizationChanged();
+    expect(lookups.count).toBe(count + 2);
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+  });
+
+  it("learns nothing from a read that answered for another account, with A still signed in", async () => {
+    lookups.roles.set("account-a", "developer");
+    lookups.roles.set("account-b", "developer");
+    // A stays signed in, but the read answers for staff account B: nothing is learned for A.
+    lookups.answerAs = "account-b";
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "entitlement-unknown" });
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+    // A fresh read that answers for A decides.
+    lookups.answerAs = null;
     const count = lookups.count;
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
     expect(lookups.count).toBe(count + 1);
+  });
+
+  it("fails closed when the read fails, says the role is unknown (not a no), and a fresh read can enable", async () => {
+    lookups.roles.set("account-a", "developer");
+    lookups.fail = true;
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "entitlement-unknown" });
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+    lookups.fail = false;
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    // A role that was read and is not staff is a no.
     expect(await remoteHostsFeature({ enabled: false }, from(app))).toEqual({ enabled: false });
+    lookups.roles.set("account-a", null);
+    await remoteHostsAuthorizationChanged();
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "not-entitled" });
     native.user = null;
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "not-authorized" });
   });

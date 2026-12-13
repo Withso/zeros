@@ -37,6 +37,11 @@ export class RemoteHostsEntitlements implements RemoteHostsAuthorizer {
     return !!known && known.key === this.key(identity) && known.entitled;
   }
 
+  /** Whether a read decided this account session's role; a failed or missing read leaves it undecided. */
+  decided(identity: RemoteHostsIdentity): boolean {
+    return this.known?.key === this.key(identity);
+  }
+
   /** Reads the role for this account session unless it is known or being read; a failed read stays unknown. */
   ensure(identity: RemoteHostsIdentity): Promise<void> {
     const key = this.key(identity);

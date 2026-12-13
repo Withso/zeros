@@ -5,7 +5,7 @@
 // the gate goes off, connects only on an explicit Connect, and keeps nothing
 // a host sends for a second read.
 
-import { readdirSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   FULL, HOST, START, repoDestination, settle, startHarness, tempDir, uuid, workspaceDestination, type Harness,
@@ -28,14 +28,23 @@ const SECOND: RemoteHostsCaller = { contents: 2, document: 0, appWindow: false }
 
 const harnesses: Harness[] = [];
 const sessions: RemoteHostSession[] = [];
+/** Host and controller folders this suite made, removed once their resources are closed, also when a test failed. */
+const roots: string[] = [];
 afterEach(async () => {
-  for (const session of sessions.splice(0)) session.close();
-  for (const h of harnesses.splice(0)) {
-    await h.transport.stop();
-    h.pairings?.close();
-    h.db.close();
+  try {
+    for (const session of sessions.splice(0)) session.close();
+    for (const h of harnesses.splice(0)) {
+      await h.transport.stop();
+      h.pairings?.close();
+      h.db.close();
+    }
+  } finally {
+    for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/** The service's current session for the host, to wrap a call or wait for its end. */
+const sessionOf = (service: RemoteHostsService) => (service as unknown as { sessions: Map<string, RemoteHostSession> }).sessions.get(HOST)!;
 
 async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
   const deadline = Date.now() + timeoutMs;
@@ -51,7 +60,9 @@ const ownerOf = (caller: RemoteHostsCaller, identity: RemoteHostsIdentity) => ({
 
 /** A paired controller over a device harness, with every frame it sends counted and results holdable. */
 async function setup(options: { expiresAt?: number } = {}) {
-  const h = await startHarness(tempDir(), { device: {} });
+  const hostDir = tempDir();
+  roots.push(hostDir);
+  const h = await startHarness(hostDir, { device: {} });
   harnesses.push(h);
   const sent: Frame[] = [];
   /** Holds the result of a request of `type`, or the host's first frame of type `inbound`, and everything after it. */
@@ -73,6 +84,7 @@ async function setup(options: { expiresAt?: number } = {}) {
   const carrier = socketCarrier(() => h.socketPath, undefined, script);
   // Each account's controller has its own folders in the same Electron profile; only account A paired.
   const c: TestController = await testController(carrier, { now, account: A.account });
+  roots.push(c.dir);
   const host = await pairWithHarness(h, c, { web: FULL }, options.expiresAt);
   const other: TestController = await testController(carrier, { now, dir: c.dir, account: B.account, sealing: c.sealing });
   // Pairing used the carrier: what follows is counted from here.
@@ -133,7 +145,7 @@ describe("main owns admission", () => {
     expect(sent).toEqual([]);
   });
 
-  it("decides entitlement itself: production entitles nobody, and the renderer's request alone never turns it on", async () => {
+  it("decides entitlement itself: under a deny-all authorizer the renderer's request alone never turns it on", async () => {
     const controller = () => {
       throw new Error("no controller may be built");
     };
@@ -319,7 +331,7 @@ describe("main owns admission", () => {
     expect(() => options.onEvent?.({ kind: "text" } as never, {} as never)).toThrow("revalidating");
     expect(() => options.onSync?.({ mode: "replayed", requests: [] } as never)).toThrow("revalidating");
     expect(emitted.filter(event => event.kind !== "hosts")).toHaveLength(1);
-    await settle(5);
+    await until(() => !service.active, "the unannounced account change to end the admission");
     expect(service.active).toBe(false);
     expect(shutdowns).toBe(1);
   });
@@ -355,7 +367,6 @@ describe("gate-off cancels admission in progress", () => {
     const signatures = c.keys.signatures;
     release();
     expect(await stale).toEqual({ ok: false, reason: "feature-off" });
-    await settle(40);
     expect(opened()).toBe(1);
     expect(c.keys.signatures).toBe(signatures);
     expect(events().filter(event => event.kind === "sync")).toHaveLength(1);
@@ -380,7 +391,6 @@ describe("gate-off cancels admission in progress", () => {
       hold.type = null;
       hold.ids.clear();
       carrier.release();
-      await settle(40);
       expect(c.keys.signatures).toBe(signed);
       expect(c.store.get(HOST)!.lastSeen).toBe(seen);
       if (held === "challenge") expect({ signatures: signed, lastSeen: seen }).toEqual(before);
@@ -452,7 +462,8 @@ describe("an authorization change being revalidated", () => {
       .toEqual({ ok: false, reason: "revalidating" });
     expect(await service.read(OWNER, HOST, "workspace.list", undefined, {})).toEqual({ ok: false, reason: "revalidating" });
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: false, reason: "revalidating" });
-    expect(service.hosts(OWNER)).toEqual({ enabled: false, hosts: [] });
+    // Unknown, not off: the window keeps the list it last had.
+    expect(service.hosts(OWNER)).toEqual({ enabled: true, revalidating: true, hosts: [] });
     const before = events().length;
     h.port.text(turnId, "second");
     // Not delivered: the controller ends the connection without moving past it.
@@ -471,13 +482,23 @@ describe("an authorization change being revalidated", () => {
       const workspaceId = await workspace(service);
       hold.type = "read";
       let landed = false;
+      // Signals once the session handed the result to the service: from then on only the service's own barrier holds it.
+      const session = sessionOf(service);
+      const read0 = session.read.bind(session);
+      let returned = false;
+      session.read = async (...args: Parameters<RemoteHostSession["read"]>) => {
+        const result = await read0(...args);
+        returned = true;
+        return result;
+      };
       const read = service.read(OWNER, HOST, "workspace.get", workspaceDestination(workspaceId), {}).finally(() => (landed = true));
       await until(() => hold.held, "the read result to be held");
       const token = service.suspend()!;
       hold.type = null;
       hold.ids.clear();
       carrier.release();
-      await settle(40);
+      await until(() => returned, "the session to hand the result to the service");
+      await Promise.resolve();
       expect(landed, verdict).toBe(false);
       if (verdict === "no") entitled.delete(A.account);
       service.resume(token);
@@ -659,7 +680,6 @@ describe("an authorization change being revalidated", () => {
       hold.ids.clear();
       carrier.release();
       expect(await attempt, held).toEqual({ ok: false, reason: "revalidating" });
-      await settle(20);
       if (held === "challenge") expect(c.keys.signatures, held).toBe(signatures);
       expect(sent.filter(frame => frame.type === "pending").length - pendings, held).toBe(0);
       expect(events().filter(event => event.kind === "sync").length, held).toBe(syncs);
@@ -690,7 +710,6 @@ describe("an authorization change being revalidated", () => {
       else account.key = B;
       release();
       expect((await attempt).ok, change).toBe(false);
-      await settle(20);
       expect(opened(), change).toBe(0);
       expect(sent.filter(frame => frame.type === "introduce"), change).toEqual([]);
       expect(c.keys.signatures, change).toBe(signatures);
@@ -706,8 +725,8 @@ describe("an authorization change being revalidated", () => {
     // Revalidated with a matching yes while the first admission is still out.
     service.resume(service.suspend()!);
     // Queued: it waits for the invalidated first attempt.
+    // An async call runs up to its first wait at once: it is already waiting on the first attempt.
     const queued = service.connect(OWNER, HOST);
-    await settle(5);
     service.setEnabled(OWNER, false);
     expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
     hold.type = null;
@@ -715,7 +734,6 @@ describe("an authorization change being revalidated", () => {
     carrier.release();
     expect((await first).ok).toBe(false);
     expect(await queued).toEqual({ ok: false, reason: "feature-off" });
-    await settle(20);
     expect(c.controller.status(HOST).connected).toBe(false);
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
     expect(c.controller.status(HOST).connected).toBe(true);
@@ -726,8 +744,10 @@ describe("an authorization change being revalidated", () => {
     const first = await c.controller.connect(HOST);
     if (!first.ok) throw new Error("first connect failed");
     first.session.close();
-    await until(() => !c.controller.status(HOST).connected, "the first session to end");
+    // The ended session's reading is recorded after it stops counting as connected: waited for, so there is one to keep.
+    await until(() => c.controller.status(HOST).reading !== null, "the disconnected reading");
     const before = c.controller.status(HOST).reading;
+    expect(before).not.toBeNull();
     expect(before?.state === "unreachable" && before.cause === "sync-failed").toBe(false);
     let mayAct = true;
     const refused = await c.controller.connect(HOST, {
@@ -741,6 +761,50 @@ describe("an authorization change being revalidated", () => {
     expect(refused.ok).toBe(false);
     expect(c.controller.status(HOST).reading).toEqual(before);
     expect(c.controller.status(HOST).connected).toBe(false);
+  });
+
+  it("lists the owner's hosts as revalidating, not as off or empty, while its role is read again", async () => {
+    const { service } = await connectedService();
+    const token = service.suspend()!;
+    expect(service.hosts(OWNER)).toEqual({ enabled: true, revalidating: true, hosts: [] });
+    // Anyone else is simply refused.
+    expect(service.hosts(SECOND)).toEqual({ enabled: false, hosts: [] });
+    service.resume(token);
+    expect(service.hosts(OWNER)).toMatchObject({ enabled: true, hosts: [expect.objectContaining({ hostId: HOST, connected: true })] });
+  });
+
+  it("releases work held for a revalidation even when the host list can't be published after it", async () => {
+    const { service, c } = await connectedService();
+    const session = sessionOf(service);
+    const pending0 = session.pending.bind(session);
+    let reached!: () => void;
+    const atService = new Promise<void>(resolve => (reached = resolve));
+    let releaseGate!: () => void;
+    const gate = new Promise<void>(resolve => (releaseGate = resolve));
+    let returned = false;
+    // The host answered; the session hands the result back only once a revalidation has started.
+    session.pending = async () => {
+      const result = await pending0();
+      reached();
+      await gate;
+      returned = true;
+      return result;
+    };
+    const held = service.pending(OWNER, HOST);
+    await atService;
+    const token = service.suspend()!;
+    releaseGate();
+    await until(() => returned, "the session to hand the result back");
+    // One turn of the event loop: the service takes the result and parks it on the revalidation.
+    await new Promise(resolve => setImmediate(resolve));
+    const paired = c.controller.paired.bind(c.controller);
+    c.controller.paired = () => {
+      throw new Error("EIO");
+    };
+    expect(() => service.resume(token)).toThrow("EIO");
+    c.controller.paired = paired;
+    // The waiter is released and decides for itself: the same owner and generation, so its result is handed back.
+    expect(await held).toMatchObject({ ok: true });
   });
 
   it("has nothing to suspend while the feature is off", () => {
@@ -834,19 +898,31 @@ describe("connection lifecycle", () => {
     carrier.release();
     expect(await read).toEqual({ ok: false, reason: "host-changed" });
     expect(service.active).toBe(true);
-    // A pending read on a replaced session is dropped the same way.
+    // A pending read whose session was replaced by a distinct one is dropped the same way, and the replacement stays.
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
-    hold.type = "pending";
-    hold.held = false;
+    const original = sessionOf(service);
+    const pending0 = original.pending.bind(original);
+    let reached!: () => void;
+    const atService = new Promise<void>(resolve => (reached = resolve));
+    let releasePending!: () => void;
+    const pendingGate = new Promise<void>(resolve => (releasePending = resolve));
+    original.pending = async () => {
+      const result = await pending0();
+      reached();
+      await pendingGate;
+      return result;
+    };
     const pending = service.pending(OWNER, HOST);
-    await until(() => hold.held, "the pending result to be held");
+    await atService;
+    original.close();
+    await original.ended;
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
-    const replaced = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
-    replaced.session.close();
-    hold.type = null;
-    hold.ids.clear();
-    carrier.release();
+    const replacement = sessionOf(service);
+    expect(replacement).not.toBe(original);
+    releasePending();
     expect(await pending).toEqual({ ok: false, reason: "host-changed" });
+    expect(replacement.closed).toBe(false);
+    expect(service.hosts(OWNER).hosts).toEqual([expect.objectContaining({ hostId: HOST, connected: true })]);
   });
 
   it("hands back only the outcome of an operation the host confirmed after its session changed: no content to open", async () => {
@@ -896,6 +972,20 @@ describe("connection lifecycle", () => {
       expect(await call, type).toEqual({ ok: false, reason: "expired" });
       h.clock.now = START;
     }
+  });
+
+  it("never forwards a snapshot whose grant lapsed while it was held, and keeps the cursor so a renewed Connect syncs it", async () => {
+    const { service, hold, carrier, h, events } = await setup({ expiresAt: START + 60_000 });
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+    hold.type = "snapshot";
+    const attempt = service.connect(OWNER, HOST);
+    await until(() => hold.held, "the snapshot to be held");
+    h.clock.now = START + 120_000;
+    hold.type = null;
+    hold.ids.clear();
+    carrier.release();
+    expect((await attempt).ok).toBe(false);
+    expect(events().filter(event => event.kind === "sync")).toEqual([]);
   });
 
   it("hands back only the outcome of an operation whose grant lapsed while it was out, with nothing else changing", async () => {
@@ -952,10 +1042,12 @@ describe("connection lifecycle", () => {
     const turnId = (started.result as { turnId: string }).turnId;
     h.port.text(turnId, "first");
     await until(() => events().some(event => event.kind === "event"), "the first event");
+    const session = sessionOf(service);
     service.setEnabled(OWNER, false);
     const before = events().length;
     h.port.text(turnId, "second");
-    await settle(60);
+    // Once the session's run has ended nothing more can arrive from it.
+    await session.ended;
     expect(events().slice(before)).toEqual([]);
   });
 });
