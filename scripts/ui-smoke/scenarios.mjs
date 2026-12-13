@@ -270,9 +270,9 @@ export const scenarioRegistry = [
     "runDesignCanvasRefinementsSmoke",
   ),
   shared(
-    "design-motion-refinements",
-    "design-motion-refinements",
-    "runDesignMotionRefinementsSmoke",
+    "design-playback",
+    "design-playback",
+    "runDesignFramePlaybackSmoke",
   ),
   shared(
     "design-style-refinements",

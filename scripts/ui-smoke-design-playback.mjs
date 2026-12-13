@@ -7,6 +7,14 @@ import { runDesignSavedEditingRaceSmoke, runDesignSavedEditingRevisionSmoke } fr
 /** Real canvas controls, opaque production runtime and retained-surface lifecycle. */
 export async function runDesignFramePlaybackSmoke({ page, check }) {
   await page.setViewportSize({ width: 1440, height: 1000 });
+  // Saved editing keeps a live document for the selected frame, so the
+  // checks below start, as a person would, with the home frame selected.
+  await page.goto(
+    `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?designTokens`,
+    { waitUntil: "networkidle" },
+  );
+  await openLayersDrawer(page);
+  await page.locator('[data-design-frame-row="home.html"]').click();
   await runDesignSavedEditingRevisionSmoke({ page, check });
   // A folder change must retire the editing document as well as a playing
   // document, including any pending restoration of advisory stylesheets.
@@ -84,13 +92,6 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
   check("Play hides after an empty-canvas click, stays hidden under the pointer and returns with a selection", true);
 
   await page.locator('[data-design-frame-row="home.html"]').click();
-  await page.getByRole("button", { name: "Edit motion wash" }).click();
-  const timeline = page.getByRole("region", { name: "Motion timeline" });
-  await expect(timeline).toBeVisible();
-  await timeline.getByLabel("Animation duration", { exact: true }).fill("23");
-  await timeline
-    .getByLabel("Animation duration", { exact: true })
-    .press("Enter");
   await clickFramePlay(play);
   await expect(play).toHaveAttribute("aria-pressed", "true");
   await expect.poll(running).toBe(true);
@@ -103,9 +104,6 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
   expect(await stopFill()).not.toBe("rgba(0, 0, 0, 0)");
   check("a playing frame's Stop is filled, blue under the pointer and grey without it", true);
   await expect(frame.locator("iframe")).not.toHaveAttribute("inert", "");
-  await expect(
-    page.getByRole("region", { name: "Motion timeline" }),
-  ).toBeHidden();
   await expect(
     frame.locator(
       "[data-design-high-resolution-tile], [data-design-frame-transition-cover]",
@@ -152,17 +150,6 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
     "native HTML controls and hover transitions work; Escape restores the saved editing document",
     true,
   );
-
-  await page.locator('[data-design-frame-row="home.html"]').click();
-  await page.getByRole("button", { name: "Edit motion wash" }).click();
-  await expect(
-    timeline.getByLabel("Animation duration", { exact: true }),
-  ).toHaveValue("23");
-  await expect(
-    timeline.getByRole("button", { name: "Save", exact: true }),
-  ).toBeEnabled();
-  await timeline.getByRole("button", { name: "Close motion timeline" }).click();
-  check("whole-frame playback preserves unsaved Motion drafts", true);
 
   // Native keyboard activation must not be swallowed by the canvas's Space pan.
   await play.press("Space");

@@ -46,7 +46,6 @@ import {
   DESIGN_FRAME_MAX_SIZE,
   type DesignOperation,
 } from "@zeros/design-core";
-import type { DesignAuthoredKeyframes } from "@zeros/design-web";
 import { DESIGN_MAX_FRAMES_PER_PAGE, normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
 import {
   DESIGN_RUNTIME_DOCUMENT_BODY_ID,
@@ -245,12 +244,6 @@ import {
   designLayoutTransform,
   preserveDesignLayoutPins,
 } from "./design-layout-values";
-import {
-  DesignMotionTimeline,
-  designMotionPreviewInput,
-  type DesignMotionSeekRequest,
-  type DesignMotionTimelineDraft,
-} from "./design-motion-timeline";
 import { canEditDesignNodeText } from "./design-node-capabilities";
 import { designCanvasStyleToolsBlocked, designComponentIdentityLabel, designComponentInstanceIdentity, designComponentSelectionIdentity, designComponentPartHost, designComponentTextLock, designFrameComponentPresentation, designFrameMissingComponents, designFrameOptionsProblem, isDesignComponentPartNodeId } from "./state/design-component-parts";
 import { designDeclaredVariants, useDesignComponentVariantStore } from "./state/design-component-variants";
@@ -280,7 +273,6 @@ import {
   publishDesignFrameGeometryLive,
   clearDesignFrameGeometryLive,
 } from "./state/design-live-preview";
-import { publishDesignMotionPlayhead } from "./state/design-motion-playhead";
 import { commitDesignLayoutOwnerStyles } from "./state/design-layout-owner-commit";
 import {
   designLayoutToolsKey,
@@ -314,7 +306,6 @@ import {
   inspectDesignNode,
   inspectDesignNodeAtLocation,
   previewDesignNodeGeometry,
-  previewDesignNodeMotionTransient,
   previewDesignNodeStylesTransient,
   previewDesignNodeTextTransient,
   selectDesignFrame,
@@ -385,7 +376,6 @@ import {
   DesignConstraintGuides,
   DesignLayerHoverOverlay,
   DesignMeasureOverlay,
-  DesignMotionCanvasOverlay,
   DesignOriginAnchors,
   DesignOriginHandle,
   DesignOverlayGeometrySync,
@@ -406,7 +396,6 @@ import {
   paintDesignNodeOverlayGeometry,
   paintFrameGeometry,
   type DesignInlineSpacingControl,
-  type DesignMotionOverlayState,
   type DesignPaintedChild,
   type DesignPaintedNode,
 } from "./design-workspace-overlays";
@@ -468,8 +457,6 @@ const MAX_HIGH_RESOLUTION_TILES = 2;
  * instead of revealing compositor-magnified iframe pixels at the edges. */
 const HIGH_RESOLUTION_TILE_OVERSCAN = 96;
 const EMPTY_DESIGN_TREE: readonly DesignRuntimeTreeNode[] = Object.freeze([]);
-const EMPTY_DESIGN_KEYFRAME_DEFINITIONS: readonly DesignAuthoredKeyframes[] =
-  Object.freeze([]);
 const EMPTY_NODE_DETAILS: readonly DesignRuntimeNodeDetails[] = Object.freeze(
   [],
 );
@@ -537,8 +524,8 @@ function visibleChromeRect(element: Element | null | undefined): DOMRect | null 
 
 /** The canvas edges floating chrome covers, read only when the camera moves
  * on purpose (fit, reveal, zoom about the centre): the directory pill along
- * the top, the properties panel on the right, and the tools above an open
- * Motion timeline along the bottom. */
+ * the top, the properties panel on the right, and the tools along the
+ * bottom. */
 function measureDesignCanvasInsets(
   viewport: HTMLElement | null,
 ): DesignViewportInsets {
@@ -555,18 +542,11 @@ function measureDesignCanvasInsets(
   const panel = visibleChromeRect(
     surface?.querySelector("[data-design-floating-panel]"),
   );
-  const timeline = visibleChromeRect(
-    viewport.querySelector("[data-design-motion-timeline]"),
-  );
   return {
     top: pill ? Math.max(0, pill.bottom - bounds.top) : 0,
     left: 0,
     right: panel ? Math.max(0, bounds.right - panel.left) : 0,
-    bottom: Math.max(
-      0,
-      tools ? bounds.bottom - tools.top : 0,
-      timeline ? bounds.bottom - timeline.top : 0,
-    ),
+    bottom: tools ? Math.max(0, bounds.bottom - tools.top) : 0,
   };
 }
 
@@ -694,11 +674,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   active,
   allowPassiveSelection,
   canvasBackground,
-  motionTimelineOpen,
-  motionPropertyRequest,
-  onMotionTimelineOpenChange,
-  onMotionPropertyRequestHandled,
-  onMotionPropertiesChange,
   onDeleteFrame,
   zoomActionsRef,
   headerActions = null,
@@ -779,9 +754,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     view.frameSelected && !view.selectedNodeId
       ? selectedFrameRootDetails
       : null;
-  // Motion uses the inspector's style target, including the outer frame root.
-  // Selection, rather than runtime readback readiness, keeps the timeline open.
-  const motionNodeDetails = selectedNodeDetails ?? frameLayoutOwnerDetails;
   // A frame-root instance is its frame's root layer, named before its
   // readback arrives.
   const frameRootNodeId = selectedFrame?.componentIdentity?.kind === "instance"
@@ -789,7 +761,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     : frameLayoutOwnerDetails?.oid ?? null;
   const componentStyleTarget = designCanvasStyleToolsBlocked(selectedFrame,
     view.selectedNodeIds.length ? view.selectedNodeIds : [view.selectedNodeId ?? (view.frameSelected ? frameRootNodeId : null)]);
-  const motionTargetSelected = (view.frameSelected || Boolean(view.selectedNodeId)) && !componentStyleTarget;
   /** The one auto-layout owner whose padding and gaps the canvas edits: a
    * single selected layer, or the selected frame's root. A multi-selection
    * has none — editing its primary alone would surprise — and nor does an
@@ -1102,12 +1073,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     workspaceId,
   ]);
 
-  useEffect(() => {
-    if (motionTimelineOpen && !motionTargetSelected) {
-      onMotionTimelineOpenChange(false);
-    }
-  }, [motionTimelineOpen, motionTargetSelected, onMotionTimelineOpenChange]);
-
   // DOM owner for viewport bounds, focus scoping, and pointer-relative zoom.
   const viewportRef = useRef<HTMLDivElement | null>(null);
   // Direct transform target keeps panning gesture paints out of React.
@@ -1190,57 +1155,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // The theme matrix is a persistent non-modal tool window launched from the
   // Design toolbar, so it may coexist with canvas and inspector work.
   const [themeEditorOpen, setThemeEditorOpen] = useState(false);
-  const motionOverlayOwner = `${workspaceId ?? ""}\u0000${snapshot?.directoryId ?? view.directoryId ?? ""}\u0000${selectedFrame?.file ?? ""}\u0000${motionNodeDetails?.oid ?? ""}`;
-  const [motionOverlayState, setMotionOverlayState] =
-    useState<DesignMotionOverlayState>({
-      owner: "",
-      draft: null,
-    });
-  const currentMotionOverlay =
-    motionOverlayState.owner === motionOverlayOwner ? motionOverlayState : null;
-  const motionSeekIdRef = useRef(0);
-  const [motionSeekState, setMotionSeekState] = useState<{
-    owner: string;
-    request: DesignMotionSeekRequest | null;
-  }>({ owner: "", request: null });
-  const currentMotionSeekRequest =
-    motionSeekState.owner === motionOverlayOwner
-      ? motionSeekState.request
-      : null;
-  const publishMotionDraft = useCallback(
-    (draft: DesignMotionTimelineDraft | null) => {
-      // No draft reads the same for every owner; a closed timeline switching
-      // selection must not re-render the canvas to say so again.
-      setMotionOverlayState((current) =>
-        (current.owner === motionOverlayOwner || (draft === null && current.draft === null)) &&
-        current.draft === draft
-          ? current
-          : {
-              owner: motionOverlayOwner,
-              draft,
-            },
-      );
-    },
-    [motionOverlayOwner],
-  );
-  const publishMotionPlayhead = useCallback(
-    (playhead: number) => {
-      publishDesignMotionPlayhead(motionOverlayOwner, playhead);
-    },
-    [motionOverlayOwner],
-  );
-  const seekMotionFromCanvas = useCallback(
-    (offset: number) => {
-      const request = { id: ++motionSeekIdRef.current, offset };
-      setMotionSeekState({ owner: motionOverlayOwner, request });
-    },
-    [motionOverlayOwner],
-  );
-  const finishMotionSeekRequest = useCallback((id: number) => {
-    setMotionSeekState((current) =>
-      current.request?.id === id ? { ...current, request: null } : current,
-    );
-  }, []);
   const themeEditorTriggerRef = useRef<HTMLButtonElement | null>(null);
   const setThemeEditorOpenWithFocus = useCallback(
     (open: boolean) => {
@@ -1440,7 +1354,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     frame.file === playbackSession.file && frame.sourceVersion === playbackSession.sourceVersion);
   const currentPlayback =
     active && playbackSession?.owner === playbackOwner && playbackFrame &&
-    activeTool === "select" && !inlineTextEdit && !renamingFrame && !motionTimelineOpen &&
+    activeTool === "select" && !inlineTextEdit && !renamingFrame &&
     view.selectionEvent === playbackSession.selectionEvent && view.selectedTargets.length === 0 &&
     designViewportShowsAnyRect(view, viewportSize, [playbackFrame])
       ? playbackSession
@@ -1568,7 +1482,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     // The active frame also serves metadata APIs and remembered navigation.
     // It needs an editor only when something consumes its live document.
     // A cached overview with closed panels must not keep a hidden editor busy.
-    selectedFrame: view.frameSelected || view.selectedNodeIds.length > 0 || view.propertiesOpen || activeTool === "text" || motionTimelineOpen || pendingEdits
+    selectedFrame: view.frameSelected || view.selectedNodeIds.length > 0 || view.propertiesOpen || activeTool === "text" || pendingEdits
       ? selectedDescription?.file ?? null : null,
     requiredFiles: layersOpenFiles, pictured, covered, devicePixelRatio,
     sourceSurfacesEnabled: !!snapshot?.protocolCapability && !gpuCanvas,
@@ -2859,133 +2773,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     },
     [folder, selectedFrame, workspaceId],
   );
-
-  const previewMotion = useCallback(
-    async (
-      draft: DesignMotionTimelineDraft,
-      currentTime: number,
-      playing: boolean,
-    ) => {
-      if (
-        !motionTimelineOpen ||
-        !workspaceId ||
-        !selectedFrame ||
-        !motionNodeDetails
-      ) {
-        return;
-      }
-      await previewDesignNodeMotionTransient({
-        workspaceId,
-        frame: selectedFrame.file,
-        sourceVersion: selectedFrame.sourceVersion,
-        nodeId: motionNodeDetails.oid,
-        motion: designMotionPreviewInput(draft, currentTime, playing),
-      });
-    },
-    [motionTimelineOpen, selectedFrame, motionNodeDetails, workspaceId],
-  );
-
-  const clearMotionPreview = useCallback(async () => {
-    if (!workspaceId || !selectedFrame || !motionNodeDetails) return;
-    await clearDesignNodeStylePreviewTransient({
-      workspaceId,
-      frame: selectedFrame.file,
-      sourceVersion: selectedFrame.sourceVersion,
-      nodeId: motionNodeDetails.oid,
-    });
-  }, [selectedFrame, motionNodeDetails, workspaceId]);
-
-  const saveMotion = useCallback(
-    async (draft: DesignMotionTimelineDraft) => {
-      const foundation = canvasFoundation.data;
-      if (
-        !workspaceId ||
-        !selectedFrame ||
-        !motionNodeDetails ||
-        !foundation
-      ) {
-        throw new Error(
-          "The selected element is not ready for motion editing.",
-        );
-      }
-      await applyDesignTransactionCached(workspaceId, selectedFrame.file, {
-        schemaVersion: 1,
-        transactionId: `desktop:${crypto.randomUUID()}`,
-        documentId: foundation.summary.documentId,
-        baseRevision: foundation.summary.revision,
-        actor: { kind: "human", id: "desktop" },
-        intent: `Set ${draft.name} motion`,
-        createdAt: Date.now(),
-        operations: [
-          {
-            operationId: `keyframes:${crypto.randomUUID()}`,
-            type: "keyframes.set",
-            file: draft.file,
-            name: draft.name,
-            keyframes: draft.keyframes.map((keyframe) => ({
-              offset: keyframe.offset,
-              styles: { ...keyframe.styles },
-            })),
-          },
-          {
-            operationId: `animation:${crypto.randomUUID()}`,
-            type: "node.set-styles",
-            nodeId: motionNodeDetails.oid,
-            styles: {
-              "animation-name": draft.name,
-              "animation-duration": draft.duration,
-              "animation-timing-function": draft.easing,
-              "animation-delay": draft.delay,
-              "animation-iteration-count": draft.iterations,
-              "animation-direction": draft.direction,
-              "animation-fill-mode": draft.fillMode,
-            },
-            scope: "auto",
-            responsiveContext: "base",
-            stateContext: "default",
-          },
-        ],
-      });
-    },
-    [canvasFoundation.data, selectedFrame, motionNodeDetails, workspaceId],
-  );
-
-  const deleteMotion = useCallback(async () => {
-    const foundation = canvasFoundation.data;
-    if (!workspaceId || !selectedFrame || !motionNodeDetails || !foundation) {
-      throw new Error("The selected element is not ready for motion editing.");
-    }
-    await applyDesignTransactionCached(workspaceId, selectedFrame.file, {
-      schemaVersion: 1,
-      transactionId: `desktop:${crypto.randomUUID()}`,
-      documentId: foundation.summary.documentId,
-      baseRevision: foundation.summary.revision,
-      actor: { kind: "human", id: "desktop" },
-      intent: `Remove motion from ${motionNodeDetails.name}`,
-      createdAt: Date.now(),
-      operations: [
-        {
-          operationId: `animation:${crypto.randomUUID()}`,
-          type: "node.set-styles",
-          nodeId: motionNodeDetails.oid,
-          styles: {
-            animation: null,
-            "animation-name": "none",
-            "animation-duration": null,
-            "animation-timing-function": null,
-            "animation-delay": null,
-            "animation-iteration-count": null,
-            "animation-direction": null,
-            "animation-fill-mode": null,
-            "animation-play-state": null,
-          },
-          scope: "auto",
-          responsiveContext: "base",
-          stateContext: "default",
-        },
-      ],
-    });
-  }, [canvasFoundation.data, selectedFrame, motionNodeDetails, workspaceId]);
 
   // Canvas frame movement depends on confirmed metadata, not the document's
   // loading state. Held keys produce one write and undo step on release;
@@ -6825,15 +6612,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       const viewport = viewportRef.current;
       if (!viewport) return;
-      // The timeline is mounted inside the canvas, but its controls own native
-      // focus, activation and keyframe editing rather than layer navigation.
-      if (
-        event.defaultPrevented || event.isComposing ||
-        (event.target instanceof Element &&
-          event.target.closest(
-            "[data-design-motion-timeline], [data-design-motion-settings]",
-          ))
-      ) return;
+      if (event.defaultPrevented || event.isComposing) return;
       if (event.key === "Escape" && currentPlaybackRef.current) {
         event.preventDefault();
         stopFramePlayback(currentPlaybackRef.current.id);
@@ -7262,18 +7041,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         activateTool(event.key.toLowerCase() === "s" ? "section" : "note");
         return;
       }
-      if (
-        event.shiftKey &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        event.key.toLowerCase() === "m" &&
-        motionTargetSelected
-      ) {
-        event.preventDefault();
-        onMotionTimelineOpenChange(!motionTimelineOpen);
-        return;
-      }
       if (!event.shiftKey) return;
       if (event.code === "Digit1") {
         event.preventDefault();
@@ -7347,10 +7114,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     itemsWritable,
     stopFramePlayback,
     nudgeSelectedNode,
-    motionTimelineOpen,
-    motionTargetSelected,
     navigateToNode,
-    onMotionTimelineOpenChange,
     onDeleteFrame,
     resizeSelectedNode,
     selectedDescription,
@@ -7408,8 +7172,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       finishNodeNudge(true);
       setHitStackMenu(null);
       setSelectionOverlaySuppressed(false);
-      setMotionOverlayState({ owner: "", draft: null });
-      setMotionSeekState({ owner: "", request: null });
       activateTool("select");
     },
     [active, canvasDocumentOwner, canvasPageOwner, folder, view.directoryId, workspaceId, activateTool, finishNodeNudge, cancelPendingWheelGesture, setViewport],
@@ -8918,12 +8680,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const viewport = viewportRef.current;
       if (!active || !workspaceId || !viewport) return;
       // Chrome inside the viewport owns its wheel: the tool bar never pans
-      // the canvas, and the Motion timeline scrolls itself.
+      // the canvas.
       if (
         event.target instanceof Element &&
-        event.target.closest(
-          "[data-design-canvas-tools-rail], [data-design-motion-timeline]",
-        )
+        event.target.closest("[data-design-canvas-tools-rail]")
       ) {
         return;
       }
@@ -9003,7 +8763,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     // Zoom has no native default in this host and keeps passive ownership.
     const claimStart = (event: WheelEvent) => {
       if (event.target instanceof Element && event.target.closest(
-        "[data-design-canvas-tools-rail], [data-design-motion-timeline]",
+        "[data-design-canvas-tools-rail]",
       )) return;
       if (spacingGestureRef.current || panGestureRef.current) return;
       if (!event.metaKey && !event.ctrlKey) event.preventDefault();
@@ -9045,7 +8805,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (!workspaceId || !canvasPageOwner) return;
     gestureCancelRef.current?.();
     activateTool("select");
-    onMotionTimelineOpenChange(false);
     setHitStackMenu(null);
     clearCanvasHover(frame);
     // Selection is published synchronously before its
@@ -9062,7 +8821,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   return (
     // Full bleed under the floating directory pill and Layers + Inspector
-    // panel. `isolate` keeps every canvas layer (overlays, guides, Motion)
+    // panel. `isolate` keeps every canvas layer (overlays, guides)
     // beneath that chrome without a global z-index.
     <div className="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden">
       <div
@@ -9916,14 +9675,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                               aria-hidden="true"
                             />
                           ) : null}
-                          {motionTimelineOpen && currentMotionOverlay?.draft ? (
-                            <DesignMotionCanvasOverlay
-                              owner={motionOverlayOwner}
-                              details={details}
-                              draft={currentMotionOverlay.draft}
-                              onSeek={seekMotionFromCanvas}
-                            />
-                          ) : null}
                           <DesignSelectionMeasurements
                             ownerKey={designLayoutToolsKey(
                               workspaceId ?? "",
@@ -10362,38 +10113,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           </ContextMenu>
         ) : null}
 
-        <DesignMotionTimeline
-          key={motionOverlayOwner}
-          open={motionTimelineOpen}
-          ownerKey={selectedFrame?.file ?? "frame"}
-          sessionOwnerKey={motionOverlayOwner}
-          details={motionNodeDetails}
-          definitions={
-            canvasFoundation.data?.foundation.keyframes ??
-            EMPTY_DESIGN_KEYFRAME_DEFINITIONS
-          }
-          propertyRequest={motionPropertyRequest}
-          seekRequest={currentMotionSeekRequest}
-          disabled={!active || !canvasFoundation.data}
-          onOpenChange={onMotionTimelineOpenChange}
-          onPreview={previewMotion}
-          onClearPreview={clearMotionPreview}
-          onSave={saveMotion}
-          onDeleteMotion={deleteMotion}
-          onPropertyRequestHandled={onMotionPropertyRequestHandled}
-          onSeekRequestHandled={finishMotionSeekRequest}
-          onPropertiesChange={onMotionPropertiesChange}
-          onDraftChange={publishMotionDraft}
-          onPlayheadChange={publishMotionPlayhead}
-        />
-
         {/* The tools float at the bottom centre of the canvas, beside an open
-            panel and above the Motion timeline. The track ignores the
-            pointer, so only the tools themselves are chrome and the canvas
-            around them stays directly editable. */}
+            panel. The track ignores the pointer, so only the tools themselves
+            are chrome and the canvas around them stays directly editable. */}
         <div
           data-design-canvas-tools-rail=""
-          data-motion-open={motionTimelineOpen ? "" : undefined}
           className="zd-design-tools-rail pointer-events-none absolute flex"
         >
           <div className="relative">
@@ -10491,19 +10215,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                 </DropdownMenu>
               </>
             ) : null}
-            <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
-            <DesignToolbarButton
-              label="Toggle motion timeline"
-              tooltip="Motion"
-              shortcut="⇧M"
-              tooltipSide="top"
-              pressed={motionTimelineOpen}
-              disabled={!workspaceId || !selectedFrame || !motionTargetSelected}
-              aria-keyshortcuts="Shift+M"
-              onClick={() => onMotionTimelineOpenChange(!motionTimelineOpen)}
-            >
-              <Diamond />
-            </DesignToolbarButton>
           </Toolbar>
           {activeTool === "frame" ? (
             <Toolbar aria-label="Frame presets" data-design-controls className="zd-design-floating-toolbar zd-design-frame-presets pointer-events-auto flex-col">
@@ -10546,7 +10257,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             activePageId={view.activePageId}
             frames={frameViews}
             active={active}
-            motionOpen={motionTimelineOpen}
             onReveal={revealAgentTarget}
           />
         ) : null}

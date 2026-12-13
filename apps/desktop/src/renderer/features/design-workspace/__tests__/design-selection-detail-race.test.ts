@@ -177,9 +177,6 @@ function inspectorMarkup(): string {
       active: true,
       canvasBackground: "white",
       onCanvasBackgroundChange: () => {},
-      motionTimelineOpen: false,
-      motionProperties: [],
-      onOpenMotionTimeline: () => {},
       zoomActionsRef: { current: null },
     }),
   );

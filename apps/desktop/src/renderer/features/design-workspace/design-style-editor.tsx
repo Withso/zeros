@@ -8,7 +8,7 @@
 // ============================================
 
 import React, { useEffect, useState } from "react";
-import { Blend, Diamond, Minus, Plus } from "lucide-react";
+import { Blend, Minus, Plus } from "lucide-react";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
@@ -99,9 +99,6 @@ interface DesignStyleEditorProps {
   onPreviewStyles?: (styles: Record<string, string | null>) => Promise<void>;
   onCancelStylePreview?: () => Promise<void>;
   onCommitStyles: (styles: Record<string, string | null>) => Promise<void>;
-  motionTimelineOpen?: boolean;
-  motionProperties?: readonly string[];
-  onOpenMotionTimeline: (property?: string, value?: string) => void;
   disabled?: boolean;
   active?: boolean;
 }
@@ -169,40 +166,6 @@ function styleValue(
   return readDesignComputedStyle(details.styles, property) || fallback;
 }
 
-function MotionPropertyAction({
-  label,
-  property,
-  value,
-  active,
-  timelineOpen,
-  disabled,
-  onRequest,
-}: {
-  label: string;
-  property: string;
-  value: string;
-  active: boolean;
-  timelineOpen: boolean;
-  disabled?: boolean;
-  onRequest: (property: string, value: string) => void;
-}) {
-  if (!timelineOpen) return null;
-
-  return (
-    <InspectorIconButton
-      label={
-        active ? `Add ${label} keyframe at the playhead` : `Animate ${label}`
-      }
-      tooltip={active ? "Add keyframe" : "Animate"}
-      className={active ? "zd-design-motion-property-active" : undefined}
-      disabled={disabled}
-      onClick={() => onRequest(property, value)}
-    >
-      <Diamond className={cn("size-3", active && "fill-current")} />
-    </InspectorIconButton>
-  );
-}
-
 function LiveTransformSection(
   props: Omit<React.ComponentProps<typeof DesignTransformSection>, "value"> & {
     owner?: DesignLivePreviewOwner;
@@ -242,9 +205,6 @@ export function DesignStyleEditor({
   componentMainSelected,
   layoutParents,
   selectionCount = 1,
-  motionTimelineOpen = false,
-  motionProperties = [],
-  onOpenMotionTimeline,
   disabled = false,
   active = true,
 }: DesignStyleEditorProps) {
@@ -270,11 +230,6 @@ export function DesignStyleEditor({
       property,
       styleValue(details, property),
     );
-  const motion = {
-    timelineOpen: motionTimelineOpen,
-    properties: motionProperties,
-    onRequest: onOpenMotionTimeline,
-  };
 
   const textLayer = designRuntimeLayerLabel(details) === "Text";
   const radii = CORNERS.map(([, property]) =>
@@ -365,7 +320,6 @@ export function DesignStyleEditor({
     transitionDuration
       .split(",")
       .some((duration) => (Number.parseFloat(duration) || 0) > 0);
-  const animationName = styleValue(details, "animation-name", "none");
 
   const addTransition = () =>
     commit(
@@ -607,32 +561,21 @@ export function DesignStyleEditor({
         data-design-fill-section=""
         actions={
           fillCanAdd ? (
-            <>
-              <MotionPropertyAction
-                label="fill"
-                property={fillProperty}
-                value={fillColor}
-                active={motionProperties.includes(fillProperty)}
-                timelineOpen={motionTimelineOpen}
-                disabled={disabled}
-                onRequest={onOpenMotionTimeline}
-              />
-              <InspectorIconButton
-                label="Add fill"
-                disabled={disabled}
-                onClick={() => {
-                  if (fillEmpty) {
-                    requestDesignPaintPicker("background-color");
-                    setAddedFill(details.oid);
-                  }
-                  void commit({ "background-color": NEW_FILL_COLOR }, "fill").catch(() =>
-                    setAddedFill(null),
-                  );
-                }}
-              >
-                <Plus />
-              </InspectorIconButton>
-            </>
+            <InspectorIconButton
+              label="Add fill"
+              disabled={disabled}
+              onClick={() => {
+                if (fillEmpty) {
+                  requestDesignPaintPicker("background-color");
+                  setAddedFill(details.oid);
+                }
+                void commit({ "background-color": NEW_FILL_COLOR }, "fill").catch(() =>
+                  setAddedFill(null),
+                );
+              }}
+            >
+              <Plus />
+            </InspectorIconButton>
           ) : null
         }
       >
@@ -673,15 +616,6 @@ export function DesignStyleEditor({
             />
           )}
           <div className="flex items-center">
-            <MotionPropertyAction
-              label="fill"
-              property={fillProperty}
-              value={fillColor}
-              active={motionProperties.includes(fillProperty)}
-              timelineOpen={motionTimelineOpen}
-              disabled={disabled}
-              onRequest={onOpenMotionTimeline}
-            />
             {!textLayer ? (
               <InspectorIconButton
                 label="Remove fill"
@@ -770,7 +704,6 @@ export function DesignStyleEditor({
         disabled={disabled}
         isAuthored={isAuthored}
         renderField={renderField}
-        motion={motion}
         onPreview={preview}
         onCancelPreview={cancelPreview}
         onCommit={commit}
@@ -799,7 +732,6 @@ export function DesignStyleEditor({
         disabled={disabled}
         isAuthored={isAuthored}
         renderField={renderField}
-        motion={motion}
         onPreview={preview}
         onCancelPreview={cancelPreview}
         onCommit={commit}
@@ -862,72 +794,6 @@ export function DesignStyleEditor({
             commit({ "transition-timing-function": value }, "easing")
           }
         />
-      </InspectorSection>
-  );
-  sections.motion = (
-      <InspectorSection
-        title="Motion"
-        empty={animationName === "none"}
-        data-design-motion-section=""
-        actions={
-          animationName === "none" ? (
-            <InspectorIconButton
-              label="Add motion"
-              tooltip="Motion"
-              shortcut="⇧M"
-              pressed={motionTimelineOpen}
-              disabled={disabled}
-              onClick={() => onOpenMotionTimeline()}
-            >
-              <Plus />
-            </InspectorIconButton>
-          ) : (
-            <>
-              <InspectorIconButton
-                label="Open motion timeline"
-                tooltip="Motion"
-                shortcut="⇧M"
-                pressed={motionTimelineOpen}
-                disabled={disabled}
-                onClick={() => onOpenMotionTimeline()}
-              >
-                <Diamond />
-              </InspectorIconButton>
-              <InspectorIconButton
-                label="Remove motion"
-                disabled={disabled}
-                onClick={() =>
-                  commit(
-                    isAuthored("animation-name") || isAuthored("animation")
-                      ? { animation: null, "animation-name": null }
-                      : { "animation-name": "none" },
-                    "motion",
-                  )
-                }
-              >
-                <Minus />
-              </InspectorIconButton>
-            </>
-          )
-        }
-      >
-        {animationName !== "none" ? (
-          <button
-            type="button"
-            disabled={disabled}
-            className="zd-field w-full min-w-0 gap-2 px-2 text-left disabled:opacity-50"
-            aria-label={`Edit motion ${animationName}`}
-            onClick={() => onOpenMotionTimeline()}
-          >
-            <Diamond className="size-3.5 shrink-0 fill-current text-[var(--design-selection-stroke)]" />
-            <span className="text-fg1 min-w-0 flex-1 truncate">
-              {animationName}
-            </span>
-            <span className="text-fg3 text-3xxs shrink-0 tabular-nums">
-              {styleValue(details, "animation-duration", "0s")}
-            </span>
-          </button>
-        ) : null}
       </InspectorSection>
   );
   sections["more-styles"] = (

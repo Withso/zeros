@@ -666,11 +666,6 @@ const pricingSource = componentOptionsHarness ? COMPONENT_OPTIONS_SOURCE : `<!do
 </html>`;
 
 async function main() {
-  if (new URLSearchParams(location.search).has("motionOwner")) {
-    const { mountDesignMotionOwnerHarness } = await import("./harness-design-motion-owner");
-    mountDesignMotionOwnerHarness();
-    return;
-  }
   const workbenchHarness = new URLSearchParams(location.search).has("workbench");
   const selectionReferencesHarness = new URLSearchParams(location.search).has("selectionReferences");
   // Saved frame pictures are keyed by their Design directory.

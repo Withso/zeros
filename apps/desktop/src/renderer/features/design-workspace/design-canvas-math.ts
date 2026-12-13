@@ -34,8 +34,8 @@ export function designGestureRectUnchanged(
   );
 }
 
-/** Viewport edges covered by floating chrome — the Layers + Inspector panel,
- * an open Motion timeline. Fitting, revealing and centring aim for the part of
+/** Viewport edges covered by floating chrome — the directory toolbar, the
+ * Layers + Inspector panel and the bottom tools. Fitting, revealing and centring aim for the part of
  * the canvas a person can actually see; pointer-to-world conversion and
  * authored geometry keep using the full viewport. */
 export interface DesignViewportInsets {

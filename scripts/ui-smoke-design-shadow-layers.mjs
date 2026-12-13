@@ -72,6 +72,21 @@ export async function runDesignShadowLayersSmoke({ page, check }) {
     "More styles refuses a property name that is not a CSS property",
     await advanced.getByRole("button", { name: "Add declaration" }).isDisabled(),
   );
+  const nameState = () => name.evaluate((input) => ({
+    invalid: input.getAttribute("aria-invalid"),
+    focused: input.ownerDocument.activeElement === input,
+  }));
+  // Typed keys only, so nothing refocuses the field between the checks.
+  await name.fill("color");
+  await page.keyboard.press("Backspace");
+  const misspelled = await nameState();
+  await page.keyboard.type("r");
+  const corrected = await nameState();
+  check(
+    "More styles keeps focus in the name field while it marks and clears an unknown property",
+    misspelled.invalid === "true" && misspelled.focused && corrected.invalid === "false" && corrected.focused,
+    JSON.stringify({ misspelled, corrected }),
+  );
   await name.fill("colr");
   await advanced.getByLabel("Property value").fill("red");
   check(

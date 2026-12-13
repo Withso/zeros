@@ -95,36 +95,6 @@ const cases = [
     },
   },
   {
-    file: "features/design-workspace/design-motion-timeline.tsx",
-    site: 1705,
-    component: "ClassAlias",
-    tag: "section",
-    original: "zd-motion-timeline bg-bg1 absolute z-40 flex min-w-0 flex-col",
-    className:
-      "zd-motion-timeline bg-bg1 absolute z-chrome flex min-w-0 flex-col",
-    literal:
-      "zd-motion-timeline bg-bg1 absolute z-chrome flex min-w-0 flex-col",
-    alias: {
-      before: "z-40",
-      after: "z-chrome",
-    },
-  },
-  {
-    file: "features/design-workspace/design-motion-timeline.tsx",
-    site: 1799,
-    component: "ClassAlias",
-    tag: "section",
-    original: "zd-motion-timeline bg-bg1 absolute z-40 flex min-w-0 flex-col",
-    className:
-      "zd-motion-timeline bg-bg1 absolute z-chrome flex min-w-0 flex-col",
-    literal:
-      "zd-motion-timeline bg-bg1 absolute z-chrome flex min-w-0 flex-col",
-    alias: {
-      before: "z-40",
-      after: "z-chrome",
-    },
-  },
-  {
     file: "shell/conversation/pane-layout.tsx",
     site: 1489,
     component: "ClassAlias",

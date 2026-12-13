@@ -99,7 +99,7 @@ function mount(details = root, selectedDetails?: DesignRuntimeNodeDetails) {
           workspaceId: "w", folder: "/repo", frame: FRAME, frameSelected: !selectedDetails,
           selectedNodeId: selectedDetails?.oid ?? null, selectedNodeIds: selectedDetails ? [selectedDetails.oid] : [],
           details: selectedDetails ?? details, lint: null, active: true, canvasBackground: "white", onCanvasBackgroundChange: () => {},
-          motionTimelineOpen: false, motionProperties: [], onOpenMotionTimeline: () => {}, zoomActionsRef: { current: null },
+          zoomActionsRef: { current: null },
         } as never)),
     );
   });

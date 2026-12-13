@@ -31,7 +31,6 @@ import { toast } from "../../shared/ui/primitives";
 import { clearWorkspaceSettling } from "../../state/pending-workspaces";
 import { useDocumentActive } from "../../state/use-document-active";
 import { resolveDesignCanvasDefaultBackground } from "./design-canvas-background";
-import { type DesignMotionPropertyRequest } from "./design-motion-timeline";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { markDesignHistoryPortal } from "./state/design-history-commands";
 import { clearDesignHistoryPresentation, useDesignHistoryPresentation, useDesignHistorySelection } from "./state/design-history-presentation";
@@ -110,18 +109,12 @@ export function DesignWorkspaceColumn({
   // work at the shared boundary while caches and protected edits retain their
   // existing ownership; showing the app must not activate a hidden tab.
   const surfaceActive = useDocumentActive(tabActive);
-  const [motionTimelineOpen, setMotionTimelineOpen] = useState(false);
-  const [motionPropertyRequest, setMotionPropertyRequest] =
-    useState<DesignMotionPropertyRequest | null>(null);
-  const [motionProperties, setMotionProperties] =
-    useState<readonly string[]>(EMPTY_NODE_IDS);
   const deletingFrameFilesRef = useRef(new Set<string>());
   const [frameDeleteConfirmation, setFrameDeleteConfirmation] = useState<{
     frame: DesignCanvasFrameWire;
     usage: DesignFrameComponentUsage;
     owner: ReturnType<typeof captureDesignPageOwner>;
   } | null>(null);
-  const motionPropertyRequestIdRef = useRef(0);
   const zoomActionsRef = useRef<DesignCanvasZoomActions | null>(null);
   const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -450,31 +443,6 @@ export function DesignWorkspaceColumn({
     clearWorkspaceSettling(folder);
   }, [folder, snapshot.data, snapshot.error, workspace]);
 
-  useEffect(() => {
-    setMotionTimelineOpen(false);
-    setMotionPropertyRequest(null);
-    setMotionProperties(EMPTY_NODE_IDS);
-  }, [activePageId]);
-
-  useEffect(() => {
-    setMotionPropertyRequest(null);
-    setMotionProperties(EMPTY_NODE_IDS);
-  }, [selectedFrame?.file, selectedNodeId]);
-
-  const openMotionTimeline = useCallback(
-    (property?: string, value?: string) => {
-      setMotionTimelineOpen(true);
-      if (!property || value === undefined) return;
-      motionPropertyRequestIdRef.current += 1;
-      setMotionPropertyRequest({
-        id: motionPropertyRequestIdRef.current,
-        property,
-        value,
-      });
-    },
-    [],
-  );
-
   const togglePanel = useCallback(() => {
     if (!workspaceId) return;
     const store = useDesignWorkspaceUiStore.getState();
@@ -521,22 +489,6 @@ export function DesignWorkspaceColumn({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [surfaceActive, togglePanel, workspaceId]);
-
-  const handleMotionPropertyRequest = useCallback((id: number) => {
-    setMotionPropertyRequest((current) => (current?.id === id ? null : current));
-  }, []);
-
-  const publishMotionProperties = useCallback(
-    (properties: readonly string[]) => {
-      setMotionProperties((current) =>
-        current.length === properties.length &&
-        current.every((property, index) => property === properties[index])
-          ? current
-          : [...properties],
-      );
-    },
-    [],
-  );
 
   // --- RENDER ---
 
@@ -622,11 +574,6 @@ export function DesignWorkspaceColumn({
           active={surfaceActive}
           allowPassiveSelection={allowPassiveSelection}
           canvasBackground={canvasBackground}
-          motionTimelineOpen={motionTimelineOpen}
-          motionPropertyRequest={motionPropertyRequest}
-          onMotionTimelineOpenChange={setMotionTimelineOpen}
-          onMotionPropertyRequestHandled={handleMotionPropertyRequest}
-          onMotionPropertiesChange={publishMotionProperties}
           onDeleteFrame={deleteFrame}
           zoomActionsRef={zoomActionsRef}
           headerActions={headerActions}
@@ -686,9 +633,6 @@ export function DesignWorkspaceColumn({
               selectionSettlingRef={inspectorSettlingRef}
               canvasBackground={canvasBackground}
               onCanvasBackgroundChange={commitCanvasBackground}
-              motionTimelineOpen={motionTimelineOpen}
-              motionProperties={motionProperties}
-              onOpenMotionTimeline={openMotionTimeline}
               zoomActionsRef={zoomActionsRef}
               onAskAgent={askAgent}
               panelVisible={panelVisible}

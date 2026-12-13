@@ -322,11 +322,6 @@ interface InspectorEditFieldProps {
   /** The token types this field takes; null offers no picker. */
   tokenAccepts?: readonly DesignTokenType[] | null;
   onDetachToken?: () => void;
-  motion?: {
-    modeActive: boolean;
-    trackActive: boolean;
-    onAddKeyframe: () => void;
-  };
   onPreview?: (value: string) => Promise<unknown> | void;
   onCancelPreview?: () => Promise<unknown> | void;
   onCommit: (value: string) => Promise<unknown>;
@@ -445,7 +440,6 @@ export function InspectorEditField({
   token,
   tokenAccepts = null,
   onDetachToken,
-  motion,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -794,7 +788,6 @@ export function InspectorEditField({
     Boolean(token) && !typingOverToken && !focused && draft === String(value);
   const showUnit =
     !compact && !tokenShown && Boolean(presentation.unit) && unitOptions.length > 0;
-  const motionPersistent = Boolean(motion?.trackActive);
 
   return (
     <div
@@ -812,8 +805,6 @@ export function InspectorEditField({
         data-design-theme-mark={origin.themed ? "" : undefined}
         aria-readonly={origin.lock ? true : undefined}
         data-design-layout-field={compact ? "" : undefined}
-        data-design-motion-field={motion ? "" : undefined}
-        data-design-motion-tracked={motionPersistent ? "" : undefined}
         className="zd-field zd-inspector-field relative overflow-hidden"
       >
         <button
@@ -1129,7 +1120,6 @@ export function InspectorEditField({
           <span
             className="zd-field-token-detach"
             data-design-token-action={token.missing ? "always" : "hover"}
-            data-design-token-motion={motion ? "" : undefined}
           >
           <DesignTokenDetachButton
             disabled={disabled}
@@ -1210,42 +1200,6 @@ export function InspectorEditField({
             </SelectContent>
           </Select>
         ) : null}
-        {motion ? (
-          <div
-            className={cn(
-              "zd-field-motion absolute inset-y-0 right-0 flex items-center",
-              motionPersistent && "zd-field-motion-active",
-            )}
-          >
-            <Tooltip
-              label={motion.trackActive ? "Add keyframe" : "Animate"}
-            >
-              <button
-                type="button"
-                disabled={disabled}
-                className="zd-field-keyframe"
-                aria-label={
-                  motion.trackActive
-                    ? `Add ${label} keyframe at the playhead`
-                    : `Animate ${label}`
-                }
-                onPointerDown={(event) => event.stopPropagation()}
-                onBlur={(event) => {
-                  if (fieldRef.current?.contains(event.relatedTarget)) return;
-                  void commit();
-                }}
-                onClick={motion.onAddKeyframe}
-              >
-                <Diamond
-                  className={cn(
-                    "size-3",
-                    motion.trackActive && "fill-current",
-                  )}
-                />
-              </button>
-            </Tooltip>
-          </div>
-        ) : null}
       </div>
     </div>
   );
@@ -1290,9 +1244,6 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
   onPreviewStyles,
   onCancelPreview,
   onCommitStyles,
-  motionModeActive,
-  motionTrackActive,
-  onAddMotionKeyframe,
   onDetachToken,
   selection,
   active,
@@ -1327,9 +1278,6 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
     intent?: "reset" | "token" | "detach",
     options?: DesignGestureCommit,
   ) => Promise<void>;
-  motionModeActive: boolean;
-  motionTrackActive: boolean;
-  onAddMotionKeyframe: (property: string, value: string) => void;
   /** Writes each selected layer's own resolved value over its token. */
   onDetachToken?: (properties: readonly string[]) => void;
 }) {
@@ -1509,16 +1457,6 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
       disabled={disabled || options?.disabled}
       revalidating={revalidating && !options?.disabled}
       applied={applied}
-      motion={
-        motionModeActive
-          ? {
-              modeActive: true,
-              trackActive: motionTrackActive,
-              onAddKeyframe: () =>
-                onAddMotionKeyframe(property, displayedValue || computedValue),
-            }
-          : undefined
-      }
       onPreview={(next) => {
         steppingRef.current = false;
         return options?.geometry && onPreviewLayoutAction
@@ -1836,9 +1774,6 @@ export const DesignInspector = React.memo(function DesignInspector({
   active,
   canvasBackground,
   onCanvasBackgroundChange,
-  motionTimelineOpen,
-  motionProperties,
-  onOpenMotionTimeline,
   zoomActionsRef,
   onAskAgent,
   panelVisible = true,
@@ -3636,9 +3571,6 @@ export const DesignInspector = React.memo(function DesignInspector({
         disabled={styleEditsDisabled || !styleActive}
         revalidating={!elementDetails && !editsDisabled && styleActive}
         applied={applied}
-        motionModeActive={motionTimelineOpen}
-        motionTrackActive={motionProperties.includes(property)}
-        onAddMotionKeyframe={onOpenMotionTimeline}
         onPreviewStyles={previewSelectedStyles}
         onCancelPreview={clearSelectedStylePreview}
         onCommitStyles={commitSelectedStyles}
@@ -4019,9 +3951,6 @@ export const DesignInspector = React.memo(function DesignInspector({
                   onPreviewStyles={previewSelectedStyles}
                   onCancelStylePreview={clearSelectedStylePreview}
                   onCommitStyles={commitSelectedStyles}
-                  motionTimelineOpen={motionTimelineOpen}
-                  motionProperties={motionProperties}
-                  onOpenMotionTimeline={onOpenMotionTimeline}
                 />
                 </DesignColorRevalidatingContext.Provider>
               </DesignFieldOverlays>

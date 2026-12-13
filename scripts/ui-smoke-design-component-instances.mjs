@@ -14,7 +14,7 @@ import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 // takes layers drawn or dropped into it, and Reset to default removes them;
 // a main kept in components/ moves to the canvas, and is then Edit main; an
 // instance's older overrides (`?olderOverrides`) reset in one write, and its
-// host offers no spacing handles or motion timeline.
+// host offers no spacing handles.
 export async function runDesignComponentInstancesSmoke({ page, check }) {
   await page.clock.resume().catch(() => {});
   const origin = new URL(page.url()).origin;
@@ -732,9 +732,8 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   check("an instance with a part override and a visual host style shows 2 older overrides; its size is not one",
     (await older.innerText()).includes("2 older overrides"), await older.innerText());
   // Canvas tools that would only write refused styles are not offered on the host.
-  check("an instance host offers no padding or gap handles, and no motion timeline",
-    (await page.locator("[data-design-layout-tools-key], [data-design-spacing-hover-zone]").count()) === 0 &&
-      (await page.getByRole("button", { name: "Toggle motion timeline" }).isDisabled()));
+  check("an instance host offers no padding or gap handles",
+    (await page.locator("[data-design-layout-tools-key], [data-design-spacing-hover-zone]").count()) === 0);
   const olderSendPart = frame("home.html").locator('[data-zd-instance] [data-zd-part="cc-send"]');
   const olderAt = async (locator, action) => {
     const box = await locator.boundingBox();
@@ -786,11 +785,6 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   check("Flow on a frame that holds an instance changes it and back with no refusal",
     (await toasts.count()) === toastsBeforeFlow && /<zd-chat-composer data-oid="home-composer"[^>]*>/.test(await home()), await toasts.allInnerTexts().then((all) => JSON.stringify(all)));
 
-  // A main's own root keeps its canvas spacing and motion tools.
-  await selectMain();
-  await expect(page.getByRole("button", { name: "Toggle motion timeline" })).toBeEnabled();
-  check("a main's root keeps the motion timeline", true);
-
   // ── A frame whose root is an instance, as duplicating a main makes ──
   await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?styleOrigins&componentOptions&frameRootInstance`, { waitUntil: "networkidle" });
   await openLayersDrawer(page);
@@ -838,9 +832,8 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
     (await frameHeight()) > heightBeforeEdge && (await toasts.count()) === toastsBeforeEdge,
     JSON.stringify({ before: heightBeforeEdge, after: await frameHeight(), edgeBox, toasts: await toasts.allInnerTexts(),
       ops: await page.evaluate(() => (window.__zerosHarnessWorkbenchOperations ?? []).slice(-5)) }));
-  check("a frame-root instance offers no padding or gap handles, and no motion timeline",
-    (await page.locator("[data-design-layout-tools-key], [data-design-spacing-hover-zone]").count()) === 0 &&
-      (await page.getByRole("button", { name: "Toggle motion timeline" }).isDisabled()));
+  check("a frame-root instance offers no padding or gap handles",
+    (await page.locator("[data-design-layout-tools-key], [data-design-spacing-hover-zone]").count()) === 0);
 }
 
 /** A Button at its default size: a sheet the engine never reads sizes the
