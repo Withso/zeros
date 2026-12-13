@@ -12,6 +12,7 @@ import { cloudPrCheckAnnotations, cloudPrDiscover, cloudPrReviewDiff, cloudPrSta
 
 import { setCommand } from "../router";
 import { editHistory } from "./edit-history";
+import { remoteHostsAnswer, remoteHostsConnect, remoteHostsFeature, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsRead } from "./remote-hosts";
 import { cursorSubscription } from "./cursor-subscription";
 import { providerSubscription } from "./provider-subscription";
 import { openCodeProviderKeys } from "./opencode-provider-keys";
@@ -247,6 +248,15 @@ export function registerAllCommands(): void {
   setCommand("updater_status", updaterStatus);
   setCommand("updater_require", updaterRequire);
   setCommand("updater_release_candidates", updaterReleaseCandidates);
+
+  // Remote workspaces (internal feature, enforced in main)
+  setCommand("remote_hosts_feature", remoteHostsFeature);
+  setCommand("remote_hosts_list", remoteHostsList);
+  setCommand("remote_hosts_connect", remoteHostsConnect);
+  setCommand("remote_hosts_operate", remoteHostsOperate);
+  setCommand("remote_hosts_read", remoteHostsRead);
+  setCommand("remote_hosts_answer", remoteHostsAnswer);
+  setCommand("remote_hosts_pending", remoteHostsPending);
   setCommand("process_relaunch", processRelaunch);
   setCommand("system_idle_time", systemIdleTime);
 

@@ -102,8 +102,8 @@ export function remoteIdentityValues(message: WireRecord): unknown[] {
   const params = record(message.params);
   for (const row of [message, params, record(params.chat), record(params.initialChat)])
     for (const key of REMOTE_ONLY_KEYS) values.push(row[key]);
-  if (message.type === "WORKSPACE_REQUEST" && typeof message.op === "string")
-    for (const key of HOST_PATH_PARAMS[message.op] ?? []) values.push(params[key]);
+  if (message.type === "WORKSPACE_REQUEST" && typeof message.op === "string" && Object.hasOwn(HOST_PATH_PARAMS, message.op))
+    for (const key of HOST_PATH_PARAMS[message.op]!) values.push(params[key]);
   for (const key of ["ids", "repoRoots", "workspaceIds"])
     if (Array.isArray(params[key])) values.push(...(params[key] as unknown[]));
   for (const key of REMOTE_ROW_KEYS) {
