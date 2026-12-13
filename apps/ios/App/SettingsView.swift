@@ -78,8 +78,7 @@ struct SupportView: View {
                     copied = true
                 } label: {
                     HStack {
-                        // Pushed screens don't inherit Settings' tint; the accent colour on grey only nearly passes contrast.
-                        Text("Copy details").foregroundStyle(.primary)
+                        Text("Copy details")
                         Spacer()
                         if copied { Image(systemName: "checkmark").foregroundStyle(.primary).accessibilityLabel("Copied") }
                     }
@@ -90,6 +89,8 @@ struct SupportView: View {
                 Text("About this app").font(.subheadline.weight(.semibold)).foregroundStyle(.primary).textCase(nil)
             }
         }
+        // Pushed screens don't inherit Settings' tint, and the accent colour on a grey row only nearly passes contrast.
+        .tint(Color(uiColor: .label))
         .navigationTitle("Support")
     }
 
