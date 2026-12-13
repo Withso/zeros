@@ -1,5 +1,13 @@
 import { z } from "zod";
-import { chartKinds, visualizationLimit, visualizationPrefix, visualizationSchema, type Visualization } from "./visualize";
+import {
+  chartKinds,
+  htmlArtifactPrefix,
+  htmlArtifactSchema,
+  visualizationLimit,
+  visualizationPrefix,
+  visualizationSchema,
+  type Visualization,
+} from "./visualize";
 
 const data = {
   version: 1, title: "Release activity", source: "Example data · 2026",
@@ -82,7 +90,10 @@ const reference = [
 ].join("\n");
 
 export const visualizeSkill = [
-  "/visualize: show the answer as one interactive Zeros visual. Gather only the data you need, then make ONE visualize_present call. Do not write HTML. You do not need visualize_create or visualize_compile.",
+  "/visualize: answer with visuals. There are two outputs, and you choose per visual:",
+  "- INLINE VISUAL (default): visualize_present draws a card from the Zeros kit at the point in your answer where you call it. It matches the user's Zeros appearance and follows theme changes, and the user can expand it or save it as HTML. One call per visual; you do not need visualize_create or visualize_compile. Write text, call it, write more text, call it again: several small cards between paragraphs usually beat one large document.",
+  "- HTML ARTIFACT: artifact_present {title,html} shows a standalone .html document as its own card, where you call it. Use it when the user asks for their own or the repository's design system or brand, or the subject needs something the kit cannot express, such as a game, spatial scene or heavily animated interface. The artifact keeps its own design: it does not use the Zeros kit and does not follow Zeros appearance. Supply one complete self-contained offline document (inline CSS and JS, data: assets, no network), under 44000 characters.",
+  "CHOOSE: charts, diagrams, dashboards, reports and status layouts are inline visuals. Do not put a whole answer in one artifact when inline cards between text would do, and do not force the kit onto a branded or bespoke request. If the choice changes the result and cannot be inferred, ask once whether to use the Zeros kit, their design system or a bespoke design; otherwise use the kit.",
   "PICK THE CALL:",
   "- Numbers by category or time: {title, chart, columns:[x, ...measures], rows}. With long rows add group: columns [x, category, ...measures], group:'category' draws one series per category.",
   "  chart: trend line|area; ranking bar; parts of a whole stacked|donut|treemap; distribution histogram; correlation scatter; stages funnel (shows conversion); volumes between stages sankey; weighted network graph; matrix heatmap; profile radar; running total waterfall.",
@@ -125,7 +136,7 @@ export const visualizeDefinitions = [
     { template: { type: "string", enum: Object.keys(starters) } }, ["template"]),
   definition("visualize_compile", "Check a draft document without showing it. Returns a revision for visualize_present.",
     { document: documentField }, ["document"]),
-  definition("visualize_present", "Show an interactive visual inline. Supply title with one of: chart + columns + rows; edges; mermaid; or blocks.", {
+  definition("visualize_present", "Show a saveable interactive visual inline. It appears where you call it, uses the Zeros kit and follows the user's Zeros appearance. You may call it without /visualize, and more than once in an answer, when a visual would materially improve it. Supply title with one of: chart + columns + rows; edges; mermaid; blocks.", {
     title: { type: "string" },
     chart: { type: "string", enum: shortcuts, description: "report = totals + bar + table. dashboard = totals + area of first measure + bar of second + table. table = rows only." },
     group: { type: "string", description: "Category column that splits a chart into one series per value (long rows)." },
@@ -144,6 +155,10 @@ export const visualizeDefinitions = [
     source: { type: "string", description: "Data origin and date." },
     document: documentField, revision: { type: "string", description: "From visualize_compile." },
   }),
+  definition("artifact_present", "Show a standalone HTML artifact as a card where you call it. Use for the user's or repository's own design system, or an experience the Zeros kit cannot express. The artifact keeps its own design and does not follow Zeros appearance. For charts, diagrams and reports use visualize_present instead.", {
+    title: { type: "string" },
+    html: { type: "string", maxLength: 44000, description: "One complete self-contained offline HTML document: inline CSS and JS, data: assets, no network requests." },
+  }, ["title", "html"]),
 ];
 
 function result(text: string, isError = false) {
@@ -161,6 +176,7 @@ const quick = z.strictObject({
 });
 const diagram = z.strictObject({ ...meta, mermaid: z.string() });
 const graph = z.strictObject({ ...meta, edges: z.unknown(), nodes: z.unknown().optional(), direction: z.unknown().optional() });
+const custom = z.strictObject({ title: z.string(), html: z.string() });
 
 function directDocument(input: unknown): Visualization {
   // A document may leave out what an agent has no reason to type.
@@ -222,6 +238,12 @@ export class VisualizationTools {
       if (name === "visualize_present" && input && typeof input === "object" && "revision" in input) {
         const snapshot = this.revisions.get(revisionInput.parse(input).revision);
         return snapshot ? result(snapshot) : result("Revision unavailable. Compile again.", true);
+      }
+      if (name === "artifact_present") {
+        const artifact = htmlArtifactSchema.parse({ version: 1, ...custom.parse(input) });
+        const json = JSON.stringify(artifact);
+        if (json.length > visualizationLimit) return result("Reduce the HTML artifact to 44000 characters.", true);
+        return result(htmlArtifactPrefix + json);
       }
       const document = directDocument(name === "visualize_compile" ? compile.parse(input) : input);
       const json = JSON.stringify(document);

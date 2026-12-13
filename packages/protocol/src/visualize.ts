@@ -138,12 +138,28 @@ export const visualizationSchema = z.strictObject({
 
 export type Visualization = z.infer<typeof visualizationSchema>;
 export const visualizationPrefix = "zeros-visualization-v1\n";
+export const htmlArtifactPrefix = "zeros-html-artifact-v1\n";
 export const visualizationLimit = 48_000;
+export const htmlArtifactSchema = z.strictObject({
+  version: z.literal(1),
+  title: label,
+  html: z.string().min(1).max(44_000),
+});
+export type HtmlArtifact = z.infer<typeof htmlArtifactSchema>;
 
 export function parseVisualization(text: string): Visualization | null {
   if (!text.startsWith(visualizationPrefix) || text.length > visualizationLimit + visualizationPrefix.length) return null;
   try {
     return visualizationSchema.parse(JSON.parse(text.slice(visualizationPrefix.length)));
+  } catch {
+    return null;
+  }
+}
+
+export function parseHtmlArtifact(text: string): HtmlArtifact | null {
+  if (!text.startsWith(htmlArtifactPrefix) || text.length > visualizationLimit + htmlArtifactPrefix.length) return null;
+  try {
+    return htmlArtifactSchema.parse(JSON.parse(text.slice(htmlArtifactPrefix.length)));
   } catch {
     return null;
   }

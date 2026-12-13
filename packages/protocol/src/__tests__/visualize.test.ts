@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { VisualizationTools, expandVisualize, starters } from "../visualize-tools";
 import { composerCommandsFor } from "../builtin-commands";
-import { chartKinds, parseVisualization } from "../visualize";
+import { chartKinds, parseHtmlArtifact, parseVisualization } from "../visualize";
 
 describe("visualize", () => {
   it.each(chartKinds)("presents %s in one call with the same snapshot as staging", chart => {
@@ -129,6 +129,26 @@ describe("visualize", () => {
     expect(prompt[0].text).toBe("/visualize revenue");
     const other = [{ type: "text", text: "/visualizer" }];
     expect(expandVisualize(other)).toBe(other);
+  });
+
+  it("teaches inline kit cards and standalone artifacts as separate outputs", () => {
+    const prompt = expandVisualize([{ type: "text", text: "/visualize a game map in our design system" }])[0].text;
+    expect(prompt).toMatch(/INLINE VISUAL \(default\): visualize_present.*follows theme changes/);
+    expect(prompt).toContain("several small cards between paragraphs");
+    expect(prompt).toMatch(/HTML ARTIFACT: artifact_present.*does not follow Zeros appearance/);
+    expect(prompt).toContain("do not force the kit onto a branded or bespoke request");
+  });
+
+  it("presents standalone HTML only through artifact_present", () => {
+    const html = "<!doctype html><style>body{background:#111}</style><h1>Map</h1>";
+    const tools = new VisualizationTools();
+    const shown = tools.call("artifact_present", { title: "Game map", html })!;
+    expect(shown.isError).not.toBe(true);
+    expect(parseHtmlArtifact(shown.content[0].text)).toEqual({ version: 1, title: "Game map", html });
+    expect(parseVisualization(shown.content[0].text)).toBeNull();
+    expect(tools.call("visualize_present", { title: "Game map", html })!.isError).toBe(true);
+    expect(tools.call("artifact_present", { title: "Game map" })!.isError).toBe(true);
+    expect(tools.call("artifact_present", { title: "Big", html: "x".repeat(44_001) })!.isError).toBe(true);
   });
 
   it.each(Object.keys(starters))("replays a %s after the execution ends", template => {

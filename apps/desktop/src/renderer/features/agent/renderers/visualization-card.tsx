@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, Maximize2 } from "lucide-react";
-import { parseVisualization, type Visualization } from "@zeros/protocol/visualize";
+import { Download, FileCode2, Maximize2 } from "lucide-react";
+import {
+  parseHtmlArtifact,
+  parseVisualization,
+  type HtmlArtifact,
+  type Visualization,
+} from "@zeros/protocol/visualize";
 import { useAppThemeRevision, useThemeVariant } from "../../../shared/theme/use-theme-variant";
 import { Button, Dialog, DialogCloseButton, DialogContent, DialogTitle, DialogTrigger } from "../../../shared/ui/primitives";
 import type { AgentToolMessage } from "../use-agent-session";
@@ -12,6 +17,15 @@ type Kit = typeof import("../../../shared/visualize/html");
 // Leaving a chat unmounts its cards, so each card's view outlives it here.
 const views = new Map<string, unknown>();
 const viewLimit = 64;
+
+function download(title: string, html: string) {
+  const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = (title.replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 80) || "visualization") + ".html";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
 
 function Viewer({ doc, id }: { doc: Visualization; id: string }) {
   const [bundle, setBundle] = useState<{ html: string; kit: Kit }>();
@@ -57,13 +71,7 @@ function Viewer({ doc, id }: { doc: Visualization; id: string }) {
   if (!bundle) return <div aria-busy="true" aria-label="Loading visualization" className="h-64 rounded-lg bg-bg1-raised" />;
 
   const save = async () => {
-    const html = await bundle.kit.visualizationHtml(doc, false, state.current);
-    const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = (doc.title.replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 80) || "visualization") + ".html";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    download(doc.title, await bundle.kit.visualizationHtml(doc, false, state.current));
   };
 
   const view = <iframe
@@ -109,4 +117,85 @@ export function VisualizationCard({ message, ctx }: { message: AgentToolMessage;
   if (!doc) return <p className="text-red-text">Incomplete visualization. Ask the agent to compile and present it again.</p>;
   const id = JSON.stringify([ctx.chatId, ctx.attachmentCwd, message.id, message.resultRevision, snapshot]);
   return <Viewer key={id} id={id} doc={doc} />;
+}
+
+function Artifact({ doc }: { doc: HtmlArtifact }) {
+  const [kit, setKit] = useState<Kit>();
+  const [error, setError] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const frame = useRef<HTMLIFrameElement>(null);
+
+  useEffect(() => {
+    let current = true;
+    import("../../../shared/visualize/html").then(loaded => { if (current) setKit(loaded); })
+      .catch(() => { if (current) setError(true); });
+    return () => { current = false; };
+  }, []);
+
+  useEffect(() => {
+    const receive = (event: MessageEvent) => {
+      if (frame.current && event.source === frame.current.contentWindow &&
+          event.data?.type === "zeros-visualization-close") setExpanded(false);
+    };
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, []);
+
+  const html = useMemo(() => kit?.htmlArtifactHtml(doc, true), [kit, doc]);
+  if (error) return <p className="text-red-text">Unable to load the artifact. Reopen the chat to retry.</p>;
+  if (!kit || !html) return <div aria-busy="true" aria-label="Loading artifact" className="h-64 rounded-lg bg-bg1-raised" />;
+
+  const save = () => download(doc.title, kit.htmlArtifactHtml(doc));
+  const view = <iframe
+    ref={frame}
+    className="block w-full border-0"
+    title={doc.title}
+    sandbox="allow-scripts"
+    referrerPolicy="no-referrer"
+    height={360}
+    style={expanded ? { height: "80vh" } : undefined}
+    srcDoc={html}
+  />;
+  const heading = <div className="flex min-w-0 items-center gap-2">
+    <FileCode2 className="size-4 shrink-0 text-fg3" aria-hidden />
+    <span className="truncate text-fg1">{doc.title}</span>
+    <span className="shrink-0 text-fg3">HTML artifact</span>
+  </div>;
+  return (
+    <Dialog open={expanded} onOpenChange={setExpanded}>
+      <section className="my-2 overflow-hidden rounded-lg border border-border2 bg-bg1" aria-label={doc.title}>
+        <div className="flex items-center justify-between gap-2 border-b border-border1 p-2">
+          {heading}
+          <div className="flex shrink-0 items-center gap-1">
+            <Button variant="ghost" size="compact" onClick={save}><Download />Save HTML</Button>
+            <DialogTrigger asChild>
+              <Button variant="secondary" size="compact"><Maximize2 />Open</Button>
+            </DialogTrigger>
+          </div>
+        </div>
+        {expanded ? <div style={{ height: 360 }} /> : view}
+      </section>
+      {expanded && <DialogContent className="max-w-6xl overflow-hidden" style={{ width: "94vw" }} aria-describedby={undefined}>
+        <DialogTitle className="sr-only">{doc.title}</DialogTitle>
+        <div className="flex items-center justify-between gap-2 px-4 py-2">
+          {heading}
+          <div className="flex shrink-0 items-center gap-1">
+            <Button variant="ghost" size="compact" onClick={save}><Download />Save HTML</Button>
+            <DialogCloseButton />
+          </div>
+        </div>
+        {view}
+      </DialogContent>}
+    </Dialog>
+  );
+}
+
+/** A standalone document with its own design system: unlike a kit
+ * visualization it is never sent the Zeros appearance. */
+export function HtmlArtifactCard({ message, ctx }: { message: AgentToolMessage; ctx: RendererContext }) {
+  const snapshot = visualizationSnapshot(message);
+  const doc = useMemo(() => parseHtmlArtifact(snapshot), [snapshot]);
+  if (ctx.attachmentImagesActive === false) return null;
+  if (!doc) return <p className="text-red-text">Incomplete HTML artifact. Ask the agent to present it again.</p>;
+  return <Artifact key={JSON.stringify([ctx.chatId, message.id, message.resultRevision])} doc={doc} />;
 }

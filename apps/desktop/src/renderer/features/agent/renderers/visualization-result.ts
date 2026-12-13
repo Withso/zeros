@@ -12,6 +12,7 @@ export function visualizationLabel(tool: AgentToolMessage) {
     case "visualize_create": return "Prepare visualization";
     case "visualize_compile": return "Validate visualization";
     case "visualize_present": return "Show visualization";
+    case "artifact_present": return "Show HTML artifact";
     default: return null;
   }
 }
@@ -19,6 +20,11 @@ export function visualizationLabel(tool: AgentToolMessage) {
 export function isVisualization(tool: AgentToolMessage) {
   return tool.toolKind === "mcp" && tool.status === "completed" && !tool.resultRetracted &&
     operation(tool) === "visualize_present";
+}
+
+export function isHtmlArtifact(tool: AgentToolMessage) {
+  return tool.toolKind === "mcp" && tool.status === "completed" && !tool.resultRetracted &&
+    operation(tool) === "artifact_present";
 }
 
 export function visualizationSnapshot(tool: AgentToolMessage): string {

@@ -1,4 +1,4 @@
-import type { Visualization } from "@zeros/protocol/visualize";
+import type { HtmlArtifact, Visualization } from "@zeros/protocol/visualize";
 import base from "../../../../../../styles/tokens/base.tokens.json";
 import light from "../../../../../../styles/tokens/light.tokens.json";
 import styles from "./kit.css?raw";
@@ -51,4 +51,16 @@ export async function visualizationHtml(doc: Visualization, embedded = false, vi
 <script type="application/json" id="view">${view}</script>
 <pre hidden>${notices}</pre>
 ${script(chartLibrary)}${script(diagramLibrary)}${script(chartLibrary ? charts : "")}${script(kit)}</body></html>`;
+}
+
+// An artifact owns its design: nothing here passes Zeros appearance to it.
+// The policy keeps agent-authored script offline, in the card and once saved.
+export function htmlArtifactHtml(doc: HtmlArtifact, embedded = false) {
+  const runtime = `addEventListener("keydown",event=>{if(event.key==="Escape")parent.postMessage({type:"zeros-visualization-close"},"*")});`;
+  const source = doc.html.replace(/^\s*<!doctype[^>]*>/i, "");
+  return `<!doctype html>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+${embedded ? `<script>${runtime}</script>\n` : ""}${source}`;
 }
