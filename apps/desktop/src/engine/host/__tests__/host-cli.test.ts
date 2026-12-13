@@ -167,8 +167,14 @@ describe("zeros host start and the admin channel", () => {
     const paths = hostAdminPaths(hostProfileLayout(profile).runtimeDir);
     expect(fs.statSync(paths.dir).mode & 0o777).toBe(0o700);
     expect(fs.lstatSync(paths.socketPath).mode & 0o777).toBe(0o600);
-    expect(fs.statSync(paths.tokenFile).mode & 0o777).toBe(0o600);
-    const token = fs.readFileSync(paths.tokenFile, "utf8");
+    const tokenFd = fs.openSync(paths.tokenFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    let token: string;
+    try {
+      expect(fs.fstatSync(tokenFd).mode & 0o777).toBe(0o600);
+      token = fs.readFileSync(tokenFd, "utf8");
+    } finally {
+      fs.closeSync(tokenFd);
+    }
 
     const good = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot: profile, op: "grants.list" }]);
     expect(good.results).toEqual([{ type: "result", id: "a", result: { ok: true, grants: [] } }]);
