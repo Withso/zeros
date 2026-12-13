@@ -307,9 +307,9 @@ describe("a send that may have run stays visible", () => {
     expect(c.controller.uncertainSends(HOST)).toEqual([expect.objectContaining({ status: "accepted" })]);
     expect(await session.retry(lost.operationId!)).toEqual({ ok: false, reason: "not-unconfirmed" });
 
-    // A later unconfirmed (no receipt) never undoes a receipt the host reported.
+    // A later unconfirmed (no receipt) never undoes a receipt the host reported, and the caller hears the receipt.
     answer = { ok: true, result: { state: "unconfirmed", operationId: lost.operationId } };
-    expect(await session.statusOf(lost.operationId!)).toMatchObject({ ok: true, result: { state: "unconfirmed" } });
+    expect(await session.statusOf(lost.operationId!)).toEqual({ ok: true, result: { state: "accepted" } });
     expect(c.controller.uncertainSends(HOST)).toEqual([expect.objectContaining({ status: "accepted" })]);
     expect(await session.retry(lost.operationId!)).toEqual({ ok: false, reason: "not-unconfirmed" });
     expect(h.port.workspaces.size).toBe(0);
