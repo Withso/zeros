@@ -7,7 +7,8 @@ import { Client } from "../../../src/engine/transport/__tests__/remote-host-fixt
 import { remoteHostStateOf } from "../connection-state";
 import { openSshCarrier, recordSshHostPin, sshCarrierArgs, sshConfigPath, type SshCarrierTarget } from "../ssh-carrier";
 import { loopbackSshdAvailability, startLoopbackSshd, tcpListeners, type LoopbackSshd } from "./loopback-sshd";
-import { admitThrough, runCarrierJourney, startServedHost, type OpenCarrier } from "./journey";
+import { RemoteChallengeSchema } from "@zeros/protocol/remote-pairing";
+import { admitThrough, introduce, runCarrierJourney, startServedHost, type OpenCarrier } from "./journey";
 import { testHostKey } from "./ssh-keys";
 
 const availability = loopbackSshdAvailability();
@@ -131,6 +132,9 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
     // An attachment that stays open: the forced command is relaying to the running host.
     const attempt = s.open();
     if ("evidence" in attempt) throw new Error(`carrier refused: ${JSON.stringify(attempt.evidence)}`);
+    // A signed-handshake challenge from this host proves the attachment is relaying, not just spawned.
+    const { challenge } = await introduce(attempt.client, "admit");
+    expect(RemoteChallengeSchema.parse(challenge)).toMatchObject({ hostId: s.host.identity.hostId, profileId: s.host.identity.profileId });
     let sessions: number[] = [];
     for (const deadline = Date.now() + 30_000; !(sessions = s.sshd.sessionProcesses()).length;) {
       if (Date.now() > deadline) throw new Error("no session process appeared");

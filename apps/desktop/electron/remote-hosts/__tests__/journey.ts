@@ -63,7 +63,7 @@ async function closeSession(session: CarrierSession): Promise<SshCarrierEvidence
   return session.connection.ended;
 }
 
-async function introduce(client: Client, mode: "pair" | "admit") {
+export async function introduce(client: Client, mode: "pair" | "admit") {
   const intro: RemoteIntroduction = { type: "introduce", protocol: "zeros.remote", mode, versions: [2], nonce: newRemoteNonce() };
   client.send(intro);
   const challenge = await client.waitFor(frame => frame.type === "challenge", SLOW) as unknown as RemoteChallenge;
