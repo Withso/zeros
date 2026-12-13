@@ -498,12 +498,14 @@ describe("cloud v2 relay", () => {
       expect(dials).toBe(0);
     });
 
-    it("keeps an explicit open's dial and records nothing when the route refresh after its hold crosses the deadline", async () => {
+    // A replacement boot ends the hold by itself; on the same boot only the carried explicit dial gets through it.
+    it.each([["a replacement boot", "7a2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11"], ["the same boot", workspaceId]])(
+      "keeps an explicit open's dial and records nothing when the route refresh after its hold crosses the deadline (%s)", async (_case, bootId) => {
       const backoff = new WorkerDialBackoff({ random: () => 0.5 });
       backoff.failed(route());
       const recovery = { failed: vi.fn(), connected: vi.fn(async () => {}), exhausted: vi.fn(async () => {}) };
-      // A replacement boot; the refresh that first returns it finishes after the window's deadline.
-      const replacement = () => ({ ...route(), bootId: "7a2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11" });
+      // The refresh that first returns this route finishes after the window's deadline.
+      const replacement = () => ({ ...route(), bootId });
       let reads = 0;
       vi.mocked(deps.workerRoute).mockImplementation(async () => {
         reads++;
@@ -524,6 +526,32 @@ describe("cloud v2 relay", () => {
       expect(backoff.blocked(replacement())).toBe(false);
       expect(recovery.failed).not.toHaveBeenCalled();
       expect(recovery.exhausted).not.toHaveBeenCalled();
+    });
+
+    it("holds again when the explicit open that ended a hold leaves during the route refresh", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      const recovery = { failed: vi.fn(), connected: vi.fn(async () => {}), exhausted: vi.fn(async () => {}) };
+      workerServer.options.verifyClient = (_info, done) => { dials++; done(false, 503); };
+      let reads = 0;
+      vi.mocked(deps.workerRoute).mockImplementation(async () => {
+        reads++;
+        if (reads === 2) await new Promise(resolve => setTimeout(resolve, 250));
+        return route();
+      });
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, waitReady: vi.fn(async () => {}), liveRecovery: recovery, connectWindowMs: 500, dialBackoff: backoff });
+      const passive = await app();
+      const passiveClosed = new Promise<[number, string]>(resolve => passive.once("close", (code, reason) => resolve([code, String(reason)])));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      ticketWake = true;
+      const explicit = await app();
+      await expect.poll(() => reads).toBe(2);
+      explicit.close();
+      expect(await passiveClosed).toEqual([1013, "workspace_starting"]);
+      expect(dials).toBe(0);
+      expect(recovery.exhausted).not.toHaveBeenCalled();
+      expect(backoff.blocked(route())).toBe(true);
     });
 
     it("ends a hold for an explicit open that joins it", async () => {

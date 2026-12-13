@@ -624,7 +624,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       finally { if (room.readyWaitAbort === abort) delete room.readyWaitAbort; }
     }
     const readyWaitMs = Math.max(0, (this.deps.now?.() ?? Date.now()) - waiting);
-    let lastFailure: { route: WorkerRoute; error: WorkerConnectionFailure; mark: number } | undefined, backoffChecked = false;
+    let lastFailure: { route: WorkerRoute; error: WorkerConnectionFailure; mark: number } | undefined, windowDialed = false, heldBack = false;
     for (let attempt = 0, attempts = 0; this.wanted(room) && Date.now() < deadline(); attempt++, attempts++) {
       if (await this.current(room) !== "allowed") return;
       if (reread) { snapshot = undefined; reread = false; }
@@ -653,12 +653,14 @@ export class CloudV2Relay implements PromptReceiptSink {
         if (route.url && route.token && bootId && (route.workspace.state === "running" || (route.workspace.state === "stopping" && room.stops.size))) {
           // Opens of a route whose last connect window failed stay admitted and wait, inside their own deadlines,
           // for the hold to end, proof of life, an explicit open or Stop, then share one dial. Each open still
-          // closes only at its own deadline, as today. Retries inside a connect window are not held.
-          if (!backoffChecked && !room.stops.size) {
-            backoffChecked = true;
+          // closes only at its own deadline, as today. Retries inside a connect window are not held. Until this
+          // window's first dial, every refreshed route is checked again: an explicit open that ended the hold may
+          // have left during the refresh.
+          if (!windowDialed && !room.stops.size) {
             let hold = room.dialBypass?.size ? 0 : this.dialBackoff.remaining(route);
             if (hold > 0) {
-              this.metrics.count(room.workspace.id, "dialsHeldBack");
+              if (!heldBack) this.metrics.count(room.workspace.id, "dialsHeldBack");
+              heldBack = true;
               while (hold > 0 && !room.stops.size && this.wanted(room) && Date.now() < deadline()) {
                 room.holding = true;
                 try { await this.retryWait(room, Math.min(hold, Math.max(0, deadline() - Date.now()))); }
@@ -674,7 +676,7 @@ export class CloudV2Relay implements PromptReceiptSink {
           // and an explicit open's unused dial carries into the next window.
           const timeoutMs = deadline() - Date.now();
           if (timeoutMs <= 0) break;
-          delete room.dialBypass;
+          delete room.dialBypass; windowDialed = true;
           const mark = room.proofs ?? 0;
           const dialStarted = this.deps.now?.() ?? Date.now();
           try {
