@@ -2,13 +2,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type Database from "better-sqlite3";
-import type { KeyObject } from "node:crypto";
+import { createPrivateKey, type KeyObject } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { openSqlite } from "../../db/sqlite";
 import { HostControllers } from "../controllers";
 import { execFileSync, spawnSync } from "node:child_process";
 import { vi } from "vitest";
-import { FixtureFileKeyStore, HostDeviceKeyError, hostDeviceSigner, markHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "../device-key-store";
+import { FixtureFileKeyStore, HostDeviceKeyError, hostDeviceSigner, markHostFixtureProfile, readHostDeviceKey, readHostDeviceKeyIntent, type HostKeyStore } from "../device-key-store";
 import { deviceSigner, generateDeviceKey } from "../device-keys";
 import { hostMigrations, latestHostSchemaVersion, openHostStateDb } from "../host-db";
 import { downgradeHostDbToVersion4 } from "./host-db-fixtures";
@@ -40,7 +40,7 @@ function open(file: string, options: Partial<Parameters<typeof openHostStateDb>[
 }
 /** A store that counts how often a key is created, so a test can prove none was. */
 function counting(inner: HostKeyStore): HostKeyStore & { created: number } {
-  const store = { kind: inner.kind, created: 0, load: () => inner.load(), create: () => { store.created += 1; return inner.create(); } };
+  const store = { kind: inner.kind, created: 0, load: () => inner.load(), create: (key?: KeyObject) => { store.created += 1; return inner.create(key); } };
   return store;
 }
 const memory = (initial: KeyObject | null = null): HostKeyStore => {
@@ -48,9 +48,9 @@ const memory = (initial: KeyObject | null = null): HostKeyStore => {
   return {
     kind: "fixture-file",
     load: () => key,
-    create: () => {
+    create: (next?: KeyObject) => {
       if (key) throw new Error("exists");
-      return (key = generateDeviceKey().privateKey);
+      return (key = next ?? generateDeviceKey().privateKey);
     },
   };
 };
@@ -186,9 +186,26 @@ describe("fixture device key store boundary and durability", () => {
         fs.writeFileSync(store.file, other, { mode: 0o600 });
       },
     });
-    const db = open(path.join(tempDir(), "host.db"));
+    const file = path.join(tempDir(), "host.db");
+    const db = open(file);
     expect(() => hostDeviceSigner(db, store)).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_UNSAFE" }));
     expect(readHostDeviceKey(db)).toBeNull();
+    const intended = readHostDeviceKeyIntent(db);
+    expect(intended).not.toBeNull();
+    expect(intended).not.toBe(deviceSigner(createPrivateKey(other)).publicKey);
+    db.close();
+    // The next start finds the replacement at the published name. No
+    // provisioning intended it, so it is refused again, and on every start after.
+    for (let start = 0; start < 2; start += 1) {
+      const again = open(file);
+      const plain = counting(new FixtureFileKeyStore(dir));
+      expect(() => hostDeviceSigner(again, plain)).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_UNSAFE" }));
+      expect(plain.created).toBe(0);
+      expect(readHostDeviceKey(again)).toBeNull();
+      expect(readHostDeviceKeyIntent(again)).toBe(intended);
+      expect(fs.readFileSync(store.file, "utf8")).toBe(other);
+      again.close();
+    }
   });
 
   it("finishes or restarts a provisioning a crash interrupted, and records only a complete key", () => {
@@ -237,12 +254,38 @@ describe("host device key", () => {
   });
 
   it("adopts a key whose provisioning was interrupted before host.db recorded it", () => {
-    const db = open(path.join(tempDir(), "host.db"));
-    const stored = generateDeviceKey().privateKey;
-    const store = counting(memory(stored));
-    expect(hostDeviceSigner(db, store).publicKey).toBe(deviceSigner(stored).publicKey);
+    const file = path.join(tempDir(), "host.db");
+    const db = open(file);
+    const inner = memory();
+    // The key is stored, then the host stops before recording it.
+    const crashing: HostKeyStore = { kind: "fixture-file", load: () => inner.load(), create: key => { inner.create(key); throw new Error("power lost"); } };
+    expect(() => hostDeviceSigner(db, crashing)).toThrow(/power lost/);
+    expect(readHostDeviceKey(db)).toBeNull();
+    const stored = inner.load()!;
+    expect(readHostDeviceKeyIntent(db)).toBe(deviceSigner(stored).publicKey);
+    db.close();
+    const store = counting(inner);
+    const restarted = open(file);
+    expect(hostDeviceSigner(restarted, store).publicKey).toBe(deviceSigner(stored).publicKey);
     expect(store.created).toBe(0);
-    expect(readHostDeviceKey(db)).toBe(deviceSigner(stored).publicKey);
+    expect(readHostDeviceKey(restarted)).toBe(deviceSigner(stored).publicKey);
+  });
+
+  it("never adopts a stored key that no provisioning of this host intended", () => {
+    const db = open(path.join(tempDir(), "host.db"));
+    const stray = generateDeviceKey().privateKey;
+    const store = counting(memory(stray));
+    expect(() => hostDeviceSigner(db, store)).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_UNSAFE" }));
+    expect(store.created).toBe(0);
+    expect(readHostDeviceKey(db)).toBeNull();
+    expect(readHostDeviceKeyIntent(db)).toBeNull();
+    // Nor can host.db record a key other than the intended one, or move the intent once a key is recorded.
+    expect(() => db.prepare("INSERT INTO host_device_key (singleton, host_key, created_at) VALUES (1, ?, 1)").run(deviceSigner(stray).publicKey))
+      .toThrow(/intended host device key/);
+    const signer = hostDeviceSigner(db, memory());
+    expect(() => db.prepare("UPDATE host_device_key_intent SET host_key = ?").run(deviceSigner(stray).publicKey)).toThrow(/already recorded/);
+    expect(() => db.prepare("DELETE FROM host_device_key_intent").run()).toThrow(/already recorded/);
+    expect(readHostDeviceKeyIntent(db)).toBe(signer.publicKey);
   });
 });
 

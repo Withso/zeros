@@ -15,8 +15,12 @@ export interface HostKeyStore {
   readonly kind: "fixture-file";
   /** The stored private key, or null when none was ever created. A store that exists but cannot be read throws. */
   load(): KeyObject | null;
-  /** Creates and stores a new key. Throws if one already exists: a key is never overwritten. */
-  create(): KeyObject;
+  /**
+   * Stores a new key: `privateKey` when given (the key whose public half the
+   * host already recorded as its provisioning intent), otherwise a fresh one.
+   * Throws if one already exists: a key is never overwritten.
+   */
+  create(privateKey?: KeyObject): KeyObject;
 }
 
 export class HostDeviceKeyError extends Error {
@@ -154,8 +158,9 @@ export class FixtureFileKeyStore implements HostKeyStore {
     }
   }
 
-  create(): KeyObject {
-    const { privateKey } = generateKeyPairSync("ed25519");
+  create(privateKey: KeyObject = generateKeyPairSync("ed25519").privateKey): KeyObject {
+    if (privateKey.type !== "private" || privateKey.asymmetricKeyType !== "ed25519")
+      throw new HostDeviceKeyError("HOST_DEVICE_KEY_UNREADABLE", "Only an Ed25519 private key can be stored as the device key.");
     const pem = Buffer.from(privateKey.export({ format: "pem", type: "pkcs8" }) as string);
     const temp = path.join(this.stateRoot, `${TEMP_PREFIX}${this.options.tempName?.() ?? randomBytes(16).toString("hex")}`);
     let fd: number;
@@ -244,13 +249,25 @@ export function readHostDeviceKey(db: Database.Database): string | null {
   return row?.host_key ?? null;
 }
 
+/** Read-only: the public key an unfinished provisioning meant to publish, or null. */
+export function readHostDeviceKeyIntent(db: Database.Database): string | null {
+  const row = db.prepare("SELECT host_key FROM host_device_key_intent WHERE singleton = 1").get() as { host_key: string } | undefined;
+  return row?.host_key ?? null;
+}
+
 /**
  * The profile's device signer. Once host.db records a public key, the store
  * must hold the matching private key: a missing or different one blocks
  * admission and is never regenerated, because controllers pinned that key.
- * With nothing recorded, a key the store already holds is adopted (an
- * interrupted earlier provisioning), otherwise one is created; then its public
- * key is recorded. Call under the profile lock.
+ *
+ * With nothing recorded, the public half of the key about to be provisioned is
+ * recorded first as the provisioning intent, and only then is the private key
+ * stored. A key the store already holds is adopted only when it is that
+ * intended key (an interrupted earlier provisioning); a key no provisioning
+ * intended, such as one that replaced the published file and failed its
+ * read-back, is refused on this and every later start and never recorded.
+ * With no key stored, a new one is intended and created. Call under the
+ * profile lock.
  */
 export function hostDeviceSigner(db: Database.Database, store: HostKeyStore, now: () => number = Date.now): RemoteDeviceSigner {
   const recorded = readHostDeviceKey(db);
@@ -263,7 +280,25 @@ export function hostDeviceSigner(db: Database.Database, store: HostKeyStore, now
       throw new HostDeviceKeyError("HOST_DEVICE_KEY_MISMATCH", "This host profile's key store holds a different device key than the one controllers pinned. Restore the original key; it is not replaced.");
     return signer;
   }
-  const signer = deviceSigner(stored ?? store.create());
+  let signer: RemoteDeviceSigner;
+  if (stored) {
+    signer = deviceSigner(stored);
+    if (readHostDeviceKeyIntent(db) !== signer.publicKey)
+      throw new HostDeviceKeyError("HOST_DEVICE_KEY_UNSAFE", "This host profile's key store holds a device key that no provisioning of this host intended. It is not adopted; remove it or re-create the profile.");
+  } else {
+    const intended = generateKeyPairSync("ed25519").privateKey;
+    signer = deviceSigner(intended);
+    // The intent is durable before the key exists anywhere: a later start can
+    // tell this key from any other that turns up at the published name.
+    withImmediate(db, () => {
+      if (readHostDeviceKey(db) !== null) return;
+      db.prepare(`INSERT INTO host_device_key_intent (singleton, host_key, created_at) VALUES (1, ?, ?)
+        ON CONFLICT (singleton) DO UPDATE SET host_key = excluded.host_key, created_at = excluded.created_at`).run(signer.publicKey, now());
+    });
+    if (readHostDeviceKey(db) !== null)
+      throw new HostDeviceKeyError("HOST_DEVICE_KEY_MISMATCH", "Another process recorded a device key for this host profile.");
+    store.create(intended);
+  }
   withImmediate(db, () => {
     if (readHostDeviceKey(db) === null)
       db.prepare("INSERT INTO host_device_key (singleton, host_key, created_at) VALUES (1, ?, ?)").run(signer.publicKey, now());

@@ -308,6 +308,32 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       CREATE TRIGGER host_device_key_kept
         BEFORE DELETE ON host_device_key
         BEGIN SELECT RAISE(ABORT, 'The host device key cannot be removed'); END;
+
+      -- The device public key a provisioning means to publish, recorded
+      -- before its private key is stored anywhere. A stored key that is not
+      -- this one was never this host's, and is never adopted. Writable only
+      -- until host_device_key records the key, which must be the intended one.
+      CREATE TABLE host_device_key_intent (
+        singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+        host_key   TEXT NOT NULL CHECK (length(host_key) = 43 AND host_key NOT GLOB '*[^A-Za-z0-9_-]*'),
+        created_at INTEGER NOT NULL
+      );
+      CREATE TRIGGER host_device_key_intent_inserted
+        BEFORE INSERT ON host_device_key_intent
+        WHEN EXISTS (SELECT 1 FROM host_device_key)
+        BEGIN SELECT RAISE(ABORT, 'The host device key is already recorded'); END;
+      CREATE TRIGGER host_device_key_intent_updated
+        BEFORE UPDATE ON host_device_key_intent
+        WHEN EXISTS (SELECT 1 FROM host_device_key)
+        BEGIN SELECT RAISE(ABORT, 'The host device key is already recorded'); END;
+      CREATE TRIGGER host_device_key_intent_deleted
+        BEFORE DELETE ON host_device_key_intent
+        WHEN EXISTS (SELECT 1 FROM host_device_key)
+        BEGIN SELECT RAISE(ABORT, 'The host device key is already recorded'); END;
+      CREATE TRIGGER host_device_key_intended
+        BEFORE INSERT ON host_device_key
+        WHEN NEW.host_key IS NOT (SELECT host_key FROM host_device_key_intent WHERE singleton = 1)
+        BEGIN SELECT RAISE(ABORT, 'Only the intended host device key can be recorded'); END;
     `,
   },
 ]);
