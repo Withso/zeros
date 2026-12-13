@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
-import { constants, closeSync, fstatSync, fsyncSync, linkSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { constants, closeSync, fstatSync, fsyncSync, linkSync, openSync, readdirSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import path from "node:path";
-import { createPrivateKey, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { deviceSigner } from "./device-keys";
 import { withImmediate } from "./host-db";
@@ -40,6 +40,9 @@ declare const __ZEROS_HOST_FIXTURE_KEYS_BAKED__: boolean | undefined;
 export function hostFixtureKeysAllowedInBuild(): boolean {
   return typeof __ZEROS_HOST_FIXTURE_KEYS_BAKED__ === "boolean" ? __ZEROS_HOST_FIXTURE_KEYS_BAKED__ : true;
 }
+
+const FIXTURE_KEY_NAME = "fixture-device-key.pem";
+const TEMP_PREFIX = `${FIXTURE_KEY_NAME}.partial-`;
 
 /** The file that marks a profile as a disposable fixture profile. Only test harnesses write it. */
 export const HOST_FIXTURE_PROFILE_MARKER = "fixture-profile";
@@ -90,16 +93,18 @@ function writeAll(fd: number, bytes: Buffer): void {
  * anywhere else: only in a source (unpackaged) build, and only in a profile a
  * test harness marked as a fixture. A real host keeps its key in the Keychain.
  *
- * The key is written whole and synced under a separate name, then published by
- * a hard link that fails rather than overwrite, so the file at `file` is either
- * absent or complete. It is never followed through a link, never opened in a
- * way that blocks, and refused if another user owns it, others can read it or
- * it has another name.
+ * The key is written whole and synced under a fresh temporary name created
+ * exclusively (never an existing file, link or FIFO), then published by a hard
+ * link that fails rather than overwrite, so the file at `file` is either absent
+ * or complete. The published file is read back and must be the same file with
+ * the same bytes before the key is returned. It is never followed through a
+ * link, never opened in a way that blocks, and refused if another user owns it,
+ * others can read it or it has another name. A temporary file an interrupted
+ * provisioning left before publishing is never read or reused.
  */
 export class FixtureFileKeyStore implements HostKeyStore {
   readonly kind = "fixture-file" as const;
   readonly file: string;
-  private readonly partial: string;
 
   constructor(
     private readonly stateRoot: string,
@@ -107,14 +112,15 @@ export class FixtureFileKeyStore implements HostKeyStore {
       uid?: number;
       /** Test only: interrupts provisioning after a step, as a crash would. */
       fault?: (step: "partial-written" | "published") => void;
+      /** Test only: the temporary name's random part. */
+      tempName?: () => string;
     } = {},
   ) {
     if (!hostFixtureKeysAllowedInBuild())
       throw new HostDeviceKeyError("HOST_DEVICE_KEY_FIXTURE_ONLY", "This build has no device key store: the fixture key file is for source builds only.");
     if (!isHostFixtureProfile(stateRoot, this.uid))
       throw new HostDeviceKeyError("HOST_DEVICE_KEY_FIXTURE_ONLY", "The fixture device key store is only for profiles a test harness marked as fixtures.");
-    this.file = path.join(stateRoot, "fixture-device-key.pem");
-    this.partial = `${this.file}.partial`;
+    this.file = path.join(stateRoot, FIXTURE_KEY_NAME);
   }
 
   private get uid(): number | undefined {
@@ -151,39 +157,75 @@ export class FixtureFileKeyStore implements HostKeyStore {
   create(): KeyObject {
     const { privateKey } = generateKeyPairSync("ed25519");
     const pem = Buffer.from(privateKey.export({ format: "pem", type: "pkcs8" }) as string);
-    // A partial file is never trusted: one an interrupted earlier attempt left is overwritten.
-    const fd = openSync(this.partial, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
+    const temp = path.join(this.stateRoot, `${TEMP_PREFIX}${this.options.tempName?.() ?? randomBytes(16).toString("hex")}`);
+    let fd: number;
     try {
+      // Exclusive: an existing file, link or FIFO at this name fails here and is left untouched.
+      fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+    } catch (error) {
+      throw new HostDeviceKeyError("HOST_DEVICE_KEY_UNSAFE", `A fresh temporary key file could not be created at ${temp} (${(error as Error).message}).`);
+    }
+    let written: { dev: number; ino: number };
+    try {
+      const stat = fstatSync(fd);
+      if (!ownedPrivateFile(stat, this.uid) || stat.size !== 0)
+        throw new HostDeviceKeyError("HOST_DEVICE_KEY_UNSAFE", `The temporary key file at ${temp} is not a new private file of this user.`);
       writeAll(fd, pem);
       fsyncSync(fd);
+      written = { dev: stat.dev, ino: stat.ino };
     } finally {
       closeSync(fd);
     }
     this.options.fault?.("partial-written");
-    linkSync(this.partial, this.file);
+    linkSync(temp, this.file);
     this.options.fault?.("published");
-    unlinkSync(this.partial);
+    unlinkSync(temp);
     syncDirectory(this.stateRoot);
+    this.verifyPublished(written, pem);
     return privateKey;
+  }
+
+  /** The published key must be the very file this store wrote, with the bytes it wrote. */
+  private verifyPublished(written: { dev: number; ino: number }, pem: Buffer): void {
+    let fd: number;
+    try {
+      fd = openSync(this.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch (error) {
+      throw new HostDeviceKeyError("HOST_DEVICE_KEY_UNSAFE", `The published fixture device key could not be reopened (${(error as Error).message}).`);
+    }
+    try {
+      const stat = fstatSync(fd);
+      if (stat.dev !== written.dev || stat.ino !== written.ino || !ownedPrivateFile(stat, this.uid) || !readFileSync(fd).equals(pem))
+        throw new HostDeviceKeyError("HOST_DEVICE_KEY_UNSAFE", "The published fixture device key is not the file this host wrote.");
+    } finally {
+      closeSync(fd);
+    }
   }
 
   /** Removes the temporary name of the key file this descriptor holds, and nothing else. */
   private removePartialOf(stat: { dev: number; ino: number }): boolean {
-    let fd: number;
-    try {
-      fd = openSync(this.partial, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    } catch {
-      return false;
+    for (const name of readdirSync(this.stateRoot)) {
+      if (!name.startsWith(TEMP_PREFIX)) continue;
+      const candidate = path.join(this.stateRoot, name);
+      let fd: number;
+      try {
+        fd = openSync(candidate, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      } catch {
+        continue;
+      }
+      let same: boolean;
+      try {
+        const partial = fstatSync(fd);
+        same = partial.dev === stat.dev && partial.ino === stat.ino;
+      } finally {
+        closeSync(fd);
+      }
+      if (!same) continue;
+      unlinkSync(candidate);
+      syncDirectory(this.stateRoot);
+      return true;
     }
-    try {
-      const partial = fstatSync(fd);
-      if (partial.dev !== stat.dev || partial.ino !== stat.ino) return false;
-    } finally {
-      closeSync(fd);
-    }
-    unlinkSync(this.partial);
-    syncDirectory(this.stateRoot);
-    return true;
+    return false;
   }
 }
 

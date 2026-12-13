@@ -6,7 +6,7 @@ import type { KeyObject } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { openSqlite } from "../../db/sqlite";
 import { HostControllers } from "../controllers";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { vi } from "vitest";
 import { FixtureFileKeyStore, HostDeviceKeyError, hostDeviceSigner, markHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "../device-key-store";
 import { deviceSigner, generateDeviceKey } from "../device-keys";
@@ -126,6 +126,71 @@ describe("fixture device key store boundary and durability", () => {
     if (process.getuid?.() !== 0) expect(() => store.load()).toThrow(HostDeviceKeyError);
   });
 
+  it("creates its temporary key file exclusively and leaves an existing file, link or FIFO untouched", () => {
+    const outside = tempDir();
+    const cases: Array<[string, (temp: string) => () => void]> = [
+      ["a readable file", temp => {
+        fs.writeFileSync(temp, "not a key", { mode: 0o644 });
+        return () => expect(fs.readFileSync(temp, "utf8")).toBe("not a key");
+      }],
+      ["an empty private file", temp => {
+        fs.writeFileSync(temp, "", { mode: 0o600 });
+        return () => expect(fs.readFileSync(temp, "utf8")).toBe("");
+      }],
+      ["a link to an empty private file elsewhere", temp => {
+        const target = path.join(outside, "target");
+        fs.writeFileSync(target, "", { mode: 0o600 });
+        fs.symlinkSync(target, temp);
+        return () => expect(fs.readFileSync(target, "utf8")).toBe("");
+      }],
+    ];
+    for (const [, plant] of cases) {
+      const dir = fixtureDir();
+      const store = new FixtureFileKeyStore(dir, { tempName: () => "planted" });
+      const unchanged = plant(path.join(dir, "fixture-device-key.pem.partial-planted"));
+      expect(() => store.create()).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_UNSAFE" }));
+      unchanged();
+      expect(store.load()).toBeNull();
+      const db = open(path.join(tempDir(), "host.db"));
+      expect(() => hostDeviceSigner(db, store)).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_UNSAFE" }));
+      expect(readHostDeviceKey(db)).toBeNull();
+    }
+  });
+
+  it("refuses a FIFO at the temporary or published name in a process that never blocks", () => {
+    const child = path.join(__dirname, "fixtures", "key-store-child.ts");
+    const run = (dir: string, op: "create" | "load") => spawnSync(process.execPath, ["--import", "tsx", child, dir, "planted", op], {
+      cwd: path.resolve(__dirname, "../../../../../.."), encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL",
+    });
+    const tempFifo = fixtureDir();
+    execFileSync("mkfifo", ["-m", "600", path.join(tempFifo, "fixture-device-key.pem.partial-planted")]);
+    const created = run(tempFifo, "create");
+    expect(created.signal).toBeNull();
+    expect(created.stdout.trim()).toBe("refused HOST_DEVICE_KEY_UNSAFE");
+    expect(fs.readdirSync(tempFifo).filter(name => name.startsWith("fixture-device-key.pem") && !name.endsWith("planted"))).toEqual([]);
+    const keyFifo = fixtureDir();
+    execFileSync("mkfifo", ["-m", "600", path.join(keyFifo, "fixture-device-key.pem")]);
+    const loaded = run(keyFifo, "load");
+    expect(loaded.signal).toBeNull();
+    expect(loaded.stdout.trim()).toBe("refused HOST_DEVICE_KEY_UNSAFE");
+  }, 60_000);
+
+  it("refuses to return a key whose published file is not the one it wrote", () => {
+    const dir = fixtureDir();
+    const other = new FixtureFileKeyStore(fixtureDir()).create().export({ format: "pem", type: "pkcs8" }) as string;
+    const store = new FixtureFileKeyStore(dir, {
+      fault: step => {
+        if (step !== "published") return;
+        // Something replaces the published key between the link and the read-back.
+        fs.rmSync(store.file);
+        fs.writeFileSync(store.file, other, { mode: 0o600 });
+      },
+    });
+    const db = open(path.join(tempDir(), "host.db"));
+    expect(() => hostDeviceSigner(db, store)).toThrow(expect.objectContaining({ code: "HOST_DEVICE_KEY_UNSAFE" }));
+    expect(readHostDeviceKey(db)).toBeNull();
+  });
+
   it("finishes or restarts a provisioning a crash interrupted, and records only a complete key", () => {
     const dir = fixtureDir();
     const db = open(path.join(tempDir(), "host.db"));
@@ -140,8 +205,9 @@ describe("fixture device key store boundary and durability", () => {
     expect(readHostDeviceKey(db)).toBeNull();
     const store = new FixtureFileKeyStore(dir);
     const published = deviceSigner(store.load()!).publicKey;
-    expect(fs.existsSync(`${store.file}.partial`)).toBe(false);
     expect(fs.statSync(store.file).nlink).toBe(1);
+    // Only the unpublished temporary file of the first crash is left, never read or reused.
+    expect(fs.readdirSync(dir).filter(name => name.startsWith("fixture-device-key.pem.partial-"))).toHaveLength(1);
     expect(hostDeviceSigner(db, store).publicKey).toBe(published);
     expect(readHostDeviceKey(db)).toBe(published);
   });
