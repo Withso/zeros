@@ -721,6 +721,28 @@ describe("an authorization change being revalidated", () => {
     expect(c.controller.status(HOST).connected).toBe(true);
   });
 
+  it("keeps the host's last reading when a sync is refused only because the owner is being revalidated", async () => {
+    const { c } = await setup();
+    const first = await c.controller.connect(HOST);
+    if (!first.ok) throw new Error("first connect failed");
+    first.session.close();
+    await until(() => !c.controller.status(HOST).connected, "the first session to end");
+    const before = c.controller.status(HOST).reading;
+    expect(before?.state === "unreachable" && before.cause === "sync-failed").toBe(false);
+    let mayAct = true;
+    const refused = await c.controller.connect(HOST, {
+      onSync: () => {
+        // The revalidation starts while the snapshot is handed over: the consumer refuses it.
+        mayAct = false;
+        throw new Error("revalidating");
+      },
+      mayDispatch: () => mayAct,
+    });
+    expect(refused.ok).toBe(false);
+    expect(c.controller.status(HOST).reading).toEqual(before);
+    expect(c.controller.status(HOST).connected).toBe(false);
+  });
+
   it("has nothing to suspend while the feature is off", () => {
     const service = new RemoteHostsService({ controller: () => null, authorizer: entitling(A.account), identity: () => A, emit: () => {} });
     expect(service.suspend()).toBeNull();

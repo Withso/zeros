@@ -1039,6 +1039,8 @@ export class RemoteHostController {
         session.goLive();
       } catch {
         if (this.sessions.get(hostId) === session) this.sessions.delete(hostId);
+        // Refused because the owner is being revalidated: that says nothing about the host, so its last reading stays.
+        if (!mayAct()) return { ok: false, reading: REVALIDATING };
         return this.settle(hostId, { state: "unreachable", cause: "sync-failed" }, generation);
       }
       if (session.closed || !current()) {
