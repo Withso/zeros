@@ -117,7 +117,9 @@ describe("design workspace inspector toolbar", () => {
     expect(inspector).toContain('<InertTabsContent value="css"');
     expect(inspector).not.toContain("cssMode");
     expect(source).toContain('data-design-inspector-header=""');
-    expect(inspector).toContain("{layersShown ? null : inspectorSelectionHeader}");
+    // The selection header (and a page's picker) stays above Layers too.
+    expect(inspector).not.toContain("{layersShown ? null : inspectorSelectionHeader}");
+    expect(inspector!.indexOf("{inspectorSelectionHeader}")).toBeGreaterThan(inspector!.indexOf("</TabsList>"));
     const cssTrigger = inspector!.indexOf('<TabsTrigger value="css"');
     const scroller = inspector!.indexOf("<ScrollArea");
     expect(cssTrigger).toBeGreaterThan(-1);
@@ -158,7 +160,10 @@ describe("design workspace inspector toolbar", () => {
     expect(floatingPanelSource).toContain('ariaLabel="Resize properties panel"');
     expect(floatingPanelSource).toContain("DESIGN_WORKSPACE_STYLE_WIDTH_DEFAULT");
     expect(floatingPanelSource).not.toContain('edge="top"');
-    expect(source).toContain('<TabsTrigger value="layers">Layers</TabsTrigger>');
+    expect(source).toContain('<TabsTrigger value="layers" id={layersTabIds.tab} aria-controls={layersTabIds.panel}>Layers</TabsTrigger>');
+    // The tree is the Layers tab's panel.
+    expect(floatingPanelSource).toContain('role="tabpanel"');
+    expect(floatingPanelSource).toContain("aria-labelledby={layersTab.tab}");
     // The inspector no longer sizes itself beside the canvas.
     expect(source).not.toContain("readPersistedDesignWorkspaceStyleWidth");
     expect(floatingPanelSource.indexOf("{inspector}")).toBeLessThan(

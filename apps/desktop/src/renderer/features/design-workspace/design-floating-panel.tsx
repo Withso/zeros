@@ -23,6 +23,12 @@ import {
   sanitizeDesignWorkspaceStyleWidth,
 } from "./design-workspace-width";
 
+/** The Layers tab lives in the inspector's tab strip, its panel here. */
+export function designLayersTabIds(workspaceId: string | null | undefined) {
+  const base = workspaceId ? `design-panel-${workspaceId}` : "design-panel";
+  return { tab: `${base}-layers-tab`, panel: `${base}-layers` };
+}
+
 interface DesignFloatingPanelProps {
   workspaceId: string | null;
   active: boolean;
@@ -47,7 +53,7 @@ export const DesignFloatingPanel = React.forwardRef<
   const panelRef = useRef<HTMLElement | null>(null);
   const [width, setWidth] = useState(readPersistedDesignWorkspaceStyleWidth);
   const panelId = workspaceId ? `design-panel-${workspaceId}` : "design-panel";
-  const layersSlotId = `${panelId}-layers`;
+  const layersTab = designLayersTabIds(workspaceId);
 
   const setPanelRef = useCallback(
     (element: HTMLElement | null) => {
@@ -158,7 +164,8 @@ export const DesignFloatingPanel = React.forwardRef<
         controlsId={panelId}
       />
       {/* The inspector's tab strip names Layers too: under that tab the
-          inspector folds to its tabs and Layers takes the rest. */}
+          inspector folds to its tabs and selection header, and Layers
+          takes the rest. */}
       <div
         data-design-inspector-slot=""
         className={cn("flex min-h-0 flex-col", layersExpanded ? "shrink-0" : "flex-1")}
@@ -167,7 +174,9 @@ export const DesignFloatingPanel = React.forwardRef<
       </div>
       {layersExpanded ? null : info}
       <div
-        id={layersSlotId}
+        id={layersTab.panel}
+        role="tabpanel"
+        aria-labelledby={layersTab.tab}
         data-design-layers-slot=""
         className={cn("relative min-h-0 flex-1 flex-col", layersExpanded ? "flex" : "hidden")}
       >

@@ -262,6 +262,7 @@ import {
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
 import { PanelHeader } from "@/renderer/shared/ui/primitives/panel-header";
+import { designLayersTabIds } from "./design-floating-panel";
 
 
 // Only a component frame's selection shows Options, so its rows and the Design
@@ -1898,6 +1899,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   const inspectorId = workspaceId
     ? `design-style-panel-${workspaceId}`
     : "design-style-panel";
+  const layersTabIds = designLayersTabIds(workspaceId);
   const backgroundOwner = useMemo(() => workspaceId ? { workspaceId, directoryId: previewDirectoryId, pageId: activePageId } : undefined,
     [workspaceId, previewDirectoryId, activePageId]);
 
@@ -4053,7 +4055,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   if (mainBoundSize) for (const name of [...mainSizeControls.width, ...mainSizeControls.height]) inPlaceRef.current.add(name);
 
   // Width, placement, and the popover boundary belong to the floating panel
-  // that stacks this inspector below Layers.
+  // that holds this inspector and, under its Layers tab, the Layers tree.
   return (
     <aside
       ref={inspectorRef}
@@ -4076,19 +4078,24 @@ export const DesignInspector = React.memo(function DesignInspector({
         }}
         className="flex min-h-0 flex-1 flex-col"
       >
-        {inspectorTabs.length + (onLayersShownChange ? 1 : 0) > 1 ? (
+        {/* With Layers offered the strip always shows: it is the way back to
+            Layers for a selection with no tabs of its own. */}
+        {onLayersShownChange || inspectorTabs.length > 1 ? (
           <PanelHeader data-design-style-panel-header="" size="window">
             <TabsList aria-label="Properties" className="h-7">
               {inspectorTabs.includes("options") ? <TabsTrigger value="options">Controls</TabsTrigger> : null}
               {inspectorTabs.includes("style") ? <TabsTrigger value="style">Design</TabsTrigger> : null}
-              {onLayersShownChange ? <TabsTrigger value="layers">Layers</TabsTrigger> : null}
+              {onLayersShownChange ? (
+                <TabsTrigger value="layers" id={layersTabIds.tab} aria-controls={layersTabIds.panel}>Layers</TabsTrigger>
+              ) : null}
               {inspectorTabs.includes("css") ? (
                 <TabsTrigger value="css" disabled={!styleContext && !cssActive}>Code</TabsTrigger>
               ) : null}
             </TabsList>
           </PanelHeader>
         ) : null}
-        {layersShown ? null : inspectorSelectionHeader}
+        {/* The selection, or the page picker, stays named above Layers too. */}
+        {inspectorSelectionHeader}
         {/* A shown state changes what Options and Style both display. */}
         {shownState && frame && workspaceId && !layersShown ? (
           <DesignStateVariantNote state={shownState} onBack={() => showDesignComponentVariant(workspaceId, frame.file, null)} />

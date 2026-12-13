@@ -1414,8 +1414,8 @@ function OwnedDesignWorkspaceSidebarPanels({
       </div>
 
       {/* Rows sit flush: a selection and everything it owns must read as one
-          uninterrupted fill, so no gap may cut through the block. A closed
-          drawer does not render or measure the tree at all. */}
+          uninterrupted fill, so no gap may cut through the block. Under
+          another tab the tree is not rendered or measured at all. */}
       {expanded ? (
       <ScrollArea
         ref={scrollAreaRef}

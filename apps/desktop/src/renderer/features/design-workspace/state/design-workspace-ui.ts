@@ -30,9 +30,9 @@ export interface DesignWorkspaceViewState {
   directoryId?: string;
   activePageId?: string;
   byPage?: Record<string, DesignPageViewState>;
-  /** Read for older records only; the Layers drawer has its own flag. */
+  /** Read for older records only; the Layers tab has its own flag. */
   layersVisible: boolean;
-  /** The Layers drawer at the foot of the Style panel; closed by default. */
+  /** The properties panel shows its Layers tab; off by default. */
   layersDrawerOpen: boolean;
   /** The floating properties panel. A new key, so the always-open panel that
    * older records remember does not reopen it. */
