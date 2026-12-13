@@ -7,7 +7,7 @@ struct WorkspaceHome: View {
     let scope: OrganizationStores
     /// The cards share one list row, where navigation links would all fire on one tap, so they push directly.
     let open: (Route) -> Void
-    @State private var accountSheet = false
+    @State private var settingsSheet = false
     @State private var query = ""
     #if DEBUG
     @State private var diagnosticsSheet = false
@@ -76,9 +76,7 @@ struct WorkspaceHome: View {
             .accessibilityLabel("New Workspace")
             .padding(.horizontal)
         }
-        .sheet(isPresented: $accountSheet) {
-            if let native = session.native { NativeAccountView(account: native) }
-        }
+        .sheet(isPresented: $settingsSheet) { SettingsView(session: session) }
         #if DEBUG
         .sheet(isPresented: $diagnosticsSheet) {
             let counts = session.native?.auth?.diagnostics.screenCounts ?? [:]
@@ -128,12 +126,10 @@ struct WorkspaceHome: View {
                     }
                 }
             }
-            if session.native != nil {
-                Button("Account", systemImage: "gearshape") { accountSheet = true }
-                #if DEBUG
-                Button("Request counts") { diagnosticsSheet = true }
-                #endif
-            }
+            Button("Settings", systemImage: "gearshape") { settingsSheet = true }
+            #if DEBUG
+            if session.native != nil { Button("Request counts") { diagnosticsSheet = true } }
+            #endif
         } label: {
             Label(current, systemImage: "person.crop.circle")
         }

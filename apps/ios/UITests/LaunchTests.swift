@@ -31,6 +31,39 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsShowsTheAccountOrganizationAndSupportDetails() throws {
+        let app = fixtureApp()
+        app.launch()
+        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
+        app.buttons["Organization"].tap()
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let account = app.descendants(matching: .any)["settings-account"].firstMatch
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        XCTAssertTrue(account.label.contains("ada@example.invalid"))
+        let organization = app.buttons["settings-organization"]
+        XCTAssertTrue(organization.exists)
+        // The fixture has no signed-in native account, so there is nothing to sign out of.
+        XCTAssertFalse(app.buttons["Sign out"].exists)
+        try auditNamingIssues(app)
+        app.buttons["Support"].tap()
+        XCTAssertTrue(app.navigationBars["Support"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Version")).firstMatch.exists)
+        let copy = app.buttons["copy-details"]
+        XCTAssertTrue(copy.exists)
+        try auditNamingIssues(app)
+        copy.tap()
+        let copiedNow = expectation(for: NSPredicate(format: "label CONTAINS %@", "Copied"), evaluatedWith: copy)
+        wait(for: [copiedNow], timeout: 5)
+        app.navigationBars["Support"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(organization.waitForExistence(timeout: 5))
+        organization.tap()
+        app.buttons["Personal"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["From the latest 200 workspaces, including archived."].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testPersonalExplainsTheSnapshotLimitWithoutOfferingAnotherPage() {
         let app = fixtureApp()
         app.launch()
@@ -352,6 +385,16 @@ final class LaunchTests: XCTestCase {
 
     /// The full audit. Each issue is named in the test log with its element; it still fails the test.
     @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept skipped: CGRect = .null) throws {
+        // On a slow runner a push or reflow can still be fading in, which fails Contrast on every frame it touches.
+        // A real issue is still there a second later, so only a finding that repeats fails the test.
+        var found = false
+        try app.performAccessibilityAudit { issue in
+            if issue.auditType == .dynamicType, let element = issue.element, skipped.intersects(element.frame) { return true }
+            found = true
+            return true
+        }
+        guard found else { return }
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
         try app.performAccessibilityAudit { issue in
             let element = issue.element
             if issue.auditType == .dynamicType, let element, skipped.intersects(element.frame) { return true }
@@ -493,7 +536,9 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["session-switcher"].isHittable)
         app.buttons["Workspace menu"].tap()
         app.buttons["Workspace status"].tap()
-        XCTAssertTrue(app.buttons["View pull request"].exists || app.links["View pull request"].exists)
+        // The status sheet can still be presenting on a slow simulator.
+        let pullRequest = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "View pull request")).firstMatch
+        XCTAssertTrue(pullRequest.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["Create PR"].exists)
     }
 
