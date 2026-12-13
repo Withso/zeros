@@ -20,8 +20,10 @@ import { remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote
  * and grant as main reported them when it was sent: once main reports that
  * host disconnected, reconnected, regranted or gone, the read's content is
  * dropped. An operation's or answer's outcome is still handed back then,
- * since it happened on the host. Replies are never cached: the next read
- * goes to the host again.
+ * since it happened on the host, but only the outcome: whatever content it
+ * carried (a created workspace's id to open) is dropped. A read whose host
+ * grant lapsed by the time it lands is refused. Replies are never cached:
+ * the next read goes to the host again.
  */
 
 /** A paired host as main reports it (see electron/remote-hosts/service.ts). */
@@ -37,7 +39,14 @@ export type RemoteHostsMessage =
   | { kind: "event"; hostId: string; event: unknown }
   | { kind: "sync"; hostId: string; mode: "replayed" | "resynced"; requests: readonly unknown[] };
 
-type CallResult = { ok: boolean; reason?: string; result?: unknown };
+type CallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string };
+
+/** Whether it happened, and its id to follow an uncertain one up; nothing the host returned with it. */
+const minimalOutcome = (result: CallResult): CallResult => ({
+  ok: result.ok,
+  ...(result.reason === undefined ? {} : { reason: result.reason }),
+  ...(result.operationId === undefined ? {} : { operationId: result.operationId }),
+});
 
 /** The main-process commands, by literal name (the preload allowlist reads these call sites). */
 export interface RemoteHostCommands {
@@ -102,7 +111,8 @@ const READ_RESULTS = {
   "workspace.get": WorkspaceRowSchema,
   "chats.list": z.object({ chats: z.array(ChatRowSchema) }).strict(),
   "git.diff": z.object({
-    files: z.array(z.object({ path: z.string().min(1), additions: count, deletions: count }).strict()),
+    // Null for a binary file: the host counts no lines in it.
+    files: z.array(z.object({ path: z.string().min(1), additions: count.nullable(), deletions: count.nullable() }).strict()),
     patch: z.string(),
     truncated: z.boolean(),
   }).strict(),
@@ -130,7 +140,8 @@ export interface RemoteWorkspaceView {
 /** The workspace's uncommitted changes against HEAD, as the host bounds them. Not the Local diff shape: there are no hunks. */
 export interface RemoteDiffView {
   key: string;
-  files: Array<{ path: string; additions: number; deletions: number }>;
+  /** Line counts are null for a binary file. */
+  files: Array<{ path: string; additions: number | null; deletions: number | null }>;
   patch: string;
   truncated: boolean;
 }
@@ -236,15 +247,21 @@ export class RemoteHostBridge implements RemoteRouter {
 
   /**
    * Runs one main call and hands back its reply only if nothing invalidated
-   * this bridge meanwhile; a read also only while the host's connection and
-   * grant are the ones it was sent under.
+   * this bridge meanwhile. A read is handed back only while the host's
+   * connection and grant are the ones it was sent under and the grant has not
+   * lapsed; a change's outcome is handed back either way, without content
+   * once they changed.
    */
-  private async settled<T>(call: () => Promise<T>, read?: { hostId: string }): Promise<T> {
+  private async settled(call: () => Promise<CallResult>, hostId: string, kind: "read" | "change"): Promise<CallResult> {
     const epoch = this.epoch;
-    const revision = read ? this.revisions.get(read.hostId) : undefined;
+    const revision = this.revisions.get(hostId);
     const result = await call();
     if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
-    if (read && this.revisions.get(read.hostId) !== revision) throw new RemoteRefusedError("host-changed");
+    const changed = this.revisions.get(hostId) !== revision;
+    if (kind === "change") return changed ? minimalOutcome(result) : result;
+    if (changed) throw new RemoteRefusedError("host-changed");
+    const expiresAt = this.hosts.get(hostId)?.grant.expiresAt;
+    if (expiresAt !== undefined && expiresAt <= (this.deps.now?.() ?? Date.now())) throw new RemoteRefusedError("expired");
     return result;
   }
 
@@ -279,7 +296,7 @@ export class RemoteHostBridge implements RemoteRouter {
   /** The owner's explicit Connect: the only thing that starts admission. */
   async connect(hostId: string): Promise<CallResult> {
     if (!this.live() || !this.hosts.has(hostId)) throw remoteUnavailableError();
-    const result = await this.settled(() => this.deps.commands.connect(hostId));
+    const result = await this.settled(() => this.deps.commands.connect(hostId), hostId, "change");
     await this.refresh();
     return result;
   }
@@ -298,7 +315,7 @@ export class RemoteHostBridge implements RemoteRouter {
     operation: R, hostId: string, destination: RemoteDestination | undefined, params: Record<string, unknown> = {},
   ): Promise<z.infer<(typeof READ_RESULTS)[R]>> {
     this.dispatchable(hostId);
-    const result = await this.settled(() => this.deps.commands.read(hostId, operation, destination, params), { hostId });
+    const result = await this.settled(() => this.deps.commands.read(hostId, operation, destination, params), hostId, "read");
     if (!result.ok) throw new RemoteRefusedError(result.reason ?? "refused");
     const parsed = READ_RESULTS[operation].safeParse(result.result);
     if (!parsed.success) throw new RemoteRefusedError("invalid-response");
@@ -352,18 +369,18 @@ export class RemoteHostBridge implements RemoteRouter {
   /** For remote-aware callers: one host operation, with the same checks. */
   async operate(destination: RemoteDestination, operation: string, params: Record<string, unknown> = {}): Promise<CallResult> {
     this.dispatchable(destination.hostId);
-    return this.settled(() => this.deps.commands.operate(destination.hostId, operation, destination, params));
+    return this.settled(() => this.deps.commands.operate(destination.hostId, operation, destination, params), destination.hostId, "change");
   }
 
   async answer(hostId: string, answer: { destination: { hostId: string } }, response: unknown): Promise<CallResult> {
     this.dispatchable(hostId);
     if (answer.destination.hostId !== hostId) throw remoteUnavailableError();
-    return this.settled(() => this.deps.commands.answer(hostId, answer, response));
+    return this.settled(() => this.deps.commands.answer(hostId, answer, response), hostId, "change");
   }
 
   async pending(hostId: string): Promise<CallResult> {
     this.dispatchable(hostId);
-    return this.settled(() => this.deps.commands.pending(hostId), { hostId });
+    return this.settled(() => this.deps.commands.pending(hostId), hostId, "read");
   }
 }
 

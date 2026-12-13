@@ -299,9 +299,54 @@ describe("typed remote reads", () => {
       for (const release of releases) release({ ok: true, result: hostRead("workspace.get", 1) });
       await expect(read).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "host-changed" });
       await expect(pending).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "host-changed" });
-      expect(await operated).toMatchObject({ ok: true });
-      expect(await answered).toMatchObject({ ok: true });
+      // Only the outcome: the content the host returned with it (here, a workspace to open) is dropped.
+      expect(await operated).toEqual({ ok: true });
+      expect(await answered).toEqual({ ok: true });
     }
+  });
+
+  it("hand back an unchanged host's operation result in full, and an uncertain one's id once its host changed", async () => {
+    const created = { ok: true, result: { workspaceId: WS }, operationId: CHAT };
+    const { instance } = bridge({ commands: commands({ operate: vi.fn(async () => created) }) });
+    expect(await instance.operate({ kind: "repository", hostId: HOST_A, repositoryId: "web" }, "workspace.create", {})).toEqual(created);
+    type Reply = { ok: boolean; reason?: string; operationId?: string; result?: unknown };
+    let release: (value: Reply) => void = () => {};
+    const held = bridge({ commands: commands({ operate: vi.fn(() => new Promise<Reply>(resolve => { release = resolve; })) }) });
+    const operated = held.instance.operate(destination, "AGENT_CANCEL", {});
+    await Promise.resolve();
+    held.instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ connected: false, state: "unreachable" })] });
+    release({ ok: false, reason: "uncertain", operationId: CHAT, result: { detail: "host text" } });
+    expect(await operated).toEqual({ ok: false, reason: "uncertain", operationId: CHAT });
+  });
+
+  it("refuse a read or pending reply whose grant lapsed while it was out, with no newer host report", async () => {
+    let now = 1_000;
+    const releases: Array<(value: { ok: boolean; result?: unknown }) => void> = [];
+    const held = () => new Promise<{ ok: boolean; result?: unknown }>(resolve => { releases.push(resolve); });
+    const instance = new RemoteHostBridge({
+      commands: commands({ read: vi.fn(held), pending: vi.fn(held) }), active: () => true, now: () => now,
+    });
+    instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ grant: { repositories: { web: ["read"] }, expiresAt: 5_000 } })] });
+    const read = instance.workspace(remoteKey);
+    const pending = instance.pending(HOST_A);
+    await Promise.resolve();
+    now = 6_000;
+    releases[0]!({ ok: true, result: hostRead("workspace.get", 1) });
+    releases[1]!({ ok: true, result: { requests: [] } });
+    await expect(read).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "expired" });
+    await expect(pending).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "expired" });
+  });
+
+  it("read a diff with binary files, whose line counts the host leaves null, beside text files", async () => {
+    const diff = {
+      files: [{ path: "logo.png", additions: null, deletions: null }, { path: "a.ts", additions: 2, deletions: 1 }],
+      patch: "diff --git a/a.ts b/a.ts\n", truncated: false,
+    };
+    const { instance } = bridge({ commands: commands({ read: vi.fn(async () => ({ ok: true, result: diff })) }) });
+    expect(await instance.diff(remoteKey)).toEqual({ key: remoteKey, ...diff });
+    // Only null stands for "not counted": a missing or negative count is still another shape.
+    const malformed = bridge({ commands: commands({ read: vi.fn(async () => ({ ok: true, result: { ...diff, files: [{ path: "logo.png", additions: -1, deletions: null }] } })) }) });
+    await expect(malformed.instance.diff(remoteKey)).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "invalid-response" });
   });
 
   it("keeps a read whose host report did not change, while another host's did", async () => {
