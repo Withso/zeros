@@ -89,6 +89,8 @@ export interface PtyCreateOptions {
   /** Local Setup/Run only; retry a positively unstarted command once. */
   recoverShellPath?: boolean;
   noInput?: boolean;
+  /** One engine line shown before the command's own output. */
+  notice?: string;
   wrapSpawn?: PtySpawnWrapper;
   /** Expose the PID and native-exit witness for this exact launch attempt. */
   onSpawned?: (pid: number, leaderExited: () => boolean) => void;
@@ -397,6 +399,7 @@ export class PtyService {
       });
     };
     bind(proc);
+    if (opts.notice) publishData(`${opts.notice}\r\n`);
 
     return {
       sessionId: opts.sessionId,
