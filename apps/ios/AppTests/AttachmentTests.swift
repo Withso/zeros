@@ -64,9 +64,28 @@ struct AttachmentTests {
         #expect(!store.attachments.contains { $0.canSend })
         store.place(DraftAttachment(id: "a", name: "a.jpg", state: .ready(first)))
         store.place(DraftAttachment(id: "b", name: "b.jpg", state: .ready(second)))
-        #expect(store.attachments.map(\.state) == [.ready(first), .tooLarge])
+        #expect(store.attachments.map(\.state) == [.ready(first), .wontFit(second)])
         #expect(store.attachments.allSatisfy { $0.canSend })
+        // Removing the first lets the second in without importing it again.
+        store.removeAttachment("a")
+        #expect(store.attachments.map(\.state) == [.ready(second)])
         store.invalidate()
         #expect(store.attachments.isEmpty)
+    }
+
+    @Test func aFileIsReadOnceThroughOneDescriptorAndNotThroughALink() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let notes = folder.appending(path: "notes.md")
+        try Data("# Notes\n".utf8).write(to: notes)
+        #expect(AttachmentImport.read(notes, limit: 64) == .data(Data("# Notes\n".utf8)))
+        #expect(AttachmentImport.read(notes, limit: 4) == .tooLarge)
+        let link = folder.appending(path: "link.md")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: notes)
+        #expect(AttachmentImport.read(link, limit: 64) == .failed)
+        #expect(AttachmentImport.read(folder, limit: 64) == .failed)
+        let imported = AttachmentImport.file(notes, id: "n")
+        #expect(imported.ready?.content == .text("# Notes\n"))
     }
 }

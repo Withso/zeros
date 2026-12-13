@@ -290,7 +290,6 @@ final class ChatSender {
         await drain()
     }
 
-    /// Takes a message out of the queue, for Delete or for Edit (which puts its text back in the composer).
     /// Takes a message off the queue. Returns what it held, so Edit can put it back in the composer.
     func remove(_ id: String) async -> (text: String, attachments: [PromptAttachment])? {
         let previous = queue
@@ -300,6 +299,8 @@ final class ChatSender {
             return nil
         }
         await drain()
+        // The drain can wait on a send; if access ended meanwhile, nothing goes back into the cleared composer.
+        guard valid else { return nil }
         guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: removed.body) else { return (removed.text, []) }
         return PromptAttachment.recover(request)
     }

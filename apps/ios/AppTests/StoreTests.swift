@@ -419,6 +419,18 @@ struct StoreTests {
         }
     }
 
+    @Test func copyKeepsAnAttachmentsFullNameWhileTheChipIsBounded() {
+        let first = String(repeating: "a", count: 201) + "-first.txt"
+        let second = String(repeating: "a", count: 201) + "-second.txt"
+        let payload = #"{"role":"user","text":"","attachments":[{"name":"\#(first)","mimeType":"text/plain","kind":"text"},"#
+            + #"{"name":"\#(second)","mimeType":"text/plain","kind":"text"}]}"#
+        let entry = TranscriptEntry(id: "row", kind: "text", payload: payload) { _, _ in [] }
+        #expect(entry.copyText == first + "\n" + second)
+        guard case .user(_, let attachments) = entry.content else { Issue.record("Expected a user message"); return }
+        #expect(attachments.map(\.name) == [first, second])
+        #expect(attachments.allSatisfy { $0.label.count < first.count })
+    }
+
     @Test func missingListCountersUseAuthoritativeHistoryNotAnAssumedEmptyChat() async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
         for (chat, expected) in [("chat-2", 503), ("chat-3", 0)] {

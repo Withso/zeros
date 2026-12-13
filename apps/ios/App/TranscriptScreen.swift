@@ -297,7 +297,7 @@ private struct TranscriptRow: View {
     private func attachmentChips(_ attachments: [TranscriptAttachment]) -> some View {
         VStack(alignment: .trailing, spacing: 4) {
             ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
-                Label(attachment.name, systemImage: attachment.isImage ? "photo" : "doc.text")
+                Label(attachment.label, systemImage: attachment.isImage ? "photo" : "doc.text")
                     .font(.footnote).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 10).padding(.vertical, 6)
                     .background(.quaternary, in: .capsule)

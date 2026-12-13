@@ -52,7 +52,7 @@ struct ChatComposerArea: View {
                             .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
                     }
                     if tooLarge {
-                        Label("The message is over 8 MB. Remove a photo or file and try again.", systemImage: "exclamationmark.triangle")
+                        Label("The message is too large. It can carry up to 8 MB and 100 photos or files. Remove some and try again.", systemImage: "exclamationmark.triangle")
                             .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18)
                     }
                     if let agentNotice {
@@ -117,8 +117,10 @@ struct ChatComposerArea: View {
             do {
                 try await sender.send(text, attachments: drafted.compactMap(\.ready), options: options)
                 if store.draft == text { store.draft = "" }
-                let sent = Set(drafted.map(\.id))
-                store.attachments.removeAll { sent.contains($0.id) }
+                // One that didn't fit stays for the next message; the rest went with this one or can't go at all.
+                let done = Set(drafted.filter { if case .wontFit = $0.state { false } else { true } }.map(\.id))
+                store.attachments.removeAll { done.contains($0.id) }
+                store.refit()
             } catch SendError.empty, SendError.inProgress {
             } catch SendError.tooLarge {
                 tooLarge = true
@@ -178,6 +180,7 @@ private struct ChatComposer: View {
             }
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .onChange(of: store.draft) { if !store.attachments.isEmpty { store.refit() } }
         .photosPicker(isPresented: $choosingPhotos, selection: $photoItems, maxSelectionCount: 10, matching: .images)
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }

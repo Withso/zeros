@@ -35,7 +35,10 @@ nonisolated struct TranscriptTool: Equatable, Sendable {
 
 /// A photo or file sent with a message. History keeps only its name, never the bytes.
 nonisolated struct TranscriptAttachment: Equatable, Sendable {
+    /// The full name, for Copy.
     let name: String
+    /// The name bounded for display.
+    let label: String
     let isImage: Bool
 }
 
@@ -132,7 +135,8 @@ extension TranscriptEntry {
             items.prefix(100).compactMap { item in
                 guard case .object(let field) = item, let name = field["name"]?.string,
                       !segments || field["type"] == .string("attachment") else { return nil }
-                return TranscriptAttachment(name: TranscriptText(name, limit: 200).visible, isImage: field["kind"] == .string("image"))
+                return TranscriptAttachment(name: name, label: TranscriptText(name, limit: 200).visible,
+                                            isImage: field["kind"] == .string("image"))
             }
         }
         if case .array(let items) = fields["attachments"], !items.isEmpty { return parse(items, segments: false) }

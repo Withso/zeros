@@ -9,7 +9,10 @@ nonisolated struct DraftAttachment: Identifiable, Equatable, Sendable {
     enum State: Equatable, Sendable {
         case preparing
         case ready(PromptAttachment)
-        /// It would take the message over the server's limit. It stays out of the message.
+        /// Prepared, but the message has no room for it (8 MB or 100 attachments). It stays out of the message and
+        /// comes back in if something else is removed.
+        case wontFit(PromptAttachment)
+        /// The file is too large to read. It stays out of the message.
         case tooLarge
         /// Not a photo or a text file. It stays out of the message.
         case unsupported
@@ -24,11 +27,17 @@ nonisolated struct DraftAttachment: Identifiable, Equatable, Sendable {
     var preview: Data?
 
     var ready: PromptAttachment? { if case .ready(let attachment) = state { attachment } else { nil } }
+    var prepared: PromptAttachment? {
+        switch state {
+        case .ready(let attachment), .wontFit(let attachment): attachment
+        case .preparing, .tooLarge, .unsupported, .failed: nil
+        }
+    }
     /// Still preparing, or unreadable: the message waits until it is ready or removed.
     var canSend: Bool {
         switch state {
         case .preparing, .failed: false
-        case .ready, .tooLarge, .unsupported: true
+        case .ready, .wontFit, .tooLarge, .unsupported: true
         }
     }
 }
@@ -39,6 +48,8 @@ nonisolated enum AttachmentImport {
     static let maxPixels = 1568
     /// A text file must also fit the request; this only stops reading a huge file into memory.
     static let maxTextBytes = 2 * 1024 * 1024
+    /// An image file from Files is downscaled before it is sent; this only stops reading a huge file into memory.
+    static let maxImageFileBytes = 64 * 1024 * 1024
 
     /// A JPEG of at most `maxPixels` on the long edge. Location and other metadata are not copied.
     static func image(_ data: Data, name: String, id: String) -> (PromptAttachment, preview: Data?)? {
@@ -64,17 +75,41 @@ nonisolated enum AttachmentImport {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let type = UTType(filenameExtension: url.pathExtension)
         if type?.conforms(to: .image) == true {
-            guard let data = try? Data(contentsOf: url) else { return DraftAttachment(id: id, name: name, state: .failed) }
+            let data: Data
+            switch read(url, limit: maxImageFileBytes) {
+            case .data(let read): data = read
+            case .tooLarge: return DraftAttachment(id: id, name: name, state: .tooLarge)
+            case .failed: return DraftAttachment(id: id, name: name, state: .failed)
+            }
             guard case let (attachment, preview)? = image(data, name: name, id: id) else {
                 return DraftAttachment(id: id, name: name, state: .unsupported)
             }
             return DraftAttachment(id: id, name: attachment.name, state: .ready(attachment), preview: preview)
         }
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        guard size <= maxTextBytes else { return DraftAttachment(id: id, name: name, state: .tooLarge) }
-        guard let data = try? Data(contentsOf: url) else { return DraftAttachment(id: id, name: name, state: .failed) }
+        let data: Data
+        switch read(url, limit: maxTextBytes) {
+        case .data(let read): data = read
+        case .tooLarge: return DraftAttachment(id: id, name: name, state: .tooLarge)
+        case .failed: return DraftAttachment(id: id, name: name, state: .failed)
+        }
         guard let attachment = text(data, name: name, id: id) else { return DraftAttachment(id: id, name: name, state: .unsupported) }
         return DraftAttachment(id: id, name: name, state: .ready(attachment))
+    }
+
+    enum Read: Equatable { case data(Data), tooLarge, failed }
+
+    /// Reads a regular file of at most `limit` bytes. It is opened once, without following a link, and checked and
+    /// read through that one descriptor, so the file can't be swapped or grow between the check and the read.
+    static func read(_ url: URL, limit: Int) -> Read {
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW)
+        guard descriptor >= 0 else { return .failed }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return .failed }
+        guard info.st_size <= Int64(limit) else { return .tooLarge }
+        guard let data = try? handle.read(upToCount: limit + 1) else { return .failed }
+        let read = data ?? Data()
+        return read.count > limit ? .tooLarge : .data(read)
     }
 
     private static func thumbnail(_ source: CGImageSource, maxPixels: Int) -> CGImage? {
@@ -94,15 +129,28 @@ nonisolated enum AttachmentImport {
 }
 
 extension ChatStore {
-    /// Adds a prepared attachment, or marks it too large if the message can't carry it.
+    /// Puts a prepared attachment in its place, then rechecks what fits.
     func place(_ attachment: DraftAttachment) {
         guard let index = attachments.firstIndex(where: { $0.id == attachment.id }) else { return }
-        var placed = attachment
-        if let ready = placed.ready {
-            let others = attachments.compactMap(\.ready).filter { $0.id != ready.id }
-            if !PromptAttachment.fit(others + [ready], text: draft) { placed.state = .tooLarge }
+        attachments[index] = attachment
+        refit()
+    }
+
+    func removeAttachment(_ id: String) {
+        attachments.removeAll { $0.id == id }
+        refit()
+    }
+
+    /// Marks each prepared attachment ready or won't-fit, in order, against the current text. Runs after every
+    /// change, so removing a photo or shortening the text lets a waiting one back in.
+    func refit() {
+        let indices = attachments.indices.filter { attachments[$0].prepared != nil }
+        let fits = PromptAttachment.fitting(indices.compactMap { attachments[$0].prepared }, text: draft)
+        for (index, fit) in zip(indices, fits) {
+            guard let prepared = attachments[index].prepared else { continue }
+            let state: DraftAttachment.State = fit ? .ready(prepared) : .wontFit(prepared)
+            if attachments[index].state != state { attachments[index].state = state }
         }
-        attachments[index] = placed
     }
 
     func addPhotos(_ items: [PhotosPickerItem]) {
@@ -150,6 +198,7 @@ extension ChatStore {
 
     /// Puts a queued message's attachments back in the composer.
     func restore(_ restored: [PromptAttachment]) {
+        defer { refit() }
         attachments += restored.map { attachment in
             var preview: Data?
             if case .image(let data, _) = attachment.content {
@@ -196,7 +245,7 @@ struct AttachmentStrip: View {
                 .accessibilityAddTraits(.isImage)
                 .accessibilityIdentifier("attachment")
                 .padding(6)
-            Button { store.attachments.removeAll { $0.id == attachment.id } } label: {
+            Button { store.removeAttachment(attachment.id) } label: {
                 Image(systemName: "xmark").font(.caption2.weight(.bold)).foregroundStyle(.black)
                     .frame(width: 20, height: 20).background(.white, in: .circle)
                     .frame(width: 44, height: 44, alignment: .topTrailing)
@@ -213,7 +262,7 @@ struct AttachmentStrip: View {
             Rectangle().fill(Color(uiColor: .tertiarySystemFill))
             if let preview = attachment.preview, let image = UIImage(data: preview) {
                 Image(uiImage: image).resizable().scaledToFill().frame(width: 60, height: 60)
-            } else if let file = attachment.ready, file.kind == .text {
+            } else if let file = attachment.prepared, file.kind == .text {
                 HStack(spacing: 6) {
                     Image(systemName: "doc.text").accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 0) {
@@ -228,7 +277,7 @@ struct AttachmentStrip: View {
             case .preparing:
                 Color.black.opacity(0.45)
                 ProgressView().tint(.white)
-            case .tooLarge, .unsupported, .failed:
+            case .wontFit, .tooLarge, .unsupported, .failed:
                 Color.black.opacity(0.5)
                 Image(systemName: "exclamationmark.circle").imageScale(.large).foregroundStyle(.red)
             case .ready:
@@ -246,13 +295,14 @@ struct AttachmentStrip: View {
         switch attachment.state {
         case .preparing: "Preparing"
         case .ready(let ready): ready.kind == .text ? "Text file" : "Photo"
-        case .tooLarge, .unsupported, .failed: "Won’t be sent"
+        case .wontFit, .tooLarge, .unsupported, .failed: "Won’t be sent"
         }
     }
 
     private func note(_ attachment: DraftAttachment) -> LocalizedStringKey {
         switch attachment.state {
-        case .tooLarge: "\(attachment.name) is too large to send with this message"
+        case .wontFit: "\(attachment.name) doesn’t fit in this message. A message carries up to 8 MB and 100 photos or files."
+        case .tooLarge: "\(attachment.name) is too large to send"
         case .unsupported: "\(attachment.name) can’t be sent. Photos and text files can."
         case .failed: "Couldn’t read \(attachment.name). Remove it to send."
         case .preparing, .ready: ""

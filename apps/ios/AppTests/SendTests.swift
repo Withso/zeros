@@ -255,6 +255,19 @@ struct SendTests {
         #expect(back.text.isEmpty && back.attachments.map(\.content) == [photo.content])
     }
 
+    @Test func editPutsNothingBackOnceAccessHasEnded() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        await transport.answer(.neverLeft)
+        let sender = sender(transport, journal: journal)
+        let photo = PromptAttachment(id: "p", name: "IMG_0412.jpg", content: .image(Data([1, 2, 3]), mimeType: "image/jpeg"))
+        try await sender.send("Look", attachments: [photo], options: SendOptions())
+        try await waitUntil { sender.queue.entries.first?.state == .waiting }
+        let id = try #require(sender.queue.entries.first?.id)
+        sender.invalidate()
+        #expect(await sender.remove(id) == nil)
+    }
+
     @Test func aMessageOverTheServersLimitIsRefusedBeforeItIsSaved() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)

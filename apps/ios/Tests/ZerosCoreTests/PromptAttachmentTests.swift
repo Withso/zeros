@@ -60,4 +60,37 @@ struct PromptAttachmentTests {
         #expect(throws: CloudPromptValidationError.tooLarge) { try CloudPendingSend(request("Look", [over])) }
         _ = try CloudPendingSend(request("Look", [fits]))
     }
+
+    @Test func aPhotoOnlyMessageHasNoEmptyTextBlock() throws {
+        let body = try json(request("", [photo]))
+        let prompt = try #require(body["prompt"] as? [[String: Any]])
+        #expect(prompt.map { $0["type"] as? String } == ["image"])
+        let saved = try JSONDecoder().decode(CloudPromptRequest.self, from: CloudPendingSend(request("", [photo])).body)
+        let recovered = PromptAttachment.recover(saved)
+        #expect(recovered.text.isEmpty && recovered.attachments.map(\.content) == [photo.content])
+    }
+
+    @Test func theTextCountsOnceForEachPlaceTheRequestCarriesIt() throws {
+        // Prompt, retryText and displayText each carry the text, so 3 MB of text can't go with even a tiny file.
+        let long = String(repeating: "a", count: 3 * 1024 * 1024)
+        #expect(!PromptAttachment.fit([notes], text: long))
+        #expect(throws: CloudPromptValidationError.tooLarge) { try CloudPendingSend(request(long, [notes])) }
+        let shorter = String(repeating: "a", count: 2 * 1024 * 1024)
+        #expect(PromptAttachment.fit([notes], text: shorter))
+        _ = try CloudPendingSend(request(shorter, [notes]))
+    }
+
+    @Test func aMessageCarriesAtMostAHundredAttachments() throws {
+        let files = (0..<101).map { PromptAttachment(id: "\($0)", name: "\($0).txt", content: .text("x")) }
+        #expect(PromptAttachment.fit(Array(files.prefix(100)), text: "Many"))
+        #expect(PromptAttachment.fitting(files, text: "Many") == Array(repeating: true, count: 100) + [false])
+        _ = try CloudPendingSend(request("Many", Array(files.prefix(100))))
+        #expect(throws: CloudPromptValidationError.tooLarge) { try CloudPendingSend(request("Many", files)) }
+    }
+
+    @Test func aSmallFileStillFitsAfterALargeOneThatDoesNot() {
+        let large = PromptAttachment(id: "l", name: "large.jpg",
+                                     content: .image(Data(count: PromptAttachment.maxRequestBytes / 4 * 3), mimeType: "image/jpeg"))
+        #expect(PromptAttachment.fitting([photo, large, notes], text: "Look") == [true, false, true])
+    }
 }
