@@ -145,14 +145,15 @@ export interface HostEnginePort {
   /**
    * The turn's one controlled edit: a tracked file in the proven managed
    * checkout of `repositoryId`, with no link on its path, written only if
-   * `authorize` (called immediately before the write) still says yes.
+   * `verify` (which may run Git) and then `authorize` (which must not, and is
+   * called immediately before the write, after every slower check) say yes.
    * `settle` records the outcome before the provider hears it. Always answers
    * the provider. `refused` means nothing was written; `uncertain` that the
    * write started and failed.
    */
   writeFixtureFile(input: {
     nativeWorkspaceId: string; repositoryId: string; providerRequestId: string;
-    authorize: () => boolean; settle?: (outcome: "written" | "refused" | "uncertain") => void;
+    verify?: () => boolean; authorize: () => boolean; settle?: (outcome: "written" | "refused" | "uncertain") => void;
   }): Promise<"written" | "refused" | "uncertain">;
   /** Answers an edit request as refused without touching any checkout: the host is stopping. */
   declineFixtureEdit(providerRequestId: string): void;
@@ -651,8 +652,8 @@ export class HostAdapter {
     const target: RemoteResolvedTarget = {
       kind: "workspace", repositoryId: turn.repositoryId, nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
     };
-    const allowed = () => turn.editAtStart && this.turns.get(turn.turnId) === turn && this.turnBindingCurrent(turn) &&
-      this.recheck(owner, "edit", target, turn.workspaceId).ok;
+    const current = () => turn.editAtStart && this.turns.get(turn.turnId) === turn && this.turnBindingCurrent(turn);
+    const allowed = () => current() && this.recheck(owner, "edit", target, turn.workspaceId).ok;
     let claimed = false;
     try {
       claimed = allowed() && this.deps.fixtureEdits?.claim({
@@ -667,7 +668,9 @@ export class HostAdapter {
     // ever retries.
     await this.deps.port.writeFixtureFile({
       nativeWorkspaceId: turn.nativeWorkspaceId, repositoryId: turn.repositoryId, providerRequestId: event.providerRequestId,
-      authorize: () => claimed && allowed(),
+      verify: () => claimed && allowed(),
+      // Repository approval can run Git for seconds; this runs none.
+      authorize: () => claimed && current() && this.finalCheck(owner, "edit", target, turn.workspaceId).ok,
       settle: outcome => {
         if (claimed) this.deps.fixtureEdits?.settle(turn.operationId, outcome);
       },
@@ -1015,7 +1018,11 @@ export class HostAdapter {
         workspaceId: binding.workspaceId, bindingGeneration: binding.generation, chatId,
         ...(before === undefined ? {} : { before }), ...(limit === undefined ? {} : { limit }),
       });
-      return { ok: true, result: { chatId, ...window, ...this.unrecordedOf(binding.workspaceId, binding.generation, chatId) } };
+      const unrecorded = this.unrecordedOf(binding.workspaceId, binding.generation, chatId);
+      // The read can take long enough for the grant to lapse: access is checked again before delivery.
+      const delivering = this.finalCheck(session, "read", target, binding.workspaceId);
+      if (!delivering.ok) return refuse(delivering.reason);
+      return { ok: true, result: { chatId, ...window, ...unrecorded } };
     }
     const chats = await this.deps.port.listChats(binding.nativeWorkspaceId);
     const after = this.recheck(session, "read", target, binding.workspaceId);
@@ -1040,6 +1047,15 @@ export class HostAdapter {
     if (!approved(target.repositoryId)) return { ok: false, reason: "repository-unavailable" };
     // Approval can run Git for seconds: the grant, and with it its expiry, is read again last.
     return authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
+  }
+
+  /**
+   * Grant and binding as they stand now, without repository approval, so it
+   * runs no Git: the last check before a change or a delivery, after a
+   * `recheck` that verified the repository. The clock is read last.
+   */
+  private finalCheck(session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null): Allowed {
+    return this.recheck(session, capability, target, workspaceId, () => true);
   }
 
   /** Repository approval remembered for one synchronous pass over many rows. */
@@ -1136,6 +1152,18 @@ export class HostAdapter {
         } catch {
           throw new HostFailure("host-operation-failed");
         }
+      }
+      // Recording the turn can outlast the grant: both capabilities are checked
+      // again, without Git, before the provider starts.
+      const starting = this.finalCheck(session, capability, target, workspaceId);
+      const reading = starting.ok ? this.finalCheck(session, "read", target, workspaceId) : starting;
+      if (!reading.ok) {
+        try {
+          this.deps.transcript?.closeTurn(turnId);
+        } catch {
+          // Left open, a restart records a gap: incomplete is never shown as whole.
+        }
+        throw new AccessChanged(reading.reason);
       }
       const editAtStart = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, "edit", this.now()).ok;
       // Recorded before the provider starts: a provider may raise its first

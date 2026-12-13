@@ -136,11 +136,15 @@ export class RealHostEnginePort implements HostEnginePort {
     }
   }
 
-  /** The synchronous half of the proof, without Git: row, repository and the folder's identity. */
+  /** The synchronous half of the proof: row, fully verified repository (which can run Git) and the folder's identity. */
   private checkoutShape(nativeWorkspaceId: string, repositoryId: string): CheckoutProof | null {
+    return this.shapeUnder(nativeWorkspaceId, repositoryId, this.repositories.root(repositoryId));
+  }
+
+  /** Row, recorded repository root and the folder's identity, read without running Git. */
+  private shapeUnder(nativeWorkspaceId: string, repositoryId: string, root: string | null): CheckoutProof | null {
     const ws = getWorkspaceById(nativeWorkspaceId);
     if (!ws) return null;
-    const root = this.repositories.root(repositoryId);
     if (!root || !hostWorkspacesRoot() || ws.repoRoot !== root) return null;
     if (ws.agentId !== FIXTURE_AGENT || (ws.placement ?? "local") !== "local" || (ws.organizationId ?? null) !== null)
       return null;
@@ -152,9 +156,9 @@ export class RealHostEnginePort implements HostEnginePort {
     const identity = directoryIdentity(ws.path);
     if (!identity) return null;
     if (realpathSync(ws.path) !== path.resolve(ws.path)) return null;
-    const git = managedGitIdentity(ws.path);
-    if (!git) return null;
-    return { nativeWorkspaceId, repositoryId, path: ws.path, ...identity, git };
+    const managed = managedGitIdentity(ws.path);
+    if (!managed) return null;
+    return { nativeWorkspaceId, repositoryId, path: ws.path, ...identity, git: managed.identity, admin: managed.admin };
   }
 
   /**
@@ -164,8 +168,20 @@ export class RealHostEnginePort implements HostEnginePort {
    */
   private stillOwned(proof: CheckoutProof): boolean {
     try {
-      const again = this.checkoutShape(proof.nativeWorkspaceId, proof.repositoryId);
-      return again !== null && again.path === proof.path && again.dev === proof.dev && again.ino === proof.ino && again.git === proof.git;
+      return sameCheckout(proof, this.checkoutShape(proof.nativeWorkspaceId, proof.repositoryId));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * `stillOwned` without running Git: the repository is checked against its
+   * recorded folder and Git directory identity instead of being verified
+   * again. Only for the final check, after every slower verification.
+   */
+  private stillInPlace(proof: CheckoutProof): boolean {
+    try {
+      return sameCheckout(proof, this.shapeUnder(proof.nativeWorkspaceId, proof.repositoryId, this.repositories.recordedRoot(proof.repositoryId)));
     } catch {
       return false;
     }
@@ -294,7 +310,7 @@ export class RealHostEnginePort implements HostEnginePort {
    */
   async writeFixtureFile(input: {
     nativeWorkspaceId: string; repositoryId: string; providerRequestId: string;
-    authorize: () => boolean; settle?: (outcome: HostFixtureWriteOutcome) => void;
+    verify?: () => boolean; authorize: () => boolean; settle?: (outcome: HostFixtureWriteOutcome) => void;
   }): Promise<HostFixtureWriteOutcome> {
     const edit = this.edits.get(input.providerRequestId);
     if (!edit) return "refused";
@@ -302,7 +318,7 @@ export class RealHostEnginePort implements HostEnginePort {
     let outcome: HostFixtureWriteOutcome = "refused";
     try {
       if ((await this.chatWorkspace(edit.chatId)) === input.nativeWorkspaceId)
-        outcome = await this.containedWrite(input.nativeWorkspaceId, input.repositoryId, edit.path, edit.content, input.authorize);
+        outcome = await this.containedWrite(input.nativeWorkspaceId, input.repositoryId, edit.path, edit.content, input.verify ?? (() => true), input.authorize);
     } catch {
       outcome = "uncertain";
     }
@@ -332,25 +348,28 @@ export class RealHostEnginePort implements HostEnginePort {
   }
 
   /**
-   * Writes one tracked file inside the workspace's proven checkout. The
-   * checkout's ownership is proven first and proven again (without awaiting)
-   * after Git answers. The file is opened without following a link and
-   * without blocking, and proven to be the regular, singly linked file at the
-   * contained path. Then the slow verification runs (`authorize`, which may
-   * verify the repository with Git), and only after it the inexpensive final
-   * checks, immediately before the bytes go to that same descriptor: the
-   * checkout's folder and managed Git identity, the path, and the
-   * descriptor's identity and link count. Anything unproven writes nothing
-   * (`refused`); a failure once the file was truncated may have changed it
-   * (`uncertain`).
+   * Writes one tracked file inside the workspace's proven checkout. Every
+   * slow step comes first, any of which may run Git: the checkout's ownership
+   * proof, the tracked-file check, the caller's `verify` and the checkout's
+   * full proof again. Then, with nothing awaited and no Git run before the
+   * bytes go to the descriptor: the checkout's folder and managed Git identity
+   * against the recorded repository, the worktree's index (the record of what
+   * is tracked) unchanged since before the tracked-file check, the path and
+   * the descriptor's identity and link count, and last the caller's
+   * `authorize`, which reads the grant and the clock. Anything unproven
+   * writes nothing (`refused`); a failure once the file was truncated may
+   * have changed it (`uncertain`).
    */
   private async containedWrite(
-    nativeWorkspaceId: string, repositoryId: string, relative: string, content: string, authorize: () => boolean,
+    nativeWorkspaceId: string, repositoryId: string, relative: string, content: string,
+    verify: () => boolean, authorize: () => boolean,
   ): Promise<HostFixtureWriteOutcome> {
     if (!containedRelativePath(relative)) return "refused";
     const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
     if (!proof) return "refused";
     const root = proof.path;
+    const index = worktreeIndexIdentity(proof);
+    if (!index) return "refused";
     try {
       const { stdout } = await runGitRead(root, ["-c", "core.quotePath=false", "ls-files", "-z", "--error-unmatch", "--", `:(literal)${relative}`]);
       if (stdout !== `${relative}\0`) return "refused";
@@ -367,10 +386,10 @@ export class RealHostEnginePort implements HostEnginePort {
     }
     try {
       if (!this.openedAt(fd, full)) return "refused";
-      // The slow verification first: it may run Git, and anything can move meanwhile.
+      if (!verify() || !this.stillOwned(proof)) return "refused";
+      // The final checks: none runs Git, and the grant and clock are read last.
+      if (!this.stillInPlace(proof) || worktreeIndexIdentity(proof) !== index || !this.openedAt(fd, full)) return "refused";
       if (!authorize()) return "refused";
-      // Then the inexpensive final checks, with nothing awaited between them and the write.
-      if (!this.stillOwned(proof) || !this.openedAt(fd, full)) return "refused";
       const bytes = Buffer.from(content, "utf8");
       try {
         this.beforeWrite?.(fd);
@@ -390,7 +409,27 @@ export class RealHostEnginePort implements HostEnginePort {
 /** `uncertain`: the write started and failed, so the file may have changed. */
 export type HostFixtureWriteOutcome = "written" | "refused" | "uncertain";
 
-type CheckoutProof = { nativeWorkspaceId: string; repositoryId: string; path: string; dev: number; ino: number; git: string };
+type CheckoutProof = { nativeWorkspaceId: string; repositoryId: string; path: string; dev: number; ino: number; git: string; admin: string };
+
+function sameCheckout(proof: CheckoutProof, again: CheckoutProof | null): boolean {
+  return again !== null && again.path === proof.path && again.dev === proof.dev && again.ino === proof.ino && again.git === proof.git;
+}
+
+/**
+ * The worktree's index file, by identity, size and change times. Git decides
+ * what is tracked from the index and replaces the file whenever it changes
+ * (writes a lock file, then renames it over), so an unchanged identity means
+ * an unchanged tracked set. Read without running Git.
+ */
+function worktreeIndexIdentity(proof: CheckoutProof): string | null {
+  try {
+    const stat = lstatSync(path.join(proof.admin, "index"), { bigint: true });
+    if (!stat.isFile()) return null;
+    return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+  } catch {
+    return null;
+  }
+}
 
 const GIT_LINK_MAX_BYTES = 4096;
 
@@ -425,7 +464,7 @@ function smallFile(file: string): { dev: number; ino: number; text: string } | n
  * Any change to which repository or worktree registration owns the folder
  * changes it, even while the folder itself stays in place.
  */
-function managedGitIdentity(checkout: string): string | null {
+function managedGitIdentity(checkout: string): { identity: string; admin: string } | null {
   const link = smallFile(path.join(checkout, ".git"));
   const named = link?.text.match(/^gitdir: (.+)\n?$/);
   if (!link || !named) return null;
@@ -434,7 +473,7 @@ function managedGitIdentity(checkout: string): string | null {
   if (!directory) return null;
   const parts = [smallFile(path.join(admin, "HEAD")), smallFile(path.join(admin, "commondir")), smallFile(path.join(admin, "gitdir"))];
   if (parts.some(part => part === null)) return null;
-  return JSON.stringify([link, admin, directory, ...parts]);
+  return { identity: JSON.stringify([link, admin, directory, ...parts]), admin };
 }
 
 /** A directory's identity, read from a descriptor opened without following a link. */

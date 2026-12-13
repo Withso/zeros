@@ -81,6 +81,23 @@ export class HostRepositories {
     return current.root;
   }
 
+  /**
+   * The recorded folder, while the id is unretired and the folder and its Git
+   * directory are still the ones recorded, checked without running Git. For
+   * the final check before a write; `root` is the full verification.
+   */
+  recordedRoot(repositoryId: string): string | null {
+    const row = this.row(repositoryId);
+    if (!row || row.retired_at !== null) return null;
+    try {
+      if (realpathSync(row.root) !== row.root || realpathSync(path.join(row.root, ".git")) !== row.git_dir) return null;
+      const identity = statSync(row.git_dir, { bigint: true });
+      return identity.dev.toString() === row.git_dev && identity.ino.toString() === row.git_ino ? row.root : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Whether the id is approved, unretired and still names its recorded checkout. */
   isActive(repositoryId: string): boolean {
     try {

@@ -664,23 +664,100 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
         return () => expect(readmes(b.checkout)).toEqual({ [b.checkout]: "changed in place\n" });
       }],
     ];
-    for (const [name, change] of changes) it(`checks again after authorization, which may run Git, and writes nothing when ${name}`, async () => {
+    for (const [name, change] of changes) it(`checks again after verification, which may run Git, and writes nothing when ${name}`, async () => {
       const b = await bound();
       let unchanged: (() => void) | undefined;
       const providerRequestId = await b.editRequest();
       const outcome = await b.port.writeFixtureFile({
         nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId,
-        // Authorization is the slow step: it verifies the repository with Git.
-        authorize: () => {
+        // Verification is the slow step: it verifies the repository with Git.
+        verify: () => {
           unchanged = change(b);
           return true;
         },
+        authorize: () => true,
       });
       expect(unchanged).toBeDefined();
       expect(outcome).toBe("refused");
       unchanged!();
     });
   }
+
+  it("runs no Git once the final authorization starts, so a grant that lapses during the last repository verification writes nothing", async () => {
+    const b = await bound();
+    const clock = { now: 1_000 };
+    const expiresAt = 2_000;
+    const order: string[] = [];
+    const repositories = b.w.repositories as unknown as { root: (id: string) => string | null };
+    const root = repositories.root.bind(b.w.repositories);
+    let verifying = false;
+    repositories.root = id => {
+      order.push("repository verification");
+      // The last full verification (Git) takes long enough for the grant to expire.
+      if (verifying) clock.now = expiresAt;
+      return root(id);
+    };
+    const providerRequestId = await b.editRequest();
+    const outcome = await b.port.writeFixtureFile({
+      nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId,
+      verify: () => {
+        order.push("verify");
+        verifying = true;
+        return true;
+      },
+      authorize: () => {
+        order.push("authorize");
+        return clock.now < expiresAt;
+      },
+    });
+    expect(outcome).toBe("refused");
+    expect(readmes(b.checkout)).toEqual({ [b.checkout]: "changed in place\n" });
+    expect(order.at(-1)).toBe("authorize");
+    expect(order.slice(order.indexOf("verify"))).toContain("repository verification");
+    // Granted throughout: the same sequence writes.
+    verifying = false;
+    clock.now = 1_000;
+    order.length = 0;
+    const next = await b.editRequest();
+    expect(await b.port.writeFixtureFile({
+      nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId: next,
+      verify: () => true, authorize: () => { order.push("authorize"); return clock.now < expiresAt; },
+    })).toBe("written");
+    expect(order.at(-1)).toBe("authorize");
+  });
+
+  it("refuses the edit when the file stops being tracked during authorization while its folder, branch and descriptor stay", async () => {
+    const b = await bound();
+    const branch = git(b.checkout, "rev-parse", "--abbrev-ref", "HEAD");
+    const providerRequestId = await b.editRequest();
+    const outcome = await b.port.writeFixtureFile({
+      nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId,
+      verify: () => {
+        git(b.checkout, "rm", "--cached", "-q", "README.md");
+        return true;
+      },
+      authorize: () => true,
+    });
+    expect(outcome).toBe("refused");
+    expect(readmes(b.checkout)).toEqual({ [b.checkout]: "changed in place\n" });
+    expect(git(b.checkout, "ls-files", "--", "README.md")).toBe("");
+    expect(git(b.checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe(branch);
+  });
+
+  it("delivers no diff when the checkout switches branch while the diff is collected", async () => {
+    const b = await bound();
+    const port = b.port as unknown as { readDiff: (...args: unknown[]) => Promise<unknown> };
+    const readDiff = port.readDiff.bind(b.port);
+    port.readDiff = async (...args) => {
+      const read = await readDiff(...args);
+      git(b.checkout, "switch", "-q", "-c", "elsewhere");
+      return read;
+    };
+    expect(await b.port.diff(b.native, "a", LIMITS)).toBeNull();
+    port.readDiff = readDiff;
+    git(b.checkout, "switch", "-q", "-");
+    expect(await b.port.diff(b.native, "a", LIMITS)).not.toBeNull();
+  });
 
   it("delivers no diff and makes no edit when Git's ownership of the checkout changes while the folder stays", async () => {
     const b = await bound();

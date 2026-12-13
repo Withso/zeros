@@ -80,11 +80,16 @@ class FakePort implements HostEnginePort {
   }
   async writeFixtureFile(input: {
     nativeWorkspaceId: string; repositoryId: string; providerRequestId: string;
-    authorize: () => boolean; settle?: (outcome: "written" | "refused" | "uncertain") => void;
+    verify?: () => boolean; authorize: () => boolean; settle?: (outcome: "written" | "refused" | "uncertain") => void;
   }) {
     await this.step("writeFixtureFile");
     await this.beforeAuthorize();
-    const outcome = this.workspaces.has(input.nativeWorkspaceId) && input.authorize() ? this.writeOutcome : "refused" as const;
+    const verified = this.workspaces.has(input.nativeWorkspaceId) && (input.verify?.() ?? true);
+    // The final check must run no repository verification (in the real port, Git).
+    const approvals = this.approvals;
+    const authorized = verified && input.authorize();
+    this.approvalsInAuthorize += this.approvals - approvals;
+    const outcome = authorized ? this.writeOutcome : "refused" as const;
     this.writes.push({ providerRequestId: input.providerRequestId, outcome });
     input.settle?.(outcome);
     this.provider.completeEdit(input.providerRequestId, outcome);
@@ -123,7 +128,13 @@ class FakePort implements HostEnginePort {
     if (!found) return "absent" as const;
     return found.repositoryId === reservation.repositoryId && !this.foreign.has(native) ? "complete" as const : "unverified" as const;
   }
+  /** Repository verifications so far, those made inside an edit's final check, and a hook each one runs. */
+  approvals = 0;
+  approvalsInAuthorize = 0;
+  onApproval: () => void = () => undefined;
   repositoryApproved(repositoryId: string) {
+    this.approvals += 1;
+    this.onApproval();
     return !this.retired.has(repositoryId);
   }
   /** A getWorkspace for the named native workspace waits for the promise. */
@@ -1117,6 +1128,89 @@ describe("host adapter step 2.2b proof operations", () => {
     const turnId = ((await host.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
     return { workspaceId, chatId, prompt, turnId };
   }
+
+  it("makes the edit's last check without repository verification, so a grant that expires during that verification writes nothing", async () => {
+    const expiresAt = NOW + 60_000;
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }, { expiresAt }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const turn = await editTurn(host);
+    // Verifying the repository (Git, in the real port) takes long enough for the grant to lapse.
+    host.port.beforeAuthorize = () => {
+      host.port.onApproval = () => {
+        clock.now = expiresAt;
+      };
+    };
+    await allow(host, turn.turnId, turn.workspaceId);
+    expect(host.port.approvals).toBeGreaterThan(0);
+    expect(host.port.approvalsInAuthorize).toBe(0);
+    expect(host.port.writes.map(write => write.outcome)).toEqual(["refused"]);
+    expect(host.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "refused" });
+
+    // With the grant current throughout, the same edit is written, and its final check still verifies no repository.
+    const current = setup({ [ME]: grantFor(ME, { web: EDITOR }, { expiresAt }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    clock.now = NOW;
+    const again = await editTurn(current);
+    await allow(current, again.turnId, again.workspaceId);
+    expect(current.port.writes.map(write => write.outcome)).toEqual(["written"]);
+    expect(current.port.approvalsInAuthorize).toBe(0);
+  });
+
+  it("checks Run agent and Read again after recording the turn, and starts no provider when the grant lapsed meanwhile", async () => {
+    const expiresAt = NOW + 60_000;
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }, { expiresAt }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const openTurn = host.transcript.openTurn.bind(host.transcript);
+    const opened: string[] = [];
+    host.transcript.openTurn = input => {
+      opened.push(input.turnId);
+      openTurn(input);
+      // The durable write is slow enough for the grant to expire.
+      clock.now = expiresAt;
+    };
+    host.port.calls = [];
+    const { input, params } = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    expect(await host.adapter.operate(me, input, params)).toEqual({ ok: false, reason: "expired" });
+    expect(opened).toHaveLength(1);
+    expect(host.port.calls).not.toContain("startTurn");
+    expect(host.port.provider.invocations).toBe(0);
+    // Nothing ran, so the recorded turn is closed whole: no gap after a restart.
+    expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript_turns").get()).toEqual({ n: 0 });
+    expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript").get()).toEqual({ n: 0 });
+
+    // Read removed by the same write: refused too.
+    clock.now = NOW;
+    const reading = setup({ [ME]: grantFor(ME, { web: ALL }) });
+    const ws2 = await createWorkspace(reading);
+    const chat2 = await createChat(reading, ws2);
+    const open2 = reading.transcript.openTurn.bind(reading.transcript);
+    reading.transcript.openTurn = turnInput => {
+      open2(turnInput);
+      reading.grants[ME] = grantFor(ME, { web: ["create-workspace", "run-agent"] });
+    };
+    const second = request("AGENT_PROMPT", ws(ws2), { chatId: chat2, prompt: "go" });
+    expect(await reading.adapter.operate(me, second.input, second.params)).toEqual({ ok: false, reason: "capability-not-granted" });
+    expect(reading.port.provider.invocations).toBe(0);
+  });
+
+  it("checks Read again after reading the transcript window and delivers nothing when the grant lapsed during the read", async () => {
+    const expiresAt = NOW + 60_000;
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }, { expiresAt }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const turnId = await startTurn(host, workspaceId, chatId);
+    await allow(host, turnId, workspaceId);
+    const read = () => host.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId } });
+    expect(await read()).toMatchObject({ ok: true });
+    const window = host.transcript.window.bind(host.transcript);
+    let reads = 0;
+    host.transcript.window = input => {
+      reads += 1;
+      clock.now = expiresAt;
+      return window(input);
+    };
+    expect(await read()).toEqual({ ok: false, reason: "expired" });
+    expect(reads).toBe(1);
+  });
 
   it("records an edit whose write started and failed as uncertain, before the provider reports it, and never retries it", async () => {
     const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
