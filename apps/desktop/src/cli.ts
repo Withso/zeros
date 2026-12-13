@@ -163,6 +163,7 @@ function showHelp() {
     status        Check if the engine is running
     design        Validate, capture or preview an authored Design frame
     local         Coordinate agents in Zeros Local workspaces
+    host          Serve this Mac to remote controllers (start, status, grants)
     computer      Use Mac apps from an agent chat (open, shot, click, type)
     browser       Drive the chat's Zeros browser (open, read, click, type)
 
@@ -218,6 +219,13 @@ if (command === "serve") {
     runLocalCli(args.slice(1)),
   ).then((code) => { process.exitCode = code; }).catch(() => {
     console.error("Local CLI could not start. Reopen this chat in the current Zeros app.");
+    process.exitCode = 1;
+  });
+} else if (command === "host") {
+  void import("./engine/host/cli").then(({ runHostCli }) =>
+    runHostCli(args.slice(1)),
+  ).then((code) => { process.exitCode = code; }).catch(() => {
+    console.error("zeros host could not start.");
     process.exitCode = 1;
   });
 } else if (command === "computer" || command === "browser") {

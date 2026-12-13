@@ -137,35 +137,55 @@ export interface ControllerSocketLocation {
 }
 
 /**
- * The owner-only directory for the controller socket, inside the profile's
- * runtime directory. A directory that is a link, belongs to someone else or
- * is open to anyone else is refused, never repaired. A leftover socket is
- * removed: the profile lock already guarantees no other host serves it.
+ * An owner-only directory for one of the host's private sockets, inside the
+ * profile's runtime directory. A directory that is a link, belongs to someone
+ * else or is open to anyone else is refused, never repaired. A leftover socket
+ * is removed: the profile lock already guarantees no other host serves it.
  */
-export function prepareControllerSocket(runtimeDir: string): ControllerSocketLocation {
+export function preparePrivateSocket(runtimeDir: string, subdir: string, file: string, label: string): ControllerSocketLocation {
   const runtime = lstatOrNull(runtimeDir);
   if (!runtime || runtime.isSymbolicLink() || !runtime.isDirectory())
     throw new RemoteHostSocketError("The host profile's runtime directory is missing or is not a real directory.");
   if (!ownedByUs(runtime)) throw new RemoteHostSocketError("The host profile's runtime directory belongs to another user.");
   if ((runtime.mode & 0o022) !== 0) throw new RemoteHostSocketError("The host profile's runtime directory is writable by other users.");
 
-  const dir = path.join(runtimeDir, "remote");
+  const dir = path.join(runtimeDir, subdir);
   if (!lstatOrNull(dir)) mkdirSync(dir, { mode: 0o700 });
   const stat = lstatSync(dir);
-  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new RemoteHostSocketError("The controller socket directory is a link or not a directory.");
-  if (!ownedByUs(stat)) throw new RemoteHostSocketError("The controller socket directory belongs to another user.");
-  if ((stat.mode & 0o777) !== 0o700) throw new RemoteHostSocketError("The controller socket directory must be private to its owner (0700).");
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new RemoteHostSocketError(`The ${label} directory is a link or not a directory.`);
+  if (!ownedByUs(stat)) throw new RemoteHostSocketError(`The ${label} directory belongs to another user.`);
+  if ((stat.mode & 0o777) !== 0o700) throw new RemoteHostSocketError(`The ${label} directory must be private to its owner (0700).`);
 
-  const socketPath = path.join(dir, "controller.sock");
+  const socketPath = path.join(dir, file);
   if (Buffer.byteLength(socketPath) > MAX_SOCKET_PATH_BYTES)
     throw new RemoteHostSocketError("The host profile's path is too long for a Unix socket; use a shorter profile directory.");
   const existing = lstatOrNull(socketPath);
   if (existing) {
     if (!existing.isSocket() || !ownedByUs(existing))
-      throw new RemoteHostSocketError("Something other than this host's socket is in the controller socket directory.");
+      throw new RemoteHostSocketError(`Something other than this host's socket is in the ${label} directory.`);
     unlinkSync(socketPath);
   }
   return { dir, socketPath, dirIdentity: { dev: stat.dev, ino: stat.ino } };
+}
+
+export function prepareControllerSocket(runtimeDir: string): ControllerSocketLocation {
+  return preparePrivateSocket(runtimeDir, "remote", "controller.sock", "controller socket");
+}
+
+/** After listen: the directory is the one checked, and the socket is ours and owner-only. */
+export function assertPrivateSocket(location: ControllerSocketLocation, label: string): void {
+  chmodSync(location.socketPath, 0o600);
+  const dir = lstatSync(location.dir);
+  const socket = lstatSync(location.socketPath);
+  if (dir.isSymbolicLink() || dir.dev !== location.dirIdentity.dev || dir.ino !== location.dirIdentity.ino ||
+    !socket.isSocket() || !ownedByUs(socket) || (socket.mode & 0o777) !== 0o600)
+    throw new RemoteHostSocketError(`The ${label} directory changed while the host was starting.`);
+}
+
+/** Removes a socket this process listened on, and nothing else. */
+export function removePrivateSocket(socketPath: string): void {
+  const left = lstatOrNull(socketPath);
+  if (left?.isSocket() && ownedByUs(left)) unlinkSync(socketPath);
 }
 
 // ── Transport ───────────────────────────────────────────
@@ -249,12 +269,7 @@ export class RemoteHostTransport {
       });
     });
     try {
-      chmodSync(location.socketPath, 0o600);
-      const dir = lstatSync(location.dir);
-      const socket = lstatSync(location.socketPath);
-      if (dir.isSymbolicLink() || dir.dev !== location.dirIdentity.dev || dir.ino !== location.dirIdentity.ino ||
-        !socket.isSocket() || !ownedByUs(socket) || (socket.mode & 0o777) !== 0o600)
-        throw new RemoteHostSocketError("The controller socket directory changed while the host was starting.");
+      assertPrivateSocket(location, "controller socket");
     } catch (error) {
       await new Promise<void>(resolve => server.close(() => resolve()));
       throw error;
@@ -285,10 +300,7 @@ export class RemoteHostTransport {
     this.location = null;
     try {
       if (server) await new Promise<void>(resolve => server.close(() => resolve()));
-      if (location) {
-        const left = lstatOrNull(location.socketPath);
-        if (left?.isSocket() && ownedByUs(left)) unlinkSync(location.socketPath);
-      }
+      if (location) removePrivateSocket(location.socketPath);
     } finally {
       await this.drained();
     }

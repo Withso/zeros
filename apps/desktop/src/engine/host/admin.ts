@@ -3,10 +3,10 @@ import type { HostControllers, IssuedController } from "./controllers";
 import type { HostRepositories } from "./repositories";
 
 /**
- * The host administrator's channel: grants, controller credentials and
- * repository approval. It is an in-process API of the host and has no
- * network or socket form; the controller socket carries no frame that reaches
- * it. The `zeros host` CLI drives it from the host's own process.
+ * The host administrator's API: grants, controller credentials and repository
+ * approval. The controller socket carries no frame that reaches it. Other
+ * processes of the same user reach only status, grant listing and revocation,
+ * through the owner-only admin channel (admin-channel.ts).
  */
 export interface HostAdmin {
   issueController(input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }): IssuedController;
