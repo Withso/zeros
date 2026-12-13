@@ -15,7 +15,6 @@
 import {
   memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -44,24 +43,21 @@ import {
 } from "../shared/ui/primitives/dropdown-menu";
 import { IconButton } from "../shared/ui/primitives/icon-button";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
-import { isEditableHotkeyTarget } from "./editable-target";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
 import { SidebarPlacementIcon, sidebarRowStatus, sidebarStatusDot } from "./sidebar-workspace-row-meta";
+import { useShellTabHotkeys } from "./shell-tab-hotkeys";
 import type { ShellTab } from "./shell-tabs-model";
 import {
-  closeActiveShellTab,
   closeShellTabById,
   moveShellTabTo,
   openNewShellTab,
-  showAdjacentShellTab,
   showShellTab,
   useShellTabs,
   useShellTabsWorkspaces,
 } from "./shell-tabs-store";
 import { sidebarChatIdsByWorkspace } from "./use-sidebar-workspace-signals";
 import { workspaceLabel } from "./workspace-tabs";
-import { workbenchTerminalTarget } from "./terminal/terminal-hotkeys";
 
 const TAB_MAX_PX = 184;
 const TAB_MIN_PX = 120;
@@ -84,35 +80,6 @@ const PAGE_TABS: Record<"dashboard" | "customize" | "create" | "settings", { lab
   create: { label: "New tab", icon: Plus },
   settings: { label: "Settings", icon: Settings },
 };
-
-function useShellTabHotkeys(): void {
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return;
-      // ⌃Tab / ⌃⇧Tab cycle tabs, as in a browser.
-      if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
-        if (showAdjacentShellTab(event.shiftKey ? -1 : 1)) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
-        return;
-      }
-      // ⌘W closes the tab; ⇧⌘W (the menu bar) closes the window. In a workbench
-      // terminal, the terminal panel closes that terminal instead.
-      if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyW") {
-        if (target && isEditableHotkeyTarget(target) && target.closest("[data-zeros-native-overlay]")) return;
-        if (workbenchTerminalTarget(target)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        closeActiveShellTab();
-      }
-    };
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
-  }, []);
-}
 
 /** ⌘1–⌘8 open tabs 1–8 and ⌘9 the last, whichever slot a tab shows in. */
 function shellTabNumber(index: number, count: number): number | null {
