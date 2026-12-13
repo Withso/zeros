@@ -12,7 +12,9 @@ import { cloudPrCheckAnnotations, cloudPrDiscover, cloudPrReviewDiff, cloudPrSta
 
 import { setCommand } from "../router";
 import { editHistory } from "./edit-history";
-import { remoteHostsAnswer, remoteHostsConnect, remoteHostsFeature, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsRead } from "./remote-hosts";
+import {
+  remoteHostsAnswer, remoteHostsConnect, remoteHostsFeature, remoteHostsForget, remoteHostsList, remoteHostsOperate, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairRecover, remoteHostsPairings, remoteHostsPending, remoteHostsRead, remoteHostsSshIdentity, remoteHostsSshScan,
+} from "./remote-hosts";
 import { cursorSubscription } from "./cursor-subscription";
 import { providerSubscription } from "./provider-subscription";
 import { openCodeProviderKeys } from "./opencode-provider-keys";
@@ -257,6 +259,15 @@ export function registerAllCommands(): void {
   setCommand("remote_hosts_read", remoteHostsRead);
   setCommand("remote_hosts_answer", remoteHostsAnswer);
   setCommand("remote_hosts_pending", remoteHostsPending);
+  setCommand("remote_hosts_ssh_identity", remoteHostsSshIdentity);
+  setCommand("remote_hosts_ssh_scan", remoteHostsSshScan);
+  setCommand("remote_hosts_pair", remoteHostsPair);
+  setCommand("remote_hosts_pair_answer", remoteHostsPairAnswer);
+  setCommand("remote_hosts_pair_cancel", remoteHostsPairCancel);
+  setCommand("remote_hosts_pairings", remoteHostsPairings);
+  setCommand("remote_hosts_pair_recover", remoteHostsPairRecover);
+  setCommand("remote_hosts_pair_abandon", remoteHostsPairAbandon);
+  setCommand("remote_hosts_forget", remoteHostsForget);
   setCommand("process_relaunch", processRelaunch);
   setCommand("system_idle_time", systemIdleTime);
 
