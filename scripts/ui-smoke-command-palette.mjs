@@ -198,13 +198,21 @@ export async function runCommandPaletteSmoke({ page, check }) {
   await expect(
     shortcuts.getByText("Open command palette", { exact: true }),
   ).toBeVisible();
+  // A chord pressed in the shortcuts search box is recorded, not run.
   await page.keyboard.press("Meta+k");
+  await expect(shortcuts.getByRole("combobox")).toHaveValue("⌘K");
+  await expect(shortcuts.locator('[data-slot="command-item"]')).toHaveText([
+    /Open command palette/,
+  ]);
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await expect(shortcuts).toHaveCount(0);
+  await page.keyboard.press("Meta+k");
   await expect(input).toBeFocused();
   await page.keyboard.press("Meta+k");
   await expect(dialog).toHaveCount(0);
   check(
-    "no-match Enter is inert; shortcut and command palettes are mutually exclusive and toggle from search",
+    "no-match Enter is inert; ⌘K in shortcuts search filters to it; the command palette toggles from search",
     true,
   );
 
