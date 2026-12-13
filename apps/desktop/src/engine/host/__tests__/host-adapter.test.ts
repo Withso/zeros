@@ -50,6 +50,8 @@ class FakePort implements HostEnginePort {
   hold: Partial<Record<string, Promise<unknown>>> = {};
   /** A call named here throws a host-path error instead of answering. */
   explode = new Set<string>();
+  /** Runs where the real port awaits its ownership lookup, before the last check. */
+  beforeStart?: () => unknown;
   provider: FixtureProvider;
   /** Prompts the provider raised, and those raised by a start that then failed. */
   raised = 0;
@@ -165,13 +167,16 @@ class FakePort implements HostEnginePort {
     this.chats.set(chat.chatId, row);
     return { status: "saved" as const, chat: { ...row, folder: `/Users/me/${native}` } as never };
   }
-  async startTurn(input: { chatId: string; turnId: string; prompt: string }) {
+  async startTurn(input: { chatId: string; turnId: string; prompt: string; authorize: () => boolean }) {
     this.calls.push("startTurn");
+    await this.beforeStart?.();
+    if (!input.authorize()) return false;
     const before = this.raised;
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });
     if (this.explode.has("startTurn")) this.raisedDuringFailedStart += this.raised - before;
     if (this.explode.has("startTurn")) throw new Error("/Users/me/zeros: provider exited");
     await this.hold.startTurn;
+    return true;
   }
   async cancelTurn(input: { chatId: string; turnId: string }) {
     await this.step("cancelTurn");
@@ -1190,6 +1195,19 @@ describe("host adapter step 2.2b proof operations", () => {
     const second = request("AGENT_PROMPT", ws(ws2), { chatId: chat2, prompt: "go" });
     expect(await reading.adapter.operate(me, second.input, second.params)).toEqual({ ok: false, reason: "capability-not-granted" });
     expect(reading.port.provider.invocations).toBe(0);
+  });
+
+  it("checks Run agent and Read last inside the port's start, after its ownership lookup, and starts nothing when the grant lapsed there", async () => {
+    const expiresAt = NOW + 60_000;
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }, { expiresAt }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    host.port.beforeStart = () => { clock.now = expiresAt; };
+    const { input, params } = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    expect(await host.adapter.operate(me, input, params)).toEqual({ ok: false, reason: "expired" });
+    expect(host.port.provider.invocations).toBe(0);
+    expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript_turns").get()).toEqual({ n: 0 });
+    expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript").get()).toEqual({ n: 0 });
   });
 
   it("checks Read again after reading the transcript window and delivers nothing when the grant lapsed during the read", async () => {

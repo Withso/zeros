@@ -132,7 +132,11 @@ export interface HostEnginePort {
   listChats(nativeWorkspaceId: string): Promise<HostChatView[]>;
   /** One atomic write: saves the chat only when it already lives in this workspace or never existed. */
   upsertChatIfOwnedOrAbsent(nativeWorkspaceId: string, chat: { chatId: string; title?: string; agentId?: string }): Promise<HostChatClaim>;
-  startTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string }): Promise<void>;
+  /**
+   * Starts the provider only when `authorize`, which must not run Git, still
+   * holds after the chat's ownership lookup. False: refused, nothing started.
+   */
+  startTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean }): Promise<boolean>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
   /**
@@ -1177,8 +1181,19 @@ export class HostAdapter {
       // succeeds: a failed start publishes nothing, prompts included.
       const held: Array<() => void> = [];
       this.starting.set(turnId, held);
+      // The port's ownership lookup is awaited after the check above: the
+      // same Git-free check runs again last, just before the provider starts.
+      const last: { check: Allowed } = { check: reading };
+      let started: boolean;
       try {
-        await this.deps.port.startTurn({ nativeWorkspaceId: native, chatId, turnId, prompt });
+        started = await this.deps.port.startTurn({
+          nativeWorkspaceId: native, chatId, turnId, prompt,
+          authorize: () => {
+            const runAgain = this.finalCheck(session, capability, target, workspaceId);
+            last.check = runAgain.ok ? this.finalCheck(session, "read", target, workspaceId) : runAgain;
+            return last.check.ok;
+          },
+        });
       } catch (error) {
         // A provider that fails after it started may still be running the turn:
         // end it, so the chat is not left with a turn nobody can reach.
@@ -1192,6 +1207,17 @@ export class HostAdapter {
           // Left open, a restart records a gap: incomplete is never shown as whole.
         }
         throw error;
+      }
+      if (!started) {
+        this.starting.delete(turnId);
+        this.forgetTurn(turnId);
+        try {
+          this.deps.transcript?.closeTurn(turnId);
+        } catch {
+          // Left open, a restart records a gap: incomplete is never shown as whole.
+        }
+        if (last.check.ok) throw new HostFailure("host-operation-failed");
+        throw new AccessChanged(last.check.reason);
       }
       this.starting.delete(turnId);
       // The prompt that started the turn is recorded once, with the turn's

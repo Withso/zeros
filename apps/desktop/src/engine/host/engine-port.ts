@@ -247,10 +247,13 @@ export class RealHostEnginePort implements HostEnginePort {
     return claim.status === "saved" ? { status: "saved", chat: chatView(claim.chat) } : { status: claim.status };
   }
 
-  async startTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string }): Promise<void> {
+  async startTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean }): Promise<boolean> {
     if ((await this.chatWorkspace(input.chatId)) !== input.nativeWorkspaceId)
       throw new HostEnginePortError("That chat belongs to another workspace.");
+    // Nothing is awaited between this check and the start.
+    if (!input.authorize()) return false;
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });
+    return true;
   }
 
   async cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }> {

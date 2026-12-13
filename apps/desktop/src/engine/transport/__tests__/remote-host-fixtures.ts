@@ -83,10 +83,12 @@ export class ScriptedPort implements HostEnginePort {
     this.chats.set(chat.chatId, row);
     return { status: "saved" as const, chat: { chatId: row.chatId, title: row.title, agentId: row.agentId, updatedAt: row.updatedAt } };
   }
-  async startTurn(input: { chatId: string; turnId: string }) {
+  async startTurn(input: { chatId: string; turnId: string; authorize: () => boolean }) {
     this.starts += 1;
     if (this.holdStart) await this.holdStart;
+    if (!input.authorize()) return false;
     this.turns.set(input.turnId, { chatId: input.chatId, running: true });
+    return true;
   }
   async cancelTurn(input: { turnId: string }) {
     this.cancels.push(input.turnId);

@@ -391,9 +391,9 @@ describe("real engine port", () => {
     expect(await port.upsertChatIfOwnedOrAbsent(one, { chatId: "chat-1", title: "Renamed" })).toMatchObject({ status: "saved", chat: { title: "Renamed" } });
     await expect(port.upsertChatIfOwnedOrAbsent(one, { chatId: "chat-2", agentId: "claude" })).rejects.toThrow(/fixture agent only/);
 
-    await expect(port.startTurn({ nativeWorkspaceId: two, chatId: "chat-1", turnId: "t1", prompt: "hi" })).rejects.toThrow(/another workspace/);
+    await expect(port.startTurn({ nativeWorkspaceId: two, chatId: "chat-1", turnId: "t1", prompt: "hi" , authorize: () => true })).rejects.toThrow(/another workspace/);
     expect(await port.cancelTurn({ nativeWorkspaceId: two, chatId: "chat-1", turnId: "t1" })).toEqual({ cancelled: false });
-    await port.startTurn({ nativeWorkspaceId: one, chatId: "chat-1", turnId: "t1", prompt: "hi" });
+    await port.startTurn({ nativeWorkspaceId: one, chatId: "chat-1", turnId: "t1", prompt: "hi" , authorize: () => true });
     await vi.waitFor(() => expect(events.length).toBeGreaterThan(0));
     // Cancel names the turn: another turn id in the same chat cancels nothing.
     expect(await port.cancelTurn({ nativeWorkspaceId: one, chatId: "chat-1", turnId: "t0" })).toEqual({ cancelled: false });
@@ -440,7 +440,7 @@ describe("real engine port: the controlled fixture edit and the bounded diff", (
     /** Runs a turn up to its edit request, with the permission allowed. */
     const editRequest = async () => {
       const turnId = `t${++turns}`;
-      await port.startTurn({ nativeWorkspaceId: native, chatId: "chat-1", turnId, prompt: "edit it" });
+      await port.startTurn({ nativeWorkspaceId: native, chatId: "chat-1", turnId, prompt: "edit it" , authorize: () => true });
       const permission = events.find(event => event.kind === "permission" && event.turnId === turnId)!;
       expect(await port.answer({ providerRequestId: permission.providerRequestId!, kind: "permission", response: { decision: "allow" } })).toBe(true);
       const edit = events.find(event => event.kind === "edit" && event.turnId === turnId);
@@ -544,7 +544,7 @@ describe("real engine port: diff and edit only in the proven managed checkout", 
     let turns = 0;
     const editRequest = async () => {
       const turnId = `t${++turns}`;
-      await port.startTurn({ nativeWorkspaceId: native, chatId: "chat-1", turnId, prompt: "edit it" });
+      await port.startTurn({ nativeWorkspaceId: native, chatId: "chat-1", turnId, prompt: "edit it" , authorize: () => true });
       const permission = events.find(event => event.kind === "permission" && event.turnId === turnId)!;
       await port.answer({ providerRequestId: permission.providerRequestId!, kind: "permission", response: { decision: "allow" } });
       return events.find(event => event.kind === "edit" && event.turnId === turnId)!.providerRequestId!;
@@ -1315,6 +1315,70 @@ describe("host shutdown drains controlled edits", () => {
     expect(edit.state).toBe("written");
     const binding = new HostWorkspaceBindings(host.hostDb).get(turn.workspaceId)!;
     expect(fs.readFileSync(path.join(getWorkspaceById(binding.nativeWorkspaceId)!.path, "README.md"), "utf8")).toBe(FIXTURE_EDIT_CONTENT);
+  });
+});
+
+describe("a served host starts a turn only while access still holds", () => {
+  it("checks Run agent and Read again after the real port's ownership lookup, and starts no provider when the grant lapses there", async () => {
+    const w = world();
+    host!.release();
+    host = null;
+    const clock = { now: Date.now() };
+    const expiresAt = clock.now + 60 * 60_000;
+    let real!: RealHostEnginePort;
+    let hostDb!: Parameters<typeof composeHostServices>[0]["hostDb"];
+    let lookupsInStart = 0;
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: profile => {
+        hostDb = profile.hostDb;
+        return composeHostServices(profile, {
+          hostId: HOST, profileId: PROFILE, now: () => clock.now,
+          createPort: (repositories, emit) => {
+            real = new RealHostEnginePort(repositories, emit, () => clock.now);
+            const lookup = real.chatWorkspace.bind(real);
+            const start = real.startTurn.bind(real);
+            let starting = false;
+            real.chatWorkspace = async chatId => {
+              const found = await lookup(chatId);
+              // The lookup inside the start outlasts the grant.
+              if (starting) {
+                lookupsInStart += 1;
+                clock.now = expiresAt;
+              }
+              return found;
+            };
+            real.startTurn = async input => {
+              starting = true;
+              try {
+                return await start(input);
+              } finally {
+                starting = false;
+              }
+            };
+            return real;
+          },
+        });
+      },
+    });
+    try {
+      running.services.admin.approveRepository("repo-1", w.repo);
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": EDITOR }, expiresAt });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
+      const result = await a.client.call("operate", operation(a.principal, "AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "fix it" }));
+      expect(result).toEqual({ ok: false, reason: "expired" });
+      expect(lookupsInStart).toBe(1);
+      expect(real.provider.invocations).toBe(0);
+      // Nothing ran: the turn record is closed whole, so no gap after a restart.
+      expect(hostDb.prepare("SELECT COUNT(*) AS n FROM host_transcript_turns").get()).toEqual({ n: 0 });
+      expect(hostDb.prepare("SELECT COUNT(*) AS n FROM host_transcript").get()).toEqual({ n: 0 });
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
   });
 });
 
