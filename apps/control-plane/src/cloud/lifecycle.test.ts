@@ -1595,6 +1595,12 @@ describe("cloud v2 lifecycle", () => {
     expect(() => deliverWorkerTokenCommand("zw2w_'; rm -rf / #")).toThrow();
   });
 
+  it("writes the link scheme beside the other boot settings and refuses an unknown setting", () => {
+    const command = deliverWorkerTokenCommand(token, { ZEROS_WORKSPACE_ID: "6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11", CLOUD_V2_LINK_SCHEME: "zeros-alpha" });
+    expect(command).toContain(Buffer.from("ZEROS_WORKSPACE_ID=6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11\nCLOUD_V2_LINK_SCHEME=zeros-alpha\n").toString("base64"));
+    expect(() => deliverWorkerTokenCommand(token, { ZEROS_WORKSPACE_URL: "zeros-alpha://cloud-workspace/a/b" })).toThrow("Invalid worker boot setting");
+  });
+
   it("re-enables the worker that stop disabled before restarting it with the delivered token", () => {
     const command = deliverWorkerTokenCommand(token);
     expect(command).toMatch(/systemctl is-enabled --quiet zeros-worker\.service \|\| sudo -n systemctl enable zeros-worker\.service[^)]*\) && \(sudo -n systemctl reset-failed zeros-worker\.service[^)]*\) && \(sudo -n systemctl restart zeros-worker\.service/);

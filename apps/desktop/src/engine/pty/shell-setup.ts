@@ -5,7 +5,7 @@ import { TERMINAL_PROMPT_MARK_COMMAND } from "@zeros/protocol/terminal-keyboard"
 import { zerosStateRoot } from "../db/paths";
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { stripEngineAuthorityEnv } from "../agents/adapters/shared/config-isolation";
-import { workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
+import { workspaceLinkEnv, workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
 import { applyDirenvChanges, DIRENV_BLOCKED_NOTICE, loadDirenv } from "../env/direnv";
 import {
   pruneLauncherScriptEnv,
@@ -267,7 +267,8 @@ export function buildPtyEnv(opts?: {
   delete env.OLDPWD;
   delete env.ZEROS_WORKSPACE_CANONICAL_ID;
   delete env.ZEROS_WORKSPACE_ROOT;
-  Object.assign(env, workspaceScriptIdentity(opts?.cwd, opts?.workspace));
+  delete env.ZEROS_WORKSPACE_URL;
+  Object.assign(env, workspaceScriptIdentity(opts?.cwd, opts?.workspace), workspaceLinkEnv(opts?.cwd));
   if (opts?.workspaceId) env.ZEROS_WORKSPACE_ID = opts.workspaceId;
   pruneInheritedZdotdir(env);
   const zdotdir = ensureZerosZdotdir();
