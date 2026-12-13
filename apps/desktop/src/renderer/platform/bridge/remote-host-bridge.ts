@@ -16,8 +16,12 @@ import { remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote
  * under qualified identities. Each dispatches only while the internal
  * feature is active, for a host main reports as paired, connected and
  * granted; a reply that lands after main turned the feature off or this
- * bridge closed is dropped. Replies are never cached: the next read goes to
- * the host again.
+ * bridge closed is dropped. A read is also bound to the host's connection
+ * and grant as main reported them when it was sent: once main reports that
+ * host disconnected, reconnected, regranted or gone, the read's content is
+ * dropped. An operation's or answer's outcome is still handed back then,
+ * since it happened on the host. Replies are never cached: the next read
+ * goes to the host again.
  */
 
 /** A paired host as main reports it (see electron/remote-hosts/service.ts). */
@@ -170,6 +174,19 @@ const workspaceTarget = (key: string): RemoteWorkspaceTarget => {
   return { hostId: parsed.hostId, workspaceId: parsed.workspaceId };
 };
 
+/** The same connection and grant, as main reported them. */
+function sameAccess(before: RemoteHostView | undefined, after: RemoteHostView | undefined): boolean {
+  if (!before || !after) return before === after;
+  if (before.connected !== after.connected || before.grant.expiresAt !== after.grant.expiresAt) return false;
+  const a = Object.entries(before.grant.repositories);
+  const b = after.grant.repositories;
+  return a.length === Object.keys(b).length &&
+    a.every(([repositoryId, capabilities]) => {
+      const other = b[repositoryId];
+      return !!other && other.length === capabilities.length && capabilities.every((capability, index) => other[index] === capability);
+    });
+}
+
 const workspaceView = (hostId: string, row: z.infer<typeof WorkspaceRowSchema>): RemoteWorkspaceView => ({
   key: remoteWorkspaceKey({ hostId, workspaceId: row.workspaceId }),
   hostId, workspaceId: row.workspaceId, branch: row.branch, title: row.title, status: row.status,
@@ -185,15 +202,24 @@ export class RemoteHostBridge implements RemoteRouter {
    */
   private epoch = 0;
   private closed = false;
+  /** Moved on by every report: a host list asked for before a newer report is older than it. */
+  private reports = 0;
+  /** Each host's connection and grant revision, moved on whenever main reports either changed, or the host gone. */
+  private readonly revisions = new Map<string, number>();
 
   constructor(private readonly deps: RemoteHostBridgeDeps) {}
 
   /** Applies main's report. A disabled report drops every host. */
   apply(message: RemoteHostsMessage): void {
     if (message.kind !== "hosts" || this.closed) return;
+    this.reports += 1;
     if (!message.enabled) this.epoch += 1;
+    const next = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);
+    for (const hostId of new Set([...this.hosts.keys(), ...next.keys()])) {
+      if (!sameAccess(this.hosts.get(hostId), next.get(hostId))) this.revisions.set(hostId, (this.revisions.get(hostId) ?? 0) + 1);
+    }
     this.enabled = message.enabled;
-    this.hosts = new Map(message.enabled ? message.hosts.map(host => [host.hostId, host]) : []);
+    this.hosts = next;
   }
 
   /** This gate-on period ended: nothing more is sent or handed back. */
@@ -208,20 +234,26 @@ export class RemoteHostBridge implements RemoteRouter {
     return !this.closed && this.deps.active() && this.enabled;
   }
 
-  /** Runs one main call and hands back its reply only if nothing invalidated this bridge meanwhile. */
-  private async settled<T>(call: () => Promise<T>): Promise<T> {
+  /**
+   * Runs one main call and hands back its reply only if nothing invalidated
+   * this bridge meanwhile; a read also only while the host's connection and
+   * grant are the ones it was sent under.
+   */
+  private async settled<T>(call: () => Promise<T>, read?: { hostId: string }): Promise<T> {
     const epoch = this.epoch;
+    const revision = read ? this.revisions.get(read.hostId) : undefined;
     const result = await call();
     if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
+    if (read && this.revisions.get(read.hostId) !== revision) throw new RemoteRefusedError("host-changed");
     return result;
   }
 
   async refresh(): Promise<void> {
     if (this.closed) return;
-    const epoch = this.epoch;
+    const reports = this.reports;
     const listed = await this.deps.commands.list();
-    // A list asked for before an off report or a close is older than it.
-    if (epoch !== this.epoch || this.closed) return;
+    // A list asked for before any later report (an off report, a disconnect, a revocation) or a close is older than it.
+    if (reports !== this.reports || this.closed) return;
     this.apply({ kind: "hosts", ...listed });
   }
 
@@ -266,7 +298,7 @@ export class RemoteHostBridge implements RemoteRouter {
     operation: R, hostId: string, destination: RemoteDestination | undefined, params: Record<string, unknown> = {},
   ): Promise<z.infer<(typeof READ_RESULTS)[R]>> {
     this.dispatchable(hostId);
-    const result = await this.settled(() => this.deps.commands.read(hostId, operation, destination, params));
+    const result = await this.settled(() => this.deps.commands.read(hostId, operation, destination, params), { hostId });
     if (!result.ok) throw new RemoteRefusedError(result.reason ?? "refused");
     const parsed = READ_RESULTS[operation].safeParse(result.result);
     if (!parsed.success) throw new RemoteRefusedError("invalid-response");
@@ -331,7 +363,7 @@ export class RemoteHostBridge implements RemoteRouter {
 
   async pending(hostId: string): Promise<CallResult> {
     this.dispatchable(hostId);
-    return this.settled(() => this.deps.commands.pending(hostId));
+    return this.settled(() => this.deps.commands.pending(hostId), { hostId });
   }
 }
 

@@ -276,6 +276,59 @@ describe("typed remote reads", () => {
     await expect(instance.workspace(remoteKey)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
   });
 
+  it("drop a read or pending reply once main reported its host disconnected, regranted or gone, and still hand back an operation's outcome", async () => {
+    type Reply = { ok: boolean; result?: unknown };
+    const reports: Array<RemoteHostView[]> = [
+      [hostView({ connected: false, state: "unreachable" })],
+      [],
+      [hostView({ grant: { repositories: { web: ["read", "write"] } } })],
+      [hostView({ grant: { repositories: { web: ["read"] }, expiresAt: 5_000 } })],
+    ];
+    for (const hosts of reports) {
+      const releases: Array<(value: Reply) => void> = [];
+      const held = () => new Promise<Reply>(resolve => { releases.push(resolve); });
+      const { instance } = bridge({ commands: commands({ read: vi.fn(held), operate: vi.fn(held), answer: vi.fn(held), pending: vi.fn(held) }) });
+      const read = instance.workspace(remoteKey);
+      const pending = instance.pending(HOST_A);
+      const operated = instance.operate(destination, "AGENT_CANCEL", {});
+      const answered = instance.answer(HOST_A, { destination: { hostId: HOST_A } }, {});
+      await Promise.resolve();
+      instance.apply({ kind: "hosts", enabled: true, hosts });
+      // Even when the host is back as it was before the reply lands.
+      instance.apply({ kind: "hosts", enabled: true, hosts: [hostView()] });
+      for (const release of releases) release({ ok: true, result: hostRead("workspace.get", 1) });
+      await expect(read).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "host-changed" });
+      await expect(pending).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "host-changed" });
+      expect(await operated).toMatchObject({ ok: true });
+      expect(await answered).toMatchObject({ ok: true });
+    }
+  });
+
+  it("keeps a read whose host report did not change, while another host's did", async () => {
+    let release: (value: { ok: boolean; result?: unknown }) => void = () => {};
+    const { instance } = bridge({
+      hosts: [hostView(), hostView({ hostId: HOST_B })],
+      commands: commands({ read: vi.fn(() => new Promise<{ ok: boolean; result?: unknown }>(resolve => { release = resolve; })) }),
+    });
+    const read = instance.workspace(remoteKey);
+    await Promise.resolve();
+    instance.apply({ kind: "hosts", enabled: true, hosts: [hostView(), hostView({ hostId: HOST_B, connected: false, state: "unreachable" })] });
+    release({ ok: true, result: hostRead("workspace.get", 1) });
+    expect((await read).key).toBe(remoteKey);
+  });
+
+  it("drop a host list asked for before a newer report, such as a revocation", async () => {
+    let release: (value: { enabled: boolean; hosts: RemoteHostView[] }) => void = () => {};
+    const { instance } = bridge({ commands: commands({ list: vi.fn(() => new Promise<{ enabled: boolean; hosts: RemoteHostView[] }>(resolve => { release = resolve; })) }) });
+    const refreshed = instance.refresh();
+    // Main reports the host gone (revoked) while the list is in flight; the list still shows it.
+    instance.apply({ kind: "hosts", enabled: true, hosts: [] });
+    release({ enabled: true, hosts: [hostView()] });
+    await refreshed;
+    expect(instance.host(HOST_A)).toBeUndefined();
+    await expect(instance.workspace(remoteKey)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+  });
+
   it("connect only on the explicit Connect, and refresh the hosts after it", async () => {
     const { instance, fake } = bridge({ hosts: [hostView({ connected: false })] });
     await expect(instance.workspace(remoteKey)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
