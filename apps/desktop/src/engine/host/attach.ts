@@ -29,6 +29,8 @@ export interface HostAttachOptions {
   uid?: number;
   /** How long a half-closed relay waits for the host to close. */
   drainMs?: number;
+  /** Tests only: runs once the socket connected, before it is checked again. */
+  afterConnect?: () => void | Promise<void>;
 }
 
 /** Exactly `--profile <absolute folder>`: anything else is a usage error. */
@@ -130,8 +132,13 @@ export async function runHostAttach(argv: readonly string[], io: HostAttachIo, o
     }
     const located = locate(layout.runtimeDir, uid);
     const socket = await connect(located.socketPath);
-    // The folder and socket connected to are still the ones checked.
-    if (!same(located.dirStat, lstatOrNull(located.dir)) || !same(located.socketStat, lstatOrNull(located.socketPath))) {
+    // The folder and socket connected to are still the ones checked, and still
+    // pass every check (owner, mode, one name); otherwise not a byte is relayed.
+    try {
+      await options.afterConnect?.();
+      const again = locate(layout.runtimeDir, uid);
+      if (!same(located.dirStat, again.dirStat) || !same(located.socketStat, again.socketStat)) throw new Error("changed");
+    } catch {
       socket.destroy();
       throw new AttachRefused(HOST_ATTACH_EXIT.failed, "the controller socket changed while connecting.");
     }

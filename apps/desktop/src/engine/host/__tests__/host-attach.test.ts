@@ -170,6 +170,43 @@ describe("dev attach helper", () => {
     expect(other.connections).toEqual([]);
   });
 
+  it("checks the folder and socket again once connected, and closes the connection without relaying when any check fails", async () => {
+    const cases: Array<[string, (p: ReturnType<typeof profileWithRuntime>) => void]> = [
+      ["the socket is opened to others", p => fs.chmodSync(p.socketPath, 0o666)],
+      ["the socket folder is opened to others", p => fs.chmodSync(p.remoteDir, 0o755)],
+      ["the socket gains a second name", p => fs.linkSync(p.socketPath, path.join(p.remoteDir, "second.sock"))],
+      ["the socket is replaced", p => {
+        fs.renameSync(p.socketPath, path.join(p.remoteDir, "moved.sock"));
+        fs.writeFileSync(p.socketPath, "", { mode: 0o600, flag: "wx" });
+      }],
+      ["the socket is removed", p => fs.unlinkSync(p.socketPath)],
+    ];
+    for (const [name, change] of cases) {
+      const p = profileWithRuntime();
+      fs.mkdirSync(p.remoteDir, { mode: 0o700 });
+      const host = await listen(p.socketPath);
+      const streams = io();
+      streams.stdin.write("must not arrive");
+      const exit = await runHostAttach(["--profile", p.profile], streams, { afterConnect: () => change(p) });
+      expect(exit, name).toBe(HOST_ATTACH_EXIT.failed);
+      expect(streams.err.join(""), name).toBe("zeros-attach: the controller socket changed while connecting.\n");
+      expect(streams.out, name).toEqual([]);
+      // The host saw one connection, which closed with nothing on it.
+      for (let turn = 0; host.connections.length === 0 && turn < 1_000; turn += 1) await new Promise(resolve => setImmediate(resolve));
+      expect(host.connections, name).toHaveLength(1);
+      const [connection] = host.connections;
+      if (!connection!.socket.destroyed) await new Promise(resolve => connection!.socket.once("close", resolve));
+      expect(connection!.received, name).toEqual([]);
+    }
+    // Unchanged, the same sequence relays.
+    const p = profileWithRuntime();
+    fs.mkdirSync(p.remoteDir, { mode: 0o700 });
+    await listen(p.socketPath);
+    const streams = io();
+    streams.stdin.end("bye");
+    expect(await runHostAttach(["--profile", p.profile], streams, { afterConnect: () => undefined })).toBe(HOST_ATTACH_EXIT.ok);
+  });
+
   it("as a forced command, attaches the profile it was given and ignores what the controller asked to run", async () => {
     const chosen = profileWithRuntime();
     fs.mkdirSync(chosen.remoteDir, { mode: 0o700 });
