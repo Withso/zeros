@@ -146,9 +146,8 @@ final class SessionStore {
 
     /// Reads the account's organizations again, as on the no-organization screen after one was made elsewhere.
     func checkAgain() async {
+        // The answer on screen stays while the new one is read, and stays if that read fails.
         guard scope == nil, identity.value != nil else { return }
-        identity.invalidate()
-        identity = Resource()
         await open(fresh: true)
     }
 
@@ -178,13 +177,12 @@ final class SessionStore {
         let request = identity
         // Sign-in's copy only seeds an empty read: a later open must not put it back over a newer server answer.
         if let bound, !fresh, request.value == nil { request.retain(bound) }
-        if request.value == nil {
-            await request.load { [transport] in
-                let result = try await transport.identity(for: current)
-                guard result.user.id == current.accountID else { throw ShellError.mismatchedOwner }
-                return result
-            }
+        let read = { [transport] in
+            let result = try await transport.identity(for: current)
+            guard result.user.id == current.accountID else { throw ShellError.mismatchedOwner }
+            return result
         }
+        if fresh { await request.reload(read) } else if request.value == nil { await request.load(read) }
         guard identity === request, scope == nil, let id = organizations.first?.id else { return }
         // The server's complete membership list: chats and queued messages of an organization it no longer names go
         // before any of this account's queues can resume.

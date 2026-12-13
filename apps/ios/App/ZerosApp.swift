@@ -44,18 +44,10 @@ private struct SessionRoot: View {
                 UpgradeRequiredView(account: account, minimum: version)
             } else if let account = session.native, account.phase != .signedIn {
                 SignInScreen(account: account)
-            } else if let account = session.native, session.scope == nil {
-                NativeAccountView(account: account)
             } else if let scope = session.scope {
                 WorkspaceShell(session: session, link: $link, scope: scope)
                     .id(scope.generation)
-            } else if session.identity.failed {
-                ContentUnavailableView {
-                    Label("Couldn’t load account", systemImage: "person.crop.circle")
-                } actions: {
-                    Button("Try again") { Task { await session.open() } }
-                }
-            } else if session.identity.value != nil {
+            } else if session.identity.value != nil && session.organizations.isEmpty {
                 ContentUnavailableView {
                     Label("No organization yet", systemImage: "building.2")
                 } description: {
@@ -68,6 +60,18 @@ private struct SessionRoot: View {
                         Button("Sign out") { Task { await native.logout(.current) } }.disabled(native.working)
                     }
                 }
+            } else if session.identity.failed {
+                ContentUnavailableView {
+                    Label("Couldn’t load account", systemImage: "person.crop.circle")
+                } actions: {
+                    Button("Try again") { Task { await session.open() } }
+                    if let native = session.native {
+                        Button("Sign out") { Task { await native.logout(.current) } }.disabled(native.working)
+                    }
+                }
+            } else if let account = session.native, session.identity.value == nil, !session.identity.loading {
+                // Signed in, but nothing has started reading the account yet.
+                NativeAccountView(account: account)
             } else {
                 ProgressView("Loading account")
             }

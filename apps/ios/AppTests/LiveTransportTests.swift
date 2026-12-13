@@ -71,6 +71,12 @@ struct LiveTransportTests {
     }
 
     private func login(now: @escaping @Sendable () -> Date = Date.init) async throws -> (SessionStore, NativeAccount, LiveTransport, OrganizationStores) {
+        let (session, native) = try await signIn(now: now)
+        return try (session, native, #require(native.live), #require(session.scope))
+    }
+
+    /// Signs in with `identity` as sign-in's `/v1/me` answer, then opens the session.
+    private func signIn(identity: Data? = nil, now: @escaping @Sendable () -> Date = Date.init) async throws -> (SessionStore, NativeAccount) {
         let config = NativeAuthConfig(channel: .alpha, version: "0.1.0", clientID: client)
         let network = URLSessionConfiguration.ephemeral
         network.protocolClasses = [CloudProtocol.self]
@@ -82,14 +88,14 @@ struct LiveTransportTests {
         let start = try await auth.begin()
         let state = try #require(URLComponents(url: start, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value)
         try enqueueGrant()
-        CloudProtocol.expect("/v1/me", try fixture("FixtureIdentity"))
+        CloudProtocol.expect("/v1/me", try identity ?? fixture("FixtureIdentity"))
         let me = try await auth.complete(#require(URL(string: config.scheme + "://auth/callback#code=fixture&state=" + state)))
         await native.restore()
         let cache = GRDBChatCache.inMemory()
         try await cache.activate(.init(environment: config.environment, accountID: me.user.id))
         let session = SessionStore(native: native, cache: cache, now: now)
         await session.open()
-        return try (session, native, #require(native.live), #require(session.scope))
+        return (session, native)
     }
 
     private func expectHistory(_ op: String, _ result: Data) {
@@ -109,6 +115,23 @@ struct LiveTransportTests {
             #expect(body["op"] as? String == op)
             if op != "chats.list" { #expect((body["params"] as? [String: Any])?["chatId"] as? String == "chat-1") }
         }
+    }
+
+    @Test func checkAgainReadsPastSignInsEmptyOrganizationList() async throws {
+        defer { CloudProtocol.finish() }
+        var me = try #require(JSONSerialization.jsonObject(with: fixture("FixtureIdentity")) as? [String: Any])
+        me["organizations"] = [Any]()
+        let (session, _) = try await signIn(identity: JSONSerialization.data(withJSONObject: me))
+        #expect(session.scope == nil && session.organizations.isEmpty && session.identity.value != nil)
+        // Opening again reads nothing: sign-in's answer stands until Check again.
+        await session.open()
+        #expect(session.scope == nil)
+        CloudProtocol.expect("/v1/me", try fixture("FixtureIdentity"))
+        await session.checkAgain()
+        #expect(session.scope != nil && !session.organizations.isEmpty)
+        // A later open keeps the server's answer instead of putting sign-in's empty list back.
+        await session.open()
+        #expect(!session.organizations.isEmpty)
     }
 
     @Test func coldAndWarmOpensHaveBoundedRequests() async throws {
