@@ -44,6 +44,7 @@ import {
 // Pure leaf module (node:path only) — no cycle back into git/.
 import { pruneLauncherScriptEnv } from "../env/launcher-env";
 import { gitProcessOptions } from "./git-process-options";
+import { gitUserHome, hostGitEnvironment } from "./host-git-environment";
 import { withWorkspaceCeiling } from "./workspace-ceiling";
 import { hasLocalDevelopmentEnvironment, withoutLocalDevelopment } from "../env/local-development";
 import { currentGitReadLane, type GitReadLane } from "./git-read-lane";
@@ -111,6 +112,11 @@ export interface RunFileOptions {
   env?: Record<string, string | undefined>;
   /** Abort the process and its request when the owning capability is revoked. */
   signal?: AbortSignal;
+  /**
+   * A scratch index this call means to use. Host mode drops an inherited
+   * GIT_INDEX_FILE, so a caller that wants one names it here.
+   */
+  gitIndexFile?: string;
 }
 
 export interface RunFileResult {
@@ -205,7 +211,11 @@ export async function runFile(
     opts = { ...opts, env: withoutLocalDevelopment(childEnv) };
   }
   if (path.basename(command) === "git") {
-    const env = withWorkspaceCeiling(gitProcessOptions(opts.env).env, opts.cwd, args);
+    const env = withWorkspaceCeiling(
+      gitProcessOptions(opts.env, opts.gitIndexFile ? { indexFile: opts.gitIndexFile } : {}).env,
+      opts.cwd,
+      args,
+    );
     if (command === "git") {
       // Resolve once per effective PATH, excluding broker scripts and aliases.
       // Explicit shim paths (shell/credential tests) keep their path.
@@ -1109,7 +1119,7 @@ function resolveIncludePaths(
 ): string[] {
   let candidates: string[];
   if (value.startsWith("~/")) {
-    const home = process.env.HOME;
+    const home = gitUserHome().home;
     if (!home) return [];
     candidates = [path.join(home, value.slice(2))];
   } else if (value.includes("%(prefix)")) {
@@ -1370,18 +1380,23 @@ function configSourcePaths(
       }
     }
   }
-  const home = process.env.HOME;
-  if (home) {
+  const { home, xdgConfigHome } = gitUserHome();
+  const hostGit = hostGitEnvironment();
+  if (hostGit) {
+    candidates.add(hostGit.globalConfig);
+  } else if (home) {
     candidates.add(path.join(home, ".gitconfig"));
+  }
+  if (home) {
     candidates.add(
       path.join(
-        process.env.XDG_CONFIG_HOME ?? path.join(home, ".config"),
+        xdgConfigHome ?? path.join(home, ".config"),
         "git",
         "config",
       ),
     );
   }
-  candidates.add("/etc/gitconfig");
+  if (!hostGit) candidates.add("/etc/gitconfig");
   for (const metadata of territory?.metadata ?? []) {
     candidates.add(path.join(metadata, "config"));
     candidates.add(path.join(metadata, "config.worktree"));
@@ -1954,16 +1969,17 @@ export async function runGit(
         "Remove credential material from the remote URL and connect the host through a supported credential method.",
     });
   }
+  const { home: ambientHome, xdgConfigHome: ambientXdgConfigHome } = gitUserHome();
   const credentialInvocation = networkTarget.request
     ? await prepareGitCredentialInvocation(networkTarget.request, {
-        ...(process.env.HOME && path.isAbsolute(process.env.HOME)
+        ...(ambientHome && path.isAbsolute(ambientHome)
           ? {
               ambient: {
                 gitBinary: engineGitBinary(),
-                home: process.env.HOME,
-                ...(process.env.XDG_CONFIG_HOME &&
-                path.isAbsolute(process.env.XDG_CONFIG_HOME)
-                  ? { xdgConfigHome: process.env.XDG_CONFIG_HOME }
+                home: ambientHome,
+                ...(ambientXdgConfigHome &&
+                path.isAbsolute(ambientXdgConfigHome)
+                  ? { xdgConfigHome: ambientXdgConfigHome }
                   : {}),
               },
             }
@@ -2023,6 +2039,9 @@ export async function runGit(
           // are applied afterward so settings/env can never redirect askpass or
           // the credential socket.
           env: { ...baseChildEnv, ...controlledEnv },
+          // Only the caller's own scratch index is passed on: in a host
+          // profile an index inherited from the engine's environment is dropped.
+          ...(opts.env?.GIT_INDEX_FILE ? { gitIndexFile: opts.env.GIT_INDEX_FILE } : {}),
           input: opts.input,
           signal: opts.signal,
         });

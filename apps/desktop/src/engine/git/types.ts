@@ -297,6 +297,15 @@ export interface CreateWorkspaceOptions {
    *  the LOCAL create path — never for a relay/remote client. Even when set,
    *  auto-run still requires the ZEROS_AUTORUN_SETUP_SH opt-in. */
   allowAutoSetup?: boolean;
+  /** "off" (host mode): no remote fetch or ls-remote, no setup or run-on-create,
+   *  no file seeding, copy or symlink provisioning, no submodule fetch. The
+   *  base must already exist locally. Requests that would need any of those
+   *  are refused rather than silently downgraded. */
+  automation?: "off";
+  /** Host creates only: the accepted remote operation and remote workspace
+   *  this create serves, stored with the row and its create journal in one
+   *  transaction so recovery can prove which operation made the workspace. */
+  hostOperation?: { operationId: string; workspaceId: string };
 }
 
 export interface CreatedWorkspace {
@@ -311,6 +320,9 @@ export interface CreatedWorkspace {
    *  never runs host shell). The engine spawns the setup PTY from this; the
    *  renderer can use its presence to open the Setup tab by default. */
   setupCommand?: string | null;
+  /** Present when the create ran with every repository automation disabled;
+   *  the engine then starts no background setup, submodule fetch or actions. */
+  automation?: "off";
 }
 
 export type WorkspaceCleanupMode = "idle-only" | "stop-processes";

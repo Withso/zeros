@@ -13,7 +13,7 @@ interface HostMigration {
   sql: string;
 }
 
-const HOST_MIGRATIONS: readonly HostMigration[] = [
+const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
   {
     version: 1,
     name: "remote receipts and workspace bindings",
@@ -97,7 +97,78 @@ const HOST_MIGRATIONS: readonly HostMigration[] = [
         BEGIN SELECT RAISE(ABORT, 'The ledger identity cannot be removed'); END;
     `,
   },
-];
+  {
+    version: 2,
+    name: "approved repositories and workspace reservations",
+    sql: `
+      -- Remote workspace ids reserved before the native workspace exists, so a
+      -- crash between creating the worktree and binding it can be reconciled
+      -- against the engine's create journal instead of leaving a stray worktree.
+      CREATE TABLE remote_workspace_reservations (
+        operation_id        TEXT PRIMARY KEY CHECK (operation_id = lower(operation_id)),
+        workspace_id        TEXT NOT NULL UNIQUE CHECK (workspace_id = lower(workspace_id)),
+        host_id             TEXT NOT NULL CHECK (host_id = lower(host_id)),
+        profile_id          TEXT NOT NULL CHECK (profile_id = lower(profile_id)),
+        repository_id       TEXT NOT NULL,
+        native_workspace_id TEXT NOT NULL UNIQUE,
+        reserved_at         INTEGER NOT NULL,
+        abandoned_at        INTEGER
+      );
+      CREATE TRIGGER remote_workspace_reservations_fixed
+        BEFORE UPDATE ON remote_workspace_reservations
+        WHEN OLD.abandoned_at IS NOT NULL OR NEW.abandoned_at IS NULL
+          OR NEW.operation_id IS NOT OLD.operation_id OR NEW.workspace_id IS NOT OLD.workspace_id
+          OR NEW.host_id IS NOT OLD.host_id OR NEW.profile_id IS NOT OLD.profile_id
+          OR NEW.repository_id IS NOT OLD.repository_id OR NEW.native_workspace_id IS NOT OLD.native_workspace_id
+          OR NEW.reserved_at IS NOT OLD.reserved_at
+        BEGIN SELECT RAISE(ABORT, 'A workspace reservation only changes by being abandoned'); END;
+      CREATE TRIGGER remote_workspace_reservations_kept
+        BEFORE DELETE ON remote_workspace_reservations
+        BEGIN SELECT RAISE(ABORT, 'A workspace reservation cannot be removed'); END;
+      CREATE TRIGGER remote_workspace_reservations_not_replaced
+        BEFORE INSERT ON remote_workspace_reservations
+        WHEN EXISTS (SELECT 1 FROM remote_workspace_reservations
+          WHERE operation_id = NEW.operation_id OR workspace_id = NEW.workspace_id
+            OR native_workspace_id = NEW.native_workspace_id)
+        BEGIN SELECT RAISE(ABORT, 'A workspace reservation cannot be replaced'); END;
+      -- Repositories the host's own administrator approved for remote work. A
+      -- controller names a repository id; only this table turns it into a path.
+      -- An id names one checkout forever: its folder and Git directory identity
+      -- are fixed, and replacing the checkout retires the id for a new one.
+      CREATE TABLE host_repositories (
+        repository_id TEXT PRIMARY KEY CHECK (length(repository_id) BETWEEN 1 AND 256),
+        root          TEXT NOT NULL CHECK (substr(root, 1, 1) = '/'),
+        git_dir       TEXT NOT NULL CHECK (substr(git_dir, 1, 1) = '/'),
+        git_dev       TEXT NOT NULL,
+        git_ino       TEXT NOT NULL,
+        approved_at   INTEGER NOT NULL,
+        retired_at    INTEGER
+      );
+      CREATE UNIQUE INDEX host_repositories_active_root ON host_repositories (root) WHERE retired_at IS NULL;
+      CREATE TRIGGER host_repositories_fixed
+        BEFORE UPDATE ON host_repositories
+        WHEN OLD.retired_at IS NOT NULL OR NEW.retired_at IS NULL
+          OR NEW.repository_id IS NOT OLD.repository_id OR NEW.root IS NOT OLD.root
+          OR NEW.git_dir IS NOT OLD.git_dir OR NEW.git_dev IS NOT OLD.git_dev OR NEW.git_ino IS NOT OLD.git_ino
+          OR NEW.approved_at IS NOT OLD.approved_at
+        BEGIN SELECT RAISE(ABORT, 'An approved repository only changes by being retired'); END;
+      CREATE TRIGGER host_repositories_kept
+        BEFORE DELETE ON host_repositories
+        BEGIN SELECT RAISE(ABORT, 'An approved repository is retired, never removed'); END;
+      CREATE TRIGGER host_repositories_not_replaced
+        BEFORE INSERT ON host_repositories
+        WHEN EXISTS (SELECT 1 FROM host_repositories
+          WHERE repository_id = NEW.repository_id OR (root = NEW.root AND retired_at IS NULL))
+        BEGIN SELECT RAISE(ABORT, 'An approved repository cannot be replaced'); END;
+    `,
+  },
+]);
+
+/** The host's migrations, in order. A shipped migration never changes: a
+ * database that already applied it would never see the change. */
+export function hostMigrations(): readonly Readonly<HostMigration>[] {
+  return HOST_MIGRATIONS;
+}
 
 export function latestHostSchemaVersion(): number {
   return HOST_MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);

@@ -140,6 +140,9 @@ function grantStanding(grant: RemoteGrant | undefined, principal: RemotePrincipa
   return { ok: true };
 }
 
+/** Whether a grant still stands for this principal, before any repository is considered. */
+export const remoteGrantStanding = grantStanding;
+
 export function authorizeRemote(
   grant: RemoteGrant | undefined,
   principal: RemotePrincipal,

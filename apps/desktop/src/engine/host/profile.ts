@@ -82,7 +82,7 @@ export function canonicalHostPath(p: string): string {
   }
 }
 
-const within = (child: string, parent: string) =>
+export const within = (child: string, parent: string) =>
   child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
 
 /** First path segment of `p` below `parent`, or null when `p` is not strictly below it. */
@@ -175,7 +175,16 @@ export function assertNoDesktopOverlap(layout: HostProfileLayout, desktopRoots: 
 
 /** Folders the host creates and owns inside its profile root. */
 export function hostProfileOwnedDirs(layout: HostProfileLayout): string[] {
-  return [layout.dataDir, layout.stateRoot, layout.workspacesRoot, layout.designWorkspacesRoot, layout.logDir, layout.runtimeDir];
+  const git = hostGitPaths(layout);
+  return [layout.dataDir, layout.stateRoot, git.home, git.xdgConfigHome, layout.workspacesRoot, layout.designWorkspacesRoot, layout.logDir, layout.runtimeDir];
+}
+
+/** The HOME, XDG config root and global config file host Git uses in place
+ * of the Mac user's own, so their signing, hooks, aliases, credential helpers
+ * and includes never apply to host work. */
+export function hostGitPaths(layout: HostProfileLayout): { home: string; xdgConfigHome: string; globalConfig: string } {
+  const home = path.join(layout.stateRoot, "git-home");
+  return { home, xdgConfigHome: path.join(home, ".config"), globalConfig: path.join(home, "gitconfig") };
 }
 
 /** The host-only database beside zeros.db: receipts and workspace bindings. */
@@ -232,7 +241,7 @@ export function assertHostProfilePathsSafe(layout: HostProfileLayout, input: Own
     if (!stat.isDirectory()) refuse(dir, "is not a folder");
     owned(dir, stat);
   }
-  for (const file of [layout.lockFile, hostLedgerMarkerFile(layout), ...hostProfileDatabaseFiles(layout)]) {
+  for (const file of [layout.lockFile, hostLedgerMarkerFile(layout), hostGitPaths(layout).globalConfig, ...hostProfileDatabaseFiles(layout)]) {
     const stat = inspect(file);
     if (!stat) continue;
     if (stat.isSymbolicLink()) refuse(file, "is a link");
