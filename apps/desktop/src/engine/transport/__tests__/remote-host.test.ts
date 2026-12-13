@@ -719,6 +719,41 @@ describe("remote host transport: prompts and the clock", () => {
     expect(await A.client.call("read", read)).toMatchObject({ ok: false });
   });
 
+  it("replays no settled outcome whose grant expired while its repository was being verified, and runs nothing again", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const h = await host({ clock });
+    const expiresAt = clock.now + 60 * 60_000;
+    const a = h.controllers.issue({ repositories: { web: FULL }, expiresAt });
+    const A = await admit(h, a.controllerId, a.secret);
+    const turn = await startTurn(A.client, A.principal, "web");
+    const starts = h.port.starts;
+    expect(await A.client.call("operate", turn.prompt)).toEqual({ ok: true, result: { turnId: turn.turnId }, replayed: true });
+    slowVerification(h, () => expiresAt).arm();
+    expect(await A.client.call("operate", turn.prompt)).toMatchObject({ ok: false });
+    expect(h.port.starts).toBe(starts);
+  });
+
+  it("refuses the whole workspace list when the grant expired while a later repository was being verified", async () => {
+    const clock = { now: 1_800_000_000_000 };
+    const h = await host({ clock });
+    const expiresAt = clock.now + 60 * 60_000;
+    const a = h.controllers.issue({ repositories: { web: FULL, api: FULL }, expiresAt });
+    const A = await admit(h, a.controllerId, a.secret);
+    await startTurn(A.client, A.principal, "web");
+    await startTurn(A.client, A.principal, "api");
+    const list = { request: { principal: A.principal, operation: "workspace.list" } };
+    const slow = slowVerification(h, () => expiresAt);
+    slow.count();
+    const listed = await A.client.call("read", list);
+    expect(listed).toMatchObject({ ok: true });
+    expect((listed as { result: { workspaces: unknown[] } }).result.workspaces).toHaveLength(2);
+    const verifications = slow.calls;
+    expect(verifications).toBeGreaterThan(1);
+    // Every check passes until the last delivery verification, for the second repository.
+    slow.arm(verifications);
+    expect(await A.client.call("read", list)).toMatchObject({ ok: false });
+  });
+
   it("delivers no event whose grant expired while its repository was being verified", async () => {
     const clock = { now: 1_800_000_000_000 };
     const h = await host({ clock });

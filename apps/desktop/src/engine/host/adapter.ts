@@ -323,8 +323,14 @@ export class HostAdapter {
         return refuse("outcome-unknown");
       case "replay": {
         // The stored state decides, never the shape of the stored outcome.
+        // Verifying the repository can run Git for seconds, so the grant is
+        // read again after it: a settled outcome is kept, never re-executed,
+        // and never returned to a grant that expired meanwhile.
         const { receipt } = decision;
-        if (!this.deps.port.repositoryApproved(receipt.target.repositoryId)) return refuse("repository-unavailable");
+        const capability = remoteOperationCapability(request.operation);
+        if (!capability) return refuse("unknown-operation");
+        const current = this.recheck(session, capability, receipt.target, workspaceId);
+        if (!current.ok) return refuse(current.reason);
         if (receipt.state !== "succeeded")
           return { ok: false, reason: "failed", error: receipt.outcome?.error ?? fixedError("host-operation-failed") };
         return { ok: true, result: receipt.outcome?.result ?? null, replayed: true };
@@ -599,6 +605,10 @@ export class HostAdapter {
       const workspaces = collected
         .filter(row => this.recheck(session, "read", row.target, row.workspaceId, delivering).ok)
         .map(row => workspaceResult(row.workspaceId, row.view));
+      // Delivery verification runs Git too: a grant that lapsed during it
+      // refuses the whole list rather than returning the rows checked earlier.
+      const delivered = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+      if (!delivered.ok) return refuse(delivered.reason);
       return { ok: true, result: { workspaces } };
     }
 
