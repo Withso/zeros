@@ -84,7 +84,7 @@ async function serveOneTurn(wrap: string[] = []): Promise<Run> {
     { env: { ...process.env, ZEROS_TEST_NETWORK_LOG: log } },
   );
   const layout = hostProfileLayout(world.profile);
-  const status = await callHostAdmin(layout.runtimeDir, { op: "status" });
+  const status = await callHostAdmin(layout.root, { op: "status" });
   if (!status.ok || !("status" in status)) throw new Error("no status");
   const hostPid = status.status.pid;
 

@@ -4,7 +4,7 @@ import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import { callHostAdmin, HostAdminChannel, HostNotRunningError, type HostAdminResult, type HostStatus } from "./admin-channel";
 import { HostControllers } from "./controllers";
 import { ensureHostIdentity } from "./host-db";
-import { canonicalHostPath, hostLedgerMarkerFile, hostProfileLayout } from "./profile";
+import { assertHostProfilePathsSafe, canonicalHostPath, hostLedgerMarkerFile, hostProfileLayout } from "./profile";
 import { HostProfileBusyError } from "./profile-lock";
 import { HostRepositories } from "./repositories";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
@@ -133,9 +133,13 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
   const running = await serveHost(hostServeSteps({ root: profile }));
   const startedAt = Date.now();
   const { admin } = running.services;
+  let channel: HostAdminChannel | null = null;
   const statusNow = (): HostStatus => {
     const grants = admin.listControllers();
     const repositories = admin.listRepositories();
+    const now = Date.now();
+    const revoked = grants.filter(grant => grant.revokedAt !== undefined);
+    const expired = grants.filter(grant => grant.revokedAt === undefined && grant.expiresAt !== undefined && grant.expiresAt <= now);
     return {
       pid: process.pid,
       bootId: running.profile.bootId,
@@ -144,38 +148,49 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
       profileRoot: running.profile.layout.root,
       startedAt,
       controllerSocket: running.services.transport.socketPath ?? null,
+      adminSocket: channel?.socketPath ?? null,
       services: HOST_SERVICES,
-      controllers: { active: grants.filter(grant => grant.revokedAt === undefined).length, revoked: grants.filter(grant => grant.revokedAt !== undefined).length },
+      controllers: { active: grants.length - revoked.length - expired.length, expired: expired.length, revoked: revoked.length },
       repositories: { approved: repositories.filter(row => !row.retired).length, retired: repositories.filter(row => row.retired).length },
     };
   };
-  const channel = new HostAdminChannel({ runtimeDir: running.profile.layout.runtimeDir, admin, status: statusNow });
+  const admitting = new HostAdminChannel({
+    profileRoot: running.profile.layout.root, runtimeDir: running.profile.layout.runtimeDir, admin, status: statusNow,
+  });
   try {
-    await channel.start();
-  } catch (error) {
-    await running.stop();
-    throw error;
-  }
-  try {
-    const ready = statusNow();
-    io.out(`Zeros host is running for ${ready.profileRoot} (host ${ready.hostId}). Press Ctrl-C to stop.`);
-    deps.onReady?.(ready);
-    await (deps.untilStopped ?? untilSignal)();
+    try {
+      await admitting.start();
+      channel = admitting;
+      const ready = statusNow();
+      io.out(`Zeros host is running for ${ready.profileRoot} (host ${ready.hostId}). Press Ctrl-C to stop.`);
+      deps.onReady?.(ready);
+      await (deps.untilStopped ?? untilSignal)();
+    } finally {
+      // Admin first, then controllers. A failure closing the admin channel
+      // must never skip draining controllers and releasing the profile, so
+      // the host is stopped in its own finally; its own close failure still
+      // surfaces.
+      await admitting.stop();
+    }
   } finally {
-    // Admin first, then controllers: the host drains accepted work before it
-    // releases the profile.
-    await channel.stop();
     await running.stop();
   }
   io.out("Zeros host stopped.");
   return HOST_CLI_EXIT.ok;
 }
 
+/** The profile as the host resolves it, with its paths checked before any admin socket is touched. */
+function checkedLayout(profile: string) {
+  const layout = hostProfileLayout(canonicalHostPath(profile));
+  assertHostProfilePathsSafe(layout);
+  return layout;
+}
+
 async function status(profile: string, json: boolean, io: HostCliIo): Promise<number> {
-  const runtimeDir = hostProfileLayout(canonicalHostPath(profile)).runtimeDir;
+  const layout = checkedLayout(profile);
   let result: HostAdminResult;
   try {
-    result = await callHostAdmin(runtimeDir, { op: "status" });
+    result = await callHostAdmin(layout.root, { op: "status" });
   } catch (error) {
     if (!(error instanceof HostNotRunningError)) throw error;
     io.out(json ? JSON.stringify({ running: false }) : `No host is running for ${profile}.`);
@@ -186,9 +201,9 @@ async function status(profile: string, json: boolean, io: HostCliIo): Promise<nu
   io.out(json ? JSON.stringify({ running: true, ...s }) : [
     `Running for ${s.profileRoot} (pid ${s.pid})`,
     `Host ${s.hostId}, profile ${s.profileId}, boot ${s.bootId}`,
-    `Controllers: ${s.controllers.active} active, ${s.controllers.revoked} revoked`,
+    `Controllers: ${s.controllers.active} active, ${s.controllers.expired} expired, ${s.controllers.revoked} revoked`,
     `Repositories: ${s.repositories.approved} approved, ${s.repositories.retired} retired`,
-    `Listening only on ${s.controllerSocket ?? "no controller socket"}`,
+    `Listening only on ${[s.controllerSocket, s.adminSocket].filter(Boolean).join(" and ") || "no socket"}`,
   ].join("\n"));
   return HOST_CLI_EXIT.ok;
 }
@@ -201,12 +216,12 @@ async function status(profile: string, json: boolean, io: HostCliIo): Promise<nu
  */
 async function withGrants<T>(
   profile: string,
-  online: (runtimeDir: string) => Promise<HostAdminResult>,
+  online: (profileRoot: string) => Promise<HostAdminResult>,
   offline: (controllers: HostControllers) => T,
 ): Promise<{ online: HostAdminResult } | { offline: T }> {
-  const layout = hostProfileLayout(canonicalHostPath(profile));
+  const layout = checkedLayout(profile);
   try {
-    return { online: await online(layout.runtimeDir) };
+    return { online: await online(layout.root) };
   } catch (error) {
     if (!(error instanceof HostNotRunningError)) throw error;
   }

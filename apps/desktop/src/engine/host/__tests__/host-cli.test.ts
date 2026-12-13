@@ -3,11 +3,11 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../transport/remote-host";
 import { setHostGitEnvironment } from "../../git/host-git-environment";
-import { callHostAdmin, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
+import { callHostAdmin, HostAdminChannel, hostAdminPaths, HostNotRunningError, type HostStatus } from "../admin-channel";
 import { HOST_CLI_EXIT, parseHostArgs, runHostCli } from "../cli";
 import { HostControllers } from "../controllers";
 import { ensureHostIdentity, HostIdentityMismatchError, readHostIdentity } from "../host-db";
@@ -22,6 +22,7 @@ const dirs: string[] = [];
 const running: Array<() => Promise<unknown>> = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const stop of running.splice(0)) await stop();
   setHostGitEnvironment(null);
   for (const [name, value] of Object.entries(savedEnv)) {
@@ -150,7 +151,7 @@ describe("zeros host start and the admin channel", () => {
     expect(second.status.hostId).toBe(first.status.hostId);
     expect(second.status.profileId).toBe(first.status.profileId);
     expect(second.status.bootId).not.toBe(first.status.bootId);
-    const reported = await callHostAdmin(hostProfileLayout(profile).runtimeDir, { op: "status" });
+    const reported = await callHostAdmin(profile, { op: "status" });
     expect(reported).toMatchObject({ ok: true, status: { hostId: first.status.hostId, pid: process.pid, services: { localTransport: false, mcpGateway: false } } });
     await second.end();
   });
@@ -164,11 +165,11 @@ describe("zeros host start and the admin channel", () => {
     expect(fs.statSync(paths.tokenFile).mode & 0o777).toBe(0o600);
     const token = fs.readFileSync(paths.tokenFile, "utf8");
 
-    const good = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, op: "grants.list" }]);
+    const good = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot: profile, op: "grants.list" }]);
     expect(good.results).toEqual([{ type: "result", id: "a", result: { ok: true, grants: [] } }]);
-    const wrong = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token: "0".repeat(64), op: "status" }]);
+    const wrong = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token: "0".repeat(64), profileRoot: profile, op: "status" }]);
     expect(wrong).toEqual({ results: [], closed: true });
-    const unknown = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, op: "grants.issue" }]);
+    const unknown = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot: profile, op: "grants.issue" }]);
     expect(unknown).toEqual({ results: [], closed: true });
     const controllerFrame = await adminExchange(paths.socketPath, [{ type: "hello", hello: {}, controllerId: "x", credential: "y" }]);
     expect(controllerFrame).toEqual({ results: [], closed: true });
@@ -176,10 +177,10 @@ describe("zeros host start and the admin channel", () => {
     await host.end();
     expect(fs.existsSync(paths.socketPath)).toBe(false);
     expect(fs.existsSync(paths.tokenFile)).toBe(false);
-    await expect(callHostAdmin(hostProfileLayout(profile).runtimeDir, { op: "status" })).rejects.toBeInstanceOf(HostNotRunningError);
+    await expect(callHostAdmin(profile, { op: "status" })).rejects.toBeInstanceOf(HostNotRunningError);
 
     await startHost(profile);
-    const stale = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, op: "status" }]);
+    const stale = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot: profile, op: "status" }]);
     expect(stale).toEqual({ results: [], closed: true });
   });
 
@@ -218,7 +219,122 @@ describe("zeros host start and the admin channel", () => {
     client.send(hello(identity, issued.controllerId, issued.secret));
     await client.done;
     expect(client.frames.find(frame => frame.type === "welcome")).toBeUndefined();
-    expect(host.status.controllers).toEqual({ active: 0, revoked: 1 });
+    expect(host.status.controllers).toEqual({ active: 0, expired: 0, revoked: 1 });
+  });
+});
+
+describe("zeros host administers only the profile it names", () => {
+  async function grantsOf(profile: string): Promise<RemoteGrant[]> {
+    const listed = await callHostAdmin(profile, { op: "grants.list" });
+    if (!listed.ok || !("grants" in listed)) throw new Error("no grants");
+    return listed.grants;
+  }
+
+  it("refuses a profile whose runtime folder links to another profile's, before touching its sockets", async () => {
+    const b = tempProfile();
+    const { issued } = provision(b);
+    await startHost(b);
+    const a = tempProfile();
+    fs.mkdirSync(a);
+    fs.symlinkSync(hostProfileLayout(b).runtimeDir, hostProfileLayout(a).runtimeDir);
+
+    const status = await cli("status", "--profile", a);
+    expect(status.code).toBe(HOST_CLI_EXIT.failed);
+    expect(status.err).toMatch(/is a link/);
+    expect(status.out).toBe("");
+    const revoke = await cli("grants", "revoke", issued.controllerId, "--profile", a);
+    expect(revoke.code).toBe(HOST_CLI_EXIT.failed);
+    expect((await cli("grants", "list", "--profile", a)).code).toBe(HOST_CLI_EXIT.failed);
+    await expect(callHostAdmin(a, { op: "status" })).rejects.toThrow(/is a link/);
+    expect((await grantsOf(b))[0]?.revokedAt).toBeUndefined();
+  });
+
+  it("refuses an admin socket or token that is another profile's under a second name", async () => {
+    const b = tempProfile();
+    const { issued } = provision(b);
+    await startHost(b);
+    const a = tempProfile();
+    const aPaths = hostAdminPaths(hostProfileLayout(a).runtimeDir);
+    const bPaths = hostAdminPaths(hostProfileLayout(b).runtimeDir);
+    fs.mkdirSync(aPaths.dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(aPaths.dir, 0o700);
+    fs.linkSync(bPaths.socketPath, aPaths.socketPath);
+    fs.linkSync(bPaths.tokenFile, aPaths.tokenFile);
+    await expect(callHostAdmin(a, { op: "status" })).rejects.toThrow(/admin token is not a private file/);
+    fs.rmSync(aPaths.tokenFile);
+    fs.copyFileSync(bPaths.tokenFile, aPaths.tokenFile);
+    fs.chmodSync(aPaths.tokenFile, 0o600);
+    await expect(callHostAdmin(a, { op: "status" })).rejects.toThrow(/admin socket is not a private socket/);
+    expect((await cli("grants", "revoke", issued.controllerId, "--profile", a)).code).toBe(HOST_CLI_EXIT.failed);
+    // While the second name exists B's own socket has two names too, so even B's administrator is refused.
+    await expect(callHostAdmin(b, { op: "status" })).rejects.toThrow(/admin socket is not a private socket/);
+    fs.rmSync(aPaths.socketPath);
+    expect((await grantsOf(b))[0]?.revokedAt).toBeUndefined();
+  });
+
+  it("answers no request that names another profile, even with this run's token", async () => {
+    const b = tempProfile();
+    const { issued } = provision(b);
+    await startHost(b);
+    const a = tempProfile();
+    const paths = hostAdminPaths(hostProfileLayout(b).runtimeDir);
+    const token = fs.readFileSync(paths.tokenFile, "utf8");
+    for (const profileRoot of [a, `${b}/`, path.dirname(b)]) {
+      const refused = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot, op: "grants.revoke", controllerId: issued.controllerId }]);
+      expect(refused).toEqual({ results: [], closed: true });
+    }
+    const missing = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, op: "status" }]);
+    expect(missing).toEqual({ results: [], closed: true });
+    expect((await grantsOf(b))[0]?.revokedAt).toBeUndefined();
+    const own = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot: b, op: "grants.list" }]);
+    expect(own.results).toEqual([{ type: "result", id: "a", result: { ok: true, grants: [expect.objectContaining({ controllerId: issued.controllerId })] } }]);
+  });
+});
+
+describe("zeros host start cleanup and status", () => {
+  it("drains controllers and releases the profile even when closing the admin channel fails", async () => {
+    const profile = tempProfile();
+    const { identity, issued } = provision(profile);
+    const close = HostAdminChannel.prototype.stop;
+    vi.spyOn(HostAdminChannel.prototype, "stop").mockImplementationOnce(async function (this: HostAdminChannel) {
+      await close.call(this);
+      throw new Error("admin cleanup failed");
+    });
+    const host = await startHost(profile);
+    const controllerSocket = host.status.controllerSocket!;
+    const client = await Client.connect(controllerSocket);
+    client.send(hello(identity, issued.controllerId, issued.secret));
+    await client.waitFor(frame => frame.type === "welcome");
+
+    expect(await host.end()).toBe(HOST_CLI_EXIT.failed);
+    expect(host.err.join("\n")).toMatch(/admin cleanup failed/);
+    await client.done;
+    expect(fs.existsSync(controllerSocket)).toBe(false);
+    // The profile was released: the next start owns it.
+    const again = await startHost(profile);
+    expect(again.status.hostId).toBe(identity.hostId);
+  });
+
+  it("counts an expired grant as expired, not active, and reports both listening sockets", async () => {
+    const profile = tempProfile();
+    provision(profile);
+    const opened = openHostProfile({ root: profile });
+    try {
+      const identity = ensureHostIdentity(opened.hostDb);
+      const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
+      const past = Date.now() - 2 * 60 * 60_000;
+      const controllers = new HostControllers(opened.hostDb, identity, { repositoryActive: id => repositories.isActive(id), now: () => past });
+      controllers.issue({ repositories: { web: FULL }, expiresAt: past + 60 * 60_000 });
+    } finally {
+      opened.release();
+    }
+    const host = await startHost(profile);
+    expect(host.status.controllers).toEqual({ active: 1, expired: 1, revoked: 0 });
+    const paths = hostAdminPaths(hostProfileLayout(profile).runtimeDir);
+    expect(host.status.adminSocket).toBe(paths.socketPath);
+    const shown = await cli("status", "--profile", profile);
+    expect(shown.out).toContain("1 active, 1 expired, 0 revoked");
+    expect(shown.out).toContain(`Listening only on ${host.status.controllerSocket} and ${paths.socketPath}`);
   });
 });
 

@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, renameSync, rmSync, type Stats, writeSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import path from "node:path";
 import { z } from "zod";
@@ -9,6 +9,7 @@ import {
   type ControllerSocketLocation,
 } from "../transport/remote-host";
 import type { HostAdmin } from "./admin";
+import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
 
 /** What `zeros host status` reports about a running host. Paths and ids only: never a credential. */
 export interface HostStatus {
@@ -19,8 +20,9 @@ export interface HostStatus {
   profileRoot: string;
   startedAt: number;
   controllerSocket: string | null;
+  adminSocket: string | null;
   services: Readonly<Record<string, boolean>>;
-  controllers: { active: number; revoked: number };
+  controllers: { active: number; expired: number; revoked: number };
   repositories: { approved: number; retired: number };
 }
 
@@ -32,10 +34,16 @@ export type HostAdminResult =
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const TOKEN = /^[0-9a-f]{64}$/;
+const envelope = {
+  type: z.literal("admin"),
+  id: z.string().min(1).max(64),
+  token: z.string().regex(TOKEN),
+  profileRoot: z.string().min(1).max(4096),
+};
 const AdminRequestSchema = z.discriminatedUnion("op", [
-  z.object({ type: z.literal("admin"), id: z.string().min(1).max(64), token: z.string().regex(TOKEN), op: z.literal("status") }).strict(),
-  z.object({ type: z.literal("admin"), id: z.string().min(1).max(64), token: z.string().regex(TOKEN), op: z.literal("grants.list") }).strict(),
-  z.object({ type: z.literal("admin"), id: z.string().min(1).max(64), token: z.string().regex(TOKEN), op: z.literal("grants.revoke"), controllerId: uuid }).strict(),
+  z.object({ ...envelope, op: z.literal("status") }).strict(),
+  z.object({ ...envelope, op: z.literal("grants.list") }).strict(),
+  z.object({ ...envelope, op: z.literal("grants.revoke"), controllerId: uuid }).strict(),
 ]);
 type AdminRequest = z.infer<typeof AdminRequestSchema>;
 
@@ -80,6 +88,9 @@ function writeToken(file: string, token: string): void {
  * the profile's runtime folder. Every request carries this run's token, which
  * only the owner can read; a token from an earlier run, a wrong token or a
  * malformed frame closes the connection. No controller frame reaches it.
+ * Every request also names the profile it is meant for, and a request for
+ * any other profile closes the connection, so a redirected path can never
+ * make this host answer or revoke on another profile's behalf.
  */
 export class HostAdminChannel {
   private server: Server | null = null;
@@ -87,7 +98,7 @@ export class HostAdminChannel {
   private token: Buffer | null = null;
   private readonly sockets = new Set<Socket>();
 
-  constructor(private readonly deps: { runtimeDir: string; admin: HostAdmin; status: () => HostStatus }) {}
+  constructor(private readonly deps: { profileRoot: string; runtimeDir: string; admin: HostAdmin; status: () => HostStatus }) {}
 
   get socketPath(): string | null {
     return this.location?.socketPath ?? null;
@@ -154,7 +165,7 @@ export class HostAdminChannel {
       }
       for (const frame of frames) {
         const parsed = AdminRequestSchema.safeParse(frame);
-        if (!parsed.success || !this.authentic(parsed.data.token)) {
+        if (!parsed.success || !this.authentic(parsed.data.token) || parsed.data.profileRoot !== this.deps.profileRoot) {
           socket.destroy();
           return;
         }
@@ -193,30 +204,57 @@ export class HostNotRunningError extends Error {
   readonly code = "HOST_NOT_RUNNING";
 }
 
+const ownedByUs = (stat: Stats) => !process.getuid || stat.uid === process.getuid();
+
+/** Reads the token without following a link, and only from a private regular file with one name. */
+function readPrivateToken(tokenFile: string): string {
+  let fd: number;
+  try {
+    fd = openSync(tokenFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") throw new HostNotRunningError("The host is not running.");
+    if (code === "ELOOP") throw new HostAdminChannelError("The host's admin token is a link.");
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || !ownedByUs(stat) || (stat.mode & 0o077) !== 0)
+      throw new HostAdminChannelError("The host's admin token is not a private file of this user.");
+    const buffer = Buffer.alloc(65);
+    const length = readSync(fd, buffer, 0, buffer.length, 0);
+    return buffer.subarray(0, length).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * One request to the running host of a profile, from another process of the
- * same user. The token is read fresh each time, so a channel from an earlier
- * run is never trusted.
+ * same user. The profile's paths are checked the way the host checks them
+ * before it opens anything, so a linked runtime/ (or anything else redirected)
+ * is refused before a socket is touched; the token is read fresh each time,
+ * so a channel from an earlier run is never trusted; and the request names
+ * the profile, which the host must match.
  */
 export async function callHostAdmin(
-  runtimeDir: string,
+  profileRoot: string,
   request: { op: "status" } | { op: "grants.list" } | { op: "grants.revoke"; controllerId: string },
   timeoutMs = 5_000,
 ): Promise<HostAdminResult> {
-  const { dir, socketPath, tokenFile } = hostAdminPaths(runtimeDir);
+  const layout = hostProfileLayout(profileRoot);
+  assertHostProfilePathsSafe(layout);
+  const { dir, socketPath, tokenFile } = hostAdminPaths(layout.runtimeDir);
   const dirStat = lstatSync(dir, { throwIfNoEntry: false });
   if (!dirStat) throw new HostNotRunningError("The host is not running.");
-  if (dirStat.isSymbolicLink() || !dirStat.isDirectory() || (dirStat.mode & 0o077) !== 0 ||
-    (process.getuid && dirStat.uid !== process.getuid()))
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory() || (dirStat.mode & 0o077) !== 0 || !ownedByUs(dirStat))
     throw new HostAdminChannelError("The host's admin directory is not private to this user.");
-  let token: string;
-  try {
-    token = readFileSync(tokenFile, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new HostNotRunningError("The host is not running.");
-    throw error;
-  }
+  const token = readPrivateToken(tokenFile);
   if (!TOKEN.test(token)) throw new HostAdminChannelError("The host's admin token is unreadable.");
+  const socketStat = lstatSync(socketPath, { throwIfNoEntry: false });
+  if (!socketStat) throw new HostNotRunningError("The host is not running.");
+  if (!socketStat.isSocket() || socketStat.nlink !== 1 || !ownedByUs(socketStat) || (socketStat.mode & 0o077) !== 0)
+    throw new HostAdminChannelError("The host's admin socket is not a private socket of this user.");
   return await new Promise<HostAdminResult>((resolve, reject) => {
     const socket = createConnection(socketPath);
     const decoder = new RemoteFrameDecoder();
@@ -233,12 +271,15 @@ export async function callHostAdmin(
     socket.on("error", (error: NodeJS.ErrnoException) =>
       finish(error.code === "ENOENT" || error.code === "ECONNREFUSED" ? new HostNotRunningError("The host is not running.") : error));
     socket.on("close", () => finish(new HostAdminChannelError("The host closed the admin connection.")));
-    socket.on("connect", () => socket.write(encodeRemoteFrame({ type: "admin", id: "1", token, ...request })));
+    socket.on("connect", () => socket.write(encodeRemoteFrame({ type: "admin", id: "1", token, profileRoot: layout.root, ...request })));
     socket.on("data", (chunk: Buffer) => {
       try {
         for (const frame of decoder.push(chunk)) {
           const value = frame as { type?: unknown; id?: unknown; result?: HostAdminResult };
-          if (value.type === "result" && value.id === "1" && value.result) finish(null, value.result);
+          if (value.type !== "result" || value.id !== "1" || !value.result) continue;
+          if ("status" in value.result && value.result.status.profileRoot !== layout.root)
+            finish(new HostAdminChannelError("A host for another profile answered."));
+          else finish(null, value.result);
         }
       } catch (error) {
         finish(error as Error);
