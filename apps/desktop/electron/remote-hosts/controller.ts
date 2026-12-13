@@ -472,12 +472,15 @@ export class RemoteHostController {
    * first, so nothing started before a Forget acts after it.
    */
   private readonly generations = new Map<string, number>();
+  /** The generation of every host not listed above; shutdown moves it on. */
+  private generationBase = 0;
   /**
-   * Each pending pairing's generation: abandoning it moves it on, so neither
-   * the pairing still waiting for its verdict nor a recovery in flight can
-   * complete it.
+   * Each pending pairing's generation: abandoning it (or shutdown) moves it
+   * on, so neither the pairing still waiting for its verdict nor a recovery
+   * in flight can complete it.
    */
   private readonly pairingGenerations = new Map<string, number>();
+  private pairingGenerationBase = 0;
   /** The carrier run of each pending pairing in progress (its first attempt or a recovery), so abandoning the pairing can end it. */
   private readonly recoveries = new Map<string, FrameLink>();
   /** In memory only: a restarted controller has no cursor and resyncs from a snapshot. */
@@ -527,7 +530,11 @@ export class RemoteHostController {
   }
 
   private generationOf(hostId: string): number {
-    return this.generations.get(hostId) ?? 0;
+    return this.generations.get(hostId) ?? this.generationBase;
+  }
+
+  private pairingGenerationOf(alias: string): number {
+    return this.pairingGenerations.get(alias) ?? this.pairingGenerationBase;
   }
 
   /**
@@ -671,8 +678,8 @@ export class RemoteHostController {
       hostId, profileId, hostKey, controllerKey: signer.publicKey, pairingId: offer.pairingId,
       ssh: { ...input.ssh, hostKeyAlias: alias }, sshPin: { ...input.sshPin }, startedAt: this.now(), expiresAt: offer.expiresAt,
     };
-    const pairingGeneration = this.pairingGenerations.get(alias) ?? 0;
-    const abandoned = () => pairingGeneration !== (this.pairingGenerations.get(alias) ?? 0);
+    const pairingGeneration = this.pairingGenerationOf(alias);
+    const fenced = () => pairingGeneration !== this.pairingGenerationOf(alias);
     try {
       this.deps.store.addPending(pending);
     } catch {
@@ -693,9 +700,12 @@ export class RemoteHostController {
     } finally {
       if (this.recoveries.get(alias) === link) this.recoveries.delete(alias);
     }
-    // The owner abandoned this pairing while it waited: its alias is never handed out again, whatever the verdict.
-    if (abandoned()) return fail("abandoned");
     const unknown = (reason: string) => ({ outcome: { ok: false as const, reason, pending: alias }, kept: true });
+    if (fenced()) {
+      // Abandoned while it waited: its alias is never handed out again, whatever the verdict.
+      // Stopped by shutdown: the pairing stays pending, to be recovered once remote hosts run again.
+      return this.deps.store.getPending(alias) ? unknown("stopped") : fail("abandoned");
+    }
     if (!verdictFrame) return unknown("approval-unknown");
     const verdict = verifyRemotePairVerdict(crypto, hostKey, signed.transcript, offer.pairingId, verdictFrame);
     if (!verdict.ok) return unknown(`verdict-${verdict.reason}`);
@@ -734,9 +744,9 @@ export class RemoteHostController {
     if (!uuid.safeParse(controllerId).success) return { ok: false, reason: "invalid-controller-id", pending: alias };
     if (this.deps.store.get(pending.hostId)) return { ok: false, reason: "already-paired", pending: alias };
     const generation = this.generationOf(pending.hostId);
-    const pairingGeneration = this.pairingGenerations.get(alias) ?? 0;
+    const pairingGeneration = this.pairingGenerationOf(alias);
     const current = () => generation === this.generationOf(pending.hostId) &&
-      pairingGeneration === (this.pairingGenerations.get(alias) ?? 0) && this.deps.store.getPending(alias) !== undefined;
+      pairingGeneration === this.pairingGenerationOf(alias) && this.deps.store.getPending(alias) !== undefined;
     if (this.recoveries.has(alias)) return { ok: false, reason: "recovery-in-progress", pending: alias };
     let signer: RemoteDeviceSigner;
     try {
@@ -779,7 +789,7 @@ export class RemoteHostController {
    * the pairing's carrier run in flight, its first attempt or a recovery.
    */
   abandonPairing(alias: string): boolean {
-    this.pairingGenerations.set(alias, (this.pairingGenerations.get(alias) ?? 0) + 1);
+    this.pairingGenerations.set(alias, this.pairingGenerationOf(alias) + 1);
     this.recoveries.get(alias)?.close();
     this.recoveries.delete(alias);
     this.retryLeftovers();
@@ -824,6 +834,30 @@ export class RemoteHostController {
     this.readings.delete(hostId);
     this.workspaceRepositories.delete(hostId);
     for (const [operationId, send] of this.uncertain) if (send.hostId === hostId) this.settleSend(operationId);
+  }
+
+  /**
+   * Stops all connection work without forgetting anything: every admission,
+   * pairing waiting for its verdict and pairing recovery in progress,
+   * published or not, ends here and can no longer sign, store, publish or
+   * call back, and every session closes. Pairings (a stopped one stays
+   * pending), device keys, SSH pins and uncertain-send notices stay, so a
+   * later connect admits again under a new generation.
+   */
+  shutdown(): void {
+    // Moved on before anything closes: a step woken by a close already sees the new generation.
+    for (const [hostId, generation] of this.generations) this.generations.set(hostId, generation + 1);
+    this.generationBase += 1;
+    for (const [alias, generation] of this.pairingGenerations) this.pairingGenerations.set(alias, generation + 1);
+    this.pairingGenerationBase += 1;
+    const links = [...this.attempts.values(), ...this.recoveries.values()];
+    const sessions = [...this.sessions.values()];
+    this.attempts.clear();
+    this.recoveries.clear();
+    this.connecting.clear();
+    this.sessions.clear();
+    for (const link of links) link.close();
+    for (const session of sessions) session.close();
   }
 
   /**
