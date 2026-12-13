@@ -7,7 +7,7 @@ import {
   parseDesignSystemTokens,
 } from "../design-system-files";
 import { designSystemChangeBrief, designSystemSetupBrief } from "../design-agent-brief";
-import { designSystemPreviewDocument, designSystemPreviewHeight } from "../design-system-view";
+import { designSystemLinkPath, designSystemPreviewDocument, designSystemPreviewHeight } from "../design-system-view";
 
 const tokens = {
   name: "Acme",
@@ -150,5 +150,34 @@ describe("component previews", () => {
     expect(designSystemPreviewHeight("<!-- @dsCard group=\"Actions\" height=150 -->")).toBe(150);
     expect(designSystemPreviewHeight("<!-- @dsCard height=9000 -->")).toBe(480);
     expect(designSystemPreviewHeight("<p>no hint</p>")).toBe(160);
+  });
+});
+
+describe("hostile tokens.json", () => {
+  it("never reads inherited object keys as labels, values or sections", () => {
+    const system = parseDesignSystemTokens(
+      JSON.stringify({
+        constructor: { tokens: [{ name: "a", value: "1px" }] },
+        overview: { tokens: [{ name: "b", value: "2px" }] },
+        color: { themes: [{ id: "toString" }], tokens: [{ name: "x", value: { dark: "black" } }, { name: "x", value: "white" }] },
+      }),
+    )!;
+    expect(system.sections.map((section) => section.id)).toEqual(["color", "constructor"]);
+    expect(system.sections[1].label).toBe("Constructor");
+    expect(system.sections[0].tokens).toHaveLength(1);
+    expect(designSystemTokenValue(system.sections[0].tokens[0], "toString", system.sections[0].themes)).toEqual({
+      value: null,
+      inheritedFrom: null,
+    });
+  });
+});
+
+describe("README links", () => {
+  it("resolve inside the checkout and refuse anything else", () => {
+    expect(designSystemLinkPath("D/design-system", "components/Button/README.md")).toBe("D/design-system/components/Button/README.md");
+    expect(designSystemLinkPath("D/design-system/components/Button", "../../tokens.json#bg1")).toBe("D/design-system/tokens.json");
+    expect(designSystemLinkPath("D", "../../etc/passwd")).toBeNull();
+    expect(designSystemLinkPath("D", "/etc/passwd")).toBeNull();
+    expect(designSystemLinkPath("D", "file:///etc/passwd")).toBeNull();
   });
 });

@@ -13,7 +13,7 @@ import { ArrowLeft, BookOpen, Component, FileText, RefreshCw, Sparkles, X } from
 
 import { renderMarkdown } from "../agent/markdown";
 import { Button, IconButton, ListRow, Tile, Tooltip } from "../../shared/ui/primitives";
-import { EmptyState } from "../../shared/ui/layout/empty-state";
+import { EmptyState, EmptyStateError } from "../../shared/ui/layout/empty-state";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { cn } from "../../shared/ui/cn";
 import { designSystemChangeBrief, designSystemSetupBrief, type DesignAgentBrief } from "./design-agent-brief";
@@ -43,7 +43,9 @@ export function designSystemPreviewDocument(preview: string, sharedCss: string |
   const css = sharedCss ? `<style>${sharedCss.replace(/<\/style/gi, "<\\/style")}</style>` : "";
   // The policy has to be the first thing in the head, so the preview's own
   // doctype moves ahead of it.
-  return `<!doctype html>${PREVIEW_POLICY}${css}${preview.replace(/<!doctype[^>]*>/gi, "")}`;
+  // Link hints (dns-prefetch, preconnect) are outside the policy's reach.
+  const markup = preview.replace(/<!doctype[^>]*>/gi, "").replace(/<link\b[^>]*>/gi, "");
+  return `<!doctype html>${PREVIEW_POLICY}${css}${markup}`;
 }
 
 /** The preview's own height hint, `@dsCard … height=150`, bounded. */
@@ -56,7 +58,7 @@ export function designSystemPreviewHeight(preview: string): number {
 function viewSections(tokens: DesignSystemTokens): ViewSection[] {
   return [
     { id: "overview", label: "Overview" },
-    ...tokens.sections.slice(0, 1).filter((section) => section.kind === "color").map(({ id, label }) => ({ id, label })),
+    ...tokens.sections.filter((section) => section.kind === "color").map(({ id, label }) => ({ id, label })),
     ...(tokens.typography ? [{ id: "typography", label: "Typography" }] : []),
     ...tokens.sections.filter((section) => section.kind !== "color").map(({ id, label }) => ({ id, label })),
     ...(tokens.components.length ? [{ id: "components", label: "Components" }] : []),
@@ -249,12 +251,20 @@ function DesignSystemSectionBody({
   onOpenFile?: (path: string) => void;
   active: boolean;
 }) {
-  if (sectionId === "overview") return <DesignSystemOverview tokens={tokens} readme={readme} />;
+  if (sectionId === "overview")
+    return <DesignSystemOverview tokens={tokens} readme={readme} base={designSystemPaths(directory).root} onOpenFile={onOpenFile} />;
   if (sectionId === "typography" && tokens.typography) return <DesignSystemTypographyView typography={tokens.typography} />;
   if (sectionId === "components") {
     const entry = componentName ? tokens.components.find((component) => component.name === componentName) : null;
     return entry ? (
-      <DesignSystemComponentDetail entry={entry} folder={folder} directory={directory} revision={revision} onBack={() => onComponent(null)} />
+      <DesignSystemComponentDetail
+        entry={entry}
+        folder={folder}
+        directory={directory}
+        revision={revision}
+        onBack={() => onComponent(null)}
+        onOpenFile={onOpenFile}
+      />
     ) : (
       <div className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-3 p-6">
         {tokens.components.map((component) => (
@@ -276,18 +286,61 @@ function DesignSystemSectionBody({
   return section ? <DesignSystemTokenTable section={section} directory={directory} onAsk={onAsk} active={active} /> : null;
 }
 
+/** A README's relative link as a checkout path, or null when it is not one. */
+export function designSystemLinkPath(base: string, href: string): string | null {
+  const target = href.split(/[?#]/, 1)[0];
+  if (!target || target.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(target)) return null;
+  const parts: string[] = base.split("/").filter(Boolean);
+  for (const part of decodeURIComponentSafe(target).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(part);
+  }
+  return parts.join("/") || null;
+}
+
+function decodeURIComponentSafe(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /** README text as the chat renders documents: the scope attribute applies the
  * document styles. `html` comes from renderMarkdown, which sanitises it with
  * DOMPurify and drops images. */
-function DesignSystemMarkdown({ html }: { html: string }) {
+function DesignSystemMarkdown({ html, base, onOpenFile }: { html: string; base: string; onOpenFile?: (path: string) => void }) {
   return (
-    <div data-zeros-root="">
+    <div
+      data-zeros-root=""
+      onClick={(event) => {
+        const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[data-local-link]") : null;
+        if (!link) return;
+        // A file link opens in Files; it never loads in a window.
+        event.preventDefault();
+        const path = designSystemLinkPath(base, link.getAttribute("href") ?? "");
+        if (path) onOpenFile?.(path);
+      }}
+    >
       <div className="zeros-agent-md zeros-agent-md--document text-reading select-text" dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
 }
 
-function DesignSystemOverview({ tokens, readme }: { tokens: DesignSystemTokens; readme: string | null }) {
+function DesignSystemOverview({
+  tokens,
+  readme,
+  base,
+  onOpenFile,
+}: {
+  tokens: DesignSystemTokens;
+  readme: string | null;
+  base: string;
+  onOpenFile?: (path: string) => void;
+}) {
   const html = useMemo(() => (readme ? renderMarkdown(readme, { images: false }) : ""), [readme]);
   const count = tokens.sections.reduce((total, section) => total + section.tokens.length, 0);
   return (
@@ -295,9 +348,7 @@ function DesignSystemOverview({ tokens, readme }: { tokens: DesignSystemTokens; 
       <p className="text-fg2 m-0 text-xs" data-design-system-summary="">
         {count} tokens · {tokens.typography?.styles.length ?? 0} type styles · {tokens.components.length} components
       </p>
-      {html ? (
-<DesignSystemMarkdown html={html} />
-      ) : null}
+      {html ? <DesignSystemMarkdown html={html} base={base} onOpenFile={onOpenFile} /> : null}
       {tokens.sourcePaths.length ? (
         <div className="flex flex-col gap-1">
           <h3 className="text-fg2 m-0 text-3xxs leading-4 font-medium">Set up from</h3>
@@ -380,10 +431,10 @@ function DesignSystemTypographyView({ typography }: { typography: DesignSystemTy
     value && !/url\(|var\(/i.test(value) && typeof CSS !== "undefined" && CSS.supports(property, value) ? value : undefined;
   return (
     <div className="flex flex-col p-6 pt-4">
-      {typography.styles.map((style) => {
-        const family = style.family ? typography.families[style.family] ?? style.family : null;
+      {typography.styles.map((style, index) => {
+        const family = style.family && Object.hasOwn(typography.families, style.family) ? typography.families[style.family] : style.family;
         return (
-          <div key={`${style.group}/${style.name}`} data-design-system-type={style.name} className="border-border1 flex items-baseline gap-4 border-b py-3">
+          <div key={index} data-design-system-type={style.name} className="border-border1 flex items-baseline gap-4 border-b py-3">
             <div className="flex w-44 shrink-0 flex-col">
               <span className="text-fg1 font-mono text-3xxs leading-4">{style.name}</span>
               <span className="text-fg3 text-3xxs leading-4">
@@ -394,7 +445,8 @@ function DesignSystemTypographyView({ typography }: { typography: DesignSystemTy
               className="text-fg1 min-w-0 flex-1 truncate"
               style={{
                 fontFamily: supports("font-family", family),
-                fontSize: supports("font-size", style.fontSize),
+                // Samples stay readable whatever size the file names.
+                fontSize: supports("font-size", style.fontSize) && `min(${style.fontSize}, 4rem)`,
                 fontWeight: supports("font-weight", style.fontWeight),
                 lineHeight: supports("line-height", style.lineHeight),
               }}
@@ -415,12 +467,14 @@ function DesignSystemComponentDetail({
   directory,
   revision,
   onBack,
+  onOpenFile,
 }: {
   entry: DesignSystemComponentEntry;
   folder: string | null;
   directory: string;
   revision: unknown;
   onBack: () => void;
+  onOpenFile?: (path: string) => void;
 }) {
   const files = useDesignSystemComponent(folder, directory, entry.name, revision);
   const html = useMemo(() => (files?.readme ? renderMarkdown(files.readme, { images: false }) : ""), [files?.readme]);
@@ -443,13 +497,20 @@ function DesignSystemComponentDetail({
               data-design-system-preview=""
               sandbox=""
               referrerPolicy="no-referrer"
-              className="border-border1 bg-bg1 w-full rounded-lg border"
+              // A static picture: a click inside could follow a link out of the policy.
+              className="border-border1 bg-bg1 pointer-events-none w-full rounded-lg border"
               style={{ height: designSystemPreviewHeight(files.preview) }}
               srcDoc={designSystemPreviewDocument(files.preview, files.css)}
             />
           ) : null}
           {html ? (
-<DesignSystemMarkdown html={html} />
+            <DesignSystemMarkdown
+              html={html}
+              base={`${designSystemPaths(directory).root}/components/${entry.name}`}
+              onOpenFile={onOpenFile}
+            />
+          ) : files.error ? (
+            <EmptyStateError>{files.error}</EmptyStateError>
           ) : !files.preview ? (
             <p className="text-fg2 m-0 text-xs">No README or preview for this component yet.</p>
           ) : null}

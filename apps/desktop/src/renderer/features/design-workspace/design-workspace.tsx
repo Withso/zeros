@@ -101,6 +101,10 @@ function isDesignPanelToggleShortcut(event: KeyboardEvent): boolean {
 
 // --- STATE ---
 
+/** Surfaces that edit no frame: the agent's activity and the Design system
+ * view never start, or wait on, saved-source editing. */
+const SAVED_EDITING_EXEMPT = "[data-design-agent-activity], [data-design-system-view]";
+
 export function DesignWorkspaceColumn({
   workspace,
   folder,
@@ -468,6 +472,7 @@ export function DesignWorkspaceColumn({
     if (designSystemOpen) {
       setDesignSystemFor(null);
       store.setPanels(workspaceId, { propertiesOpen: true });
+      requestAnimationFrame(focusCanvas);
       return;
     }
     const visible = store.byWorkspace[workspaceId]?.propertiesOpen ?? false;
@@ -479,7 +484,7 @@ export function DesignWorkspaceColumn({
         ?.focus({ preventScroll: true });
     }
     store.setPanels(workspaceId, { propertiesOpen: !visible });
-  }, [workspaceId, designSystemOpen]);
+  }, [workspaceId, designSystemOpen, focusCanvas]);
 
   const toggleDesignSystem = useCallback(() => {
     if (!workspaceId) return;
@@ -538,7 +543,7 @@ export function DesignWorkspaceColumn({
       className={DESIGN_COLUMN_CLS}
       aria-label="Design workspace"
       onPointerMoveCapture={(event) => {
-        if (isDesignTreeSelection(event.target) || !(event.target instanceof Element) || event.target.closest("[data-design-agent-activity]") ||
+        if (isDesignTreeSelection(event.target) || !(event.target instanceof Element) || event.target.closest(SAVED_EDITING_EXEMPT) ||
           !event.target.closest("[data-design-frame], [data-design-floating-panel]")) return;
         pointerInsideRef.current = true;
         savedEditing.enter();
@@ -550,7 +555,7 @@ export function DesignWorkspaceColumn({
       onFocusCapture={(event) => {
         if (surfaceActive && workspaceId) markDesignHistoryPortal(workspaceId, event.currentTarget, event.target);
         if (isDesignTreeSelection(event.target)) return;
-        if (!(event.target instanceof Element) || !event.target.closest("[data-design-agent-activity]")) savedEditing.enter();
+        if (!(event.target instanceof Element) || !event.target.closest(SAVED_EDITING_EXEMPT)) savedEditing.enter();
       }}
       onBlurCapture={(event) => {
         if (!pointerInsideRef.current && !event.currentTarget.contains(event.relatedTarget)) savedEditing.leave();
@@ -558,7 +563,7 @@ export function DesignWorkspaceColumn({
       onPointerDownCapture={(event) => {
         if (surfaceActive && workspaceId) markDesignHistoryPortal(workspaceId, event.currentTarget, event.target);
         if (event.button === 1 || isDesignTreeSelection(event.target)) return;
-        if (event.target instanceof Element && event.target.closest("[data-design-agent-activity]")) {
+        if (event.target instanceof Element && event.target.closest(SAVED_EDITING_EXEMPT)) {
           savedEditing.leave();
           return;
         }
@@ -569,14 +574,14 @@ export function DesignWorkspaceColumn({
       }}
       onClickCapture={(event) => {
         if (isDesignTreeSelection(event.target)) return;
-        if (event.target instanceof Element && event.target.closest("[data-design-agent-activity]")) return;
+        if (event.target instanceof Element && event.target.closest(SAVED_EDITING_EXEMPT)) return;
         if (savedEditing.enter()) return;
         event.preventDefault();
         event.stopPropagation();
       }}
       onKeyDownCapture={(event) => {
         if (isDesignTreeSelection(event.target) && ["Enter", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-        if (["Escape", "Tab", "Shift", "Control", "Alt", "Meta", " "].includes(event.key) || event.target instanceof Element && event.target.closest("[data-design-agent-activity]")) return;
+        if (["Escape", "Tab", "Shift", "Control", "Alt", "Meta", " "].includes(event.key) || event.target instanceof Element && event.target.closest(SAVED_EDITING_EXEMPT)) return;
         if (savedEditing.enter()) return;
         event.preventDefault();
         event.stopPropagation();
@@ -600,21 +605,24 @@ export function DesignWorkspaceColumn({
         data-design-canvas-area=""
         className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
       >
-        <DesignCanvas
-          workspaceId={workspaceId}
-          folder={folder}
-          snapshot={pageSnapshot}
-          loading={snapshot.loading}
-          error={snapshot.error}
-          refresh={snapshot.refresh}
-          active={surfaceActive && !designSystemOpen}
-          allowPassiveSelection={allowPassiveSelection}
-          canvasBackground={canvasBackground}
-          onDeleteFrame={deleteFrame}
-          zoomActionsRef={zoomActionsRef}
-          headerActions={headerActions}
-          onOpenFile={onOpenFile}
-        />
+        {/* Under the Design system view the canvas keeps its state but takes no focus. */}
+        <div className="contents" {...(designSystemOpen ? { inert: "" } : {})}>
+          <DesignCanvas
+            workspaceId={workspaceId}
+            folder={folder}
+            snapshot={pageSnapshot}
+            loading={snapshot.loading}
+            error={snapshot.error}
+            refresh={snapshot.refresh}
+            active={surfaceActive && !designSystemOpen}
+            allowPassiveSelection={allowPassiveSelection}
+            canvasBackground={canvasBackground}
+            onDeleteFrame={deleteFrame}
+            zoomActionsRef={zoomActionsRef}
+            headerActions={headerActions}
+            onOpenFile={onOpenFile}
+          />
+        </div>
         <DesignFloatingPanel
           ref={panelRef}
           workspaceId={workspaceId}
@@ -680,7 +688,7 @@ export function DesignWorkspaceColumn({
           <DesignSystemView
             workspaceId={workspaceId}
             folder={folder}
-            directory={loadedDirectory ?? directoryTarget.data?.directory ?? null}
+            directory={directoryTarget.data?.directory ?? loadedDirectory}
             active={surfaceActive}
             revision={snapshot.data}
             onClose={toggleDesignSystem}

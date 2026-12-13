@@ -83,8 +83,8 @@ const SECTION_LABELS: Readonly<Record<string, string>> = {
   duration: "Duration",
 };
 
-/** Keys that are not token sections. */
-const RESERVED_KEYS = new Set(["name", "version", "meta", "type", "typography", "$schema"]);
+/** Keys that are not token sections, including the view's own section ids. */
+const RESERVED_KEYS = new Set(["name", "version", "meta", "type", "typography", "$schema", "components", "overview", "files"]);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -101,8 +101,7 @@ function text(value: unknown): string | null {
 
 /** "controlSize" → "Control size" for a section the view has no name for. */
 export function designSystemSectionLabel(id: string): string {
-  const known = SECTION_LABELS[id];
-  if (known) return known;
+  if (Object.hasOwn(SECTION_LABELS, id)) return SECTION_LABELS[id];
   const words = id.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " ").trim().toLowerCase();
   return words ? words[0].toUpperCase() + words.slice(1) : id;
 }
@@ -141,7 +140,7 @@ function readSection(id: string, value: unknown, budget: { tokens: number }): De
     if (!isRecord(entry)) continue;
     const name = text(entry.name);
     const values = readValues(entry.value);
-    if (!name || !values) continue;
+    if (!name || !values || tokens.some((token) => token.name === name)) continue;
     tokens.push({ name, values, usage: text(entry.usage) });
     budget.tokens -= 1;
   }
@@ -178,7 +177,7 @@ function readTypography(value: unknown): DesignSystemTypography | null {
       if (styles.length >= MAX_TYPE_STYLES) break;
       if (!isRecord(style)) continue;
       const name = text(style.name);
-      if (!name) continue;
+      if (!name || styles.some((known) => known.group === groupName && known.name === name)) continue;
       styles.push({
         name,
         group: groupName,
@@ -238,7 +237,7 @@ export function parseDesignSystemTokens(source: string): DesignSystemTokens | nu
   const budget = { tokens: MAX_TOKENS };
   const sections: DesignSystemTokenSection[] = [];
   for (const [id, value] of Object.entries(raw)) {
-    if (RESERVED_KEYS.has(id) || id === "components" || sections.length >= MAX_SECTIONS) continue;
+    if (RESERVED_KEYS.has(id) || sections.length >= MAX_SECTIONS) continue;
     const section = readSection(id, value, budget);
     if (section && section.tokens.length) sections.push(section);
   }
@@ -273,10 +272,11 @@ export function designSystemTokenValue(
   theme: string | null,
   themes: readonly DesignSystemTheme[],
 ): { value: string | null; inheritedFrom: string | null } {
-  if (theme === null || !themes.length) return { value: token.values.default ?? Object.values(token.values)[0] ?? null, inheritedFrom: null };
-  const own = token.values[theme];
-  if (own !== undefined) return { value: own, inheritedFrom: null };
-  if (token.values.default !== undefined) return { value: token.values.default, inheritedFrom: null };
-  const first = themes.find((candidate) => token.values[candidate.id] !== undefined);
-  return first ? { value: token.values[first.id], inheritedFrom: first.name } : { value: null, inheritedFrom: null };
+  // Theme ids come from the file: only the token's own keys count.
+  const own = (id: string) => (Object.hasOwn(token.values, id) ? token.values[id] : undefined);
+  if (theme === null || !themes.length) return { value: own("default") ?? Object.values(token.values)[0] ?? null, inheritedFrom: null };
+  const value = own(theme) ?? own("default");
+  if (value !== undefined) return { value, inheritedFrom: null };
+  const first = themes.find((candidate) => own(candidate.id) !== undefined);
+  return first ? { value: own(first.id)!, inheritedFrom: first.name } : { value: null, inheritedFrom: null };
 }

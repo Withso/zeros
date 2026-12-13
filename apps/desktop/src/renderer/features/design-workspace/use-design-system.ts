@@ -28,6 +28,17 @@ export interface DesignSystemState {
 }
 
 const MISSING = /no longer exists|ENOENT|not found/i;
+const CACHE_LIMIT = 8;
+
+/** The last confirmed read per checkout and directory, so reopening the view
+ * shows it at once while it revalidates. */
+const confirmedReads = new Map<string, DesignSystemRead>();
+
+function confirm(key: string, read: DesignSystemRead) {
+  confirmedReads.delete(key);
+  confirmedReads.set(key, read);
+  if (confirmedReads.size > CACHE_LIMIT) confirmedReads.delete(confirmedReads.keys().next().value!);
+}
 
 const isMissing = (result: ReadFileResult | null) => !result || (result.kind === "error" && MISSING.test(result.error ?? ""));
 const textOf = (result: ReadFileResult | null) => result?.kind === "text" && typeof result.content === "string" ? result.content : null;
@@ -51,10 +62,9 @@ export async function readDesignSystem(folder: string, directory: string): Promi
 
 export function useDesignSystem(folder: string | null, directory: string | null, enabled: boolean, revision: unknown): DesignSystemState {
   const key = folder && directory ? `${folder}\u0000${directory}` : null;
-  const [state, setState] = useState<{ key: string | null; read: DesignSystemRead; refreshing: boolean }>({
-    key: null,
-    read: { status: "loading" },
-    refreshing: false,
+  const [state, setState] = useState<{ key: string | null; read: DesignSystemRead; refreshing: boolean }>(() => {
+    const cached = key ? confirmedReads.get(key) : undefined;
+    return cached ? { key, read: cached, refreshing: false } : { key: null, read: { status: "loading" }, refreshing: false };
   });
   const [reloads, setReloads] = useState(0);
   const latest = useRef(0);
@@ -62,16 +72,19 @@ export function useDesignSystem(folder: string | null, directory: string | null,
   useEffect(() => {
     if (!enabled || !key || !folder || !directory) return;
     const request = ++latest.current;
+    const cached = confirmedReads.get(key);
     setState((current) => current.key === key && current.read.status !== "loading"
       ? { ...current, refreshing: true }
-      : { key, read: { status: "loading" }, refreshing: false });
-    readDesignSystem(folder, directory).then(
-      (read) => { if (latest.current === request) setState({ key, read, refreshing: false }); },
-      (error: unknown) => {
-        if (latest.current !== request) return;
-        setState({ key, read: { status: "error", message: error instanceof Error ? error.message : String(error) }, refreshing: false });
-      },
-    );
+      : cached ? { key, read: cached, refreshing: true } : { key, read: { status: "loading" }, refreshing: false });
+    const settle = (read: DesignSystemRead) => {
+      if (latest.current !== request) return;
+      // A failed revalidation keeps the confirmed system on screen.
+      const kept = read.status === "error" ? confirmedReads.get(key) : undefined;
+      if (!kept) confirm(key, read);
+      setState({ key, read: kept ?? read, refreshing: false });
+    };
+    readDesignSystem(folder, directory).then(settle, (error: unknown) =>
+      settle({ status: "error", message: error instanceof Error ? error.message : String(error) }));
   }, [enabled, key, folder, directory, revision, reloads]);
 
   const reload = useCallback(() => setReloads((count) => count + 1), []);
@@ -87,7 +100,12 @@ export interface DesignSystemComponentFiles {
   preview: string | null;
   /** The folder's shared preview.css. */
   css: string | null;
+  /** Why the README or preview could not be read, when it exists. */
+  error: string | null;
 }
+
+const readError = (result: ReadFileResult | null) =>
+  result && result.kind !== "text" && !isMissing(result) ? result.error ?? "This file could not be read." : null;
 
 /** One component's README and preview, read while its card is open. */
 export function useDesignSystemComponent(
@@ -107,7 +125,7 @@ export function useDesignSystemComponent(
       readWorkspaceFile(folder, paths.componentPreview(name)).catch(() => null),
       readWorkspaceFile(folder, paths.previewCss).catch(() => null),
     ]).then(([readme, preview, css]) => {
-      if (current) setState({ key, files: { readme: textOf(readme), preview: textOf(preview), css: textOf(css) } });
+      if (current) setState({ key, files: { readme: textOf(readme), preview: textOf(preview), css: textOf(css), error: readError(readme) ?? readError(preview) } });
     });
     return () => { current = false; };
   }, [key, folder, directory, name, revision]);
