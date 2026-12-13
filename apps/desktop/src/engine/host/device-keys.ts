@@ -4,10 +4,14 @@ import {
   parseRemoteIntroduction,
   remoteComparisonCode,
   signRemotePairOffer,
+  signRemoteAccessEnded,
   signRemotePairVerdict,
   signRemoteWelcome,
   verifyRemoteDeviceHello,
+  verifyRemotePairDecision,
   verifyRemotePairRequest,
+  type RemoteAccessEnded,
+  type RemoteAccessEndedReason,
   type RemoteChallenge,
   type RemoteChallengeState,
   type RemoteCryptoSuite,
@@ -77,8 +81,19 @@ export interface HostHandshakeDeps {
   crypto?: RemoteCryptoSuite;
 }
 
+/**
+ * A verified hello: the controller proved it holds the key the host has on
+ * record for it. Whether that record still grants access is the caller's
+ * decision: it either signs a welcome or a challenge-bound access-ended.
+ */
 export type HostAdmission =
-  | { ok: true; controllerId: string; welcome: (body: { principal: RemotePrincipal; grant: RemoteGrantSummary }) => RemoteDeviceWelcome }
+  | {
+    ok: true;
+    controllerId: string;
+    controllerKey: string;
+    welcome: (body: { principal: RemotePrincipal; grant: RemoteGrantSummary }) => RemoteDeviceWelcome;
+    accessEnded: (reason: RemoteAccessEndedReason) => RemoteAccessEnded;
+  }
   | { ok: false; reason: RemoteHelloRefusal | "no-challenge" };
 
 export type HostPairing =
@@ -89,6 +104,8 @@ export type HostPairing =
     offer: (pairingId: string, expiresAt: number) => RemotePairOffer;
     comparisonCode: (pairingId: string) => string;
     verdict: (pairingId: string, verdict: RemotePairingVerdict) => RemotePairVerdictFrame;
+    /** The controller's signed confirmation or cancellation of this pairing. */
+    decision: (pairingId: string, frame: unknown) => ReturnType<typeof verifyRemotePairDecision>;
   }
   | { ok: false; reason: "invalid" | "wrong-mode" | "challenge-used" | "challenge-expired" | "bad-signature" | "no-challenge" };
 
@@ -109,10 +126,15 @@ export class HostHandshake {
     this.nonce = deps.nonce ?? newRemoteNonce;
   }
 
-  /** The challenge to send, or null to send nothing and close. */
+  /**
+   * The challenge to send, or null to send nothing and close. A host whose
+   * signer does not hold the key it advertises issues no challenge at all, so
+   * it never signs a welcome or offer the controller's pin would reject.
+   */
   introduce(frame: unknown, frameBytes: number): RemoteChallenge | null {
     if (this.introduced) return null;
     this.introduced = true;
+    if (this.deps.signer.publicKey !== this.deps.identity.hostKey) return null;
     const introduction = parseRemoteIntroduction(frame, frameBytes);
     if (!introduction) return null;
     this.state = issueRemoteChallenge(introduction, this.deps.identity, this.nonce(), this.deps.now());
@@ -128,7 +150,9 @@ export class HostHandshake {
     return {
       ok: true,
       controllerId: checked.controllerId,
+      controllerKey: checked.controllerKey,
       welcome: body => signRemoteWelcome(this.crypto, this.deps.signer, transcript, body),
+      accessEnded: reason => signRemoteAccessEnded(this.crypto, this.deps.signer, transcript, reason),
     };
   }
 
@@ -145,6 +169,7 @@ export class HostHandshake {
       offer: (pairingId, expiresAt) => signRemotePairOffer(this.crypto, this.deps.signer, transcript, { pairingId, expiresAt }),
       comparisonCode: pairingId => remoteComparisonCode(this.crypto, transcript, pairingId),
       verdict: (pairingId, verdict) => signRemotePairVerdict(this.crypto, this.deps.signer, transcript, pairingId, verdict),
+      decision: (pairingId, frame) => verifyRemotePairDecision(this.crypto, checked.controllerKey, transcript, pairingId, frame),
     };
   }
 }

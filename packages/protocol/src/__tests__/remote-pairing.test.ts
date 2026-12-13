@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, generateKeyPairSync, sign, verify, type KeyObject } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify, type KeyObject } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   acceptRemoteChallenge,
@@ -8,17 +8,23 @@ import {
   parseRemoteIntroduction,
   REMOTE_CHALLENGE_TTL_MS,
   REMOTE_DEVICE_KEY_VERSION,
+  REMOTE_DEVICE_KEY_VERSIONS,
   REMOTE_FIXTURE_VERSION,
   REMOTE_SIGNATURE_CONTEXTS,
   remoteComparisonCode,
   remoteHandshakeTranscript,
   remoteSignedMessage,
-  signRemoteDeviceHello,
+  signRemoteAdmission,
+  signRemoteAccessEnded,
+  signRemotePairCancel,
+  signRemotePairConfirm,
   signRemotePairOffer,
   signRemotePairRequest,
   signRemotePairVerdict,
   signRemoteWelcome,
+  verifyRemoteAccessEnded,
   verifyRemoteDeviceHello,
+  verifyRemotePairDecision,
   verifyRemotePairOffer,
   verifyRemotePairRequest,
   verifyRemotePairVerdict,
@@ -43,11 +49,20 @@ const crypto: RemoteCryptoSuite = {
     }
   },
 };
-function signer(): RemoteDeviceSigner & { privateKey: KeyObject } {
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  const raw = (publicKey.export({ format: 'der', type: 'spki' }) as Buffer).subarray(PREFIX.length).toString('base64url');
+function signerOf(privateKey: KeyObject): RemoteDeviceSigner & { privateKey: KeyObject } {
+  const raw = (createPublicKey(privateKey).export({ format: 'der', type: 'spki' }) as Buffer).subarray(PREFIX.length).toString('base64url');
   return { privateKey, publicKey: raw, sign: message => sign(null, message, privateKey).toString('base64url') };
 }
+function signer(): RemoteDeviceSigner & { privateKey: KeyObject } {
+  return signerOf(generateKeyPairSync('ed25519').privateKey);
+}
+/** Counts every signature it makes, so a test can prove nothing was signed. */
+function spy(inner: RemoteDeviceSigner): RemoteDeviceSigner & { calls: number } {
+  const counted = { publicKey: inner.publicKey, calls: 0, sign: (message: Uint8Array) => { counted.calls += 1; return inner.sign(message); } };
+  return counted;
+}
+const PKCS8 = Buffer.from('302e020100300506032b657004220420', 'hex');
+const seeded = (fill: number) => signerOf(createPrivateKey({ key: Buffer.concat([PKCS8, Buffer.alloc(32, fill)]), format: 'der', type: 'pkcs8' }));
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
 const HOST = uuid(1), PROFILE = uuid(2), BOOT = uuid(3), CONTROLLER = uuid(4), PAIRING = uuid(5);
@@ -63,6 +78,18 @@ const challengeFor = (introduction = intro(), hostNonce = nonce(9), now = NOW) =
 const pinned = { hostId: HOST, profileId: PROFILE, hostKey: hostKey.publicKey };
 const grant = { grantEpoch: 1, repositories: { web: ['read' as const, 'run-agent' as const] } };
 const principal = { hostId: HOST, profileId: PROFILE, controllerId: CONTROLLER, grantEpoch: 1 };
+type Handshake = { introduction: RemoteIntroduction; challenge: RemoteChallengeState['challenge'] };
+/** A hello signed without any controller-side validation: what an attacker, or a buggy client, could send. */
+function forgeHello(handshake: Handshake, key: RemoteDeviceSigner, controllerId = CONTROLLER) {
+  const transcript = remoteHandshakeTranscript(handshake, { controllerId, controllerKey: key.publicKey });
+  return { type: 'hello', controllerId, controllerKey: key.publicKey,
+    signature: key.sign(remoteSignedMessage(crypto, REMOTE_SIGNATURE_CONTEXTS.controllerHello, transcript, null)) };
+}
+function forgePairRequest(handshake: Handshake, key: RemoteDeviceSigner, controllerName: string) {
+  const transcript = remoteHandshakeTranscript(handshake, { controllerId: null, controllerKey: key.publicKey });
+  return { type: 'pair-request', controllerKey: key.publicKey, controllerName,
+    signature: key.sign(remoteSignedMessage(crypto, REMOTE_SIGNATURE_CONTEXTS.controllerPairRequest, transcript, { controllerName })) };
+}
 
 describe('remote introduction', () => {
   it('answers only a small, well-formed version 2 introduction', () => {
@@ -98,20 +125,20 @@ describe('remote introduction', () => {
 
 describe('remote device-key admission', () => {
   function admit(state = challengeFor(), key = controllerKey, controllerId = CONTROLLER) {
-    return signRemoteDeviceHello(crypto, key, state, controllerId);
+    return forgeHello(state, key, controllerId);
   }
   const registered = (id: string) => (id === CONTROLLER ? controllerKey.publicKey : undefined);
 
   it('admits a hello signed with the registered key, and the controller verifies the pinned host welcome', () => {
     const introduction = intro();
     const state = challengeFor(introduction);
-    const seen = acceptRemoteChallenge(introduction, state.challenge, pinned);
-    expect(seen.ok).toBe(true);
-    const host = verifyRemoteDeviceHello(crypto, state, admit(state), registered, NOW + 1);
+    const signed = signRemoteAdmission(crypto, controllerKey, introduction, state.challenge, pinned, CONTROLLER);
+    if (!signed.ok) throw new Error(signed.reason);
+    const host = verifyRemoteDeviceHello(crypto, state, signed.hello, registered, NOW + 1);
     expect(host).toMatchObject({ ok: true, controllerId: CONTROLLER });
     if (!host.ok) return;
     const welcome = signRemoteWelcome(crypto, hostKey, host.transcript, { principal, grant });
-    const controllerTranscript = remoteHandshakeTranscript({ introduction, challenge: state.challenge }, { controllerId: CONTROLLER, controllerKey: controllerKey.publicKey });
+    const controllerTranscript = signed.transcript;
     expect(controllerTranscript).toBe(host.transcript);
     expect(verifyRemoteWelcome(crypto, pinned, controllerTranscript, CONTROLLER, welcome)).toEqual({ ok: true, principal, grant });
   });
@@ -162,14 +189,14 @@ describe('remote device-key admission', () => {
       { ...base, challenge: { ...state.challenge, hostKey: signer().publicKey } },
       { ...base, challenge: { ...state.challenge, nonce: nonce(8) } },
       { ...base, challenge: { ...state.challenge, version: 3 } },
+      { ...base, challenge: { ...state.challenge, expiresAt: state.challenge.expiresAt + 1 } },
     ];
     for (const variant of variants) {
       const fresh: RemoteChallengeState = { ...state, used: false };
-      expect(verifyRemoteDeviceHello(crypto, fresh, signRemoteDeviceHello(crypto, controllerKey, variant, CONTROLLER), registered, NOW).ok)
-        .toBe(false);
+      expect(verifyRemoteDeviceHello(crypto, fresh, forgeHello(variant, controllerKey), registered, NOW).ok).toBe(false);
     }
     const fresh: RemoteChallengeState = { ...state, used: false };
-    expect(verifyRemoteDeviceHello(crypto, fresh, signRemoteDeviceHello(crypto, controllerKey, base, CONTROLLER), registered, NOW).ok).toBe(true);
+    expect(verifyRemoteDeviceHello(crypto, fresh, forgeHello(base, controllerKey), registered, NOW).ok).toBe(true);
   });
 
   it('never accepts a signature made under another context', () => {
@@ -216,7 +243,8 @@ describe('remote pairing', () => {
   function pair(name = 'Arun’s MacBook') {
     const introduction = intro({ mode: 'pair', nonce: nonce(3) });
     const state = challengeFor(introduction, nonce(4));
-    const request = signRemotePairRequest(crypto, controllerKey, state, name);
+    const signed = signRemotePairRequest(crypto, controllerKey, introduction, state.challenge, null, name);
+    const request = signed.ok ? signed.request : forgePairRequest(state, controllerKey, name);
     return { introduction, state, request };
   }
 
@@ -251,7 +279,7 @@ describe('remote pairing', () => {
 
   it('refuses a pairing request on an admit connection, after expiry, or with an unsafe display name', () => {
     const admit = challengeFor();
-    expect(verifyRemotePairRequest(crypto, admit, signRemotePairRequest(crypto, controllerKey, admit, 'Mac'), NOW))
+    expect(verifyRemotePairRequest(crypto, admit, forgePairRequest(admit, controllerKey, 'Mac'), NOW))
       .toEqual({ ok: false, reason: 'wrong-mode' });
     const { state, request } = pair();
     expect(verifyRemotePairRequest(crypto, state, request, NOW + REMOTE_CHALLENGE_TTL_MS)).toEqual({ ok: false, reason: 'challenge-expired' });
@@ -294,3 +322,114 @@ describe('remote pairing', () => {
     for (const value of codes) expect(value).toMatch(/^[0-9A-HJKMNP-TV-Z]{6}$/);
   });
 });
+
+describe('remote controller signing needs a validated pin', () => {
+  it('signs no admission without a pinned host, or against a pin the challenge does not match', () => {
+    const introduction = intro();
+    const state = challengeFor(introduction);
+    const key = spy(controllerKey);
+    expect(acceptRemoteChallenge(introduction, state.challenge, null)).toEqual({ ok: false, reason: 'not-paired' });
+    expect(signRemoteAdmission(crypto, key, introduction, state.challenge, null, CONTROLLER)).toEqual({ ok: false, reason: 'not-paired' });
+    for (const [pin, reason] of [
+      [{ ...pinned, hostKey: signer().publicKey }, 'device-key-changed'],
+      [{ ...pinned, hostId: uuid(60) }, 'wrong-host'],
+      [{ ...pinned, profileId: uuid(61) }, 'wrong-profile'],
+    ] as const)
+      expect(signRemoteAdmission(crypto, key, introduction, state.challenge, pin, CONTROLLER)).toEqual({ ok: false, reason });
+    expect(signRemoteAdmission(crypto, key, introduction, { ...state.challenge, extra: 1 }, pinned, CONTROLLER)).toEqual({ ok: false, reason: 'invalid' });
+    expect(signRemoteAdmission(crypto, key, intro({ mode: 'pair' }), state.challenge, pinned, CONTROLLER)).toEqual({ ok: false, reason: 'wrong-mode' });
+    expect(key.calls).toBe(0);
+    expect(signRemoteAdmission(crypto, key, introduction, state.challenge, pinned, CONTROLLER).ok).toBe(true);
+    expect(key.calls).toBe(1);
+  });
+
+  it('lets only initial pairing proceed without a pin, and signs no pairing request against a changed pin or with an unsafe name', () => {
+    const introduction = intro({ mode: 'pair' });
+    const state = challengeFor(introduction);
+    const key = spy(controllerKey);
+    expect(acceptRemoteChallenge(introduction, state.challenge, null)).toMatchObject({ ok: true });
+    expect(signRemotePairRequest(crypto, key, introduction, state.challenge, { ...pinned, hostKey: signer().publicKey }, 'Mac'))
+      .toEqual({ ok: false, reason: 'device-key-changed' });
+    expect(signRemotePairRequest(crypto, key, introduction, state.challenge, null, 'two\nlines')).toEqual({ ok: false, reason: 'invalid-name' });
+    expect(signRemotePairRequest(crypto, key, intro(), state.challenge, null, 'Mac')).toEqual({ ok: false, reason: 'wrong-mode' });
+    expect(key.calls).toBe(0);
+    expect(signRemotePairRequest(crypto, key, introduction, state.challenge, null, 'Mac').ok).toBe(true);
+    expect(key.calls).toBe(1);
+  });
+});
+
+describe('remote version negotiation', () => {
+  it('negotiates only versions this code implements, never one both sides merely offer', () => {
+    expect(REMOTE_DEVICE_KEY_VERSIONS).toEqual([2]);
+    expect(negotiateDeviceKeyVersion([3], [3])).toBeNull();
+    expect(negotiateDeviceKeyVersion([2, 3], [2, 3])).toBe(2);
+    expect(issueRemoteChallenge(intro({ versions: [3] }), { ...identity, versions: [3] }, nonce(9), NOW)).toBeNull();
+    const challenge = issueRemoteChallenge(intro({ versions: [2, 3] }), { ...identity, versions: [2, 3] }, nonce(9), NOW)!.challenge;
+    expect(challenge).toMatchObject({ version: 2, hostVersions: [2] });
+    // A host that claims version 3 is refused before the controller signs anything.
+    const introduction = intro({ versions: [3] });
+    expect(acceptRemoteChallenge(introduction, { ...challenge, version: 3, hostVersions: [3] }, pinned)).toEqual({ ok: false, reason: 'version-not-offered' });
+  });
+});
+
+describe('remote interoperability vector', () => {
+  it('produces exactly these transcript bytes, signatures and comparison code from fixed keys and nonces', () => {
+    const host = seeded(0x11), controller = seeded(0x22);
+    expect(host.publicKey).toBe('0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc');
+    expect(controller.publicKey).toBe('oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA');
+    const introduction = intro({ nonce: nonce(1) });
+    const state = issueRemoteChallenge(introduction, { ...identity, hostKey: host.publicKey }, nonce(9), NOW)!;
+    const signed = signRemoteAdmission(crypto, controller, introduction, state.challenge,
+      { hostId: HOST, profileId: PROFILE, hostKey: host.publicKey }, CONTROLLER);
+    if (!signed.ok) throw new Error(signed.reason);
+    expect(signed.transcript).toBe(VECTOR.transcript);
+    expect(signed.hello.signature).toBe(VECTOR.helloSignature);
+    expect(signRemoteWelcome(crypto, host, signed.transcript, { principal, grant }).signature).toBe(VECTOR.welcomeSignature);
+    expect(remoteComparisonCode(crypto, signed.transcript, PAIRING)).toBe(VECTOR.comparisonCode);
+  });
+});
+
+describe('remote pairing confirmation, cancellation and access ended', () => {
+  const transcript = remoteHandshakeTranscript(challengeFor(intro({ mode: 'pair' })), { controllerId: null, controllerKey: controllerKey.publicKey });
+
+  it('accepts a confirmation or cancellation only for this pairing, from the key that asked, under its own context', () => {
+    const confirm = signRemotePairConfirm(crypto, controllerKey, transcript, PAIRING);
+    const cancel = signRemotePairCancel(crypto, controllerKey, transcript, PAIRING);
+    expect(verifyRemotePairDecision(crypto, controllerKey.publicKey, transcript, PAIRING, confirm)).toEqual({ ok: true, kind: 'confirm' });
+    expect(verifyRemotePairDecision(crypto, controllerKey.publicKey, transcript, PAIRING, cancel)).toEqual({ ok: true, kind: 'cancel' });
+    expect(verifyRemotePairDecision(crypto, controllerKey.publicKey, transcript, uuid(90), confirm)).toEqual({ ok: false, reason: 'wrong-pairing' });
+    // A cancellation's signature never stands for a confirmation, and the reverse.
+    expect(verifyRemotePairDecision(crypto, controllerKey.publicKey, transcript, PAIRING, { ...confirm, signature: cancel.signature }))
+      .toEqual({ ok: false, reason: 'bad-signature' });
+    expect(verifyRemotePairDecision(crypto, controllerKey.publicKey, transcript, PAIRING, { ...cancel, signature: confirm.signature }))
+      .toEqual({ ok: false, reason: 'bad-signature' });
+    expect(verifyRemotePairDecision(crypto, controllerKey.publicKey, transcript, PAIRING, signRemotePairConfirm(crypto, signer(), transcript, PAIRING)))
+      .toEqual({ ok: false, reason: 'bad-signature' });
+    expect(verifyRemotePairDecision(crypto, controllerKey.publicKey, `${transcript} `, PAIRING, confirm)).toEqual({ ok: false, reason: 'bad-signature' });
+    expect(verifyRemotePairDecision(crypto, controllerKey.publicKey, transcript, PAIRING, { type: 'pair-confirm', pairingId: PAIRING }))
+      .toEqual({ ok: false, reason: 'invalid' });
+  });
+
+  it('counts access as ended only when the pinned host signed it for this connection', () => {
+    const ended = signRemoteAccessEnded(crypto, hostKey, transcript, 'revoked');
+    expect(verifyRemoteAccessEnded(crypto, hostKey.publicKey, transcript, ended)).toEqual({ ok: true, reason: 'revoked' });
+    expect(verifyRemoteAccessEnded(crypto, hostKey.publicKey, transcript, { ...ended, reason: 'expired' })).toEqual({ ok: false, reason: 'bad-signature' });
+    expect(verifyRemoteAccessEnded(crypto, hostKey.publicKey, `${transcript} `, ended)).toEqual({ ok: false, reason: 'bad-signature' });
+    expect(verifyRemoteAccessEnded(crypto, hostKey.publicKey, transcript, signRemoteAccessEnded(crypto, signer(), transcript, 'revoked')))
+      .toEqual({ ok: false, reason: 'bad-signature' });
+    // The host's other signatures over the same transcript never pass for an access-ended.
+    const verdict = signRemotePairVerdict(crypto, hostKey, transcript, PAIRING, { kind: 'refused' });
+    expect(verifyRemoteAccessEnded(crypto, hostKey.publicKey, transcript, { type: 'access-ended', reason: 'revoked', signature: verdict.signature }))
+      .toEqual({ ok: false, reason: 'bad-signature' });
+    expect(verifyRemoteAccessEnded(crypto, hostKey.publicKey, transcript, { type: 'access-ended', reason: 'gone', signature: ended.signature }))
+      .toEqual({ ok: false, reason: 'invalid' });
+  });
+});
+
+/** Fixed outputs for keys seeded 0x11 (host) and 0x22 (controller); any change to the v2 encoding changes them. */
+const VECTOR = {
+  transcript: '["zeros.remote.transcript.v2","admit",2,[2],[2],"00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc","CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",1800000030000,"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","00000000-0000-4000-8000-000000000004","oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA"]',
+  helloSignature: '5fmZGzjAwd9WJFrCv9Ib1_W6j0DgAmd_SkkfnEii7ZKBrmQaD6jsWR-MggAowRq26_uIm7eQT25AhjAyITKdBw',
+  welcomeSignature: 'kpo8xQRNUTu63fcyo897R_B0NVY5sSftxASRAguUgGtrJdhn0kWoXfwZZzNuyYr-uybi29iqjK7P1W7UW-oyBA',
+  comparisonCode: 'Q4T0GQ',
+};

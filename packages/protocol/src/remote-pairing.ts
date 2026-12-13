@@ -26,10 +26,16 @@ import {
 export const REMOTE_FIXTURE_VERSION = 1;
 /** Device-key admission and pairing. */
 export const REMOTE_DEVICE_KEY_VERSION = 2;
+/** The device-key versions this code implements: the only ones either side may negotiate. */
 export const REMOTE_DEVICE_KEY_VERSIONS: readonly number[] = Object.freeze([REMOTE_DEVICE_KEY_VERSION]);
-/** An introduction larger than this is not answered. */
+const implemented = (value: number) => REMOTE_DEVICE_KEY_VERSIONS.includes(value);
+/** An introduction larger than this is not answered. Hosts enforce it from the frame header, before buffering the body. */
 export const MAX_REMOTE_INTRODUCTION_BYTES = 1024;
+/** How long a connection may take to send its introduction. */
+export const REMOTE_INTRODUCTION_TIMEOUT_MS = 5_000;
 export const REMOTE_CHALLENGE_TTL_MS = 30_000;
+/** How long a pairing offer waits for the controller's confirmation and the host owner's decision. */
+export const REMOTE_PAIRING_TTL_MS = 5 * 60_000;
 
 export const REMOTE_SIGNATURE_CONTEXTS = Object.freeze({
   controllerHello: 'zeros.remote.v2/controller-hello',
@@ -37,6 +43,9 @@ export const REMOTE_SIGNATURE_CONTEXTS = Object.freeze({
   controllerPairRequest: 'zeros.remote.v2/controller-pair-request',
   hostPairOffer: 'zeros.remote.v2/host-pair-offer',
   hostPairingVerdict: 'zeros.remote.v2/host-pairing-verdict',
+  controllerPairConfirm: 'zeros.remote.v2/controller-pair-confirm',
+  controllerPairCancel: 'zeros.remote.v2/controller-pair-cancel',
+  hostAccessEnded: 'zeros.remote.v2/host-access-ended',
 });
 export type RemoteSignatureContext = (typeof REMOTE_SIGNATURE_CONTEXTS)[keyof typeof REMOTE_SIGNATURE_CONTEXTS];
 
@@ -154,6 +163,20 @@ export const RemotePairVerdictFrameSchema = z.object({
 }).strict();
 export type RemotePairVerdictFrame = z.infer<typeof RemotePairVerdictFrameSchema>;
 
+/** The controller's signed confirmation that it verified this offer (and its comparison code). */
+export const RemotePairConfirmSchema = z.object({ type: z.literal('pair-confirm'), pairingId: uuid, signature }).strict();
+export type RemotePairConfirm = z.infer<typeof RemotePairConfirmSchema>;
+/** The controller's signed cancellation of its own pending pairing. */
+export const RemotePairCancelSchema = z.object({ type: z.literal('pair-cancel'), pairingId: uuid, signature }).strict();
+export type RemotePairCancel = z.infer<typeof RemotePairCancelSchema>;
+
+/** Why the host ended or refused a registered controller's access. */
+export const RemoteAccessEndedReasonSchema = z.enum(['revoked', 'expired', 'grant-changed']);
+export type RemoteAccessEndedReason = z.infer<typeof RemoteAccessEndedReasonSchema>;
+/** Signed by the host over the connection's transcript, so an ordinary disconnect can never pass for it. */
+export const RemoteAccessEndedSchema = z.object({ type: z.literal('access-ended'), reason: RemoteAccessEndedReasonSchema, signature }).strict();
+export type RemoteAccessEnded = z.infer<typeof RemoteAccessEndedSchema>;
+
 // ── Introduction and challenge (host) ───────────────────
 
 /**
@@ -167,10 +190,14 @@ export function parseRemoteIntroduction(frame: unknown, frameBytes: number): Rem
   return parsed.success ? parsed.data : null;
 }
 
-/** Highest device-key version both sides offer; the fixture version is never a candidate. */
+/**
+ * Highest device-key version both sides offer and this code implements. A
+ * version merely offered by both (a future one) is never chosen, and the
+ * fixture version is never a candidate.
+ */
 export function negotiateDeviceKeyVersion(offered: readonly number[], hostVersions: readonly number[]): number | null {
-  const host = new Set(hostVersions.filter(value => value >= REMOTE_DEVICE_KEY_VERSION));
-  const common = offered.filter(value => value >= REMOTE_DEVICE_KEY_VERSION && host.has(value));
+  const host = new Set(hostVersions.filter(implemented));
+  const common = offered.filter(value => implemented(value) && host.has(value));
   return common.length ? Math.max(...common) : null;
 }
 
@@ -202,7 +229,7 @@ export function issueRemoteChallenge(
   if (negotiated === null) return null;
   const challenge = RemoteChallengeSchema.parse({
     type: 'challenge', protocol: REMOTE_PROTOCOL, version: negotiated,
-    hostVersions: host.versions.filter(value => value >= REMOTE_DEVICE_KEY_VERSION),
+    hostVersions: host.versions.filter(implemented),
     hostId: host.hostId, profileId: host.profileId, bootId: host.bootId, hostKey: host.hostKey,
     nonce: hostNonce, expiresAt: now + REMOTE_CHALLENGE_TTL_MS,
   });
@@ -221,7 +248,8 @@ function consumeChallenge(state: RemoteChallengeState, now: number): 'ok' | 'cha
 /**
  * The exact bytes both sides agree on. A fixed-order JSON array, so no field
  * can be moved, dropped or reinterpreted. `controllerId` is null while pairing,
- * before the host has issued one.
+ * before the host has issued one. The challenge's expiry is bound in, though
+ * only the host enforces it.
  */
 export function remoteHandshakeTranscript(
   handshake: { introduction: RemoteIntroduction; challenge: RemoteChallenge },
@@ -230,7 +258,7 @@ export function remoteHandshakeTranscript(
   const { introduction: intro, challenge } = handshake;
   return JSON.stringify([
     TRANSCRIPT_TAG, intro.mode, challenge.version, intro.versions, challenge.hostVersions,
-    challenge.hostId, challenge.profileId, challenge.bootId, challenge.hostKey, challenge.nonce,
+    challenge.hostId, challenge.profileId, challenge.bootId, challenge.hostKey, challenge.nonce, challenge.expiresAt,
     intro.nonce, controller.controllerId, controller.controllerKey,
   ]);
 }
@@ -275,8 +303,8 @@ const sign = (crypto: RemoteCryptoSuite, signer: RemoteDeviceSigner, context: Re
 export type RemoteHelloRefusal =
   | 'invalid' | 'wrong-mode' | 'challenge-used' | 'challenge-expired' | 'unknown-controller' | 'key-mismatch' | 'bad-signature';
 
-/** The controller's signed answer to an admit challenge. */
-export function signRemoteDeviceHello(
+/** Unchecked: only {@link signRemoteAdmission} calls it, after the challenge was validated against the pin. */
+function signDeviceHello(
   crypto: RemoteCryptoSuite,
   signer: RemoteDeviceSigner,
   handshake: { introduction: RemoteIntroduction; challenge: RemoteChallenge },
@@ -300,7 +328,7 @@ export function verifyRemoteDeviceHello(
   frame: unknown,
   registeredKey: (controllerId: string) => string | undefined,
   now: number,
-): { ok: true; controllerId: string; transcript: string } | { ok: false; reason: RemoteHelloRefusal } {
+): { ok: true; controllerId: string; controllerKey: string; transcript: string } | { ok: false; reason: RemoteHelloRefusal } {
   const consumed = consumeChallenge(state, now);
   if (consumed !== 'ok') return { ok: false, reason: consumed };
   if (state.introduction.mode !== 'admit') return { ok: false, reason: 'wrong-mode' };
@@ -313,7 +341,7 @@ export function verifyRemoteDeviceHello(
   const transcript = remoteHandshakeTranscript(state, { controllerId: hello.controllerId, controllerKey: hello.controllerKey });
   if (!verifySigned(crypto, registered, REMOTE_SIGNATURE_CONTEXTS.controllerHello, transcript, null, hello.signature))
     return { ok: false, reason: 'bad-signature' };
-  return { ok: true, controllerId: hello.controllerId, transcript };
+  return { ok: true, controllerId: hello.controllerId, controllerKey: registered, transcript };
 }
 
 export function signRemoteWelcome(
@@ -337,10 +365,12 @@ export interface RemotePinnedHost {
   hostKey: string;
 }
 
-export type RemoteChallengeRefusal = 'invalid' | 'version-not-offered' | 'wrong-host' | 'wrong-profile' | 'device-key-changed';
+export type RemoteChallengeRefusal =
+  | 'invalid' | 'version-not-offered' | 'not-paired' | 'wrong-host' | 'wrong-profile' | 'device-key-changed';
 
 /**
- * Controller-side reading of the challenge. Against a pinned host, a different
+ * Controller-side reading of the challenge. Admission needs a pinned host:
+ * only initial pairing may proceed without one. Against a pin, a different
  * host or profile id is refused and a different key reports
  * `device-key-changed`, which blocks execution until the host is paired again.
  */
@@ -352,15 +382,37 @@ export function acceptRemoteChallenge(
   const parsed = RemoteChallengeSchema.safeParse(frame);
   if (!parsed.success) return { ok: false, reason: 'invalid' };
   const challenge = parsed.data;
-  if (challenge.version < REMOTE_DEVICE_KEY_VERSION || !introduction.versions.includes(challenge.version) ||
+  if (!implemented(challenge.version) || !introduction.versions.includes(challenge.version) ||
     !challenge.hostVersions.includes(challenge.version))
     return { ok: false, reason: 'version-not-offered' };
+  if (!pinned && introduction.mode !== 'pair') return { ok: false, reason: 'not-paired' };
   if (pinned) {
     if (challenge.hostId !== pinned.hostId) return { ok: false, reason: 'wrong-host' };
     if (challenge.profileId !== pinned.profileId) return { ok: false, reason: 'wrong-profile' };
     if (challenge.hostKey !== pinned.hostKey) return { ok: false, reason: 'device-key-changed' };
   }
   return { ok: true, challenge };
+}
+
+/**
+ * The controller's only way to sign an admission: the challenge is validated
+ * against the pinned host first, and nothing is signed unless it passes.
+ */
+export function signRemoteAdmission(
+  crypto: RemoteCryptoSuite,
+  signer: RemoteDeviceSigner,
+  introduction: RemoteIntroduction,
+  challengeFrame: unknown,
+  pinned: RemotePinnedHost | null,
+  controllerId: string,
+): { ok: true; challenge: RemoteChallenge; hello: RemoteDeviceHello; transcript: string } | { ok: false; reason: RemoteChallengeRefusal | 'wrong-mode' } {
+  if (introduction.mode !== 'admit') return { ok: false, reason: 'wrong-mode' };
+  if (!pinned) return { ok: false, reason: 'not-paired' };
+  const accepted = acceptRemoteChallenge(introduction, challengeFrame, pinned);
+  if (!accepted.ok) return accepted;
+  const handshake = { introduction, challenge: accepted.challenge };
+  const hello = signDeviceHello(crypto, signer, handshake, controllerId);
+  return { ok: true, challenge: accepted.challenge, hello, transcript: remoteHandshakeTranscript(handshake, { controllerId, controllerKey: signer.publicKey }) };
 }
 
 /** Controller-side check of the welcome: the pinned host's key signed this
@@ -385,19 +437,30 @@ export function verifyRemoteWelcome(
 
 // ── Pairing ─────────────────────────────────────────────
 
-/** The controller's pairing request, signed with the key it asks to register:
- * proof that it holds the private half. */
+/**
+ * The controller's pairing request, signed with the key it asks to register:
+ * proof that it holds the private half. The challenge is validated first
+ * (against the pin, when re-pairing a known host), and nothing is signed
+ * unless it passes.
+ */
 export function signRemotePairRequest(
   crypto: RemoteCryptoSuite,
   signer: RemoteDeviceSigner,
-  handshake: { introduction: RemoteIntroduction; challenge: RemoteChallenge },
+  introduction: RemoteIntroduction,
+  challengeFrame: unknown,
+  pinned: RemotePinnedHost | null,
   controllerName: string,
-): RemotePairRequest {
-  const transcript = remoteHandshakeTranscript(handshake, { controllerId: null, controllerKey: signer.publicKey });
-  return {
+): { ok: true; challenge: RemoteChallenge; request: RemotePairRequest; transcript: string } | { ok: false; reason: RemoteChallengeRefusal | 'wrong-mode' | 'invalid-name' } {
+  if (introduction.mode !== 'pair') return { ok: false, reason: 'wrong-mode' };
+  if (!RemoteDeviceNameSchema.safeParse(controllerName).success) return { ok: false, reason: 'invalid-name' };
+  const accepted = acceptRemoteChallenge(introduction, challengeFrame, pinned);
+  if (!accepted.ok) return accepted;
+  const transcript = remoteHandshakeTranscript({ introduction, challenge: accepted.challenge }, { controllerId: null, controllerKey: signer.publicKey });
+  const request: RemotePairRequest = {
     type: 'pair-request', controllerKey: signer.publicKey, controllerName,
     signature: sign(crypto, signer, REMOTE_SIGNATURE_CONTEXTS.controllerPairRequest, transcript, { controllerName }),
   };
+  return { ok: true, challenge: accepted.challenge, request, transcript };
 }
 
 export function verifyRemotePairRequest(
@@ -475,6 +538,52 @@ export function verifyRemotePairVerdict(
   if (!verifySigned(crypto, hostKey, REMOTE_SIGNATURE_CONTEXTS.hostPairingVerdict, transcript, { pairingId, verdict }, parsed.data.signature))
     return { ok: false, reason: 'bad-signature' };
   return { ok: true, verdict };
+}
+
+/** The controller's confirmation of a verified offer, signed with its device key. */
+export function signRemotePairConfirm(crypto: RemoteCryptoSuite, signer: RemoteDeviceSigner, transcript: string, pairingId: string): RemotePairConfirm {
+  return { type: 'pair-confirm', pairingId, signature: sign(crypto, signer, REMOTE_SIGNATURE_CONTEXTS.controllerPairConfirm, transcript, { pairingId }) };
+}
+
+export function signRemotePairCancel(crypto: RemoteCryptoSuite, signer: RemoteDeviceSigner, transcript: string, pairingId: string): RemotePairCancel {
+  return { type: 'pair-cancel', pairingId, signature: sign(crypto, signer, REMOTE_SIGNATURE_CONTEXTS.controllerPairCancel, transcript, { pairingId }) };
+}
+
+/** Host-side: a confirmation or cancellation counts only for this pairing, signed by the key that asked to pair. */
+export function verifyRemotePairDecision(
+  crypto: RemoteCryptoSuite,
+  controllerKey: string,
+  transcript: string,
+  pairingId: string,
+  frame: unknown,
+): { ok: true; kind: 'confirm' | 'cancel' } | { ok: false; reason: 'invalid' | 'wrong-pairing' | 'bad-signature' } {
+  const confirm = RemotePairConfirmSchema.safeParse(frame);
+  const cancel = confirm.success ? null : RemotePairCancelSchema.safeParse(frame);
+  const parsed = confirm.success ? confirm.data : cancel?.success ? cancel.data : null;
+  if (!parsed) return { ok: false, reason: 'invalid' };
+  if (parsed.pairingId !== pairingId) return { ok: false, reason: 'wrong-pairing' };
+  const kind = parsed.type === 'pair-confirm' ? 'confirm' : 'cancel';
+  const context = kind === 'confirm' ? REMOTE_SIGNATURE_CONTEXTS.controllerPairConfirm : REMOTE_SIGNATURE_CONTEXTS.controllerPairCancel;
+  if (!verifySigned(crypto, controllerKey, context, transcript, { pairingId }, parsed.signature)) return { ok: false, reason: 'bad-signature' };
+  return { ok: true, kind };
+}
+
+export function signRemoteAccessEnded(
+  crypto: RemoteCryptoSuite, signer: RemoteDeviceSigner, transcript: string, reason: RemoteAccessEndedReason,
+): RemoteAccessEnded {
+  const checked = RemoteAccessEndedReasonSchema.parse(reason);
+  return { type: 'access-ended', reason: checked, signature: sign(crypto, signer, REMOTE_SIGNATURE_CONTEXTS.hostAccessEnded, transcript, { reason: checked }) };
+}
+
+/** Controller-side: access ended only when the pinned host signed it for this connection's transcript. */
+export function verifyRemoteAccessEnded(
+  crypto: RemoteCryptoSuite, hostKey: string, transcript: string, frame: unknown,
+): { ok: true; reason: RemoteAccessEndedReason } | { ok: false; reason: 'invalid' | 'bad-signature' } {
+  const parsed = RemoteAccessEndedSchema.safeParse(frame);
+  if (!parsed.success) return { ok: false, reason: 'invalid' };
+  if (!verifySigned(crypto, hostKey, REMOTE_SIGNATURE_CONTEXTS.hostAccessEnded, transcript, { reason: parsed.data.reason }, parsed.data.signature))
+    return { ok: false, reason: 'bad-signature' };
+  return { ok: true, reason: parsed.data.reason };
 }
 
 // ── Comparison code ─────────────────────────────────────
