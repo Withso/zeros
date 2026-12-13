@@ -170,6 +170,7 @@ const commandTable: Record<string, CommandHandler> = {
   read_image_thumbnail: notImpl("read_image_thumbnail", 5),
   write_file: notImpl("write_file", 5),
   skills_list: notImpl("skills_list", 5),
+  agent_commands_list: notImpl("agent_commands_list", 5),
   discover_localhost_services: notImpl("discover_localhost_services", 5),
 
   // ── Structured app logs (feedback / debugging) ────────────

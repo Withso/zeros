@@ -34,6 +34,7 @@ const EVENT_CHANNEL = "zeros:event";
 // missing entry silently breaks a feature; a stale one widens the XSS surface.
 const ALLOWED_COMMANDS = new Set<string>([
   "agent_attachment_write",
+  "agent_commands_list",
   "appearance_set_mode",
   "agent_context_files",
   "app_info",
