@@ -45,7 +45,12 @@ final class WorkspaceStore {
     var filter = ListFilter()
     /// live-v1 turn states of followed workspaces' chats that are not idle, by workspace then chat.
     private(set) var live: [String: [String: AccountStreamLiveState]] = [:]
-    private var revoked: Set<String> = []
+    /// Workspaces whose access ended, by lowercase id, with the read order at removal. Only a list read sent after
+    /// that can name one again.
+    private var revoked: [String: (order: UInt64, removal: UInt64)] = [:]
+    private var removals: UInt64 = 0
+    /// Saves that access to a removed workspace was confirmed again, before its row shows.
+    @ObservationIgnored var accessConfirmed: @MainActor (ChatCacheKey.Workspace) async -> Void = { _ in }
     private var unread = WorkspaceUnread()
     private var onScreen: String?
     var readFilter: ListFilter { readFilter(filter) }
@@ -62,7 +67,7 @@ final class WorkspaceStore {
     func page(_ filter: ListFilter) -> Resource<WorkspacePage>? { pages[readFilter(filter)] }
 
     func documents(_ filter: ListFilter) -> [CloudWorkspaceDocument] {
-        let rows = (pages[readFilter(filter)]?.value?.ids ?? []).filter { !revoked.contains($0.lowercased()) }.compactMap { confirmed[$0] }.filter {
+        let rows = (pages[readFilter(filter)]?.value?.ids ?? []).filter { revoked[$0.lowercased()] == nil }.compactMap { confirmed[$0] }.filter {
             !isPersonal || filter.archived == .include || ($0.document.archivedAt != nil) == (filter.archived == .only)
         }
         let time: KeyPath<Record, Date> = sort == .activity ? \.activity : \.creation
@@ -108,6 +113,14 @@ final class WorkspaceStore {
             var ids = prior?.ids ?? []
             var seen = Set(ids)
             let rows = self.isPersonal ? Array(reply.workspaces.prefix(200)) : query.workspaces(in: reply)
+            for item in rows {
+                let id = item.id.lowercased()
+                guard let removed = self.revoked[id], order > removed.order else { continue }
+                await self.accessConfirmed(self.owner.workspace(item.id))
+                guard self.valid, !Task.isCancelled else { throw CancellationError() }
+                // Removed again while its data reopened: the later removal stands.
+                if self.revoked[id]?.removal == removed.removal { self.revoked[id] = nil }
+            }
             for item in rows {
                 if seen.insert(item.id).inserted { ids.append(item.id) }
                 if self.confirmed[item.id].map({ $0.order <= order }) ?? true {
@@ -184,12 +197,13 @@ final class WorkspaceStore {
         return confirmed.keys.first { $0.lowercased() == lower } ?? details.keys.first { $0.workspaceID.lowercased() == lower }?.workspaceID
     }
 
-    func isRevoked(_ workspaceID: String) -> Bool { revoked.contains(workspaceID.lowercased()) }
+    func isRevoked(_ workspaceID: String) -> Bool { revoked[workspaceID.lowercased()] != nil }
 
     /// Access to this workspace ended: forget everything read for it, before any later read can show it again.
     func revoke(_ workspaceID: String) {
         let id = workspaceID.lowercased()
-        revoked.insert(id)
+        removals += 1
+        revoked[id] = (order, removals)
         live[id] = nil
         for key in details.keys where key.workspaceID.lowercased() == id { details.removeValue(forKey: key)?.invalidate() }
         for key in sessionLists.keys where key.workspaceID.lowercased() == id { sessionLists.removeValue(forKey: key)?.invalidate() }

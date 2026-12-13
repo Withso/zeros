@@ -41,6 +41,30 @@ describe("buildWorkspacePreamble", () => {
       buildWorkspacePreamble({ workspaceDir: "/ws", targetBranch: "  " }),
     ).toContain("origin/main");
   });
+  it("names each repository's target in a workspace of several repositories", () => {
+    const out = buildWorkspacePreamble({
+      workspaceDir: "/home/user/acme/app",
+      targetBranch: "origin/main",
+      repositories: [
+        { folder: "web", targetBranch: "origin/main" },
+        { folder: "api", targetBranch: "origin/develop" },
+      ],
+    });
+    expect(out).toContain("/home/user/acme/app directory");
+    expect(out).toContain("`web/` targets origin/main, `api/` targets origin/develop");
+    expect(out).toContain("Run Git inside the repository you are changing");
+    expect(out).not.toContain("The target branch for this workspace is");
+    expect(out).not.toMatch(/\{[A-Z_]+\}/);
+  });
+  it("keeps the single target line for one repository", () => {
+    const out = buildWorkspacePreamble({
+      workspaceDir: "/ws",
+      targetBranch: "origin/dev",
+      repositories: [{ folder: "ws", targetBranch: "origin/other" }],
+    });
+    expect(out).toContain("The target branch for this workspace is origin/dev.");
+    expect(out).not.toContain("several Git repositories");
+  });
 });
 
 describe("buildAdditionalDirsNotice", () => {

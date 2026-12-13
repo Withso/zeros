@@ -40,7 +40,7 @@ import { HeadlessAuthModal } from "../customize-mcp";
 import { McpImportDialog } from "../mcp-import-dialog";
 import { saveMcpDraft } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
-import { cloudMcpCache, probeCloudMcp } from "../mcp-cloud-api";
+import { cloudMcpCache, probeCloudMcp, setCloudMcpRequired } from "../mcp-cloud-api";
 import { mcpConnectionView } from "../mcp-connection-view";
 import type { McpProbeResult } from "../mcp-server-editor";
 import { asString, transportOf, withToggled, withToolDisabled, type Draft, type RawServer } from "../mcp-server-model";
@@ -441,6 +441,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const changeUse = (row: McpRow, use: boolean) => void run(async () => {
     if (!cloud.key) throw new Error("Sign in to change this server.");
     await setMemberUse(cloud.key, row, use);
+  }, "Couldn’t update this MCP server.");
+  const changeRequired = (row: McpRow, required: boolean) => void run(async () => {
+    if (!cloud.key || !row.cloud || row.owner !== "organization") throw new Error("Sign in to change this server.");
+    await setCloudMcpRequired(cloud.key, row.cloud.id, required);
   }, "Couldn’t update this MCP server.");
   const changeUsedIn = (row: McpRow, repository: string, used: boolean) => void run(async () => {
     if (!cloud.repositoryKey) throw new Error("Sign in to change this server.");
@@ -906,7 +910,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               ...(localCheckable ? { onCheck: () => void checkLocal(openRow) } : {}),
               ...(openRow.storage === "found" || openRow.storage === "inherited" ? { onAddToMine: () => addToMine(openRow) } : {}),
               onMove: (toThisComputer) => move(openRow, toThisComputer),
-              ...(openRow.storage === "cloud" && openRow.owner === "organization" ? { onUse: (use: boolean) => changeUse(openRow, use) } : {}),
+              ...(openRow.storage === "cloud" && openRow.owner === "organization" ? {
+                onUse: (use: boolean) => changeUse(openRow, use),
+                onRequired: (required: boolean) => changeRequired(openRow, required),
+              } : {}),
               // Used in: shared servers and your own (D45, D85).
               ...(openRow.storage === "cloud" && !openRow.repository ? { onUsedIn: (repository: string, used: boolean) => changeUsedIn(openRow, repository, used) } : {}),
               ...(openRow.storage === "cloud" && viewRepository ? { onRepositoryAccount: (accountId: string) => changeRepositoryAccount(openRow, accountId) } : {}),

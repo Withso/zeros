@@ -27,6 +27,18 @@ public enum AccountStreamContract {
     }
 }
 
+/// What the stream proves about one workspace's history right now, as the Mac's `accountStreamProvesHistory`.
+public enum AccountStreamCoverage: Sendable, Equatable {
+    /// An open, live stream whose last complete answer granted history: every later change arrives as a notice, and
+    /// the answer itself named each chat's revision.
+    case proven
+    /// Followed, and an answer is on its way.
+    case pending
+    /// Nothing proven: not followed, refused, removed, answered without history or with more chats than it could
+    /// name, paused, or no socket.
+    case unproven
+}
+
 public enum AccountStreamLiveState: String, Codable, Sendable { case idle, queued, working, waiting, stopping, failed }
 
 public struct AccountStreamChatRevision: Decodable, Sendable, Equatable {
@@ -133,6 +145,9 @@ public enum AccountStreamEffect: Sendable, Equatable {
     case renew
     /// Send the follow set again at this time: the request budget is spent for now.
     case followAt(Date)
+    /// What the stream proves may have changed: a socket opened or closed, a state frame, an answer or a removal.
+    /// Ask `coverage(of:)` again.
+    case coverageChanged
 }
 
 /// The stream's protocol state for one socket. It sends nothing on its own: every frame to send, and every notice
@@ -143,6 +158,8 @@ public struct AccountStreamFollower: Sendable {
     private var asked: Set<String> = []
     private var pages: [String: (workspaces: [String], answers: [String: AccountStreamAnswer?])] = [:]
     private var answered: Set<String> = []
+    /// Answered workspaces whose last answer was complete (`chats` not null) and granted history.
+    private var proven: Set<String> = []
     private var liveChats: [String: [String: (revision: Int, state: AccountStreamLiveState)]] = [:]
     private var publishedLive: [String: [String: AccountStreamLiveState]] = [:]
     private var sentAt: [Date] = []
@@ -172,6 +189,15 @@ public struct AccountStreamFollower: Sendable {
         return wait > now ? [.followAt(wait)] : sendFollow(now: now) + liveEffect()
     }
 
+    public func coverage(of workspaceId: String) -> AccountStreamCoverage {
+        let id = workspaceId.lowercased()
+        guard wanted[id] != nil, !excluded.contains(id) else { return .unproven }
+        guard ready else { return .pending }
+        guard live else { return .unproven }
+        if proven.contains(id) { return .proven }
+        return answered.contains(id) ? .unproven : .pending
+    }
+
     public mutating func opened() {
         let held = wanted
         self = AccountStreamFollower()
@@ -196,6 +222,7 @@ public struct AccountStreamFollower: Sendable {
             asked.removeAll()
             pages.removeAll()
             answered.removeAll()
+            proven.removeAll()
             liveChats.removeAll()
             lastFollow = .distantPast
             return [.resynced] + sendFollow(now: now) + liveEffect()
@@ -258,6 +285,7 @@ public struct AccountStreamFollower: Sendable {
 
     private mutating func forget(_ id: String) {
         answered.remove(id)
+        proven.remove(id)
         liveChats[id] = nil
     }
 
@@ -289,7 +317,11 @@ public struct AccountStreamFollower: Sendable {
         for (workspace, answer) in page.answers {
             guard let org = wanted[workspace], !excluded.contains(workspace) else { continue }
             answered.insert(workspace)
-            guard let answer, let chats = answer.chats else { continue }
+            guard let answer, let chats = answer.chats else {
+                proven.remove(workspace)
+                continue
+            }
+            if answer.history { proven.insert(workspace) } else { proven.remove(workspace) }
             let target = AccountStreamTarget(organizationId: org, workspaceId: workspace)
             if answer.history {
                 for chat in chats where chat.revision > 0 {

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { githubRepositoryAccess } from "./github-repository-access.js";
 import { otherRepositories, lifecycleCheckouts, workerRepositories, workspaceTokenSource, type WorkerRepositoryConfig } from "./workspace-repositories.js";
 import { repositorySetupReports } from "./workspace-repository-setup.js";
-import { authorizeWorkspaceMcpServer, resolveWorkspaceMcpServers } from "./workspace-repository-mcp.js";
+import { authorizeWorkspaceMcpServer, keptForSignIn, keptWorkspaceMcpServers, recordWorkspaceMcpDelivery, resolveWorkspaceMcpConfiguration, resolveWorkspaceMcpTurn } from "./workspace-repository-mcp.js";
 import type { CloudWorkspaceEnvironment } from "./environment-contract.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { readyCopyRestoreSource } from "./retention-restore-source.js";
@@ -434,10 +434,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return submodule ? readOnlyToken(await github.token(scope, repositoryTarget, "read", "sync", () => check(), failed))
         : github.token(scope, repositoryTarget, "user", purpose, () => check(), failed);
     },
-    ...(mcp ? { mcpAuthorization: async (context, check, id, force, startedWith) => {
+    ...(mcp ? { mcpAuthorization: async (context, check, id, force, startedWith, account) => {
       const { workspace } = await execution.workspace(context.workspace_id, context.user_id!);
       const target = await github.identities.primary(workspace); await check();
-      const result = await authorizeWorkspaceMcpServer(mcp, workspace, context.user_id!, target, id, force, startedWith);
+      const result = await authorizeWorkspaceMcpServer(mcp, workspace, context.user_id!, target, id, force, startedWith,
+        account !== undefined ? { account } : {});
       await check(); return result;
     } } satisfies Pick<import("./execution/store.js").ExecutionDeps, "mcpAuthorization"> : {}),
     material: (context, check, transaction) => {
@@ -448,11 +449,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         const workspace = cloudV2WorkspaceFromRow(row);
         const gitIdentity = await storedGitIdentity(tx, { organizationId: context.org_id, userId: context.user_id! });
         const environment = context.kind === "client" ? undefined : await environments.resolveExecution(workspace, context.user_id!, context.id, tx);
-        // A workspace of several repositories: each repository's servers, together.
-        const mcpServers = context.kind === "turn" && mcp ? await resolveWorkspaceMcpServers(mcp.store, tx, workspace, context.user_id!,
+        // A workspace of several repositories: each repository's servers, together, with the account each signs in with.
+        const mcpTurn = context.kind === "turn" && mcp ? await resolveWorkspaceMcpTurn(mcp.store, tx, workspace, context.user_id!,
           await github.identities.primary(workspace, tx), line => console.warn(line)) : undefined;
         await check(tx);
-        return { ...(environment ? { environment } : {}), ...(mcpServers ? { mcpServers } : {}), gitIdentity };
+        return { ...(environment ? { environment } : {}), ...(mcpTurn ? { mcpServers: mcpTurn.servers, mcpAccounts: mcpTurn.accounts } : {}), gitIdentity };
       };
       return transaction ? read(transaction) : withSystemTx(pool, read);
     },
@@ -526,15 +527,19 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     const [access, setup] = await Promise.all([github.workerConfiguration(workspace), github.workspaceSetup(workspace, computers)]);
     const { repositoryBinding, behavior } = access;
     const forked = await readyCopies?.isForkSandbox(workspace) ?? false;
-    const { selectedLogins, baseCommit, environment, mcpServers, layout, repositoryEnvironments } = await withSystemTx(pool, async tx => ({
+    const { selectedLogins, baseCommit, environment, mcp: mcpConfiguration, layout, repositoryEnvironments } = await withSystemTx(pool, async tx => ({
       layout: await workerRepositories(tx, workspace, { forked }),
       // Creator path: each later repository's own pinned environment.
       repositoryEnvironments: await environments.resolveRepositories(workspace, tx),
       selectedLogins: await logins.all(workspace.creatorUserId, workspace.organizationId, tx),
       baseCommit: await store.baseCommit(workspace.id, tx),
       environment: await environments.resolve(workspace, tx),
-      mcpServers: mcp ? await resolveWorkspaceMcpServers(mcp.store, tx, workspace, workspace.creatorUserId, repositoryBinding, line => console.warn(line)) : undefined,
+      mcp: mcp ? await resolveWorkspaceMcpConfiguration(mcp.store, tx, workspace, workspace.creatorUserId, repositoryBinding, line => console.warn(line)) : undefined,
     }), { consistentRead: true });
+    const mcpServers = mcpConfiguration?.servers;
+    // D87: of the servers the creator's choices leave out, those this worker had; a running turn may keep calling them.
+    const mcpKeepRunning = mcpConfiguration ? await withSystemTx(pool, tx => recordWorkspaceMcpDelivery(tx, workspace.id,
+      mcpConfiguration.servers.map(server => server.id), mcpConfiguration.leftOut)) : [];
     const agents = await cloudV2AgentConfig(selectedLogins, proxyBase, proxy);
     const gitIdentity = await access.gitIdentity();
     return {
@@ -563,6 +568,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       agents,
       ...(environment ? { environment } : {}),
       ...(mcpServers ? { mcpServers } : {}),
+      ...(mcpKeepRunning.length ? { mcpKeepRunning } : {}),
     };
   };
 
@@ -721,7 +727,16 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       { workspaceId: workspace.id, ...input }),
     ...(mcp ? { mcpAuthorization: async (workspace, id, force) => {
       requireWorkspaceCreator(workspace);
-      return authorizeWorkspaceMcpServer(mcp, workspace, workspace.creatorUserId, await github.identities.primary(workspace), id, force);
+      const first = await github.identities.primary(workspace);
+      const authorize = (kept?: ReadonlySet<string>) => authorizeWorkspaceMcpServer(mcp, workspace, workspace.creatorUserId, first, id, force, kept);
+      try { return await authorize(); } catch (error) {
+        if (!(error instanceof HttpError && error.code === "not_found")) throw error;
+        // D87: a server its creator's choices left out signs in only while the worker may keep it for a running turn.
+        // Read only once the choices refuse it, so an ordinary sign-in costs no extra query.
+        const kept = keptForSignIn(await withSystemTx(pool, tx => keptWorkspaceMcpServers(tx, workspace.id)), id);
+        if (!kept) throw error;
+        return authorize(kept);
+      }
     } } : {}),
     promptOutbox: v2.promptOutbox === true, liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
     historyCadence: v2.historyCadence === "conductor",

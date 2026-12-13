@@ -112,6 +112,21 @@ export async function runTurnChangesSmoke({ page, check }) {
       await page.getByRole("button", { name: "Finish turn", exact: true }).click();
       // An empty actual tail never promotes the newest turn that has edits.
       await expect(page.locator("[data-turn-changes]")).toHaveCount(0);
+      // Older turns quiet their actions; the latest turn keeps them visible.
+      const opacity = (turn, name) => turn.getByRole("button", { name, exact: true }).evaluate(element => Number(getComputedStyle(element.closest("[data-turn-footer-actions]")).opacity));
+      const latest = page.locator("[data-fixture-turn]").last();
+      await page.mouse.move(1400, 880);
+      await expect.poll(() => opacity(first, "Copy output")).toBe(0);
+      expect(await opacity(latest, "Copy output")).toBe(1);
+      await expect(toggle).toBeVisible();
+      await first.locator("p").hover();
+      await expect.poll(() => opacity(first, "Copy output")).toBe(1);
+      await page.mouse.move(1400, 880);
+      await expect.poll(() => opacity(first, "Copy output")).toBe(0);
+      await first.getByRole("button", { name: "Copy output", exact: true }).focus();
+      await expect.poll(() => opacity(first, "Turn actions")).toBe(1);
+      await first.getByRole("button", { name: "Copy output", exact: true }).blur();
+      check(`${owner}/${agent}: older turn actions reveal on hover and keyboard focus`, true);
       for (const theme of ["dark", "light"]) {
         await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
         await toggle.hover();

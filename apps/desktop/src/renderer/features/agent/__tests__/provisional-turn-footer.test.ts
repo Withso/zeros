@@ -37,11 +37,11 @@ const messages: AgentMessage[] = [
   { id: "turn-1", kind: "text", role: "user", text: "Update the banner", createdAt: 10_000 },
   { id: "answer", kind: "text", role: "agent", text: "Done.", createdAt: 24_000 } as AgentMessage,
 ];
-function render(provisional: boolean) {
+function render(provisional: boolean, isVisualTail = true) {
   const turns = groupMessagesIntoTurns(messages), turn = turns[0]!;
   return renderToStaticMarkup(createElement(TooltipProvider, null, createElement(ActionsCtx.Provider, { value: {} as never },
     createElement(TranscriptTurn, {
-      turn, shared: shared(provisional), threadTailKey: "turn-1", isVisualTail: true, isActiveProviderSegment: false,
+      turn, shared: shared(provisional), threadTailKey: "turn-1", isVisualTail, isActiveProviderSegment: false,
       isActivityTail: true, durablePrompt: false, receiptState: undefined, ownsProviderFooter: true, turnIsPendingLocal: false,
       turnInFlight: false, recovered: false, initialContent: true, editing: false,
       tail: { failure: null, failureKind: undefined, sessionStreaming: false, lastStopReason: "end_turn", activeTurnStartedAt: null,
@@ -78,4 +78,13 @@ it("paints the cached footer row inert while the transcript is provisional", () 
   // Fork/reset controls stay off until validation.
   expect(provisional).not.toContain('aria-label="Side chat from here"');
   expect(turnGet).not.toHaveBeenCalled();
+});
+
+it("reveals an older turn's quiet footer actions from anywhere in that turn", () => {
+  const turnClass = (html: string) => html.match(/^<div class="([^"]*)"/)?.[1].split(" ") ?? [];
+  const older = render(false, false);
+  // The turn boundary owns hover and focus for the footer's reveal group.
+  expect(turnClass(older)).toEqual(expect.arrayContaining(["group/turn", "zeros-agent-turn"]));
+  expect(older).toContain("group-hover/turn:opacity-100");
+  expect(turnClass(render(false, true))).toContain("group/turn");
 });

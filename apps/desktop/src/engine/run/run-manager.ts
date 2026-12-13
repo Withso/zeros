@@ -644,6 +644,7 @@ export class RunManager {
         // narrow allowlist, deliberately does not opt in. Both are equally
         // repo-resident — see buildOneShotArgs for why that is not the reason.
         interactive: true,
+        repositoryScript: true,
         cols: 120,
         rows: 30,
         wrapSpawn: (request) => {
@@ -824,6 +825,11 @@ export class RunManager {
       return { log: "", truncated: false };
     }
     return { log: entry?.log ?? "", truncated: entry?.truncated ?? false };
+  }
+
+  /** When the run under `sessionId` ended; null while it runs or is unknown. */
+  endedAt(sessionId: string): number | null {
+    return this.entries.get(sessionId)?.endedAt ?? null;
   }
 
   /** Statuses for the given session ids, merged over the workspace's durable

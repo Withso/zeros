@@ -427,7 +427,8 @@ suite("worker boot transaction costs", () => {
   };
 
   it.each([
-    { mode: "legacy", hello: 11, config: 8 },
+    // Legacy: the configuration also records the MCP servers it delivers (D87, recordWorkspaceMcpDelivery), one write the read-only read cannot hold.
+    { mode: "legacy", hello: 12, config: 9 },
     { mode: "active", hello: 7, config: 3 },
   ])("registers a $mode boot without reading its session twice", async ({ mode, hello, config }) => {
     const fixture = f = await executionFixture(pool, { teamOwnership: true });

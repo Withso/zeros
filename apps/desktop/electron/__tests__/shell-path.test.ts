@@ -85,6 +85,23 @@ describe.skipIf(process.platform === "win32")(
       },
     );
 
+    it("keeps the variables the login shell added, without session or Zeros-owned names", async () => {
+      const { loginShellVariables } = await import("../shell-path");
+      const env: NodeJS.ProcessEnv = { PATH: "/usr/bin", HOME: "/app-home" };
+      const shell = fakeShell([
+        "printf '_SHELL_ENV_DELIMITER_'",
+        "printf 'HOME=/shell-home\\nPATH=/opt/bin\\nTOOL_TOKEN=a=b\\nEMPTY=\\n'",
+        "printf 'SHLVL=1\\nPWD=/x\\n_=/usr/bin/env\\n_P9K_TTY=old\\nZEROS_CHANNEL=dev\\nELECTRON_RUN_AS_NODE=1\\n'",
+        "printf 'ZSH_TMUX_AUTOSTARTED=true\\nMULTI=one\\ntwo\\nBASH_FUNC_f%%%%=() {  echo\\n}\\nLAST=1\\n'",
+        "printf '_SHELL_ENV_DELIMITER_'",
+      ].join("; "));
+      await hydrateShellPath({ development: false, env, shells: [shell] });
+      expect(env.PATH).toBe("/opt/bin");
+      expect(env.HOME).toBe("/app-home");
+      expect(env.TOOL_TOKEN).toBeUndefined();
+      expect(loginShellVariables()).toEqual({ TOOL_TOKEN: "a=b", EMPTY: "", LAST: "1" });
+    });
+
     it("tries the next shell when one fails, and keeps PATH when every shell fails", async () => {
       const env: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
       await hydrateShellPath({ development: false, env, shells: [fakeShell("exit 3"), fakeShell(printPath("/second"))] });

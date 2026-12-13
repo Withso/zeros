@@ -16,6 +16,7 @@ const fixture = vi.hoisted(() => ({
   owners: new Set<() => void>(),
   generation: 0,
   cancelChat: vi.fn(),
+  dispatch: vi.fn(),
 }));
 vi.mock("../../state/cloud-chat-link-selection", () => ({ cancelCloudChatLinkSelection: fixture.cancelChat }));
 vi.mock("../../platform/local-links", () => ({
@@ -58,13 +59,14 @@ vi.mock("../../state/use-projects", () => ({
 vi.mock("../../state/projects-store", () => ({ syncProjectsToEngine: vi.fn() }));
 vi.mock("../../state/store", () => ({
   useWorkspaceStore: {
-    getState: () => ({ navigationVersion: 0, chats: [], activeChatId: null, dispatch: vi.fn() }),
+    getState: () => ({ navigationVersion: 0, chats: [], activeChatId: null, dispatch: fixture.dispatch }),
     subscribe: () => () => {},
   },
 }));
 vi.mock("../../shared/ui/primitives/elements", () => ({ toast: { info: vi.fn(), error: vi.fn() } }));
 
 import { LocalLinkNavigation } from "../local-link-navigation";
+import { peekCreateLinkRequest, resetCreateLinkRequestForTests } from "../dispatcher/create-link-request";
 
 const link: CloudWorkspaceLink = {
   scheme: "zeros",
@@ -165,4 +167,19 @@ it("retires a chat link still waiting for its chats as soon as any newer link ar
   expect(fixture.cancelChat.mock.invocationCallOrder[1]).toBeLessThan(
     fixture.readLocal.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
   );
+});
+
+it("opens Create pre-filled from a Create link at once, and retires a pending link without creating", async () => {
+  resetCreateLinkRequestForTests();
+  fixture.navigate.mockReturnValue(new Promise<void>(() => {}));
+  await act(async () => fixture.deliver!(link));
+  await act(async () => fixture.deliver!({ scheme: "zeros", kind: "create", repository: "acme/web", branch: "feature/x" }));
+  expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "OPEN_CREATE_PAGE", projectId: null });
+  expect(peekCreateLinkRequest()).toMatchObject({ repository: "acme/web", branch: "feature/x" });
+
+  // The organizations arriving later no longer open the earlier cloud link.
+  fixture.teams = { me: { user: { id: "u" }, organizations: [] }, status: "ready" };
+  await render();
+  expect(fixture.navigate).not.toHaveBeenCalled();
+  expect(fixture.readLocal).not.toHaveBeenCalled();
 });

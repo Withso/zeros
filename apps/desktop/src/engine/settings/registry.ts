@@ -63,6 +63,7 @@ const SPECS: readonly Spec[] = [
   ["git.base_branch", "string", REPOSITORY, "repo", "git"],
   ["git.branch_prefix_type", "string", REPOSITORY, "account", "git"],
   ["git.branch_prefix", "string", REPOSITORY, "account", "git"],
+  ["git.name_branch_from_first_message", "boolean", REPOSITORY, "account", "git"],
   ["git.delete_branch_on_archive", "boolean", REPOSITORY, "repo", "git"],
   ["git.archive_on_merge", "boolean", REPOSITORY, "repo", "git"],
   ["git.fetch_submodules", "boolean", REPOSITORY, "repo", "git"],
@@ -152,7 +153,7 @@ const SPECS: readonly Spec[] = [
  * MCP servers and literal env values, the TOML file of that layer (settings.toml, the repository's or the workspace's
  * personal file) stays its live source, read on every resolve and written by `settings.write`, so a person keeps
  * editing it there. A screen writes one layer: Repository settings write the repository layer, Git defaults write
- * `git.branch_prefix*` in the user layer, the Design directory menu writes `design.directory*` in the workspace layer
+ * `git.branch_prefix*` and `git.name_branch_from_first_message` in the user layer, the Design directory menu writes `design.directory*` in the workspace layer
  * (and Design's adopt, rename and remove in the repository layer), and the personal panels and preference syncs write
  * their user-layer keys. Every other key/layer pair is listed. A key/layer leaves the list when it gets a screen; its
  * file value is then imported once like every other setting. Internal, Electron-owned and deprecated keys are never
@@ -172,6 +173,7 @@ export const FILE_HELD_UNTIL_SCREEN: Readonly<Record<string, readonly StoredSett
   "git.base_branch": ["user", "workspace-local"],
   "git.branch_prefix_type": ["repo-local", "workspace-local"],
   "git.branch_prefix": ["repo-local", "workspace-local"],
+  "git.name_branch_from_first_message": ["repo-local", "workspace-local"],
   "git.delete_branch_on_archive": ["user", "workspace-local"],
   "git.archive_on_merge": ["user", "workspace-local"],
   "git.fetch_submodules": ["user", "workspace-local"],
