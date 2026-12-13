@@ -211,6 +211,28 @@ struct SendTests {
         #expect(!sender.queue.pausedAfterStop && sender.queue.entries.map(\.text) == ["first"])
     }
 
+    @Test func aStopSeenWhileASendNowIsSavedHoldsItBeforeItLeaves() async throws {
+        let journal = GatedJournal(GRDBChatCache.inMemory())
+        let transport = SendScript(journal: GRDBChatCache.inMemory(), key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions())
+        try await sender.send("second", options: SendOptions())
+        let second = try #require(sender.queue.entries.last)
+
+        await journal.holdWhileSending()
+        let sendNow = Task { await sender.sendNow(second.id) }
+        try await waitUntil { sender.queue.entries.last?.state == .sending }
+        sender.live = .stopping
+        await journal.release()
+        await sendNow.value
+        try await waitUntil { sender.queue.entries.last?.state == .waiting }
+
+        #expect(await transport.posts.isEmpty)
+        #expect(sender.queue.pausedAfterStop)
+        #expect(sender.queue.entries.last?.body == second.body && sender.queue.entries.last?.steer == false)
+    }
+
     @Test func sendNowLeavesAMessageThatMayHaveArrivedAlone() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)
@@ -523,6 +545,7 @@ private actor GatedJournal: SendJournal {
     private var holding = false
     private var failing = false
     private var failingOnce = false
+    private var holdingSending = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     init(_ base: any SendJournal) { self.base = base }
@@ -530,16 +553,21 @@ private actor GatedJournal: SendJournal {
     func hold() { holding = true }
     func release() {
         holding = false
+        holdingSending = false
         for saver in waiting { saver.resume() }
         waiting = []
     }
     func fail(_ on: Bool) { failing = on }
     /// Only the next save fails.
     func failNext() { failingOnce = true }
+    /// Hold only saves of a queue with a message being posted.
+    func holdWhileSending() { holdingSending = true }
 
     func sendQueue(_ chat: ChatCacheKey) async throws -> ChatSendQueue { try await base.sendQueue(chat) }
     func save(_ queue: ChatSendQueue, for chat: ChatCacheKey) async throws {
-        if holding { await withCheckedContinuation { waiting.append($0) } }
+        if holding || (holdingSending && queue.entries.contains { $0.state == .sending }) {
+            await withCheckedContinuation { waiting.append($0) }
+        }
         if failingOnce {
             failingOnce = false
             throw CocoaError(.fileWriteOutOfSpace)

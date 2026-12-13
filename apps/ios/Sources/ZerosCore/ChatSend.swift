@@ -289,6 +289,9 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     private mutating func accept(_ index: Int, _ receipt: CloudPromptReceipt, at now: Date) {
         let entry = entries.remove(at: index)
+        // A Send now joins the turn this phone started. The server completes a steer once the agent takes it, so that
+        // turn, not the steer's receipt, still decides when the queue may go on.
+        if entry.steer, delivered != nil { return }
         delivered = Delivered(id: entry.id, text: entry.text, sequence: receipt.sequence, epoch: receipt.epoch,
                               workspaceState: receipt.workspaceState, deliveredAt: now)
     }

@@ -169,6 +169,13 @@ final class ChatSender {
                 queue.settle(head.id, .neverLeft, at: now())
                 return
             }
+            // A Stop seen while that was saved ended the turn a Send now was for. It hasn't left: it goes back to the
+            // queue as it was and waits for Resume.
+            if head.steer, queue.entries.first(where: { $0.id == head.id })?.steer == false {
+                queue.settle(head.id, .neverLeft, at: now())
+                try? await persist()
+                return
+            }
             let outcome = await transport.send(key, body: head.body)
             guard valid else { return }
             queue.settle(head.id, outcome, at: now())

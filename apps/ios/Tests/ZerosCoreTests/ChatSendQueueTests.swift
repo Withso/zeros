@@ -219,8 +219,12 @@ struct ChatSendQueueTests {
 
         queue.settle("c", .accepted(try receipt("c")), at: now)
         #expect(queue.entries.map(\.id) == ["b"])
-        #expect(queue.delivered?.id == "c")
+        // The turn it joined still holds the queue, even once the steer itself completes.
+        #expect(queue.delivered?.id == "a")
+        queue.observe(try status("c", "completed"))
         #expect(queue.next(busy: false) == nil)
+        queue.observe(try status("a", "completed"))
+        #expect(queue.next(busy: false)?.id == "b")
     }
 
     @Test func aStopHoldsASendNowThatHasNotGoneAndSendsItPlainAfterResume() throws {
