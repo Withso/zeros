@@ -30,7 +30,15 @@ struct TranscriptScreen: View {
             if store.transcript.failed {
                 Button("Couldn’t load chat. Try again") { Task { await store.open(older: store.requestedOlder) } }
             }
-            if isNew && store.transcript.value == nil {
+            if isNew && store.created {
+                // On the server already: its summary is unknown, not missing.
+                if workspaces.sessions(in: key)?.loading == true {
+                    ProgressView("Loading chat").frame(maxHeight: .infinity)
+                } else {
+                    Button("Couldn’t load this session. Try again") { Task { await store.lookUpSummary() } }
+                        .frame(minHeight: 44).frame(maxHeight: .infinity)
+                }
+            } else if isNew && store.transcript.value == nil {
                 ContentUnavailableView("New session", systemImage: "square.and.pencil")
                     .frame(maxHeight: .infinity)
             } else if let page = store.transcript.value {

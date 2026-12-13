@@ -19,6 +19,12 @@ final class Resource<Value: Sendable> {
         await start(fetch)?.value
     }
 
+    /// A read that starts after this call: one already on its way may have left before what you wait for happened.
+    func reload(_ fetch: @escaping @MainActor () async throws -> Value) async {
+        if let flight { await flight.value }
+        await load(fetch)
+    }
+
     func start(_ fetch: @escaping @MainActor () async throws -> Value) -> Task<Void, Never>? {
         guard valid, !Task.isCancelled else { return nil }
         if let flight { return flight }

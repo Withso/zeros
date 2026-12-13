@@ -21,6 +21,10 @@ final class ChatStore {
     var isVisible = false
     private var wantedRevision = 0
     private var catchingUp = false
+    /// A message here was accepted, so the server has this session even before its summary is read.
+    private(set) var created = false
+    /// The summary lookup the last accepted message started.
+    @ObservationIgnored private(set) var lookup: Task<Void, Never>?
     var metadata: CloudChatSummary? { lookup(key) }
     private let cache: any AppCache
     private let transport: any ShellTransport
@@ -38,12 +42,21 @@ final class ChatStore {
         lookup = metadata
         self.findSummary = findSummary ?? { _ in }
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
-        sender.accepted = { [weak self] in Task { await self?.created() } }
+        sender.accepted = { [weak self] in
+            guard let self else { return }
+            lookup = Task { await self.accepted() }
+        }
     }
 
     /// A message was accepted. In a session started here, the first one creates it on the server: read it from the
     /// workspace's sessions, then its history if it is on screen.
-    func created() async {
+    func accepted() async {
+        created = true
+        await lookUpSummary()
+    }
+
+    /// Reads the summary of a session made here, then its history if it is on screen.
+    func lookUpSummary() async {
         guard metadata == nil else { return }
         await findSummary(key)
         if isVisible, metadata != nil, transcript.value == nil { await open() }
@@ -102,7 +115,11 @@ final class ChatStore {
         defer { catchingUp = false }
         // Never read yet: a session started here, or one whose first read hasn't finished.
         if transcript.value == nil, wantedRevision > 0 {
-            if metadata == nil { await findSummary(key) }
+            if metadata == nil {
+                await findSummary(key)
+                // Left while looking: the next time it is shown reads it.
+                guard isVisible else { return }
+            }
             await open()
         }
         while let held = transcript.value?.read.snapshot?.revision, held < wantedRevision, !Task.isCancelled {

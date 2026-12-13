@@ -9,11 +9,14 @@ nonisolated enum CreateFailure: Equatable {
     case unreachable
     /// The workspace exists, but its first session couldn't start here.
     case noSession
+    /// The workspace and its session exist, but the message waits in the session's composer.
+    case unsent
 
     var message: LocalizedStringKey {
         switch self {
         case .unreachable: return "Couldn’t reach Zeros. Your message is still here. Try again."
         case .noSession: return "The workspace was created, but your message wasn’t sent. Open it from Home."
+        case .unsent: return "The workspace was created, but your message wasn’t sent yet. Open the session to send it."
         case .refused(let code): return Self.refusal(code)
         }
     }
@@ -46,6 +49,9 @@ final class WorkspaceDraft {
     var picked: AgentChoice?
     private(set) var creating = false
     var failure: CreateFailure?
+    /// A first message that couldn't be sent, kept here until you open its session: that session isn't listed
+    /// anywhere until a message creates it, and its own store may be let go meanwhile.
+    private(set) var unsent: (chat: ChatCacheKey, message: String)?
     private var intent = CloudCreateIntent()
     private let uuid: () -> UUID
 
@@ -72,6 +78,11 @@ final class WorkspaceDraft {
             failure = .refused("invalid_request")
             return nil
         }
+        // What was sent, as it was: the composer is locked while creating, but the send must not depend on it.
+        let message = text
+        let agent = picked
+        // Kept after a refusal too: a replay can be refused after the server already made the workspace, and the
+        // same key then finds it instead of making another.
         let key = intent.key(for: request) { uuid().uuidString.lowercased() }
         creating = true
         failure = nil
@@ -80,7 +91,6 @@ final class WorkspaceDraft {
         do {
             workspace = try await scope.workspaces.create(request, key: key)
         } catch let refusal as CloudRefusal {
-            intent.finish()
             failure = .refused(refusal.code)
             return nil
         } catch {
@@ -93,25 +103,52 @@ final class WorkspaceDraft {
             failure = .noSession
             return nil
         }
+        if text == message { text = "" }
+        store.picked = agent
         await scope.workspaces.loadAgentOptions(workspace)
-        let message = text
-        text = ""
-        store.picked = picked
-        if let options = store.sendOptions(scope.workspaces.agentOptions(workspace)?.value) {
-            do { try await store.sender.send(message, options: options) } catch { store.draft = message }
-        } else {
-            // No agent this app can send with: the session shows why, with the message in its composer.
-            store.draft = message
+        // An unread list would send with the fallback agent, not the one picked here.
+        if let read = scope.workspaces.agentOptions(workspace)?.value, let options = store.sendOptions(read),
+           (try? await store.sender.send(message, options: options)) != nil {
+            return chat
         }
+        // No agent this app can send with, or the send wasn't saved: the session shows why, with the message in
+        // its composer.
+        store.draft = message
+        unsent = (chat, message)
+        failure = .unsent
         return chat
+    }
+
+    /// The unsent message's session, with the message back in its composer. Nil once it is gone.
+    func openUnsent(in scope: OrganizationStores) -> ChatCacheKey? {
+        guard let unsent, let store = scope.chats.store(for: unsent.chat) else {
+            self.unsent = nil
+            if failure == .unsent { failure = nil }
+            return nil
+        }
+        if store.draft.isEmpty { store.draft = unsent.message }
+        shown(unsent.chat)
+        return unsent.chat
+    }
+
+    /// The creator screen on display, so a create finishing after you left doesn't move a later one.
+    var presenting: UUID?
+
+    /// The session opened, with the message in its composer.
+    func shown(_ chat: ChatCacheKey) {
+        guard unsent?.chat == chat else { return }
+        unsent = nil
+        if failure == .unsent { failure = nil }
     }
 }
 
 /// Home's composer for a new cloud workspace: a repository, its base branch, the agent, and the first message.
 struct WorkspaceCreator: View {
     let scope: OrganizationStores
-    let opened: (ChatCacheKey) -> Void
+    /// Opens the session in place of this screen. False when you are no longer on it.
+    let opened: (ChatCacheKey) -> Bool
     @State private var sheet: Sheet?
+    @State private var screen = UUID()
     @FocusState private var focused: Bool
 
     private enum Sheet: Int, Identifiable {
@@ -138,11 +175,19 @@ struct WorkspaceCreator: View {
                     .font(.footnote).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 6)
             }
-            chips
+            if draft.unsent != nil {
+                Button("Open session") {
+                    if let chat = draft.openUnsent(in: scope) { _ = opened(chat) }
+                }
+                .buttonStyle(.bordered).frame(minHeight: 44)
+                .accessibilityIdentifier("open-unsent")
+            }
+            chips.disabled(draft.creating)
             HStack(alignment: .bottom, spacing: 0) {
                 TextField("What do you want to work on?", text: $draft.text, axis: .vertical)
                     .lineLimit(1...8)
                     .focused($focused)
+                    .disabled(draft.creating)
                     .padding(.vertical, 12).padding(.leading, 16)
                     .accessibilityIdentifier("workspace-draft")
                 Group {
@@ -165,6 +210,8 @@ struct WorkspaceCreator: View {
         }
         .padding(.horizontal, 12).padding(.bottom, 8)
         .navigationTitle("New Workspace")
+        .onAppear { draft.presenting = screen }
+        .onDisappear { if draft.presenting == screen { draft.presenting = nil } }
         .task {
             async let repositories: Void = store.loadRepositories()
             if let source = store.agentSource { await store.loadAgentOptions(source) }
@@ -223,9 +270,10 @@ struct WorkspaceCreator: View {
     private func create() {
         focused = false
         // Not tied to this screen: leaving it doesn't cancel a create already on its way.
+        let screen = screen
         Task {
-            guard let chat = await draft.create(in: scope) else { return }
-            opened(chat)
+            guard let chat = await draft.create(in: scope), draft.presenting == screen, opened(chat) else { return }
+            draft.shown(chat)
         }
     }
 }

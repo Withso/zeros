@@ -77,6 +77,9 @@ actor FixtureTransport: ShellTransport {
         if let id = createKeys[key], let row = created.first(where: { $0["id"] as? String == id }) {
             return try decode(["workspace": row])
         }
+        // The notes repository is made, then its answer refused, as a replay can be after GitHub access changes: the
+        // same key finds it next time.
+        let refuse = request.repository == "example/notes"
         var row = try rows(owner).first(where: { $0["id"] as? String == Self.writableID }) ?? [:]
         let id = String(format: "99999999-aaaa-4999-8999-%012d", created.count + 1)
         row["id"] = id
@@ -87,6 +90,7 @@ actor FixtureTransport: ShellTransport {
         row["activeAt"] = "2026-03-01T00:00:00.000Z"
         created.insert(row, at: 0)
         createKeys[key] = id
+        if refuse { throw CloudRefusal(status: 409, code: "github_authorization_changed") }
         return try decode(["workspace": row])
     }
 

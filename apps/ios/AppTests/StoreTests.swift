@@ -318,10 +318,9 @@ struct StoreTests {
         let store = try #require(scope.chats.store(for: chat))
         store.isVisible = true
         try await store.sender.send("Start the parity run", options: SendOptions())
-        for _ in 0..<200 {
-            if store.transcript.value != nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await store.sender.posting?.value
+        #expect(store.created)
+        await store.lookup?.value
         #expect(store.metadata?.id == chat.chatID)
         #expect(scope.workspaces.sessions(in: writable)?.value?.chats.count == listed + 1)
         #expect(store.transcript.value?.groups.isEmpty == true)
@@ -362,16 +361,22 @@ struct StoreTests {
         #expect(scope.workspaces.document(chat.workspace)?.repository == "example/project")
         #expect(scope.authorizes(.chat(chat)))
         let store = try #require(scope.chats.store(for: chat))
-        for _ in 0..<200 {
-            if store.metadata != nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await store.sender.posting?.value
+        await store.lookup?.value
         #expect(store.metadata?.id == chat.chatID)
         #expect(store.draft.isEmpty)
         // Choosing another repository forgets the branch picked for the last one.
         let notes = try #require(listing.repositories?.first { $0.repository == "example/notes" })
         draft.choose(notes)
         #expect(draft.branch == nil)
+
+        // A refusal keeps the create's key: trying again finds the workspace the refused answer made, not a second.
+        draft.text = "Tidy the notes"
+        #expect(await draft.create(in: scope) == nil)
+        #expect(draft.failure == .refused("github_authorization_changed") && draft.text == "Tidy the notes")
+        let again = try #require(await draft.create(in: scope))
+        #expect(again.workspace.workspaceID == "99999999-aaaa-4999-8999-000000000002")
+        #expect(scope.workspaces.document(again.workspace)?.repository == "example/notes")
     }
 
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {

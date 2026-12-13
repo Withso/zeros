@@ -56,7 +56,8 @@ final class WorkspaceStore {
     @ObservationIgnored var accessConfirmed: @MainActor (ChatCacheKey.Workspace) async -> Void = { _ in }
     private var unread = WorkspaceUnread()
     private var onScreen: String?
-    /// Sessions started on this phone that the server hasn't listed yet: their first message creates them.
+    /// Sessions started on this phone: their first message creates them. Kept after the server lists them, until the
+    /// workspace is revoked or the account's stores are reset.
     private var started: Set<ChatCacheKey> = []
     var readFilter: ListFilter { readFilter(filter) }
     var page: Resource<WorkspacePage>? { pages[readFilter] }
@@ -329,11 +330,12 @@ final class WorkspaceStore {
         sessionLists[workspace]
     }
 
-    func loadSessions(in key: ChatCacheKey.Workspace) async {
+    /// `fresh` waits out a read already on its way and starts another, for a change made after that one left.
+    func loadSessions(in key: ChatCacheKey.Workspace, fresh: Bool = false) async {
         guard details[key]?.value != nil || document(key) != nil else { return }
         let resource = sessionLists[key] ?? Resource()
         sessionLists[key] = resource
-        await resource.load { [transport] in
+        let fetch: @MainActor () async throws -> CloudChatListResult = { [transport] in
             let reply = try await transport.sessions(key)
             if let workspace = reply.workspace,
                workspace.id != key.workspaceID || workspace.organizationId != key.organizationID {
@@ -341,6 +343,7 @@ final class WorkspaceStore {
             }
             return reply.result
         }
+        if fresh { await resource.reload(fetch) } else { await resource.load(fetch) }
     }
 
     /// You can send in this workspace, so a new session can start here.

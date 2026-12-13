@@ -85,6 +85,8 @@ final class ChatSender {
     private let settleDelay: Duration
     /// Called when the server accepts one of this chat's messages.
     @ObservationIgnored var accepted: @MainActor () -> Void = {}
+    /// The post a send started, which a later send's may replace.
+    @ObservationIgnored private(set) var posting: Task<Void, Never>?
 
     init(key: ChatCacheKey, transport: any ShellTransport, journal: any SendJournal, now: @escaping () -> Date,
          uuid: @escaping () -> UUID, settleDelay: Duration = .seconds(3)) {
@@ -159,7 +161,7 @@ final class ChatSender {
             throw SendError.notSaved
         }
         // Saved: the composer can clear now, while posting goes on without it.
-        Task { await drain() }
+        posting = Task { await drain() }
     }
 
     /// Sends what can go now, one message at a time.

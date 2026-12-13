@@ -24,8 +24,9 @@ struct WorkspaceShell: View {
                     case .createWorkspace:
                         WorkspaceCreator(scope: scope) { chat in
                             // Only from the screen that asked: leaving it meanwhile keeps you where you went.
-                            guard path.last == .createWorkspace(scope.key), scope.authorizes(.chat(chat)) else { return }
+                            guard path.last == .createWorkspace(scope.key), scope.authorizes(.chat(chat)) else { return false }
                             path[path.count - 1] = .chat(chat)
+                            return true
                         }
                     case .list(_, let list):
                         WorkspaceList(scope: scope, list: list)
