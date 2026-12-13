@@ -3,7 +3,7 @@
 // them as bottom cards even if it wasn't mounted when they happened.
 
 import { useEffect } from "react";
-import { Download, ExternalLink, MessageSquareText, Timer } from "lucide-react";
+import { AppWindow, Download, MessageSquareText, Timer } from "lucide-react";
 import {
   parseBrowserSessionNoticeEvent,
   type BrowserSessionNoticeEvent,
@@ -127,7 +127,7 @@ export function presentBrowserSessionNotice(event: BrowserSessionNoticeEvent): v
       shown = {
         id,
         ...copy,
-        icon: ExternalLink,
+        icon: AppWindow,
         actions: [
           {
             label: "Open in a new tab",

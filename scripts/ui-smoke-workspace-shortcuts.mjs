@@ -239,6 +239,13 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   }
   check("Command+[/] cycles parent sessions and keeps composer focus across consecutive presses", true);
 
+  for (const [key, index] of [["BracketRight", 0], ["BracketRight", 1], ["BracketLeft", 0], ["BracketLeft", 2]]) {
+    await page.keyboard.press(`Meta+Shift+${key}`);
+    await expect.poll(activeChat).toBe(chatIds[index]);
+    await expect(composer()).toBeFocused();
+  }
+  check("Shift+Command+[/] wraps chat tabs from inside the composer and keeps its focus", true);
+
   const sideTabs = page.locator('[data-zeros-column-3] [data-workbench-tab="true"]');
   const sideCount = await sideTabs.count();
   expect(sideCount).toBeGreaterThan(1);

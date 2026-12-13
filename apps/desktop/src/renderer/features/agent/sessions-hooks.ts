@@ -20,6 +20,8 @@
 import { useCallback, useContext, useMemo, useSyncExternalStore } from "react";
 import { createChatRenderSnapshot } from "./local-live-text";
 import { projectCloudPromptSession } from "./cloud-prompt-presentation";
+import { isFirstChatMessage, nameBranchFromFirstMessage } from "./branch-from-first-message";
+import { useWorkspaceStore } from "../../state/workspace-store";
 
 import type {
   AgentSessionControls,
@@ -109,6 +111,11 @@ export function useChatSession(
       if (wakeIntent) sendArgs[9] = wakeIntent;
       if (followUpBehavior) sendArgs[10] = followUpBehavior;
       if (onCommitted) sendArgs[11] = onCommitted;
+      // Composer sends, including a new workspace's first message, come through here. Read before sending adds it.
+      const before = useSessionsStore.getState().sessions[chatId];
+      const chat = useWorkspaceStore.getState().chats.find(candidate => candidate.id === chatId);
+      if (isFirstChatMessage({ messages: before?.messages, chatTitle: chat?.title, text }))
+        void nameBranchFromFirstMessage({ folder: chat?.folder ?? before?.cwd, prompt: displayText ?? text });
       return ctx.sendPrompt(...sendArgs);
     },
     cancel: () => ctx.cancel(chatId),

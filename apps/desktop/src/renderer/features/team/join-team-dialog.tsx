@@ -23,6 +23,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../../shared/ui/primitives/dialog";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { controlPlane } from "./control-plane";
 import { parseInviteToken } from "./invite-link";
 import { setActiveOrganizationSelection } from "./active-team";
@@ -80,7 +81,11 @@ export function JoinTeamDialog({
 
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      <DialogContent className="max-w-md">
+      <DialogContent
+        className="max-w-md"
+        onSubmitShortcut={() => void join()}
+        submitDisabled={!token || busy}
+      >
         <DialogHeader>
           <DialogTitle>Join team</DialogTitle>
           <DialogDescription>
@@ -101,7 +106,10 @@ export function JoinTeamDialog({
               aria-label="Invite link or code"
               spellCheck={false}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void join();
+                if (e.key !== "Enter") return;
+                // Handled here, so the dialog's ⌘↩ doesn't join twice.
+                e.preventDefault();
+                void join();
               }}
             />
             {draft.trim() && !token && (
@@ -116,9 +124,15 @@ export function JoinTeamDialog({
           <Button variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button disabled={!token || busy} onClick={() => void join()}>
-            {busy ? "Joining…" : "Join"}
-          </Button>
+          <Tooltip label="Join team" shortcut="⌘↩">
+            <Button
+              disabled={!token || busy}
+              onClick={() => void join()}
+              aria-keyshortcuts="Meta+Enter Control+Enter"
+            >
+              {busy ? "Joining…" : "Join"}
+            </Button>
+          </Tooltip>
         </DialogFooter>
       </DialogContent>
     </Dialog>

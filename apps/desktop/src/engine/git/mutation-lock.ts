@@ -141,18 +141,25 @@ export async function withWorkspaceMutation<T>(
   return withMutationKey(key, run, options.signal);
 }
 
+/** `repository` covers steps that can move refs, tags or stashes shared by
+ * linked worktrees. `worktree` is only for steps that touch this checkout's
+ * own index and files, so they never queue behind another workspace's push. */
+export type WorkspaceGitMutationScope = "repository" | "worktree";
+
 /** Git-facing name retained at call sites to make the mutation authority
- * obvious. It first owns the exact worktree, then the repository-global ref and
- * stash namespace shared by linked worktrees. This fixed order keeps separate
- * checkouts independently editable while preventing two app-owned history
- * mutations from racing the same branch tip. */
+ * obvious. It first owns the exact worktree, then (for repository scope) the
+ * repository-global ref and stash namespace shared by linked worktrees. This
+ * fixed order keeps separate checkouts independently editable while preventing
+ * two app-owned history mutations from racing the same branch tip. */
 export async function withWorkspaceGitMutation<T>(
   workspacePath: string,
   run: () => Promise<T>,
+  options: { scope?: WorkspaceGitMutationScope } = {},
 ): Promise<T> {
+  const scope = options.scope ?? "repository";
   const [worktreeKey, repositoryKey] = await Promise.all([
     workspaceMutationKey(workspacePath),
-    repositoryMutationKey(workspacePath),
+    scope === "repository" ? repositoryMutationKey(workspacePath) : null,
   ]);
   const inherited = workspaceMutationAdmissions.getStore();
   const activeWorktreeKey = inherited

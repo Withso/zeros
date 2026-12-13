@@ -4,6 +4,9 @@ import {
   CHAT_UNAVAILABLE_COPY,
   ELEMENT_WITHOUT_CHAT_COPY,
   browserCardText,
+  describeBrowserPopup,
+  describeFramePermissionAsk,
+  describeFramePermissionBlocked,
   describeBrowserClose,
   describeElementAddedToChat,
   describeBrowserFrameStatus,
@@ -106,6 +109,32 @@ describe("Browser card copy", () => {
     expect(formatBrowserBytes(150_000_000)).toBe("150 MB");
     expect(formatBrowserBytes(3_200_000_000)).toBe("3.2 GB");
     expect(popupDisplayAddress("https://example.com/")).toBe("example.com");
+  });
+
+  it("names the camera and microphone a preview page asks for, never media", () => {
+    const origin = "http://localhost:5173";
+    expect(describeFramePermissionAsk(origin, ["camera"]).title).toBe(
+      "localhost:5173 wants to use your camera",
+    );
+    expect(describeFramePermissionAsk(origin, ["microphone"]).title).toBe(
+      "localhost:5173 wants to use your microphone",
+    );
+    expect(describeFramePermissionAsk(origin, ["camera", "microphone"]).title).toBe(
+      "localhost:5173 wants to use your camera and microphone",
+    );
+    expect(describeFramePermissionBlocked(origin, ["notifications"], "page")).toEqual({
+      tone: "neutral",
+      title: "Notifications were blocked for localhost:5173",
+      description: "Pages in Zeros can’t show notifications.",
+    });
+    expect(describeFramePermissionBlocked(origin, ["camera", "microphone"], "system").description).toBe(
+      "Turn on camera and microphone access for Zeros in System Settings.",
+    );
+    expect(describeBrowserPopup("", "https://a.example/x")).toEqual({
+      tone: "neutral",
+      title: "This page tried to open a new window",
+      description: "a.example/x",
+    });
   });
 });
 

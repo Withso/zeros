@@ -5,7 +5,8 @@
 //      heuristic's edge cases (stop words / length caps / empty
 //      prompts / valid-name validation).
 //   2. `proposeBranchRename` — integration against a real workspace,
-//      covers idempotence + on-disk rename + workspace_meta marking.
+//      covers idempotence + on-disk rename + workspace_meta marking, and
+//      that only an unpushed numbered placeholder is ever renamed.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFile } from "node:child_process";
@@ -20,8 +21,10 @@ import {
   deriveBranchNameFromPrompt,
   getWorkspace,
   proposeBranchRename,
+  renameBranch,
   setStateRootForTesting,
 } from "..";
+import { updateWorkspace } from "../state";
 
 const execFileAsync = promisify(execFile);
 
@@ -174,18 +177,43 @@ describe("proposeBranchRename (integration)", () => {
     expect(ws.branch).toBe("zeros/add-canvas-zoom");
   });
 
-  it("force=true bypasses the idempotence guard", async () => {
-    await proposeBranchRename({
-      workspaceId,
-      prompt: "first prompt name",
-    });
-    const second = await proposeBranchRename({
-      workspaceId,
-      prompt: "second different name",
-      force: true,
-    });
-    expect(second.renamed).toBe(true);
-    expect(second.branch).toBe("zeros/second-different-name");
+  it("starts from the numbered placeholder", () => {
+    expect(originalBranch).toMatch(/^zeros\/w-\d+$/);
+  });
+
+  it("keeps a branch renamed by hand", async () => {
+    await renameBranch({ workspaceId, newName: "my-own-name" });
+    const result = await proposeBranchRename({ workspaceId, prompt: "Add canvas zoom" });
+    expect(result).toMatchObject({ renamed: false, reason: "not-placeholder", branch: "zeros/my-own-name" });
+  });
+
+  it("never renames a branch with an upstream", async () => {
+    await execFileAsync("git", ["config", `branch.${originalBranch}.remote`, "origin"], { cwd: repoRoot });
+    await execFileAsync("git", ["config", `branch.${originalBranch}.merge`, `refs/heads/${originalBranch}`], { cwd: repoRoot });
+    const result = await proposeBranchRename({ workspaceId, prompt: "Add canvas zoom" });
+    expect(result).toMatchObject({ renamed: false, reason: "published", branch: originalBranch });
+    expect(getWorkspace(workspaceId).branch).toBe(originalBranch);
+  });
+
+  it("never renames a branch pushed without an upstream", async () => {
+    await execFileAsync("git", ["update-ref", `refs/remotes/origin/${originalBranch}`, "HEAD"], { cwd: repoRoot });
+    const result = await proposeBranchRename({ workspaceId, prompt: "Add canvas zoom" });
+    expect(result).toMatchObject({ renamed: false, reason: "published" });
+  });
+
+  it("never renames a branch with a pull request", async () => {
+    updateWorkspace(workspaceId, { prNumber: 12 });
+    const result = await proposeBranchRename({ workspaceId, prompt: "Add canvas zoom" });
+    expect(result).toMatchObject({ renamed: false, reason: "published" });
+  });
+
+  it("keeps the number when the derived name is already a branch", async () => {
+    await execFileAsync("git", ["update-ref", "refs/remotes/origin/zeros/add-canvas-zoom", "HEAD"], { cwd: repoRoot });
+    const remote = await proposeBranchRename({ workspaceId, prompt: "Add canvas zoom" });
+    expect(remote).toMatchObject({ renamed: false, reason: "taken", branch: originalBranch });
+    await execFileAsync("git", ["branch", "zeros/fix-login-loop"], { cwd: repoRoot });
+    const local = await proposeBranchRename({ workspaceId, prompt: "Fix login loop" });
+    expect(local).toMatchObject({ renamed: false, reason: "taken", branch: originalBranch });
   });
 
   it("returns no-keywords (no rename) when prompt yields no slug", async () => {
@@ -216,27 +244,4 @@ describe("proposeBranchRename (integration)", () => {
     ).rejects.toMatchObject({ code: "WORKSPACE_NOT_FOUND" });
   });
 
-  it("no-ops when the derived name matches the existing slug", async () => {
-    // First rename to "canvas-zoom".
-    await proposeBranchRename({
-      workspaceId,
-      prompt: "canvas zoom",
-    });
-    // Now manually clear the marker so the idempotence path doesn't
-    // skip us — we want to test the slug-matches-current branch.
-    const { setWorkspaceMeta } = await import("../state");
-    // Clear by setting to a future date — only force matters now.
-    // Better: re-fetch and reset; but for the test, force=true is
-    // the cleanest.
-    const second = await proposeBranchRename({
-      workspaceId,
-      prompt: "canvas zoom",
-      force: true,
-    });
-    // The derived name matches the *current* branch, so no rename
-    // happens but it's reported as already-renamed.
-    expect(second.renamed).toBe(false);
-    expect(second.reason).toBe("already-renamed");
-    expect(setWorkspaceMeta).toBeDefined();
-  });
 });

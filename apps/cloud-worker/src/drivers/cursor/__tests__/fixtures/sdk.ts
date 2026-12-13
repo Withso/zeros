@@ -37,7 +37,8 @@ export class Agent {
   close() {}
   async getUsage() { return this.billed; }
   async send(message: SDKUserMessage, options: NativeSend): Promise<NativeRun> {
-    const fixture = JSON.parse(message.text) as {
+    const instruction = /^<system_instruction>\n[\s\S]*?\n<\/system_instruction>\n\n/.exec(message.text)?.[0];
+    const fixture = JSON.parse(instruction ? message.text.slice(instruction.length) : message.text) as {
       before?: Array<{ kind: string; value: unknown }>;
       frames?: Array<{ kind: string; value: unknown }>;
       result?: Record<string, unknown>; billed?: unknown;
@@ -109,7 +110,7 @@ export class Agent {
         }
         return { id, status: stopped ? "cancelled" : "finished", model: options.model, ...fixture.result,
           ...(fixture.inspect ? { result: JSON.stringify({ sends: this.sends, resumed: this.resumed, model: options.model, initialModel: this.options.model,
-            mode: options.mode, cwd: this.options.local?.cwd, local: this.options.local, images: message.images,
+            mode: options.mode, cwd: this.options.local?.cwd, ...(instruction ? { instruction } : {}), local: this.options.local, images: message.images,
             ownLogin: !!process.env.CURSOR_API_KEY && process.env.CURSOR_API_KEY === this.options.apiKey,
             forbidden: ["ZEROS_WORKER_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ZEROS_CLOUD_PROXY_TOKEN", "NODE_OPTIONS", "GH_TOKEN"].some(key => !!process.env[key]),
           }) } : {}),

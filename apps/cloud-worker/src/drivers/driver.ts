@@ -8,7 +8,8 @@ import type { DriverTimingStage } from "../agent-timings";
 import type { DriverMcpServers } from "../mcp/gateway";
 import type { ApplicationEnvironment } from "../credentials/application-environment";
 
-export const CLOUD_MACHINE_INSTRUCTIONS = "This Zeros Cloud workspace runs Linux. Use apt-get for system packages.";
+export const CLOUD_MACHINE_INSTRUCTIONS = "This Zeros Cloud workspace runs Linux. Use apt-get for system packages. " +
+  "If the person syncs this workspace to their Mac, that folder is a read-only mirror of this checkout: edit files here, never in the synced folder.";
 export const BACKGROUND_WORK_POLL_MS = 5_000;
 
 export type CodexCatalog = ReadonlyMap<string, { supportsFast?: boolean; supportsUltrafast?: boolean }>;
@@ -16,6 +17,8 @@ export type CodexCatalog = ReadonlyMap<string, { supportsFast?: boolean; support
 interface DriverSession {
   sessionId: string;
   cwd: string;
+  /** The workspace's first-turn instructions (shared builder), after the machine line. */
+  instructions?: string;
   model?: string;
   reviewModel?: string;
   /** Persisted chat selection. Each driver maps only its supported native values. */
@@ -56,6 +59,12 @@ function redactCredentials(message: string, input?: DriverOpen): string {
     .filter((value): value is string => !!value).flatMap(value => /^Bearer /i.test(value) ? [value, value.slice(7)] : [value])
     .sort((a,b) => b.length - a.length);
   return secrets.reduce((text, secret) => text.split(secret).join("[redacted]").split(JSON.stringify(secret).slice(1,-1)).join("[redacted]"), message);
+}
+
+/** Native instruction channels (Claude's system prompt, Codex developer instructions). */
+export function cloudAgentInstructions(input: Pick<DriverSession, "instructions">): string {
+  const workspace = input.instructions?.trim();
+  return workspace ? `${CLOUD_MACHINE_INSTRUCTIONS}\n\n${workspace}` : CLOUD_MACHINE_INSTRUCTIONS;
 }
 
 export function redactDriverMessage(message: string, input?: DriverOpen): string {

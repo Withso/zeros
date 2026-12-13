@@ -122,6 +122,7 @@ const ACTIONS = [
     label: "Go to Dashboard",
     group: "Navigation",
     icon: "home",
+    shortcut: "⇧⌘H",
     keywords: ["home"],
   },
   {

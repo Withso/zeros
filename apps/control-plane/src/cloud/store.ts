@@ -32,7 +32,7 @@ import { originalSetupBuild } from "./setup-selection.js";
 import { teamOwnershipRequired } from "./team-sharing/contract.js";
 import type { ArchiveScrubMode, ArchiveScrubResult } from "./archive-scrub.js";
 
-import { mirrorMessageSenders, mirrorMessageWindow, type MessageWindow, type WindowOptions } from "./history.js";
+import { mirrorMessageSenders, mirrorMessageWindow, mirrorPromptIndex, type MessageWindow, type WindowOptions } from "./history.js";
 import { mirrorMessageSearch, type SearchOptions } from "./history-search.js";
 import { cacheCounter, mirrorMessageDelta, mirrorMessageRange, mirrorMessageTail } from "./history-cache.js";
 import { MESSAGE_SEARCH_DEADLINE_MS } from "./message-search.js";
@@ -2930,6 +2930,10 @@ export class CloudV2Store {
 
   messageWindow(workspaceId: string, chatId: string, options: WindowOptions = {}): Promise<MessageWindow> {
     return withSystemTx(this.pool, tx => mirrorMessageWindow(tx, workspaceId, chatId, options), { consistentRead: true });
+  }
+
+  promptIndex(workspaceId: string, chatId: string) {
+    return withSystemTx(this.pool, tx => mirrorPromptIndex(tx, workspaceId, chatId), { consistentRead: true });
   }
 
   messageRange(workspaceId: string, chatId: string, fromIndex: number, toIndex: number, includeSenders = false) {
