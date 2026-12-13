@@ -30,6 +30,39 @@ final class LaunchTests: XCTestCase {
         try auditNamingIssues(app)
     }
 
+    /// Settings opens from Home: who you are, the organization (switching closes it), and support details with nothing from your chats.
+    @MainActor
+    func testSettingsShowsTheAccountOrganizationAndSupportDetails() throws {
+        let app = fixtureApp()
+        app.launch()
+        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
+        app.buttons["Organization"].tap()
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let account = app.descendants(matching: .any)["settings-account"].firstMatch
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        XCTAssertTrue(account.label.contains("ada@example.invalid"))
+        let organization = app.buttons["settings-organization"]
+        XCTAssertTrue(organization.exists)
+        // The fixture has no signed-in native account, so there is nothing to sign out of.
+        XCTAssertFalse(app.buttons["Sign out"].exists)
+        try auditNamingIssues(app)
+        app.buttons["Support"].tap()
+        XCTAssertTrue(app.navigationBars["Support"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Version")).firstMatch.exists)
+        let copy = app.buttons["copy-details"]
+        XCTAssertTrue(copy.exists)
+        try auditNamingIssues(app)
+        copy.tap()
+        XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 5))
+        app.navigationBars["Support"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(organization.waitForExistence(timeout: 5))
+        organization.tap()
+        app.buttons["Personal"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["From the latest 200 workspaces, including archived."].waitForExistence(timeout: 5))
+    }
+
     @MainActor
     func testPersonalExplainsTheSnapshotLimitWithoutOfferingAnotherPage() {
         let app = fixtureApp()
