@@ -103,7 +103,7 @@ describe("host controller credentials", () => {
     const principal = { hostId: HOST, profileId: PROFILE, controllerId: a.controllerId, grantEpoch: revoked.epoch };
     const scope = { hostId: HOST, profileId: PROFILE, repositoryId: "web", kind: "transcript" as const, turnOwnerId: a.controllerId };
     expect(remoteEventVisible(restarted.grant(a.controllerId), principal, scope, clock.now)).toEqual({ ok: false, reason: "revoked" });
-    expect(authorizeRemoteResume(restarted.grant(a.controllerId), principal, { ...principal, sequence: 1 }, clock.now))
+    expect(authorizeRemoteResume(restarted.grant(a.controllerId), principal, { ...principal, bootId: "0b9a7c3e-1d2f-4a5b-8c6d-7e8f9a0b1c2d", sequence: 1 }, clock.now))
       .toEqual({ ok: false, reason: "revoked" });
     // Without the host's own check, the shared protocol predicate alone would revive it.
     expect(remoteEventVisible(restarted.record(a.controllerId), principalOf(restarted.record(a.controllerId)!), scope, clock.now).ok).toBe(true);

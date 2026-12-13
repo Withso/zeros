@@ -293,6 +293,44 @@ describe("remote host transport: events", () => {
     expect(next.client.events().map(frame => frame.event.kind)).toEqual(["text"]);
   });
 
+  it("refuses a cursor from before a restart even once the new run's sequence numbers overlap it", async () => {
+    const dir = tempDir();
+    dirs.push(dir);
+    const clock = { now: 1_800_000_000_000 };
+    const first = await host({ clock }, dir);
+    const a = first.controllers.issue({ repositories: { web: FULL } });
+    const A = await admit(first, a.controllerId, a.secret);
+    expect((await A.client.call("resume", {})).ok).toBe(true);
+    const turn = await startTurn(A.client, A.principal, "web");
+    first.port.text(turn.turnId, "first run");
+    const old = await A.client.waitFor<EventFrame>(frame => frame.type === "event");
+    expect(old.cursor.bootId).toBe(first.bootId);
+    await A.client.close();
+    await stop(first);
+
+    const port = new ScriptedPort();
+    port.workspaces = first.port.workspaces;
+    port.chats = first.port.chats;
+    const second = await host({ clock, port }, dir);
+    const B = await admit(second, a.controllerId, a.secret);
+    expect((await B.client.call("resume", {})).ok).toBe(true);
+    const prompt = operation(B.principal, "AGENT_PROMPT", workspaceDestination(turn.workspaceId), { chatId: turn.chatId, prompt: "again" });
+    const started = await B.client.call("operate", prompt);
+    if (!started.ok) throw new Error(`prompt refused: ${started.reason}`);
+    const nextTurn = (started.result as { turnId: string }).turnId;
+    for (const text of ["one", "two", "three"]) second.port.text(nextTurn, text);
+    await B.client.waitFor<EventFrame>(frame => frame.type === "event" && frame.cursor.sequence >= old.cursor.sequence + 2);
+    await B.client.close();
+
+    // The old cursor's number now names a later event of this run; it is still refused.
+    const again = await admit(second, a.controllerId, a.secret);
+    expect(await again.client.call("resume", { bootId: second.bootId, cursor: old.cursor })).toEqual({ ok: false, reason: "snapshot-required" });
+    expect(await again.client.call("resume", { bootId: second.bootId, cursor: { ...old.cursor, bootId: second.bootId } }))
+      .toMatchObject({ ok: true, result: { bootId: second.bootId } });
+    await settle();
+    expect(again.client.events().map(frame => frame.event.kind)).toContain("text");
+  });
+
   it("refuses a cursor from before a restart and keeps receipts across it", async () => {
     const dir = tempDir();
     dirs.push(dir);
@@ -351,7 +389,7 @@ describe("remote host transport: events", () => {
     const start = clock.now;
     clock.now += 5 * 60_000;
     const again = await admit(h, a.controllerId, a.secret);
-    expect((await again.client.call("resume", { bootId: h.bootId, cursor: { ...again.principal, sequence: 0 } })).ok).toBe(true);
+    expect((await again.client.call("resume", { bootId: h.bootId, cursor: { ...again.principal, bootId: h.bootId, sequence: 0 } })).ok).toBe(true);
     const replayed = (await permissionOf(again.client)).event as Permission;
     expect(replayed).toEqual(raised);
 

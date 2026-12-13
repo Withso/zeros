@@ -479,7 +479,7 @@ export class RemoteHostTransport {
   }
 
   private cursor(principal: RemotePrincipal, sequence: number): RemoteEventCursor {
-    return { ...principal, sequence };
+    return { ...principal, bootId: this.deps.bootId, sequence };
   }
 
   private resume(session: Session, request: Extract<ControllerFrame, { type: "resume" }>): RemoteResumeResult {
@@ -497,7 +497,11 @@ export class RemoteHostTransport {
       this.deps.authority.grant(principal.controllerId), principal, request.cursor as RemoteEventCursor, this.now(),
     );
     if (!decision.ok) return { ok: false, reason: decision.reason === "stale-grant" ? "snapshot-required" : decision.reason };
-    const from = (request.cursor as RemoteEventCursor).sequence;
+    const cursor = request.cursor as RemoteEventCursor;
+    // Sequences restart with every run, so a cursor another run issued names
+    // different events even when its number is in range here.
+    if (cursor.bootId !== this.deps.bootId) return { ok: false, reason: "snapshot-required" };
+    const from = cursor.sequence;
     const oldest = stream.entries[0]?.sequence ?? stream.next;
     if (from > last || from + 1 < oldest) return { ok: false, reason: "snapshot-required" };
     // One replay pass verifies each repository once; grants, bindings, prompt
