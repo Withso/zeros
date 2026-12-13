@@ -4,9 +4,11 @@ carry it. Apple refuses uploads that call these APIs without a declared reason.
     python3 Tools/privacy-manifest.py               # sources against the manifest
     python3 Tools/privacy-manifest.py A.app B.app   # and each built app holds that manifest
 """
+import os
 from pathlib import Path
 import plistlib
 import re
+import stat
 import sys
 
 
@@ -27,12 +29,77 @@ CATEGORIES = {
 }
 
 
+STRING_START = re.compile(r'(#*)("""|")')
+
+
 def code(text):
-    """Swift source without comments or string literals, so a mention in prose doesn't count as a call."""
-    text = re.sub(r'"""(?:.|\n)*?"""', '""', text)
-    text = re.sub(r'"(?:\\.|[^"\\\n])*"', '""', text)
-    text = re.sub(r"/\*(?:.|\n)*?\*/", "", text)
-    return re.sub(r"//[^\n]*", "", text)
+    """Swift source without comments or string literal text, so a mention in prose doesn't count as a call. The code
+    inside a string's \\( ... ) interpolation stays. One pass, so the cost is linear in the file."""
+    out, frames, depth, i, n = [], [], 0, 0, len(text)
+    while i < n:
+        if depth:
+            if text.startswith("/*", i):
+                depth, i = depth + 1, i + 2
+            elif text.startswith("*/", i):
+                depth, i = depth - 1, i + 2
+            else:
+                i += 1
+            continue
+        frame = frames[-1] if frames else None
+        if frame is None or frame[0] == "code":
+            if text.startswith("//", i):
+                end = text.find("\n", i)
+                i = n if end < 0 else end
+            elif text.startswith("/*", i):
+                depth, i = 1, i + 2
+            elif match := STRING_START.match(text, i):
+                frames.append(["string", match.group(1), match.group(2) == '"""'])
+                out.append(" ")
+                i = match.end()
+            else:
+                if frame is not None and text[i] == "(":
+                    frame[1] += 1
+                elif frame is not None and text[i] == ")":
+                    if frame[1] == 0:
+                        frames.pop()
+                        out.append(" ")
+                        i += 1
+                        continue
+                    frame[1] -= 1
+                out.append(text[i])
+                i += 1
+            continue
+        _, hashes, multiline = frame
+        close = ('"""' if multiline else '"') + hashes
+        escape = "\\" + hashes
+        if text.startswith(close, i):
+            frames.pop()
+            out.append(" ")
+            i += len(close)
+        elif text.startswith(escape + "(", i):
+            frames.append(["code", 0])
+            out.append(" ")
+            i += len(escape) + 1
+        elif text.startswith(escape, i):
+            i += len(escape) + 1
+        else:
+            if text[i] == "\n" and not multiline:
+                frames.pop()
+            i += 1
+    return "".join(out)
+
+
+def read_manifest(path):
+    """The file's bytes, read through one descriptor that refuses a symbolic link; None if it isn't a regular file."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        return None
+    with os.fdopen(descriptor, "rb") as file:
+        return file.read()
 
 
 def used():
@@ -47,9 +114,9 @@ def used():
 
 
 def main(apps):
-    if not MANIFEST.is_file():
-        sys.exit(f"error: {MANIFEST.relative_to(ROOT)} is missing")
-    manifest_bytes = MANIFEST.read_bytes()
+    manifest_bytes = read_manifest(MANIFEST)
+    if manifest_bytes is None:
+        sys.exit(f"error: {MANIFEST.relative_to(ROOT)} is missing or not a regular file")
     manifest = plistlib.loads(manifest_bytes)
     errors = []
     if manifest.get("NSPrivacyTracking") is not False:
@@ -69,10 +136,10 @@ def main(apps):
         if category not in CATEGORIES:
             errors.append(f"{category} is not a known required-reason category")
     for app in apps:
-        built = Path(app) / "PrivacyInfo.xcprivacy"
-        if not built.is_file():
+        built = read_manifest(Path(app) / "PrivacyInfo.xcprivacy")
+        if built is None:
             errors.append(f"{app} has no PrivacyInfo.xcprivacy")
-        elif plistlib.loads(built.read_bytes()) != manifest:
+        elif plistlib.loads(built) != manifest:
             errors.append(f"{app} carries a different PrivacyInfo.xcprivacy")
     for error in errors:
         print(f"error: {error}", file=sys.stderr)

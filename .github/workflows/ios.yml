@@ -27,6 +27,7 @@ jobs:
         run: bash setup-ci.sh
       - run: python3 check-logging.py
       - run: python3 Tools/app-icons.py --check
+      - run: python3 -m unittest discover -s Tools -p 'test_*.py'
       - run: python3 Tools/privacy-manifest.py
       - run: swift test
       - run: xcodegen generate
