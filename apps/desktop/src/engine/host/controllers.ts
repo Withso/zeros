@@ -1,0 +1,222 @@
+import type Database from "better-sqlite3";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  RemoteGrantSchema,
+  remoteGrantStanding,
+  type RemoteGrant,
+  type RemotePrincipal,
+} from "@zeros/protocol/remote-host";
+import { withImmediate } from "./host-db";
+
+/**
+ * Controllers the host's own administrator admitted, with their grants and
+ * fixture credentials. The host issues each credential itself: a random
+ * secret shown once at issue, stored only as a hash bound to the host, the
+ * profile and the controller id, and compared in constant time. Every change
+ * to a grant is a new epoch, so sessions, cursors and prompts taken under the
+ * old grant stop applying at once.
+ *
+ * This class is the administration side. A controller connection only ever
+ * receives the read-only {@link ControllerAuthority} view of it.
+ */
+
+export class HostControllerError extends Error {
+  readonly code = "HOST_CONTROLLER";
+}
+
+/** What the controller transport may ask: who a credential belongs to, and the current grant. Nothing here changes a grant. */
+export interface ControllerAuthority {
+  /** The current grant when the credential matches a controller whose grant still stands; otherwise undefined. */
+  authenticate(controllerId: string, secret: string): RemoteGrant | undefined;
+  grant(controllerId: string): RemoteGrant | undefined;
+  /** Controllers whose grant still stands; events are buffered for these only. */
+  activeControllerIds(): string[];
+  /** Called after any change to a controller's grant, including revocation. */
+  onChange(listener: (controllerId: string) => void): () => void;
+}
+
+export interface IssuedController {
+  controllerId: string;
+  /** Shown once; the host keeps only its hash. */
+  secret: string;
+  grant: RemoteGrant;
+}
+
+type Row = {
+  controller_id: string;
+  host_id: string;
+  profile_id: string;
+  secret_hash: string;
+  grant_epoch: number;
+  repositories: string;
+  issued_at: number;
+  expires_at: number | null;
+  revoked_at: number | null;
+};
+
+const SECRET = /^[A-Za-z0-9_-]{43}$/;
+
+function credentialHash(hostId: string, profileId: string, controllerId: string, secret: string): Buffer {
+  return createHash("sha256")
+    .update(`zeros.remote.controller-credential\0${hostId}\0${profileId}\0${controllerId}\0${secret}`)
+    .digest();
+}
+
+/** Compared against when no controller matches, so an unknown id costs the same as a wrong secret. */
+const DECOY = createHash("sha256").update("zeros.remote.controller-credential.decoy").digest();
+
+export class HostControllers implements ControllerAuthority {
+  private readonly listeners = new Set<(controllerId: string) => void>();
+  private readonly now: () => number;
+  private readonly newId: () => string;
+  private readonly newSecret: () => string;
+
+  constructor(
+    private readonly db: Database.Database,
+    private readonly identity: { hostId: string; profileId: string },
+    deps: { now?: () => number; newId?: () => string; newSecret?: () => string } = {},
+  ) {
+    this.now = deps.now ?? Date.now;
+    this.newId = deps.newId ?? randomUUID;
+    this.newSecret = deps.newSecret ?? (() => randomBytes(32).toString("base64url"));
+  }
+
+  /** Admin only. Admits a new controller with a grant of its own and returns its secret, once. */
+  issue(input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }): IssuedController {
+    const controllerId = this.newId();
+    const secret = this.newSecret();
+    if (!SECRET.test(secret)) throw new HostControllerError("A controller secret must be 32 random bytes in base64url.");
+    const grant = this.checked({
+      ...this.identity, controllerId, epoch: 1, repositories: input.repositories, issuedAt: this.now(),
+      ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+    });
+    const hash = credentialHash(grant.hostId, grant.profileId, controllerId, secret).toString("hex");
+    withImmediate(this.db, () => {
+      this.db.prepare(`INSERT INTO host_controllers
+        (controller_id, host_id, profile_id, credential_kind, secret_hash, grant_epoch, repositories, issued_at, expires_at, revoked_at)
+        VALUES (?, ?, ?, 'fixture', ?, 1, ?, ?, ?, NULL)`)
+        .run(controllerId, grant.hostId, grant.profileId, hash, JSON.stringify(grant.repositories), grant.issuedAt, grant.expiresAt ?? null);
+    });
+    return { controllerId, secret, grant };
+  }
+
+  /** Admin only. Replaces a controller's repositories and lifetime under a new epoch. */
+  regrant(controllerId: string, input: { repositories: RemoteGrant["repositories"]; expiresAt?: number }): RemoteGrant {
+    const current = this.grant(controllerId);
+    if (!current || current.revokedAt !== undefined) throw new HostControllerError("That controller is unknown or revoked.");
+    const next = this.checked({
+      ...current, epoch: current.epoch + 1, repositories: input.repositories,
+      expiresAt: input.expiresAt,
+    });
+    withImmediate(this.db, () => {
+      this.db.prepare("UPDATE host_controllers SET grant_epoch = ?, repositories = ?, expires_at = ? WHERE controller_id = ? AND grant_epoch = ?")
+        .run(next.epoch, JSON.stringify(next.repositories), next.expiresAt ?? null, controllerId, current.epoch);
+    });
+    this.changed(controllerId);
+    return this.grant(controllerId)!;
+  }
+
+  /** Admin only. Revokes for good: the epoch moves on, the credential stops working, and connected sessions are told to close. */
+  revoke(controllerId: string): RemoteGrant | undefined {
+    const current = this.grant(controllerId);
+    if (!current) return undefined;
+    if (current.revokedAt === undefined) {
+      withImmediate(this.db, () => {
+        this.db.prepare("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = ? WHERE controller_id = ? AND revoked_at IS NULL")
+          .run(this.now(), controllerId);
+      });
+    }
+    this.changed(controllerId);
+    return this.grant(controllerId);
+  }
+
+  /** Admin only. Every controller this profile admitted, revoked ones included. */
+  list(): RemoteGrant[] {
+    const rows = this.db.prepare("SELECT * FROM host_controllers WHERE host_id = ? AND profile_id = ? ORDER BY issued_at, controller_id")
+      .all(this.identity.hostId, this.identity.profileId) as Row[];
+    return rows.flatMap(row => this.fromRow(row) ?? []);
+  }
+
+  grant(controllerId: string): RemoteGrant | undefined {
+    const row = this.row(controllerId);
+    return row ? this.fromRow(row) : undefined;
+  }
+
+  activeControllerIds(): string[] {
+    const now = this.now();
+    return this.list()
+      .filter(grant => remoteGrantStanding(grant, principalOf(grant), now).ok)
+      .map(grant => grant.controllerId);
+  }
+
+  authenticate(controllerId: string, secret: string): RemoteGrant | undefined {
+    const row = typeof controllerId === "string" ? this.row(controllerId) : undefined;
+    const presented = typeof secret === "string" && SECRET.test(secret)
+      ? credentialHash(this.identity.hostId, this.identity.profileId, controllerId, secret)
+      : DECOY;
+    const stored = row ? Buffer.from(row.secret_hash, "hex") : DECOY;
+    const matches = stored.length === presented.length && timingSafeEqual(stored, presented);
+    if (!row || !matches || presented === DECOY) return undefined;
+    const grant = this.fromRow(row);
+    if (!grant || !remoteGrantStanding(grant, principalOf(grant), this.now()).ok) return undefined;
+    return grant;
+  }
+
+  onChange(listener: (controllerId: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private changed(controllerId: string): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(controllerId);
+      } catch {
+        // A listener's failure never undoes or hides an administrator's change.
+      }
+    }
+  }
+
+  private row(controllerId: string): Row | undefined {
+    const row = this.db.prepare("SELECT * FROM host_controllers WHERE controller_id = ?").get(controllerId) as Row | undefined;
+    return row && row.host_id === this.identity.hostId && row.profile_id === this.identity.profileId ? row : undefined;
+  }
+
+  private fromRow(row: Row): RemoteGrant | undefined {
+    let repositories: unknown;
+    try {
+      repositories = JSON.parse(row.repositories);
+    } catch {
+      return undefined;
+    }
+    const parsed = RemoteGrantSchema.safeParse({
+      hostId: row.host_id, profileId: row.profile_id, controllerId: row.controller_id, epoch: row.grant_epoch,
+      repositories, issuedAt: row.issued_at,
+      ...(row.expires_at === null ? {} : { expiresAt: row.expires_at }),
+      ...(row.revoked_at === null ? {} : { revokedAt: row.revoked_at }),
+    });
+    return parsed.success ? parsed.data : undefined;
+  }
+
+  private checked(grant: Record<string, unknown>): RemoteGrant {
+    const clean = Object.fromEntries(Object.entries(grant).filter(([, value]) => value !== undefined));
+    const parsed = RemoteGrantSchema.safeParse(clean);
+    if (!parsed.success) throw new HostControllerError("That grant is not valid: name at least one repository, each with at least one capability.");
+    return parsed.data;
+  }
+}
+
+/** The principal a grant authenticates, at its current epoch. */
+export function principalOf(grant: RemoteGrant): RemotePrincipal {
+  return { hostId: grant.hostId, profileId: grant.profileId, controllerId: grant.controllerId, grantEpoch: grant.epoch };
+}
+
+/** The read-only view a controller connection receives: no method on it changes a grant or a credential. */
+export function controllerAuthority(controllers: ControllerAuthority): ControllerAuthority {
+  return Object.freeze({
+    authenticate: (controllerId: string, secret: string) => controllers.authenticate(controllerId, secret),
+    grant: (controllerId: string) => controllers.grant(controllerId),
+    activeControllerIds: () => controllers.activeControllerIds(),
+    onChange: (listener: (controllerId: string) => void) => controllers.onChange(listener),
+  });
+}

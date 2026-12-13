@@ -1,0 +1,119 @@
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import type Database from "better-sqlite3";
+import { afterEach, describe, expect, it } from "vitest";
+import { controllerAuthority, HostControllerError, HostControllers } from "../controllers";
+import { openHostStateDb } from "../host-db";
+
+const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
+const HOST = uuid(1), PROFILE = uuid(2), OTHER_PROFILE = uuid(3);
+const NOW = 1_800_000_000_000;
+
+const dirs: string[] = [];
+const handles: Database.Database[] = [];
+afterEach(() => {
+  for (const handle of handles.splice(0)) handle.close();
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function setup() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-controllers-"));
+  dirs.push(dir);
+  const clock = { now: NOW };
+  const db = openHostStateDb(path.join(dir, "host.db"), { bootId: randomUUID(), now: () => clock.now });
+  handles.push(db);
+  const controllers = new HostControllers(db, { hostId: HOST, profileId: PROFILE }, { now: () => clock.now });
+  return { db, clock, controllers };
+}
+
+describe("host controller credentials", () => {
+  it("issues a random secret once and stores only a hash bound to the host, profile and controller", () => {
+    const { db, controllers } = setup();
+    const a = controllers.issue({ repositories: { web: ["read", "run-agent"] } });
+    const b = controllers.issue({ repositories: { web: ["read"] } });
+    expect(a.secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(a.secret).not.toBe(b.secret);
+    expect(a.grant).toEqual({ hostId: HOST, profileId: PROFILE, controllerId: a.controllerId, epoch: 1, repositories: { web: ["read", "run-agent"] }, issuedAt: NOW });
+    const rows = db.prepare("SELECT * FROM host_controllers").all() as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(2);
+    expect(JSON.stringify(rows)).not.toContain(a.secret);
+    expect(rows.every(row => row.credential_kind === "fixture" && /^[0-9a-f]{64}$/.test(String(row.secret_hash)))).toBe(true);
+
+    expect(controllers.authenticate(a.controllerId, a.secret)).toEqual(a.grant);
+    expect(controllers.authenticate(b.controllerId, a.secret)).toBeUndefined();
+    expect(controllers.authenticate(a.controllerId, b.secret)).toBeUndefined();
+    expect(controllers.authenticate(a.controllerId, `${a.secret.slice(0, -1)}A`)).toBeUndefined();
+    expect(controllers.authenticate(a.controllerId, "")).toBeUndefined();
+    expect(controllers.authenticate(uuid(99), a.secret)).toBeUndefined();
+    expect(controllers.authenticate(a.controllerId, a.secret.repeat(2))).toBeUndefined();
+
+    // The same database read as another profile admits nobody.
+    const elsewhere = new HostControllers(db, { hostId: HOST, profileId: OTHER_PROFILE });
+    expect(elsewhere.authenticate(a.controllerId, a.secret)).toBeUndefined();
+    expect(elsewhere.grant(a.controllerId)).toBeUndefined();
+  });
+
+  it("refuses a grant with no repository or no capability", () => {
+    const { controllers } = setup();
+    expect(() => controllers.issue({ repositories: {} })).toThrow(HostControllerError);
+    expect(() => controllers.issue({ repositories: { web: [] } })).toThrow(HostControllerError);
+  });
+
+  it("moves to a new epoch on every change, and revocation is immediate and final", () => {
+    const { controllers, clock } = setup();
+    const a = controllers.issue({ repositories: { web: ["read"] } });
+    const changes: string[] = [];
+    controllers.onChange(id => changes.push(id));
+
+    const narrowed = controllers.regrant(a.controllerId, { repositories: { web: ["read", "run-agent"] }, expiresAt: NOW + 60_000 });
+    expect(narrowed).toMatchObject({ epoch: 2, expiresAt: NOW + 60_000, repositories: { web: ["read", "run-agent"] } });
+    expect(controllers.authenticate(a.controllerId, a.secret)?.epoch).toBe(2);
+
+    clock.now += 1;
+    const revoked = controllers.revoke(a.controllerId);
+    expect(revoked).toMatchObject({ epoch: 3, revokedAt: NOW + 1 });
+    expect(controllers.authenticate(a.controllerId, a.secret)).toBeUndefined();
+    expect(controllers.activeControllerIds()).toEqual([]);
+    expect(() => controllers.regrant(a.controllerId, { repositories: { web: ["read"] } })).toThrow(HostControllerError);
+    expect(controllers.revoke(a.controllerId)?.epoch).toBe(3);
+    expect(changes).toEqual([a.controllerId, a.controllerId, a.controllerId]);
+  });
+
+  it("stops admitting a controller whose grant expired", () => {
+    const { controllers, clock } = setup();
+    const a = controllers.issue({ repositories: { web: ["read"] }, expiresAt: NOW + 1000 });
+    const b = controllers.issue({ repositories: { web: ["read"] } });
+    expect(controllers.activeControllerIds().sort()).toEqual([a.controllerId, b.controllerId].sort());
+    clock.now = NOW + 1000;
+    expect(controllers.authenticate(a.controllerId, a.secret)).toBeUndefined();
+    expect(controllers.activeControllerIds()).toEqual([b.controllerId]);
+  });
+
+  it("guards the table itself: no skipped epoch, changed credential, un-revoke, removal or replacement", () => {
+    const { db, controllers } = setup();
+    const a = controllers.issue({ repositories: { web: ["read"] } });
+    const update = (sql: string) => () => db.prepare(sql).run(a.controllerId);
+    expect(update("UPDATE host_controllers SET grant_epoch = 5 WHERE controller_id = ?")).toThrow(/new epoch/);
+    expect(update("UPDATE host_controllers SET repositories = '{}' WHERE controller_id = ?")).toThrow(/new epoch/);
+    expect(update(`UPDATE host_controllers SET grant_epoch = 2, secret_hash = '${"0".repeat(64)}' WHERE controller_id = ?`)).toThrow(/identity and credential/);
+    expect(update("DELETE FROM host_controllers WHERE controller_id = ?")).toThrow(/never removed/);
+    expect(() => db.prepare("INSERT OR REPLACE INTO host_controllers SELECT * FROM host_controllers WHERE controller_id = ?").run(a.controllerId))
+      .toThrow(/cannot be replaced/);
+    expect(() => db.prepare(`INSERT INTO host_controllers (controller_id, host_id, profile_id, credential_kind, secret_hash, grant_epoch, repositories, issued_at)
+      VALUES (?, ?, ?, 'paired', ?, 1, '{}', 1)`).run(uuid(50), HOST, PROFILE, "0".repeat(64))).toThrow(/CHECK/);
+    controllers.revoke(a.controllerId);
+    expect(update("UPDATE host_controllers SET grant_epoch = grant_epoch + 1, revoked_at = NULL WHERE controller_id = ?")).toThrow(/stays revoked/);
+  });
+
+  it("hands controller connections a view with no way to change a grant", () => {
+    const { controllers } = setup();
+    const a = controllers.issue({ repositories: { web: ["read"] } });
+    const view = controllerAuthority(controllers) as unknown as Record<string, unknown>;
+    expect(Object.keys(view).sort()).toEqual(["activeControllerIds", "authenticate", "grant", "onChange"]);
+    for (const name of ["issue", "regrant", "revoke", "list"]) expect(view[name]).toBeUndefined();
+    expect(Object.isFrozen(view)).toBe(true);
+    expect((view.grant as (id: string) => unknown)(a.controllerId)).toEqual(a.grant);
+  });
+});
