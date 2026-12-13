@@ -160,6 +160,25 @@ describe("remote host transport: admission", () => {
   });
 });
 
+describe("remote host transport: operation status", () => {
+  it("answers a status frame from the receipt without claiming, creating or starting anything", async () => {
+    const h = await host();
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const A = await admit(h, a.controllerId, a.secret);
+    const turn = await startTurn(A.client, A.principal, "web");
+    const starts = h.port.starts;
+    const workspaces = h.port.workspaces.size;
+    expect(await A.client.call("status", turn.prompt)).toEqual({ ok: true, result: { state: "succeeded", result: { turnId: turn.turnId } } });
+    const unsent = operation(A.principal, "AGENT_PROMPT", workspaceDestination(turn.workspaceId), { chatId: turn.chatId, prompt: "again" });
+    expect(await A.client.call("status", unsent)).toEqual({ ok: true, result: { state: "missing" } });
+    expect(h.port.starts).toBe(starts);
+    expect(h.port.workspaces.size).toBe(workspaces);
+    // The unsent operation is still new: sending it now runs it exactly once.
+    expect((await A.client.call("operate", unsent)).ok).toBe(true);
+    expect(h.port.starts).toBe(starts + 1);
+  });
+});
+
 describe("remote host transport: events", () => {
   it("never shows one controller another repository's events, and sends prompts only to the turn's owner", async () => {
     const h = await host();

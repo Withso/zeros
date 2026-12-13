@@ -4,6 +4,7 @@ import {
   acceptRemoteOperation,
   authorizeRemote,
   authorizeRemoteAnswer,
+  lookupRemoteOperationStatus,
   remoteOperationCapability,
   RemoteDestinationSchema,
   RemoteOperationRequestSchema,
@@ -15,6 +16,7 @@ import {
   type RemoteEventScope,
   type RemoteGrant,
   type RemoteOperationLedger,
+  type RemoteReceiptReader,
   type RemoteOperationOutcome,
   type RemotePendingAnswer,
   type RemotePrincipal,
@@ -165,7 +167,7 @@ export type HostResult =
 export interface HostAdapterDeps {
   hostId: string;
   profileId: string;
-  ledger: RemoteOperationLedger;
+  ledger: RemoteOperationLedger & RemoteReceiptReader;
   bindings: {
     get(workspaceId: string): RemoteWorkspaceBinding | undefined;
     list(hostId: string, profileId: string): RemoteWorkspaceBinding[];
@@ -359,6 +361,44 @@ export class HostAdapter {
     const after = this.recheck(session, capability, target, workspaceId);
     if (!after.ok) return refuse(after.reason);
     return outcome.error ? { ok: false, reason: "failed", error: outcome.error } : { ok: true, result: outcome.result ?? null };
+  }
+
+  /**
+   * What the host knows about an operation the controller already sent, by its
+   * original request and params. It only reads the receipt: an operation that
+   * never arrived is reported `missing` and is not started. The stored outcome
+   * is returned only while the controller may still see it, under the same
+   * checks a replay gets.
+   */
+  async status(session: RemotePrincipal, input: unknown, params: unknown): Promise<HostResult> {
+    const parsed = RemoteOperationRequestSchema.safeParse(input);
+    if (!parsed.success) return refuse("invalid-request");
+    const request = parsed.data;
+    if (!isOperation(request.operation))
+      return refuse(remoteOperationCapability(request.operation) ? "not-available" : "unknown-operation");
+    if (!OPERATION_PARAMS[request.operation].safeParse(params ?? {}).success) return refuse("invalid-params");
+    if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return refuse("wrong-host");
+
+    const found = await lookupRemoteOperationStatus({
+      receipts: this.deps.ledger,
+      input,
+      params,
+      authenticated: session,
+      grant: () => this.deps.grant(session.controllerId),
+      binding: workspaceId => this.deps.bindings.get(workspaceId),
+      digest: this.digest,
+      now: this.now,
+    });
+    if (!found.ok) return refuse(found.reason);
+    const workspaceId = request.destination.kind === "workspace" ? request.destination.workspaceId : null;
+    // Repository verification can run Git; recheck reads the grant again after it.
+    const current = this.recheck(session, found.capability, found.target, workspaceId);
+    if (!current.ok) return refuse(current.reason);
+    const { status } = found;
+    if (status.state === "succeeded") return { ok: true, result: { state: "succeeded", result: status.outcome.result ?? null } };
+    if (status.state === "failed")
+      return { ok: true, result: { state: "failed", error: status.outcome.error ?? fixedError("host-operation-failed") } };
+    return { ok: true, result: { state: status.state } };
   }
 
   /** A read. Reads claim no receipt; each is authorized against the current grant and binding. */
