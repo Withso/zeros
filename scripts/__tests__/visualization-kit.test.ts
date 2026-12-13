@@ -26,3 +26,9 @@ it("describes stacked bars by their values", async () => {
     { chart: "stacked", x: "Week", y: ["Count"], group: "Team" }, [["W1", "API", 8], ["W1", "Web", 12]], ["Week", "Team", "Count"], ["#000"], {}, String);
   expect(options.aria.label.description).toBe("Stacked bar chart of 2 series. API: W1 8. Web: W1 12.");
 });
+
+it("keeps canvas edge-label styling off Mermaid sequence notes", async () => {
+  const html = await visualizationHtml({ version: 1, title: "Flow", columns: [], rows: [], blocks: [{ kind: "text", text: "Summary" }] });
+  expect(html).not.toMatch(/(^|[},\s])\.note[^{]*\{[^}]*position: absolute/m);
+  expect(html).toContain(".stage .note {");
+});
