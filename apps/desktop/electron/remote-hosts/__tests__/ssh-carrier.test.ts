@@ -31,7 +31,7 @@ function target(dir: string, change: Partial<SshCarrierTarget> = {}): SshCarrier
     user: "owner", host: "studio.local", port: 22,
     identityFile: path.join(dir, "controller_ed25519.pub"),
     pinDirectory: path.join(dir, "pins"),
-    hostKeyAlias: "zeros-host-1", ...change,
+    hostKeyAlias: "zeros-host-1", expectedPin: PIN, ...change,
   };
 }
 
@@ -350,6 +350,20 @@ describe("SSH carrier evidence", () => {
     expect(await opened.connection.ended).toEqual({ kind: "ssh-host-key-changed" });
     expect(() => openSshCarrier(t, { sshPath: "ssh" })).toThrow(SshCarrierError);
   });
+
+  it("runs nothing when the selected pin is a valid key other than the one the owner confirmed", () => {
+    const dir = tempDir();
+    const fake = replayingSsh(dir, "", 0);
+    const t = target(dir);
+    // A complete, valid Ed25519 host key, just not the confirmed one.
+    expect(recordSshHostPin(t.pinDirectory, ALIAS, OTHER_PIN)).toBe("recorded");
+    expect(openSshCarrier(t, { sshPath: fake.path, sessionDirectory: dir })).toEqual({ ok: false, evidence: { kind: "ssh-host-key-pin-mismatch" } });
+    expect(fake.argv()).toBeNull();
+    expect(fs.readdirSync(dir).filter(name => name.startsWith("zeros-ssh-"))).toEqual([]);
+    expect(() => sshCarrierArgs(t, OTHER_PIN, path.join(dir, "known_hosts"))).toThrow(SshCarrierError);
+    // A target without a valid confirmed key is refused outright.
+    expect(() => openSshCarrier(target(dir, { expectedPin: { algorithm: "ssh-ed25519", key: "AAAA" } }), { sshPath: fake.path })).toThrow(SshCarrierError);
+  });
 });
 
 describe("remote host connection state", () => {
@@ -366,6 +380,7 @@ describe("remote host connection state", () => {
       [{ kind: "ssh-host-key-unpinned" }, "verify-ssh-key"],
       [{ kind: "ssh-host-key-unknown" }, "verify-ssh-key"],
       [{ kind: "ssh-host-key-pin-unverifiable" }, "verify-ssh-key"],
+      [{ kind: "ssh-host-key-pin-mismatch" }, "verify-ssh-key"],
       [{ kind: "ssh-host-key-unverified" }, "unreachable"],
       [{ kind: "ssh-unreachable", cause: "unknown" }, "unreachable"],
       [{ kind: "ssh-unreachable", cause: "refused" }, "unreachable"],
@@ -373,7 +388,7 @@ describe("remote host connection state", () => {
     ];
     for (const [evidence, state] of expected) expect(remoteHostStateOf(evidence, paired).state, JSON.stringify(evidence)).toBe(state);
     // A host never paired has nothing to verify: it is not set up, whatever SSH reported about a missing key.
-    for (const kind of ["ssh-host-key-unpinned", "ssh-host-key-unknown", "ssh-host-key-pin-unverifiable"] as const)
+    for (const kind of ["ssh-host-key-unpinned", "ssh-host-key-unknown", "ssh-host-key-pin-unverifiable", "ssh-host-key-pin-mismatch"] as const)
       expect(remoteHostStateOf({ kind }, { paired: false }).state, kind).toBe("not-set-up");
     // Connection failures read the same before and after pairing.
     expect(remoteHostStateOf({ kind: "ssh-host-key-changed" }, { paired: false }).state).toBe("ssh-key-changed");

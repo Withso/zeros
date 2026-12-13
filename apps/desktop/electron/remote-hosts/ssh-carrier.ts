@@ -45,6 +45,11 @@ export interface SshCarrierTarget {
   pinDirectory: string;
   /** The name this host's pin is recorded under (OpenSSH's HostKeyAlias); lower case, so it names one file on every file system. */
   hostKeyAlias: string;
+  /**
+   * The SSH host key the owner confirmed for this host, independently of the
+   * pin store. A run whose selected pin is not exactly this key never starts.
+   */
+  expectedPin: SshHostPin;
 }
 
 export interface SshCarrierOptions {
@@ -64,6 +69,8 @@ export type SshCarrierEvidence =
   | { kind: "ssh-host-key-unpinned" }
   /** Zeros' pin for this host is unreadable, malformed or conflicting: nothing was run, and nothing re-pins it. */
   | { kind: "ssh-host-key-pin-unverifiable" }
+  /** Zeros' pin for this host is a valid key, but not the one the owner confirmed: nothing was run. */
+  | { kind: "ssh-host-key-pin-mismatch" }
   /** OpenSSH reports no known key of the offered type for the pinned name: a missing pin, not a rotation. */
   | { kind: "ssh-host-key-unknown" }
   /** OpenSSH's explicit report that the host's key differs from the pin. */
@@ -153,6 +160,8 @@ function assertTarget(target: SshCarrierTarget): void {
   if (!Number.isInteger(target.port) || target.port < 1 || target.port > 65_535) throw new SshCarrierError("The SSH port is not valid.");
   if (!ALIAS.test(target.hostKeyAlias)) throw new SshCarrierError("The host key name is not valid.");
   for (const file of [target.identityFile, target.pinDirectory]) assertSshPath(file);
+  const expected = target.expectedPin as SshHostPin | undefined;
+  if (!expected || !sshHostKeyValid(expected.algorithm, expected.key)) throw new SshCarrierError("The confirmed SSH host key is not valid.");
 }
 
 function assertSshPath(file: string): void {
@@ -183,6 +192,8 @@ export function sshConfigPath(file: string): string {
 export function sshCarrierArgs(target: SshCarrierTarget, pin: SshHostPin, knownHostsFile: string): string[] {
   assertTarget(target);
   if (!sshHostKeyValid(pin.algorithm, pin.key)) throw new SshCarrierError("The host key is not valid.");
+  if (pin.algorithm !== target.expectedPin.algorithm || pin.key !== target.expectedPin.key)
+    throw new SshCarrierError("The host key is not the one confirmed for this host.");
   const options: Array<[string, string]> = [
     ["IdentityFile", sshConfigPath(target.identityFile)],
     ["IdentitiesOnly", "yes"],
@@ -440,6 +451,9 @@ export function openSshCarrier(
   if (reading.kind === "none") return { ok: false, evidence: { kind: "ssh-host-key-unpinned" } };
   if (reading.kind === "unverifiable") return { ok: false, evidence: { kind: "ssh-host-key-pin-unverifiable" } };
   const pin = reading.pin;
+  // Compared after selection, against the key this run will write to its known_hosts.
+  if (pin.algorithm !== target.expectedPin.algorithm || pin.key !== target.expectedPin.key)
+    return { ok: false, evidence: { kind: "ssh-host-key-pin-mismatch" } };
   const agentSocket = options.agentSocket === undefined ? process.env.SSH_AUTH_SOCK : options.agentSocket;
   const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", LC_ALL: "C" };
   if (agentSocket) env.SSH_AUTH_SOCK = agentSocket;

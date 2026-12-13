@@ -66,12 +66,13 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
     const controller = controllerFolder();
     const identityFile = path.join(controller, "controller ed25519.pub");
     fs.copyFileSync(identity === "controller" ? sshd.identityFile : sshd.strangerIdentityFile, identityFile);
+    // A "wrong" pin is one the owner confirmed by mistake: the carrier runs it, and OpenSSH reports the changed key.
+    const confirmed = pinned === "wrong" ? testHostKey() : sshd.hostKey;
     const target: SshCarrierTarget = {
       user: sshd.user, host: "127.0.0.1", port: sshd.port, identityFile,
-      pinDirectory: path.join(controller, "ssh pins"), hostKeyAlias: "zeros-loopback",
+      pinDirectory: path.join(controller, "ssh pins"), hostKeyAlias: "zeros-loopback", expectedPin: confirmed,
     };
-    if (pinned === "right") expect(recordSshHostPin(target.pinDirectory, target.hostKeyAlias, sshd.hostKey)).toBe("recorded");
-    if (pinned === "wrong") recordSshHostPin(target.pinDirectory, target.hostKeyAlias, testHostKey());
+    if (pinned !== "none") expect(recordSshHostPin(target.pinDirectory, target.hostKeyAlias, confirmed)).toBe("recorded");
     const open: OpenCarrier = () => {
       const opened = openSshCarrier(target, { sshPath: sshd.ssh, agentSocket: sshd.agentSocket, sessionDirectory: controller });
       if (!opened.ok) return { evidence: opened.evidence };

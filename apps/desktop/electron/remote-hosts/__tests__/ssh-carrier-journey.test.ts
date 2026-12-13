@@ -31,9 +31,9 @@ function relayCarrier(profile: string): { open: OpenCarrier; argvOf: () => strin
     user: "owner", host: "studio.local", port: 22,
     identityFile: path.join(controller, "controller_ed25519.pub"),
     pinDirectory: path.join(controller, "pins"),
-    hostKeyAlias: "zeros-host-journey",
+    hostKeyAlias: "zeros-host-journey", expectedPin: testHostKey(),
   };
-  recordSshHostPin(target.pinDirectory, target.hostKeyAlias, testHostKey());
+  recordSshHostPin(target.pinDirectory, target.hostKeyAlias, target.expectedPin);
   const open: OpenCarrier = () => {
     const opened = openSshCarrier(target, { sshPath: relay.path, agentSocket: null });
     if (!opened.ok) return { evidence: opened.evidence };

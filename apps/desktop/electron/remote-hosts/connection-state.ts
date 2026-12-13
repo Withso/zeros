@@ -72,6 +72,8 @@ export function remoteHostStateOf(evidence: RemoteHostEvidence, context: RemoteH
       return context.paired ? { state: "verify-ssh-key", cause: "ssh-host-key-missing" } : { state: "not-set-up" };
     case "ssh-host-key-pin-unverifiable":
       return context.paired ? { state: "verify-ssh-key", cause: "ssh-host-key-unverifiable" } : { state: "not-set-up", cause: "ssh-host-key-unverifiable" };
+    case "ssh-host-key-pin-mismatch":
+      return context.paired ? { state: "verify-ssh-key", cause: "ssh-host-key-pin-mismatch" } : { state: "not-set-up", cause: "ssh-host-key-pin-mismatch" };
     case "ssh-host-key-unverified":
       return { state: "unreachable", cause: "ssh-host-key-unverified" };
     case "ssh-unreachable":
