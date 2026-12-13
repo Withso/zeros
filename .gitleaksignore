@@ -40,3 +40,7 @@ ce27f685b48dfcc6f3c78cc020cd9434a43a732b:scripts/__tests__/dev-acceptance.test.t
 019e9a501b03b48c3d38fa9079bd4259e10bd319:apps/desktop/electron/remote-hosts/__tests__/ssh-carrier-loopback.test.ts:generic-api-key:43
 c03833c37811bc49f133a2ecef5fdd223f28ecf2:apps/desktop/electron/remote-hosts/__tests__/ssh-carrier-journey.test.ts:generic-api-key:35
 c03833c37811bc49f133a2ecef5fdd223f28ecf2:apps/desktop/electron/remote-hosts/__tests__/ssh-carrier-loopback.test.ts:generic-api-key:64
+# Synthetic SSH host public keys (pins) in the first controller test commit; public keys, not credentials. A later commit in the same change uses generated keys.
+35b0854ba5f63a182e172cb9e22616c3062d6197:apps/desktop/electron/remote-hosts/__tests__/controller-fixtures.ts:generic-api-key:49
+35b0854ba5f63a182e172cb9e22616c3062d6197:apps/desktop/electron/remote-hosts/__tests__/controller.test.ts:generic-api-key:88
+35b0854ba5f63a182e172cb9e22616c3062d6197:apps/desktop/electron/remote-hosts/__tests__/controller.test.ts:generic-api-key:272
