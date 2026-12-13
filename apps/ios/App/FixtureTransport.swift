@@ -6,6 +6,8 @@ actor FixtureTransport: ShellTransport {
     static let account = ChatCacheKey.Account(environment: "fixture", accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
     private let emptyID = "33333333-3333-4333-8333-333333333333"
+    /// An organization with cloud workspaces turned off.
+    private let localOnlyID = "66666666-6666-4666-8666-666666666666"
     private let workspaceID = "44444444-4444-4444-8444-444444444444"
 
     func identity(for account: ChatCacheKey.Account) throws -> CloudMeResponse {
@@ -22,7 +24,7 @@ actor FixtureTransport: ShellTransport {
 
     private func rows(_ owner: OrganizationKey) throws -> [[String: Any]] {
         guard owner.account == Self.account else { throw ShellError.mismatchedOwner }
-        if owner.organizationID == emptyID { return [] }
+        if owner.organizationID == emptyID || owner.organizationID == localOnlyID { return [] }
         let page: CloudWorkspaceListResponse = try decode("FixtureWorkspaces")
         guard let sample = page.workspaces.first,
               let template = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sample)) as? [String: Any]

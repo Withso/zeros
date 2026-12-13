@@ -64,6 +64,19 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
+    func testAnOrganizationWithoutCloudSaysSoAndOffersNoNewWorkspace() throws {
+        let app = fixtureApp()
+        app.launch()
+        XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 10))
+        app.buttons["Organization"].tap()
+        app.buttons["Local-only organization"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["cloud-off"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["No workspaces yet"].exists)
+        XCTAssertFalse(app.buttons["New Workspace"].exists)
+        try auditNamingIssues(app)
+    }
+
+    @MainActor
     func testPersonalExplainsTheSnapshotLimitWithoutOfferingAnotherPage() {
         let app = fixtureApp()
         app.launch()

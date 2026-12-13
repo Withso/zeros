@@ -49,6 +49,12 @@
       "seat": "pro"
     },
     {
+      "id": "66666666-6666-4666-8666-666666666666",
+      "slug": "local-only", "name": "Local-only organization", "role": "member", "isPersonal": false,
+      "workspaceCapabilities": { "local": false, "cloud": false },
+      "teamCapabilities": { "multiple": false, "canCreate": false }
+    },
+    {
       "id": "55555555-5555-4555-8555-555555555555",
       "slug": "personal", "name": "Personal", "role": "owner", "isPersonal": true,
       "workspaceCapabilities": { "local": true, "cloud": true },

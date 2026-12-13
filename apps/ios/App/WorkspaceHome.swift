@@ -16,6 +16,7 @@ struct WorkspaceHome: View {
     var body: some View {
         let store = scope.workspaces
         let active = store.documents(store.activeFilter)
+        let cloud = session.organizations.first { $0.id == scope.key.organizationID }?.workspaceCapabilities.cloud ?? true
         List {
             if !query.isEmpty {
                 let found = active.filter { $0.matches(query) }
@@ -27,8 +28,12 @@ struct WorkspaceHome: View {
                 } else if page.value == nil {
                     ProgressView("Loading workspaces").frame(maxWidth: .infinity)
                 } else if page.value?.nextCursor == nil {
-                    ContentUnavailableView("No workspaces yet", systemImage: "square.stack",
-                                           description: Text("Workspaces you start appear here."))
+                    if cloud {
+                        ContentUnavailableView("No workspaces yet", systemImage: "square.stack",
+                                               description: Text("Workspaces you start appear here."))
+                    } else {
+                        CloudOff(personal: store.isPersonal)
+                    }
                 }
                 if store.page(store.activeFilter)?.value != nil { archivedRow(store) }
             } else {
@@ -68,13 +73,16 @@ struct WorkspaceHome: View {
             ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
         }
         .safeAreaInset(edge: .bottom, alignment: .trailing) {
-            NavigationLink(value: Route.createWorkspace(scope.key)) {
-                Image(systemName: "plus").font(.title2).frame(minWidth: 44, minHeight: 44)
+            // The server refuses a cloud workspace where cloud is off, so there is nothing to start here.
+            if cloud {
+                NavigationLink(value: Route.createWorkspace(scope.key)) {
+                    Image(systemName: "plus").font(.title2).frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.circle)
+                .accessibilityLabel("New Workspace")
+                .padding(.horizontal)
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel("New Workspace")
-            .padding(.horizontal)
         }
         .sheet(isPresented: $settingsSheet) { SettingsView(session: session) }
         #if DEBUG
@@ -230,5 +238,20 @@ extension String {
 extension CloudWorkspaceDocument {
     func matches(_ query: String) -> Bool {
         [title ?? name, name, repository, branch].contains { $0.localizedStandardContains(query) }
+    }
+}
+
+/// iOS works only in cloud workspaces, so an organization without them gets its own explanation instead of an empty list.
+private struct CloudOff: View {
+    let personal: Bool
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Cloud workspaces are off", systemImage: "cloud")
+        } description: {
+            Text(personal ? "Personal doesn’t include cloud workspaces. Workspaces on your Mac stay there."
+                          : "An owner of this organization can turn them on.")
+        }
+        .accessibilityIdentifier("cloud-off")
     }
 }
