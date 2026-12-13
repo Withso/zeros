@@ -1,4 +1,4 @@
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 // Shadow-root layers and the More styles section, driven with real pointer
 // and keyboard input on the production Design workspace renderer (fixture I/O).
 // The fixture frame renders its visible content from a declarative shadow
@@ -30,7 +30,7 @@ export async function runDesignShadowLayersSmoke({ page, check }) {
   );
 
   const inspector = page.locator("[data-design-inspector]");
-  await layers.locator('[data-design-layer-row="home-diff-pre"]').click();
+  await editLayer(page, layers.locator('[data-design-layer-row="home-diff-pre"]'));
   const fill = inspector
     .locator("section", { has: page.locator("h3", { hasText: /^Fill$/ }) })
     .first()
@@ -42,7 +42,7 @@ export async function runDesignShadowLayersSmoke({ page, check }) {
     (await fill.inputValue()) === "DCDCDC",
   );
 
-  await layers.locator('[data-design-layer-row="home-card"]').click();
+  await editLayer(page, layers.locator('[data-design-layer-row="home-card"]'));
   const advanced = inspector.locator("[data-design-advanced-section]");
   await advanced
     .locator('[data-design-advanced-property="cursor"]')

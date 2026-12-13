@@ -1,7 +1,7 @@
 import {
   designLayoutMenuRows,
   designLayoutMenuState,
-  openLayersDrawer,
+  editLayer, openLayersDrawer, showPropertiesTab,
 } from "./ui-smoke-design-helpers.mjs";
 // Container controls exercise the real inspector and runtime against an
 // in-memory document. No engine-owned Design files are edited by this fixture.
@@ -19,7 +19,7 @@ export async function runDesignLayoutChildrenSmoke({ page, waitFor, check }) {
   );
   const hero = runtime.locator('[data-oid="home-hero"]');
   const selectHero = () =>
-    layers.locator('[data-design-layer-id="home-hero"]').click();
+    editLayer(page, layers.locator('[data-design-layer-id="home-hero"]'));
   const commit = async (action) => {
     const before = await hero.evaluate(
       (element) => element.ownerDocument.defaultView.__zerosDesignSourceVersion,
@@ -53,6 +53,7 @@ export async function runDesignLayoutChildrenSmoke({ page, waitFor, check }) {
   };
   await reset();
   const position = page.locator("[data-design-position-section]");
+  await showPropertiesTab(page);
   const menu = layout.getByRole("button", { name: "More layout actions" });
   const menuItem = (name) => page.getByRole("menuitem", { name, exact: true });
   const menuRows = () => designLayoutMenuRows(page);
@@ -127,12 +128,14 @@ export async function runDesignLayoutChildrenSmoke({ page, waitFor, check }) {
   );
   // Constraints belong to the layers they pin: selecting the children
   // together sets them all at once.
+  await openLayersDrawer(page);
   await layers.locator('[data-design-layer-id="home-heading"]').click();
   for (const id of ["home-copy", "home-action"]) {
     await layers
       .locator(`[data-design-layer-id="${id}"]`)
       .click({ modifiers: ["Shift"] });
   }
+  await showPropertiesTab(page);
   const horizontal = position.getByRole("combobox", {
     name: "Horizontal constraint",
   });

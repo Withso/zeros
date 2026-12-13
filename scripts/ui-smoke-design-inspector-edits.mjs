@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { addDesignSection, openLayersDrawer, pressDesignScrub } from "./ui-smoke-design-helpers.mjs";
+import { addDesignSection, editLayer, openLayersDrawer, showPropertiesTab, pressDesignScrub } from "./ui-smoke-design-helpers.mjs";
 
 async function openHeading(page) {
   await page.goto(
@@ -7,11 +7,7 @@ async function openHeading(page) {
     { waitUntil: "networkidle" },
   );
   await openLayersDrawer(page);
-  await page
-    .locator(
-      '[data-design-sidebar-panel] [data-design-layer-id="home-heading"]',
-    )
-    .click();
+  await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]'));
 }
 
 const writes = (page) =>
@@ -170,9 +166,7 @@ export async function runDesignFieldHistorySmoke({ page, check }) {
     { waitUntil: "networkidle" },
   );
   await openLayersDrawer(page);
-  await page
-    .locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]')
-    .click();
+  await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]'));
   const width = page.getByRole("textbox", { name: "W", exact: true });
   await expect(width).toHaveValue("100");
   for (const expected of ["101px", "102px"]) {
@@ -241,9 +235,7 @@ export async function runDesignFillHistorySmoke({ page, check }) {
     { waitUntil: "networkidle" },
   );
   await openLayersDrawer(page);
-  await page
-    .locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]')
-    .click();
+  await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]'));
   await page.getByRole("button", { name: "Edit fill", exact: true }).click();
   const popover = page.locator("[data-design-popover]");
   await popover.getByRole("button", { name: "Gradient", exact: true }).click();
@@ -315,9 +307,7 @@ async function runDesignCanvasFocusReturnSmoke({ page, check }) {
     { waitUntil: "networkidle" },
   );
   await openLayersDrawer(page);
-  await page
-    .locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]')
-    .click();
+  await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]'));
   await waitForHeadingNudgeReady(page);
   const size = page.getByRole("textbox", { name: "Size", exact: true });
   await expect(size).toBeEnabled();
@@ -355,7 +345,7 @@ async function runDesignCanvasFocusReturnSmoke({ page, check }) {
   await expect.poll(transactions).toBe(transactionBase + 2);
   check("arrows nudge after an inspector commit, including while the prior move settles", true);
 
-  await page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]'));
   await waitForHeadingNudgeReady(page);
   await page.keyboard.press("ArrowRight");
   await expect.poll(transactions).toBe(transactionBase + 3);
@@ -369,9 +359,7 @@ export async function runDesignFieldMouseFocusSmoke({ page, check }) {
     { waitUntil: "networkidle" },
   );
   await openLayersDrawer(page);
-  await page
-    .locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]')
-    .click();
+  await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]'));
   const width = page.getByRole("textbox", { name: "W", exact: true });
   await expect(width).toHaveValue("100");
   // "ring" is the exact inset accent edge; "none" is the field's rest.
@@ -416,9 +404,11 @@ export async function runDesignInspectorEditsSmoke(context) {
  * single value; one edit then sets both. */
 export async function runDesignMixedSelectionSmoke({ page, check }) {
   await openHeading(page);
+  await openLayersDrawer(page);
   await page
     .locator('[data-design-sidebar-panel] [data-design-layer-id="home-copy"]')
     .click({ modifiers: ["Shift"] });
+  await showPropertiesTab(page);
   const inspector = page.locator("[data-design-inspector]");
   const width = inspector.getByRole("textbox", { name: "W", exact: true });
   const fill = inspector
@@ -463,9 +453,7 @@ export async function runDesignPaintRemovalSmoke({ page, check }) {
       styles: { border: "2px solid red", background: "blue" },
     });
   });
-  await page
-    .locator('[data-design-sidebar-panel] [data-design-layer-id="home-hero"]')
-    .click();
+  await editLayer(page, page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-hero"]'));
   // Position lives in Stroke settings with the style and per-side widths.
   await page
     .getByRole("button", { name: "Stroke settings", exact: true })

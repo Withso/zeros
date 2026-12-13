@@ -32,7 +32,6 @@ export async function runDesignFloatingChromeEdgesSmoke({
   try {
     await page.evaluate(() => {
       for (const key of [
-        "zeros.design.layers.height",
         "zeros.design.style.width",
         "zeros:design-workspace-ui-v1",
       ]) {
@@ -100,31 +99,8 @@ export async function runDesignFloatingChromeEdgesSmoke({
     );
     await seam.dblclick();
 
-    // Separators report and step from what CSS actually renders.
+    // The width seam reports and steps from what CSS actually renders.
     await open(400, 400);
-    const split = page.getByRole("separator", { name: "Resize Layers panel" });
-    const slot = page.locator("[data-design-layers-slot]");
-    await split.focus();
-    const rendered = Math.round((await slot.boundingBox()).height);
-    check(
-      "a CSS-capped Layers split reports its rendered height and reachable bounds",
-      rendered < 240 &&
-        Number(await split.getAttribute("aria-valuenow")) === rendered &&
-        Number(await split.getAttribute("aria-valuemax")) === rendered &&
-        Number(await split.getAttribute("aria-valuemin")) === 96,
-      JSON.stringify({
-        rendered,
-        now: await split.getAttribute("aria-valuenow"),
-        max: await split.getAttribute("aria-valuemax"),
-      }),
-    );
-    // The drawer's top edge: ArrowDown shrinks it.
-    await split.press("ArrowDown");
-    check(
-      "the first ArrowDown on a capped split moves it by one step",
-      Math.round((await slot.boundingBox()).height) === rendered - 8 &&
-        Number(await split.getAttribute("aria-valuenow")) === rendered - 8,
-    );
     const narrowSeam = page.getByRole("separator", {
       name: "Resize properties panel",
     });

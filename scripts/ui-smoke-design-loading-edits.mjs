@@ -1,4 +1,4 @@
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 // A ready canvas can precede its Foundation projection. Hold that exact read
 // while the real inspector/keyboard handlers prepare edits and change selection.
 export async function runDesignLoadingEditsSmoke({ page, waitFor, check }) {
@@ -45,6 +45,7 @@ export async function runDesignLoadingEditsSmoke({ page, waitFor, check }) {
       "cold-foundation-edit-adopted",
     );
   const selectPair = async () => {
+    await openLayersDrawer(page);
     await layers.locator('[data-design-layer-id="home-heading"]').click();
     await layers
       .locator('[data-design-layer-id="home-copy"]')
@@ -56,13 +57,14 @@ export async function runDesignLoadingEditsSmoke({ page, waitFor, check }) {
           .count()) === 2,
       "cold-foundation-multiple-selection",
     );
+    await showPropertiesTab(page);
   };
 
   await open();
   await runtime.locator('[data-oid="home-hero"]').evaluate((el) => {
     el.style.display = "block";
   });
-  await layers.locator('[data-design-layer-id="home-hero"]').click();
+  await editLayer(page, layers.locator('[data-design-layer-id="home-hero"]'));
   await layout.getByRole("button", { name: "More layout actions" }).click();
   await page
     .getByRole("menuitem", { name: "Align children right", exact: true })
@@ -85,6 +87,7 @@ export async function runDesignLoadingEditsSmoke({ page, waitFor, check }) {
   await page
     .locator('[data-design-frame="pricing.html"] [data-design-frame-label]')
     .click();
+  await openLayersDrawer(page);
   check(
     "a pending layout edit does not block switching frames",
     (await page
@@ -100,6 +103,7 @@ export async function runDesignLoadingEditsSmoke({ page, waitFor, check }) {
     async () => (await transactions()).length === 2,
     "cold-foundation-layout-committed",
   );
+  await showPropertiesTab(page);
   await waitFor(
     () =>
       heading.evaluate(
@@ -164,7 +168,7 @@ export async function runDesignLoadingEditsSmoke({ page, waitFor, check }) {
       `multi-layer ${mode} remains usable during a cold metadata read`,
       !(await hasError()),
     );
-    await layers.locator('[data-design-layer-id="home-services"]').click();
+    await editLayer(page, layers.locator('[data-design-layer-id="home-services"]'));
     await release();
     await waitFor(
       async () => (await transactions()).length === 1,

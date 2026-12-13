@@ -102,6 +102,7 @@ export async function designCanvasSafeRect(page) {
  * Typography on a non-text layer and Transform draw nothing while unused and
  * are added from the Add property menu (Transform opens its editor). */
 export async function addDesignSection(page, title) {
+  await waitForDesignInspectorSelection(page);
   if (title === "Typography" || title === "Transform") {
     await page
       .locator("[data-design-add-property]")
@@ -119,17 +120,21 @@ export async function addDesignSection(page, title) {
     .click();
 }
 
-/** The Style panel follows a new selection one painted frame after its
- * outline; read it only once it shows that selection. */
-export async function waitForDesignInspectorSelection(page) {
+/** The Design panel follows a new selection one painted frame after its
+ * outline; read it only once it shows that selection. A Layers tab in front
+ * gives way to `tab` (Design by default). */
+export async function waitForDesignInspectorSelection(page, tab = "Design") {
+  if (await page.locator('[data-design-floating-panel][data-design-panel-view="layers"]:visible').count()) {
+    await showPropertiesTab(page, tab);
+  }
   await page.locator("[data-design-selection-settling]").waitFor({ state: "detached" });
 }
 
-/** The Layers tree is a drawer at the foot of the Style panel, closed by
- * default. Opens the panel and the drawer (when they are not open already)
- * and waits for the tree.
- * The click is dispatched on the element so neither the pointer nor focus
- * moves: smokes that open the drawer as setup still assert on both. */
+/** The Layers tree is a tab of the properties panel, which a new view keeps
+ * closed. Opens the panel and the Layers tab (when they are not open
+ * already) and waits for the tree.
+ * The tab is selected by a dispatched event so neither the pointer nor focus
+ * moves: smokes that open Layers as setup still assert on both. */
 export async function openLayersDrawer(page) {
   // Layers lives in the properties panel, which a new view keeps closed.
   const toggle = page
@@ -155,9 +160,32 @@ export async function openLayersDrawer(page) {
     .waitFor({ state: "visible", timeout: 15_000 });
 }
 
+/** Picks a row in the Layers tab, then shows the tab that edits it. */
+export async function editLayer(page, row, tab = "Design") {
+  await openLayersDrawer(page);
+  await row.click();
+  await showPropertiesTab(page, tab);
+}
+
 /** One snapshot of Layout's More layout actions menu as [text, disabled]
  * rows, or [] when the layer has no such menu. The rows follow fresh runtime
  * details, so separate reads of one row could straddle a re-render. */
+/** Leaves the Layers tab for one of the inspector's own tabs (Design by
+ * default), whose content a Layers selection then edits. */
+export async function showPropertiesTab(page, name = "Design") {
+  const tab = page
+    .locator('[data-design-inspector] [role="tab"]:visible', { hasText: new RegExp(`^${name}$`) })
+    .first();
+  await tab.waitFor({ state: "visible", timeout: 15_000 });
+  // Radix tabs select on mousedown, not click.
+  if ((await tab.getAttribute("aria-selected")) !== "true") {
+    await tab.dispatchEvent("mousedown", { button: 0 });
+  }
+  await page
+    .locator('[data-design-floating-panel][data-design-panel-view="properties"]')
+    .waitFor({ state: "attached", timeout: 15_000 });
+}
+
 export async function designLayoutMenuRows(page) {
   const trigger = page
     .locator("[data-design-layout-section]")

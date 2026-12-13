@@ -1,4 +1,4 @@
-import { designFrameElementBox, designLayoutMenuState, openLayersDrawer, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, designLayoutMenuState, editLayer, openLayersDrawer, showPropertiesTab, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
 
 // An empty authored frame exercises the real creation path, unlike the seeded
 // landing page. All source edits go through the harness's in-memory Design API.
@@ -111,7 +111,7 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
     JSON.stringify(creation),
   );
   const childRow = layers.locator(`[data-design-layer-id="${childId}"]`);
-  await childRow.click();
+  await editLayer(page, childRow);
   check(
     "the new empty child starts with None and offers no children's actions",
     (await layout
@@ -132,7 +132,7 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
   ]) {
     if (targetId === "home-main")
       await frame.locator("[data-design-frame-label]").click();
-    else await childRow.click();
+    else await editLayer(page, childRow);
     const other = runtime().locator(`[data-oid="${otherId}"]`);
     const before = await other.evaluate((el) => el.style.display);
     await committed(() =>
@@ -161,7 +161,7 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
   const root = runtime().locator('[data-oid="home-main"]');
   const child = runtime().locator(`[data-oid="${childId}"]`);
   const rootStyle = await root.evaluate((el) => el.style.cssText);
-  await childRow.click();
+  await editLayer(page, childRow);
   await committed(() =>
     page.locator("[data-design-position-section]").getByRole("button", { name: "Rotate 90° clockwise" }).click(),
   );
@@ -172,9 +172,11 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
     "rotation and clipping on a child leave the parent's declarations unchanged",
     await root.evaluate((el, before) => el.style.cssText === before, rootStyle),
   );
+  await openLayersDrawer(page);
   await layers
     .locator('[data-design-frame-row="home.html"]')
     .click({ position: { x: 80, y: 14 } });
+  await showPropertiesTab(page);
   const childStyle = await child.evaluate((el) => el.style.cssText);
   await committed(() =>
     layout.getByText("Clip content", { exact: true }).click(),
@@ -195,7 +197,7 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
     await layout
       .getByRole("button", { name: "Auto layout: Vertical", exact: true })
       .evaluate((button) => button.click());
-    await childRow.click();
+    await editLayer(page, childRow);
   });
   check(
     "switching selection during a style commit preserves the original target",
@@ -232,7 +234,7 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
           el.style.display === "block" && el.style.position === "relative",
       ),
   );
-  await childRow.click();
+  await editLayer(page, childRow);
   await waitForDesignInspectorSelection(page);
   check(
     "the grid child exposes its child alignment pad",

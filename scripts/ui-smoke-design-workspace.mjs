@@ -1,6 +1,6 @@
 import { runDesignFloatingChromeSmoke } from "./ui-smoke-design-floating-chrome.mjs";
 import { runDesignFloatingChromeEdgesSmoke } from "./ui-smoke-design-floating-chrome-edges.mjs";
-import { addDesignSection, designCanvasPoint, designFrameElementBox, openLayersDrawer, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
+import { addDesignSection, designCanvasPoint, designFrameElementBox, editLayer, openLayersDrawer, showPropertiesTab, waitForDesignInspectorSelection } from "./ui-smoke-design-helpers.mjs";
 import { shiftClickDesignGroupMember } from "./ui-smoke-design-group-selection.mjs";
 import { expect } from "@playwright/test";
 import { runDesignWorkbenchSmoke } from "./ui-smoke-design-workbench.mjs";
@@ -62,44 +62,34 @@ export async function runDesignWorkspaceSmoke({ page, waitFor, check }) {
 
 /** Retained from the retired cloud Design directory smoke: the Local Design
  * menu takes Escape at its first focus and releases the native overlay. */
-/** The Layers drawer starts closed: one header row naming where the selection
- * sits, with no tree rendered behind it. Leaves the drawer open. */
+/** Layers starts as an unselected tab of the properties panel, with no tree
+ * rendered behind Design. Leaves the Layers tab shown. */
 export async function checkLayersDrawerDefault({ page, check }) {
-  const fold = page.locator("[data-design-layers-fold]");
+  const toggle = page.getByRole("button", { name: "Toggle properties panel" }).locator("visible=true").first();
+  await toggle.waitFor({ state: "visible", timeout: 15_000 });
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+  const layersTab = page.locator('[data-design-inspector] [role="tab"]', { hasText: /^Layers$/ }).first();
   const tree = page.locator('[data-design-sidebar-panel] [role="tree"]');
-  await fold.waitFor({ state: "visible", timeout: 15_000 });
+  await layersTab.waitFor({ state: "visible", timeout: 15_000 });
   check(
-    "the Layers drawer starts closed as a header button without a rendered tree",
-    (await fold.getAttribute("aria-expanded")) === "false" &&
-      (await fold.getAttribute("aria-controls")) === null &&
+    "Layers starts as an unselected panel tab without a rendered tree",
+    (await layersTab.getAttribute("aria-selected")) === "false" &&
       (await tree.count()) === 0 &&
-      (await page.locator("[data-design-layer-id]").count()) === 0 &&
-      // The 40px header and the slot's 1px top rule.
-      (await page.locator("[data-design-layers-slot]").boundingBox()).height <= 41,
+      (await page.locator("[data-design-layer-id]").count()) === 0,
   );
-  await fold.click();
-  await tree.waitFor({ state: "visible" });
-  const controls = await fold.getAttribute("aria-controls");
+  await openLayersDrawer(page);
   check(
-    "the drawer header opens the tree it controls",
-    (await fold.getAttribute("aria-expanded")) === "true" &&
-      !!controls &&
-      (await page.locator(`[id="${controls}"] [role="tree"]`).count()) === 1,
+    "the Layers tab shows the tree in the panel",
+    (await tree.isVisible()) &&
+      (await page.locator("[data-design-floating-panel]").getAttribute("data-design-panel-view")) === "layers",
   );
-  await page.locator('[data-design-layer-id="home-heading"]').click();
-  await fold.click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   await tree.waitFor({ state: "detached" });
-  const path = (await page.locator("[data-design-layers-path]").textContent())?.trim();
-  check(
-    "closed, the drawer names where the selection sits",
-    !!path && path.endsWith("Make the next move unmistakable.") && path.includes("›"),
-    path,
-  );
-  await fold.click();
-  await tree.waitFor({ state: "visible" });
+  check("the Design tab no longer renders the tree", true);
+  await openLayersDrawer(page);
   // The drawer's state belongs to the workspace's saved view.
   check(
-    "the drawer's open state is saved with the workspace view",
+    "the Layers tab choice is saved with the workspace view",
     await page.evaluate(async () => {
       const { useDesignWorkspaceUiStore } = await import(
         "/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts"
@@ -192,7 +182,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   };
   const layersPanel = page.locator("[data-design-sidebar-panel]");
   const floatingPanel = page.getByRole("complementary", {
-    name: "Layers and Inspector",
+    name: "Properties",
   });
   const layersSlot = page.locator("[data-design-layers-slot]");
   const directoryHeader = page.getByRole("group", { name: "Design directory" });
@@ -210,9 +200,10 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const designDirectoryNameBox = await designDirectoryName.boundingBox();
   const initialCanvasBox = await page.locator("[data-design-canvas-area]").boundingBox();
   check(
-    "the open Layers drawer sits at the foot of the floating panel at its default height",
-    !!initialLayersSlotBox && !!initialPanelBox &&
-      Math.abs(initialLayersSlotBox.height - 240) < 1 &&
+    "the Layers tab fills the floating panel below its tabs",
+    !!initialLayersSlotBox && !!initialPanelBox && !!initialStylePanelBox &&
+      initialLayersSlotBox.height > 600 &&
+      Math.abs(initialStylePanelBox.y + initialStylePanelBox.height - initialLayersSlotBox.y) < 1 &&
       Math.abs(
         initialLayersSlotBox.y + initialLayersSlotBox.height -
           (initialPanelBox.y + initialPanelBox.height),
@@ -220,7 +211,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       initialPanelBox.height > 800,
   );
   check(
-    "Style and Layers share the default 280px floating panel",
+    "Design and Layers share the default 280px floating panel",
     !!initialStylePanelBox && !!initialLayersBox && !!initialPanelBox &&
       Math.abs(initialPanelBox.width - 280) < 0.5 &&
       Math.abs(initialStylePanelBox.width - initialLayersBox.width) < 0.5 &&
@@ -618,19 +609,6 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         .locator('[data-design-layer-id="home-heading"][aria-selected="true"]')
         .count()) === 1,
     "design-layer-selection-restored",
-  );
-
-  const designSplitter = page.getByRole("separator", {
-    name: "Resize Layers panel",
-  });
-  await designSplitter.focus();
-  // The drawer's top edge: ArrowUp raises it.
-  await page.keyboard.press("ArrowUp");
-  const keyboardLayersBox = await layersSlot.boundingBox();
-  check(
-    "keyboard splitter resizes Layers height",
-    !!initialLayersSlotBox && !!keyboardLayersBox &&
-      Math.abs(keyboardLayersBox.height - initialLayersSlotBox.height - 8) < 1,
   );
 
   await page.setViewportSize({ width: 700, height: 700 });
@@ -1107,6 +1085,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     async () => (await inspectorHeader.getAttribute("data-design-selection-type")) === "Page",
     "design-page-background-selection",
   );
+  await showPropertiesTab(page);
   const pageBackgroundEditor = inspector.locator(
     "[data-design-canvas-background]",
   );
@@ -1141,7 +1120,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     await page.getByLabel("Canvas background opacity value").isVisible(),
   );
   await page.keyboard.press("Escape");
-  await layersPanel.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, layersPanel.locator('[data-design-layer-id="home-heading"]'));
   await waitFor(
     async () => (await inspectorHeader.getAttribute("data-design-selection-type")) === "Text",
     "design-page-background-return-to-layer",
@@ -1379,7 +1358,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       (await computedCssEditor.count()) === 0 &&
       (await cssModeButton.getAttribute("aria-selected")) === "false",
   );
+  await openLayersDrawer(page);
   await homeFrameRow.click();
+  await showPropertiesTab(page);
   const frameStyleReady = await waitFor(
     async () =>
       (await inspectorHeader.getAttribute("data-design-selection-type")) === "Frame" &&
@@ -1437,6 +1418,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   await inspector
     .getByRole("button", { name: "Auto layout: Horizontal", exact: true })
     .click();
+  await openLayersDrawer(page);
   const horizontalFrameIcons = await waitFor(async () => {
     const icons = await readHomeFlexIcons();
     return icons.frame === "flex-horizontal" && icons.main === null;
@@ -1446,13 +1428,16 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     horizontalFrameIcons,
     JSON.stringify(await readHomeFlexIcons()),
   );
+  await showPropertiesTab(page);
   await inspector
     .getByRole("button", { name: "Auto layout: Vertical", exact: true })
     .click();
+  await openLayersDrawer(page);
   await waitFor(async () => {
     const icons = await readHomeFlexIcons();
     return icons.frame === "flex-vertical" && icons.main === null;
   }, "design-frame-vertical-icon-restore");
+  await showPropertiesTab(page);
   const frameOpacity = inspector.getByLabel("Opacity", { exact: true });
   await frameOpacity.fill("92");
   await page.keyboard.press("Enter");
@@ -1480,7 +1465,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         .catch(() => false),
     "design-frame-style-restore",
   );
-  await layersPanel.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, layersPanel.locator('[data-design-layer-id="home-heading"]'));
   await waitFor(
     async () =>
       (await inspectorHeader.getAttribute("data-design-selection-type")) === "Text" &&
@@ -1526,6 +1511,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const quietInspectorField = page
     .locator("[data-design-inspector-field]:not([data-design-layout-field])")
     .first();
+  await showPropertiesTab(page);
   const quietInspectorVisual =
     (await quietInspectorField.count()) > 0
       ? await quietInspectorField.evaluate((element) => {
@@ -1678,6 +1664,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   // generation: the row fades, the affordance flips to Show, and one more click
   // brings the layer back. Without that republication the tree kept reporting
   // the layer as visible and every later click repeated the same hide.
+  await openLayersDrawer(page);
   const headingLayerRow = layersPanel.locator(
     '[data-design-layer-row="home-heading"]',
   );
@@ -1730,6 +1717,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   // Retain identity only after that preceding edit has reached its current
   // runtime generation, so a temporary hidden/hover outline is not mistaken
   // for a remount caused by the width edit below.
+  await showPropertiesTab(page);
   check(
     "showing a layer restores its current selection geometry",
     await waitFor(
@@ -1968,6 +1956,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     return committed && restored;
   }, "design-rapid-style-fixture-restore");
   await selectAuthoredFrameRoot();
+  await openLayersDrawer(page);
   await waitFor(
     () =>
       page
@@ -1976,6 +1965,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         .catch(() => false),
     "design-authored-padding-selection",
   );
+  await showPropertiesTab(page);
   await inspector
     .getByRole("button", { name: "Independent padding", exact: true })
     .click();
@@ -2131,6 +2121,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     }),
   );
   // The white edge is an inset shadow, so it stays one screen pixel at any zoom.
+  await showPropertiesTab(page);
   check(
     "padding uses blue and gap uses pink with white line borders",
     (await inlinePaddingLeft
@@ -2599,7 +2590,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     );
   }
 
-  await page.locator('[data-design-layer-id="home-hero"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-hero"]'));
+  await openLayersDrawer(page);
   await waitFor(
     () =>
       page
@@ -2728,7 +2720,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     check("gap bands reconcile live child layout while dragging", false);
     check("Escape restores gap value and rendered inter-item geometry", false);
   }
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await openLayersDrawer(page);
   await waitFor(
     () =>
       page
@@ -2803,7 +2796,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         }),
       )),
   );
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await openLayersDrawer(page);
   await waitFor(
     () =>
       page
@@ -2823,6 +2817,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         .count()) === 0,
   );
 
+  await showPropertiesTab(page);
   // Property fields (UI components · Property field): hover fills
   // selected-bg, and a text or number field rings while it edits, as in Figma.
   {
@@ -2863,6 +2858,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       .locator("[data-design-inspector] .zd-size-control:has(.zd-size-trigger)")
       .first();
     await sized.locator(".zd-size-trigger").hover();
+    await showPropertiesTab(page);
     await expect
       .poll(() =>
         sized.evaluate((control) => {
@@ -2927,6 +2923,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     );
     // A row's visibility action is the 20px inline IconButton.
     const layerRow = page.locator("[data-design-sidebar-panel] [data-design-layer-row]").nth(1);
+    await openLayersDrawer(page);
     await layerRow.hover();
     await expect(layerRow.getByRole("button", { name: /^(Hide|Show) / })).toHaveCSS("width", "20px");
     await page.mouse.move(1, 1);
@@ -2970,6 +2967,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   ).toBe(true);
   // Variable names read as code (mono 12), and the theme being edited is a
   // pressed toggle on the shared selected fill.
+  await showPropertiesTab(page);
   expect(
     await themeDialog.evaluate((root) => {
       const probe = document.createElement("div");
@@ -3046,7 +3044,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     (await page.getByRole("button", { name: "Export PNG" }).isEnabled()) &&
       (await themeDialog.isVisible()),
   );
-  await page.locator('[data-design-layer-id="home-copy"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-copy"]'));
+  await openLayersDrawer(page);
   check(
     "Layers remain interactive while the theme editor stays open",
     (await waitFor(
@@ -3141,6 +3140,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   await expect(page.getByRole("tooltip", { name: "Inherits Base", exact: true })).toBeVisible();
   await expect(inheritedThemeValue.first().locator("..").getByRole("button", { name: "Reset to Base", exact: true })).toHaveCount(0);
   check("inherited cells expose Inherits Base without a reset action", true);
+  await showPropertiesTab(page);
   const themeValueVisual =
     (await themeValue.count()) > 0
       ? await themeValue.evaluate((element) => {
@@ -3313,6 +3313,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       "design-theme-focus-return",
     ),
   );
+  await showPropertiesTab(page);
   check(
     "Style inspector exposes PNG export",
     await page.getByRole("button", { name: "Export PNG" }).isEnabled(),
@@ -3325,6 +3326,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       (await page.getByRole("button", { name: "Redo design edit" }).count()) ===
         0,
   );
+  await showPropertiesTab(page);
   check(
     "design inspector has no Data or pull request surface",
     (await page.locator("[data-design-inspector]").getByRole("tab", { name: "Data", exact: true }).count()) ===
@@ -3481,6 +3483,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         .catch(() => false),
     "design-transform-preview",
   );
+  await openLayersDrawer(page);
   check(
     "committed transform CSS expressions apply to the selected runtime element",
     transformCommitted,
@@ -3524,6 +3527,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   await transformInput.press("ControlOrMeta+A");
   await transformInput.press("Backspace");
   await transformInput.press("Enter");
+  await showPropertiesTab(page);
   check(
     "clearing transform CSS returns the element upright",
     await waitFor(
@@ -4309,7 +4313,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     }, "design-inline-text-ime-blur"),
   );
 
-  await page.locator('[data-design-layer-id="home-action"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-action"]'));
   const actionOverlay = page.locator(
     '[data-design-element-overlay="home-action"]',
   );
@@ -4424,7 +4428,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       );
     }, "design-flow-text-commit"),
   );
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
 
   const canvasBounds = await page.getByLabel("Design canvas").boundingBox();
   if (!canvasBounds) throw new Error("Design canvas has no bounds");
@@ -4490,6 +4494,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     ),
   );
   await homeFrame.getByRole("button", { name: /^Launch home/ }).click();
+  await openLayersDrawer(page);
   await page.locator('[data-design-layer-id="home-heading"]').click();
 
   await page.getByRole("button", { name: "Frame tool" }).click();
@@ -4677,6 +4682,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
 
   const copyLayerRow = page.locator('[data-design-layer-id="home-copy"]');
+  await openLayersDrawer(page);
   await copyLayerRow.click({ modifiers: ["Shift"] });
   check(
     "Shift-click creates one additive layer selection",
@@ -4763,6 +4769,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   await page.mouse.up();
+  await openLayersDrawer(page);
   const selectedAfterGroupResize = await page
     .locator('[data-design-layer-id][aria-selected="true"]')
     .count();
@@ -4770,6 +4777,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     `cancelled group resize retains additive selection — ${selectedAfterGroupResize} layers`,
     selectedAfterGroupResize === 2,
   );
+  await showPropertiesTab(page);
   check(
     "cancelled group resize restores every selected layer",
     await waitFor(
@@ -4901,6 +4909,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     frameFile: "home.html",
     nodeId: "home-copy",
   });
+  await openLayersDrawer(page);
   check(
     "canvas Shift-click toggles a group member and keeps the remaining layer",
     await waitFor(
@@ -4933,6 +4942,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
   // Measuring must not depend on which surface owns focus: reading a layer in
   // the sidebar and then holding Option is the ordinary way to compare spacing.
+  await openLayersDrawer(page);
   await layersPanel.locator('[data-design-layer-id="home-heading"]').click();
   await waitFor(
     () =>
@@ -4996,6 +5006,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     headingOverlayBox.x + headingOverlayBox.width / 2 + 24,
     headingOverlayBox.y + headingOverlayBox.height / 2 + 1,
   );
+  await showPropertiesTab(page);
   check(
     "auto-layout movement retains its aligned X and the inspector input identity",
     await waitFor(
@@ -5482,6 +5493,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     originZoomSteps - originZoomOutSteps,
   );
 
+  await openLayersDrawer(page);
   await layersPanel.locator('[data-design-layer-id="home-copy"]').click();
   await waitFor(
     () =>
@@ -5533,6 +5545,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       );
     }, "design-constraint-restored-flow"),
   );
+  await openLayersDrawer(page);
   await layersPanel.locator('[data-design-layer-id="home-heading"]').click();
   await waitFor(
     () =>
@@ -5564,6 +5577,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       .evaluate((element) => getComputedStyle(element).display !== "none"),
   );
   await page.mouse.up();
+  await openLayersDrawer(page);
   check(
     "an outer marquee selects its intersecting scene frame without flattening its children",
     await waitFor(
@@ -5576,6 +5590,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       "design-marquee-selection",
     ),
   );
+  await openLayersDrawer(page);
   await page.locator('[data-design-layer-id="home-heading"]').click();
   const selectedAfterMarqueeReset = page.locator(
     '[data-design-layer-id][aria-selected="true"]',
@@ -5584,6 +5599,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     async () => (await selectedAfterMarqueeReset.count()) === 1,
     "design-marquee-reset",
   );
+  await openLayersDrawer(page);
   check(
     "a direct layer click replaces a marquee selection",
     marqueeReset,
@@ -5627,6 +5643,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     "marquee resolves rendered siblings through the frame runtime",
     (await page.locator('[data-design-layer-id][aria-selected="true"]').count()) >= 2,
   );
+  await openLayersDrawer(page);
   await page.locator('[data-design-layer-id="home-heading"]').click();
   const selectedAfterScopedMarqueeReset = page.locator(
     '[data-design-layer-id][aria-selected="true"]',
@@ -5635,6 +5652,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     async () => (await selectedAfterScopedMarqueeReset.count()) === 1,
     "design-in-frame-marquee-reset",
   );
+  await openLayersDrawer(page);
   check(
     "a direct layer click replaces a scoped marquee selection",
     scopedMarqueeReset,

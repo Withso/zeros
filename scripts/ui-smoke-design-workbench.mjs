@@ -82,8 +82,8 @@ async function exerciseDesignWorkbench({ page, check }) {
     designTab,
     filesTab,
   });
-  await exerciseSharedLayersHeight({ page, check, canvas });
-  await canvas.locator("[data-design-layers-fold]").click();
+  await exerciseLayersTabPerWorkspace({ page, check, canvas });
+  await showPanelTab(canvas, "Design");
   await canvas
     .getByRole("button", { name: "Toggle properties panel" })
     .click();
@@ -100,8 +100,8 @@ async function exerciseDesignWorkbench({ page, check }) {
   check(
     "Design panel choices survive reload",
     (await canvas
-      .locator("[data-design-layers-fold]")
-      .getAttribute("aria-expanded")) === "false" &&
+      .locator("[data-design-floating-panel]")
+      .getAttribute("data-design-panel-view")) === "properties" &&
       (await canvas
         .getByRole("button", { name: "Toggle properties panel" })
         .getAttribute("aria-pressed")) === "false" &&
@@ -195,57 +195,41 @@ async function switchWorkspace(page, suffix) {
     .waitFor({ state: "visible" });
 }
 
-/** Both owners remain mounted while an app-wide preference changes. */
-async function exerciseSharedLayersHeight({ page, check, canvas }) {
+const panelTab = (owner, name) =>
+  owner.locator('[data-design-inspector] [role="tab"]', { hasText: new RegExp(`^${name}$`) }).first();
+
+async function showPanelTab(owner, name) {
+  // A workspace first opens with its properties panel closed.
+  const toggle = owner.getByRole("button", { name: "Toggle properties panel" });
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+  const tab = panelTab(owner, name);
+  await tab.waitFor({ state: "visible" });
+  // Radix tabs select on mousedown, not click.
+  if ((await tab.getAttribute("aria-selected")) !== "true") await tab.dispatchEvent("mousedown", { button: 0 });
+}
+
+/** Both owners remain mounted; each keeps its own Layers tab choice. */
+async function exerciseLayersTabPerWorkspace({ page, check, canvas }) {
   const second = page.locator('[data-design-retained-workspace="ws_design_harness_second"]');
-  const split = (owner) => owner.getByRole("separator", { name: "Resize Layers panel" });
-  const height = async (owner) => Math.round((await owner.locator("[data-design-layers-slot]").boundingBox()).height);
-  // Each workspace keeps its own drawer state; the height is app-wide.
-  const openDrawer = async (owner) => {
-    // A workspace first opens with its properties panel closed.
-    const toggle = owner.getByRole("button", { name: "Toggle properties panel" });
-    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
-    const fold = owner.locator("[data-design-layers-fold]");
-    if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
-    await split(owner).waitFor();
-  };
-  await openDrawer(canvas);
-  await split(canvas).dblclick();
+  const view = (owner) => owner.locator("[data-design-floating-panel]").getAttribute("data-design-panel-view");
+  await showPanelTab(canvas, "Layers");
   await switchWorkspace(page, "-second");
-  await openDrawer(second);
+  await showPanelTab(second, "Design");
   await page.evaluate(() => {
     window.__retainedSecondLayers = document.querySelector('[data-design-retained-workspace="ws_design_harness_second"] [data-design-layers-slot]');
   });
   await switchWorkspace(page, "");
-  await split(canvas).press("Shift+ArrowUp");
-  const committed = await height(canvas);
+  check(
+    "each workspace keeps its own Layers tab choice",
+    (await view(canvas)) === "layers" && (await view(second)) === "properties",
+  );
   await switchWorkspace(page, "-second");
   check(
-    "a retained workspace adopts the app-wide Layers height before it is shown",
-    committed === 272 && (await height(second)) === committed &&
+    "a retained workspace keeps its mounted Layers panel and its own tab",
+    (await view(second)) === "properties" &&
       await page.evaluate(() => window.__retainedSecondLayers === document.querySelector('[data-design-retained-workspace="ws_design_harness_second"] [data-design-layers-slot]')),
   );
-  await split(second).press("Shift+ArrowUp");
   await switchWorkspace(page, "");
-  check(
-    "resizing the second workspace also updates the first retained Layers panel",
-    (await height(canvas)) === committed + 32 &&
-      Number(await split(canvas).getAttribute("aria-valuenow")) === committed + 32,
-    JSON.stringify({ committed, height: await height(canvas), aria: await split(canvas).getAttribute("aria-valuenow") }),
-  );
-  await page.evaluate(() => {
-    const key = "zeros.design.layers.height";
-    localStorage.setItem(key, "336");
-    window.dispatchEvent(new StorageEvent("storage", { key, newValue: "336" }));
-  });
-  await switchWorkspace(page, "-second");
-  check(
-    "a height preference from another window reaches retained panels and separator values",
-    (await height(second)) === 336 &&
-      Number(await split(second).getAttribute("aria-valuenow")) === 336,
-  );
-  await switchWorkspace(page, "");
-  await split(canvas).dblclick();
 }
 
 /** A Design tab that goes inactive must not leave its tool window floating
