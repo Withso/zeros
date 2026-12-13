@@ -131,7 +131,7 @@ export async function waitForDesignInspectorSelection(page) {
  * The click is dispatched on the element so neither the pointer nor focus
  * moves: smokes that open the drawer as setup still assert on both. */
 export async function openLayersDrawer(page) {
-  // The drawer lives in the properties panel, which a new view keeps closed.
+  // Layers lives in the properties panel, which a new view keeps closed.
   const toggle = page
     .getByRole("button", { name: "Toggle properties panel" })
     .locator("visible=true")
@@ -140,10 +140,14 @@ export async function openLayersDrawer(page) {
   if ((await toggle.getAttribute("aria-pressed")) !== "true") {
     await toggle.evaluate((element) => element.click());
   }
-  const fold = page.locator("[data-design-layers-fold]:visible").first();
-  await fold.waitFor({ state: "visible", timeout: 15_000 });
-  if ((await fold.getAttribute("aria-expanded")) !== "true") {
-    await fold.evaluate((element) => element.click());
+  // Layers is a tab of the panel, beside Design and Code.
+  const tab = page
+    .locator('[data-design-inspector] [role="tab"]:visible', { hasText: /^Layers$/ })
+    .first();
+  await tab.waitFor({ state: "visible", timeout: 15_000 });
+  // Radix tabs select on mousedown, not click.
+  if ((await tab.getAttribute("aria-selected")) !== "true") {
+    await tab.dispatchEvent("mousedown", { button: 0 });
   }
   await page
     .locator('[data-design-sidebar-panel] [role="tree"]:visible')
