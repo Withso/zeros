@@ -105,6 +105,8 @@ import {
 import { useOpenBrowserInWorkbench } from "./workbench/use-open-browser";
 
 interface Props {
+  /** "files" opens on Files only while the workspace can list them. */
+  initialCategory?: "all" | "files";
   onDismiss: () => void;
   onShowShortcuts: () => void;
   revealWorkbench: () => void;
@@ -139,13 +141,16 @@ export function CommandPaletteController(props: Props) {
 
 function CommandPaletteSession({
   identity,
+  initialCategory = "all",
   onDismiss,
   onShowShortcuts,
   revealWorkbench,
   toggleWorkbench,
 }: Props & { identity: string }) {
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<PaletteCategory>("all");
+  const [chosenCategory, setCategory] = useState<PaletteCategory | null>(
+    initialCategory === "files" ? null : "all",
+  );
   const [workspaceFilter, setWorkspaceFilter] =
     useState<PaletteWorkspaceFilter>("active");
   const [openedAt] = useState(Date.now);
@@ -234,6 +239,8 @@ function CommandPaletteSession({
     chatSteps,
   };
   const capabilities = paletteCapabilities(capabilityInput);
+  const category =
+    chosenCategory ?? (capabilities.workspace ? "files" : "all");
   const unifiedSettings = isFeatureEnabled("unified-workspaces");
   const settingsAvailability = {
     unified: unifiedSettings,

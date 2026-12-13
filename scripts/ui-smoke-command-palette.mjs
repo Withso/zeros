@@ -216,6 +216,27 @@ export async function runCommandPaletteSmoke({ page, check }) {
     true,
   );
 
+  const filesTab = dialog.getByRole("button", { name: "Files", exact: true });
+  const allTab = dialog.getByRole("button", { name: "All", exact: true });
+  await page.getByRole("textbox", { name: "Composer" }).focus();
+  await page.keyboard.press("Meta+p");
+  await expect(input).toBeFocused();
+  await expect(filesTab).toHaveAttribute("aria-pressed", "true");
+  await input.fill("app");
+  await expect(dialog.getByText("app.tsx", { exact: true })).toBeVisible();
+  await expect(row("action:new-chat")).toHaveCount(0);
+  await page.keyboard.press("Meta+p");
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press("Meta+p");
+  await expect(filesTab).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Meta+k");
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press("Meta+k");
+  await expect(allTab).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Meta+p");
+  await expect(dialog).toHaveCount(0);
+  check("Cmd+P opens file search, and Cmd+P or Cmd+K closes either palette", true);
+
   await open();
   await category("Settings");
   await page.evaluate(() =>
@@ -230,6 +251,14 @@ export async function runCommandPaletteSmoke({ page, check }) {
   await input.fill("appearance");
   await row("settings:appearance").click();
   await expect.poll(async () => (await state()).page).toBe("settings");
+  await page.keyboard.press("Meta+p");
+  await expect(input).toBeFocused();
+  await expect(
+    dialog.getByRole("button", { name: "All", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Meta+p");
+  await expect(dialog).toHaveCount(0);
+  check("Cmd+P without an open workspace opens on All", true);
   expect(await page.evaluate(() => window.paletteSettingsTarget)).toBe(
     "appearance",
   );
