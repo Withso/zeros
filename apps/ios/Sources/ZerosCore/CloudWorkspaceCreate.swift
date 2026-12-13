@@ -15,12 +15,20 @@ public struct CloudWorkspaceCreateRequest: Codable, Sendable, Equatable {
 
     /// What the server accepts: an "owner/name" repository and a plain branch name, never a full ref.
     public var isValid: Bool {
-        guard UUID(uuidString: organizationId) != nil, repository.count <= 200,
-              repository.wholeMatch(of: /[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/) != nil else { return false }
+        let parts = repository.split(separator: "/", omittingEmptySubsequences: false)
+        guard UUID(uuidString: organizationId) != nil, repository.count <= 200, parts.count == 2,
+              parts.allSatisfy({ !$0.isEmpty && Self.only($0, extra: "_.-") }) else { return false }
         guard let baseBranch else { return true }
-        return baseBranch.count <= 255 && !baseBranch.hasPrefix("refs/") && !baseBranch.hasPrefix("-")
+        return !baseBranch.isEmpty && baseBranch.count <= 255 && !baseBranch.hasPrefix("refs/") && !baseBranch.hasPrefix("-")
             && !baseBranch.contains("..") && !baseBranch.contains("//") && !baseBranch.hasSuffix(".lock")
-            && baseBranch.wholeMatch(of: /[A-Za-z0-9._\/-]+/) != nil
+            && Self.only(baseBranch, extra: "._/-")
+    }
+
+    /// ASCII letters and digits, plus the given punctuation.
+    private static func only(_ text: some StringProtocol, extra: String) -> Bool {
+        text.unicodeScalars.allSatisfy { scalar in
+            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || extra.unicodeScalars.contains(scalar))
+        }
     }
 
     private enum CodingKeys: String, CodingKey { case organizationId, repository, baseBranch }

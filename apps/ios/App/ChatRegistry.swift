@@ -30,13 +30,13 @@ final class ChatStore {
     /// `findSummary` rereads the workspace's sessions, for a session started here that the server has just created.
     init(key: ChatCacheKey, cache: any AppCache, transport: any ShellTransport,
          metadata: @escaping (ChatCacheKey) -> CloudChatSummary?,
-         findSummary: @escaping @MainActor (ChatCacheKey) async -> Void = { _ in },
+         findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil,
          now: @escaping () -> Date = Date.init, uuid: @escaping () -> UUID = UUID.init) {
         self.key = key
         self.cache = cache
         self.transport = transport
         lookup = metadata
-        self.findSummary = findSummary
+        self.findSummary = findSummary ?? { _ in }
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
         sender.accepted = { [weak self] in Task { await self?.created() } }
     }
@@ -159,13 +159,13 @@ final class ChatRegistry {
 
     init(owner: OrganizationKey, cache: any AppCache, transport: any ShellTransport,
          metadata: @escaping (ChatCacheKey) -> CloudChatSummary?,
-         findSummary: @escaping @MainActor (ChatCacheKey) async -> Void = { _ in },
+         findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil,
          capacity: Int = 12, now: @escaping () -> Date = Date.init) {
         self.owner = owner
         self.now = now
         self.transport = transport
         self.metadata = metadata
-        self.findSummary = findSummary
+        self.findSummary = findSummary ?? { _ in }
         self.cache = cache
         self.capacity = max(1, capacity)
     }
