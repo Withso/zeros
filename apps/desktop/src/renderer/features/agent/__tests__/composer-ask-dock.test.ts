@@ -21,7 +21,8 @@ function cardsAboveComposer(src: string): string {
 describe("the composer dock in an unfocused split pane", () => {
   it("collapses only an interactive composer, and the card itself becomes the pill", () => {
     const src = agentChat();
-    expect(src).toContain("const askCollapsed = interactive && composerCollapsed;");
+    // A composer shown over the Design canvas is never the pill.
+    expect(src).toContain("const askCollapsed = interactive && composerCollapsed && !canvasComposerSlot;");
     expect(src).toContain('data-composer-ask={askCollapsed ? "pill" : "composer"}');
     // After the surface radius, so the pill's corners win.
     expect(src).toMatch(/COMPOSER_SURFACE_RADIUS,\s*composerAskCardClasses\(askCollapsed\),/);

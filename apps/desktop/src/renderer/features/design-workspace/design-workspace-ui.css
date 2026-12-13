@@ -858,6 +858,28 @@
   transform: translateX(-50%);
 }
 
+/* Ask agent's composer sits above the tools, centred on the same space. */
+.zd-design-ask-slot {
+  z-index: calc(var(--z-chrome) + 1);
+  bottom: 52px;
+  left: calc((100% - var(--zd-design-panel-inset)) / 2);
+  width: min(460px, calc(100% - var(--zd-design-panel-inset) - 16px));
+  transform: translateX(-50%);
+}
+
+.zd-design-ask-slot > * {
+  box-shadow: var(--shadow-dropdown);
+}
+
+/* The one labelled tool: a sparkle and "Ask agent". */
+.zd-canvas-tool.zd-canvas-ask-tool {
+  width: auto;
+  gap: 6px;
+  padding-inline: 8px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
 /* Frame presets open above the Frame tool, outside the toolbar's flow, so
  * the toolbar never shifts. */
 .zd-design-frame-presets {

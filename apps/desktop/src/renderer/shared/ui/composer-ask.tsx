@@ -111,6 +111,7 @@ export function useComposerAskMorph({
   collapsed,
   revealed,
   onPillFocusHandoff,
+  mountKey,
 }: {
   cardRef: RefObject<HTMLDivElement>;
   /** The dock column the card spans when open. */
@@ -121,6 +122,9 @@ export function useComposerAskMorph({
   /** The chat's surface is on screen. */
   revealed: boolean;
   onPillFocusHandoff: () => void;
+  /** Changes when the card remounts somewhere else (Ask agent's canvas slot),
+   *  so it is measured again. */
+  mountKey?: unknown;
 }): void {
   const handoffRef = useRef(onPillFocusHandoff);
   handoffRef.current = onPillFocusHandoff;
@@ -154,7 +158,7 @@ export function useComposerAskMorph({
       cancelAnimationFrame(frame);
       observer?.disconnect();
     };
-  }, [cardRef, columnRef, labelRef]);
+  }, [cardRef, columnRef, labelRef, mountKey]);
 
   const previous = useRef({ collapsed, revealed });
   useLayoutEffect(() => {
@@ -193,5 +197,5 @@ export function useComposerAskMorph({
       card.removeEventListener("transitionend", onEnd);
       settle();
     };
-  }, [cardRef, pillRef, collapsed, revealed]);
+  }, [cardRef, pillRef, collapsed, revealed, mountKey]);
 }
