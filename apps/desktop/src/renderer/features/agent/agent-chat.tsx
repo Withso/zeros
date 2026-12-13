@@ -1271,6 +1271,7 @@ function AgentChatBody({
     updateChatSettings,
   ]);
 
+  const permissionCycleRef = useRef<(() => boolean) | null>(null);
   // A plan-shaped id goes through enterPlan so the pre-plan mode is remembered;
   // any other mode is set live and persisted.
   const selectNativeMode = useCallback(
@@ -1708,6 +1709,7 @@ function AgentChatBody({
             advertisedModes={advertisedModes}
             currentModeId={currentPermissionModeId}
             onSelectMode={selectNativeMode}
+            cycleRef={permissionCycleRef}
           />
         )}
         {session.setConfigOption && !stagedPick && liveOptions && (
@@ -2090,6 +2092,7 @@ function AgentChatBody({
     onArrowUp: () => queueKeysRef.current.arrowUp(),
     onArrowDown: () => queueKeysRef.current.arrowDown(),
     onDeleteKey: () => queueKeysRef.current.deleteKey(),
+    onShiftTab: () => permissionCycleRef.current?.() ?? false,
     onSlashCommand: runInlineSlashCommand,
     onSlashOpen: prepareSessionCommands,
     onTerminalCommand: openTerminalCommand,

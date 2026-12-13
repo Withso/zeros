@@ -301,6 +301,7 @@ export function DispatcherComposer({
   // can't close over the latest handler directly). Declared before the editor
   // hook so the onSubmit closure resolves it; assigned below.
   const submitRef = useRef<(afterReads?: boolean) => void>(() => {});
+  const permissionCycleRef = useRef<(() => boolean) | null>(null);
 
   const composer = useComposerEditor({
     agentId,
@@ -312,6 +313,7 @@ export function DispatcherComposer({
     availableCommands: [],
     placeholder: "What do you want to work on?",
     onSubmit: () => submitRef.current(),
+    onShiftTab: () => permissionCycleRef.current?.() ?? false,
     onChange: () => draftChangedRef.current(),
     initialContent: initialDraft ? { json: initialDraft.json ?? textToDoc(initialDraft.text), attachments: initialDraft.attachments } : undefined,
     attachmentImagesActive: active,
@@ -677,6 +679,7 @@ export function DispatcherComposer({
                   model={model}
                   currentModeId={coerceModeIdForModel(agentId, model, modeId)}
                   onSelectMode={selectNativeMode}
+                  cycleRef={permissionCycleRef}
                 />
               )}
             </PromptInputTools>
