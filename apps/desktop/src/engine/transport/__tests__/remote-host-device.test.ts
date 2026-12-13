@@ -304,6 +304,54 @@ describe("remote host transport: ending device sessions", () => {
     expect(closed).toBe(true);
   });
 
+  /**
+   * A peer that reads the host's last frames but never finishes its own close.
+   * A stray byte is no whole frame, so it starts nothing on the host; only a
+   * host that destroyed its end refuses it, which closes the peer.
+   */
+  async function destroyedAfterFlush(client: Client) {
+    await settle(150);
+    expect(client.closed).toBe(false);
+    client.raw(Buffer.from([0]));
+    return Promise.race([client.done.then(() => true), settle(1_000).then(() => false)]);
+  }
+
+  it("destroys the socket after a bounded flush when a pairing verdict's peer never closes", async () => {
+    const h = await device({ closeFlushMs: 50 });
+    const pairing = await requestPairing(h, generateDeviceKey().signer);
+    (pairing.client.socket as { allowHalfOpen: boolean }).allowHalfOpen = true;
+    await waitConfirmed(h, pairing.pairingId);
+    expect(h.pairings!.refuse(pairing.pairingId)).toBe(true);
+    await pairing.client.waitFor(frame => frame.type === "pair-verdict");
+    expect(await destroyedAfterFlush(pairing.client)).toBe(true);
+  });
+
+  it("destroys the socket after a bounded flush when a lost verdict's re-proof is answered and the peer never closes", async () => {
+    const h = await device({ closeFlushMs: 50 });
+    const { key } = await paired(h);
+    const { client, intro, challenge } = await introduce(h, "pair");
+    (client.socket as { allowHalfOpen: boolean }).allowHalfOpen = true;
+    const signed = signRemotePairRequest(crypto, key, intro, challenge, null, "Studio Mac");
+    if (!signed.ok) throw new Error(signed.reason);
+    client.send(signed.request);
+    await client.waitFor(frame => frame.type === "pair-verdict");
+    expect(await destroyedAfterFlush(client)).toBe(true);
+  });
+
+  it("destroys the socket after a bounded flush when access ended before admission and the peer never closes", async () => {
+    const h = await device({ closeFlushMs: 50 });
+    const { key, controllerId } = await paired(h);
+    h.controllers.revoke(controllerId);
+    const { client, intro, challenge } = await introduce(h, "admit");
+    (client.socket as { allowHalfOpen: boolean }).allowHalfOpen = true;
+    const signed = signRemoteAdmission(crypto, key, intro, challenge, pinOf(h), controllerId);
+    if (!signed.ok) throw new Error(signed.reason);
+    client.send(signed.hello);
+    const ended = await client.waitFor(frame => frame.type === "access-ended");
+    expect(verifyRemoteAccessEnded(crypto, h.hostSigner!.publicKey, signed.transcript, ended)).toEqual({ ok: true, reason: "revoked" });
+    expect(await destroyedAfterFlush(client)).toBe(true);
+  });
+
   it("tells an idle session its grant expired at the expiry, without another request", async () => {
     const h = await device();
     const key = generateDeviceKey().signer;

@@ -520,10 +520,11 @@ export class RemoteHostTransport {
       if (pairing) admission.pairings.cancel(pairing.pairingId);
       return null;
     };
+    // Every terminal answer (a pairing verdict, or access ended before
+    // admission) closes through the same bounded flush as an ended session.
     const endWith = (...frames: unknown[]) => {
       finish();
-      for (const value of frames) socket.write(encodeRemoteFrame(value));
-      socket.end();
+      this.closeAfter(socket, frames);
     };
 
     const frame = (value: unknown, bytes: number): Session | null => {
@@ -861,14 +862,29 @@ export class RemoteHostTransport {
     session.ended = true;
     session.live = false;
     this.unregister(session);
-    const { socket } = session;
-    if (!last || socket.destroyed) {
+    if (!last) {
+      session.socket.destroy();
+      return;
+    }
+    // The signed access-ended is the session's last frame.
+    this.closeAfter(session.socket, [last]);
+  }
+
+  /**
+   * Writes a connection's last frames and closes it. The socket stays tracked
+   * until it closes, so stop can still destroy it, and a peer that never
+   * finishes the close (half-open, or not reading) is destroyed after a
+   * bounded flush.
+   */
+  private closeAfter(socket: Socket, frames: readonly unknown[]): void {
+    if (socket.destroyed || this.closing.has(socket)) return;
+    let encoded: Buffer[];
+    try {
+      encoded = frames.map(value => encodeRemoteFrame(value));
+    } catch {
       socket.destroy();
       return;
     }
-    // The signed access-ended is the session's last frame. The socket stays
-    // tracked until it closes, and a peer that never finishes the close
-    // (half-open, or not reading) is destroyed after a bounded flush.
     const timer = setTimeout(() => socket.destroy(), this.closeFlushMs);
     timer.unref?.();
     this.closing.set(socket, timer);
@@ -876,7 +892,10 @@ export class RemoteHostTransport {
       clearTimeout(timer);
       this.closing.delete(socket);
     });
-    socket.end(encodeRemoteFrame(last));
+    const last = encoded.pop();
+    for (const frame of encoded) socket.write(frame);
+    if (last) socket.end(last);
+    else socket.end();
   }
 
   private send(session: Session, value: unknown): boolean {
