@@ -22,6 +22,7 @@ import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { configuredPullStrategy, type GitPullStrategy } from "@zeros/protocol/git-review-actions";
 import { copyGitTemporaryFile, createGitTemporaryDirectory } from "./git-temporary";
 
 import { getWorkspace, resolveRepoForGitOp } from "./worktree";
@@ -952,7 +953,8 @@ async function aheadBehind(
 
 export interface PullOptions {
   workspaceId: string;
-  strategy: "rebase" | "merge";
+  /** Omitted follows the branch's Git pull setting, as `git pull` would. */
+  strategy?: GitPullStrategy;
   /** Auto-stash uncommitted changes before pulling and re-apply after.
    *  Wraps git's built-in --autostash for both rebase and merge. */
   autoStash?: boolean;
@@ -975,6 +977,11 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
     throw pushRemoteMismatchError(target, opts.remote);
   const remote = target?.remote ?? opts.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
   assertSafeGitRef(remote, "pull.remote");
+  const strategy =
+    opts.strategy ??
+    (await configuredPullStrategy(branch, async (args) =>
+      (await runGit(ws.path, args, { readOnly: true })).stdout,
+    ));
   // A fork's head branch is only reachable through the base repository's PR ref.
   const pullSource = target?.fork ? target.pullRef! : (target?.branch ?? branch);
   // Pin the network result first. Fetch mutates refs only, so it cannot
@@ -1003,7 +1010,7 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
     repoRoot: ws.repoRoot,
     target: "FETCH_HEAD",
     operation: "Pull",
-    comparison: opts.strategy === "rebase" ? "rebase" : "merge-side",
+    comparison: strategy === "rebase" ? "rebase" : "merge-side",
     rejectAnyDirtyDesign: opts.autoStash === true,
   });
   const { stdout: incomingCount } = await runGit(
@@ -1013,7 +1020,7 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
   );
   const beforeBehind = Number.parseInt(incomingCount.trim(), 10) || 0;
   const args =
-    opts.strategy === "rebase"
+    strategy === "rebase"
       ? ["rebase", ...(opts.autoStash ? ["--autostash"] : []), fetchedHead]
       : [
           ...NO_EDITOR,

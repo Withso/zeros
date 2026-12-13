@@ -166,10 +166,11 @@ export class WorkspaceService {
     }
   }
 
-  async runScripts() {
+  /** One table of the checkout's repository settings: settings.local.toml over the legacy settings.toml. */
+  private async settingsTable(name: string): Promise<Record<string, unknown>> {
     const files = new CheckedFiles(this.scope);
-    const read = async (name: string) => {
-      const handle = await files.file(`.zeros/${name}`).catch((err: NodeJS.ErrnoException) => {
+    const read = async (file: string) => {
+      const handle = await files.file(`.zeros/${file}`).catch((err: NodeJS.ErrnoException) => {
         if (err.code !== "ENOENT") throw err;
       });
       if (!handle) return {};
@@ -182,9 +183,25 @@ export class WorkspaceService {
     };
     const current = await read("settings.local.toml");
     const legacy = current.settings_version === 2 ? {} : await read("settings.toml");
-    const scripts = (doc: Record<string, unknown>) => typeof doc.scripts === "object" && doc.scripts && !Array.isArray(doc.scripts) ? doc.scripts : {};
-    const { run, run_actions } = { ...scripts(legacy), ...scripts(current) } as Record<string, unknown>;
+    const table = (doc: Record<string, unknown>) => {
+      const value = doc[name];
+      return typeof value === "object" && value && !Array.isArray(value) ? value as Record<string, unknown> : {};
+    };
+    return { ...table(legacy), ...table(current) };
+  }
+
+  async runScripts() {
+    const { run, run_actions } = await this.settingsTable("scripts");
     return { run, run_actions };
+  }
+
+  /** What a new chat's first-turn instructions need, as Local resolves it: the remote target when it exists. */
+  async agentInstructionContext(): Promise<{ targetBranch: string; generalPreferences?: string }> {
+    const base = this.state.baseBranch;
+    const remote = await this.run("git", ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${base}`], { readOnly: true }).then(() => true, () => false);
+    const general = (await this.settingsTable("prompts").catch(() => ({} as Record<string, unknown>))).general;
+    return { targetBranch: remote ? `origin/${base}` : base,
+      ...(typeof general === "string" && general.trim() ? { generalPreferences: general } : {}) };
   }
 
   async archiveStatus(run = this.run) {

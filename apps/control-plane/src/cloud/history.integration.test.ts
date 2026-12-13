@@ -117,6 +117,25 @@ suite("offline native history paging", () => {
     expect((await store.get(workspace.id, creator)).state).toBe("stopped");
   });
 
+  it("lists every rail prompt through HTTP and offline relay without waking, past the window and scoped to the chat", async () => {
+    const rows = [row("u1", "user", { text: "first prompt" }), ...Array.from({ length: 600 }, (_, i) => row(`a${i}`)),
+      row("steer", "user", { steeredTurnId: "u1" }), row("note", "user", { localNote: { kind: "x" } }), row("resume", "user", { resumeBoundary: true }),
+      row("long", "user", { text: "x".repeat(250) }), { msgId: "bad", kind: "text", payload: "{invalid", createdAt: 1 },
+      { msgId: "null", kind: "text", payload: "null", createdAt: 1 }, { ...row("tool", "user"), kind: "tool" }, row("u2", "user")];
+    await mirror("native-chat", rows);
+    await mirror("another-chat", [row("noise", "user")]);
+    const expected = { prompts: [{ msgId: "u1", text: "first prompt", createdAt: 1 }, { msgId: "steer", text: "steer", createdAt: 1 },
+      { msgId: "long", text: "x".repeat(200), createdAt: 1 }, { msgId: "u2", text: "u2", createdAt: 1 }] };
+    const response = await read("messages.prompts", { chatId: "native-chat" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ...named(), result: expected });
+    expect(await answerCloudV2Offline(store, workspace, { type: "WORKSPACE_REQUEST", id: "index", op: "messages.prompts", params: { chatId: "native-chat" } }))
+      .toMatchObject({ type: "WORKSPACE_RESPONSE", requestId: "index", result: expected });
+    expect(await (await read("messages.prompts", { chatId: "missing" })).json()).toEqual({ ...named(), result: { prompts: [] } });
+    expect((await read("messages.prompts", { chatId: "native-chat" }, randomUUID())).status).toBe(404);
+    expect((await store.get(workspace.id, creator)).state).toBe("stopped");
+  });
+
   it("keeps literal query operators, malformed payloads, deletion and creator scopes inert", async () => {
     await mirror("native-chat", [row("literal", "user", { text: "literal OR expression" }), row("other", "user", { text: "literal expression" }),
       { msgId: "bad", kind: "text", payload: "{invalid", createdAt: 1 }, { msgId: "null", kind: "text", payload: "null", createdAt: 1 }]);

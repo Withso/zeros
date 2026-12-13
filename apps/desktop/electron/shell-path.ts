@@ -53,14 +53,51 @@ function loginShellOutput(shell: string, env: NodeJS.ProcessEnv, timeoutMs: numb
   });
 }
 
-/** The first answering login shell's PATH ("" when it printed none); throws when no shell answered. */
-async function readLoginShellPath(shells: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<string> {
+// Per-session shell state and names Zeros or its runtime own; the probe sets LOGIN_SHELL_ENV itself.
+const SESSION_NAMES = new Set([
+  "PATH", "PWD", "OLDPWD", "SHLVL", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID",
+  "COLORTERM", "COLUMNS", "LINES", "TMUX", "TMUX_PANE", "STY", "WINDOW", "GPG_TTY", "SSH_TTY",
+  "SSH_CLIENT", "SSH_CONNECTION", "PS1", "PS2", "PS3", "PS4", "PROMPT", "RPROMPT", "PROMPT_COMMAND",
+  ...Object.keys(LOGIN_SHELL_ENV),
+]);
+const OWNED_PREFIXES = ["_", "ZEROS_", "ELECTRON_"];
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MAX_SHELL_VARIABLES_BYTES = 128 * 1024;
+
+let shellVariables: Record<string, string> = {};
+
+/** Variables the last login-shell read added to the app's environment, for the engine to layer under agent settings. */
+export function loginShellVariables(): Record<string, string> {
+  return { ...shellVariables };
+}
+
+/** `env` output does not delimit values, so a value printed over several lines is dropped rather than guessed. */
+export function parseLoginShellVariables(printed: string, inherited: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  let current: string | null = null;
+  for (const line of printed.replace(/\n$/, "").split("\n")) {
+    const eq = line.indexOf("=");
+    const name = eq > 0 ? line.slice(0, eq) : "";
+    if (name && !/\s/.test(name)) {
+      current = ENV_NAME.test(name) && !(name in inherited) && !SESSION_NAMES.has(name) &&
+        !OWNED_PREFIXES.some((prefix) => name.startsWith(prefix)) ? name : null;
+      if (current) out[current] = line.slice(eq + 1);
+    } else if (current) {
+      delete out[current];
+      current = null;
+    }
+  }
+  return Buffer.byteLength(JSON.stringify(out)) > MAX_SHELL_VARIABLES_BYTES ? {} : out;
+}
+
+/** The first answering login shell's PATH ("" when it printed none) and added variables; throws when no shell answered. */
+async function readLoginShellEnv(shells: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ path: string; variables: Record<string, string> }> {
   let failure: unknown;
   for (const shell of shells) {
     try {
-      const printed = (await loginShellOutput(shell, env, timeoutMs)).split(DELIMITER)[1] ?? "";
-      const line = printed.replace(ANSI, "").split("\n").find((entry) => entry.startsWith("PATH="));
-      return line?.slice("PATH=".length) ?? "";
+      const printed = ((await loginShellOutput(shell, env, timeoutMs)).split(DELIMITER)[1] ?? "").replace(ANSI, "");
+      const line = printed.split("\n").find((entry) => entry.startsWith("PATH="));
+      return { path: line?.slice("PATH=".length) ?? "", variables: parseLoginShellVariables(printed, env) };
     } catch (error) {
       failure = error;
     }
@@ -87,8 +124,9 @@ export async function hydrateShellPath(options: {
       const shellEnv: NodeJS.ProcessEnv = { ...env, ...LOGIN_SHELL_ENV };
       // Local admission belongs to this app, not to programs a profile starts.
       if (options.localDevelopment) delete shellEnv.ZEROS_LOCAL_DEVELOPMENT;
-      const shellPath = await readLoginShellPath(options.shells ?? loginShells(), shellEnv, options.timeoutMs ?? LOGIN_SHELL_TIMEOUT_MS);
-      env.PATH = shellPath || ["./node_modules/.bin", "/.nodebrew/current/bin", "/usr/local/bin", env.PATH].join(":");
+      const read = await readLoginShellEnv(options.shells ?? loginShells(), shellEnv, options.timeoutMs ?? LOGIN_SHELL_TIMEOUT_MS);
+      env.PATH = read.path || ["./node_modules/.bin", "/.nodebrew/current/bin", "/usr/local/bin", env.PATH].join(":");
+      shellVariables = read.variables;
     }
   } catch (err) {
     console.warn(

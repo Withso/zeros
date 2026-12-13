@@ -25,7 +25,7 @@ import { cacheCounter } from "./history-cache.js";
 export type CloudApiPrompt = {
   chatId: string; userMessageId: string; agentId: CloudV2Prompt["agentId"];
   message: string; model?: string | undefined; effort?: string | undefined; startedAt?: number | undefined;
-  sessionName?: string | undefined;
+  mode?: "steer" | undefined; sessionName?: string | undefined;
   createdBySessionId?: string | null | undefined;
   senderCredential?: { kind: "api_key" | "workspace_token"; credentialId: string; contextId?: string | undefined } | undefined;
 };
@@ -135,9 +135,10 @@ export class CloudV2PromptOutbox {
   }
 
   enqueueApi(id: string, userId: string, input: CloudApiPrompt, tx?: Tx, authorize?: (tx: Tx) => Promise<void>, executionAdmission?: PromptExecutionAdmission) {
-    const { chatId, userMessageId, agentId, model, effort, message } = input;
+    const { chatId, userMessageId, agentId, model, effort, message, mode } = input;
     const payload: CloudV2Prompt = { chatId, userMessageId, agentId, startedAt: input.startedAt ?? Date.now(),
-      prompt: [{ type: "text", text: message }], ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }) };
+      prompt: [{ type: "text", text: message }], ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
+      ...(mode === undefined ? {} : { mode }) };
     // API retries carry text and an ID, not the producer's original timestamp.
     // This digest survives terminal payload compaction just like native receipts.
     const requestHash = createHash("sha256").update(JSON.stringify(["cloud-api-v0", chatId, message])).digest("hex");
@@ -148,7 +149,7 @@ export class CloudV2PromptOutbox {
   async enqueue(id: string, userId: string, raw: CloudV2Prompt, authority?: AuthedUser,
     options?: { tx?: Tx | undefined; requestHash?: string; apiSession?: boolean; sessionName?: string | undefined;
       createdBySessionId?: string | null | undefined; device?: LocalDeviceBinding | undefined;
-      senderCredential?: CloudApiPrompt["senderCredential"]; executionAdmission?: PromptExecutionAdmission; authorize?: ((tx: Tx) => Promise<void>) | undefined }): Promise<{ receipt: CloudV2PromptReceipt; replay: boolean; createdBySessionId: string | null }> {
+      senderCredential?: CloudApiPrompt["senderCredential"]; executionAdmission?: PromptExecutionAdmission; authorize?: ((tx: Tx) => Promise<void>) | undefined }): Promise<{ receipt: CloudV2PromptReceipt; replay: boolean; createdBySessionId: string | null; steer: boolean }> {
     const parsed = CloudV2PromptSchema.safeParse(raw);
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud prompt");
     const named = CloudV2SessionNameSchema.transform(value => value.trim()).optional().safeParse(options?.sessionName);
@@ -190,7 +191,7 @@ export class CloudV2PromptOutbox {
       if (previous) {
         if (options?.device) await this.localDevices.verify(tx, authority!, options.device);
         if (previous.creator_user_id !== userId || previous.payload_hash !== hash) throw conflict();
-        return { receipt: previous.receipt, replay: true, createdBySessionId: previous.created_by_session_id };
+        return { receipt: previous.receipt, replay: true, createdBySessionId: previous.created_by_session_id, steer: previous.payload?.mode === "steer" };
       }
       if (workspace.state === "failed") throw new HttpError(409, "workspace_unavailable", "This cloud workspace is unavailable");
       const chat = await this.chat(tx, id, payload.chatId);
@@ -275,7 +276,7 @@ export class CloudV2PromptOutbox {
         authority?.authentication?.clientKind === "ios"]);
       if (executionAdmission) await this.execution!.assertPrompt(tx, executionAdmission, payload);
       await options?.authorize?.(tx);
-      return { receipt, replay: false, createdBySessionId: options?.createdBySessionId ?? null };
+      return { receipt, replay: false, createdBySessionId: options?.createdBySessionId ?? null, steer: payload.mode === "steer" };
     };
     return options?.tx ? write(options.tx) : withSystemTx(this.pool, write);
   }

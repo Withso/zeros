@@ -8,7 +8,8 @@ import { cursorContextWindow } from "@zeros/protocol/model-context";
 import { cursorCliConfigPath } from "@zeros/protocol/cursor-commit-credit";
 import { CURSOR_MCP_SERVERS_BLOCKED, cursorBlockedMcpMessage, cursorBlockedMcpServers } from "@zeros/protocol/cursor-mcp-policy";
 import type { SteerOutcome } from "@zeros/protocol/messages";
-import { logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { wrapSystemInstruction } from "@zeros/protocol/system-instructions";
+import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import type { DriverMcpServers } from "../../mcp/gateway";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -52,6 +53,8 @@ export class CursorDriver implements Driver {
   private readonly listeners = new Set<(event: SessionNotification) => void>();
   private input?: DriverOpen;
   private nativeSessionId?: string;
+  /** Cursor has no instruction channel: like Local, a new session's first prompt carries them in-band. */
+  private pendingInstructions?: string;
   private modeId: "agent" | "plan" = "agent";
   private model = "composer-2.5";
   private context?: string;
@@ -75,6 +78,7 @@ export class CursorDriver implements Driver {
     if (this.input || this.disposed) throw new Error("Cursor driver has already been opened.");
     if (!input.apiKey) throw new Error("Missing Cursor API key.");
     this.input = input; this.nativeSessionId = input.nativeSessionId;
+    if (!input.nativeSessionId && input.instructions?.trim()) this.pendingInstructions = wrapSystemInstruction(cloudAgentInstructions(input));
     if (input.modeId !== undefined && input.modeId !== "agent" && input.modeId !== "plan") throw new Error("Invalid Cursor mode.");
     this.modeId = input.modeId ?? "agent";
     if (input.model) this.model = validModel(input.model);
@@ -86,7 +90,9 @@ export class CursorDriver implements Driver {
   async prompt(content: ContentBlock[]): Promise<PromptResponse> {
     this.ready();
     if (this.active || this.stopping) throw new Error("Cursor already has an active turn.");
-    const message = nativeContent(content), id = randomUUID();
+    const instructions = this.pendingInstructions;
+    this.pendingInstructions = undefined;
+    const message = nativeContent(instructions ? [{ type: "text", text: instructions }, ...content] : content), id = randomUUID();
     const transcripts = new CursorSubagentTranscriptReader({ cwd: this.input!.cwd,
       home: this.options.environment?.HOME, parentAgentId: this.nativeSessionId });
     let resolve!: Turn["resolve"], reject!: Turn["reject"], finish!: () => void;

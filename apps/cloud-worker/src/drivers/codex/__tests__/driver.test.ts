@@ -155,6 +155,13 @@ describe("Codex driver with an offline app-server process", () => {
     await driver.prompt(content("machine-instructions"));
     const native = JSON.parse(prose(events));
     expect(native.developerInstructions).toMatch(/Linux.*apt-get/);
+    expect(native.developerInstructions).toContain("read-only mirror of this checkout");
+  });
+  it.each([undefined, "native-chat"])("adds the workspace instructions on start and resume (%s)", async (nativeSessionId) => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, nativeSessionId, instructions: "The target branch for this workspace is origin/dev." });
+    await driver.prompt(content("machine-instructions"));
+    expect(JSON.parse(prose(events)).developerInstructions).toMatch(/apt-get[^\n]*\n\nThe target branch for this workspace is origin\/dev\.$/);
   });
 
   it("keeps a lost settings reply from closing the process or failing the active turn", async () => {
@@ -528,4 +535,29 @@ it("shows the same concrete outside-workspace write scope as Local", async () =>
   } })}`));
   expect(onPermission.mock.calls[0]![0]).toMatchObject({ title: "Do you want to allow write access outside the workspace?",
     contextItems: ["Write · ../one.txt"], toolCall: { rawInput: { codexWriteAccessPath: "../one.txt" } } });
+});
+
+it("compacts through thread/compact/start as a standalone manual row and settles on its native turn", async () => {
+  const { driver, events } = setup();
+  await driver.open(openInput);
+  await driver.prompt(content("first"));
+  events.length = 0;
+  const { settled } = await driver.compact();
+  await settled;
+  const rows = events.flatMap(({ update }) => update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update" ? [update] : []);
+  expect(rows[0]).toMatchObject({ sessionUpdate: "tool_call", kind: "compaction", rawInput: { trigger: "manual" } });
+  expect(rows.at(-1)).toMatchObject({ title: "Context compacted", status: "completed" });
+  expect(events.some(({ update }) => update.sessionUpdate === "usage_update")).toBe(true);
+  await expect(driver.prompt(content("after"))).resolves.toMatchObject({ stopReason: "end_turn" });
+});
+
+it("interrupts a running compaction's native turn on Stop", async () => {
+  const { driver, events } = setup();
+  await driver.open(openInput);
+  await driver.prompt(content("hold-compaction"));
+  const { settled } = await driver.compact();
+  await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "tool_call" && update.kind === "compaction")).toBe(true);
+  await driver.interrupt();
+  await settled;
+  await expect(driver.prompt(content("after"))).resolves.toMatchObject({ stopReason: "end_turn" });
 });

@@ -171,9 +171,17 @@ const capabilityInput = {
   createWorkspace: true,
   terminalAgents: false,
   activeFile: false,
+  activeChat: false,
   feedback: false,
 };
 describe("supported command availability", () => {
+  it("shows the Go Home chord on Go to Dashboard", () => {
+    const home = actionPaletteEntries(paletteCapabilities(capabilityInput)).find(
+      (entry) => entry.id === "action:home",
+    );
+    expect(home?.shortcut).toBe("⇧⌘H");
+  });
+
   it("offers local workspace tools but never disabled experimental or feedback actions", () => {
     const ids = actionPaletteEntries(paletteCapabilities(capabilityInput)).map(
       (entry) => entry.id,
@@ -251,6 +259,23 @@ describe("supported command availability", () => {
       ).toBe(false);
     },
   );
+
+  it("offers Copy chat as Markdown for an active Local, cloud or read-only chat", () => {
+    const ids = (change: Partial<Parameters<typeof paletteCapabilities>[0]>) =>
+      actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...change })).map((entry) => entry.id);
+    expect(ids({})).not.toContain("action:copy-chat");
+    expect(ids({ activeChat: true })).toContain("action:copy-chat");
+    expect(
+      ids({ activeChat: true, workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "stopped" }),
+    ).toContain("action:copy-chat");
+    expect(ids({ activeChat: true, workspace: { ...local, archivedAt: 100 } })).toContain("action:copy-chat");
+    expect(ids({ activeChat: true, onWorkspacePage: false })).not.toContain("action:copy-chat");
+    expect(
+      actionPaletteEntries(paletteCapabilities({ ...capabilityInput, activeChat: true })).find(
+        (entry) => entry.id === "action:copy-chat",
+      ),
+    ).toMatchObject({ label: "Copy chat as Markdown", shortcut: "⌥⌘C" });
+  });
 
   it("does not offer coding-chat actions in Design", () => {
     const capabilities = paletteCapabilities({

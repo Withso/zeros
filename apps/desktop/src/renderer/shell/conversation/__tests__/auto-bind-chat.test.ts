@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BridgeRegistryAgent } from "../../../platform/bridge/messages";
 import { setModelPreference } from "../../../features/agent/model-preferences";
 import { setFavoriteModel } from "../../../features/agent/model-favorites";
+import { setDefaultPlanMode } from "../../../features/agent/new-chat-defaults";
+import { cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import {
   clearProvisionalBindings,
   reconcileProvisionalBinding,
@@ -122,6 +124,18 @@ describe("cold chat default binding", () => {
     expect(resolveAutoBindChatSettings([agent("codex")], null, undefined, {
       agentName: "Codex", sessionId: "existing-session", model: "gpt-6.2-sol",
     })).toMatchObject({ model: "gpt-6.2-sol", sessionId: "existing-session" });
+  });
+
+  it("starts a cloud Codex chat in Plan when Settings asks for it", () => {
+    setDefaultPlanMode(true);
+    const folder = cloudWorkspaceKey({
+      organizationId: "11111111-1111-4111-8111-111111111111",
+      workspaceId: "22222222-2222-4222-8222-222222222222",
+    });
+    expect(resolveAutoBindChatSettings([agent("codex")], null, undefined, { folder }))
+      .toMatchObject({ agentId: "codex", permissionMode: "plan", lastModeId: "read-only" });
+    expect(resolveAutoBindChatSettings([agent("codex")], null, undefined, { folder: "/projects/app" }))
+      .toMatchObject({ agentId: "codex", lastModeId: "auto-edit" });
   });
 
   it("restores the selected default model's remembered configuration", () => {

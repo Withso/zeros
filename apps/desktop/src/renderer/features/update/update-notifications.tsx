@@ -30,6 +30,7 @@ import {
   nativeInvoke,
   nativeListen,
 } from "@/renderer/platform/runtime";
+import { shellOpenUrl } from "@/renderer/platform/app";
 import { useUpdater } from "@/renderer/platform/updater";
 import { useDocumentActive } from "@/renderer/state/use-document-active";
 import {
@@ -78,11 +79,7 @@ async function readUserIdleSeconds(): Promise<number> {
 }
 
 function openChangelog(): void {
-  if (isElectron()) {
-    void nativeInvoke("shell_open_url", { url: CHANGELOG_URL });
-  } else {
-    window.open(CHANGELOG_URL, "_blank", "noopener,noreferrer");
-  }
+  void shellOpenUrl(CHANGELOG_URL).catch(() => {});
 }
 
 export function UpdateNotifications(): ReactElement | null {

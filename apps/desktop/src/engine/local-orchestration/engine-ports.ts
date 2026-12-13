@@ -6,7 +6,8 @@
 // stopping a turn, changing a mode and creating a workspace go through the
 // exact handlers a renderer reaches (AGENT_NEW_SESSION / AGENT_LOAD_SESSION /
 // AGENT_PROMPT / AGENT_STEER / AGENT_CANCEL / AGENT_SET_MODE and
-// workspace.prepareCreate → workspace.create), dispatched to a private
+// workspace.prepareCreate → workspace.create, and the sidebar's
+// workspace.rename / setStatus / archive), dispatched to a private
 // in-process receiver. Admission, persistence, turn rows, routing and
 // lifecycle gates therefore stay single-sourced in zeros-engine.ts. A
 // receiver is never registered with the router: it hears only the replies
@@ -472,6 +473,17 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
             connected: false,
             message: `Sign in to ${host.agentDisplayName(agentId) ?? agentId} in Zeros Settings before starting a chat with it.`,
           },
+    renameWorkspace: async (workspaceId, title) => {
+      const result = (await workspaceOp("workspace.rename", { workspaceId, title })) as { title?: unknown } | null;
+      return { title: typeof result?.title === "string" ? result.title : title };
+    },
+    setWorkspaceStatus: async (workspaceId, status) => {
+      await workspaceOp("workspace.setStatus", { workspaceId, status });
+    },
+    archiveWorkspace: async (workspaceId) => {
+      const result = (await workspaceOp("workspace.archive", { workspaceId, keepBranch: true })) as { archivedAt?: unknown } | null;
+      return { archivedAt: typeof result?.archivedAt === "number" ? result.archivedAt : null };
+    },
     removeChat: async (chatId) => {
       // A bind can outlive the prompt it was for; close it with the tab.
       const live = host.executionForChat(chatId);

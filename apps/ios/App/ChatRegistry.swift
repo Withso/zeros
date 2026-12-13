@@ -188,10 +188,16 @@ final class ChatRegistry {
         }
     }
 
+    /// Ids match in any letter case: the account stream names workspaces in lowercase.
     func invalidate(workspace: ChatCacheKey.Workspace) {
-        for (key, entry) in entries where key.workspace == workspace { entry.store?.invalidate() }
-        entries = entries.filter { $0.key.workspace != workspace }
-        recent.removeAll { $0.key.workspace == workspace }
+        let id = workspace.workspaceID.lowercased()
+        func matches(_ key: ChatCacheKey) -> Bool {
+            key.workspace.account == workspace.account && key.workspace.workspaceID.lowercased() == id
+        }
+        for (key, entry) in entries where matches(key) { entry.store?.invalidate() }
+        entries = entries.filter { !matches($0.key) }
+        recent.removeAll { matches($0.key) }
+        live = live.filter { !matches($0.key) }
     }
 
     func invalidate() {

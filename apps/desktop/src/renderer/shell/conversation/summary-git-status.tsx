@@ -175,7 +175,6 @@ export function SummaryGitStatus({
       else if (row.action === "pull") {
         const result = await gitPull({
           workspaceId: workspace.id,
-          strategy: "rebase",
           autoStash: true,
         });
         if (result.conflicts.length)

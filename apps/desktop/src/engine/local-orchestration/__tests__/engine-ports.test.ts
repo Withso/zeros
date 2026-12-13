@@ -405,4 +405,25 @@ describe("Local CLI engine ports", () => {
       expect(await ports.workspaceReadiness("ws_gone")).toBe("missing");
     });
   });
+
+  it("renames, sets status and archives through the sidebar's own workspace ops", async () => {
+    engine.workspaceReplies.set("workspace.rename", { ok: true, title: "parser-fix" });
+    engine.workspaceReplies.set("workspace.setStatus", { ok: true });
+    engine.workspaceReplies.set("workspace.archive", { archivedAt: 42, stashRef: null });
+    const ports = createLocalEnginePorts(engine.host());
+    expect(await ports.renameWorkspace("ws_1", "parser-fix")).toEqual({ title: "parser-fix" });
+    await ports.setWorkspaceStatus("ws_1", "in-review");
+    expect(await ports.archiveWorkspace("ws_1")).toEqual({ archivedAt: 42 });
+    expect((engine.dispatched as Array<{ op: string; params: Record<string, unknown> }>).map(({ op, params }) => [op, params])).toEqual([
+      ["workspace.rename", { workspaceId: "ws_1", title: "parser-fix" }],
+      ["workspace.setStatus", { workspaceId: "ws_1", status: "in-review" }],
+      ["workspace.archive", { workspaceId: "ws_1", keepBranch: true }],
+    ]);
+  });
+
+  it("reports the engine's refusal of a workspace op", async () => {
+    engine.workspaceReplies.set("workspace.archive", new Error("This branch has unpushed commits."));
+    const ports = createLocalEnginePorts(engine.host());
+    await expect(ports.archiveWorkspace("ws_1")).rejects.toMatchObject({ code: "UNAVAILABLE", message: "This branch has unpushed commits." });
+  });
 });

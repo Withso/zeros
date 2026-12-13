@@ -9,7 +9,7 @@ import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprova
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
 import { CODEX_FAST_CATALOG_UNAVAILABLE, chatSpeed, codexSpeedTiers, serviceTierForSpeed, type ChatSpeed, type CodexSpeedTiers } from "@zeros/protocol/codex-service-tiers";
-import { CLOUD_MACHINE_INSTRUCTIONS, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
 import { WorkspaceError } from "../../workspace/scope";
@@ -84,6 +84,8 @@ export class CodexDriver implements Driver {
   private active?: Turn;
   private prompting = false;
   private lastTurnId?: string;
+  /** A user's thread/compact/start: Codex runs it as its own native turn. */
+  private compaction?: { id?: string; settled: Promise<void>; finish: () => void };
   private state: "new" | "opening" | "ready" | "closed" = "new";
 
   constructor(private readonly options: CodexOptions = {}) {}
@@ -131,7 +133,7 @@ export class CodexDriver implements Driver {
       ...(this.options.killAfterMs !== undefined ? { killAfterMs: this.options.killAfterMs } : {}),
       onNotification: (method, params) => this.notification(method, params),
       onRequest: (method, params, id) => this.nativeRequest(method, params, id),
-      onClose: (error) => { this.state = "closed"; this.inventory?.close(); this.mapper?.endAgentActivity(); this.settle(error); },
+      onClose: (error) => { this.state = "closed"; this.inventory?.close(); this.mapper?.endAgentActivity(); this.settle(error); this.finishCompaction(); },
       redact: (message) => this.redact(message),
     });
     try {
@@ -153,7 +155,7 @@ export class CodexDriver implements Driver {
       const response = await this.rpc.request<{ thread: { id: string }; model?: string }>(input.nativeSessionId ? "thread/resume" : "thread/start", {
         ...(input.nativeSessionId ? { threadId: input.nativeSessionId, excludeTurns: true } : {}),
         cwd: input.cwd, ...(input.model ? { model: input.model } : {}),
-        developerInstructions: CLOUD_MACHINE_INSTRUCTIONS,
+        developerInstructions: cloudAgentInstructions(input),
         modelProvider: "zeros_proxy", approvalPolicy: codexModePolicy(this.modeId).approvalPolicy, sandbox: codexModePolicy(this.modeId).sandboxMode,
         ...codexApprovalsReviewer(this.policyRequirements, input.model),
         ...(input.mcpServers ? { config: { mcp_servers: Object.fromEntries(Object.entries(input.mcpServers).map(([name, server]) => [name, { url: server.url, http_headers: server.headers }])) } } : {}),
@@ -195,7 +197,7 @@ export class CodexDriver implements Driver {
 
   async prompt(content: ContentBlock[]): Promise<PromptResponse> {
     this.assertReady();
-    if (this.prompting) throw new Error("Codex already has an active turn.");
+    if (this.prompting || this.compaction) throw new Error("Codex already has an active turn.");
     let resolve!: Turn["resolve"], reject!: Turn["reject"], acknowledge!: Turn["acknowledge"], finish!: Turn["finish"];
     const promise = new Promise<PromptResponse>((yes, no) => { resolve = yes; reject = no; });
     const ack = new Promise<void>((yes) => { acknowledge = yes; });
@@ -211,6 +213,34 @@ export class CodexDriver implements Driver {
       await this.inventory?.afterTurn();
       return response;
     } finally { this.prompting = false; }
+  }
+
+  /** Local's compactContext: the contextCompaction item becomes the standalone
+   * manual compaction row, and token usage drops when it completes. */
+  async compact(): Promise<{ settled: Promise<void> }> {
+    this.assertReady();
+    if (this.prompting || this.compaction) throw new Error("Codex is busy. Compact when it finishes.");
+    let finish!: () => void;
+    const settled = new Promise<void>(resolve => { finish = resolve; });
+    const compaction = { settled, finish };
+    this.compaction = compaction;
+    this.mapper!.startTurn();
+    this.mapper!.expectManualCompaction();
+    try {
+      await this.rpc!.request("thread/compact/start", { threadId: this.nativeSessionId });
+    } catch (error) {
+      // No item is coming; a later automatic compaction must not read as manual.
+      this.mapper?.disarmManualCompaction();
+      if (this.compaction === compaction) this.finishCompaction();
+      throw this.error(error);
+    }
+    return { settled };
+  }
+
+  private finishCompaction(): void {
+    const compaction = this.compaction; this.compaction = undefined;
+    if (compaction?.id) this.lastTurnId = compaction.id;
+    compaction?.finish();
   }
 
   private dispatchTurn(turn: Turn, allowRetry: boolean): void {
@@ -339,7 +369,7 @@ export class CodexDriver implements Driver {
 
   async interrupt(): Promise<void> {
     const turn = this.active;
-    if (!turn) return;
+    if (!turn) return this.stopCompaction();
     turn.stopping = true; turn.abort.abort();
     if (turn.retryTimer) {
       this.settle(undefined, "cancelled");
@@ -371,6 +401,17 @@ export class CodexDriver implements Driver {
     } finally { clearTimeout(timer); }
   }
 
+  /** Stop always releases the compaction; a late native item still maps as the latest turn. */
+  private async stopCompaction(): Promise<void> {
+    const compaction = this.compaction;
+    if (!compaction) return;
+    try {
+      if (compaction.id && this.state === "ready")
+        await this.rpc!.request("turn/interrupt", { threadId: this.nativeSessionId, turnId: compaction.id }, { timeoutMs: this.options.interruptTimeoutMs ?? 10_000, fatalTimeout: false });
+    } catch { /* The native turn may already have ended. */ }
+    finally { if (this.compaction === compaction) this.finishCompaction(); }
+  }
+
   onEvent(emit: (event: SessionNotification) => void): () => void {
     this.listeners.add(emit);
     return () => this.listeners.delete(emit);
@@ -382,6 +423,7 @@ export class CodexDriver implements Driver {
     this.fileEditPathsByItemId.clear();
     this.mapper?.endAgentActivity();
     this.settle(new Error("Codex driver was disposed."));
+    this.finishCompaction();
     await this.rpc?.dispose();
     this.listeners.clear();
     this.input = undefined;
@@ -392,6 +434,18 @@ export class CodexDriver implements Driver {
     if (p.threadId !== undefined && p.threadId !== this.nativeSessionId) return;
     const turn = this.active;
     const nativeTurn = p.turnId ?? record(p.turn).id;
+    const compaction = this.compaction;
+    if (!turn && compaction && this.state === "ready" && typeof nativeTurn === "string" && nativeTurn !== this.lastTurnId) {
+      // Codex names the compaction's turn only in its notifications.
+      compaction.id ??= nativeTurn;
+      if (nativeTurn !== compaction.id) return;
+      this.mapper!.handle(method, params);
+      if (method === "turn/completed") {
+        this.mapper!.flushDeferredTerminalNotice();
+        this.finishCompaction();
+      }
+      return;
+    }
     if (!turn) {
       // Terminal delivery can precede a final authoritative item snapshot.
       // Preserve its repair while this is still the latest native turn.

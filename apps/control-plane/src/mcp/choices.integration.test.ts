@@ -74,7 +74,7 @@ d("organization MCP member choices", () => {
   describe("member turn-off (D5)", () => {
     it("turns a shared server off for one member only, in every repository, and back on", async () => {
       const id = await shared();
-      expect(await store.setUse(org, member, id, { use: false })).toEqual({ use: false, usedIn: { excluded: [] }, accountRepositories: [] });
+      expect(await store.setUse(org, member, id, { use: false })).toEqual({ use: false, required: false, usedIn: { excluded: [] }, accountRepositories: [] });
       expect(await ids(member, "org/a")).toEqual([]);
       expect(await ids(member, "org/b")).toEqual([]);
       expect(await ids(other, "org/a")).toEqual([id]);
@@ -130,7 +130,7 @@ d("organization MCP member choices", () => {
   describe("Used in exclusions (D45)", () => {
     it("excludes a shared server from repository A and keeps it in B, for every member, Local and cloud", async () => {
       const id = await shared();
-      expect(await store.setUsedIn(org, admin, id, { repository: "Org/A", used: false })).toEqual({ use: true, usedIn: { excluded: ["org/a"] }, accountRepositories: [] });
+      expect(await store.setUsedIn(org, admin, id, { repository: "Org/A", used: false })).toEqual({ use: true, required: false, usedIn: { excluded: ["org/a"] }, accountRepositories: [] });
       for (const user of [admin, member]) {
         expect(await ids(user, "org/a")).toEqual([]);
         expect(await ids(user, "org/b")).toEqual([id]);
@@ -225,7 +225,7 @@ d("organization MCP member choices", () => {
       // The sign-in is now the second account's; the Default has none.
       await expect(authorize("org/a", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
       expect(await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second }))
-        .toEqual({ use: true, usedIn: { excluded: [] }, accountRepositories: [{ repository: "org/a", accountId: second }] });
+        .toEqual({ use: true, required: false, usedIn: { excluded: [] }, accountRepositories: [{ repository: "org/a", accountId: second }] });
       expect((await authorize("org/a", id)).headers.Authorization).toBe("Bearer fixture-access");
       expect((await oauth.authorizationForRepository(org, admin, "org/a", id, false, { repositoryId: "42" })).headers.Authorization).toBe("Bearer fixture-access");
       await expect(authorize("org/b", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
@@ -370,6 +370,21 @@ d("organization MCP member choices", () => {
       expect(await (await request("POST", "/mcp/resolve", resolveBody, { [MCP_RESOLVE_FEATURES_HEADER]: "future-v9" })).json()).toEqual({ servers: body.servers });
     });
 
+    it("delivers a required server over a member's own same-name server to a Local client without both run", async () => {
+      const id = await shared(), copy = randomUUID();
+      await store.put(org, member, copy, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: { ...tools, enabled: false } });
+      const delivered = async () => (await (await routes(member)("POST", "/mcp/resolve", resolveBody)).json()).servers.map((server: { id: string }) => server.id);
+      // A switched-off copy holds the name until the server is required.
+      expect(await delivered()).toEqual([]);
+      expect((await routes(admin)("PUT", `/${id}/mcp/required`, { required: true })).status).toBe(200);
+      expect(await delivered()).toEqual([id]);
+      // A switched-on copy gives way too, and takes the name back once the server is no longer required.
+      await store.put(org, member, copy, { kind: "mcp", owner: "user", repository: null, expectedRevision: 1, config: tools });
+      expect(await delivered()).toEqual([id]);
+      expect((await routes(admin)("PUT", `/${id}/mcp/required`, { required: false })).status).toBe(200);
+      expect(await delivered()).toEqual([copy]);
+    });
+
     it("saves each choice through its route and lists it", async () => {
       const id = await shared(service), request = routes(admin);
       await signedIn(admin, id);
@@ -377,10 +392,155 @@ d("organization MCP member choices", () => {
       expect(await (await request("PUT", `/${id}/mcp/use`, { use: false })).json()).toMatchObject({ use: false });
       expect(await (await request("PUT", `/${id}/mcp/used-in`, { repository: "org/b", used: false })).json()).toMatchObject({ usedIn: { excluded: ["org/b"] } });
       expect(await (await request("PUT", `/${id}/mcp/account-repositories`, { repository: "org/a", accountId: account })).json())
-        .toEqual({ use: false, usedIn: { excluded: ["org/b"] }, accountRepositories: [{ repository: "org/a", accountId: account }] });
+        .toEqual({ use: false, required: false, usedIn: { excluded: ["org/b"] }, accountRepositories: [{ repository: "org/a", accountId: account }] });
       expect((await request("PUT", `/${id}/mcp/used-in?githubPlacement=elsewhere`, { repository: "org/b", used: true })).status).toBe(422);
       const [extension] = (await (await request("GET", "")).json()).extensions;
       expect(extension).toMatchObject({ id, use: false, usedIn: { excluded: ["org/b"] }, accountRepositories: [{ repository: "org/a", accountId: account }] });
+    });
+  });
+
+  describe("required servers (D81)", () => {
+    it("keeps a required server on for every member, admins included, and refuses turning it off", async () => {
+      const id = await shared();
+      expect(await store.setRequired(org, admin, id, { required: true })).toEqual({ use: true, required: true, usedIn: { excluded: [] }, accountRepositories: [] });
+      for (const user of [member, admin])
+        await expect(store.setUse(org, user, id, { use: false })).rejects.toMatchObject({ status: 409, code: "mcp_server_required" });
+      expect((await store.setUse(org, member, id, { use: true })).use).toBe(true);
+      expect(await ids(member, "org/a")).toEqual([id]);
+      const response = await routes(member)("PUT", `/${id}/mcp/use`, { use: false });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: { code: "mcp_server_required" } });
+      expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_member_off")).rows[0].n).toBe(0);
+    });
+
+    it("ignores members' existing turn-offs while required, and restores them when it is not", async () => {
+      const id = await shared();
+      await store.setUse(org, member, id, { use: false });
+      expect(await ids(member, "org/a")).toEqual([]);
+      expect((await (await routes(admin)("PUT", `/${id}/mcp/required`, { required: true })).json())).toMatchObject({ required: true });
+      expect(await ids(member, "org/a")).toEqual([id]);
+      expect(await ids(member, "org/a", { repositoryId: "42" })).toEqual([id]);
+      expect(await listed(member, id)).toMatchObject({ use: true, required: true });
+      expect((await store.resolution(org, member, "org/a")).omitted).toEqual([]);
+      // The turn-off is kept, not deleted.
+      expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_member_off")).rows[0].n).toBe(1);
+      await store.setRequired(org, admin, id, { required: false });
+      expect(await ids(member, "org/a")).toEqual([]);
+      expect(await listed(member, id)).toMatchObject({ use: false, required: false });
+      // A running turn that started while it was required keeps it (D71).
+      expect((await store.resolve(org, member, "org/a", undefined, undefined, { startedWith: new Set([id]) })).map(server => server.id)).toEqual([id]);
+      expect(await ids(other, "org/a")).toEqual([id]);
+    });
+
+    it("still applies Used in to a required server", async () => {
+      const id = await shared();
+      await store.setRequired(org, admin, id, { required: true });
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+      expect(await ids(member, "org/a")).toEqual([]);
+      expect(await ids(member, "org/b")).toEqual([id]);
+    });
+
+    it("ignores a member's switched-off own copy of a required server when both run", async () => {
+      store.bothRun = true;
+      const id = await shared(), copy = randomUUID();
+      await store.put(org, member, copy, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: { ...tools, enabled: false } });
+      const running = async () => (await store.resolve(org, member, "org/a", undefined, undefined, { bothRun: true })).map(server => server.id);
+      expect(await running()).toEqual([]);
+      await store.setRequired(org, admin, id, { required: true });
+      expect(await running()).toEqual([id]);
+    });
+
+    it("takes its name from the member's own server of the same name without both run, switched off or not", async () => {
+      const id = await shared(), copy = randomUUID();
+      await store.put(org, member, copy, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: { ...tools, enabled: false } });
+      // Before it is required, the member's switched-off copy holds the name, so neither runs.
+      expect(await ids(member, "org/a")).toEqual([]);
+      await store.setRequired(org, admin, id, { required: true });
+      expect(await ids(member, "org/a")).toEqual([id]);
+      // A switched-on copy gives way too; another member sees only the organization's.
+      await store.put(org, member, copy, { kind: "mcp", owner: "user", repository: null, expectedRevision: 1, config: tools });
+      expect(await ids(member, "org/a")).toEqual([id]);
+      expect(await ids(other, "org/a")).toEqual([id]);
+      // Where Used in leaves the required server out, the member's own copy runs.
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+      expect(await ids(member, "org/a")).toEqual([copy]);
+      expect(await ids(member, "org/b")).toEqual([id]);
+      // No longer required: the member's own copy takes the name again.
+      await store.setRequired(org, admin, id, { required: false });
+      expect(await ids(member, "org/b")).toEqual([copy]);
+    });
+
+    it("lets only an organization admin require a shared server", async () => {
+      const id = await shared(), mine = randomUUID();
+      await expect(store.setRequired(org, member, id, { required: true })).rejects.toMatchObject({ status: 403 });
+      await store.put(org, member, mine, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: tools });
+      await expect(store.setRequired(org, member, mine, { required: true })).rejects.toMatchObject({ status: 422, code: "mcp_required_unsupported" });
+      await expect(store.setRequired(org, admin, id, { required: "yes" })).rejects.toMatchObject({ status: 422, code: "invalid_mcp_request" });
+      await expect(store.setRequired(org, randomUUID(), id, { required: true })).rejects.toMatchObject({ status: 404 });
+      // Repeating it is harmless; deleting the server removes it.
+      await store.setRequired(org, admin, id, { required: true });
+      await store.setRequired(org, admin, id, { required: true });
+      await store.remove(org, admin, id, 1);
+      expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_required")).rows[0].n).toBe(0);
+      expect(await withUserTx(pool, admin, tx => tx.query("SELECT * FROM organization_mcp_required"))).toMatchObject({ rowCount: 0 });
+    });
+  });
+
+  describe("older one-per-person cloud workspaces (D87)", () => {
+    /** A creator-mode (legacy) and a shared (active) workspace per member. */
+    async function workspaces() {
+      const rows: Record<string, string> = {};
+      for (const [user, label] of [[member, "member"], [other, "other"]] as const)
+        for (const mode of ["legacy", "active"] as const) {
+          const id = randomUUID();
+          await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state,execution_mode)
+            VALUES($1,$2,$3,'Fixture','org/a',$4,'main','running',$5)`, [id, org, user, `work-${label}-${mode}`, mode]);
+          rows[`${label}-${mode}`] = id;
+        }
+      const revisions = async () => Object.fromEntries((await pool.query<{ id: string; login_revision: string }>(
+        "SELECT id,login_revision::text FROM cloud_v2_workspaces")).rows.map(row => [Object.keys(rows).find(key => rows[key] === row.id)!, Number(row.login_revision)]));
+      return revisions;
+    }
+
+    it("publishes another configuration to the chooser's older workspaces when their servers change, and to no shared one", async () => {
+      const id = await shared(), revisions = await workspaces();
+      const listener = await pool.connect(), notices: string[] = [];
+      try {
+        listener.on("notification", message => notices.push(message.payload ?? ""));
+        await listener.query("LISTEN zeros_cloud_v2_logins");
+        await store.setUse(org, member, id, { use: false });
+        // Repeating a choice changes nothing, so publishes nothing.
+        await store.setUse(org, member, id, { use: false });
+        expect(await revisions()).toEqual({ "member-legacy": 1, "member-active": 0, "other-legacy": 0, "other-active": 0 });
+        await store.setRequired(org, admin, id, { required: true });
+        expect(await revisions()).toEqual({ "member-legacy": 2, "member-active": 0, "other-legacy": 1, "other-active": 0 });
+        await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+        expect(await revisions()).toEqual({ "member-legacy": 3, "member-active": 0, "other-legacy": 2, "other-active": 0 });
+        // A repeated choice (a retry) publishes nothing: not Used in, required, or included where it already is.
+        await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+        await store.setRequired(org, admin, id, { required: true });
+        await store.setUsedIn(org, admin, id, { repository: "org/b", used: true });
+        expect(await revisions()).toEqual({ "member-legacy": 3, "member-active": 0, "other-legacy": 2, "other-active": 0 });
+        await store.setUsedIn(org, admin, id, { repository: "org/a", used: true });
+        await store.setRequired(org, admin, id, { required: false });
+        expect(await revisions()).toEqual({ "member-legacy": 5, "member-active": 0, "other-legacy": 4, "other-active": 0 });
+        await listener.query("SELECT 1");
+        expect(notices.map(notice => JSON.parse(notice))).toEqual([{ organizationId: org, ownerUserId: member },
+          ...Array.from({ length: 4 }, () => ({ organizationId: org, ownerUserId: null }))]);
+      } finally { listener.release(); }
+    });
+
+    it("signs a creator-mode worker in to a server it keeps for a running turn after its creator turned it off or it left Used in", async () => {
+      const id = await shared(service), kept = { startedWith: new Set([id]) };
+      await signedIn(member, id);
+      await store.setUse(org, member, id, { use: false });
+      await expect(oauth.authorizationForRepository(org, member, "org/a", id)).rejects.toMatchObject({ code: "not_found" });
+      expect((await oauth.authorizationForRepository(org, member, "org/a", id, false, undefined, kept)).headers.Authorization).toBe("Bearer fixture-access");
+      await store.setUsedIn(org, admin, id, { repository: "org/a", used: false });
+      expect((await oauth.authorizationForRepository(org, member, "org/a", id, false, undefined, kept)).headers.Authorization).toBe("Bearer fixture-access");
+      // Admin off still refuses it.
+      await store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: 1, config: { ...service, enabled: false } });
+      await expect(oauth.authorizationForRepository(org, member, "org/a", id, false, undefined, kept)).rejects.toMatchObject({ code: "not_found" });
     });
   });
 });

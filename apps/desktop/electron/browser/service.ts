@@ -10,6 +10,11 @@ import {
 } from "electron";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { browserError, browserErrorMessage } from "./errors";
+import {
+  CapturePageTimeoutError,
+  CapturePageUnavailableError,
+  capturePageWithin,
+} from "../capture-page-timeout";
 import { realpath, unlink } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
 import {
@@ -3460,7 +3465,18 @@ async function screenshotResult(
       }
     }
     await waitForPageFrame(lease.view.webContents);
-    const image = await lease.view.webContents.capturePage();
+    const contents = lease.view.webContents;
+    const image = await capturePageWithin(contents, () => contents.capturePage()).catch(
+      (error: unknown) => {
+        if (
+          error instanceof CapturePageTimeoutError ||
+          error instanceof CapturePageUnavailableError
+        ) {
+          throw browserError("The page did not finish the screenshot. Try again.");
+        }
+        throw error;
+      },
+    );
     if (interrupted())
       throw browserError("Browser work was stopped by the user.");
     const jpeg = image.toJPEG(85);

@@ -474,6 +474,9 @@ export function ReviewView({
   }, [active, provider, workspaceId, prNumber, baseBranch, filesKey, diffGeneration, filesReloadNonce, snap.pr?.headSha, snap.pr?.baseSha, reviewHeadSha, reviewBaseSha]);
 
   const pr = snap.pr;
+  // A copy saved by an earlier launch, not yet confirmed by GitHub: it reads,
+  // but its merge verdict and writes wait for the fresh read.
+  const savedCopy = snap.restoredAt > 0;
   // The sign-in gate is the review's failure even when the published diff
   // was refused first: both are the same connection, named in the banner.
   const signedOut = snap.authed === false;
@@ -568,8 +571,10 @@ export function ReviewView({
     return { view: stable ?? derived, coldChecking: stable === null, mergeabilityChecking };
   }, [statusStabilityKey, snap.pr, branch, snap.checks, snap.timeline]);
   const statusView = statusResolution.view;
-  const statusUnavailable = reviewStatusUnavailable(snap);
-  const statusLoading = reviewStatusPending(snap) || (statusResolution.coldChecking && !statusUnavailable);
+  const statusUnavailable = savedCopy ? !!snap.error : reviewStatusUnavailable(snap);
+  const statusLoading = savedCopy
+    ? !snap.error
+    : reviewStatusPending(snap) || (statusResolution.coldChecking && !statusUnavailable);
   // Comments: the PR conversation, GitHub line comments, workspace comments
   // and code-scanning findings (the GitHub review source joins the last).
   const codeReview = useCodeReview({
@@ -621,7 +626,7 @@ export function ReviewView({
 
   const runMerge = useCallback(
     async (method: ReviewMergeMethod) => {
-      if (agentWorking || statusResolution.mergeabilityChecking) return;
+      if (agentWorking || statusResolution.mergeabilityChecking || savedCopy) return;
       const owner = claimWorkspaceGitAction(workspaceId, { kind: "merge", behavior: "merge" });
       if (!owner) return;
       clearReviewPrStatusView(statusStabilityKey);
@@ -639,7 +644,7 @@ export function ReviewView({
         releaseWorkspaceGitAction(owner);
       }
     },
-    [agentWorking, merge, prNumber, repoSlug, statusResolution.mergeabilityChecking, statusStabilityKey, workspaceId],
+    [agentWorking, merge, prNumber, repoSlug, savedCopy, statusResolution.mergeabilityChecking, statusStabilityKey, workspaceId],
   );
 
   const runRerunFailed = useCallback(async () => {
@@ -654,6 +659,7 @@ export function ReviewView({
   }, [rerunFailedChecks]);
 
   const runMarkReady = useCallback(async () => {
+    if (savedCopy) return;
     const owner = claimWorkspaceGitAction(workspaceId, { kind: "ready-for-review", behavior: "ready" });
     if (!owner) return;
     clearReviewPrStatusView(statusStabilityKey);
@@ -669,7 +675,7 @@ export function ReviewView({
       setBusy(false);
       releaseWorkspaceGitAction(owner);
     }
-  }, [markReady, prNumber, repoSlug, statusStabilityKey, workspaceId]);
+  }, [markReady, prNumber, repoSlug, savedCopy, statusStabilityKey, workspaceId]);
 
   // ── top-level gates ──
   if (signedOut) return <WorkbenchEmptyState type="review" />;
@@ -722,6 +728,7 @@ export function ReviewView({
           hostLabel={provider.hostLabel}
           prUrl={prUrl}
           changes={changeCounts}
+          savedAt={savedCopy && snap.error ? snap.restoredAt : null}
           onRefresh={() => void refresh()}
         />
         <ReviewSubnav
@@ -743,6 +750,7 @@ export function ReviewView({
                 view={statusView}
                 loading={statusLoading}
                 unavailable={statusUnavailable}
+                confirmed={!savedCopy}
                 mergeabilityChecking={statusResolution.mergeabilityChecking}
                 provider={provider}
                 pr={pr}
@@ -808,7 +816,7 @@ export function ReviewView({
         )}
         {sub === "description" && (
           <div className={SUBTAB_FRAME}>
-            <DescriptionSection key={pr.number} pr={pr} hostLabel={provider.hostLabel} onSave={updateBody} />
+            <DescriptionSection key={pr.number} pr={pr} hostLabel={provider.hostLabel} onSave={savedCopy ? null : updateBody} />
           </div>
         )}
         {sub === "commits" && (
@@ -835,7 +843,7 @@ export function ReviewView({
               branch={branch || pr.headBranch}
               onAddToChat={addToChat}
               onRetry={() => void refresh()}
-              onRerunFailed={rerunFailedChecks ? runRerunFailed : undefined}
+              onRerunFailed={rerunFailedChecks && !savedCopy ? runRerunFailed : undefined}
             />
           </div>
         )}

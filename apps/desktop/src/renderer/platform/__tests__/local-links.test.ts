@@ -37,6 +37,20 @@ describe("Local link native boundary", () => {
     expect(state.listen).not.toHaveBeenCalled();
   });
 
+  it("delivers a channel's Create link and drops a foreign one", async () => {
+    state.native = false;
+    state.invoke.mockResolvedValue({ channel: "dev" });
+    const { onLocalNavigation, openLocalLink } = await import("../local-links");
+    const handler = vi.fn();
+    const off = await onLocalNavigation(handler);
+    openLocalLink("zeros-alpha://create?repo=acme/web");
+    openLocalLink("zeros-dev://create?repo=acme/web&branch=x");
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledExactlyOnceWith({
+      scheme: "zeros-dev", kind: "create", repository: "acme/web", branch: "x",
+    }));
+    off();
+  });
+
   it("does not overwrite an inline click with an older pending native intent", async () => {
     state.listen.mockResolvedValue(vi.fn());
     let finish!: (value: unknown) => void;

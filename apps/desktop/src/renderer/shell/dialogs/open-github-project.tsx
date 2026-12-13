@@ -230,12 +230,8 @@ function ScopedOpenGithubProjectDialog({
         className="max-w-[520px]"
         onPointerEnter={() => { computer.warm(); availability.warm(); }}
         onFocus={() => { computer.warm(); availability.warm(); }}
-        onKeyDown={(e) => {
-          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canSubmit) {
-            e.preventDefault();
-            void handleClone();
-          }
-        }}
+        onSubmitShortcut={() => void handleClone()}
+        submitDisabled={!canSubmit}
       >
         <DialogHeader>
           <DialogTitle className="inline-flex items-center gap-2">

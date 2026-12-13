@@ -62,13 +62,13 @@ describe("app shell navigation", () => {
     expect(SHELL).not.toContain("<HomeSidebar");
   });
 
-  it("puts the window controls in a 38px title bar clear of the macOS traffic lights", () => {
+  it("puts the window controls in a 38pt title bar clear of the macOS traffic lights", () => {
     const electronMain = source("apps/desktop/electron/main.ts");
     expect(electronMain).toContain('titleBarStyle: "hiddenInset"');
     // y 12 centres the lights on the title bar's 19px midline.
     expect(electronMain).toContain("trafficLightPosition: { x: 19, y: 12 }");
     expect(FRAME).toMatch(
-      /data-tauri-drag-region\s*data-title-bar=""\s*className="flex h-\[38px\] shrink-0/,
+      /data-tauri-drag-region\s*data-title-bar=""\s*className="flex h-\[var\(--title-bar-height,38px\)\] shrink-0/,
     );
     expect(SIDEBAR).toMatch(
       /<div className=\{TRAFFIC_LIGHT_RESERVE_CLS\} aria-hidden="true" \/>\s*<SidebarToggleButton collapsed=\{collapsed\} \/>/,
@@ -144,7 +144,7 @@ describe("app shell navigation", () => {
     expect(buttons).toContain('label="Go back"');
     expect(buttons).toContain('label="Go forward"');
     expect(classConstant(buttons, "HISTORY_BUTTON_CLS")).toMatch(
-      /^h-7 w-7 shrink-0 rounded-md text-fg2 hover:bg-bg1-raised-hover hover:text-fg1 /,
+      /^shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1 /,
     );
     // A disabled button drops pointer events, which would hand a quick second
     // click to the title band's double-click zoom.

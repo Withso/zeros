@@ -138,6 +138,18 @@ describe("PtyService", () => {
     expect(spawnedCwd).toBe(process.cwd());
   });
 
+  it("tells the spawner which one-shots are repository scripts", () => {
+    const fake = makeFake();
+    const requests: PtySpawnRequest[] = [];
+    const svc = new PtyService(process.cwd(), (req: PtySpawnRequest) => {
+      requests.push(req);
+      return fake.handle;
+    });
+    svc.create({ sessionId: "script", command: "pnpm dev", repositoryScript: true });
+    svc.create({ sessionId: "login", command: "claude auth login" });
+    expect(requests.map((req) => req.repositoryScript)).toEqual([true, false]);
+  });
+
   it("routes exit and drops the session", () => {
     const fake = makeFake();
     const svc = new PtyService(process.cwd(), () => fake.handle);

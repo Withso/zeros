@@ -1,5 +1,6 @@
 // Ported pure parsers from apps/desktop/src/engine/git/{diff,porcelain}.ts.
 // Source snapshot: be2801b9. No Local engine runtime imports.
+import { isContextFolderPath } from "@zeros/protocol/attachment-policy";
 
 export interface Hunk {
   filePath: string; oldFilePath?: string; oldStart: number; oldLines: number;
@@ -13,14 +14,15 @@ export interface DiffFileSummary extends FileChange { additions: number; deletio
 
 const statusLetter = (letter: string): FileChange["status"] => ({ A: "added", C: "added", D: "deleted", R: "renamed", U: "conflicted" } as const)[letter as "A"] ?? "modified";
 
-export function bucketPorcelain(raw: string) {
+/** Untracked .context files stay out unless `keepContext` (a discard must still see them). */
+export function bucketPorcelain(raw: string, { keepContext = false } = {}) {
   const result = { staged: [] as FileChange[], unstaged: [] as FileChange[], untracked: [] as string[], conflicted: [] as FileChange[] };
   for (const entry of parsePorcelainZ(raw)) {
     const file = { path: entry.path, ...(entry.oldPath ? { oldPath: entry.oldPath } : {}) };
     if (isConflictEntry(entry)) result.conflicted.push({ ...file, status: "conflicted" });
     else if (entry.x === "?" && entry.y === "?") {
       // Git uses a slash-suffixed placeholder for nested repositories even with -uall.
-      if (!entry.path.endsWith("/")) result.untracked.push(entry.path);
+      if (!entry.path.endsWith("/") && (keepContext || !isContextFolderPath(entry.path))) result.untracked.push(entry.path);
     } else {
       if (entry.x !== " " && entry.x !== "!") result.staged.push({ ...file, status: statusLetter(entry.x) });
       if (entry.y !== " " && entry.y !== "!") result.unstaged.push({ ...file, status: statusLetter(entry.y) });

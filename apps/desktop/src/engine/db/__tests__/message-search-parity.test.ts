@@ -43,6 +43,15 @@ it.each(["relay", "relay-core", "core relay", "cafe", "ciphertext", '"ciphertext
   },
 );
 
+it("limits Local search to an explicit chat set, and an empty set to nothing", () => {
+  const root = mkdtempSync(join(tmpdir(), "zeros-search-scope-")); roots.push(root);
+  setZerosDbPathForTesting(join(root, "db.sqlite"));
+  for (const chat of ["a", "b", "c"]) upsertChatMessagesBulk(chat, [{ msgId: `${chat}1`, kind: "text", payload: '{"text":"retry limit"}', createdAt: 1 }]);
+  expect(searchMessages("retry", 50, { chatIds: ["a", "c"] }).map(hit => hit.chatId).sort()).toEqual(["a", "c"]);
+  expect(searchMessages("retry", 50, { chatIds: [] })).toEqual([]);
+  expect(searchMessages("retry").map(hit => hit.chatId).sort()).toEqual(["a", "b", "c"]);
+});
+
 it("keeps Local streaming-search flush behavior after extracting text and query helpers", () => {
   const root = mkdtempSync(join(tmpdir(), "zeros-search-stream-")); roots.push(root);
   setZerosDbPathForTesting(join(root, "db.sqlite"));

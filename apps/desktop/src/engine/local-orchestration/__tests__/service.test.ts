@@ -13,6 +13,7 @@ import { closeZerosDb, setZerosDbPathForTesting } from "../../db/index";
 import type { ChatRow } from "../../db/chats";
 import type { EngineProject } from "../../db/projects";
 import { localFollowersOf, localRootOf } from "../../db/local-orchestration";
+import { upsertChatMessagesBulk } from "../../db/messages";
 import type { Workspace } from "../../git/types";
 import { LocalOrchestrationService } from "../service";
 import type {
@@ -190,6 +191,24 @@ class FakePorts implements LocalOrchestrationPorts {
   removeChat = async (chatId: string) => {
     this.removed.push(chatId);
     this.chats.delete(chatId);
+  };
+  workspaceOps: Array<[string, string, string?]> = [];
+  private patchWorkspace(id: string, patch: Partial<Workspace>) {
+    this.managed = this.managed.map((w) => (w.id === id ? { ...w, ...patch } : w));
+  }
+  renameWorkspace = async (id: string, title: string) => {
+    this.workspaceOps.push(["rename", id, title]);
+    this.patchWorkspace(id, { title });
+    return { title };
+  };
+  setWorkspaceStatus = async (id: string, status: string) => {
+    this.workspaceOps.push(["status", id, status]);
+    this.patchWorkspace(id, { status: status as Workspace["status"] });
+  };
+  archiveWorkspace = async (id: string) => {
+    this.workspaceOps.push(["archive", id]);
+    this.patchWorkspace(id, { archivedAt: 5 });
+    return { archivedAt: 5 };
   };
 }
 
@@ -928,6 +947,112 @@ describe("Local CLI workspaces", () => {
     expect(ports.started.at(-1)).toMatchObject({ chatId: result.chat.chatId, agentId: "codex" });
     expect(ports.started.at(-1)!.text).toMatch(/\n\nFix the parser$/);
     expect(ports.chats.get(result.chat.chatId)).toMatchObject({ agentId: "codex", lastModeId: "auto-edit" });
+  });
+});
+
+describe("Local CLI chat search", () => {
+  let at = 1;
+  const say = (chatId: string, role: "user" | "agent", text: string) => {
+    const msgId = `${chatId}-m${at}`;
+    upsertChatMessagesBulk(chatId, [{ msgId, kind: "text", payload: JSON.stringify({ id: msgId, kind: "text", role, text, createdAt: at }), createdAt: at++ }]);
+    return msgId;
+  };
+  type Results = { results: Array<{ chatId: string; link: string; messageId: string; role: string; snippet: string; untrusted: boolean; visibleAs: string; workspaceId: string | null }> };
+
+  it("finds only chats the caller can see, one row per chat with a snippet", async () => {
+    say("p", "user", "Raise the retry limit to five");
+    const sibling = say("s", "agent", "I set the retry limit in config/retry.ts and added a test.");
+    say("s", "user", "Thanks, the retry limit looks right");
+    say("x", "agent", "Retry limit lives in another workspace");
+    say("o", "agent", "Organization retry limit");
+    say("r", "agent", "Main checkout retry limit");
+    const { results } = ok<Results>(await call(parent, "chat.search", { query: "retry limit" }));
+    expect(results.map((r) => r.chatId).sort()).toEqual(["p", "s"]);
+    const hit = results.find((r) => r.chatId === "s")!;
+    expect(hit).toMatchObject({ link: "zeros-dev://chat/s", untrusted: true, visibleAs: "workspace", workspaceId: "ws_a" });
+    expect([sibling, `s-m${at - 4}`]).toContain(hit.messageId);
+    expect(hit.snippet).toMatch(/retry limit/i);
+    expect(results.find((r) => r.chatId === "p")).toMatchObject({ untrusted: false, role: "user" });
+
+    // A pasted link shares that chat, and only then does it appear.
+    service.onUserMessagePersisted({ chatId: "p", messageId: "m-share", text: "See zeros-dev://chat/x", human: true });
+    const shared = ok<Results>(await call(parent, "chat.search", { query: "retry limit" }));
+    expect(shared.results.map((r) => r.chatId).sort()).toEqual(["p", "s", "x"]);
+  });
+
+  it("filters by workspace, bounds the result count and skips terminals and others' closed tabs", async () => {
+    say("p", "user", "parser bug");
+    say("s", "agent", "parser bug fixed");
+    ports.upsertChat(chat("term", WS_A, { kind: "terminal" }));
+    say("term", "agent", "parser bug in the terminal");
+    ports.upsertChat(chat("closed", WS_A, { archived: true }));
+    say("closed", "agent", "parser bug from a closed tab");
+    const all = ok<Results>(await call(parent, "chat.search", { query: "parser", workspace: "current" }));
+    expect(all.results.map((r) => r.chatId).sort()).toEqual(["p", "s"]);
+    expect(ok<Results>(await call(parent, "chat.search", { query: "parser", limit: 1 })).results).toHaveLength(1);
+    expect(code(await call(parent, "chat.search", { query: "parser", workspace: "ws_b" }))).toBe("NOT_FOUND");
+    expect(ok<Results>(await call(parent, "chat.search", { query: "nothing-matches-this" })).results).toEqual([]);
+    expect(code(await call(parent, "chat.search", { query: "   " }))).toBe("USAGE");
+  });
+
+  it("is a read: Plan callers and finished turns may search", async () => {
+    say("s", "agent", "plan notes");
+    ports.setLive("p", null);
+    ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "plan", permissionMode: "plan" });
+    expect(ok<Results>(await call(parent, "chat.search", { query: "plan" })).results.map((r) => r.chatId)).toEqual(["s"]);
+  });
+});
+
+describe("Local CLI workspace rename, status and archive", () => {
+  type Summary = { workspace: { workspaceId: string; name: string; branch: string; status: string | null; state: string } };
+
+  it("renames a visible workspace and keeps its branch", async () => {
+    const result = ok<Summary>(await call(parent, "workspace.rename", { workspace: "current", name: "  parser-fix " }));
+    expect(result.workspace).toMatchObject({ workspaceId: "ws_a", name: "parser-fix", branch: "zeros/ws_a" });
+    expect(ports.workspaceOps).toEqual([["rename", "ws_a", "parser-fix"]]);
+    expect(code(await call(parent, "workspace.rename", { workspace: "current", name: "bad\u0007name" }))).toBe("USAGE");
+  });
+
+  it("sets the sidebar status of a visible workspace", async () => {
+    expect(ok<Summary>(await call(parent, "workspace.status", { workspace: "current" })).workspace.status).toBe("in-progress");
+    const result = ok<Summary>(await call(parent, "workspace.set-status", { workspace: "current", status: "in-review" }));
+    expect(result.workspace.status).toBe("in-review");
+    expect(ports.workspaceOps).toEqual([["status", "ws_a", "in-review"]]);
+    expect(code(await call(parent, "workspace.set-status", { workspace: "current", status: "merged" }))).toBe("USAGE");
+  });
+
+  it("refuses workspaces the caller cannot see and repository folders", async () => {
+    expect(code(await call(parent, "workspace.rename", { workspace: "ws_b", name: "x" }))).toBe("NOT_FOUND");
+    expect(code(await call(parent, "workspace.set-status", { workspace: "ws_org", status: "done" }))).toBe("NOT_FOUND");
+    expect(code(await call(parent, "workspace.archive", { workspace: "ws_b" }))).toBe("NOT_FOUND");
+    service.onUserMessagePersisted({ chatId: "p", messageId: "m-folder", text: "zeros-dev://workspace/folder:proj_app", human: true });
+    expect(code(await call(parent, "workspace.rename", { workspace: "folder:proj_app", name: "x" }))).toBe("USAGE");
+    expect(ports.workspaceOps).toEqual([]);
+  });
+
+  it("changes workspaces only from a running turn outside Plan", async () => {
+    ports.setLive("p", null);
+    expect(code(await call(parent, "workspace.rename", { workspace: "current", name: "x" }))).toBe("NO_CAPABILITY");
+    ports.setLive("p", "turn-p");
+    ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "plan", permissionMode: "plan" });
+    expect(code(await call(parent, "workspace.set-status", { workspace: "current", status: "done" }))).toBe("MODE_FORBIDS");
+    expect(code(await call(parent, "workspace.archive", { workspace: "ws_b" }))).toBe("MODE_FORBIDS");
+    expect(ports.workspaceOps).toEqual([]);
+  });
+
+  it("archives another idle workspace, never the caller's own or one still working", async () => {
+    service.onUserMessagePersisted({ chatId: "p", messageId: "m-ws", text: "zeros-dev://workspace/ws_b", human: true });
+    expect(code(await call(parent, "workspace.archive", { workspace: "current" }))).toBe("USAGE");
+    ports.setLive("x", "turn-x");
+    const busy = await call(parent, "workspace.archive", { workspace: "ws_b" });
+    expect(code(busy)).toBe("BUSY");
+    expect(busy.ok ? null : busy.error.details).toEqual({ chats: ["zeros-dev://chat/x"] });
+    ports.setLive("x", null);
+    const result = ok<Summary>(await call(parent, "workspace.archive", { workspace: "ws_b" }));
+    expect(result.workspace).toMatchObject({ workspaceId: "ws_b", state: "archived" });
+    expect(ports.workspaceOps).toEqual([["archive", "ws_b"]]);
+    expect(code(await call(parent, "workspace.archive", { workspace: "ws_b" }))).toBe("STALE");
+    expect(code(await call(parent, "workspace.set-status", { workspace: "ws_b", status: "done" }))).toBe("STALE");
   });
 });
 

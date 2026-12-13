@@ -3267,6 +3267,7 @@ async function archiveWorkspaceInner(
       {
         ...(archivedHead ? { parent: archivedHead } : {}),
         forceAddPaths: archiveIncludePaths,
+        keepContext: true,
         onTiming: recordSnapshotTiming,
         excludePaths: [
           path.relative(
@@ -3437,6 +3438,7 @@ async function archiveWorkspaceInner(
       {
         ...(finalHead ? { parent: finalHead } : {}),
         forceAddPaths: archiveIncludePaths,
+        keepContext: true,
         onTiming: recordSnapshotTiming,
         excludePaths: [
           path.relative(

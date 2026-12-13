@@ -89,7 +89,7 @@ import {
   useOpenLinkedFileInWorkbench,
   type OpenFileOpts,
 } from "../use-open-file";
-import type { ViewerMode } from "../tab-model";
+import type { FileReveal, ViewerMode } from "../tab-model";
 import {
   WORKBENCH_TITLE_CHIP_CLS,
   WORKBENCH_TITLE_ACTION_CLS,
@@ -102,6 +102,7 @@ import {
   setFileViewed,
   useViewedVersion,
 } from "./use-viewed-files";
+import { useViewedHotkey, VIEWED_SHORTCUT } from "./use-viewed-hotkey";
 import { DiscardDialog, discardPath } from "./discard-file";
 import { resolveMissingFileDisposition } from "./file-lifecycle";
 import { changeAdvanceIntent } from "./changes-open-intent";
@@ -184,6 +185,8 @@ interface FileViewerProps {
   /** The Diff view switch was used; the owning tab drops `diffView` so the
    *  shared preference decides again. */
   onDiffViewChange?: () => void;
+  /** A cited line for this path; the source editor scrolls to it once. */
+  fileReveal?: FileReveal;
   /** Persist an explicit mode choice on the owning workspace tab. */
   onViewerModeChange?: (mode: ViewerMode) => void;
   /** Hide the Diff/Preview/Edit choice while retaining the selected surface.
@@ -298,6 +301,7 @@ export function FileViewer({
   viewerMode,
   diffView: diffViewIntent = false,
   onDiffViewChange,
+  fileReveal,
   onViewerModeChange,
   showModeToggle = true,
   refreshKey,
@@ -657,6 +661,8 @@ export function FileViewer({
       if (onOpenPath) advance();
     }
   }, [workspaceId, path, advance, onOpenPath]);
+  const viewedShown = !!hasDiff && (diffShown || !!editorDiffView);
+  useViewedHotkey(active && viewedShown, toggleViewed);
   const onDiscardConfirm = useCallback(() => {
     // A retained Changes viewer can switch paths while a dialog is open. The
     // dialog is rendered only for its captured path, and a late confirm can
@@ -787,13 +793,20 @@ export function FileViewer({
         {/* Viewed — only while a diff is on screen, the one place a file is
           reviewed. Dims its Changes-list row; the Changes host then moves on
           to the next change, a File tab stays on the file. */}
-        {hasDiff && (diffShown || editorDiffView) && (
-          <Checkbox
-            checked={viewed}
-            onChange={toggleViewed}
-            label="Viewed"
-            className="text-fg2 hover:text-fg1 h-7 shrink-0 items-center rounded-md px-1.5 [&>span[aria-hidden]]:mt-0"
-          />
+        {viewedShown && (
+          <Tooltip
+            label={viewed ? "Mark unviewed" : "Mark viewed"}
+            shortcut={VIEWED_SHORTCUT}
+          >
+            <span className="flex shrink-0">
+              <Checkbox
+                checked={viewed}
+                onChange={toggleViewed}
+                label="Viewed"
+                className="text-fg2 hover:text-fg1 h-7 shrink-0 items-center rounded-md px-1.5 [&>span[aria-hidden]]:mt-0"
+              />
+            </span>
+          </Tooltip>
         )}
         {/* Discard — ONLY when opened from the All-changes filter on a file
           with uncommitted work (discardable) and a writable target. */}
@@ -1024,6 +1037,7 @@ export function FileViewer({
                   onControlsChange={fileEditor ? onEditorControls : undefined}
                   review={review}
                   isGitConflict={isGitConflict}
+                  reveal={fileReveal?.path === path ? fileReveal : undefined}
                 />
               </div>
             )}

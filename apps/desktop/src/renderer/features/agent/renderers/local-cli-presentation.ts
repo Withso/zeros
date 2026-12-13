@@ -23,7 +23,11 @@ const LABELS: Record<LocalCommand, readonly [string, string]> = {
   "workspace.list": ["Workspaces listed", "Listing workspaces"],
   "workspace.status": ["Workspace status", "Checking workspace"],
   "workspace.create": ["Workspace created", "Creating workspace"],
+  "workspace.rename": ["Workspace renamed", "Renaming workspace"],
+  "workspace.set-status": ["Workspace status set", "Setting workspace status"],
+  "workspace.archive": ["Workspace archived", "Archiving workspace"],
   "chat.list": ["Chats listed", "Listing chats"],
+  "chat.search": ["Chats searched", "Searching chats"],
   "chat.create": ["Chat created", "Creating chat"],
   "chat.status": ["Chat status", "Checking chat"],
   "chat.wait": ["Waited for chat", "Waiting for chat"],
@@ -45,6 +49,7 @@ const VALUE_FLAGS = new Set([
   "repo",
   "base",
   "name",
+  "status",
   "workspace",
   "message",
   "message-file",
@@ -283,13 +288,25 @@ export function localCliPresentation(
     ].includes(command)
   )
     add(operands[0], "chat");
-  else if (command === "workspace.status") add(operands[0], "workspace");
+  else if (
+    [
+      "workspace.status",
+      "workspace.rename",
+      "workspace.set-status",
+      "workspace.archive",
+    ].includes(command)
+  )
+    add(operands[0], "workspace");
   else if (command === "link")
     add(
       operands[0],
       /^(?:ws_|folder:)/.test(operands[0] ?? "") ? "workspace" : "chat",
     );
-  if (command === "chat.list" || command === "chat.create")
+  if (
+    command === "chat.list" ||
+    command === "chat.search" ||
+    command === "chat.create"
+  )
     add(flags.get("workspace"), "workspace");
   if (command === "chat.create" || command === "workspace.create") {
     const result =

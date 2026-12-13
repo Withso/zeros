@@ -59,6 +59,11 @@ import {
   useViewedVersion,
 } from "./use-viewed-files";
 import {
+  changesFileOnScreen,
+  useViewedHotkey,
+  VIEWED_SHORTCUT,
+} from "./use-viewed-hotkey";
+import {
   changesDiffDataKey,
   changesDiffDataWeight,
   CHANGES_LOADING_CACHE_KEY,
@@ -206,6 +211,24 @@ function composedElements(root: ParentNode, selector: string): HTMLElement[] {
     }
   }
   return matches;
+}
+
+function toggleChangedFileViewed(workspaceId: string, file: ChangedFile): void {
+  setFileViewed(
+    workspaceId,
+    file.path,
+    !isFileViewed(workspaceId, file.path),
+    file.hash ?? hashString(file.patch),
+  );
+}
+
+function headerTopsByPath(scroller: HTMLElement): Map<string, number> {
+  const tops = new Map<string, number>();
+  for (const header of composedElements(scroller, '[data-testid="changes-diff-header"]')) {
+    const path = header.dataset.filePath;
+    if (path) tops.set(path, header.getBoundingClientRect().top);
+  }
+  return tops;
 }
 
 function conflictItemForPath(
@@ -594,6 +617,15 @@ export function ChangesDiffViewer({
     () => new Map(files.map((file) => [file.path, file])),
     [files],
   );
+  useViewedHotkey(active, () => {
+    const viewport = scroller?.getBoundingClientRect();
+    const path =
+      (scroller && viewport
+        ? changesFileOnScreen(shownPaths, headerTopsByPath(scroller), viewport)
+        : null) ?? selected;
+    const file = path ? byPath.get(path) : undefined;
+    if (file) toggleChangedFileViewed(workspaceId, file);
+  });
   const baseDiffOptions = useMemo(
     () =>
       changesDiffOptions<ChangesAnnotationPayload>({
@@ -820,7 +852,7 @@ export function ChangesDiffViewer({
         // A remounted summary row must reuse its resolved diff immediately;
         // rendering a loading placeholder changes the virtual scroll geometry.
         const key = !file.patch
-          ? changesDiffDataKey(queryForFile(file), file, refreshKey)
+          ? changesDiffDataKey(queryForFile(file), file, refreshKey, "patch")
           : undefined;
         const cached = key ? peekChangesDiffData(key) : undefined;
         const value = cached ?? current?.value;
@@ -1219,7 +1251,13 @@ export function ChangesDiffViewer({
         peekChangesDiffData(key) ??
         (await loadChangesDiffData(key, query, file, cwd));
       if (!value.loadedFiles) {
-        publish(file, key, value);
+        // A no-patch card keeps the hunks it drew; the failure is a notice.
+        const drawn = file.patch
+          ? undefined
+          : peekChangesDiffData(changesDiffDataKey(query, file, refreshKey, "patch"));
+        const notice = value.notice ?? value.message;
+        if (file.patch) publish(file, key, value);
+        else if (drawn) publish(file, key, notice ? { ...drawn, notice } : drawn);
         throw new Error(
           value.notice ??
             value.message ??
@@ -1588,7 +1626,10 @@ function ChangesDiffHeader({
     onStep: (direction: 1 | -1) => void;
   } | null;
 }) {
-  const key = changesDiffDataKey(query, file, refreshKey);
+  // A card without a list patch draws its own -U3 patch first; full context
+  // waits for hidden-line expansion or copy.
+  const depth = file.patch ? "full" : "patch";
+  const key = changesDiffDataKey(query, file, refreshKey, depth);
   const [failure, setFailure] = useState<{ key: string; error: string | null }>(
     { key, error: null },
   );
@@ -1641,7 +1682,7 @@ function ChangesDiffHeader({
     try {
       const value =
         cached ??
-        (await loadChangesDiffData(key, args.query, args.file, args.cwd));
+        (await loadChangesDiffData(key, args.query, args.file, args.cwd, depth));
       if (trackConflictRead) args.onConflictReadResolved(args.file.path);
       args.onData(args.file, key, value);
       setError(null);
@@ -1653,7 +1694,17 @@ function ChangesDiffHeader({
     } finally {
       setPendingKey((current) => (current === key ? null : current));
     }
-  }, [key, setError]);
+  }, [key, depth, setError]);
+  const loadCopyText = useCallback(async () => {
+    const value = await load();
+    if (value.copyText !== undefined || depth === "full") return value.copyText;
+    const args = latest.current;
+    const fullKey = changesDiffDataKey(args.query, args.file, refreshKey);
+    const full =
+      peekChangesDiffData(fullKey) ??
+      (await loadChangesDiffData(fullKey, args.query, args.file, args.cwd));
+    return full.copyText;
+  }, [load, depth, refreshKey]);
   useEffect(() => {
     if (!active || collapsed || file.binary || !hydrateOnMount) return;
     let cancelled = false;
@@ -1763,12 +1814,12 @@ function ChangesDiffHeader({
             const immediate = initial(file).copyText;
             void (
               immediate === undefined
-                ? load().then((value) => {
-                    if (value.copyText === undefined)
+                ? loadCopyText().then((copyText) => {
+                    if (copyText === undefined)
                       throw new Error(
                         "File content is unavailable for this change",
                       );
-                    return value.copyText;
+                    return copyText;
                   })
                 : Promise.resolve(immediate)
             )
@@ -1809,7 +1860,10 @@ function ChangesDiffHeader({
         </Badge>
       )}
       {/* The checkbox alone; its name stays Viewed for screen readers. */}
-      <Tooltip label={viewed ? "Mark unviewed" : "Mark viewed"}>
+      <Tooltip
+        label={viewed ? "Mark unviewed" : "Mark viewed"}
+        shortcut={VIEWED_SHORTCUT}
+      >
         <label
           className={cn(
             "flex size-7 shrink-0 cursor-pointer items-center justify-center",
@@ -1819,14 +1873,7 @@ function ChangesDiffHeader({
           <Checkbox
             checked={viewed}
             aria-label={`Viewed ${file.path}`}
-            onChange={() =>
-              setFileViewed(
-                workspaceId,
-                file.path,
-                !viewed,
-                file.hash ?? hashString(file.patch),
-              )
-            }
+            onChange={() => toggleChangedFileViewed(workspaceId, file)}
           />
         </label>
       </Tooltip>

@@ -21,7 +21,7 @@
 
 import { marked, Renderer, type Token, type TokensList } from "marked";
 import DOMPurify, { type Config } from "dompurify";
-import { fileRefPath } from "./markdown-file-path";
+import { fileRefLocation, fileRefPath, type FileRefLocation } from "./markdown-file-path";
 import { isLoopbackUrl } from "@/renderer/shell/workbench/tabs/localhost-url";
 import { parseLocalLink } from "@zeros/protocol/local-orchestration";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
@@ -29,7 +29,7 @@ import { fileMediaType } from "@zeros/protocol/file-media";
 
 // Re-exported so callers can keep importing it from the markdown barrel; the
 // detection itself lives in markdown-file-path.ts (pure → unit-testable).
-export { fileRefPath } from "./markdown-file-path";
+export { fileRefLocation, fileRefPath } from "./markdown-file-path";
 
 // Configure marked once. GFM (tables, strikethrough, task lists)
 // enabled because that's what most agent CLIs emit. `breaks: false` is
@@ -395,10 +395,11 @@ function linkifyFilePaths(html: string, fileLink?: FileLink): string {
       const href = /\shref="([^"]*)"/.exec(match[0])?.[1];
       const target = href === undefined ? null : decodeLinkText(href);
       const file = target === null ? null : fileLink ? fileLink(target) : fileRefPath(target, true, chatFileOptions);
-      if (file) replacement = fileChip(file, inner);
+      if (file && target !== null) replacement = fileChip(file, inner, fileRefLocation(target));
     } else if (!fileLink && tag === "code" && match[0] === "<code>" && !inner.includes("<")) {
-      const file = fileRefPath(decodeLinkText(inner), false, chatFileOptions);
-      if (file) replacement = fileChip(file, inner);
+      const text = decodeLinkText(inner);
+      const file = fileRefPath(text, false, chatFileOptions);
+      if (file) replacement = fileChip(file, inner, fileRefLocation(text));
     }
     chunks.push(html.slice(offset, match.index), replacement ?? html.slice(match.index, next));
     offset = next;
@@ -415,7 +416,10 @@ function decodeLinkText(value: string): string {
   return element.value;
 }
 
-function fileChip(path: string, inner: string): string {
+function fileChip(path: string, inner: string, location?: FileRefLocation): string {
   const escaped = path.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-  return `<code class="zeros-md-filepath" data-file-path="${escaped}" title="${escaped}" role="link" tabindex="0">${inner.replace(/^<code>([\s\S]*)<\/code>$/, "$1")}</code>`;
+  const at = location
+    ? ` data-file-line="${location.line}"${location.column ? ` data-file-column="${location.column}"` : ""}`
+    : "";
+  return `<code class="zeros-md-filepath" data-file-path="${escaped}"${at} title="${escaped}" role="link" tabindex="0">${inner.replace(/^<code>([\s\S]*)<\/code>$/, "$1")}</code>`;
 }

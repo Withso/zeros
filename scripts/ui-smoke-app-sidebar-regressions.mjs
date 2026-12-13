@@ -37,8 +37,9 @@ export async function checkSidebarNarrowHeader({ page, check, harnessBase }) {
     const box = await page
       .getByRole("button", { name, exact: true })
       .boundingBox();
-    expect(box.height).toBe(name === "App resources" ? 24 : 28);
-    if (name !== "App resources") expect(box.width).toBe(28);
+    // Title bar controls are the Shell frame's 24px (.sh-ib).
+    expect(box.height).toBe(24);
+    if (name !== "App resources") expect(box.width).toBe(24);
     expect(box.x).toBeGreaterThanOrEqual(previousEnd);
     previousEnd = box.x + box.width;
   }

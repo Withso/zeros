@@ -41,6 +41,8 @@ export interface LocalWorkspaceOwner {
   projectId: string | null;
   archived: boolean;
   setupState: string | null;
+  /** A managed workspace's sidebar status; null for a folder. */
+  status: string | null;
   present: boolean;
 }
 
@@ -161,6 +163,12 @@ export interface LocalOrchestrationPorts {
   agentConnection(agentId: string): { connected: true } | { connected: false; message: string };
   /** Remove a tab this service created whose agent never connected. */
   removeChat(chatId: string): Promise<void>;
+
+  /** The sidebar's own rename, status and archive operations for a managed
+   * Local workspace. Archive keeps the branch. */
+  renameWorkspace(workspaceId: string, title: string): Promise<{ title: string }>;
+  setWorkspaceStatus(workspaceId: string, status: string): Promise<void>;
+  archiveWorkspace(workspaceId: string): Promise<{ archivedAt: number | null }>;
 }
 
 export const LOCAL_NOTE_PREFIX = "[Zeros]";

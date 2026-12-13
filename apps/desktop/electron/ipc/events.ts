@@ -15,7 +15,7 @@
 //   menu-open-project  {} (File → Open Folder / Cmd+O → renderer openProject)
 //   menu-edit-history  { direction: "undo" | "redo" } (focused app surface)
 //   deep-link          string
-//   local-navigation   string (validated Local chat/workspace or cloud workspace link; navigation only)
+//   local-navigation   string (validated Local chat/workspace, cloud workspace or Create link; navigation only)
 //   engine-restarted   { port: number }
 //   engine-crash       { ... } (watchdog could not respawn)
 //   gh:device-code     { ... } (GitHub device-flow verification code)
@@ -38,6 +38,11 @@
 //   browser-frame-favicon { frameName, pageUrl, faviconDataUrl }
 //   browser-frame-load-failed { frameName, url, errorCode } (net error behind a failed Browser iframe load)
 //   browser-frame-sign-in { origin } (a Browser iframe's site asked for HTTP sign-in)
+//   browser-frame-permission { id, origin, kinds, frameNames } (camera/microphone ask) and
+//     browser-frame-permission-settled { id }
+//   browser-frame-permission-blocked { origin, kinds, reason, frameNames } (denied, say why)
+//   browser-frame-popup { frameNames, url } (a Browser iframe's page tried to open a window)
+//   browser-frame-crashed { frameName } (a Browser iframe's renderer process died)
 //   browser-session-notice { browserSessionId, workspaceId, conversationId, notice } (download, popup, dialog, sign-in, approval timeout)
 // ──────────────────────────────────────────────────────────
 

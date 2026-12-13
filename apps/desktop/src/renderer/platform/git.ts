@@ -50,6 +50,7 @@ import {
   bridgeGitFetch,
   bridgeGitGithubHttps,
   bridgeGitRenameBranch,
+  bridgeWorkspaceProposeBranchName,
   bridgeGitChangeTargetBranch,
   bridgeGhPrGet,
   bridgeGhAuthStatus,
@@ -980,6 +981,11 @@ export async function workspaceRename(workspaceId: string, title: string): Promi
   return bridgeWorkspaceRename(requireBridge("rename the workspace"), workspaceId, title);
 }
 
+/** Local only: the engine names a numbered, unpushed branch after the prompt, or explains why it kept the name. */
+export async function workspaceProposeBranchName(args: { workspaceId: string; prompt: string }) {
+  return bridgeWorkspaceProposeBranchName(requireBridge("name the branch"), args);
+}
+
 export type WorkspaceLifecycleOperation =
   | "create"
   | "archive"
@@ -1690,6 +1696,8 @@ export async function gitRenameBranch(args: {
   workspaceId: string;
   newName: string;
   expectedBranch?: string;
+  /** Cloud: refuse a pushed branch or a name another branch already has. */
+  unpublishedOnly?: true;
 }): Promise<string | null> {
   return bridgeGitRenameBranch(requireBridge("rename the Git branch"), args);
 }
@@ -1749,7 +1757,8 @@ export async function gitPush(args: {
 
 export async function gitPull(args: {
   workspaceId: string;
-  strategy: "rebase" | "merge";
+  /** Omitted follows the branch's Git pull setting in the engine or worker. */
+  strategy?: "rebase" | "merge";
   autoStash?: boolean;
   remote?: string;
 }): Promise<{ applied: number; conflicts: string[] }> {

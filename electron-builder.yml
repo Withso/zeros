@@ -244,6 +244,10 @@ mac:
   extendInfo:
     NSAppleEventsUsageDescription: Zeros needs permission to interact with other apps for computer and browser tasks you request.
     NSDownloadsFolderUsageDescription: Zeros saves the simulator screenshots and recordings you take to your Downloads folder.
+    # Pages in a Browser tab ask through the tab's card first; macOS then asks
+    # once for Zeros itself. Electron's stock strings don't say who asks.
+    NSCameraUsageDescription: Pages you open in a Zeros Browser tab can use your camera after you allow it in the tab.
+    NSMicrophoneUsageDescription: Pages you open in a Zeros Browser tab can use your microphone after you allow it in the tab.
     CFBundleURLTypes:
       - CFBundleURLName: Zeros
         CFBundleURLSchemes:
