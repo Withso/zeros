@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { createServer as createTcpServer, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
 import { EventEmitter } from "node:events";
@@ -14,6 +15,7 @@ import { newCloudV2Token } from "./tokens.js";
 import { HttpError } from "../authz.js";
 import { APP_ACCESS_SAFETY_MS } from "./app-access-cache.js";
 import { WorkerSessionCache } from "./worker-session-cache.js";
+import { WorkerDialBackoff } from "./worker-dial-backoff.js";
 
 const workspaceId = "6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11";
 const ticket = newCloudV2Token("connect").token;
@@ -209,6 +211,384 @@ describe("cloud v2 relay", () => {
       expect(deps.logger.warn).toHaveBeenCalledWith("[cloud-v2] carrier dial", expect.objectContaining({ reason: "gateway", statusClass: "5xx", status: 502, responseBodyClass: "empty" }));
       expect(JSON.stringify(vi.mocked(deps.logger.warn).mock.calls)).not.toMatch(/synthetic-private|synthetic-port|synthetic-grant/);
     } finally { await new Promise<void>(resolve => refused.close(() => resolve())); }
+  });
+
+  describe("dial backoff across opens of a dead worker", () => {
+    let dead: { url: string; dials: () => number; close: () => Promise<void> };
+    let now: number;
+    // A route that accepts TCP and never answers: each dial waits out its whole connect window.
+    const hanging = async () => {
+      const accepted: Socket[] = [];
+      const tcp = createTcpServer(socket => { accepted.push(socket); socket.on("error", () => {}); });
+      await new Promise<void>(resolve => tcp.listen(0, "127.0.0.1", resolve));
+      return { url: `http://127.0.0.1:${(tcp.address() as AddressInfo).port}`, dials: () => accepted.length,
+        close: () => new Promise<void>(resolve => { for (const socket of accepted) socket.destroy(); tcp.close(() => resolve()); }) };
+    };
+    const closed = (ws: WebSocket) => new Promise<[number, string]>(resolve => {
+      if (ws.readyState === WebSocket.CLOSED) resolve([0, "already closed"]);
+      ws.once("close", (code, reason) => resolve([code, String(reason)]));
+    });
+    const open = async (explicit: boolean) => { ticketWake = explicit; const ws = await app(); return closed(ws); };
+    let bootId: string;
+
+    beforeEach(async () => {
+      dead = await hanging(); now = 1_000_000; bootId = workspaceId; deps.timing = vi.fn();
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: dead.url, token: "synthetic-port-token", bootId }));
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, connectWindowMs: 200, dialBackoff: new WorkerDialBackoff({ now: () => now, random: () => 1 }) });
+    });
+    afterEach(async () => { await dead.close(); });
+
+    it("shares one dial among concurrent opens", async () => {
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, connectWindowMs: 600, dialBackoff: new WorkerDialBackoff({ now: () => now }) });
+      ticketWake = false;
+      const clients = await Promise.all([app(), app(), app()]);
+      expect(await Promise.all(clients.map(closed))).toEqual(Array(3).fill([1013, "workspace_starting"]));
+      expect(dead.dials()).toBe(1);
+    });
+
+    it("fails passive opens inside the window without dialing, with the same close, and grows the window", async () => {
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(1);
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(1);
+      now += 2_000;
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(2);
+      now += 2_000;
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(2);
+      relay.close();
+      expect(deps.timing).toHaveBeenCalledWith(expect.objectContaining({ phase: "relay_window", counters: expect.objectContaining({ dialsHeldBack: 2 }) }));
+    });
+
+    it("dials again at once after worker activity, a ready hint or a new boot", async () => {
+      await open(false);
+      relay.workerActive(workspaceId);
+      await open(false);
+      expect(dead.dials()).toBe(2);
+      relay.hintReady(workspaceId);
+      await open(false);
+      expect(dead.dials()).toBe(3);
+      bootId = "7a2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11";
+      await open(false);
+      expect(dead.dials()).toBe(4);
+      await open(false);
+      expect(dead.dials()).toBe(4);
+    });
+
+    it("lets one explicit open through the window, and its failure keeps passive opens held back", async () => {
+      await open(false);
+      expect(await open(true)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(2);
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(2);
+    });
+
+    it("still dials for Stop inside the window", async () => {
+      await open(false);
+      expect(await relay.stopWorkspace(workspace("running"), 400)).toBe(false);
+      expect(dead.dials()).toBe(2);
+    });
+
+    it("gives an open that joins a connect its own deadline", async () => {
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, connectWindowMs: 600, dialBackoff: new WorkerDialBackoff({ now: () => now }) });
+      ticketWake = false;
+      const started = Date.now();
+      const first = closed(await app());
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, started + 250 - Date.now())));
+      const joined = Date.now();
+      const late = closed(await app());
+      expect(await first).toEqual([1013, "workspace_starting"]);
+      expect(Date.now() - started).toBeLessThan(800);
+      expect(await late).toEqual([1013, "workspace_starting"]);
+      expect(Date.now() - joined).toBeGreaterThanOrEqual(550);
+    });
+
+    it("bounds each shared connect window while passive opens keep arriving, carrying later opens with their own deadlines", async () => {
+      const backoff = new WorkerDialBackoff();
+      const recovery = { failed: vi.fn(), connected: vi.fn(async () => {}), exhausted: vi.fn(async () => {}) };
+      relay.close(); relay = new CloudV2Relay({ ...deps, liveRecovery: recovery, connectWindowMs: 300, dialBackoff: backoff });
+      ticketWake = false;
+      const lives: Array<Promise<[number, string, number]>> = [];
+      const started = Date.now();
+      while (Date.now() - started < 1_200) {
+        const at = Date.now();
+        const ws = await app();
+        lives.push(closed(ws).then(([code, reason]) => [code, reason, Date.now() - at]));
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      expect(backoff.blocked({ workspace: workspace(state), accessEpoch, url: dead.url, token: "synthetic-port-token", bootId })).toBe(true);
+      expect(recovery.exhausted).toHaveBeenCalledOnce();
+      expect(dead.dials()).toBe(1);
+      expect(vi.mocked(deps.workerRoute).mock.calls.length).toBeGreaterThan(1);
+      const ended = await Promise.all(lives);
+      expect(ended.length).toBeGreaterThanOrEqual(8);
+      for (const [code, reason, lived] of ended) {
+        expect([code, reason]).toEqual([1013, "workspace_starting"]);
+        expect(lived).toBeGreaterThanOrEqual(280);
+        expect(lived).toBeLessThan(700);
+      }
+    });
+
+    it("bounds a carried open's readiness wait by the time left in its window", async () => {
+      // The first wait finds the worker ready; a later boot has said hello but not applied its configuration.
+      let waits = 0;
+      const waitReady = vi.fn((_workspace: CloudV2Workspace, signal: AbortSignal, ms: number) => waits++ === 0 ? Promise.resolve()
+        : new Promise<void>(resolve => { const timer = setTimeout(resolve, Math.min(ms, 2_000)); signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }); }));
+      relay.close(); relay = new CloudV2Relay({ ...deps, waitReady, connectWindowMs: 300, dialBackoff: new WorkerDialBackoff() });
+      ticketWake = false;
+      const first = closed(await app());
+      await new Promise(resolve => setTimeout(resolve, 150));
+      const joined = Date.now();
+      const carried = closed(await app());
+      expect(await first).toEqual([1013, "workspace_starting"]);
+      expect(await carried).toEqual([1013, "workspace_starting"]);
+      expect(Date.now() - joined).toBeLessThan(700);
+      expect(waitReady).toHaveBeenCalledTimes(2);
+      expect(waitReady.mock.calls[1]![2]).toBeLessThanOrEqual(300);
+    });
+
+    it("lets only the first joining Stop extend a window, ending each later Stop at its own deadline", async () => {
+      const waitReady = vi.fn(async () => {});
+      relay.close(); relay = new CloudV2Relay({ ...deps, waitReady, connectWindowMs: 300, dialBackoff: new WorkerDialBackoff() });
+      ticketWake = false;
+      const passive = closed(await app());
+      await expect.poll(() => dead.dials()).toBe(1);
+      const stops: Array<Promise<[boolean, number]>> = [];
+      const started = Date.now();
+      while (Date.now() - started < 1_000) {
+        const at = Date.now();
+        stops.push(relay.stopWorkspace(workspace("running"), 5_000).then(ok => [ok, Date.now() - at]));
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      expect(await passive).toEqual([1013, "workspace_starting"]);
+      const ended = await Promise.all(stops);
+      expect(ended.length).toBeGreaterThanOrEqual(8);
+      for (const [ok, lived] of ended) {
+        expect(ok).toBe(false);
+        expect(lived).toBeLessThan(650);
+      }
+      // The open's window ended once its first Stop's deadline passed; later windows read the route again.
+      expect(vi.mocked(deps.workerRoute).mock.calls.length).toBeGreaterThan(2);
+    });
+
+    it("keeps an explicit open's dial through the hold when it joins a failing dial and is carried", async () => {
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 300, dialBackoff: new WorkerDialBackoff() });
+      ticketWake = false;
+      const passive = closed(await app());
+      await expect.poll(() => dead.dials()).toBe(1);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      ticketWake = true;
+      const explicit = closed(await app());
+      expect(await passive).toEqual([1013, "workspace_starting"]);
+      await expect.poll(() => dead.dials(), { timeout: 250, interval: 10 }).toBe(2);
+      expect(await explicit).toEqual([1013, "workspace_starting"]);
+    });
+
+    it("keeps proof of life that arrived during the failing dial, however many other workspaces prove themselves", async () => {
+      const backoff = new WorkerDialBackoff({ now: () => now });
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 300, dialBackoff: backoff });
+      ticketWake = false;
+      const client = closed(await app());
+      await expect.poll(() => dead.dials()).toBe(1);
+      relay.workerActive(workspaceId);
+      for (let i = 0; i < 2_000; i++) relay.workerActive(`other-${i}`);
+      expect(await client).toEqual([1013, "workspace_starting"]);
+      expect(backoff.blocked({ workspace: workspace(state), accessEpoch, url: dead.url, token: "synthetic-port-token", bootId })).toBe(false);
+    });
+
+    it("does not hold back a route whose connect was abandoned before its window ended", async () => {
+      const port = await new Promise<number>(resolve => {
+        const tcp = createTcpServer().listen(0, "127.0.0.1", () => { const { port } = tcp.address() as AddressInfo; tcp.close(() => resolve(port)); });
+      });
+      const route = { workspace: workspace(state), accessEpoch, url: `http://127.0.0.1:${port}`, token: "synthetic-port-token", bootId };
+      vi.mocked(deps.workerRoute).mockImplementation(async () => route);
+      const backoff = new WorkerDialBackoff();
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 5_000, dialBackoff: backoff });
+      ticketWake = false;
+      const client = await app();
+      await expect.poll(() => vi.mocked(deps.workerRoute).mock.calls.length).toBeGreaterThanOrEqual(2);
+      client.close();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(backoff.blocked(route)).toBe(false);
+    });
+  });
+
+  describe("passive opens during a dial hold", () => {
+    let healthy: boolean, dials: number;
+    const unanswered: Array<(ok: boolean, status?: number) => void> = [];
+    const route = () => ({ workspace: workspace(state), accessEpoch, url: workerUrl, token: "synthetic-port-token", bootId: workspaceId });
+    const closes = (ws: WebSocket) => { const seen: number[] = []; ws.on("close", code => seen.push(code)); return seen; };
+    beforeEach(() => {
+      healthy = false; dials = 0; ticketWake = false;
+      // An unhealthy worker never answers its upgrade, so each dial waits out its connect window.
+      workerServer.options.verifyClient = (_info, done) => { dials++; if (healthy) done(true); else unanswered.push(done); };
+      vi.mocked(deps.workerRoute).mockImplementation(async () => route());
+    });
+    afterEach(() => { for (const done of unanswered.splice(0)) done(false, 503); });
+
+    it("keeps an open made during a hold and connects when the hold ends, inside the Mac's deadline", async () => {
+      // A reported timeline at 1/100 scale: a 60 s connect window fails after four earlier failures and holds the
+      // route for 27 s; the worker recovers; the Mac retries 20 s later and gives up at 120 s.
+      const backoff = new WorkerDialBackoff({ baseMs: 20, maxMs: 300, random: () => 0.5 });
+      for (let i = 0; i < 4; i++) backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 600, dialBackoff: backoff });
+      const started = Date.now();
+      const first = await app();
+      await new Promise<void>(resolve => first.once("close", () => resolve()));
+      expect(backoff.blocked(route())).toBe(true);
+      healthy = true;
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, started + 800 - Date.now())));
+      const retry = await app(), seen = closes(retry);
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 1_000, interval: 10 });
+      expect(Date.now() - started).toBeLessThan(1_200);
+      expect(seen).toEqual([]);
+      expect(dials).toBe(2);
+    });
+
+    it("lets Stop end a hold that opens are already waiting on", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 5_000, dialBackoff: backoff });
+      healthy = true;
+      workerServer.on("connection", socket => socket.on("message", raw => {
+        const frame = JSON.parse(String(raw));
+        if (frame.t === "stop") socket.send(JSON.stringify({ t: "stop-ack", id: frame.id }));
+      }));
+      await app();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(dials).toBe(0);
+      expect(await relay.stopWorkspace(workspace("running"), 1_000)).toBe(true);
+      expect(dials).toBe(1);
+    });
+
+    it("keeps Stop's own deadline when Stop moves the workspace to stopping and closes the Mac waiting on a hold", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 5_000, dialBackoff: backoff });
+      healthy = true;
+      workerServer.on("connection", socket => socket.on("message", raw => {
+        const frame = JSON.parse(String(raw));
+        if (frame.t === "stop") socket.send(JSON.stringify({ t: "stop-ack", id: frame.id }));
+      }));
+      // The Mac negotiates explicit wake; a passive reopen of it waits on the hold.
+      const mac = await app(true);
+      expect(mac.protocol).toBe(explicitWakeProtocol);
+      const macClosed = new Promise<number>(resolve => mac.once("close", code => resolve(code)));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(dials).toBe(0);
+      state = "stopping";
+      expect(await relay.stopWorkspace(workspace("stopping"), 1_000)).toBe(true);
+      expect(dials).toBe(1);
+      expect(await macClosed).toBe(4009);
+    });
+
+    it("ends a hold once its last open leaves", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, idleMs: 10_000, connectWindowMs: 5_000, dialBackoff: backoff });
+      const rooms = (relay as unknown as { rooms: Map<string, { dialing?: Promise<void> }> }).rooms;
+      const passive = await app();
+      await expect.poll(() => !!rooms.get(workspaceId)?.dialing).toBe(true);
+      passive.close();
+      await expect.poll(() => !!rooms.get(workspaceId)?.dialing, { timeout: 300 }).toBe(false);
+      expect(dials).toBe(0);
+    });
+
+    // A replacement boot ends the hold by itself; on the same boot only the carried explicit dial gets through it.
+    it.each([["a replacement boot", "7a2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11"], ["the same boot", workspaceId]])(
+      "keeps an explicit open's dial and records nothing when the route refresh after its hold crosses the deadline (%s)", async (_case, bootId) => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      const recovery = { failed: vi.fn(), connected: vi.fn(async () => {}), exhausted: vi.fn(async () => {}) };
+      // The refresh that first returns this route finishes after the window's deadline.
+      const replacement = () => ({ ...route(), bootId });
+      let reads = 0;
+      vi.mocked(deps.workerRoute).mockImplementation(async () => {
+        reads++;
+        if (reads === 1) return route();
+        if (reads === 2) await new Promise(resolve => setTimeout(resolve, 250));
+        return replacement();
+      });
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, waitReady: vi.fn(async () => {}), liveRecovery: recovery, connectWindowMs: 300, dialBackoff: backoff });
+      healthy = true;
+      await app();
+      await new Promise(resolve => setTimeout(resolve, 150));
+      expect(dials).toBe(0);
+      ticketWake = true;
+      await app();
+      // The worker server sees the connection before the relay's dial resolves; the relay clears the hold, then
+      // reports the carrier to live recovery, in one step once its own dial resolves.
+      await vi.waitFor(() => expect(recovery.connected).toHaveBeenCalledWith(replacement()), { timeout: 1_000, interval: 10 });
+      expect(backoff.blocked(replacement())).toBe(false);
+      expect(connectedWorkers).toHaveLength(1);
+      expect(dials).toBe(1);
+      expect(recovery.failed).not.toHaveBeenCalled();
+      expect(recovery.exhausted).not.toHaveBeenCalled();
+    });
+
+    it("holds again when the explicit open that ended a hold leaves during the route refresh", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      const recovery = { failed: vi.fn(), connected: vi.fn(async () => {}), exhausted: vi.fn(async () => {}) };
+      workerServer.options.verifyClient = (_info, done) => { dials++; done(false, 503); };
+      let reads = 0;
+      vi.mocked(deps.workerRoute).mockImplementation(async () => {
+        reads++;
+        if (reads === 2) await new Promise(resolve => setTimeout(resolve, 250));
+        return route();
+      });
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, waitReady: vi.fn(async () => {}), liveRecovery: recovery, connectWindowMs: 500, dialBackoff: backoff });
+      const passive = await app();
+      const passiveClosed = new Promise<[number, string]>(resolve => passive.once("close", (code, reason) => resolve([code, String(reason)])));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      ticketWake = true;
+      const explicit = await app();
+      await expect.poll(() => reads).toBe(2);
+      explicit.close();
+      expect(await passiveClosed).toEqual([1013, "workspace_starting"]);
+      expect(dials).toBe(0);
+      expect(recovery.exhausted).not.toHaveBeenCalled();
+      expect(backoff.blocked(route())).toBe(true);
+    });
+
+    it("ends a hold for an explicit open that joins it", async () => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 5_000, dialBackoff: backoff });
+      healthy = true;
+      const passive = await app(), seen = closes(passive);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(dials).toBe(0);
+      ticketWake = true;
+      const joined = Date.now();
+      await app();
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 1_000, interval: 10 });
+      expect(Date.now() - joined).toBeLessThan(1_000);
+      expect(dials).toBe(1);
+      expect(seen).toEqual([]);
+    });
+
+    it.each(["workerActive", "hintReady"] as const)("dials at once on %s during a hold, sharing one dial among waiting opens", async proof => {
+      const backoff = new WorkerDialBackoff({ random: () => 0.5 });
+      backoff.failed(route());
+      relay.close(); relay = new CloudV2Relay({ ...deps, connectWindowMs: 5_000, dialBackoff: backoff });
+      healthy = true;
+      const opens = await Promise.all([app(), app(), app()]), seen = opens.map(closes);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(dials).toBe(0);
+      const proved = Date.now();
+      relay[proof](workspaceId);
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 1_000, interval: 10 });
+      expect(Date.now() - proved).toBeLessThan(1_000);
+      expect(dials).toBe(1);
+      expect(seen.flat()).toEqual([]);
+    });
   });
 
   it("logs each app bridge close with its code and a closed reason, never a free-text one", async () => {

@@ -708,7 +708,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       await withSystemTx(pool, tx => notifyCloudV2WorkerBoot(tx, id, boot, "applied"));
     },
     recovery: recoveryStore,
-    outboundProof: binding => liveSignals.worker(binding),
+    outboundProof: binding => { connections?.workerActive(binding.workspaceId); return liveSignals.worker(binding); },
     ...(providerStop ? { providerStop } : {}),
     apiConfiguration,
     localCommands: { requests: localCommands, signals: localCommandSignals },
