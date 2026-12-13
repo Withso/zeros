@@ -27,6 +27,8 @@ jobs:
         run: bash setup-ci.sh
       - run: python3 check-logging.py
       - run: python3 Tools/app-icons.py --check
+      - run: python3 -m unittest discover -s Tools -p 'test_*.py'
+      - run: python3 Tools/privacy-manifest.py
       - run: swift test
       - run: xcodegen generate
       - name: Test Alpha and build both release channels
@@ -41,6 +43,7 @@ jobs:
           xcodebuild build "${settings[@]}" -scheme Zeros -configuration Release-Production
           python3 check_release_sign_in.py DerivedData/Build/Products/{Release-Alpha,Release-Production}-iphonesimulator/Zeros.app
           python3 Tools/check-app-icons.py DerivedData/Build/Products/{Release-Alpha,Release-Production}-iphonesimulator/Zeros.app
+          python3 Tools/privacy-manifest.py DerivedData/Build/Products/{Release-Alpha,Release-Production}-iphonesimulator/Zeros.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ZerosAlpha-Simulator
