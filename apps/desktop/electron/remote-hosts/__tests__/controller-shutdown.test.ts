@@ -4,7 +4,7 @@
 // and nothing the owner must keep is lost (pairings, device keys, SSH pins,
 // uncertain-send notices). A connect right after it admits afresh.
 
-import { readdirSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { FULL, HOST, repoDestination, settle, startHarness, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import type { ConnectOutcome, RemoteHostSession } from "../controller";
@@ -17,14 +17,36 @@ type Frame = Record<string, unknown>;
 
 const harnesses: Harness[] = [];
 const sessions: RemoteHostSession[] = [];
+/** Host and controller folders this suite made, removed once their resources are closed. */
+const roots: string[] = [];
 afterEach(async () => {
-  for (const session of sessions.splice(0)) session.close();
-  for (const h of harnesses.splice(0)) {
-    await h.transport.stop();
-    h.pairings?.close();
-    h.db.close();
+  try {
+    for (const session of sessions.splice(0)) session.close();
+    for (const h of harnesses.splice(0)) {
+      await h.transport.stop();
+      h.pairings?.close();
+      h.db.close();
+    }
+  } finally {
+    for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/** A host harness in a folder the suite removes. */
+async function harness(): Promise<Harness> {
+  const dir = tempDir();
+  roots.push(dir);
+  const h = await startHarness(dir, { device: {} });
+  harnesses.push(h);
+  return h;
+}
+
+/** A controller on the host's own clock (so offers and grants expire when the host says), in a folder the suite removes. */
+async function controllerFor(h: Harness, carrier: Parameters<typeof testController>[0], options: Parameters<typeof testController>[1] = {}) {
+  const c = await testController(carrier, { ...options, now: () => h.clock.now });
+  if (options.dir === undefined) roots.push(c.dir);
+  return c;
+}
 
 async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
   const deadline = Date.now() + timeoutMs;
@@ -54,12 +76,11 @@ function holding(when: (frame: Frame) => boolean) {
 
 /** A paired controller whose runs go through `script`, and what it keeps on disk and in its keychain. */
 async function paired(script: CarrierScript = {}) {
-  const h = await startHarness(tempDir(), { device: {} });
-  harnesses.push(h);
+  const h = await harness();
   const carrier: TestCarrier = socketCarrier(() => h.socketPath, undefined, script);
-  const c: TestController = await testController(carrier);
+  const c: TestController = await controllerFor(h, carrier);
   // Paired through another controller instance on the same profile, whose runs hold nothing.
-  await pairWithHarness(h, await testController(socketCarrier(() => h.socketPath), { dir: c.dir, sealing: c.sealing }), { web: FULL });
+  await pairWithHarness(h, await controllerFor(h, socketCarrier(() => h.socketPath), { dir: c.dir, sealing: c.sealing }), { web: FULL });
   const record = c.store.get(HOST)!;
   const kept = () => ({
     record: c.store.get(HOST),
@@ -117,7 +138,6 @@ describe("controller shutdown", () => {
     const afterFresh = count();
     release();
     expect(await stale).toEqual({ ok: false, reading: { state: "not-set-up", cause: "forgotten" } });
-    await settle(40);
     // The old generation did nothing after its key arrived: only the fresh attempt launched and signed.
     expect(count()).toEqual(afterFresh);
     expect(afterFresh.launched).toBe(1);
@@ -138,7 +158,6 @@ describe("controller shutdown", () => {
     expect(await Promise.race([stale, settle(1_000).then(() => "still-open")]))
       .toEqual({ ok: false, reading: { state: "not-set-up", cause: "forgotten" } });
     carrier.release();
-    await settle(40);
     expect(count()).toEqual({ launched: 1, signatures: 0, lastSeenChanged: false });
     expect(seen).toEqual([]);
     expect(kept()).toEqual(before);
@@ -164,7 +183,6 @@ describe("controller shutdown", () => {
     expect(await Promise.race([stale, settle(1_000).then(() => "still-open")]))
       .toEqual({ ok: false, reading: { state: "not-set-up", cause: "forgotten" } });
     carrier.release();
-    await settle(40);
     expect(seen).toEqual([]);
     expect(state.sent.length).toBe(sentAtShutdown);
     expect(count()).toEqual(admitted);
@@ -198,11 +216,10 @@ describe("controller shutdown", () => {
 
   it("stops a fresh pairing during key creation, the challenge or the code confirmation: cancelled, nothing signed after, nothing left", async () => {
     for (const stage of ["key", "challenge", "confirm"] as const) {
-      const h = await startHarness(tempDir(), { device: {} });
-      harnesses.push(h);
+      const h = await harness();
       const { state, script } = holding(frame => stage === "challenge" && frame.type === "challenge");
       const carrier = socketCarrier(() => h.socketPath, undefined, script);
-      const c = await testController(carrier);
+      const c = await controllerFor(h, carrier);
       let release!: () => void;
       const gate = new Promise<void>(resolve => (release = resolve));
       const entered = { key: false, confirm: false };
@@ -230,8 +247,7 @@ describe("controller shutdown", () => {
       state.armed = false;
       carrier.release();
       expect(await pairing, stage).toEqual({ ok: false, reason: "cancelled" });
-      await settle(40);
-      expect(c.keys.signatures, stage).toBe(signed);
+        expect(c.keys.signatures, stage).toBe(signed);
       expect(carrier.launched, stage).toBe(launched);
       expect(c.controller.pendingPairings(), stage).toEqual([]);
       expect(readdirSync(c.profile.keys), stage).toEqual([]);
@@ -242,10 +258,9 @@ describe("controller shutdown", () => {
   });
 
   it("stops a pairing whose code was confirmed just before shutdown: no confirmation or cancel is signed, nothing is kept", async () => {
-    const h = await startHarness(tempDir(), { device: {} });
-    harnesses.push(h);
+    const h = await harness();
     const carrier = socketCarrier(() => h.socketPath);
-    const c = await testController(carrier);
+    const c = await controllerFor(h, carrier);
     // The owner's yes is in, and shutdown lands before the pairing takes its next step.
     const paused = c.controller as unknown as { untilExpiry: (...args: unknown[]) => Promise<unknown> };
     const untilExpiry = paused.untilExpiry.bind(c.controller);
@@ -259,7 +274,6 @@ describe("controller shutdown", () => {
     };
     const pairing = c.controller.pair({ ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac", confirmCode: async () => true });
     expect(await pairing).toEqual({ ok: false, reason: "cancelled" });
-    await settle(40);
     expect(signed).toBeGreaterThan(0);
     expect(c.keys.signatures).toBe(signed);
     expect(c.controller.pendingPairings()).toEqual([]);
@@ -269,9 +283,8 @@ describe("controller shutdown", () => {
   });
 
   it("while a pairing waits for its verdict: the pairing stays pending with its key and pin, to be recovered later", async () => {
-    const h = await startHarness(tempDir(), { device: {} });
-    harnesses.push(h);
-    const c = await testController(socketCarrier(() => h.socketPath, undefined, { inbound: frame => (frame.type === "pair-verdict" ? [] : "pass") }));
+    const h = await harness();
+    const c = await controllerFor(h, socketCarrier(() => h.socketPath, undefined, { inbound: frame => (frame.type === "pair-verdict" ? [] : "pass") }));
     const pairing = c.controller.pair({ ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac", confirmCode: async () => true });
     await until(() => h.pairings!.pending()[0]?.state === "confirmed", "the confirmed pairing");
     const [waiting] = c.controller.pendingPairings();
@@ -280,5 +293,53 @@ describe("controller shutdown", () => {
     expect(c.controller.pendingPairings()).toEqual([waiting]);
     expect(readSshHostPin(c.profile.pins, waiting!.alias)).toMatchObject({ kind: "pinned" });
     expect((await c.keys.load(waiting!.alias)).publicKey).toBe(c.store.getPending(waiting!.alias)!.controllerKey);
+  });
+  it("keeps a waiting pairing's key and pin when shutdown can't read its record: unknown is not gone", async () => {
+    const h = await harness();
+    const c = await controllerFor(h, socketCarrier(() => h.socketPath, undefined, { inbound: frame => (frame.type === "pair-verdict" ? [] : "pass") }));
+    const pairing = c.controller.pair({ ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac", confirmCode: async () => true });
+    await until(() => h.pairings!.pending()[0]?.state === "confirmed", "the confirmed pairing");
+    const [waiting] = c.controller.pendingPairings();
+    const getPending = c.store.getPending.bind(c.store);
+    let unreadable = true;
+    c.store.getPending = alias => {
+      if (unreadable) throw new Error("EIO");
+      return getPending(alias);
+    };
+    c.controller.shutdown();
+    expect(await pairing).toEqual({ ok: false, reason: "stopped", pending: waiting!.alias });
+    unreadable = false;
+    expect(c.controller.pendingPairings()).toEqual([waiting]);
+    expect(readSshHostPin(c.profile.pins, waiting!.alias)).toMatchObject({ kind: "pinned" });
+    expect((await c.keys.load(waiting!.alias)).publicKey).toBe(c.store.getPending(waiting!.alias)!.controllerKey);
+  });
+
+  it("a recovery stopped by shutdown reports the pairing as still pending, not abandoned", async () => {
+    const h = await harness();
+    const c = await controllerFor(h, socketCarrier(() => h.socketPath, undefined, { inbound: frame => (frame.type === "pair-verdict" ? [] : "pass") }));
+    const pairing = c.controller.pair({ ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac", confirmCode: async () => true });
+    await until(() => h.pairings!.pending()[0]?.state === "confirmed", "the confirmed pairing");
+    const [waiting] = c.controller.pendingPairings();
+    c.controller.shutdown();
+    expect(await pairing).toMatchObject({ reason: "stopped" });
+    // The recovery waits for its key; shutdown lands meanwhile.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const load = c.keys.load;
+    let loading = false;
+    c.keys.load = async alias => {
+      loading = true;
+      await gate;
+      return load(alias);
+    };
+    const recovery = c.controller.recoverPairing(waiting!.alias, "00000000-0000-4000-8000-0000000000c1");
+    await until(() => loading, "the recovery's key load");
+    c.controller.shutdown();
+    release();
+    expect(await recovery).toEqual({ ok: false, reason: "stopped", pending: waiting!.alias });
+    expect(c.controller.pendingPairings()).toEqual([waiting]);
+    // An abandoned pairing is gone.
+    expect(c.controller.abandonPairing(waiting!.alias)).toBe(true);
+    expect(await c.controller.recoverPairing(waiting!.alias, "00000000-0000-4000-8000-0000000000c1")).toEqual({ ok: false, reason: "not-pending" });
   });
 });

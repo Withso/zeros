@@ -739,7 +739,8 @@ export class RemoteHostController {
     if (fenced()) {
       // Abandoned while it waited: its alias is never handed out again, whatever the verdict.
       // Stopped by shutdown: the pairing stays pending, to be recovered once remote hosts run again.
-      return this.deps.store.getPending(alias) ? unknown("stopped") : fail("abandoned");
+      // A record that can't be read is not proof it is gone: the pairing is kept, so it can still be recovered.
+      return this.pendingGone(alias) ? fail("abandoned") : unknown("stopped");
     }
     if (!verdictFrame) return unknown("approval-unknown");
     const verdict = verifyRemotePairVerdict(crypto, hostKey, signed.transcript, offer.pairingId, verdictFrame);
@@ -773,6 +774,15 @@ export class RemoteHostController {
    * pairing's own key under that id proves the host approved it, through a
    * welcome its pinned key signed.
    */
+  /** Whether the pending record is known to be gone; a store that can't be read says nothing. */
+  private pendingGone(alias: string): boolean {
+    try {
+      return this.deps.store.getPending(alias) === undefined;
+    } catch {
+      return false;
+    }
+  }
+
   async recoverPairing(alias: string, controllerId: string): Promise<PairOutcome> {
     const pending = this.deps.store.getPending(alias);
     if (!pending) return { ok: false, reason: "not-pending" };
@@ -790,7 +800,10 @@ export class RemoteHostController {
       return { ok: false, reason: keyFailure(error), pending: alias };
     }
     if (signer.publicKey !== pending.controllerKey) return { ok: false, reason: "controller-key-mismatch", pending: alias };
-    if (!current()) return { ok: false, reason: "abandoned" };
+    // Interrupted by shutdown, the pairing is still pending and can be recovered again; only an abandoned one is gone.
+    const interrupted = (): PairOutcome =>
+      this.pendingGone(alias) ? { ok: false, reason: "abandoned" } : { ok: false, reason: "stopped", pending: alias };
+    if (!current()) return interrupted();
     if (this.recoveries.has(alias)) return { ok: false, reason: "recovery-in-progress", pending: alias };
     const opened = this.deps.open({ ...pending.ssh, pinDirectory: this.deps.profile.pins, expectedPin: pending.sshPin });
     if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }), pending: alias };
@@ -799,7 +812,7 @@ export class RemoteHostController {
     try {
       const pinned = { hostId: pending.hostId, profileId: pending.profileId, hostKey: pending.hostKey };
       const admitted = await this.handshake(link, pinned, signer, controllerId, current, { paired: false });
-      if (!current()) return { ok: false, reason: "abandoned" };
+      if (!current()) return interrupted();
       if (!admitted.ok) return { ok: false, reason: "not-admitted", reading: admitted.reading, pending: alias };
       const now = this.now();
       const host: PairedHost = {
@@ -1028,7 +1041,6 @@ export class RemoteHostController {
       }
       // Published only now, caught up: nothing hands out a session still syncing.
       this.sessions.set(hostId, session);
-      this.readings.delete(hostId);
       void session.ended.then(reading => {
         // A session that is no longer this host's current one never writes its state over a newer one's.
         if (this.sessions.get(hostId) !== session) return;
@@ -1047,6 +1059,8 @@ export class RemoteHostController {
         if (this.sessions.get(hostId) === session) this.sessions.delete(hostId);
         return current() ? this.settle(hostId, await session.ended, generation) : { ok: false, reading: FORGOTTEN };
       }
+      // Cleared only once the session is live: a sync refused for a revalidation keeps the host's last reading.
+      this.readings.delete(hostId);
       published = true;
       return { ok: true, session };
     } finally {
