@@ -195,6 +195,22 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
     await expect(toggle).toHaveAttribute("aria-checked", "false");
     const off = await page.evaluate(() => window.claudeRuntimeUi.updates.at(-1)?.env.ZEROS_CLAUDE_IDLE_COMPACTION);
     check(`${placement} Idle compaction Off remains explicit after reload`, off === "0");
+
+    const autoCompact = page.getByRole("combobox", { name: "Claude auto-compact at", exact: true });
+    await expect(autoCompact).toHaveText("Default");
+    await autoCompact.click();
+    await page.getByRole("option", { name: "150K", exact: true }).click();
+    await expect(autoCompact).toHaveText("150K");
+    const chosen = await page.evaluate(() => ({ updates: window.claudeRuntimeUi.updates, preferences: window.claudeRuntimeUi.preferences() }));
+    check(`${placement} Auto-compact at 150K updates loaded Claude sessions and the synced preference`,
+      chosen.updates.at(-1)?.env.ZEROS_CLAUDE_AUTO_COMPACT_WINDOW === "150000" &&
+      chosen.preferences.some(edit => edit.path.join(".") === "models.claude_code.auto_compact_window" && edit.value === 150000));
+    await page.reload();
+    await expect(autoCompact).toHaveText("150K");
+    await autoCompact.click();
+    await page.getByRole("option", { name: "Default", exact: true }).click();
+    const cleared = await page.evaluate(() => window.claudeRuntimeUi.updates.at(-1)?.env);
+    check(`${placement} Auto-compact at Default sends no window`, cleared !== undefined && !("ZEROS_CLAUDE_AUTO_COMPACT_WINDOW" in cleared));
   }
 
   // Dev runs the unified Settings rail, where Browser is a device page: the

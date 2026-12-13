@@ -64,6 +64,8 @@ interface Process {
   modeId: "plan" | "bypass"; planExitApproved?: boolean; abort: AbortController; questions: Map<string, { response: Promise<QuestionResponse>; tool: boolean }>;
   contextRead?: { revision: number; expired: boolean; timer?: ReturnType<typeof setTimeout> };
   skills?: Set<string>; commandRevision?: number;
+  /** The auto-compact window this query's flag layer holds; absent = none. */
+  autoCompactWindow?: number;
 }
 interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean }
 interface Receipt extends Deferred<SteerOutcome> { timer?: ReturnType<typeof setTimeout> }
@@ -98,6 +100,7 @@ export class ClaudeDriver implements Driver {
   private effort?: string;
   private fast = false;
   private outputStyle?: string;
+  private autoCompactWindow?: number;
   private pendingRestart = false;
   private configRevision = 0;
   private modeRevision = 0;
@@ -128,6 +131,7 @@ export class ClaudeDriver implements Driver {
     this.input = input; this.nativeSessionId = input.nativeSessionId && !fresh ? input.nativeSessionId : randomUUID();
     this.resumed = !!input.nativeSessionId && !fresh; this.model = input.model;
     this.effort = input.effort; this.fast = input.fast === true; this.outputStyle = input.outputStyle;
+    this.autoCompactWindow = input.autoCompactWindow;
     if (input.modeId !== undefined && input.modeId !== "plan" && input.modeId !== "bypass") throw new Error("Invalid Claude mode.");
     this.modeId = input.modeId ?? "bypass";
     this.mapper = new ClaudeStreamTranslator({ sessionId: input.sessionId, streamPartials: true,
@@ -279,7 +283,7 @@ export class ClaudeDriver implements Driver {
     this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "current_mode_update", currentModeId: modeId } });
   }
 
-  async updateConfig(config: { model?: string; effort?: string; fast: boolean }): Promise<void> {
+  async updateConfig(config: { model?: string; effort?: string; fast: boolean; autoCompactWindow?: number }): Promise<void> {
     this.ready();
     if (config.model !== undefined && (!config.model.trim() || config.model.length > 200 || /\s/.test(config.model))) throw new Error("Invalid Claude model.");
     const process = this.process, revision = ++this.configRevision;
@@ -288,20 +292,24 @@ export class ClaudeDriver implements Driver {
     // The complete typed snapshot is authoritative even if a live control is
     // rejected or its query ends while the reply is in flight.
     if (config.model !== undefined) this.model = config.model;
-    this.effort = config.effort; this.fast = config.fast;
+    this.effort = config.effort; this.fast = config.fast; this.autoCompactWindow = config.autoCompactWindow;
     if (maxEffortToggled) this.pendingRestart = true;
     if (modelChanged) {
       try { if (process) await this.setQueryModel(process, config.model!); }
       catch { console.warn("[claude] Live model update failed; selection remains set for the next query."); }
     }
     if (!process || this.disposed || this.process !== process || this.configRevision !== revision || maxEffortToggled) return;
+    const windowChanged = config.autoCompactWindow !== process.autoCompactWindow;
     try {
       await process.query.applyFlagSettings({
         ...claudeSettings(config.effort, config.fast),
         // The native SDK shallow-merges settings. Omission cannot clear an
         // effort override, while explicit false revokes Fast and ultracode.
         ...(!config.effort?.trim() ? { effortLevel: null } : {}),
+        // Only a changed window is sent; null clears it so Claude's own rule applies.
+        ...(windowChanged ? { autoCompactWindow: config.autoCompactWindow ?? null } : {}),
       });
+      process.autoCompactWindow = config.autoCompactWindow;
     } catch { console.warn("[claude] Live settings update failed; selections remain set for the next query."); }
   }
 
@@ -357,7 +365,8 @@ export class ClaudeDriver implements Driver {
     const options: Options = {
       cwd: session.cwd, ...(model ? { model } : {}),
       ...(session.mcpServers ? { mcpServers: session.mcpServers } : {}),
-      settings: { ...claudeSettings(this.effort, this.fast), ...(this.outputStyle ? { outputStyle: this.outputStyle } : {}) },
+      settings: { ...claudeSettings(this.effort, this.fast), ...(this.outputStyle ? { outputStyle: this.outputStyle } : {}),
+        ...(this.autoCompactWindow !== undefined ? { autoCompactWindow: this.autoCompactWindow } : {}) },
       ...(this.effort?.trim() === "max" ? { effort: "max" as const } : {}),
       ...(this.resumed ? { resume: this.nativeSessionId } : { sessionId: this.nativeSessionId }),
       env: this.childEnvironment(session),
@@ -412,7 +421,8 @@ export class ClaudeDriver implements Driver {
       },
       pathToClaudeCodeExecutable: this.options.executable ?? pinnedExecutable(),
     };
-    process = { reviewModel, query: start({ prompt: input, options }), input, modeId: this.modeId, abort: new AbortController(), questions: new Map() };
+    process = { reviewModel, query: start({ prompt: input, options }), input, modeId: this.modeId, abort: new AbortController(), questions: new Map(),
+      ...(this.autoCompactWindow !== undefined ? { autoCompactWindow: this.autoCompactWindow } : {}) };
     this.mapper!.beginProcess(); this.process = process;
     void this.consume(process);
     return process;

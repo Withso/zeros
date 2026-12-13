@@ -1162,6 +1162,18 @@
                 "Learning"
               ],
               "description": "Claude Code output style for new chats. Default leaves your own Claude configuration in charge."
+            },
+            "auto_compact_window": {
+              "type": "number",
+              "enum": [
+                100000,
+                150000,
+                200000,
+                300000,
+                500000,
+                1000000
+              ],
+              "description": "Claude Code compacts as the context nears this many tokens. Omit to leave Claude's own rule in charge."
             }
           },
           "description": "Claude-specific model defaults."
