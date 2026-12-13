@@ -1715,29 +1715,45 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // Ask agent: the active chat's composer over the canvas (same chat, same
   // draft). Hidden, the canvas gives it back to the chat column.
   const activeChatId = useActiveChatId();
-  const [askRequested, setAskRequested] = useState(false);
+  // The chat Ask agent opened for; switching chats closes it rather than
+  // pulling another chat's composer onto the canvas mid-click.
+  const [askChatId, setAskChatId] = useState<string | null>(null);
+  const askRequested = askChatId !== null;
   const [askSlot, setAskSlot] = useState<HTMLDivElement | null>(null);
   const askOpen = useCanvasComposerOpen(workspaceId);
   useEffect(() => {
-    if (!askRequested || !active || !askSlot || !activeChatId || !workspaceId) return;
-    openCanvasComposer({ owner: workspaceId, chatId: activeChatId, element: askSlot });
+    if (askChatId && askChatId !== activeChatId) setAskChatId(null);
+  }, [activeChatId, askChatId]);
+  useEffect(() => {
+    if (!askChatId || !active || !askSlot || !workspaceId) return;
+    openCanvasComposer({ owner: workspaceId, chatId: askChatId, element: askSlot });
     return () => closeCanvasComposer(workspaceId);
-  }, [active, activeChatId, askRequested, askSlot, workspaceId]);
+  }, [active, askChatId, askSlot, workspaceId]);
   // Bring back in the chat, or hiding the canvas, closes it here too.
   const askWasOpenRef = useRef(false);
   useEffect(() => {
     if (askOpen) askWasOpenRef.current = true;
     else if (askWasOpenRef.current) {
       askWasOpenRef.current = false;
-      setAskRequested(false);
+      setAskChatId(null);
     }
   }, [askOpen]);
+  // Closing from the toolbar or ⌘L hands the keyboard back to the canvas,
+  // before the composer leaves it.
+  const askRefocusRef = useRef(false);
+  useEffect(() => {
+    if (askRequested || !askRefocusRef.current) return;
+    askRefocusRef.current = false;
+    focusCanvas();
+  }, [askRequested, focusCanvas]);
   const toggleAsk = useCallback(() => {
-    setAskRequested((open) => {
-      if (open) queueMicrotask(focusCanvas);
-      return !open;
-    });
-  }, [focusCanvas]);
+    if (askChatId) {
+      askRefocusRef.current = true;
+      setAskChatId(null);
+    } else if (activeChatId && workspaceId) {
+      setAskChatId(activeChatId);
+    }
+  }, [activeChatId, askChatId, workspaceId]);
 
   /** With an item tool, a press places that item at the pointer. */
   const startCanvasItemPlacement = useCallback((event: React.PointerEvent<HTMLElement>) => {
@@ -6445,13 +6461,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         focused instanceof Element &&
         (Boolean(focused.closest(DESIGN_SURFACE_SELECTOR)) || (focused === document.body && designFocusOwnerRef.current));
       if (!inAsk && !onCanvas) return;
-      if (!inAsk && !activeChatId) return;
+      if (!inAsk && (!activeChatId || !workspaceId)) return;
       event.preventDefault();
       toggleAsk();
     };
     window.addEventListener("keydown", keyDown);
     return () => window.removeEventListener("keydown", keyDown);
-  }, [active, activeChatId, toggleAsk]);
+  }, [active, activeChatId, toggleAsk, workspaceId]);
   useEffect(() => {
     if (!active) return;
     const pointerDown = (event: PointerEvent) => {
@@ -6686,6 +6702,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const viewport = viewportRef.current;
       if (!viewport) return;
       if (event.defaultPrevented || event.isComposing) return;
+      // Ask agent's composer is the chat's: its buttons keep Space, Escape,
+      // Delete and letters, as they do in the chat column.
+      if (event.target instanceof Element && event.target.closest("[data-design-canvas-ask]")) return;
       if (event.key === "Escape" && currentPlaybackRef.current) {
         event.preventDefault();
         stopFramePlayback(currentPlaybackRef.current.id);
@@ -7127,6 +7146,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
     };
     const keyUp = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest("[data-design-canvas-ask]")) return;
       if (
         ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(
           event.key,
@@ -8752,11 +8772,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     (event: WheelEvent) => {
       const viewport = viewportRef.current;
       if (!active || !workspaceId || !viewport) return;
-      // Chrome inside the viewport owns its wheel: the tool bar never pans
-      // the canvas.
+      // Chrome inside the viewport owns its wheel: the tool bar and Ask
+      // agent's composer never pan the canvas.
       if (
         event.target instanceof Element &&
-        event.target.closest("[data-design-canvas-tools-rail]")
+        event.target.closest("[data-design-canvas-tools-rail], [data-design-canvas-ask]")
       ) {
         return;
       }
@@ -8836,7 +8856,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     // Zoom has no native default in this host and keeps passive ownership.
     const claimStart = (event: WheelEvent) => {
       if (event.target instanceof Element && event.target.closest(
-        "[data-design-canvas-tools-rail]",
+        "[data-design-canvas-tools-rail], [data-design-canvas-ask]",
       )) return;
       if (spacingGestureRef.current || panGestureRef.current) return;
       if (!event.metaKey && !event.ctrlKey) event.preventDefault();

@@ -31,6 +31,9 @@ export interface StopTurnShortcutTarget {
   /** The chat's pane (or surface). Keys aimed inside it, or at the body,
    *  belong to it. */
   owner: () => Element | null;
+  /** Somewhere else the chat's composer is shown (Ask agent's slot on the
+   *  Design canvas); keys aimed inside it belong to the chat too. */
+  also?: () => Element | null;
   /** Read at keydown: this chat is the active chat and its turn is running. */
   canStop: () => boolean;
   stop: () => void;
@@ -45,7 +48,7 @@ export function listenForStopTurnShortcut(target: StopTurnShortcutTarget): () =>
     if (!owner || !isInFocusedPane(owner)) return;
     const aimed = event.target;
     const atBody = aimed === document.body || aimed === document.documentElement;
-    if (!atBody && !(aimed instanceof Node && owner.contains(aimed))) return;
+    if (!atBody && !(aimed instanceof Node && (owner.contains(aimed) || target.also?.()?.contains(aimed)))) return;
     if (!target.canStop()) return;
     event.preventDefault();
     event.stopPropagation();

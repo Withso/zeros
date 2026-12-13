@@ -40,10 +40,26 @@ export async function runDesignAskAgentSmoke({ page, check }) {
     check("the chat column says where it went", await placeholder.isVisible());
     if (process.env.DESIGN_ASK_SHOTS) await page.screenshot({ path: `${process.env.DESIGN_ASK_SHOTS}/ask-agent-open.png` });
 
-    const frames = await canvas.locator("[data-design-frame]").count();
+    // The harness opens with the hero heading selected.
+    const heading = canvas.frameLocator('iframe[data-design-document-buffer="displayed"]').first().locator('[data-oid="home-heading"]');
+    await expect(heading).toHaveCount(1);
     await page.keyboard.press("Backspace");
     await page.keyboard.press("Delete");
-    check("typing in the composer never edits the canvas", (await canvas.locator("[data-design-frame]").count()) === frames);
+    // Its buttons belong to the chat as well: Space, Escape and Delete stay theirs.
+    await slotComposer.locator("button").last().focus();
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("v");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(300);
+    check("keys in the composer never edit the canvas", (await heading.count()) === 1);
+    check("nor switch its tool", (await canvas.getByRole("button", { name: "Select", exact: true }).getAttribute("aria-pressed")) === "true");
+    const world = canvas.locator("[data-design-canvas-world]");
+    const camera = await world.getAttribute("style");
+    await slotComposer.hover();
+    await page.mouse.wheel(0, 240);
+    await page.waitForTimeout(300);
+    check("scrolling over the composer leaves the canvas still", (await world.getAttribute("style")) === camera);
+    await slotComposer.locator('[contenteditable="true"]').first().focus();
 
     await page.keyboard.press("ControlOrMeta+l");
     await expect(slot).toHaveCount(0);
@@ -56,11 +72,17 @@ export async function runDesignAskAgentSmoke({ page, check }) {
 
     await page.keyboard.press("ControlOrMeta+l");
     await expect(slotComposer).toBeVisible();
-    check("⌘L on the canvas opens Ask agent", true);
+    check(
+      "⌘L on the canvas opens Ask agent",
+      (await ask.getAttribute("aria-pressed")) === "true" &&
+        (await page.evaluate(() => Boolean(document.activeElement?.closest("[data-design-canvas-ask]")))),
+    );
     await placeholder.getByRole("button", { name: "Bring back" }).click();
     await expect(slot).toHaveCount(0);
     await expect(columnComposer).toBeVisible();
     check("Bring back returns the composer and closes Ask agent", (await ask.getAttribute("aria-pressed")) === "false");
+    await expect.poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('[data-composer-ask="composer"]')))).toBe(true);
+    check("and puts the caret back in it", true);
   } finally {
     await page.evaluate((entries) => {
       localStorage.clear();

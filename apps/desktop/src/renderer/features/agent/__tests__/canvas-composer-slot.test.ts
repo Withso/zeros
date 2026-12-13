@@ -15,4 +15,12 @@ describe("canvas composer slot", () => {
     closeCanvasComposer();
     expect(readCanvasComposer()).toBeNull();
   });
+
+  it("keeps the same slot object when the same slot is opened again", () => {
+    openCanvasComposer({ owner: "ws_a", chatId: "chat_1", element });
+    const first = readCanvasComposer();
+    openCanvasComposer({ owner: "ws_a", chatId: "chat_1", element });
+    expect(readCanvasComposer()).toBe(first);
+    closeCanvasComposer();
+  });
 });

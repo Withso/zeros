@@ -495,6 +495,8 @@ function AgentChatBody({
   const transcriptActive = surfaceActive && activeChatId === chatId;
   // Ask agent on the Design canvas hosts this composer over the canvas.
   const canvasComposerSlot = useCanvasComposerSlot(interactive ? chatId : null);
+  const canvasComposerSlotRef = useRef(canvasComposerSlot);
+  canvasComposerSlotRef.current = canvasComposerSlot;
   const transcriptBenchmarkEnabled = transcriptPaintBenchmarkEnabled;
   const transcriptWindowVersion = transcriptBenchmarkEnabled ? localTranscriptPerformance.windowVersion(chatId) : undefined;
   const transcriptAcceptedRevision = transcriptBenchmarkEnabled ? localTranscriptPerformance.acceptedRevision(chatId) : null;
@@ -2154,8 +2156,9 @@ function AgentChatBody({
   const queuedEditHasContent = !composerEmpty || Boolean(editingQueuedId && cloudComputerV2 && isCloudWorkspace(chatThread?.folder) && session.getQueuedDraft?.(editingQueuedId)?.prepareAdditional);
   composerFocusRef.current = focusComposer;
   // Opening Ask agent moves the composer onto the canvas and puts the caret in it.
+  // A card above the composer that holds the keyboard keeps it.
   useEffect(() => {
-    if (canvasComposerSlot) queueMicrotask(() => focusComposer());
+    if (canvasComposerSlot && !cardHoldsKeyboardRef.current) queueMicrotask(() => focusComposer());
   }, [canvasComposerSlot, focusComposer]);
   // The composer stays editable in every session state, because sending from a
   // failed chat is the retry. Only saved history is read-only.
@@ -3662,6 +3665,7 @@ function AgentChatBody({
     collapsed: askCollapsed,
     revealed: surfaceActive,
     onPillFocusHandoff: () => composerFocusRef.current(),
+    mountKey: canvasComposerSlot,
   });
 
   // Focus this chat's composer when it becomes the active chat (new tab, tab or
@@ -3801,10 +3805,12 @@ function AgentChatBody({
   useEffect(() => {
     if (!stopShortcutLive) return;
     return listenForStopTurnShortcut({
+      // The dock stays in the pane while Ask agent shows the card on the canvas.
       owner: () => {
-        const card = composerCardRef.current;
-        return card?.closest("[data-pane-root]") ?? card?.closest(".zeros-agent-surface") ?? null;
+        const dock = composerDockRef.current ?? composerCardRef.current;
+        return dock?.closest("[data-pane-root]") ?? dock?.closest(".zeros-agent-surface") ?? null;
       },
+      also: () => canvasComposerSlotRef.current,
       canStop: () => {
         if (!chatId) return true;
         const { activePage, activeChatId } = useWorkspaceStore.getState();
@@ -5521,7 +5527,10 @@ function AgentChatBody({
             the card (ModelPill) to close while the composer is concealed —
             their portaled content would otherwise strand at the viewport
             origin once this card goes display:none. */}
-          {canvasComposerSlot ? <CanvasComposerPlaceholder onBringBack={() => closeCanvasComposer()} /> : null}
+          {canvasComposerSlot ? <CanvasComposerPlaceholder onBringBack={() => {
+            closeCanvasComposer();
+            queueMicrotask(() => focusComposer());
+          }} /> : null}
           {withCanvasComposerSlot(canvasComposerSlot, <ComposerConcealedContext.Provider value={composerConcealed || askCollapsed}>
             <div
               ref={composerCardRef}
