@@ -11,7 +11,7 @@ The Zeros Design tab is a canvas over a folder of HTML and CSS files in this rep
 
 ## The folder and its pages
 
-`meta/design.toml` registers a Design folder; Zeros writes it when someone creates the folder in the Design tab. `meta/canvas.json` is the canvas itself: its pages, and for each frame a stable ID, its source file, title, position and size, together with notes, link cards, themes and style sources. Every page has a folder that holds its frames. Something is on the canvas only when `canvas.json` lists it, so a frame is an HTML file plus its record in one page's `frames`.
+`meta/design.toml` registers a Design folder; Zeros writes it when someone creates the folder in the Design tab. `meta/canvas.json` is the canvas itself: its pages, and for each frame a stable ID, its source file, title, position and size, together with notes, link cards, live pages, themes and style sources. Every page has a folder that holds its frames. Something is on the canvas only when `canvas.json` lists it, so a frame is an HTML file plus its record in one page's `frames`.
 
 ## Frames
 

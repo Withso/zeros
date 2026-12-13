@@ -7,7 +7,9 @@ export function sameDesignCanvasItem(left: DesignCanvasItemSummary, right: Desig
   if (left.id !== right.id || left.kind !== right.kind || left.x !== right.x || left.y !== right.y || left.width !== right.width) return false;
   if (left.kind === "section") return right.kind === "section" && left.text === right.text;
   if (left.kind === "note") return right.kind === "note" && left.height === right.height && left.text === right.text;
-  return right.kind === "link" && left.target === right.target && left.title === right.title && left.missing === right.missing;
+  if (left.kind === "live") return right.kind === "live" && left.height === right.height && left.url === right.url && left.title === right.title;
+  if (right.kind !== "link") return false;
+  return left.target === right.target && left.title === right.title && left.missing === right.missing;
 }
 
 /** A page's items with every unchanged item kept by reference; the previous

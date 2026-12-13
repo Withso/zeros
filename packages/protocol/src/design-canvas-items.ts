@@ -12,6 +12,7 @@ export const DESIGN_CANVAS_ITEM_LIMITS = {
   noteText: 2_000,
   linkTitle: 120,
   linkTarget: 512,
+  liveUrl: 2_048,
 } as const;
 
 /** A section title is one line of 22px/28px text. */
@@ -46,15 +47,29 @@ export interface DesignCanvasLinkItem {
   target: string;
   title?: string;
 }
+/** A running page shown live on the canvas, to make frames from. */
+export interface DesignCanvasLiveItem {
+  id: string;
+  kind: "live";
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** A page on this computer: http(s) on localhost or a loopback address. */
+  url: string;
+  title?: string;
+}
 export type DesignCanvasItem =
   | DesignCanvasSectionItem
   | DesignCanvasNoteItem
-  | DesignCanvasLinkItem;
+  | DesignCanvasLinkItem
+  | DesignCanvasLiveItem;
 /** As a page summary carries it: a link whose file is absent says so. */
 export type DesignCanvasItemSummary =
   | DesignCanvasSectionItem
   | DesignCanvasNoteItem
-  | (DesignCanvasLinkItem & { missing?: true });
+  | (DesignCanvasLinkItem & { missing?: true })
+  | DesignCanvasLiveItem;
 
 export interface DesignCanvasItemIssue {
   index: number;
@@ -71,6 +86,7 @@ const FIELDS = {
   section: ["id", "kind", "x", "y", "width", "text"],
   note: ["id", "kind", "x", "y", "width", "height", "text"],
   link: ["id", "kind", "x", "y", "width", "target", "title"],
+  live: ["id", "kind", "x", "y", "width", "height", "url", "title"],
 } as const satisfies Record<DesignCanvasItem["kind"], readonly string[]>;
 export const DESIGN_CANVAS_ITEM_KINDS = Object.keys(FIELDS) as DesignCanvasItem["kind"][];
 
@@ -78,7 +94,7 @@ const plainObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
 const isKnownKind = (kind: unknown): kind is DesignCanvasItem["kind"] =>
-  kind === "section" || kind === "note" || kind === "link";
+  kind === "section" || kind === "note" || kind === "link" || kind === "live";
 
 /** Item IDs share the frame and page ID grammar. */
 export function isDesignCanvasItemId(value: unknown): value is string {
@@ -195,6 +211,25 @@ export function designCanvasLinkTargetProblem(target: unknown): string | null {
   return isDesignCanvasPrivatePath(target) ? "A link card cannot point to a private file." : null;
 }
 
+/** Live pages load when the canvas opens, so a canvas file may only name a
+ * page on this computer: no other host, credentials or scheme. */
+export function designCanvasLiveUrlProblem(url: unknown): string | null {
+  if (typeof url !== "string" || url.length === 0) return "A live page needs an address.";
+  if (url.length > DESIGN_CANVAS_ITEM_LIMITS.liveUrl)
+    return `A live page's address exceeds ${DESIGN_CANVAS_ITEM_LIMITS.liveUrl} characters.`;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return "A live page's address is not a URL.";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "A live page's address starts with http:// or https://.";
+  if (parsed.username || parsed.password) return "A live page's address cannot hold a user name or password.";
+  const host = parsed.hostname.toLowerCase();
+  const loopback = host === "localhost" || host.endsWith(".localhost") || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host);
+  return loopback ? null : "A live page must run on this computer (localhost).";
+}
+
 type Parsed =
   | { item: DesignCanvasItem }
   | { problem: string; unsafe?: true }
@@ -217,6 +252,16 @@ function parseItem(value: unknown): Parsed {
     const issue = sizeProblem(value.height, "height") ?? noteTextProblem(value.text);
     return issue ? { problem: issue } : { item: { id, kind: "note", x, y, width, height: value.height as number, text: value.text as string } };
   }
+  if (value.kind === "live") {
+    const issue = sizeProblem(value.height, "height") ?? designCanvasLiveUrlProblem(value.url);
+    if (issue) return typeof value.url === "string" && value.url && !sizeProblem(value.height, "height") ? { problem: issue, unsafe: true } : { problem: issue };
+    if (value.title !== undefined) {
+      const title = lineProblem(value.title, DESIGN_CANVAS_ITEM_LIMITS.linkTitle, "A live page's title");
+      if (title) return { problem: title };
+    }
+    return { item: { id, kind: "live", x, y, width, height: value.height as number, url: value.url as string,
+      ...(value.title !== undefined ? { title: value.title as string } : {}) } };
+  }
   const target = designCanvasLinkTargetProblem(value.target);
   // A missing target is malformed; a nonempty rejected path is unsafe.
   if (target) return typeof value.target === "string" && value.target ? { problem: target, unsafe: true } : { problem: target };
@@ -229,7 +274,9 @@ function parseItem(value: unknown): Parsed {
 }
 
 function itemTextBytes(item: DesignCanvasItem): number {
-  return item.kind === "link" ? utf8Bytes(item.target) + utf8Bytes(item.title ?? "") : utf8Bytes(item.text);
+  if (item.kind === "link") return utf8Bytes(item.target) + utf8Bytes(item.title ?? "");
+  if (item.kind === "live") return utf8Bytes(item.url) + utf8Bytes(item.title ?? "");
+  return utf8Bytes(item.text);
 }
 
 /** Reserve IDs against frames and earlier pages, even when the item is not drawn. */
@@ -282,7 +329,7 @@ export function readDesignCanvasPageItems(
 /** Writes accept only the kind's own fields and may omit the ID for new items. */
 export function designCanvasItemInputProblem(value: unknown): string | null {
   if (!plainObject(value)) return "An item must be an object.";
-  if (!isKnownKind(value.kind)) return "An item's kind must be section, note or link.";
+  if (!isKnownKind(value.kind)) return "An item's kind must be section, note, link or live.";
   const fields: readonly string[] = FIELDS[value.kind];
   for (const key of Object.keys(value)) if (!fields.includes(key)) return `A ${value.kind} has no ${JSON.stringify(key.slice(0, 64))} field.`;
   const parsed = parseItem(value.id === undefined ? { ...value, id: "pending" } : value);
@@ -308,6 +355,7 @@ export function designCanvasItemsWithinLimits(items: readonly DesignCanvasItem[]
 }
 
 export function designCanvasItemTitle(item: DesignCanvasItem): string {
+  if (item.kind === "live") return item.title || item.url;
   if (item.kind !== "link") return item.text;
   if (item.title) return item.title;
   const slash = item.target.lastIndexOf("/");
@@ -315,6 +363,6 @@ export function designCanvasItemTitle(item: DesignCanvasItem): string {
 }
 
 export function designCanvasItemBounds(item: DesignCanvasItem): { x: number; y: number; width: number; height: number } {
-  const height = item.kind === "note" ? item.height : item.kind === "section" ? DESIGN_CANVAS_SECTION_HEIGHT : DESIGN_CANVAS_LINK_HEIGHT;
+  const height = item.kind === "note" || item.kind === "live" ? item.height : item.kind === "section" ? DESIGN_CANVAS_SECTION_HEIGHT : DESIGN_CANVAS_LINK_HEIGHT;
   return { x: item.x, y: item.y, width: item.width, height };
 }

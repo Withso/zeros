@@ -1,5 +1,6 @@
-// PURPOSE: Section titles, notes and link cards on a page. They are canvas
-// chrome in world coordinates: no iframe, no runtime, culled with the same
+// PURPOSE: Section titles, notes, link cards and live pages on a page. They
+// are canvas chrome in world coordinates (only a live page holds an iframe:
+// the running page itself, never a frame's document), culled with the same
 // spatial index as frames, and never part of a frame or its exports. Every
 // create, move, resize, text edit and delete is one engine write and one
 // Undo step; gestures paint locally and write on release.
@@ -12,7 +13,9 @@ import {
   designCanvasItemInputProblem,
   designCanvasItemTitle,
   designCanvasLinkTargetProblem,
+  designCanvasLiveUrlProblem,
   type DesignCanvasItem,
+  type DesignCanvasLiveItem,
   type DesignCanvasItemSummary,
 } from "@zeros/protocol/design-canvas-items";
 import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
@@ -38,12 +41,13 @@ import { designResizeCursor } from "./design-canvas-cursors";
 import { DesignFrameSpatialIndex } from "./design-frame-spatial-index";
 import { DESIGN_FRAME_OVERSCAN_PIXELS } from "./design-frame-residency";
 import { errorMessage } from "./design-workspace-error";
+import { DesignCanvasLivePage, markDesignLivePageLoaded, type DesignLiveCapture } from "./design-canvas-live-page";
 import { deleteDesignCanvasItemCached, putDesignCanvasItemCached } from "./state/design-workspace-cache";
 
 export type DesignCanvasItemTool = DesignCanvasItem["kind"];
-export const DESIGN_CANVAS_ITEM_TOOLS: readonly DesignCanvasItemTool[] = ["section", "note", "link"];
+export const DESIGN_CANVAS_ITEM_TOOLS: readonly DesignCanvasItemTool[] = ["section", "note", "link", "live"];
 export const isDesignCanvasItemTool = (tool: string): tool is DesignCanvasItemTool =>
-  tool === "section" || tool === "note" || tool === "link";
+  tool === "section" || tool === "note" || tool === "link" || tool === "live";
 
 export function DesignCanvasItemsLimitNotice({ count }: { count?: number }) {
   if (!Number.isSafeInteger(count) || !count || count < 0) return null;
@@ -60,9 +64,11 @@ export interface DesignCanvasItemsHandle {
   place(kind: DesignCanvasItemTool, point: { x: number; y: number }): void;
 }
 
-const NEW_SIZE = { section: { width: 480 }, note: { width: 240, height: 160 }, link: { width: 280 } } as const;
-const MIN_SIZE = { section: 48, note: 64, link: 160 } as const;
-const MIN_NOTE_HEIGHT = 40;
+const NEW_SIZE = { section: { width: 480 }, note: { width: 240, height: 160 }, link: { width: 280 }, live: { width: 1280, height: 800 } } as const;
+const MIN_SIZE = { section: 48, note: 64, link: 160, live: 320 } as const;
+const MIN_HEIGHT = { note: 40, live: 200 } as const;
+/** The dev server most frameworks start on; the person can type another. */
+const LIVE_URL_SUGGESTION = "http://localhost:5173";
 const DRAG_THRESHOLD = 3;
 const EMPTY: readonly DesignCanvasItemSummary[] = [];
 const MAX_PICKER_ROWS = 40;
@@ -79,13 +85,14 @@ function itemInput(item: DesignCanvasItemSummary, geometry: Geometry = item, tex
   const base = { id: item.id, x: clampCoordinate(geometry.x), y: clampCoordinate(geometry.y), width: clampSize(geometry.width) };
   if (item.kind === "section") return { ...base, kind: "section", text: text ?? item.text };
   if (item.kind === "note") return { ...base, kind: "note", height: clampSize(geometry.height ?? item.height), text: text ?? item.text };
+  if (item.kind === "live") return { ...base, kind: "live", height: clampSize(geometry.height ?? item.height), url: item.url, ...(item.title ? { title: item.title } : {}) };
   const title = text === undefined ? item.title : text.trim() || undefined;
   return { ...base, kind: "link", target: item.target, ...(title ? { title } : {}) };
 }
 
 function sameGeometry(item: DesignCanvasItemSummary, geometry: Geometry): boolean {
   return item.x === geometry.x && item.y === geometry.y && item.width === geometry.width &&
-    (item.kind !== "note" || geometry.height === undefined || item.height === geometry.height);
+    ((item.kind !== "note" && item.kind !== "live") || geometry.height === undefined || item.height === geometry.height);
 }
 
 /** Line breaks and tabs become spaces; the protocol validates the result. */
@@ -111,6 +118,14 @@ export interface DesignCanvasItemsLayerProps {
   panning: () => boolean;
   focusCanvas: () => void;
   onOpenFile?: (path: string) => void;
+  /** Make frame on a live page: the canvas creates the frame beside it. */
+  onMakeFrame?: (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => Promise<boolean>;
+}
+
+/** The text an item's editor starts from; a live page has none to edit. */
+function itemText(item: DesignCanvasItemSummary): string {
+  if (item.kind === "link" || item.kind === "live") return item.title ?? "";
+  return item.text;
 }
 
 /** Items in the camera's view and its overscan, from the spatial index. */
@@ -137,6 +152,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
     propsRef.current = props;
     const [editing, setEditing] = useState<Editing | null>(null);
     const [picking, setPicking] = useState<{ x: number; y: number } | null>(null);
+    const [addressing, setAddressing] = useState<{ x: number; y: number } | null>(null);
     // A released gesture shows its geometry until the engine confirms it.
     const [pending, setPending] = useState<{ id: string; geometry: Geometry } | null>(null);
     const owner = `${workspaceId}\0${pageId}`;
@@ -164,7 +180,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
     }, [active, index, world]);
 
     // Escape or a new page ends an edit, a pick or a held preview.
-    useEffect(() => { setEditing(null); setPicking(null); setPending(null); }, [owner]);
+    useEffect(() => { setEditing(null); setPicking(null); setAddressing(null); setPending(null); }, [owner]);
     useEffect(() => {
       if (selectedId && !items.some((item) => item.id === selectedId)) onSelect(null);
     }, [items, onSelect, selectedId]);
@@ -187,12 +203,16 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
         if (!propsRef.current.editable) return;
         const geometry = { x: clampCoordinate(point.x), y: clampCoordinate(point.y), ...NEW_SIZE[kind] };
         onSelect(null);
+        if (kind === "live") {
+          setAddressing(geometry);
+          return;
+        }
         if (kind === "link") {
           setPicking(geometry);
           if (props.folder) void loadWorkspaceFiles(props.folder).catch(() => {});
           return;
         }
-        setEditing({ id: null, kind, geometry, text: "" });
+        setEditing({ id: null, kind: kind === "section" ? "section" : "note", geometry, text: "" });
       },
     }), [onSelect, props.folder]);
 
@@ -208,7 +228,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
       const item = draft.id === null ? null : propsRef.current.items.find((candidate) => candidate.id === draft.id);
       if (draft.id !== null && !item) return "That item is not on this page any more. Refresh before editing it.";
       if (item) {
-        const current = item.kind === "link" ? item.title ?? "" : item.text;
+        const current = itemText(item);
         if (text === current || (item.kind === "link" && text.trim() === current)) {
           close();
           return null;
@@ -245,6 +265,27 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
         .catch(() => {});
     }, [picking, write]);
 
+    const addLivePage = useCallback((url: string) => {
+      const at = addressing;
+      setAddressing(null);
+      propsRef.current.focusCanvas();
+      if (!at || designCanvasLiveUrlProblem(url)) return;
+      const writeOwner = ownerRef.current;
+      void write({ kind: "live", x: at.x, y: at.y, width: NEW_SIZE.live.width, height: NEW_SIZE.live.height, url }, "Couldn't add the live page")
+        .then((result) => {
+          if (!result.itemId) return;
+          // Placed here, so it loads without the click a shared canvas file needs.
+          markDesignLivePageLoaded(propsRef.current.workspaceId, result.itemId, url);
+          if (ownerRef.current === writeOwner) propsRef.current.onSelect(result.itemId);
+        })
+        .catch(() => {});
+    }, [addressing, write]);
+    const cancelAddress = useCallback(() => { setAddressing(null); propsRef.current.focusCanvas(); }, []);
+    const makeFrame = useCallback(
+      async (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => (await propsRef.current.onMakeFrame?.(item, capture)) ?? false,
+      [],
+    );
+
     const remove = useCallback((id: string) => {
       const writeOwner = ownerRef.current;
       void deleteDesignCanvasItemCached(workspaceId, pageId, id).catch((error: unknown) => {
@@ -253,9 +294,9 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
     }, [pageId, workspaceId]);
 
     const startEdit = useCallback((item: DesignCanvasItemSummary) => {
-      if (!propsRef.current.editable) return;
+      if (!propsRef.current.editable || item.kind === "live") return;
       setEditing({ id: item.id, kind: item.kind, geometry: item,
-        text: item.kind === "link" ? item.title ?? "" : item.text,
+        text: itemText(item),
         ...(item.kind === "link" ? { target: item.target } : {}) });
     }, []);
 
@@ -308,7 +349,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
       const start = { x: event.clientX, y: event.clientY };
       const from = designCanvasItemBounds(item);
       let moved = false;
-      let geometry: Geometry = { x: from.x, y: from.y, width: from.width, ...(item.kind === "note" ? { height: from.height } : {}) };
+      let geometry: Geometry = { x: from.x, y: from.y, width: from.width, ...(item.kind === "note" || item.kind === "live" ? { height: from.height } : {}) };
       // React owns these inline values; a gesture borrows and returns them.
       const owned = { transform: element.style.transform, width: element.style.width, height: element.style.height };
       const paint = (next: Geometry | null) => {
@@ -347,8 +388,8 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
           : {
               ...geometry,
               ...(mode !== "height" ? { width: Math.min(DESIGN_CANVAS_ITEM_LIMITS.maxSize, Math.max(minimum, Math.round(from.width + dx))) } : {}),
-              ...(mode !== "width" && item.kind === "note"
-                ? { height: Math.min(DESIGN_CANVAS_ITEM_LIMITS.maxSize, Math.max(MIN_NOTE_HEIGHT, Math.round(from.height + dy))) } : {}),
+              ...(mode !== "width" && (item.kind === "note" || item.kind === "live")
+                ? { height: Math.min(DESIGN_CANVAS_ITEM_LIMITS.maxSize, Math.max(MIN_HEIGHT[item.kind], Math.round(from.height + dy))) } : {}),
             };
         paint(geometry);
       };
@@ -372,10 +413,11 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
     const focusCanvas = useCallback(() => propsRef.current.focusCanvas(), []);
 
     const visible = useMemo(() => items.length
-      ? items.filter((item) => shown.has(item.id) || item.id === selectedId || item.id === editing?.id || item.id === pending?.id)
+      // A live page stays mounted off screen: unmounting it would reload the page.
+      ? items.filter((item) => item.kind === "live" || shown.has(item.id) || item.id === selectedId || item.id === editing?.id || item.id === pending?.id)
       : EMPTY, [editing?.id, items, pending?.id, selectedId, shown]);
 
-    if (!items.length && !editing && !picking) return null;
+    if (!items.length && !editing && !picking && !addressing) return null;
     return (
       // Frames stack by their page z (0 to the page frame limit); items sit above all of them.
       <div data-design-canvas-items="" className="pointer-events-none absolute inset-0" style={{ zIndex: DESIGN_MAX_FRAMES_PER_PAGE + 1 }}>
@@ -393,10 +435,16 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
             onCancelEdit={cancelEdit}
             onKeyboardSettle={focusCanvas}
             onOpen={openFile}
+            workspaceId={workspaceId}
+            active={active}
+            onMakeFrame={makeFrame}
           />
         ))}
         {editing?.id === null ? (
           <DesignCanvasItemEditor draft={editing} onCommit={commitEdit} onCancel={cancelEdit} onKeyboardSettle={focusCanvas} />
+        ) : null}
+        {addressing ? (
+          <DesignCanvasLiveAddress at={addressing} onAdd={addLivePage} onCancel={cancelAddress} />
         ) : null}
         {picking ? (
           <DesignCanvasLinkPicker
@@ -413,6 +461,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
 
 const DesignCanvasItemView = React.memo(function DesignCanvasItemView({
   item, geometry, selected, editable, editing, onGesture, onEdit, onCommitEdit, onCancelEdit, onKeyboardSettle, onOpen,
+  workspaceId, active, onMakeFrame,
 }: {
   item: DesignCanvasItemSummary;
   geometry?: Geometry;
@@ -425,10 +474,13 @@ const DesignCanvasItemView = React.memo(function DesignCanvasItemView({
   onCancelEdit: () => void;
   onKeyboardSettle: () => void;
   onOpen: (target: string) => void;
+  workspaceId: string;
+  active: boolean;
+  onMakeFrame: (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => Promise<boolean>;
 }) {
   const bounds = designCanvasItemBounds(item);
   const shown = geometry ?? bounds;
-  const height = item.kind === "note" ? (shown.height ?? bounds.height) : bounds.height;
+  const height = item.kind === "note" || item.kind === "live" ? (shown.height ?? bounds.height) : bounds.height;
   const title = designCanvasItemTitle(item);
   const missing = item.kind === "link" && "missing" in item && item.missing === true;
   return (
@@ -439,7 +491,7 @@ const DesignCanvasItemView = React.memo(function DesignCanvasItemView({
       data-selected={selected ? "" : undefined}
       data-missing={missing ? "" : undefined}
       role="group"
-      aria-label={item.kind === "section" ? `Section ${title}` : item.kind === "note" ? "Note" : `Link card ${title}`}
+      aria-label={item.kind === "section" ? `Section ${title}` : item.kind === "note" ? "Note" : item.kind === "live" ? `Live page ${title}` : `Link card ${title}`}
       className={cn("zd-canvas-item pointer-events-auto absolute", `zd-canvas-${item.kind}`)}
       style={{ left: shown.x, top: shown.y, width: shown.width, height }}
       onPointerDown={(event) => { if (!editing) onGesture(event, item, "move"); }}
@@ -447,7 +499,7 @@ const DesignCanvasItemView = React.memo(function DesignCanvasItemView({
         event.stopPropagation();
         if (item.kind === "link") {
           if (!missing) onOpen(item.target);
-        } else onEdit(item);
+        } else if (item.kind !== "live") onEdit(item);
       }}
     >
       {editing ? (
@@ -456,6 +508,8 @@ const DesignCanvasItemView = React.memo(function DesignCanvasItemView({
         <span className="zd-canvas-section-text">{item.text}</span>
       ) : item.kind === "note" ? (
         <span className="zd-canvas-note-text">{item.text}</span>
+      ) : item.kind === "live" ? (
+        <DesignCanvasLivePage workspaceId={workspaceId} item={item} active={active} selected={selected} editable={editable} onMakeFrame={onMakeFrame} />
       ) : (
         <>
           <FileIcon className="zd-canvas-link-icon" aria-hidden="true" />
@@ -476,7 +530,7 @@ const DesignCanvasItemView = React.memo(function DesignCanvasItemView({
             style={{ cursor: designResizeCursor(0) }}
             onPointerDown={(event) => onGesture(event, item, "width")}
           />
-          {item.kind === "note" ? (
+          {item.kind === "note" || item.kind === "live" ? (
             <>
               <span data-design-canvas-item-handle="height" aria-hidden="true" className="zd-canvas-item-handle zd-canvas-item-handle-height"
                 style={{ cursor: designResizeCursor(90) }}
@@ -649,6 +703,55 @@ function DesignCanvasLinkPicker({ folder, at, onPick, onCancel }: {
             ))}
           </CommandList>
         </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** The address of a page running on this computer, for a new live page. */
+function DesignCanvasLiveAddress({ at, onAdd, onCancel }: {
+  at: { x: number; y: number };
+  onAdd: (url: string) => void;
+  onCancel: () => void;
+}) {
+  const [value, setValue] = useState(LIVE_URL_SUGGESTION);
+  const [problem, setProblem] = useState<string | null>(null);
+  const problemId = useId();
+  const submit = () => {
+    const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim()) ? value.trim() : `http://${value.trim()}`;
+    const issue = designCanvasLiveUrlProblem(url);
+    if (issue) setProblem(issue);
+    else onAdd(url);
+  };
+  return (
+    <Popover open onOpenChange={(open) => { if (!open) onCancel(); }}>
+      <PopoverAnchor asChild>
+        <span data-design-canvas-live-anchor="" className="pointer-events-none absolute size-px" style={{ left: at.x, top: at.y }} />
+      </PopoverAnchor>
+      <PopoverContent
+        aria-label="Add a live page"
+        align="start"
+        sideOffset={4}
+        collisionPadding={8}
+        className="flex w-72 flex-col gap-1.5 p-2"
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <Input
+          autoFocus
+          aria-label="Page address"
+          data-design-canvas-live-address=""
+          value={value}
+          aria-invalid={problem ? true : undefined}
+          aria-describedby={problem ? problemId : undefined}
+          onFocus={(event) => event.currentTarget.select()}
+          onChange={(event) => { setValue(event.target.value); setProblem(null); }}
+          onKeyDown={(event) => {
+            event.stopPropagation();
+            if (event.key === "Enter") { event.preventDefault(); submit(); }
+            else if (event.key === "Escape") { event.preventDefault(); onCancel(); }
+          }}
+        />
+        {problem ? <p id={problemId} role="alert" className="text-red-text m-0 text-3xxs leading-4">{problem}</p> : null}
       </PopoverContent>
     </Popover>
   );
