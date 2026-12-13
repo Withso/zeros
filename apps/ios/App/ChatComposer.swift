@@ -219,7 +219,7 @@ private struct ChatComposer: View {
         return Button { choosingAgent = true } label: {
             HStack(spacing: 5) {
                 Image(systemName: "sparkle").imageScale(.small)
-                Text(model).font(.subheadline)
+                Text(model).font(.subheadline).fixedSize()
                 Image(systemName: "chevron.down").imageScale(.small).accessibilityHidden(true)
             }
             .padding(.horizontal, 10).frame(minHeight: 44).contentShape(.rect)

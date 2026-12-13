@@ -228,9 +228,9 @@ final class LaunchTests: XCTestCase {
         func attachment(_ name: String) -> XCUIElement {
             app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'attachment' AND label == %@", name)).firstMatch
         }
-        let photo = attachment("Photo.jpg")
+        let photo = attachment("Photo")
         XCTAssertTrue(photo.waitForExistence(timeout: 10))
-        XCTAssertTrue(attachment("notes.md").exists)
+        XCTAssertTrue(attachment("notes").exists)
         let send = app.buttons["send"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
         XCTAssertTrue(send.isEnabled)
@@ -240,10 +240,13 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Files"].exists)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
         XCTAssertTrue(app.buttons["Photos"].waitForNonExistence(timeout: 5))
-        try auditNamingIssues(app)
+        // The transcript's Dynamic Type is audited in testExpandToolsAndSwitchReadOnlyTranscripts; here only the
+        // composer area is judged for it, as in the send test.
+        let transcript = CGRect(x: 0, y: 0, width: app.frame.width, height: photo.frame.minY - 20)
+        try auditNamingIssues(app, dynamicTypeExcept: transcript)
 
         app.buttons["Remove notes.md"].tap()
-        XCTAssertTrue(attachment("notes.md").waitForNonExistence(timeout: 5))
+        XCTAssertTrue(attachment("notes").waitForNonExistence(timeout: 5))
         send.tap()
         XCTAssertTrue(photo.waitForNonExistence(timeout: 5))
         XCTAssertFalse(send.exists)

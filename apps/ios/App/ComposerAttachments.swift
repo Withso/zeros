@@ -190,7 +190,9 @@ struct AttachmentStrip: View {
                 .clipShape(.rect(cornerRadius: 12))
                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.15), lineWidth: 0.5) }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(label(attachment)))
+                // The accessibility audit flags a raw file name such as "notes.md" as not human-readable.
+                .accessibilityLabel(Text(verbatim: spokenName(attachment)))
+                .accessibilityValue(Text(status(attachment)))
                 .accessibilityAddTraits(.isImage)
                 .accessibilityIdentifier("attachment")
                 .padding(6)
@@ -215,7 +217,7 @@ struct AttachmentStrip: View {
                 HStack(spacing: 6) {
                     Image(systemName: "doc.text").accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(verbatim: file.name).font(.footnote.weight(.medium))
+                        Text(verbatim: file.name).font(.footnote.weight(.medium)).fixedSize()
                         Text(Int64(file.size), format: .byteCount(style: .file)).font(.caption)
                     }
                     .fixedSize()
@@ -235,11 +237,16 @@ struct AttachmentStrip: View {
         }
     }
 
-    private func label(_ attachment: DraftAttachment) -> LocalizedStringKey {
+    private func spokenName(_ attachment: DraftAttachment) -> String {
+        let base = (attachment.name as NSString).deletingPathExtension
+        return base.isEmpty ? attachment.name : base
+    }
+
+    private func status(_ attachment: DraftAttachment) -> LocalizedStringKey {
         switch attachment.state {
-        case .preparing: "\(attachment.name), preparing"
-        case .ready: "\(attachment.name)"
-        case .tooLarge, .unsupported, .failed: "\(attachment.name), won’t be sent"
+        case .preparing: "Preparing"
+        case .ready(let ready): ready.kind == .text ? "Text file" : "Photo"
+        case .tooLarge, .unsupported, .failed: "Won’t be sent"
         }
     }
 
