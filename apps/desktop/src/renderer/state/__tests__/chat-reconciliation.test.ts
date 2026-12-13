@@ -165,3 +165,18 @@ describe("chat snapshot reconciliation", () => {
     expect(result.rowsToPush).toEqual([]);
   });
 });
+
+describe("remote workspace chats", () => {
+  const remote = { ...chat("remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat", 5), folder: "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002" };
+  it("never mirror into the Local engine, however Local readiness stands", () => {
+    expect(canMirrorChat(remote, new Set(), true)).toBe(false);
+    expect(canMirrorChat({ ...chat("x", 1), folder: "remote://broken" }, new Set(), true)).toBe(false);
+    expect(canMirrorChat({ ...chat("remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat", 1) }, new Set(), true)).toBe(false);
+  });
+  it("are neither pushed nor adopted from a Local snapshot", () => {
+    const local = chat("local", 1);
+    const result = reconcileChatSnapshot([local, remote], [{ ...remote, updatedAt: 9 }], []);
+    expect(result.rowsToPush.map((row) => row.id)).not.toContain(remote.id);
+    expect(result.chats.filter((row) => row.id === remote.id)).toEqual([remote]);
+  });
+});

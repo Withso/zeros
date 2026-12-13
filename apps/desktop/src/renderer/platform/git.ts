@@ -9,6 +9,7 @@ import type {
 import { refreshDetectedOpenApps } from "./open-apps";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
+import { refuseRemoteFile, refuseRemoteValues } from "./bridge/cloud-runtime-wire";
 import { requestCloudGithubPrFor } from "./cloud-github-pr";
 import { readCloudPr, readCloudPrCheckAnnotations } from "./cloud-pr-direct";
 import { cloudGithubPrScope } from "./cloud-github-pr-scope";
@@ -1296,6 +1297,7 @@ export async function workspaceInitRepo(
       "Creating a project is only available in the Zeros desktop app.",
     );
   }
+  refuseRemoteValues(args.parentFolder);
   return nativeInvoke<InitRepoResult>("workspace_init_repo", args);
 }
 
@@ -1318,6 +1320,7 @@ export async function workspaceClone(
       "Cloning a repository is only available in the Zeros desktop app.",
     );
   }
+  refuseRemoteValues(args.parentFolder);
   return nativeInvoke<CloneRepoResult>("workspace_clone", args);
 }
 
@@ -1336,6 +1339,7 @@ export interface InspectFolderResult {
 export async function workspaceInspectFolder(
   folderPath: string,
 ): Promise<InspectFolderResult> {
+  refuseRemoteValues(folderPath);
   return nativeInvoke<InspectFolderResult>("workspace_inspect_folder", {
     path: folderPath,
   });
@@ -1525,6 +1529,8 @@ async function readWorkspaceFileListing(
   } = {},
 ): Promise<WorkspaceFileListing> {
   if (!cwd) return { files: [] };
+  // A remote checkout is not on this machine: no native listing, no Local engine.
+  refuseRemoteValues(cwd);
   const listViaBridge = async (): Promise<WorkspaceFileListing> => {
     const bridge = requireBridge("list repository files");
     let workspaceId = cwd;
@@ -1561,6 +1567,7 @@ export async function listIgnoredEntries(
   dir?: string,
 ): Promise<string[]> {
   if (!cwd || !isNativeRuntime()) return [];
+  refuseRemoteFile(cwd, dir);
   const bridge = requireBridge("list ignored files");
   if (isCloudWorkspace(cwd)) return bridgeIgnoredEntries(bridge, cwd, dir, true);
   let workspaceId = cwd;

@@ -1189,6 +1189,36 @@ describe("workbench persistence compatibility", () => {
   });
 });
 
+describe("remote workbench scopes", () => {
+  it("are never persisted or restored, while Local and Cloud scopes are", () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => void values.set(key, value),
+      removeItem: (key: string) => void values.delete(key),
+    };
+    vi.stubGlobal("window", { localStorage: storage });
+    vi.stubGlobal("localStorage", storage);
+    const local = "/repo/main";
+    const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const remote = "remote://host-1/ws-1";
+    const map = {
+      [local]: defaultScopeFor(local),
+      [cloud]: defaultScopeFor(cloud),
+      [remote]: defaultScopeFor(remote),
+      "remote:bad": defaultScopeFor("remote:bad"),
+    };
+
+    saveScopes(map);
+    expect(values.get("column3-tabs-by-scope-v1")).not.toMatch(/remote/);
+    expect(Object.keys(loadScopes())).toEqual([local, cloud]);
+
+    values.set("column3-tabs-by-scope-v1", JSON.stringify(map));
+    expect(Object.keys(loadScopes())).toEqual([local, cloud]);
+    expect(Object.keys(migrateScopes(map))).toEqual([local, cloud]);
+  });
+});
+
 describe("side chat tabs", () => {
   it("restore with their chat and drop without one", () => {
     const out = normalizeWorkbenchTabs([

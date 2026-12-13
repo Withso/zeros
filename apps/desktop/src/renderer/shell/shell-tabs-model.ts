@@ -10,6 +10,7 @@
 // a new one. Settings always gets its own tab and closes when it is left.
 
 import type { SidebarDestination } from "./sidebar-navigation-history";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 
 export type ShellTabDestination = SidebarDestination | { readonly kind: "settings" };
 
@@ -278,7 +279,9 @@ function validDestination(value: unknown): ShellTabDestination | null {
     case "repo":
       return typeof record.projectId === "string" ? { kind: "repo", projectId: record.projectId } : null;
     case "workspace":
-      return typeof record.folder === "string" && record.folder ? { kind: "workspace", folder: record.folder } : null;
+      // A remote host's workspace is never reopened from saved tabs as Local.
+      return typeof record.folder === "string" && record.folder && !isRemoteDestinationValue(record.folder)
+        ? { kind: "workspace", folder: record.folder } : null;
     default:
       return null;
   }
@@ -316,7 +319,8 @@ export function parseShellTabs(raw: string | null): ShellTabsState {
 
 export function serializeShellTabs(state: ShellTabsState): string {
   return JSON.stringify({
-    tabs: state.tabs.filter((tab) => tab.destination.kind !== "settings"),
+    tabs: state.tabs.filter((tab) => tab.destination.kind !== "settings" &&
+      !(tab.destination.kind === "workspace" && isRemoteDestinationValue(tab.destination.folder))),
     activeId: state.activeId,
   });
 }

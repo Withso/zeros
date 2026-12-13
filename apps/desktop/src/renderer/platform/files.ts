@@ -11,6 +11,7 @@ import {
 import { resolveBridgeWorkspaceIdForCwd, resolveExactBridgeWorkspaceIdForCwd } from "./bridge/workspace-id-resolver";
 import { isKnownProjectRoot } from "../state/projects-store";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
+import { refuseRemoteFile, refuseRemoteValues } from "./bridge/cloud-runtime-wire";
 
 export type ReadFileKind = "text" | "image" | "video" | "binary" | "too-large" | "error";
 
@@ -88,6 +89,8 @@ export async function readWorkspaceFile(
   options?: { includeVideo?: boolean; streamMedia?: boolean },
 ): Promise<ReadFileResult | null> {
   if (!cwd || !relPath) return null;
+  // A remote workspace is never a native folder on this machine.
+  refuseRemoteFile(cwd, relPath);
   const readOverBridge = (bridge: ReturnType<typeof requireBridge>, workspaceId: string) =>
     options?.streamMedia
       ? bridgeFileRead(bridge, workspaceId, relPath, options.includeVideo, true)
@@ -127,6 +130,7 @@ export async function readWorkspaceFile(
 
 /** Fence a media stream by its captured owner and runtime through every range read. */
 export function createWorkspaceMediaReader(cwd: string): (input: FileMediaRange) => Promise<FileMediaRangeResult> {
+  refuseRemoteValues(cwd);
   const bridge = getActiveBridge();
   const executionKey = () => bridge instanceof WorkspaceRuntimeClient
     ? bridge.workspaceExecutionKey(cwd) : bridge ? runtimeExecutionKey(bridge.executionIdentity) : "native";
@@ -137,6 +141,7 @@ export function createWorkspaceMediaReader(cwd: string): (input: FileMediaRange)
   let workspace: Promise<string> | undefined;
   return async input => {
     const range = fileMediaRangeSchema.parse(input);
+    refuseRemoteFile(cwd, range.path);
     assertCurrent();
     let result: FileMediaRangeResult;
     if (isNativeRuntime() && !isCloudWorkspace(cwd) && !isKnownProjectRoot(cwd)) {
@@ -189,6 +194,8 @@ export async function readWorkspaceImageThumbnail(
   maxDimension: 64 | 128 | 256 | 512 | 1024 | 1536 = 256,
 ): Promise<ReadImageThumbnailResult | null> {
   if (!cwd || !relPath) return null;
+  // A remote workspace is never a native folder on this machine.
+  refuseRemoteFile(cwd, relPath);
   if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
     return fileReadAsThumbnail(await readWorkspaceFile(cwd, relPath));
   }
@@ -241,6 +248,8 @@ export async function writeWorkspaceFile(
   },
 ): Promise<WriteFileResult | null> {
   if (!cwd || !relPath) return null;
+  // A remote workspace is never a native folder on this machine.
+  refuseRemoteFile(cwd, relPath);
   const expectedContent = options?.expectedContent;
   if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
     const { bridge, workspaceId } = await resolveBridgeFileTarget(

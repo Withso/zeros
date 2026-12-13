@@ -1,3 +1,6 @@
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { remoteUnavailableError } from "./remote-unavailable";
+
 export interface CloudWorkspaceTarget {
   organizationId: string;
   workspaceId: string;
@@ -50,6 +53,8 @@ export function cloudScopedId(
 ): string {
   cloudWorkspaceKey(target);
   if (!id) throw new Error("Invalid cloud resource identity");
+  // A Cloud id wrapping a remote one would decode back into that host's namespace.
+  if (isRemoteDestinationValue(id)) throw remoteUnavailableError();
   return `cloud:${target.organizationId.toLowerCase()}:${target.workspaceId.toLowerCase()}:${encodeURIComponent(id)}`;
 }
 
@@ -59,15 +64,18 @@ export function parseCloudScopedId(
   if (typeof value !== "string") return null;
   const match = ID.exec(value);
   if (!match) return null;
+  let id: string;
   try {
-    return {
-      organizationId: match[1].toLowerCase(),
-      workspaceId: match[2].toLowerCase(),
-      id: decodeURIComponent(match[3]),
-    };
+    id = decodeURIComponent(match[3]);
   } catch {
     throw new Error("Invalid cloud resource identity");
   }
+  if (isRemoteDestinationValue(id)) throw remoteUnavailableError();
+  return {
+    organizationId: match[1].toLowerCase(),
+    workspaceId: match[2].toLowerCase(),
+    id,
+  };
 }
 
 export function isCloudWorkspace(value: unknown): boolean {

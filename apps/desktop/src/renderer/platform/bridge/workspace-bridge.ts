@@ -9,6 +9,8 @@ import type {
 
 import type { RuntimeClient } from "./ws-client";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "./cloud-workspace-key";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { remoteUnavailableError } from "./cloud-runtime-wire";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_BINDINGS_PARAM, DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_INSTANCE_SLOT_TEXT_PARAM, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
@@ -775,6 +777,9 @@ export async function bridgeChatTitleSeedsByOwner(
   bridge: RuntimeClient,
   chatIds: readonly string[],
 ): Promise<ChatTitleSeedWire[]> {
+  // Refuse the whole batch before any read: a remote id must not ride in the
+  // Local group.
+  if (chatIds.some(isRemoteDestinationValue)) throw remoteUnavailableError();
   const local: string[] = [];
   const cloud = new Map<string, string[]>();
   for (const id of chatIds) {

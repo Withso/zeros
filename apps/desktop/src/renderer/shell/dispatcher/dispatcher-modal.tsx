@@ -15,7 +15,7 @@ import { ComposerTray } from "../../features/agent/composer-tray";
 import { isFeatureEnabled } from "../../config/release-channel";
 import { requestUserSettingsSection } from "../../features/settings/settings-navigation";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
+import { createPlacementFromValue, rememberCreatePlacement, resolveCreatePlacement, useSavedCreatePlacement, type CreatePlacement } from "./create-placement";
 import { createTrayState } from "./create-tray";
 
 import {
@@ -956,7 +956,10 @@ function ActiveDispatcherPage({
               <Tabs
                 className="ml-auto"
                 value={placement}
-                onValueChange={(value) => choosePlacement(value === "cloud" ? "cloud" : "local")}
+                onValueChange={(value) => {
+                  const next = createPlacementFromValue(value);
+                  if (next) choosePlacement(next);
+                }}
               >
                 <TabsList aria-label="Where the workspace runs">
                   {/* The tooltip owns its wrapper's data-state; on the tab it would replace "active". */}
