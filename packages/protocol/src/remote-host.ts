@@ -79,7 +79,10 @@ export const RemoteCapabilitySchema = z.enum([
 ]);
 export type RemoteCapability = z.infer<typeof RemoteCapabilitySchema>;
 
-const uuid = z.uuid();
+/** Identities are compared byte for byte (host.db keys, digests, bindings), so
+ * only the canonical lowercase spelling is accepted: a case-only variant of
+ * one id must never claim a second receipt (RFC 9562 section 4). */
+const uuid = z.uuid().refine(value => value === value.toLowerCase(), 'Use the lowercase form of this id');
 const time = z.number().int().nonnegative().safe();
 const epoch = z.number().int().positive().safe();
 const repositoryId = z.string().min(1).max(256);
@@ -507,12 +510,25 @@ const sameTarget = (a: RemoteResolvedTarget, b: RemoteResolvedTarget) =>
   (a.kind === 'repository' || (b.kind === 'workspace' &&
     a.nativeWorkspaceId === b.nativeWorkspaceId && a.bindingGeneration === b.bindingGeneration));
 
+/** What a finished operation returned, kept so a retry replays it instead of
+ * running the work again. Plain JSON only; the host bounds its size. */
+export const RemoteOperationOutcomeSchema = z.object({
+  result: z.json().optional(),
+  error: z.object({ code: z.string().min(1).max(128), message: z.string().max(4096) }).strict().optional(),
+}).strict();
+export type RemoteOperationOutcome = z.infer<typeof RemoteOperationOutcomeSchema>;
+
+/** `bootId` is the host run that claimed the receipt: a durable ledger marks
+ * an `accepted` receipt from an earlier run `unknown`, because that run may
+ * have started the work and never recorded how it ended. */
 export const RemoteOperationReceiptSchema = z.object({
   operationId: uuid, controllerId: uuid, hostId: uuid, profileId: uuid,
   payloadDigest: z.string().regex(DIGEST),
   target: RemoteResolvedTargetSchema,
   state: z.enum(['accepted', 'succeeded', 'failed', 'unknown']),
   recordedAt: time,
+  bootId: uuid.optional(),
+  outcome: RemoteOperationOutcomeSchema.optional(),
 }).strict();
 export type RemoteOperationReceipt = z.infer<typeof RemoteOperationReceiptSchema>;
 type Awaitable<T> = T | Promise<T>;
@@ -523,7 +539,7 @@ type Awaitable<T> = T | Promise<T>;
  * state for a receipt this host claimed. */
 export interface RemoteOperationLedger {
   claim(receipt: RemoteOperationReceipt): Awaitable<RemoteOperationReceipt | undefined>;
-  settle(operationId: string, state: 'succeeded' | 'failed' | 'unknown', recordedAt: number): Awaitable<void>;
+  settle(operationId: string, state: 'succeeded' | 'failed' | 'unknown', recordedAt: number, outcome?: RemoteOperationOutcome): Awaitable<void>;
 }
 
 export type RemoteReconciliation =

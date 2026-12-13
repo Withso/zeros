@@ -1,8 +1,9 @@
 import type Database from "better-sqlite3";
-import { mkdirSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import path from "node:path";
 import { closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
+import { HostLedgerMismatchError, HostLedgerMissingError, openHostStateDb, readHostLedgerId } from "./host-db";
 import { acquireHostProfileLock } from "./profile-lock";
 import {
   applyHostProfile,
@@ -15,6 +16,8 @@ import {
   hostProfileEnv,
   hostProfileLayout,
   hostProfileOwnedDirs,
+  hostLedgerMarkerFile,
+  hostStateDbFile,
   type HostProfileLayout,
   type DesktopRootsInput,
 } from "./profile";
@@ -23,7 +26,9 @@ export interface OpenHostProfile {
   bootId: string;
   layout: HostProfileLayout;
   db: Database.Database;
-  /** Closes the database, then restores the environment and gives up the
+  /** Receipts and workspace bindings; interrupted receipts already recovered. */
+  hostDb: Database.Database;
+  /** Closes both databases, then restores the environment and gives up the
    * profile. A failed close throws and keeps the profile owned. */
   release(): void;
 }
@@ -34,7 +39,52 @@ type OpenHostProfileDeps = {
   openDb?: typeof openZerosDb;
   closeDb?: () => void;
   desktop?: DesktopRootsInput;
+  closeHostDb?: (db: Database.Database) => void;
+  openHostDb?: typeof openHostStateDb;
+  writeMarker?: typeof writeLedgerMarker;
 };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The ledger id the profile's marker records, or null with no marker. A
+ * marker that cannot be read or names no ledger refuses startup. */
+function readLedgerMarker(file: string): string | null {
+  if (!existsSync(file)) return null;
+  let ledgerId: unknown;
+  try {
+    ledgerId = (JSON.parse(readFileSync(file, "utf8")) as { ledgerId?: unknown }).ledgerId;
+  } catch {
+    ledgerId = undefined;
+  }
+  if (typeof ledgerId !== "string" || !UUID.test(ledgerId))
+    throw new HostLedgerMismatchError(file, `The host profile's ledger marker at ${file} names no ledger this engine can verify.`);
+  return ledgerId;
+}
+
+/** Published with rename after an fsync, so a crash leaves either no marker
+ * (the next start finishes initializing) or a complete one. */
+function writeLedgerMarker(file: string, bootId: string, ledgerId: string): void {
+  const temporary = `${file}.${bootId}.tmp`;
+  const fd = openSync(temporary, "wx", 0o600);
+  try {
+    writeSync(fd, JSON.stringify({ version: 1, ledgerId, initializedBy: bootId, initializedAt: Date.now() }));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    renameSync(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+  const dir = openSync(path.dirname(file), "r");
+  try {
+    fsyncSync(dir);
+  } finally {
+    closeSync(dir);
+  }
+}
 
 /** Every root the engine will actually use must be the profile's own. */
 function assertEffectiveRoots(layout: HostProfileLayout): void {
@@ -65,6 +115,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
   assertNoDesktopOverlap(layout, captureDesktopRoots(env, deps.desktop));
   assertHostProfilePathsSafe(layout);
   const ownership = acquireHostProfileLock(layout);
+  const hostDbFile = hostStateDbFile(layout);
   const previous = Object.keys(hostProfileEnv(layout)).map(name => [name, env[name]] as const);
   const restoreEnv = () => {
     for (const [name, value] of previous) {
@@ -72,7 +123,13 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
       else env[name] = value;
     }
   };
+  let ownedUntilExit = false;
   try {
+    // Before data/ is created or zeros.db opens: a profile that lost its
+    // ledger must not be partly recreated on the way to refusing.
+    const marker = hostLedgerMarkerFile(layout);
+    const ledgerId = readLedgerMarker(marker);
+    if (ledgerId !== null && !existsSync(hostDbFile)) throw new HostLedgerMissingError(hostDbFile);
     for (const dir of [layout.root, ...hostProfileOwnedDirs(layout)]) mkdirSync(dir, { recursive: true, mode: 0o700 });
     assertHostProfilePathsSafe(layout);
     if (isZerosDbOpen()) throw new Error("A database is already open in this process; a host profile needs its own process.");
@@ -80,13 +137,48 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     if (!deps.openDb) assertEffectiveRoots(layout);
     const db = (deps.openDb ?? openZerosDb)({ requireMigrationBackup: true });
     const closeDb = deps.closeDb ?? closeZerosDbStrict;
+    const closeHostDb = deps.closeHostDb ?? ((handle: Database.Database) => handle.close());
+    let hostDb: Database.Database;
+    try {
+      hostDb = (deps.openHostDb ?? openHostStateDb)(hostDbFile, { bootId: ownership.bootId, ...(ledgerId === null ? {} : { ledgerId }) });
+      if (ledgerId === null) {
+        try {
+          const id = readHostLedgerId(hostDb);
+          if (id === null) throw new HostLedgerMismatchError(hostDbFile);
+          (deps.writeMarker ?? writeLedgerMarker)(marker, ownership.bootId, id);
+        } catch (error) {
+          try {
+            closeHostDb(hostDb);
+          } catch (closeError) {
+            throw new DatabaseCloseUncertainError(error, closeError);
+          }
+          throw error;
+        }
+      }
+    } catch (error) {
+      if (error instanceof DatabaseCloseUncertainError) ownedUntilExit = true;
+      try {
+        closeDb();
+      } catch (closeError) {
+        // The writer may still be open: keep the profile owned by this process.
+        ownedUntilExit = true;
+        throw closeError;
+      }
+      throw error;
+    }
+    let hostDbOpen = true;
     let released = false;
     return {
       bootId: ownership.bootId,
       layout,
       db,
+      hostDb,
       release() {
         if (released) return;
+        if (hostDbOpen) {
+          closeHostDb(hostDb);
+          hostDbOpen = false;
+        }
         closeDb();
         released = true;
         restoreEnv();
@@ -96,7 +188,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
   } catch (error) {
     // The writer may still be open: keep the profile owned and its roots
     // applied until this process exits.
-    if (error instanceof DatabaseCloseUncertainError) throw error;
+    if (ownedUntilExit || error instanceof DatabaseCloseUncertainError) throw error;
     restoreEnv();
     ownership.release();
     throw error;

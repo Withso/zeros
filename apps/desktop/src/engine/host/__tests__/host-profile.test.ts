@@ -3,12 +3,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openSqlite } from "../../db/sqlite";
-import { closeZerosDb, closeZerosDbStrict, isZerosDbOpen, MigrationBackupRequiredError, openZerosDb, setZerosDbPathForTesting, UnsupportedDatabaseSchemaError, zerosDbFile } from "../../db/database";
+import { closeZerosDb, closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, MigrationBackupRequiredError, openZerosDb, setZerosDbPathForTesting, UnsupportedDatabaseSchemaError, zerosDbFile } from "../../db/database";
 import { backupBeforeMigrations } from "../../db/migration-backup";
 import { latestSchemaVersion, MIGRATIONS } from "../../db/migrations";
 import { zerosDataDir, zerosDbPath, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../../db/paths";
 import { userSettingsDir } from "../../settings/files";
-import { applyHostProfile, assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, captureDesktopRoots, HostProfileError, hostProfileEnv, hostProfileLayout } from "../profile";
+import { applyHostProfile, assertHostProfileIsolated, assertHostProfilePathsSafe, assertNoDesktopOverlap, captureDesktopRoots, HostProfileError, hostLedgerMarkerFile, hostProfileEnv, hostProfileLayout } from "../profile";
+import { HostLedgerMismatchError, HostLedgerMissingError } from "../host-db";
 import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { openHostProfile } from "../start";
 
@@ -269,6 +270,173 @@ describe("opening a host profile", () => {
     acquireHostProfileLock(hostProfileLayout(root)).release();
   });
 
+  it("opens the host database beside zeros.db and keeps the desktop schema unchanged", () => {
+    const root = path.join(temp(), "profile");
+    const host = openHostProfile({ root });
+    const table = (db: { prepare(sql: string): { get(...a: unknown[]): unknown } }, name: string) =>
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+    expect(table(host.hostDb, "remote_receipts")).toBeTruthy();
+    expect(table(host.hostDb, "remote_workspace_bindings")).toBeTruthy();
+    expect(table(host.db, "remote_receipts")).toBeUndefined();
+    expect(table(host.db, "remote_workspace_bindings")).toBeUndefined();
+    // The desktop migration chain does not move for host state.
+    expect(latestSchemaVersion()).toBe(51);
+    host.release();
+    expect(host.hostDb.open).toBe(false);
+    expect(isZerosDbOpen()).toBe(false);
+    acquireHostProfileLock(hostProfileLayout(root)).release();
+  });
+
+  it("closes zeros.db and releases the profile when the host database cannot open", () => {
+    const root = path.join(temp(), "profile");
+    const file = path.join(root, "data", "host.db");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const existing = openSqlite(file);
+    existing.exec("CREATE TABLE remote_receipts (operation_id TEXT PRIMARY KEY)");
+    existing.close();
+    expect(() => openHostProfile({ root })).toThrow(UnsupportedDatabaseSchemaError);
+    expect(isZerosDbOpen()).toBe(false);
+    expect(process.env.ZEROS_HOST_PROFILE).toBe(savedEnv.ZEROS_HOST_PROFILE);
+    acquireHostProfileLock(hostProfileLayout(root)).release();
+  });
+
+  it("keeps the profile owned when zeros.db fails to close after the host database fails", () => {
+    const root = path.join(temp(), "profile");
+    const file = path.join(root, "data", "host.db");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const existing = openSqlite(file);
+    existing.exec("CREATE TABLE remote_receipts (operation_id TEXT PRIMARY KEY)");
+    existing.close();
+    const stuck = () => { throw new Error("close failed"); };
+    expect(() => openHostProfile({ root }, { closeDb: stuck })).toThrow("close failed");
+    expect(() => acquireHostProfileLock(hostProfileLayout(root))).toThrow(HostProfileBusyError);
+    expect(process.env.ZEROS_HOST_PROFILE).toBe(hostProfileLayout(root).root);
+  });
+
+  it("refuses to start a new ledger after a profile's initialized one is lost", () => {
+    const root = path.join(temp(), "profile");
+    const first = openHostProfile({ root });
+    const marker = hostLedgerMarkerFile(first.layout);
+    expect(JSON.parse(fs.readFileSync(marker, "utf8"))).toMatchObject({ version: 1, initializedBy: first.bootId, ledgerId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect(fs.statSync(marker).mode & 0o777).toBe(0o600);
+    first.hostDb.prepare(`INSERT INTO remote_receipts (operation_id, controller_id, host_id, profile_id, payload_digest,
+      target_kind, repository_id, state, boot_id, accepted_at, recorded_at)
+      VALUES ('00000000-0000-4000-8000-000000000020', '00000000-0000-4000-8000-000000000004',
+        '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000003', ?, 'repository', 'web',
+        'succeeded', ?, 1, 2)`).run("a".repeat(64), first.bootId);
+    first.release();
+    const file = path.join(root, "data", "host.db");
+    for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(`${file}${suffix}`, { force: true });
+    expect(() => openHostProfile({ root })).toThrow(HostLedgerMissingError);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(isZerosDbOpen()).toBe(false);
+    acquireHostProfileLock(hostProfileLayout(root)).release();
+    // An empty replacement is refused too, and is never migrated into a fresh ledger.
+    openSqlite(file).close();
+    expect(() => openHostProfile({ root })).toThrow(HostLedgerMissingError);
+    const probe = openSqlite(file);
+    expect(probe.prepare("SELECT COUNT(*) AS n FROM sqlite_master").get()).toEqual({ n: 0 });
+    probe.close();
+  });
+
+  it("refuses a lost data folder even though its ledger marker lives outside it", () => {
+    const root = path.join(temp(), "profile");
+    openHostProfile({ root }).release();
+    fs.rmSync(path.join(root, "data"), { recursive: true, force: true });
+    expect(() => openHostProfile({ root })).toThrow(HostLedgerMissingError);
+    // Refused before data/ or zeros.db is recreated.
+    expect(fs.existsSync(path.join(root, "data"))).toBe(false);
+    expect(isZerosDbOpen()).toBe(false);
+  });
+
+  it("refuses two profiles whose ledgers were exchanged, without writing either ledger", () => {
+    const a = path.join(temp(), "a"), b = path.join(temp(), "b");
+    openHostProfile({ root: a }).release();
+    openHostProfile({ root: b }).release();
+    const db = (root: string) => path.join(root, "data", "host.db");
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const fromA = `${db(a)}${suffix}`, fromB = `${db(b)}${suffix}`, swap = `${fromA}.swap`;
+      if (!fs.existsSync(fromA) && !fs.existsSync(fromB)) continue;
+      fs.renameSync(fromA, swap);
+      fs.renameSync(fromB, fromA);
+      fs.renameSync(swap, fromB);
+    }
+    const bytes = (file: string) => fs.readFileSync(file).toString("base64");
+    const before = [bytes(db(a)), bytes(db(b))];
+    expect(() => openHostProfile({ root: a })).toThrow(HostLedgerMismatchError);
+    expect(() => openHostProfile({ root: b })).toThrow(HostLedgerMismatchError);
+    expect([bytes(db(a)), bytes(db(b))]).toEqual(before);
+    expect(isZerosDbOpen()).toBe(false);
+    acquireHostProfileLock(hostProfileLayout(a)).release();
+  });
+
+  it("refuses a ledger marker that names no ledger", () => {
+    const root = path.join(temp(), "profile");
+    openHostProfile({ root }).release();
+    const marker = hostLedgerMarkerFile(hostProfileLayout(root));
+    fs.writeFileSync(marker, JSON.stringify({ version: 1, initializedBy: "x" }));
+    expect(() => openHostProfile({ root })).toThrow(HostLedgerMismatchError);
+    expect(fs.readFileSync(marker, "utf8")).toContain("initializedBy");
+  });
+
+  it("keeps the profile owned when the marker fails to publish and host.db fails to close", () => {
+    const root = path.join(temp(), "profile");
+    let handle: { close(): void } | undefined;
+    const stuck = (db: { close(): void }) => { handle = db; throw new Error("close failed"); };
+    const failWrite = () => { throw new Error("marker write failed"); };
+    expect(() => openHostProfile({ root }, { writeMarker: failWrite, closeHostDb: stuck })).toThrow(DatabaseCloseUncertainError);
+    expect(() => acquireHostProfileLock(hostProfileLayout(root))).toThrow(HostProfileBusyError);
+    expect(process.env.ZEROS_HOST_PROFILE).toBe(hostProfileLayout(root).root);
+    expect(fs.existsSync(hostLedgerMarkerFile(hostProfileLayout(root)))).toBe(false);
+    handle?.close();
+  });
+
+  it("releases the profile when only the marker fails to publish, and the next start finishes", () => {
+    const root = path.join(temp(), "profile");
+    const failWrite = () => { throw new Error("marker write failed"); };
+    expect(() => openHostProfile({ root }, { writeMarker: failWrite })).toThrow("marker write failed");
+    expect(isZerosDbOpen()).toBe(false);
+    acquireHostProfileLock(hostProfileLayout(root)).release();
+    const next = openHostProfile({ root });
+    const marker = JSON.parse(fs.readFileSync(hostLedgerMarkerFile(next.layout), "utf8"));
+    expect(marker.ledgerId).toBe((next.hostDb.prepare("SELECT ledger_id FROM host_ledger_identity").get() as { ledger_id: string }).ledger_id);
+    next.release();
+  });
+
+  it("finishes an initialization that stopped before its marker was written", () => {
+    const root = path.join(temp(), "profile");
+    const first = openHostProfile({ root });
+    const marker = hostLedgerMarkerFile(first.layout);
+    first.release();
+    fs.rmSync(marker);
+    const second = openHostProfile({ root });
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(marker, "utf8")).initializedBy).toBe(second.bootId);
+    second.release();
+  });
+
+  it("refuses a linked ledger marker", () => {
+    const root = path.join(temp(), "profile");
+    openHostProfile({ root }).release();
+    const marker = hostLedgerMarkerFile(hostProfileLayout(root));
+    const target = path.join(temp(), "elsewhere.json");
+    fs.writeFileSync(target, "{}");
+    fs.rmSync(marker);
+    fs.symlinkSync(target, marker);
+    expect(() => openHostProfile({ root })).toThrow(/is a link/);
+    expect(fs.readFileSync(target, "utf8")).toBe("{}");
+  });
+
+  it("refuses a linked host database", () => {
+    const root = path.join(temp(), "profile");
+    const target = path.join(temp(), "other.db");
+    fs.writeFileSync(target, "");
+    fs.mkdirSync(path.join(root, "data"), { recursive: true, mode: 0o700 });
+    fs.symlinkSync(target, path.join(root, "data", "host.db"));
+    expect(() => openHostProfile({ root })).toThrow(/is a link/);
+    expect(fs.readFileSync(target, "utf8")).toBe("");
+  });
+
   it("refuses a desktop profile before taking any lock", () => {
     const home = path.join(temp(), "home");
     const root = path.join(home, ".zeros", "host");
@@ -440,6 +608,15 @@ describe("opening a host profile", () => {
     const roots = captureDesktopRoots({}, { cwd: base, profileRoots: [], appData });
     expect(roots).toContain(path.join(appData, "com.zeros.local.other"));
     expect(() => assertNoDesktopOverlap(hostProfileLayout(path.join(base, "host")), roots)).not.toThrow();
+  });
+
+  it("keeps the profile owned when host.db fails to open and then to close", () => {
+    const root = path.join(temp(), "profile");
+    const uncertain = () => { throw new DatabaseCloseUncertainError(new Error("host.db refused"), new Error("close failed")); };
+    expect(() => openHostProfile({ root }, { openHostDb: uncertain })).toThrow(DatabaseCloseUncertainError);
+    expect(isZerosDbOpen()).toBe(false);
+    expect(() => acquireHostProfileLock(hostProfileLayout(root))).toThrow(HostProfileBusyError);
+    expect(process.env.ZEROS_DATA_DIR).toBe(hostProfileLayout(root).dataDir);
   });
 
   it("refuses to share a process whose database is already open", () => {

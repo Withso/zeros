@@ -465,6 +465,22 @@ describe('remote operation digest', () => {
     expect(await accept(ledger, { params: { options: { a: 1, b: 2 }, prompt: 'hi' } })).toMatchObject({ action: 'execute' });
   });
 
+  it('accepts only the canonical lowercase spelling of every id, before any claim', async () => {
+    const { ledger, rows } = memoryLedger();
+    const up = (value: string) => value.toUpperCase();
+    const variants: Array<Partial<RemoteOperationRequest>> = [
+      { operationId: up('abcdef01-2345-4678-89ab-cdef01234567') },
+      { principal: { ...me, controllerId: up('abcdef01-2345-4678-89ab-cdef0123456a') } },
+      { destination: { kind: 'workspace', hostId: HOST_A, workspaceId: up('abcdef01-2345-4678-89ab-cdef0123456b') } },
+    ];
+    for (const change of variants) {
+      const input = { ...unsigned(change), payloadDigest: sha256(canonicalRemoteOperationInput(unsigned(change), PARAMS)) };
+      expect(RemoteOperationRequestSchema.safeParse(input).success).toBe(false);
+      expect(await accept(ledger, { input })).toEqual({ action: 'reject', reason: 'invalid-request' });
+    }
+    expect(rows.size).toBe(0);
+  });
+
   it('binds the canonical input to every field that decides the outcome', () => {
     const input = canonicalRemoteOperationInput(unsigned(), PARAMS);
     expect(JSON.parse(input).v).toBe(1);
@@ -514,6 +530,20 @@ describe('remote operation receipts', () => {
   const receipt = (change: Partial<RemoteOperationReceipt> = {}): RemoteOperationReceipt => RemoteOperationReceiptSchema.parse({
     operationId: OP, controllerId: ME, hostId: HOST_A, profileId: PROFILE, payloadDigest: signed().payloadDigest,
     target: TARGET, state: 'succeeded', recordedAt: NOW, ...change,
+  });
+
+  it('carries the claiming host run and a plain JSON outcome, and nothing else', () => {
+    expect(receipt({ bootId: uuid(40), outcome: { result: { turnId: 't1', n: [1, null] } } })).toMatchObject({ bootId: uuid(40) });
+    expect(receipt({ outcome: { error: { code: 'PROVIDER_FAILED', message: 'no' } } }).outcome?.error?.code).toBe('PROVIDER_FAILED');
+    for (const change of [
+      { bootId: 'boot-1' },
+      { bootId: 'ABCDEF01-2345-4678-89AB-CDEF0123456C' },
+      { operationId: 'ABCDEF01-2345-4678-89AB-CDEF01234567' },
+      { outcome: { result: () => 1 } },
+      { outcome: { result: 1, extra: true } },
+      { outcome: { error: { code: '', message: 'x' } } },
+      { outcome: { error: { code: 'E', message: 'x', stack: 's' } } },
+    ]) expect(RemoteOperationReceiptSchema.safeParse({ ...receipt(), ...change }).success).toBe(false);
   });
 
   it('admits concurrent submissions of one operation exactly once', async () => {
