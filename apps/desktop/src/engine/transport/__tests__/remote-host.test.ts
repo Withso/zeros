@@ -238,6 +238,48 @@ describe("remote host transport: events", () => {
     await again.client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
   });
 
+  it("finishes a turn whose owner dropped mid-turn and delivers it to a second granted controller from that controller's own cursor, and to no ungranted one", async () => {
+    const h = await host();
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const b = h.controllers.issue({ repositories: { web: ["read"] } });
+    const c = h.controllers.issue({ repositories: { api: FULL } });
+    const B = await admit(h, b.controllerId, b.secret);
+    const C = await admit(h, c.controllerId, c.secret);
+    for (const session of [B, C]) expect((await session.client.call("resume", {})).ok).toBe(true);
+    const A = await admit(h, a.controllerId, a.secret);
+    expect((await A.client.call("resume", {})).ok).toBe(true);
+    const turn = await startTurn(A.client, A.principal, "web");
+    h.port.text(turn.turnId, "started");
+    await A.client.waitFor<EventFrame>(frame => frame.type === "event");
+    const bSeen = await B.client.waitFor<EventFrame>(frame => frame.type === "event");
+    expect(bSeen.cursor.controllerId).toBe(b.controllerId);
+    await B.client.close();
+
+    // A drops mid-turn; the turn keeps running and completes with nobody connected who started it.
+    await A.client.close();
+    await settle();
+    expect(h.port.turns.get(turn.turnId)?.running).toBe(true);
+    expect(h.port.cancels).toEqual([]);
+    h.port.text(turn.turnId, "finished the edit");
+    h.port.finish(turn.turnId);
+    expect(h.port.turns.get(turn.turnId)?.running).toBe(false);
+
+    // B resumes from its own cursor and reads the rest of the completed turn.
+    const back = await admit(h, b.controllerId, b.secret);
+    expect(await back.client.call("resume", { bootId: h.bootId, cursor: bSeen.cursor }))
+      .toMatchObject({ ok: true, result: { replayed: 2 } });
+    const rest = back.client.events();
+    expect(rest.map(frame => frame.event.kind)).toEqual(["text", "done"]);
+    expect(rest.every(frame => frame.event.turnId === turn.turnId && frame.cursor.controllerId === b.controllerId)).toBe(true);
+    expect(rest.map(frame => frame.cursor.sequence)).toEqual([bSeen.cursor.sequence + 1, bSeen.cursor.sequence + 2]);
+
+    // C, granted only another repository, saw nothing of it while connected or after.
+    await settle();
+    expect(C.client.events()).toEqual([]);
+    expect(await C.client.call("read", { request: { principal: C.principal, operation: "chats.list", destination: workspaceDestination(turn.workspaceId) } }))
+      .toMatchObject({ ok: false });
+  });
+
   it("stops delivery the moment a controller is revoked, closes its connections and refuses its stale answer", async () => {
     const h = await host();
     const a = h.controllers.issue({ repositories: { web: FULL } });
@@ -291,6 +333,44 @@ describe("remote host transport: events", () => {
     h.port.text(turn.turnId, "under epoch 2");
     await next.client.waitFor(frame => frame.type === "event");
     expect(next.client.events().map(frame => frame.event.kind)).toEqual(["text"]);
+  });
+
+  it("refuses a cursor from before a restart even once the new run's sequence numbers overlap it", async () => {
+    const dir = tempDir();
+    dirs.push(dir);
+    const clock = { now: 1_800_000_000_000 };
+    const first = await host({ clock }, dir);
+    const a = first.controllers.issue({ repositories: { web: FULL } });
+    const A = await admit(first, a.controllerId, a.secret);
+    expect((await A.client.call("resume", {})).ok).toBe(true);
+    const turn = await startTurn(A.client, A.principal, "web");
+    first.port.text(turn.turnId, "first run");
+    const old = await A.client.waitFor<EventFrame>(frame => frame.type === "event");
+    expect(old.cursor.bootId).toBe(first.bootId);
+    await A.client.close();
+    await stop(first);
+
+    const port = new ScriptedPort();
+    port.workspaces = first.port.workspaces;
+    port.chats = first.port.chats;
+    const second = await host({ clock, port }, dir);
+    const B = await admit(second, a.controllerId, a.secret);
+    expect((await B.client.call("resume", {})).ok).toBe(true);
+    const prompt = operation(B.principal, "AGENT_PROMPT", workspaceDestination(turn.workspaceId), { chatId: turn.chatId, prompt: "again" });
+    const started = await B.client.call("operate", prompt);
+    if (!started.ok) throw new Error(`prompt refused: ${started.reason}`);
+    const nextTurn = (started.result as { turnId: string }).turnId;
+    for (const text of ["one", "two", "three"]) second.port.text(nextTurn, text);
+    await B.client.waitFor<EventFrame>(frame => frame.type === "event" && (frame as unknown as EventFrame).cursor.sequence >= old.cursor.sequence + 2);
+    await B.client.close();
+
+    // The old cursor's number now names a later event of this run; it is still refused.
+    const again = await admit(second, a.controllerId, a.secret);
+    expect(await again.client.call("resume", { bootId: second.bootId, cursor: old.cursor })).toEqual({ ok: false, reason: "snapshot-required" });
+    expect(await again.client.call("resume", { bootId: second.bootId, cursor: { ...old.cursor, bootId: second.bootId } }))
+      .toMatchObject({ ok: true, result: { bootId: second.bootId } });
+    await settle();
+    expect(again.client.events().map(frame => frame.event.kind)).toContain("text");
   });
 
   it("refuses a cursor from before a restart and keeps receipts across it", async () => {
@@ -351,7 +431,7 @@ describe("remote host transport: events", () => {
     const start = clock.now;
     clock.now += 5 * 60_000;
     const again = await admit(h, a.controllerId, a.secret);
-    expect((await again.client.call("resume", { bootId: h.bootId, cursor: { ...again.principal, sequence: 0 } })).ok).toBe(true);
+    expect((await again.client.call("resume", { bootId: h.bootId, cursor: { ...again.principal, bootId: h.bootId, sequence: 0 } })).ok).toBe(true);
     const replayed = (await permissionOf(again.client)).event as Permission;
     expect(replayed).toEqual(raised);
 

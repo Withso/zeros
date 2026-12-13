@@ -204,6 +204,31 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'A controller cannot be replaced'); END;
     `,
   },
+  {
+    version: 4,
+    name: "host identity",
+    sql: `
+      -- The host and profile ids controllers address, recorded once when the
+      -- profile first serves. Grants, receipts and bindings name them, so they
+      -- never change for the life of the profile.
+      CREATE TABLE host_identity (
+        singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+        host_id    TEXT NOT NULL CHECK (host_id = lower(host_id) AND length(host_id) = 36),
+        profile_id TEXT NOT NULL CHECK (profile_id = lower(profile_id) AND length(profile_id) = 36),
+        created_at INTEGER NOT NULL
+      );
+      CREATE TRIGGER host_identity_once
+        BEFORE INSERT ON host_identity
+        WHEN EXISTS (SELECT 1 FROM host_identity)
+        BEGIN SELECT RAISE(ABORT, 'The host identity is already recorded'); END;
+      CREATE TRIGGER host_identity_fixed
+        BEFORE UPDATE ON host_identity
+        BEGIN SELECT RAISE(ABORT, 'The host identity cannot change'); END;
+      CREATE TRIGGER host_identity_kept
+        BEFORE DELETE ON host_identity
+        BEGIN SELECT RAISE(ABORT, 'The host identity cannot be removed'); END;
+    `,
+  },
 ]);
 
 /** The host's migrations, in order. A shipped migration never changes: a
@@ -272,6 +297,81 @@ export class HostLedgerMismatchError extends Error {
   constructor(file: string, detail?: string) {
     super(detail ?? `The host database at ${file} is not the ledger this profile initialized. Restore the profile's own host.db; the host will not adopt another ledger.`);
   }
+}
+
+export interface HostIdentity {
+  hostId: string;
+  profileId: string;
+}
+
+/** The profile was first served under other ids than the ones asked for. */
+export class HostIdentityMismatchError extends Error {
+  readonly code = "HOST_IDENTITY_MISMATCH";
+  constructor() {
+    super("This host profile was first served under a different host or profile id, and its ids never change.");
+  }
+}
+
+/** Records from before identities were recorded name more than one host or profile, so none can be chosen. */
+export class HostIdentityAmbiguousError extends Error {
+  readonly code = "HOST_IDENTITY_AMBIGUOUS";
+  constructor() {
+    super("This host profile's grants, receipts or bindings name more than one host or profile id, so its identity cannot be recovered. Restore the profile's own host.db.");
+  }
+}
+
+/** Every table that names the host and profile a row was written for. */
+const IDENTITY_BEARING_TABLES = ["host_controllers", "remote_receipts", "remote_workspace_bindings", "remote_workspace_reservations"] as const;
+
+/** The one host and profile id pair existing rows were written under, or null when no row names one. */
+function identityFromRecords(db: Database.Database): HostIdentity | null {
+  const present = new Set((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(row => row.name));
+  const union = IDENTITY_BEARING_TABLES.filter(table => present.has(table))
+    .map(table => `SELECT host_id, profile_id FROM ${table}`).join(" UNION ");
+  if (!union) return null;
+  const pairs = db.prepare(`SELECT DISTINCT host_id, profile_id FROM (${union})`).all() as Array<{ host_id: string; profile_id: string }>;
+  if (pairs.length === 0) return null;
+  if (pairs.length > 1) throw new HostIdentityAmbiguousError();
+  const [{ host_id: hostId, profile_id: profileId }] = pairs;
+  if (!IDENTITY_UUID.test(hostId) || !IDENTITY_UUID.test(profileId)) throw new HostIdentityAmbiguousError();
+  return { hostId, profileId };
+}
+
+const IDENTITY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Read-only: the identity a host database recorded, or null before the profile first served. */
+export function readHostIdentity(db: Database.Database): HostIdentity | null {
+  const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'host_identity'").get();
+  if (!table) return null;
+  const row = db.prepare("SELECT host_id, profile_id FROM host_identity WHERE singleton = 1").get() as
+    { host_id: string; profile_id: string } | undefined;
+  return row ? { hostId: row.host_id, profileId: row.profile_id } : null;
+}
+
+/**
+ * The profile's host and profile ids: read when recorded. Otherwise they are
+ * recorded now: recovered from the grants, receipts and bindings a profile
+ * served before identities were recorded (a database from before schema 4),
+ * so those rows keep authenticating and replaying; from `seed` or fresh only
+ * when no row names an identity. Rows naming more than one identity, or a
+ * seed that differs from what is recorded or recovered, are refused rather
+ * than adopted.
+ */
+export function ensureHostIdentity(db: Database.Database, seed?: Partial<HostIdentity>, now: () => number = Date.now): HostIdentity {
+  for (const value of [seed?.hostId, seed?.profileId])
+    if (value !== undefined && !IDENTITY_UUID.test(value)) throw new HostIdentityMismatchError();
+  const identity = withImmediate(db, () => {
+    const recorded = readHostIdentity(db);
+    if (recorded) return recorded;
+    const fresh = identityFromRecords(db) ?? { hostId: seed?.hostId ?? randomUUID(), profileId: seed?.profileId ?? randomUUID() };
+    db.prepare("INSERT INTO host_identity (singleton, host_id, profile_id, created_at) VALUES (1, ?, ?, ?)")
+      .run(fresh.hostId, fresh.profileId, now());
+    return fresh;
+  });
+  if ((seed?.hostId !== undefined && seed.hostId !== identity.hostId) ||
+    (seed?.profileId !== undefined && seed.profileId !== identity.profileId))
+    throw new HostIdentityMismatchError();
+  return identity;
 }
 
 /** Read-only: the ledger id a migrated host database recorded, or null. */

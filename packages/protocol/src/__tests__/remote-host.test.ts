@@ -230,7 +230,7 @@ describe('remote version handshake and event cursor', () => {
     expect(admitRemoteHello(hello, expected, [3])).toEqual({ error: 'version-mismatch' });
   });
 
-  const cursor = RemoteEventCursorSchema.parse({ hostId: HOST_A, profileId: PROFILE, controllerId: ME, grantEpoch: 2, sequence: 41 });
+  const cursor = RemoteEventCursorSchema.parse({ hostId: HOST_A, profileId: PROFILE, controllerId: ME, grantEpoch: 2, bootId: uuid(77), sequence: 41 });
 
   it('resumes only for the cursor owner on the same profile and grant epoch', () => {
     expect(authorizeRemoteResume(grant(), me, cursor, NOW)).toEqual({ ok: true });
@@ -240,6 +240,8 @@ describe('remote version handshake and event cursor', () => {
     expect(authorizeRemoteResume(grant(), me, { ...cursor, grantEpoch: 1 }, NOW)).toEqual({ ok: false, reason: 'stale-grant' });
     expect(authorizeRemoteResume(grant({ epoch: 3 }), { ...me, grantEpoch: 3 }, cursor, NOW)).toEqual({ ok: false, reason: 'stale-grant' });
     expect(authorizeRemoteResume(grant(), me, { ...cursor, sequence: -1 }, NOW)).toEqual({ ok: false, reason: 'invalid-request' });
+    const { bootId: _bootId, ...unbound } = cursor;
+    expect(authorizeRemoteResume(grant(), me, unbound as typeof cursor, NOW)).toEqual({ ok: false, reason: 'invalid-request' });
   });
 
   it('refuses to resume after revocation or expiry', () => {

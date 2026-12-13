@@ -7,6 +7,7 @@ import { createHostAdmin, type HostAdmin } from "./admin";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
 import { RealHostEnginePort } from "./engine-port";
+import { ensureHostIdentity, type HostIdentity } from "./host-db";
 import { HostReceiptLedger } from "./receipt-ledger";
 import { recoverHostWorkspaceCreates } from "./recovery";
 import { HostRepositories } from "./repositories";
@@ -220,20 +221,37 @@ export function composeHostServices(
   return { adapter, transport, controllers, repositories, admin: createHostAdmin({ controllers, repositories }), port };
 }
 
-/** The steps a real host profile serves with; the `zeros host start` command runs these. */
-export function hostServeSteps(options: { root: string; hostId: string; profileId: string }): HostServeSteps<OpenHostProfile, ComposedHostServices> {
+/** An opened profile with the ids controllers address it by. */
+export type ServedHostProfile = OpenHostProfile & { identity: HostIdentity };
+
+/**
+ * The steps a real host profile serves with; `zeros host start` runs these.
+ * The host and profile ids are the profile's own, recorded the first time it
+ * serves; ids passed here only seed that first record and must match it after.
+ */
+export function hostServeSteps(options: { root: string; hostId?: string; profileId?: string }): HostServeSteps<ServedHostProfile, ComposedHostServices> {
   return {
-    openProfile: () => openHostProfile({ root: options.root }),
+    openProfile: () => {
+      const profile = openHostProfile({ root: options.root });
+      let identity: HostIdentity;
+      try {
+        identity = ensureHostIdentity(profile.hostDb, { hostId: options.hostId, profileId: options.profileId });
+      } catch (error) {
+        profile.release();
+        throw error;
+      }
+      return Object.assign(profile, { identity });
+    },
     installChatWorkspaceResolver: () => setChatWorkspaceResolver(hostChatWorkspaceResolver),
     uninstallChatWorkspaceResolver: () => setChatWorkspaceResolver(null),
     // Host recovery, never the desktop lifecycle recovery: only creates proven
     // to be this profile's own are rolled forward or back.
     recoverWorkspaceLifecycles: profile => recoverHostWorkspaceCreates({
-      hostId: options.hostId,
-      profileId: options.profileId,
+      hostId: profile.identity.hostId,
+      profileId: profile.identity.profileId,
       reservations: new HostWorkspaceBindings(profile.hostDb),
       repositories: new HostRepositories(profile.hostDb, { profileRoot: profile.layout.root, desktopRoots: profile.desktopRoots }),
     }),
-    composeServices: profile => composeHostServices(profile, { hostId: options.hostId, profileId: options.profileId }),
+    composeServices: profile => composeHostServices(profile, profile.identity),
   };
 }

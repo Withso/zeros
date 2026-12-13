@@ -297,9 +297,11 @@ export function admitRemoteHello(
   return negotiateRemoteVersion(controllerVersions, parsed.data.versions);
 }
 
-/** Resume point for one controller's event stream on one host profile. */
+/** Resume point for one controller's event stream on one host profile.
+ * `bootId` is the host run that issued it: sequences restart with each run,
+ * so a cursor is resumable only on the run that issued it. */
 export const RemoteEventCursorSchema = z.object({
-  hostId: uuid, profileId: uuid, controllerId: uuid, grantEpoch: epoch,
+  hostId: uuid, profileId: uuid, controllerId: uuid, grantEpoch: epoch, bootId: uuid,
   sequence: z.number().int().nonnegative().safe(),
 }).strict();
 export type RemoteEventCursor = z.infer<typeof RemoteEventCursorSchema>;
