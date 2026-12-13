@@ -139,7 +139,12 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     if (ledgerId !== null && !existsSync(hostDbFile)) throw new HostLedgerMissingError(hostDbFile);
     for (const dir of [layout.root, ...hostProfileOwnedDirs(layout)]) mkdirSync(dir, { recursive: true, mode: 0o700 });
     const git = hostGitPaths(layout);
-    if (!existsSync(git.globalConfig)) closeSync(openSync(git.globalConfig, "wx", 0o600));
+    // Exclusive create, so no check-then-open window: an existing file is kept as is.
+    try {
+      closeSync(openSync(git.globalConfig, "wx", 0o600));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
     assertHostProfilePathsSafe(layout);
     if (isZerosDbOpen()) throw new Error("A database is already open in this process; a host profile needs its own process.");
     applyHostProfile(layout, env);
