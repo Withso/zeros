@@ -717,7 +717,7 @@ describe("zeros host pairing review and repositories", () => {
 
     fs.rmSync(keyFile);
     await expect(startHost(profile)).rejects.toThrow(/device key|missing/i);
-    expect(fs.existsSync(keyFile)).toBe(false);
+    expect(fs.readdirSync(stateRoot)).not.toContain("fixture-device-key.pem");
 
     const other = generateDeviceKey().privateKey.export({ type: "pkcs8", format: "pem" });
     fs.writeFileSync(keyFile, other, { mode: 0o600, flag: "wx" });

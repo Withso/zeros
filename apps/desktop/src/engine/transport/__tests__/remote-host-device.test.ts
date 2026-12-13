@@ -389,13 +389,13 @@ describe("remote host transport: introduction limits, downgrade and timeouts", (
 
     const body = JSON.stringify(introduction("pair"));
     const padded = await Client.connect(h.socketPath);
-    padded.raw(framed(body.replace("{", `{${" ".repeat(MAX_REMOTE_INTRODUCTION_BYTES - body.length + 1)}`)));
+    padded.raw(framed(`{${" ".repeat(MAX_REMOTE_INTRODUCTION_BYTES - body.length + 1)}${body.slice(1)}`));
     await padded.done;
     expect(padded.bytes).toBe(0);
 
     // Padding within the limit is still the same introduction.
     const within = await Client.connect(h.socketPath);
-    within.raw(framed(body.replace("{", `{${" ".repeat(MAX_REMOTE_INTRODUCTION_BYTES - body.length - 8)}`)));
+    within.raw(framed(`{${" ".repeat(MAX_REMOTE_INTRODUCTION_BYTES - body.length - 8)}${body.slice(1)}`));
     expect((await within.waitFor(frame => frame.type === "challenge")).type).toBe("challenge");
     await within.close();
   });
