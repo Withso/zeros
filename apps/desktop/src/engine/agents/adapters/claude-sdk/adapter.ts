@@ -92,7 +92,7 @@ import type {
   AdvertisedModel,
 } from "@zeros/protocol/agent-events";
 import type { AccountDetails } from "@zeros/protocol/messages";
-import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
+import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv, mapClaudeContextUsage } from "@zeros/protocol/context-usage";
 import { buildQuestionStamp } from "@zeros/protocol/agent-messages";
 import { BROWSER_TOOL_NAMESPACE } from "@zeros/protocol/browser-tools";
 import { LOCAL_ORCHESTRATION_TOOL_SERVER } from "@zeros/protocol/local-orchestration";
@@ -3197,6 +3197,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     delete carried[CLAUDE_AUTO_MEMORY_ENV_VAR];
     delete carried[CLAUDE_IDLE_COMPACTION_ENV_VAR];
     delete carried[CLAUDE_OUTPUT_STYLE_ENV_VAR];
+    delete carried[CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR];
     state.env = { ...carried, ...opts.env };
     delete state.env.CLAUDE_FALLBACK_MODEL;
     delete state.env.CLAUDE_MAX_BUDGET_USD;
@@ -3225,6 +3226,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           // On restores the lower-precedence native policy. Omission cannot
           // clear a live false override, and true cannot force-enable it.
           idleCompaction: state.env[CLAUDE_IDLE_COMPACTION_ENV_VAR] === "1" ? null : false,
+          // Default clears the flag-layer window so Claude's own rule applies.
+          autoCompactWindow: claudeAutoCompactWindowFromEnv(state.env) ?? null,
         };
         await state.query?.applyFlagSettings(
           state.env.ZEROS_THINKING_EFFORT?.trim()
@@ -4447,6 +4450,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // SDK Settings.idleCompaction only disables. On leaves native policy
       // in charge; an absent/legacy preference keeps Zeros' default Off.
       ...(env?.[CLAUDE_IDLE_COMPACTION_ENV_VAR] === "1" ? {} : { idleCompaction: false }),
+      ...autoCompactWindowSetting(env),
       permissions: {
         additionalDirectories:additionalDirectories,
         allow:allow,
@@ -4895,6 +4899,12 @@ const MODES = [
     description: "Auto-approve EVERYTHING. Disables all permission checks.",
   },
 ] as const;
+
+/** Absent (Default) leaves Claude's own auto-compact rule and the user's own settings. */
+function autoCompactWindowSetting(env: Record<string, string> | undefined): Pick<Settings, "autoCompactWindow"> {
+  const window = claudeAutoCompactWindowFromEnv(env);
+  return window === undefined ? {} : { autoCompactWindow: window };
+}
 
 /** The chosen output style; Default sends nothing so the user's own Claude
  *  configuration applies. */

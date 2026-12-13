@@ -152,11 +152,12 @@ export function CommandPalette({
         shouldFilter={false}
         loop
         onKeyDown={(event) => {
-          // App shortcuts stand down inside dialogs, so ⌘N would be swallowed
-          // here. Run the palette's own Create workspace action instead.
-          if (resolveNavigationShortcut(event.nativeEvent)?.kind !== "create-workspace") return;
+          // App shortcuts stand down inside dialogs, so ⌘N and ⇧⌘N would be
+          // swallowed here. Run the palette's own Create action instead.
+          const kind = resolveNavigationShortcut(event.nativeEvent)?.kind;
+          if (kind !== "create-workspace" && kind !== "create-workspace-from-source") return;
           const create = entries.find(
-            (entry) => entry.target.type === "action" && entry.target.action === "create-workspace",
+            (entry) => entry.target.type === "action" && entry.target.action === kind,
           );
           if (!create) return;
           event.preventDefault();

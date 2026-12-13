@@ -247,7 +247,7 @@ export function useTeamEngineSync(): void {
           return;
         }
         const write = ++contextWrite;
-        // Only the selected organization's document is loaded, so another organization's historical Local workspaces get no organization layer meanwhile.
+        // Only the selected organization's document is loaded: Local workspaces this Mac owns take it (D88), and another organization's historical Local workspaces get no organization layer meanwhile.
         await bridgeTeamSetContext(bridge, {
           teamId: team.id,
           doc: settings.doc ?? null,

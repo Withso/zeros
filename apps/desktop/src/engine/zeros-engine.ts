@@ -1,9 +1,10 @@
 import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, claudeAutoCompactWindowFromEnv } from "@zeros/protocol/context-usage";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
-import { OrganizationMcpRuntime } from "./agents/gateway/organization-runtime";
+import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
 import { acpSettingsOwner } from "./agents/acp-settings-owner";
@@ -209,7 +210,7 @@ import {
   runActionOneShot,
   runSessionId,
 } from "@zeros/protocol/run-actions";
-import { getAuthStatus, setTokenStore, parseGitHubRemote } from "./git/github";
+import { getAuthStatus, setTokenStore } from "./git/github";
 import { seedProviderCredentials } from "./agents/provider-credentials";
 import {
   agentGitCredentialsMode,
@@ -477,6 +478,7 @@ const REMOTE_AGENT_SAFE_ZEROS_ENV = new Set([
   "ZEROS_CLAUDE_AUTO_MEMORY",
   "ZEROS_CLAUDE_IDLE_COMPACTION",
   CLAUDE_OUTPUT_STYLE_ENV_VAR,
+  CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR,
   "ZEROS_FAST_MODE",
   "ZEROS_SPEED",
   "ZEROS_MODEL_CONTEXT",
@@ -833,11 +835,10 @@ export class ZerosEngine {
     },
     repository: async repoRoot => {
       const { stdout } = await runFile("git", ["-C", repoRoot, "remote", "get-url", "origin"], { maxBufferBytes: 4096 });
-      const { owner, repo } = parseGitHubRemote(stdout.trim());
-      return `${owner}/${repo}`;
+      return organizationRepositoryOfOrigin(stdout.trim());
     },
-    gateway: async (key, backends) => {
-      const gateway = await this.scopedMcpGateways.get(key, backends);
+    gateway: async (key, backends, force) => {
+      const gateway = await this.scopedMcpGateways.get(key, backends, force);
       this.agents.registerGatewayCatalog(gateway.url, () => gateway.catalogRevision);
       return { url: gateway.url, authorization: gateway.authorization };
     },
@@ -2270,7 +2271,7 @@ export class ZerosEngine {
       const row = workspaceId ? getWorkspaceById(workspaceId) : undefined;
       return this.launchedMcp.resolve(servers, cwd, env, workspaceId ?? cwd, row?.repoRoot ?? cwd, Boolean(row?.organizationId), signal);
     });
-    this.agents.setOrganizationMcpResolver((id, env, signal) => this.organizationMcp.resolve(id, env, signal));
+    this.agents.setOrganizationMcpResolver((id, env, signal, local) => this.organizationMcp.resolve(id, env, signal, local));
     this.agents.setScopedMcpGateway(async (root, backends) => {
       const gateway = await this.projectMcpGateway(root, backends);
       return gateway ? { url: gateway.url, authorization: gateway.authorization } : null;
@@ -2411,6 +2412,8 @@ export class ZerosEngine {
         try { await this.scopedMcpGateways.get(root, (await resolveMcpServersForRepo(root)).gatewayBackends, force); }
         catch { /* A scoped failure is reported by that project’s next operation. */ }
       }
+      // An organization's Local workspace gateway also fronts This computer's sign-in servers (D91).
+      await this.organizationMcp.refreshLocal(async root => organizationLocalServers(await resolveMcpServersForRepo(root)), force);
     };
     this.gatewayReloadChain = this.gatewayReloadChain.then(refresh, refresh);
   }
@@ -7241,6 +7244,7 @@ export class ZerosEngine {
         if (!REMOTE_AGENT_SAFE_ZEROS_ENV.has(name)) continue;
         if ((name === "ZEROS_CLAUDE_AUTO_MEMORY" || name === "ZEROS_CLAUDE_IDLE_COMPACTION") && value !== "0" && value !== "1") continue;
         if (name === CLAUDE_OUTPUT_STYLE_ENV_VAR && !isClaudeOutputStyle(value)) continue;
+        if (name === CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR && claudeAutoCompactWindowFromEnv({ [name]: value }) === undefined) continue;
         if (name === "ZEROS_ADDITIONAL_DIRS") {
           const clamped = clampRemoteAdditionalDirectories(value, (candidate) =>
             this.pty.isWithinAllowed(candidate),
@@ -7330,6 +7334,7 @@ export class ZerosEngine {
       "ZEROS_CLAUDE_AUTO_MEMORY",
       "ZEROS_CLAUDE_IDLE_COMPACTION",
       CLAUDE_OUTPUT_STYLE_ENV_VAR,
+      CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR,
       "ANTHROPIC_MODEL",
       "OPENAI_MODEL",
       "CURSOR_MODEL",
@@ -7339,6 +7344,7 @@ export class ZerosEngine {
       if (RELAY_SAFE_KEYS.has(name)) {
         if ((name === "ZEROS_CLAUDE_AUTO_MEMORY" || name === "ZEROS_CLAUDE_IDLE_COMPACTION") && value !== "0" && value !== "1") continue;
         if (name === CLAUDE_OUTPUT_STYLE_ENV_VAR && !isClaudeOutputStyle(value)) continue;
+        if (name === CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR && claudeAutoCompactWindowFromEnv({ [name]: value }) === undefined) continue;
         out[name] = value;
         continue;
       }

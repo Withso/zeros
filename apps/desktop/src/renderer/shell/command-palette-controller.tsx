@@ -1,6 +1,7 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { isFeatureEnabled } from "../config/release-channel";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
+import { toggleActiveChatSteps, useHasActiveChatSteps } from "../features/agent/step-disclosures";
 import { isFeedbackConfigured } from "../features/feedback/submit-feedback";
 import {
   agentControlAvailability,
@@ -89,6 +90,7 @@ import {
   type PaletteWorkspaceFilter,
 } from "./command-palette-model";
 import { prepareChatView } from "./conversation/chat-intent";
+import { requestCreateFromSource } from "./dispatcher/create-source-request";
 import { requestFeedbackDialog } from "./feedback-controller";
 import { prefetchWorkspaceSurface } from "./prefetch-workspace-surface";
 import { toggleSidebarCollapsed } from "./sidebar-collapsed";
@@ -103,6 +105,8 @@ import {
 import { useOpenBrowserInWorkbench } from "./workbench/use-open-browser";
 
 interface Props {
+  /** "files" opens on Files only while the workspace can list them. */
+  initialCategory?: "all" | "files";
   onDismiss: () => void;
   onShowShortcuts: () => void;
   revealWorkbench: () => void;
@@ -137,13 +141,16 @@ export function CommandPaletteController(props: Props) {
 
 function CommandPaletteSession({
   identity,
+  initialCategory = "all",
   onDismiss,
   onShowShortcuts,
   revealWorkbench,
   toggleWorkbench,
 }: Props & { identity: string }) {
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<PaletteCategory>("all");
+  const [chosenCategory, setCategory] = useState<PaletteCategory | null>(
+    initialCategory === "files" ? null : "all",
+  );
   const [workspaceFilter, setWorkspaceFilter] =
     useState<PaletteWorkspaceFilter>("active");
   const [openedAt] = useState(Date.now);
@@ -169,6 +176,7 @@ function CommandPaletteSession({
   const activeFile = tabs.find((tab) => tab.id === activeTabId)?.filePath;
   const activeChat = useWorkspaceStore((state) => chatToCopy(state) !== null);
   const [terminalAgents] = useExperimentalFeature("terminalAgents");
+  const chatSteps = useHasActiveChatSteps();
   const computerUseSectionActive = computerUseSectionOpen({
     computerUse: useAgentControlFeatureActive("computerUse"),
     zerosBrowser: useAgentControlFeatureActive("zerosBrowser"),
@@ -228,8 +236,11 @@ function CommandPaletteSession({
     activeFile: !!activeFile,
     activeChat,
     feedback: isFeedbackConfigured(),
+    chatSteps,
   };
   const capabilities = paletteCapabilities(capabilityInput);
+  const category =
+    chosenCategory ?? (capabilities.workspace ? "files" : "all");
   const unifiedSettings = isFeatureEnabled("unified-workspaces");
   const settingsAvailability = {
     unified: unifiedSettings,
@@ -295,6 +306,9 @@ function CommandPaletteSession({
       case "home":
         return dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
       case "create-workspace":
+        return addProject.openDispatcher();
+      case "create-workspace-from-source":
+        requestCreateFromSource(null);
         return addProject.openDispatcher();
       case "settings":
         return dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
@@ -373,6 +387,8 @@ function CommandPaletteSession({
         return toggleSidebarCollapsed();
       case "toggle-workbench":
         return toggleWorkbench();
+      case "toggle-all-steps":
+        return toggleActiveChatSteps();
     }
   };
 

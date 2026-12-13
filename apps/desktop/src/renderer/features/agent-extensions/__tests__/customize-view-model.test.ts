@@ -161,6 +161,14 @@ describe("D84: a checkout on this Mac as its GitHub repository", () => {
       expect(githubRepositoryOfRemote(url), String(url)).toBeNull();
   });
 
+  it("treats a github.com-<account> SSH alias as GitHub (D93), and never github.company.com", () => {
+    for (const url of ["git@github.com-work:Acme/App.git", "ssh://git@github.com-work/acme/app.git", "github.com-work:acme/app"])
+      expect(githubRepositoryOfRemote(url), url).toBe("acme/app");
+    for (const url of ["git@github.company.com:acme/app.git", "https://github.company.com/acme/app", "https://github.com-work/acme/app"])
+      expect(githubRepositoryOfRemote(url), url).toBeNull();
+    expect(checkoutRepository("git@github.com-work:acme/app.git", ["Acme/App"])).toBe("Acme/App");
+  });
+
   it("matches only a repository the organization knows, in its spelling", () => {
     expect(checkoutRepository("git@github.com:acme/app.git", ["Acme/App", "acme/web"])).toBe("Acme/App");
     expect(checkoutRepository("git@github.com:someone/fork.git", ["acme/app"])).toBeNull();

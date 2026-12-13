@@ -410,6 +410,10 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   expect((await state()).chatId).toBe(beforeOverlay.chatId);
   expect((await state()).workbench.activeId).toBe(beforeOverlay.workbench.activeId);
   expect(await surface.locator(".zeros-agent-body").evaluate(node => node.scrollTop)).toBe(beforeOverlayScroll);
+  // Chords pressed in the search box become the query and filter to that shortcut.
+  await expect(search).toHaveValue("⇧⌘↓");
+  await expect(palette.locator('[data-slot="command-item"]')).toHaveText([/Scroll agent panel to bottom/]);
+  await search.fill("");
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
   for (const theme of ["dark", "light"]) {
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);

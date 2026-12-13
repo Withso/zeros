@@ -44,6 +44,7 @@ import { PROVISIONAL_WAIT_MS, provisionalCallSince } from "./renderers/tool-read
 import { RevealHeldContext } from "./renderers/use-text-reveal";
 import { prefersReducedMotion } from "@/renderer/shared/ui/motion/soft-motion";
 import { useShowInBetweenMessages } from "../settings/in-between-messages";
+import { useShowAllSteps } from "../settings/show-all-steps";
 import { tailIndicators } from "./tail-indicators";
 import { WorkflowActivity } from "./workflow-activity";
 
@@ -308,7 +309,7 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
   const shown = heldTail ? sequence.slice(0, -1) : sequence;
   const heldLong = useHeldTooLong(heldTail ? tailMessage!.id : null);
   const last = shown.at(-1);
-  const [tailOpen] = useTurnDisclosure<boolean>(last?.kind === "working" ? last.key : "", "group", false);
+  const [tailOpen] = useTurnDisclosure<boolean>(last?.kind === "working" ? last.key : "", "group", useShowAllSteps());
   // The tail's still-streaming thought shows only once its description has
   // settled; a Local thought grows without re-rendering this feed, so read it
   // live (this re-renders once, when the description is known).

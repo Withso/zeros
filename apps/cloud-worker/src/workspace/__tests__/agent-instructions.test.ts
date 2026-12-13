@@ -36,6 +36,8 @@ it("builds Local's first-turn instructions for one repository", async () => {
   expect(text).toContain("Your work should take place in the /home/user/acme/app directory");
   expect(text).toContain("The target branch for this workspace is origin/develop.");
   expect(text).toContain(".context/<task>/");
+  expect(text).toContain("embed it with Markdown image syntax");
+  expect(text).toContain("ask the user to confirm before changing anything");
   expect(text.endsWith("Always answer in French.")).toBe(true);
 });
 

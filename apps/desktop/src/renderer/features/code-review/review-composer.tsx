@@ -92,6 +92,10 @@ export function ReviewComposer({
       if (result === "submitted") onSubmitted?.();
     });
   }, [active, readOnly, store, draftKey, onSubmit, onSubmitted]);
+  const cancel = () => {
+    store.discard(draftKey);
+    onCancel();
+  };
 
   return (
     <form
@@ -113,7 +117,7 @@ export function ReviewComposer({
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
-          if (!draft.busy) onCancel();
+          if (!draft.busy) cancel();
         } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
           event.preventDefault();
           event.stopPropagation();
@@ -179,7 +183,7 @@ export function ReviewComposer({
           type="button"
           variant="ghost"
           disabled={draft.busy || !active}
-          onClick={onCancel}
+          onClick={cancel}
         >
           Cancel
         </Button>

@@ -151,6 +151,31 @@ suite("worker activity report", () => {
       }
     });
 
+    it("keeps an older workspace's kept servers while a turn waits for a person, even on reports without the set (D94)", async () => {
+      await live();
+      await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
+      await f.dispatch(f.prompt("one", { chatId: "a" }));
+      // As in an older one-per-person workspace whose configuration left out a server a running turn keeps (D87).
+      await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='legacy' WHERE id=$1", [f.workspace.id]);
+      const server = crypto.randomUUID();
+      const keep = () => pool.query(`INSERT INTO cloud_v2_workspace_mcp_servers(workspace_id,delivered,kept) VALUES($1,'{}',ARRAY[$2::uuid])
+        ON CONFLICT (workspace_id) DO UPDATE SET kept=EXCLUDED.kept`, [f.workspace.id, server]);
+      const kept = async () => (await pool.query("SELECT kept::text[] AS kept FROM cloud_v2_workspace_mcp_servers WHERE workspace_id=$1", [f.workspace.id])).rows[0].kept;
+      const report = async (body: Record<string, unknown>) => expect((await f.worker("activity", body, { features: LIVE })).status).toBe(200);
+      await keep();
+      await report({ idle: true, waiting: { seq: 1, chats: ["a"] } });
+      expect(await kept()).toEqual([server]);
+      // The pulse and repeats carry no set: the one recorded on this boot's turns still says it waits.
+      await report({ idle: true });
+      expect(await kept()).toEqual([server]);
+      // Answered and finished: an empty set ends the exemption at once.
+      await report({ idle: true, waiting: { seq: 2, chats: [] } });
+      expect(await kept()).toEqual([]);
+      await keep();
+      await report({ idle: true });
+      expect(await kept()).toEqual([]);
+    });
+
     it("folds the set into the relay's idle report, still one statement, and checks the same boot proof", async () => {
       await live();
       await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);

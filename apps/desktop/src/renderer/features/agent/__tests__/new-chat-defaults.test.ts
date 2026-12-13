@@ -37,11 +37,13 @@ import {
   getClaudeIdleTimeoutMinutes,
   getClaudeIdleCompactionEnabled,
   getClaudeOutputStyle,
+  getClaudeAutoCompactWindow,
   isClaudeWakeupBeyondIdleTimeout,
   setClaudeAutoMemoryEnabled,
   setClaudeIdleTimeoutMinutes,
   setClaudeIdleCompactionEnabled,
   setClaudeOutputStyle,
+  setClaudeAutoCompactWindow,
 } from "../reliability-settings";
 import {
   resolveModelConfiguration,
@@ -300,6 +302,28 @@ describe("Claude output style", () => {
     expect(getClaudeOutputStyle()).toBe("Default");
     hydrateModelsFromSettings({ claude_code: { output_style: "Concise" } }, true);
     expect(getClaudeOutputStyle()).toBe("Concise");
+  });
+});
+
+describe("Claude auto-compact window", () => {
+  beforeEach(() => installLocalStorage());
+  afterEach(() => {
+    delete (globalThis as { localStorage?: Storage }).localStorage;
+  });
+
+  it("defaults to Claude's own rule and round-trips an offered window through settings.toml", () => {
+    hydrateModelsFromSettings({}, true);
+    expect(getClaudeAutoCompactWindow()).toBeNull();
+    expect(hasModelDefaults()).toBe(false);
+    setClaudeAutoCompactWindow(200_000);
+    expect(hasModelDefaults()).toBe(true);
+    mirrorModelsToSettings();
+    expect(pendingAgentPreferences().get(JSON.stringify(["models", "claude_code", "auto_compact_window"]))?.value).toBe(200_000);
+    acceptAgentPreferences({}, pendingAgentPreferences());
+    hydrateModelsFromSettings({ claude_code: { auto_compact_window: 50_000 } }, true);
+    expect(getClaudeAutoCompactWindow()).toBeNull();
+    hydrateModelsFromSettings({ claude_code: { auto_compact_window: 300_000 } }, true);
+    expect(getClaudeAutoCompactWindow()).toBe(300_000);
   });
 });
 

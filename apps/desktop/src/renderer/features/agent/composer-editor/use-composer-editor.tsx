@@ -80,7 +80,7 @@ import { workspacePathScore } from "@zeros/protocol/workspace-paths";
 import { ComposerPrSearch } from "../composer-pr-search";
 import { filterSlashCommands } from "../slash-command-filter";
 import {filterCloudNativeCommands} from "../cloud-native-ui";
-import { mergeCodexCommands } from "@zeros/protocol/builtin-commands";
+import { mergeCodexCommands, slashCommandRunsOnPick } from "@zeros/protocol/builtin-commands";
 import { filterPrs, type PrPickerItem } from "../pr-picker";
 import {
   composerCommandsFor,
@@ -169,6 +169,9 @@ export interface UseComposerEditorOpts {
   onArrowUp?: () => boolean;
   onArrowDown?: () => boolean;
   onDeleteKey?: () => boolean;
+  /** Shift+Tab while no picker is open; return false to keep the browser's
+   *  backward focus move. */
+  onShiftTab?: () => boolean;
   /** Inline-action slash commands (returns true if it ran the action). */
   onSlashCommand?: (name: string) => boolean;
   /** Request live commands when the picker first opens, without sending text. */
@@ -649,10 +652,13 @@ export function useComposerEditor(
         editor.view.focus();
         return;
       }
-      // Inline action / terminal command → run it, insert nothing.
+      // Inline action / terminal command → run it, insert nothing. /clear and
+      // /compact insert instead, unless the user typed the whole name.
+      const typed = editor.state.doc.textBetween(range.from + 1, range.to);
       if (
-        optsRef.current.onSlashCommand?.(item.name) ||
-        optsRef.current.onTerminalCommand?.(item.name)
+        (slashCommandRunsOnPick(item.name) || typed === item.name) &&
+        (optsRef.current.onSlashCommand?.(item.name) ||
+          optsRef.current.onTerminalCommand?.(item.name))
       ) {
         // The action may have opened another editor or menu. It owns focus.
         editor.chain().deleteRange(range).run();
@@ -703,6 +709,11 @@ export function useComposerEditor(
     [],
   );
 
+  const handleShiftTab = useCallback(() => {
+    if (store.isOpen) return false;
+    return optsRef.current.onShiftTab?.() ?? false;
+  }, [store]);
+
   const [isEmpty, setIsEmpty] = useState(true);
 
   const extensions = useMemo(
@@ -722,6 +733,7 @@ export function useComposerEditor(
         onArrowUp: handleArrowUp,
         onArrowDown: handleArrowDown,
         onDeleteKey: handleDeleteKey,
+        onShiftTab: handleShiftTab,
       }),
       ComposerSuggestions.configure({
         store,

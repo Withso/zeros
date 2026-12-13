@@ -582,10 +582,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
               onSubmit={(body, requestId) =>
                 operations.reply(thread, body, requestId)
               }
-              onCancel={() => {
-                if (thread.deleted) drafts.setBody(draftKey, "");
-                setReplying(false);
-              }}
+              onCancel={() => setReplying(false)}
               onSubmitted={() => setReplying(false)}
             />
           ) : (

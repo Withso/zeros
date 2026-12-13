@@ -33,6 +33,9 @@ export interface ComposerKeymapOptions {
   onArrowDown?: () => boolean;
   /** Backspace/Delete — e.g. delete the selected queued row. */
   onDeleteKey?: () => boolean;
+  /** Shift+Tab — cycle the permission mode. Return false to keep the
+   *  browser's backward focus move. */
+  onShiftTab?: () => boolean;
 }
 
 export const ComposerKeymap = Extension.create<ComposerKeymapOptions>({
@@ -47,6 +50,7 @@ export const ComposerKeymap = Extension.create<ComposerKeymapOptions>({
       onArrowUp: undefined,
       onArrowDown: undefined,
       onDeleteKey: undefined,
+      onShiftTab: undefined,
     };
   },
 
@@ -69,6 +73,7 @@ export const ComposerKeymap = Extension.create<ComposerKeymapOptions>({
       ArrowDown: () => this.options.onArrowDown?.() ?? false,
       Backspace: () => this.options.onDeleteKey?.() ?? false,
       Delete: () => this.options.onDeleteKey?.() ?? false,
+      "Shift-Tab": () => this.options.onShiftTab?.() ?? false,
       Escape: () => {
         if (this.options.onEscape) {
           return this.options.onEscape() !== false;

@@ -31,4 +31,22 @@ describe("⌘N in the command palette", () => {
     expect(event.defaultPrevented).toBe(true);
     act(() => root.unmount()); host.remove();
   });
+
+  it("runs Create workspace from branch on Shift+Command+N", async () => {
+    const fromSource = { ...create, id: "action:create-workspace-from-source",
+      target: { type: "action", action: "create-workspace-from-source" } } as unknown as PaletteEntry;
+    const host = document.createElement("div"); document.body.append(host);
+    const root = createRoot(host);
+    const onSelect = vi.fn(() => true), onDismiss = vi.fn();
+    await act(async () => root.render(createElement(CommandPalette, {
+      entries: [create, fromSource], query: "", onQueryChange: () => {}, category: "all", onCategoryChange: () => {},
+      workspaceFilter: "active", onWorkspaceFilterChange: () => {}, onDismiss, onSelect,
+    })));
+    const input = document.querySelector<HTMLInputElement>("[aria-label='Search commands']")!;
+    const event = new KeyboardEvent("keydown", { key: "N", code: "KeyN", metaKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    await act(async () => { input.dispatchEvent(event); });
+    expect(onSelect).toHaveBeenCalledWith(fromSource);
+    expect(onDismiss).toHaveBeenCalled();
+    act(() => root.unmount()); host.remove();
+  });
 });

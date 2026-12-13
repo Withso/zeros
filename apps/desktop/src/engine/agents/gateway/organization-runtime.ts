@@ -2,8 +2,9 @@ import { gatewayRegistration, type McpGatewayEndpoint } from "./capability";
 import { createHash, randomUUID } from "node:crypto";
 import { mcpSecretEnvAlias } from "@zeros/protocol/mcp-secrets";
 import type { McpServerRegistration } from "../types";
-import type { GatewayBackend } from "../mcp-registry";
+import type { GatewayBackend, ResolvedMcpRegistry } from "../mcp-registry";
 import type { McpHostControl } from "./host-control";
+import { githubRemoteRepository } from "../../settings/remote-identity-key";
 
 export interface McpWorkspaceIdentity {
   organizationId?: string | null;
@@ -15,16 +16,59 @@ interface Dependencies {
   host: Pick<McpHostControl, "generation" | "isCurrent" | "resolve" | "authorize">;
   workspace: (id: string) => McpWorkspaceIdentity | undefined;
   repository: (repoRoot: string) => Promise<string>;
-  gateway: (key: string, backends: GatewayBackend[]) => Promise<McpGatewayEndpoint>;
+  gateway: (key: string, backends: GatewayBackend[], force?: boolean) => Promise<McpGatewayEndpoint>;
   removeGateway: (key: string) => Promise<void>;
 }
 
-/** Definitions and per-user authorizations come only from the admitted
- * workspace's organisation. Personal device settings never enter this path. */
+/** The repository a checkout's organization servers resolve for: its origin, read as Customize matches a checkout
+ * (D84, D93), so the servers a view lists for a checkout are the ones its agents get. */
+export function organizationRepositoryOfOrigin(originUrl: string): string {
+  const repository = githubRemoteRepository(originUrl);
+  if (!repository) throw new Error("This checkout's origin is not a GitHub repository.");
+  return `${repository.owner}/${repository.repo}`;
+}
+
+/** This computer's servers for the same chat (D91): its sign-in servers join
+ * the workspace's gateway, and every name it holds is its own. */
+export interface OrganizationMcpLocalServers {
+  backends: readonly GatewayBackend[];
+  names: ReadonlySet<string>;
+}
+
+/** This computer's servers for an organization's chat, from the registry it
+ * resolves for the checkout. Every name there is the person's own, a turned-off
+ * one included: as a disabled entry shadows its name in less specific layers,
+ * it shadows the organization's and Myself server of that name (D2, D91). */
+export function organizationLocalServers(
+  registry: Pick<ResolvedMcpRegistry, "servers" | "gatewayBackends" | "unavailable" | "disabled">,
+): OrganizationMcpLocalServers {
+  return {
+    backends: registry.gatewayBackends,
+    names: new Set([...[...registry.servers, ...registry.gatewayBackends, ...registry.unavailable].map(server => server.name), ...registry.disabled ?? []]),
+  };
+}
+
+/** This computer's sign-in servers first; an organization one runs only while its name is free. */
+function withLocalBackends(organization: readonly GatewayBackend[], local?: OrganizationMcpLocalServers): GatewayBackend[] {
+  return [...(local?.backends ?? []), ...organization.filter(backend => !local?.names.has(backend.name))];
+}
+
+interface Admission {
+  id: string;
+  controller: AbortController;
+  identity: string;
+  /** The open gateway's organization backends and the checkout its This
+   * computer servers are read for, so a This computer change reaches it. */
+  gateway?: { organization: readonly GatewayBackend[]; repoRoot: string };
+}
+
+/** Organisation definitions and per-user authorizations come only from the
+ * admitted workspace's organisation; the caller's This computer servers
+ * arrive already resolved and are never sent to the control plane. */
 export class OrganizationMcpRuntime {
-  private readonly admissions = new Map<string, { id: string; controller: AbortController; identity: string }>();
+  private readonly admissions = new Map<string, Admission>();
   constructor(private readonly deps: Dependencies) {}
-  async resolve(workspaceId: string, env: Record<string, string>, signal?: AbortSignal): Promise<McpServerRegistration[]> {
+  async resolve(workspaceId: string, env: Record<string, string>, signal?: AbortSignal, local?: OrganizationMcpLocalServers): Promise<McpServerRegistration[]> {
     const workspace = this.deps.workspace(workspaceId);
     if (!workspace?.organizationId || workspace.placement === "cloud") throw new Error("This MCP runtime requires a Local organisation workspace.");
     const identity = JSON.stringify(workspace);
@@ -51,6 +95,7 @@ export class OrganizationMcpRuntime {
     const variables: Record<string, string> = {};
     for (const server of resolved.servers) {
       if (server.transport === "stdio") {
+        if (local?.names.has(server.name)) continue;
         const envFromEnv: Record<string, string> = {};
         for (const [name, value] of Object.entries(server.env ?? {})) {
           if (!/^[A-Za-z_][A-Za-z0-9_]{0,255}$/.test(name) || value.includes("\0")) throw new Error("Invalid MCP variable.");
@@ -78,14 +123,33 @@ export class OrganizationMcpRuntime {
       }
     }
     const key = `organization:${workspaceId}`;
-    if (backends.length) {
-      const endpoint = await this.deps.gateway(key, backends);
+    // Every organization sign-in server is kept, so one whose name This
+    // computer frees later can join the open gateway.
+    const organization = backends;
+    const gateway = withLocalBackends(organization, local);
+    if (gateway.length) {
+      const endpoint = await this.deps.gateway(key, gateway);
+      admission.gateway = { organization, repoRoot: workspace.repoRoot };
       servers.unshift(gatewayRegistration(endpoint, variables));
-    } else await this.deps.removeGateway(key);
+    } else { admission.gateway = undefined; await this.deps.removeGateway(key); }
     if (!current()) { await this.deps.removeGateway(key); throw new Error("The MCP account or workspace changed. Try again."); }
     requestSignal.throwIfAborted();
     Object.assign(env, variables);
     return servers;
+  }
+  /** After This computer's servers or sign-ins change, re-read them for each
+   * open gateway and keep its organization backends whose names stay free.
+   * Servers the chat already launched directly are unchanged until it reopens. */
+  async refreshLocal(local: (repoRoot: string) => Promise<OrganizationMcpLocalServers>, force = false): Promise<void> {
+    for (const [workspaceId, admission] of [...this.admissions]) {
+      const open = admission.gateway;
+      if (!open || admission.controller.signal.aborted) continue;
+      try {
+        const servers = await local(open.repoRoot);
+        if (this.admissions.get(workspaceId) !== admission || admission.gateway !== open || admission.controller.signal.aborted) continue;
+        await this.deps.gateway(`organization:${workspaceId}`, withLocalBackends(open.organization, servers), force);
+      } catch { /* A failed refresh is reported by that chat's next operation. */ }
+    }
   }
   async remove(workspaceId: string): Promise<void> {
     this.admissions.get(workspaceId)?.controller.abort();

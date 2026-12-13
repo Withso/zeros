@@ -224,6 +224,10 @@ export interface ResolvedMcpRegistry {
   /** Enabled servers whose saved entry cannot be used as written (a
    *  hand-edited variable name). Chats start without them and list them. */
   unavailable: UnavailableMcpServer[];
+  /** Names turned off here (`enabled: false`) that no more specific entry
+   *  runs. Each shadows that name in less specific sources, organization
+   *  and Myself servers included (D91). */
+  disabled?: string[];
   /** Human-readable notes (e.g. a committed-repo stdio server that was gated). */
   warnings: string[];
 }
@@ -552,6 +556,7 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
   const sources: SettingsLayerName[] = [];
   const gatewayBackends: GatewayBackend[] = [];
   const unavailable: UnavailableMcpServer[] = [];
+  const disabled: string[] = [];
   const seenNames = new Set<string>();
   const seenTargets = new Set<string>();
   /** Endpoints claimed by an entry without a key of its own: no other entry may use them. */
@@ -581,6 +586,7 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
       (s.auth === "oauth" || s.auth === "header")
     ) {
       if (s.enabled === false) {
+        if (!seenNames.has(s.name)) disabled.push(s.name);
         seenNames.add(s.name);
         continue;
       }
@@ -627,6 +633,7 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
     }
     // A disabled entry shadows the same name in less specific layers.
     if (s.enabled === false) {
+      if (!seenNames.has(s.name)) disabled.push(s.name);
       seenNames.add(s.name);
       continue;
     }
@@ -650,5 +657,5 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
     servers.push(reg);
     sources.push(layer);
   }
-  return { servers, sources, gatewayBackends, unavailable, warnings };
+  return { servers, sources, gatewayBackends, unavailable, disabled, warnings };
 }

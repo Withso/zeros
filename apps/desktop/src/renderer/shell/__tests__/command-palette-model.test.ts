@@ -173,6 +173,7 @@ const capabilityInput = {
   activeFile: false,
   activeChat: false,
   feedback: false,
+  chatSteps: false,
 };
 describe("supported command availability", () => {
   it("shows the Go Home chord on Go to Dashboard", () => {
@@ -180,6 +181,16 @@ describe("supported command availability", () => {
       (entry) => entry.id === "action:home",
     );
     expect(home?.shortcut).toBe("⇧⌘H");
+  });
+
+  it("offers Open or fold all steps for an active chat in Local and cloud workspaces", () => {
+    for (const placement of [{}, { workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "ready" }]) {
+      const ids = (input: Partial<typeof capabilityInput>) =>
+        actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...placement, ...input })).map((entry) => entry.id);
+      expect(ids({ chatSteps: true })).toContain("action:toggle-all-steps");
+      expect(ids({ chatSteps: false })).not.toContain("action:toggle-all-steps");
+      expect(ids({ chatSteps: true, onWorkspacePage: false })).not.toContain("action:toggle-all-steps");
+    }
   });
 
   it("offers local workspace tools but never disabled experimental or feedback actions", () => {
