@@ -113,7 +113,16 @@ actor FixtureTransport: ShellTransport {
         let list = try rows(OrganizationKey(account: workspace.account, organizationID: workspace.organizationID))
         if workspace.organizationID == organizationID &&
             [workspaceID, Self.archivedID, Self.teamLinkID, Self.refusedLinkID, Self.writableID].contains(workspace.workspaceID) {
-            return try decode("FixtureSessions")
+            // A session started on the phone is listed once its first message is accepted, as the server does.
+            var started: [String] = []
+            for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
+                && !receipt.chatId.hasPrefix("chat-") { started.append(receipt.chatId) }
+            guard !started.isEmpty, let url = Bundle.main.url(forResource: "FixtureSessions", withExtension: "json"),
+                  var fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+                  var result = fixture["result"] as? [String: Any] else { return try decode("FixtureSessions") }
+            result["chats"] = started.map { ["id": $0, "title": ""] } + (result["chats"] as? [[String: Any]] ?? [])
+            fixture["result"] = result
+            return try decode(fixture)
         }
         guard list.contains(where: { $0["id"] as? String == workspace.workspaceID }) else { throw ShellError.mismatchedOwner }
         return try decode(["result": ["chats": [], "chatDeletions": []]])

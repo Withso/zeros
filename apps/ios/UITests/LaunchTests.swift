@@ -216,6 +216,28 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
+    func testANewSessionStartsWithItsFirstMessage() throws {
+        let app = fixtureApp()
+        app.launch()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        let start = app.buttons["new-session"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        let switcher = app.buttons["session-switcher"]
+        XCTAssertTrue(switcher.waitForExistence(timeout: 5))
+        expect(switcher, label: "New session")
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        try auditNamingIssues(app)
+        composer.tap()
+        composer.typeText("Start the parity run")
+        app.buttons["send"].tap()
+        // The server creates the session with its first message; it is then read like any other.
+        expect(switcher, label: "Untitled session")
+        XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testAgentAndModelArePickedFromWhatTheWorkspaceOffers() throws {
         let app = fixtureApp()
         app.launch()

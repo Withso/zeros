@@ -83,6 +83,8 @@ final class ChatSender {
     private var lastSave: Task<Void, any Error>?
     private var valid = true
     private let settleDelay: Duration
+    /// Called when the server accepts one of this chat's messages.
+    @ObservationIgnored var accepted: @MainActor () -> Void = {}
 
     init(key: ChatCacheKey, transport: any ShellTransport, journal: any SendJournal, now: @escaping () -> Date,
          uuid: @escaping () -> UUID, settleDelay: Duration = .seconds(3)) {
@@ -184,7 +186,9 @@ final class ChatSender {
             unreachable = outcome == .neverLeft
             try? await persist()
             switch outcome {
-            case .accepted: continue
+            case .accepted:
+                accepted()
+                continue
             case .lost:
                 // Let a request that is still on its way land before asking whether it did.
                 try? await Task.sleep(for: settleDelay)
@@ -207,6 +211,7 @@ final class ChatSender {
             if let found = page.items.first(where: { $0.receipt.userMessageId == entry.id }) {
                 queue.confirm(entry.id, receipt: found.receipt, at: now())
                 queue.observe(found)
+                accepted()
                 break
             }
             guard let next = page.nextAfter else {

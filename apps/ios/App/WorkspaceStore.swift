@@ -25,6 +25,7 @@ final class WorkspaceStore {
     let owner: OrganizationKey
     private let transport: any ShellTransport
     private let now: () -> Date
+    private let uuid: () -> UUID
     private var pages: [ListFilter: Resource<WorkspacePage>] = [:]
     private struct Record {
         let order: UInt64
@@ -54,6 +55,8 @@ final class WorkspaceStore {
     @ObservationIgnored var accessConfirmed: @MainActor (ChatCacheKey.Workspace) async -> Void = { _ in }
     private var unread = WorkspaceUnread()
     private var onScreen: String?
+    /// Sessions started on this phone that the server hasn't listed yet: their first message creates them.
+    private var started: Set<ChatCacheKey> = []
     var readFilter: ListFilter { readFilter(filter) }
     var page: Resource<WorkspacePage>? { pages[readFilter] }
     var documents: [CloudWorkspaceDocument] { documents(filter) }
@@ -78,11 +81,13 @@ final class WorkspaceStore {
         }.map(\.document)
     }
 
-    init(owner: OrganizationKey, transport: any ShellTransport, isPersonal: Bool = false, now: @escaping () -> Date) {
+    init(owner: OrganizationKey, transport: any ShellTransport, isPersonal: Bool = false, now: @escaping () -> Date,
+         uuid: @escaping () -> UUID = UUID.init) {
         self.isPersonal = isPersonal
         self.owner = owner
         self.transport = transport
         self.now = now
+        self.uuid = uuid
     }
 
     func load(next: Bool = false, filter requested: ListFilter? = nil) async {
@@ -210,6 +215,7 @@ final class WorkspaceStore {
         for key in sessionLists.keys where key.workspaceID.lowercased() == id { sessionLists.removeValue(forKey: key)?.invalidate() }
         for key in confirmed.keys where key.lowercased() == id { confirmed[key] = nil }
         for key in agentOptions.keys where key.workspaceID.lowercased() == id { agentOptions.removeValue(forKey: key)?.invalidate() }
+        started = started.filter { $0.workspace.workspaceID.lowercased() != id }
         unread.forget(id)
     }
 
@@ -297,6 +303,25 @@ final class WorkspaceStore {
         }
     }
 
+    /// You can send in this workspace, so a new session can start here.
+    func canStartSession(in key: ChatCacheKey.Workspace) -> Bool {
+        guard let row = document(key) else { return false }
+        return row.archivedAt == nil && row.access(for: key.account.accountID).allowsExecution
+    }
+
+    /// A new session in this workspace, under a new id. The server creates it with its first message, as on the Mac.
+    func startSession(in key: ChatCacheKey.Workspace) -> ChatCacheKey? {
+        guard canStartSession(in: key) else { return nil }
+        let chat = ChatCacheKey(workspace: key, chatID: uuid().uuidString.lowercased())
+        started.insert(chat)
+        return chat
+    }
+
+    /// A session started on this phone, before or after the server lists it.
+    func isStarted(_ key: ChatCacheKey) -> Bool {
+        started.contains(key) && document(key.workspace) != nil
+    }
+
     func session(_ key: ChatCacheKey) -> CloudChatSummary? {
         guard !isRevoked(key.workspace.workspaceID),
               details[key.workspace]?.value != nil || document(key.workspace) != nil else { return nil }
@@ -315,6 +340,7 @@ final class WorkspaceStore {
         pages.removeAll()
         confirmed.removeAll()
         sessionLists.removeAll()
+        started.removeAll()
         live.removeAll()
         unread = WorkspaceUnread()
     }

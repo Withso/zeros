@@ -304,6 +304,39 @@ struct StoreTests {
         #expect(await transport.queries.map(\.archived) == [.exclude, .exclude, .only])
     }
 
+    @Test func aSessionStartedHereOpensBeforeTheServerListsItAndFindsItsSummaryOnceAccepted() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.load()
+        let writable = scope.key.workspace(FixtureTransport.writableID)
+        await scope.workspaces.openWorkspace(writable)
+        let listed = try #require(scope.workspaces.sessions(in: writable)?.value?.chats.count)
+        let chat = try #require(scope.workspaces.startSession(in: writable))
+        #expect(chat.workspace == writable && UUID(uuidString: chat.chatID) != nil && chat.chatID == chat.chatID.lowercased())
+        #expect(scope.authorizes(.chat(chat)) && scope.workspaces.session(chat) == nil)
+        let store = try #require(scope.chats.store(for: chat))
+        store.isVisible = true
+        try await store.sender.send("Start the parity run", options: SendOptions())
+        for _ in 0..<200 {
+            if store.transcript.value != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(store.metadata?.id == chat.chatID)
+        #expect(scope.workspaces.sessions(in: writable)?.value?.chats.count == listed + 1)
+        #expect(store.transcript.value?.groups.isEmpty == true)
+
+        // Only where you can send: never in a read-only or archived workspace, nor one whose access ended.
+        for id in ["44444444-4444-4444-8444-444444444444", FixtureTransport.archivedID] {
+            let other = scope.key.workspace(id)
+            await scope.workspaces.openWorkspace(other)
+            #expect(scope.workspaces.startSession(in: other) == nil)
+        }
+        let unsent = try #require(scope.workspaces.startSession(in: writable))
+        scope.workspaces.revoke(writable.workspaceID)
+        #expect(!scope.authorizes(.chat(unsent)) && scope.workspaces.startSession(in: writable) == nil)
+    }
+
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
         let registry = ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(),

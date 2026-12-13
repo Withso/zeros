@@ -17,7 +17,9 @@ struct TranscriptScreen: View {
     @State private var expandedRuns: Set<String> = []
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
-    private var title: String { store.metadata.map(sessionTitle) ?? String(localized: "Untitled session") }
+    /// Only a session started here has no summary: chat routes are otherwise opened from a listed one.
+    private var isNew: Bool { store.metadata == nil }
+    private var title: String { store.metadata.map(sessionTitle) ?? String(localized: "New session") }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,7 +30,10 @@ struct TranscriptScreen: View {
             if store.transcript.failed {
                 Button("Couldn’t load chat. Try again") { Task { await store.open(older: store.requestedOlder) } }
             }
-            if let page = store.transcript.value {
+            if isNew && store.transcript.value == nil {
+                ContentUnavailableView("New session", systemImage: "square.and.pencil")
+                    .frame(maxHeight: .infinity)
+            } else if let page = store.transcript.value {
                 if page.groups.isEmpty && page.read.nextRangeRequest == nil {
                     ContentUnavailableView("No messages yet", systemImage: "text.bubble")
                 } else {
@@ -137,6 +142,11 @@ struct TranscriptScreen: View {
                         if chat.id == store.key.chatID { Label(sessionTitle(chat), systemImage: "checkmark") }
                         else { Text(sessionTitle(chat)) }
                     }
+                }
+            }
+            if workspaces.canStartSession(in: key) {
+                Button("New session", systemImage: "square.and.pencil") {
+                    if let next = workspaces.startSession(in: key) { select(next) }
                 }
             }
             if case .available = workspaces.detail(key)?.value {

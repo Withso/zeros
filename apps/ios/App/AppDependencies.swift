@@ -214,7 +214,8 @@ final class OrganizationStores {
         self.cache = cache
         let workspaces = WorkspaceStore(owner: key, transport: transport, isPersonal: isPersonal, now: now)
         self.workspaces = workspaces
-        chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session)
+        chats = ChatRegistry(owner: key, cache: cache, transport: transport, metadata: workspaces.session,
+                             findSummary: { [weak workspaces] chat in await workspaces?.loadSessions(in: chat.workspace) })
         // A list read sent after a removal that names the workspace again confirms access: its saved data reopens,
         // empty, before the row shows.
         workspaces.accessConfirmed = { [weak self] workspace in await self?.changeAccess { try await $0.activate(workspace) }.value }
@@ -243,7 +244,7 @@ final class OrganizationStores {
         case .list(let owner, _): return owner == key
         case .workspace(let workspace):
             return key.workspace(workspace.workspaceID) == workspace && !workspaces.isRevoked(workspace.workspaceID)
-        case .chat(let chat): return workspaces.session(chat) != nil
+        case .chat(let chat): return workspaces.session(chat) != nil || workspaces.isStarted(chat)
         }
     }
 

@@ -25,15 +25,28 @@ final class ChatStore {
     private let cache: any AppCache
     private let transport: any ShellTransport
     private let lookup: (ChatCacheKey) -> CloudChatSummary?
+    private let findSummary: @MainActor (ChatCacheKey) async -> Void
 
+    /// `findSummary` rereads the workspace's sessions, for a session started here that the server has just created.
     init(key: ChatCacheKey, cache: any AppCache, transport: any ShellTransport,
-         metadata: @escaping (ChatCacheKey) -> CloudChatSummary?, now: @escaping () -> Date = Date.init,
-         uuid: @escaping () -> UUID = UUID.init) {
+         metadata: @escaping (ChatCacheKey) -> CloudChatSummary?,
+         findSummary: @escaping @MainActor (ChatCacheKey) async -> Void = { _ in },
+         now: @escaping () -> Date = Date.init, uuid: @escaping () -> UUID = UUID.init) {
         self.key = key
         self.cache = cache
         self.transport = transport
         lookup = metadata
+        self.findSummary = findSummary
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
+        sender.accepted = { [weak self] in Task { await self?.created() } }
+    }
+
+    /// A message was accepted. In a session started here, the first one creates it on the server: read it from the
+    /// workspace's sessions, then its history if it is on screen.
+    func created() async {
+        guard metadata == nil else { return }
+        await findSummary(key)
+        if isVisible, metadata != nil, transcript.value == nil { await open() }
     }
 
     /// What this chat last ran with, from its summary.
@@ -87,6 +100,11 @@ final class ChatStore {
         guard isVisible, !catchingUp else { return }
         catchingUp = true
         defer { catchingUp = false }
+        // Never read yet: a session started here, or one whose first read hasn't finished.
+        if transcript.value == nil, wantedRevision > 0 {
+            if metadata == nil { await findSummary(key) }
+            await open()
+        }
         while let held = transcript.value?.read.snapshot?.revision, held < wantedRevision, !Task.isCancelled {
             await open()
             guard let reached = transcript.value?.read.snapshot?.revision, reached > held else { return }
@@ -132,6 +150,7 @@ final class ChatRegistry {
     private let owner: OrganizationKey
     private let transport: any ShellTransport
     private let metadata: (ChatCacheKey) -> CloudChatSummary?
+    private let findSummary: @MainActor (ChatCacheKey) async -> Void
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
@@ -139,11 +158,14 @@ final class ChatRegistry {
     private var valid = true
 
     init(owner: OrganizationKey, cache: any AppCache, transport: any ShellTransport,
-         metadata: @escaping (ChatCacheKey) -> CloudChatSummary?, capacity: Int = 12, now: @escaping () -> Date = Date.init) {
+         metadata: @escaping (ChatCacheKey) -> CloudChatSummary?,
+         findSummary: @escaping @MainActor (ChatCacheKey) async -> Void = { _ in },
+         capacity: Int = 12, now: @escaping () -> Date = Date.init) {
         self.owner = owner
         self.now = now
         self.transport = transport
         self.metadata = metadata
+        self.findSummary = findSummary
         self.cache = cache
         self.capacity = max(1, capacity)
     }
@@ -152,7 +174,8 @@ final class ChatRegistry {
         guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace else { return nil }
         entries = entries.filter { $0.value.store != nil }
         // Open windows may still own a store beyond the strong retention limit.
-        let store = entries[key]?.store ?? ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, now: now)
+        let store = entries[key]?.store ?? ChatStore(key: key, cache: cache, transport: transport, metadata: metadata,
+                                                        findSummary: findSummary, now: now)
         if store.sender.live != live[key] { store.sender.live = live[key] }
         if store.sender.pathOnline != online { store.sender.pathOnline = online }
         recent.removeAll { $0 === store }
