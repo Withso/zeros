@@ -8,6 +8,10 @@ import {
   isClaudeOutputStyle,
   type ClaudeOutputStyle,
 } from "@zeros/protocol/claude-output-style";
+import {
+  isClaudeAutoCompactWindow,
+  type ClaudeAutoCompactWindow,
+} from "@zeros/protocol/context-usage";
 
 import { getSetting, setSetting } from "../../platform/settings";
 
@@ -19,6 +23,8 @@ const CLAUDE_AUTO_MEMORY_KEY = "claude-auto-memory-enabled";
 const CLAUDE_IDLE_COMPACTION_KEY = "claude-idle-compaction-enabled";
 /** Claude Code's output style for chats that start after it changes. */
 const CLAUDE_OUTPUT_STYLE_KEY = "claude-output-style";
+/** Claude Code's auto-compact window in tokens; null leaves Claude's own rule. */
+const CLAUDE_AUTO_COMPACT_WINDOW_KEY = "claude-auto-compact-window";
 
 /** The default balances quick follow-up turns with bounded process memory. */
 export const DEFAULT_CLAUDE_IDLE_TIMEOUT_MINUTES = 30;
@@ -102,6 +108,17 @@ export function getClaudeOutputStyle(): ClaudeOutputStyle {
 
 export function setClaudeOutputStyle(style: ClaudeOutputStyle): void {
   setSetting(CLAUDE_OUTPUT_STYLE_KEY, isClaudeOutputStyle(style) ? style : DEFAULT_CLAUDE_OUTPUT_STYLE);
+  notify();
+}
+
+/** null is Default: Zeros sends no window and Claude's own rule applies. */
+export function getClaudeAutoCompactWindow(): ClaudeAutoCompactWindow | null {
+  const value = getSetting<unknown>(CLAUDE_AUTO_COMPACT_WINDOW_KEY, null);
+  return isClaudeAutoCompactWindow(value) ? value : null;
+}
+
+export function setClaudeAutoCompactWindow(window: ClaudeAutoCompactWindow | null): void {
+  setSetting(CLAUDE_AUTO_COMPACT_WINDOW_KEY, isClaudeAutoCompactWindow(window) ? window : null);
   notify();
 }
 
@@ -209,6 +226,27 @@ export function useClaudeOutputStyle(): [
   }, []);
   const set = useCallback((style: ClaudeOutputStyle) => {
     setClaudeOutputStyle(style);
+  }, []);
+  return [value, set];
+}
+
+/** Hook: Claude Code's auto-compact window; null is Default. */
+export function useClaudeAutoCompactWindow(): [
+  ClaudeAutoCompactWindow | null,
+  (window: ClaudeAutoCompactWindow | null) => void,
+] {
+  const [value, setValue] = useState<ClaudeAutoCompactWindow | null>(getClaudeAutoCompactWindow);
+  useEffect(() => {
+    const sync = () => setValue(getClaudeAutoCompactWindow());
+    listeners.add(sync);
+    // Settings hydration can write the window between render and subscribe.
+    sync();
+    return () => {
+      listeners.delete(sync);
+    };
+  }, []);
+  const set = useCallback((window: ClaudeAutoCompactWindow | null) => {
+    setClaudeAutoCompactWindow(window);
   }, []);
   return [value, set];
 }

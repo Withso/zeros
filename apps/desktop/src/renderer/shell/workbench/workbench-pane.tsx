@@ -268,12 +268,16 @@ interface WorkbenchPaneProps {
   surfaceActive?: boolean;
   /** Keep the view deck mounted but out of layout while Workbench is closed. */
   collapsed?: boolean;
+  /** The workspace route is showing, even with Workbench collapsed. Defaults to
+   *  `surfaceActive`. */
+  workspaceActive?: boolean;
 }
 
 export function WorkbenchPane({
   onToggleWorkbench,
   surfaceActive = true,
   collapsed = false,
+  workspaceActive = surfaceActive,
 }: WorkbenchPaneProps) {
   const allTabs = useWorkbenchTabs();
   const [terminalHost, setTerminalHost] = useState<HTMLDivElement | null>(null);
@@ -684,6 +688,7 @@ export function WorkbenchPane({
                 folderKey={folderKey}
                 chatCwd={chatCwd}
                 surfaceActive={surfaceActive && !collapsed}
+                hotkeysActive={workspaceActive}
                 workbenchHost={terminalHost}
                 containerRef={bodyRef}
               />

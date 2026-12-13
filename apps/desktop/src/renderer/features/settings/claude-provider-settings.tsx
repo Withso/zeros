@@ -9,13 +9,25 @@ import { Switch } from "../../shared/ui/primitives/switch";
 import {
   CLAUDE_IDLE_TIMEOUT_OPTIONS,
   DEFAULT_CLAUDE_IDLE_TIMEOUT_MINUTES,
+  useClaudeAutoCompactWindow,
   useClaudeAutoMemoryEnabled,
   useClaudeIdleCompactionEnabled,
   useClaudeIdleTimeoutMinutes,
   useClaudeOutputStyle,
 } from "../agent/reliability-settings";
 import { CLAUDE_OUTPUT_STYLES, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import {
+  CLAUDE_AUTO_COMPACT_WINDOWS,
+  isClaudeAutoCompactWindow,
+  type ClaudeAutoCompactWindow,
+} from "@zeros/protocol/context-usage";
 import { SettingsRow } from "./settings-ui";
+
+const AUTO_COMPACT_DEFAULT = "default";
+
+function autoCompactWindowLabel(tokens: ClaudeAutoCompactWindow): string {
+  return tokens >= 1_000_000 ? `${tokens / 1_000_000}M` : `${tokens / 1_000}K`;
+}
 
 // The parent applies the complete preference payload to loaded Local and cloud chats.
 export function ClaudeProviderSettings({ onChange }: { onChange: () => void }) {
@@ -23,6 +35,7 @@ export function ClaudeProviderSettings({ onChange }: { onChange: () => void }) {
   const [idleTimeoutMinutes, setIdleTimeoutMinutes] = useClaudeIdleTimeoutMinutes();
   const [idleCompactionEnabled, setIdleCompactionEnabled] = useClaudeIdleCompactionEnabled();
   const [outputStyle, setOutputStyle] = useClaudeOutputStyle();
+  const [autoCompactWindow, setAutoCompactWindow] = useClaudeAutoCompactWindow();
 
   return (
     <>
@@ -84,6 +97,25 @@ export function ClaudeProviderSettings({ onChange }: { onChange: () => void }) {
               <SelectItem key={option.minutes} value={String(option.minutes)}>
                 {option.label}
               </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </SettingsRow>
+      <SettingsRow label="Auto-compact at" hint="Claude compacts as the context nears this size">
+        <Select
+          value={autoCompactWindow === null ? AUTO_COMPACT_DEFAULT : String(autoCompactWindow)}
+          onValueChange={(value) => {
+            const tokens = value === AUTO_COMPACT_DEFAULT ? null : Number(value);
+            if (tokens !== null && !isClaudeAutoCompactWindow(tokens)) return;
+            setAutoCompactWindow(tokens);
+            onChange();
+          }}
+        >
+          <SelectTrigger width="fixed" aria-label="Claude auto-compact at"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={AUTO_COMPACT_DEFAULT}>Default</SelectItem>
+            {CLAUDE_AUTO_COMPACT_WINDOWS.map((tokens) => (
+              <SelectItem key={tokens} value={String(tokens)}>{autoCompactWindowLabel(tokens)}</SelectItem>
             ))}
           </SelectContent>
         </Select>

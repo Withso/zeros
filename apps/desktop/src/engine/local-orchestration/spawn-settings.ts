@@ -20,6 +20,7 @@
 
 import modelCatalogJson from "../../../../../catalogs/models-v1.json";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle, type ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR, isClaudeAutoCompactWindow, type ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import type { InitializeResponse } from "@zeros/protocol/agent-events";
 import {
   LOCAL_MODE_LEVEL_BY_FAMILY,
@@ -480,6 +481,7 @@ export function resolveChildSettings(input: {
     env.ZEROS_CLAUDE_AUTO_MEMORY = claude.autoMemory ? "1" : "0";
     env.ZEROS_CLAUDE_IDLE_COMPACTION = claude.idleCompaction ? "1" : "0";
     if (claude.outputStyle !== DEFAULT_CLAUDE_OUTPUT_STYLE) env[CLAUDE_OUTPUT_STYLE_ENV_VAR] = claude.outputStyle;
+    if (claude.autoCompactWindow !== null) env[CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR] = String(claude.autoCompactWindow);
   }
 
   return {
@@ -506,6 +508,7 @@ export function claudeSettings(effective: Record<string, unknown>): {
   autoMemory: boolean;
   idleCompaction: boolean;
   outputStyle: ClaudeOutputStyle;
+  autoCompactWindow: ClaudeAutoCompactWindow | null;
 } {
   const models = effective.models as Record<string, unknown> | undefined;
   const claude = (models?.claude_code ?? {}) as Record<string, unknown>;
@@ -515,5 +518,6 @@ export function claudeSettings(effective: Record<string, unknown>): {
     autoMemory: claude.auto_memory_enabled !== false,
     idleCompaction: claude.idle_compaction_enabled === true,
     outputStyle: isClaudeOutputStyle(claude.output_style) ? claude.output_style : DEFAULT_CLAUDE_OUTPUT_STYLE,
+    autoCompactWindow: isClaudeAutoCompactWindow(claude.auto_compact_window) ? claude.auto_compact_window : null,
   };
 }

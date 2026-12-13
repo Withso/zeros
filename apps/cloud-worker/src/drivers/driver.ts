@@ -1,4 +1,5 @@
 import type { ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import type { ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { ContentBlock, PromptResponse, SessionNotification, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
@@ -29,6 +30,8 @@ interface DriverSession {
   context?: string;
   /** Claude's output style, applied when its process starts; absent = the user's own config. */
   outputStyle?: ClaudeOutputStyle;
+  /** Claude's auto-compact window in tokens; absent = Claude's own rule. */
+  autoCompactWindow?: ClaudeAutoCompactWindow;
   /** Cursor's commit and PR credit, as this person's Mac last confirmed it. */
   commitCredit?: boolean;
   nativeSessionId?: string;
@@ -106,7 +109,7 @@ export interface Driver {
    *  stopped or the driver is disposed. Its compaction row is ordinary events. */
   compact?(): Promise<{ settled: Promise<void> }>;
   /** Optional native live settings; credentials never enter this courier. */
-  updateConfig?(config: { model?: string; effort?: string; fast: boolean; speed?: ChatSpeed; context?: string; commitCredit?: boolean }): Promise<void>;
+  updateConfig?(config: { model?: string; effort?: string; fast: boolean; speed?: ChatSpeed; context?: string; commitCredit?: boolean; autoCompactWindow?: ClaudeAutoCompactWindow }): Promise<void>;
   /** The next prompt would replace the process that owns background work. */
   readonly promptRequiresRestart?: boolean;
   readonly closed?: boolean;

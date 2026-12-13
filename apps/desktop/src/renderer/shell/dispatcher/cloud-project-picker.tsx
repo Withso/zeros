@@ -2,7 +2,7 @@
 // member uses, then New project and Manage projects. A project of several
 // repositories shows "N repos", each with its own branch and, for its editors,
 // Add repositories.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, ChevronDown, GitBranch, Plus, Settings } from "lucide-react";
 import { Button, GithubIcon } from "../../shared/ui";
 import {
@@ -71,11 +71,20 @@ export function CloudProjectPicker({ projects, selected, rememberedId, organizat
 
 /** "N repos": each repository with the branch its workspace starts from; the
  * first's choice is Create's own source selection. */
-export function CloudProjectRepositoriesMenu({ project, firstBranch, bases, userKey, active, disabled, onBase, onAddRepositories }: {
+export function CloudProjectRepositoriesMenu({ project, firstBranch, bases, userKey, active, disabled, onBase, onAddRepositories,
+  openRequestId = null, onOpenRequestHandled }: {
   project: CloudProject; firstBranch: string | null; bases: Readonly<Record<string, string>>; userKey: string; active: boolean; disabled: boolean;
   onBase(repository: string, branch: string | null): void; onAddRepositories: (() => void) | null;
+  /** One-shot request to open the menu ("Create from…" or ⇧⌘N); cleared via onOpenRequestHandled. */
+  openRequestId?: number | null; onOpenRequestHandled?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (openRequestId == null) return;
+    onOpenRequestHandled?.();
+    if (active && !disabled) setOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequestId]);
   return (
     <DropdownMenu open={active && !disabled && open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>

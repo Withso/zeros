@@ -125,15 +125,31 @@ it("computes each Changes scope independently for staged-then-deleted files", as
   expect(await service.handle("git.status", {})).toMatchObject({ staged: [{ path: "added then deleted.txt", status: "added" }], unstaged: [{ path: "added then deleted.txt", status: "deleted" }], untracked: [], conflicted: [], conflictState: null, ahead: null, behind: null, upstream: null });
 });
 
-it("keeps Changes readable when Git reports an untracked directory beside a new attachment", async () => {
+it("keeps Changes readable when Git reports an untracked directory beside a new file", async () => {
   const { root, scope, git } = await repositoryFixture();
   const service = new GitService(scope);
-  await mkdir(join(root, ".context", "attachments", "file"), { recursive: true });
-  await writeFile(join(root, ".context", "attachments", "file", "notes.txt"), "attachment\n");
+  await mkdir(join(root, "notes", "file"), { recursive: true });
+  await writeFile(join(root, "notes", "file", "notes.txt"), "note\n");
   await git("init", "-q", "nested-repository");
   expect(await git("status", "--porcelain", "-uall")).toContain("?? nested-repository/");
-  expect(await service.handle("git.status", {})).toMatchObject({ untracked: [".context/attachments/file/notes.txt"] });
+  expect(await service.handle("git.status", {})).toMatchObject({ untracked: ["notes/file/notes.txt"] });
   expect(await service.handle("git.changeLineCounts", {})).toEqual({ additions: 1, deletions: 0 });
+});
+
+it("hides untracked .context files from Changes but keeps tracked ones and still discards them", async () => {
+  const { root, scope, git } = await repositoryFixture();
+  const service = new GitService(scope);
+  await mkdir(join(root, ".context", "shared"), { recursive: true });
+  await writeFile(join(root, ".context", "shared", "plan.md"), "v1\n");
+  await git("add", ".context/shared/plan.md"); await git("commit", "-m", "share plan");
+  await mkdir(join(root, ".context", "task"), { recursive: true });
+  await writeFile(join(root, ".context", "task", "notes.md"), "notes\n");
+  await writeFile(join(root, ".context", "shared", "plan.md"), "v2\n");
+  expect(await service.handle("git.status", {})).toMatchObject({ untracked: [], unstaged: [{ path: ".context/shared/plan.md", status: "modified" }] });
+  expect(await service.handle("git.status", { paths: [".context/task/notes.md"] })).toMatchObject({ untracked: [] });
+  expect(await service.handle("git.changeCounts", {})).toMatchObject({ uncommitted: 1, unstaged: 1 });
+  await service.handle("git.discard", { paths: [".context/task/notes.md"] });
+  await expect(access(join(root, ".context", "task", "notes.md"))).rejects.toThrow();
 });
 
 it("commits both paths of a staged rename without including unrelated staged work", async () => {

@@ -43,6 +43,7 @@ import {
   registerReviewCacheForget,
 } from "./review-cache-forget";
 import { ReviewDraftStore } from "./review-draft-store";
+import { reviewDraftPersistence } from "./review-draft-persistence";
 import { useCodeReviewExternal } from "./review-external-context";
 import {
   EMPTY_REVIEW_THREADS,
@@ -346,8 +347,12 @@ export function useCodeReview({
   const activeRef = useRef({ key, active });
   activeRef.current = { key, active };
   const drafts = useMemo(
-    () => new ReviewDraftStore(),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- ephemeral drafts have the exact workspace cache owner's lifetime
+    () =>
+      new ReviewDraftStore(
+        undefined,
+        ownerKey ? reviewDraftPersistence(ownerKey) : undefined,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- in-memory drafts have the exact workspace cache owner's lifetime
     [key, ownerKey],
   );
   useEffect(() => {

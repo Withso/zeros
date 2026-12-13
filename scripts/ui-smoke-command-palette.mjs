@@ -198,15 +198,44 @@ export async function runCommandPaletteSmoke({ page, check }) {
   await expect(
     shortcuts.getByText("Open command palette", { exact: true }),
   ).toBeVisible();
+  // A chord pressed in the shortcuts search box is recorded, not run.
   await page.keyboard.press("Meta+k");
+  await expect(shortcuts.getByRole("combobox")).toHaveValue("⌘K");
+  await expect(shortcuts.locator('[data-slot="command-item"]')).toHaveText([
+    /Open command palette/,
+  ]);
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await expect(shortcuts).toHaveCount(0);
+  await page.keyboard.press("Meta+k");
   await expect(input).toBeFocused();
   await page.keyboard.press("Meta+k");
   await expect(dialog).toHaveCount(0);
   check(
-    "no-match Enter is inert; shortcut and command palettes are mutually exclusive and toggle from search",
+    "no-match Enter is inert; ⌘K in shortcuts search filters to it; the command palette toggles from search",
     true,
   );
+
+  const filesTab = dialog.getByRole("button", { name: "Files", exact: true });
+  const allTab = dialog.getByRole("button", { name: "All", exact: true });
+  await page.getByRole("textbox", { name: "Composer" }).focus();
+  await page.keyboard.press("Meta+p");
+  await expect(input).toBeFocused();
+  await expect(filesTab).toHaveAttribute("aria-pressed", "true");
+  await input.fill("app");
+  await expect(dialog.getByText("app.tsx", { exact: true })).toBeVisible();
+  await expect(row("action:new-chat")).toHaveCount(0);
+  await page.keyboard.press("Meta+p");
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press("Meta+p");
+  await expect(filesTab).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Meta+k");
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press("Meta+k");
+  await expect(allTab).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Meta+p");
+  await expect(dialog).toHaveCount(0);
+  check("Cmd+P opens file search, and Cmd+P or Cmd+K closes either palette", true);
 
   await open();
   await category("Settings");
@@ -222,6 +251,14 @@ export async function runCommandPaletteSmoke({ page, check }) {
   await input.fill("appearance");
   await row("settings:appearance").click();
   await expect.poll(async () => (await state()).page).toBe("settings");
+  await page.keyboard.press("Meta+p");
+  await expect(input).toBeFocused();
+  await expect(
+    dialog.getByRole("button", { name: "All", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Meta+p");
+  await expect(dialog).toHaveCount(0);
+  check("Cmd+P without an open workspace opens on All", true);
   expect(await page.evaluate(() => window.paletteSettingsTarget)).toBe(
     "appearance",
   );

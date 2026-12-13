@@ -35,6 +35,7 @@ function fakePty() {
   }> = [];
   const envs: Array<Record<string, string> | undefined> = [];
   const scripts: boolean[] = [];
+  const notices: Array<string | undefined> = [];
   const killed: string[] = [];
   const svc = {
     has: (id: string) => live.has(id),
@@ -49,6 +50,7 @@ function fakePty() {
       command?: string;
       env?: Record<string, string>;
       repositoryScript?: boolean;
+      notice?: string;
       wrapSpawn?: (request: unknown) => unknown;
     }) => {
       live.add(opts.sessionId);
@@ -60,6 +62,7 @@ function fakePty() {
         wrapped: typeof opts.wrapSpawn === "function",
       });
       envs.push(opts.env);
+      notices.push(opts.notice);
       return {
         sessionId: opts.sessionId,
         pid: 1,
@@ -69,7 +72,7 @@ function fakePty() {
       };
     },
   };
-  return { svc: svc as unknown as PtyService, live, created, envs, killed, scripts };
+  return { svc: svc as unknown as PtyService, live, created, envs, notices, killed, scripts };
 }
 
 function sampleWorkspace(id: string): Workspace {
@@ -160,6 +163,7 @@ describe("RunManager", () => {
       cwd: string;
       workspaceId: string | null;
       repoRoot?: string | null;
+      onNotice?: (text: string) => void;
     }) => Promise<Record<string, string> | undefined>,
     boundaryFactory: RepoTaskBoundaryFactory = async () =>
       preparedTestBoundary(),
@@ -329,6 +333,20 @@ describe("RunManager", () => {
       expect.objectContaining({ cwd: FOLDER, workspaceId: WS, repoRoot: "/tmp/test-repo",
         workspace: expect.objectContaining({ path: FOLDER, canonicalId: expect.any(String) }) }),
     ]);
+  });
+
+  it("shows the env builder's notice once at the top of the Run tab", async () => {
+    const { svc, notices } = fakePty();
+    const mgr = make(svc, [], async (ctx) => {
+      ctx.onNotice?.("direnv: .envrc is blocked");
+      return { PATH: "/login/bin" };
+    });
+    await mgr.start(startArgs());
+    expect(notices).toEqual(["direnv: .envrc is blocked"]);
+    mgr.stop(SID);
+    const quiet = fakePty();
+    await make(quiet.svc).start(startArgs());
+    expect(quiet.notices).toEqual([undefined]);
   });
 
   it("an env-builder failure still runs the action (spawn-layer env fallback)", async () => {

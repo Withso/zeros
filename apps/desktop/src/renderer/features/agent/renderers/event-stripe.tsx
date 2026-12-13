@@ -31,7 +31,9 @@ import { formatElapsed, WorkingDuration } from "@/renderer/shared/ui/loading";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 import type { RendererContext } from "./types";
 import { isInBetweenMessage } from "../turn-partition";
-import { useTurnDisclosure } from "../turn-disclosures";
+import { useTurnDisclosure, useTurnDisclosureStore } from "../turn-disclosures";
+import { useStepDisclosure } from "../step-disclosures";
+import { useShowAllSteps } from "../../settings/show-all-steps";
 import { gatedEventIds, isWorkingGroup, workingFeedEvents, workingGroupSpan } from "../working-group";
 import {
   countEventSummary,
@@ -95,8 +97,17 @@ export const EventStripe = memo(function EventStripe({
 }: EventStripeProps) {
   const allEvents = workingFeedEvents(source);
   const group = !alwaysExpanded && isWorkingGroup(allEvents);
-  const [open, setOpen] = useTurnDisclosure<boolean>(groupKey ?? allEvents[0]?.id ?? "", "group", false);
+  const [open, setOpen] = useTurnDisclosure<boolean>(groupKey ?? allEvents[0]?.id ?? "", "group", useShowAllSteps());
   const events = group || !loaderEventId ? allEvents : allEvents.filter((event) => event.id !== loaderEventId);
+  const store = useTurnDisclosureStore();
+  const thoughts = store ? events.filter(isFoldableThought).map((event) => event.id) : [];
+  useStepDisclosure(group || thoughts.length > 0 ? {
+    open: () => (!group || open) && thoughts.every((id) => store?.get(id, "details") === true),
+    setOpen: (next) => {
+      if (group) setOpen(next);
+      for (const id of thoughts) store?.set(id, "details", next);
+    },
+  } : null);
   if (events.length === 0) return null;
 
   const gated = group && !open
@@ -182,6 +193,11 @@ export const EventStripe = memo(function EventStripe({
     </div>
   );
 });
+
+/** A Thinking row with text to open (its row's "details" disclosure). */
+function isFoldableThought(event: AgentMessage): boolean {
+  return event.kind === "text" && event.role === "thought" && event.text.trim() !== "";
+}
 
 function GroupHeader({ events, ctx, tail, browserClosed, open, onToggle }: {
   events: AgentMessage[];

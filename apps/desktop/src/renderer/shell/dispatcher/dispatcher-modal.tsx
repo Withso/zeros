@@ -90,6 +90,7 @@ import {
 } from "./dispatcher-source";
 import {
   consumeCreateFromSourceRequest,
+  requestCreateFromSource,
   resolveCreateFromSourceRequest,
   useCreateFromSourceRequest,
 } from "./create-source-request";
@@ -191,8 +192,17 @@ function ActiveDispatcherPage({
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
     () => projects.find(project => project.id === initialProjectId)?.id ?? resolveInitialProjectId(projects, chats, activeChatId),
   );
+  // ⇧⌘N without a repository opens the repository menu; the pick then opens
+  // its source picker.
+  const sourceAfterRepository = useRef(false);
+  const followRepositoryWithSource = (projectId: string | null = null) => {
+    if (!sourceAfterRepository.current) return;
+    sourceAfterRepository.current = false;
+    requestCreateFromSource(projectId);
+  };
   const selectProject = (projectId: string) => {
     setSelectedProjectId(projectId);
+    followRepositoryWithSource(projectId);
     dispatch({ type: "OPEN_CREATE_PAGE", projectId });
   };
   const selectAddedProject = (project: Project) => selectProject(project.id);
@@ -200,7 +210,11 @@ function ActiveDispatcherPage({
     useState<DispatcherSourceSelection | null>(null);
   const [computerSource, setComputerSource] = useState<{ owner: string; base: DispatcherBase } | null>(null);
   const [computerCreateNotice, setComputerCreateNotice] = useState<{ owner: string; message: string } | null>(null);
-  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpenState] = useState(false);
+  const setProjectMenuOpen = useCallback((open: boolean) => {
+    if (!open) sourceAfterRepository.current = false;
+    setProjectMenuOpenState(open);
+  }, []);
   // Projects: New project and Add repositories, opened from Create.
   const [projectDialog, setProjectDialog] = useState<"new" | "add" | null>(null);
   const [composerConfiguration, setComposerConfiguration] = useState<DispatcherComposerConfiguration>();
@@ -433,10 +447,10 @@ function ActiveDispatcherPage({
 
   useEffect(() => {
     if (!active) setProjectMenuOpen(false);
-  }, [active]);
+  }, [active, setProjectMenuOpen]);
 
-  // A repository's "Create from…" opens this page for that repository and asks
-  // the source picker to open once. Wait while the routed repository is being
+  // A repository's "Create from…" or ⇧⌘N opens this page and asks the visible
+  // source picker to open once. Wait while the routed repository is being
   // selected; any other request is stale and dropped rather than kept armed.
   const sourceRequest = useCreateFromSourceRequest();
   const [sourcePickerRequestId, setSourcePickerRequestId] = useState<
@@ -446,26 +460,43 @@ function ActiveDispatcherPage({
     () => projects.map((project) => project.id),
     [projects],
   );
+  const ownerProjectIds = useMemo(
+    () => ownerProjects.map((project) => project.id),
+    [ownerProjects],
+  );
+  // Cloud follows the route's repository once its Cloud Computer and project
+  // reads settle, so a settled cloud choice stands for the routed project.
+  const levelsSettled = !cloud.computerOwner || (cloud.githubLevels.connections !== undefined &&
+    (cloud.githubLevels.connections === null || cloud.githubLevels.projects !== undefined));
+  const cloudSourceProjectId = cloud.checking || !levelsSettled ? undefined
+    : cloud.computerRepository ? initialProjectId ?? cloud.computerRepository.id : null;
   useEffect(() => {
     if (!active || !sourceRequest) return;
     const decision = resolveCreateFromSourceRequest({
       request: sourceRequest,
       routedProjectId: initialProjectId,
-      selectedProjectId,
-      projectIds,
-      sourceAvailable: !cloud.computerMode && !needsGitSetup && !busy,
+      ...(cloud.computerMode
+        ? { selectedProjectId: cloudSourceProjectId, projectIds: ownerProjectIds, sourceAvailable: !busy }
+        : { selectedProjectId, projectIds, sourceAvailable: !needsGitSetup && !busy }),
     });
     if (decision === "wait") return;
     consumeCreateFromSourceRequest(sourceRequest.id);
     if (decision === "open") setSourcePickerRequestId(sourceRequest.id);
+    if (decision === "choose-repository" && !busy) {
+      setProjectMenuOpen(true);
+      sourceAfterRepository.current = true;
+    }
   }, [
     active,
     busy,
     cloud.computerMode,
+    cloudSourceProjectId,
     initialProjectId,
     needsGitSetup,
+    ownerProjectIds,
     projectIds,
     selectedProjectId,
+    setProjectMenuOpen,
     sourceRequest,
   ]);
 
@@ -822,6 +853,7 @@ function ActiveDispatcherPage({
               disabled={busy}
               onSelect={id => {
                 cloud.selectProject(id);
+                followRepositoryWithSource();
                 dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
               }}
               warm={cloud.warmProject}
@@ -839,6 +871,7 @@ function ActiveDispatcherPage({
               disabled={busy}
               onSelect={id => {
                 cloud.selectComputerRepository(id);
+                followRepositoryWithSource();
                 dispatch({ type: "OPEN_CREATE_PAGE", projectId: null });
               }}
               warm={repository => {
@@ -873,6 +906,8 @@ function ActiveDispatcherPage({
                 else setComputerSource(branch && cloud.sourceOwner ? { owner: cloud.sourceOwner, base: computerBranchBase(branch) } : null);
               }}
               onAddRepositories={cloud.project!.canEdit ? () => setProjectDialog("add") : null}
+              openRequestId={sourcePickerRequestId}
+              onOpenRequestHandled={() => setSourcePickerRequestId(null)}
             /> : cloud.computerMode ? <CloudComputerSourcePicker
               key={cloud.sourceOwner}
               readKey={computerReadKey}
@@ -882,6 +917,8 @@ function ActiveDispatcherPage({
               active={active}
               disabled={busy}
               onChange={next => setComputerSource(next && cloud.sourceOwner ? { owner: cloud.sourceOwner, base: next } : null)}
+              openRequestId={sourcePickerRequestId}
+              onOpenRequestHandled={() => setSourcePickerRequestId(null)}
             /> : !needsGitSetup && selectedProject && (
               <CreateFromSource
                 key={JSON.stringify([

@@ -119,6 +119,7 @@ import {
 import { useInternalFeature, useIsInternalUser } from "./internal-features";
 import { FollowUpBehaviorSetting } from "./follow-up-behavior-setting";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "./in-between-messages";
+import { setShowAllSteps, useShowAllSteps } from "./show-all-steps";
 import { FullDiskAccessRow } from "./full-disk-access-row";
 import {
   setRestartAutomaticallyOnUpdate,
@@ -1069,6 +1070,7 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
       <SettingsGroup>
         <FollowUpBehaviorSetting />
         <ShowInBetweenMessagesRow />
+        <ShowAllStepsRow />
         <KeepAwakeSetting />
         <ShowHiddenWorkspacesRow />
         <AgentNotificationsSetting />
@@ -1088,6 +1090,7 @@ function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
       <SettingsGroup title="Chat">
         <FollowUpBehaviorSetting />
         <ShowInBetweenMessagesRow />
+        <ShowAllStepsRow />
       </SettingsGroup>
       <SettingsGroup title="Dashboard">
         <ShowHiddenWorkspacesRow />
@@ -1116,6 +1119,23 @@ function ShowInBetweenMessagesRow() {
         id="show-in-between-messages"
         checked={showInBetween}
         onCheckedChange={setShowInBetweenMessages}
+      />
+    </SettingsRow>
+  );
+}
+
+function ShowAllStepsRow() {
+  const showAllSteps = useShowAllSteps();
+  return (
+    <SettingsRow
+      label="Show all steps"
+      hint="Work groups start open. ⌃O opens or folds them all."
+      htmlFor="show-all-steps"
+    >
+      <Switch
+        id="show-all-steps"
+        checked={showAllSteps}
+        onCheckedChange={setShowAllSteps}
       />
     </SettingsRow>
   );

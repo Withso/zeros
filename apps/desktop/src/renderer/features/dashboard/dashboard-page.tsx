@@ -12,7 +12,7 @@ import { useCloudArchiveLine } from "../../state/cloud-retention";
 import { projectGroupLookup } from "../../state/project-identity";
 import { ArchiveLineText } from "./archive-line";
 import { DashboardEmptyState } from "./dashboard-empty-state";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useWarmWorkspaceHistory } from "../../state/use-warm-workspace-history";
 import {
   Archive as ArchiveIcon,
@@ -123,7 +123,6 @@ import {
 import { useSidebarWorkspaceActivity } from "../../shell/sidebar-workspace-activity";
 import { useDocumentActive } from "../../state/use-document-active";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { reconcileExternalMerges } from "./merge-reconciliation";
 import { prefetchWorkspaceSurface } from "../../shell/prefetch-workspace-surface";
 import {
   restoreWorkspaceWithFeedback,
@@ -330,11 +329,6 @@ export function DashboardPage() {
   const setRepoFilter = saveDashboardRepoFilter;
   const showArchived = preferences.archive !== "active";
   const revealArchived = () => updateDashboardPreferences({ archive: "all" });
-
-  const syncedRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    if (active) reconcileExternalMerges(workspaces, syncedRef.current);
-  }, [workspaces, active]);
 
   const historyWorkspaces = useMemo(
     () => selectWorkspaceHistory(accessibleLiveWorkspaces, archivedWorkspaces),

@@ -2,6 +2,7 @@ import { expect } from "@playwright/test";
 import { runNewTabEnvironmentSmoke } from "./ui-smoke-new-tab-environment.mjs";
 import { runSetupSidebarSmoke } from "./ui-smoke-setup-sidebar.mjs";
 import { runTerminalLifecycleSmoke } from "./ui-smoke-terminal-lifecycle.mjs";
+import { runTerminalHotkeysSmoke } from "./ui-smoke-terminal-hotkeys.mjs";
 
 function lastRunFor(page, workspaceId) {
   return page.evaluate(
@@ -1291,4 +1292,5 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
   await runSetupSidebarSmoke({ page, check });
   await runNewTabEnvironmentSmoke({ page, check });
   await runTerminalLifecycleSmoke({ page, check });
+  await runTerminalHotkeysSmoke({ page, check });
 }
