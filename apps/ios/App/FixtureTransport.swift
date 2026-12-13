@@ -217,6 +217,8 @@ actor FixtureTransport: ShellTransport {
     }
 
     private var sent: [CloudPromptReceipt] = []
+    /// Names of the photos and files each accepted message carried, in order.
+    private(set) var sentAttachments: [[String]] = []
     private var epoch = 0
 
     private func ownsChat(_ key: ChatCacheKey) -> Bool {
@@ -250,6 +252,7 @@ actor FixtureTransport: ShellTransport {
             "workspaceState": "running",
         ]) else { return .lost }
         sent.append(receipt)
+        sentAttachments.append(prompt.bubble?.attachments?.map(\.name) ?? [])
         return .accepted(receipt)
     }
 

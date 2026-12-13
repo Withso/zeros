@@ -379,6 +379,38 @@ struct StoreTests {
         #expect(scope.workspaces.document(again.workspace)?.repository == "example/notes")
     }
 
+    @Test func aNewWorkspacesFirstMessageCarriesItsFilesAndKeepsOnesThatDidNotFit() async throws {
+        let fixture = FixtureTransport()
+        let app = AppDependencies(transport: fixture, credentials: { FixtureTransport.account }, cache: GRDBChatCache.inMemory(),
+                                  now: { Date(timeIntervalSince1970: 0) }, uuid: UUID.init)
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let listing) = scope.workspaces.repositories.value,
+              let project = listing.repositories?.first(where: { $0.repository == "example/project" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        let notes = try #require(AttachmentImport.text(Data("# Plan\n".utf8), name: "notes.md", id: "notes"))
+        draft.attachments = [DraftAttachment(id: "reading", name: "Photo", state: .preparing)]
+        #expect(!draft.canCreate)
+        // A file alone is a message; one still preparing holds it back.
+        draft.attachments.append(DraftAttachment(id: notes.id, name: notes.name, state: .ready(notes)))
+        #expect(!draft.canCreate)
+        draft.removeAttachment("reading")
+        let big = PromptAttachment(id: "big", name: "big.md", content: .text(String(repeating: "x", count: 9 * 1024 * 1024)))
+        draft.attachments.append(DraftAttachment(id: big.id, name: big.name, state: .ready(big)))
+        draft.refit()
+        #expect(draft.attachments.last?.ready == nil && draft.canCreate)
+        let chat = try #require(await draft.create(in: scope))
+        let store = try #require(scope.chats.store(for: chat))
+        await store.sender.posting?.value
+        #expect(await fixture.sentAttachments == [["notes.md"]])
+        #expect(draft.failure == nil && draft.attachments.map(\.id) == ["big"])
+    }
+
     @Test func chatRetentionDoesNotDuplicateLiveStoresOrMixOwners() async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
         let registry = ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(),

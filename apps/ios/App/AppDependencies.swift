@@ -268,6 +268,7 @@ final class OrganizationStores {
         valid = false
         workspaces.invalidate()
         chats.invalidate()
+        newWorkspace.invalidate()
     }
 
     /// Account-stream notices for this organization. Each names only what changed; reads stay with the stores.
