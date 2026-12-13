@@ -12,7 +12,7 @@
 // The last view is remembered per organization and validated like
 // decodeCustomizeScope: a removed repository falls back to This computer.
 
-import { remoteIdentityKey } from "../../../../engine/settings/remote-identity-key";
+import { githubRemoteRepository } from "../../../../engine/settings/remote-identity-key";
 import { asString, transportOf, type RawServer } from "../mcp-server-model";
 import { isDeviceOrganizationEntry } from "../../team/personal-organization";
 
@@ -67,16 +67,12 @@ export function githubRepoOfView(view: CustomizeViewId): string | null {
 
 // ── D84: a checkout on this Mac as its GitHub repository ──
 
-const GITHUB_HOSTS = new Set(["github.com", "www.github.com", "ssh.github.com"]);
-
-/** The GitHub repository (`owner/name`, lowercased) a remote URL names, by
- * the identity settings follow a folder by (D54); null for another host or a
- * local-path remote. */
+/** The GitHub repository (`owner/name`, lowercased) a remote URL names, as
+ * the engine resolves a checkout's organization servers (a `github.com-<account>`
+ * SSH alias included, D93); null for another host or a local-path remote. */
 export function githubRepositoryOfRemote(url: string | null | undefined): string | null {
-  const identity = url ? remoteIdentityKey(url) : null;
-  if (!identity) return null;
-  const [host, ...path] = identity.split("/");
-  return host && GITHUB_HOSTS.has(host) && path.length === 2 ? path.join("/") : null;
+  const repository = url ? githubRemoteRepository(url) : null;
+  return repository ? `${repository.owner}/${repository.repo}`.toLowerCase() : null;
 }
 
 /** The organization repository a local checkout is (D84): its origin remote,

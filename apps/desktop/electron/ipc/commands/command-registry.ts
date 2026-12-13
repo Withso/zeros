@@ -1,4 +1,4 @@
-import { cloudPrDiscover, cloudPrReviewDiff, cloudPrStatus, cloudSourceRead, ghCloud } from "./cloud-github";
+import { cloudPrCheckAnnotations, cloudPrDiscover, cloudPrReviewDiff, cloudPrStatus, cloudSourceRead, ghCloud } from "./cloud-github";
 // ──────────────────────────────────────────────────────────
 // Capability-grouped command registration
 // ──────────────────────────────────────────────────────────
@@ -62,6 +62,7 @@ import { pickCssFile, readCssFile, writeCssFile } from "./css-files";
 import { readFile, readFileRange, readImageThumbnail, writeFile } from "./files";
 import { openFileMediaSource, closeFileMediaSource, replyFileMediaRange, downloadFileMediaSource } from "../../file-media-protocol";
 import { skillsList } from "./skills";
+import { agentCommandsList } from "./agent-commands";
 import { discoverLocalhostServices } from "./localhost";
 import { notifySend } from "./notifications";
 import {
@@ -233,6 +234,7 @@ export function registerAllCommands(): void {
   setCommand("read_image_thumbnail", readImageThumbnail);
   setCommand("write_file", writeFile);
   setCommand("skills_list", skillsList);
+  setCommand("agent_commands_list", agentCommandsList);
   setCommand("discover_localhost_services", discoverLocalhostServices);
 
   // Notifications, updater, and process
@@ -298,6 +300,7 @@ export function registerAllCommands(): void {
   setCommand("cloud_pr_status", cloudPrStatus);
   setCommand("cloud_pr_discover", cloudPrDiscover);
   setCommand("cloud_pr_review_diff", cloudPrReviewDiff);
+  setCommand("cloud_pr_check_annotations", cloudPrCheckAnnotations);
   setCommand("cloud_source_read", cloudSourceRead);
   setCommand("gh_app_connect", withNativeErrors(ghAppConnect));
   setCommand("gh_method_select", withNativeErrors(ghMethodSelect));

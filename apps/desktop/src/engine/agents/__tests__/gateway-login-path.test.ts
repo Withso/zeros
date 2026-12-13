@@ -387,3 +387,58 @@ describe("Local agent executable recovery", () => {
     );
   });
 });
+
+describe("Local agent direnv", () => {
+  async function direnvFixture(native: boolean) {
+    const direnvBin = path.join(root, "direnv-bin");
+    await mkdir(direnvBin);
+    await writeFile(
+      path.join(direnvBin, "direnv"),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${root}/direnv-calls"\n` +
+        `printf '{"ZEROS_PROBE":"1","KEEP":"from-envrc","HOSTNAME":null,"CLAUDE_CONFIG_DIR":"/elsewhere"}'\n`,
+    );
+    await chmod(path.join(direnvBin, "direnv"), 0o755);
+    await writeFile(path.join(root, ".envrc"), "export ZEROS_PROBE=1\n");
+    vi.stubEnv("HOSTNAME", "box");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", "/ambient-claude");
+    const { gateway, starts, options } = fixture(native, async () => {});
+    return {
+      gateway,
+      starts,
+      options: {
+        ...options,
+        env: { ...options.env, PATH: `${direnvBin}:/usr/bin:/bin`, KEEP: "chosen" },
+      },
+    };
+  }
+
+  it.each(["newSession", "loadSession", "forkSession"] as const)(
+    "adds the workspace's allowed .envrc values for %s",
+    async (stage) => {
+      const { gateway, starts, options } = await direnvFixture(true);
+      await (stage === "newSession"
+        ? gateway.newSession("path-test-agent", options)
+        : stage === "loadSession"
+          ? gateway.loadSession("path-test-agent", "previous-session", options)
+          : gateway.forkProviderBinding(
+              "path-test-agent",
+              { version: 1, providerId: "path-test-agent", kind: "native", resumeId: "previous-session" },
+              options,
+            ));
+      expect(starts).toHaveLength(1);
+      expect(starts[0]!.ZEROS_PROBE).toBe("1");
+      expect(starts[0]!.HOSTNAME).toBeUndefined();
+      expect(starts[0]!.KEEP).toBe("chosen");
+      expect(starts[0]!.CLAUDE_CONFIG_DIR).toBe("/ambient-claude");
+      expect(starts[0]!.ZEROS_WORKTREE_PATH).toBe(root);
+      expect((await readFile(path.join(root, "direnv-calls"), "utf8")).trim()).toBe("export json");
+    },
+  );
+
+  it("leaves a non-native agent boundary without direnv", async () => {
+    const { gateway, starts, options } = await direnvFixture(false);
+    await gateway.newSession("path-test-agent", options);
+    expect(starts[0]!.ZEROS_PROBE).toBeUndefined();
+    await expect(readFile(path.join(root, "direnv-calls"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});

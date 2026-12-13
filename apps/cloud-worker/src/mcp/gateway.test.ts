@@ -466,3 +466,29 @@ describe("worker MCP gateway", () => {
     } finally { release401.resolve(); releaseRead.resolve(); clock.mockRestore(); }
   });
 });
+
+describe("worker MCP gateway connection outcomes", () => {
+  it("reports each execution's latest connection to a server", async () => {
+    const remote = await upstream(), id = randomUUID(), executionId = randomUUID();
+    const onConnection = vi.fn();
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), onConnection });
+    cleanups.push(() => gateway.dispose());
+    await gateway.configure([{ id, name: "fixture", transport: "http", url: remote.url, headers: { Authorization: "Bearer fixture-first" } }]);
+    const connect = async () => {
+      const [entry] = Object.values(await gateway.providers(executionId));
+      const client = new Client({ name: "native", version: "1" });
+      cleanups.push(() => client.close());
+      await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers } }));
+    };
+    await connect();
+    expect(onConnection).toHaveBeenLastCalledWith(executionId, id, "connected");
+    remote.require("Bearer other");
+    await expect(connect()).rejects.toThrow();
+    expect(onConnection).toHaveBeenLastCalledWith(executionId, id, { source: "mcp", serverId: id, reason: "sign-in-required" });
+    const [unscoped] = Object.values(await gateway.providers());
+    const calls = onConnection.mock.calls.length, client = new Client({ name: "unscoped", version: "1" });
+    cleanups.push(() => client.close());
+    await expect(client.connect(new StreamableHTTPClientTransport(new URL(unscoped.url), { requestInit: { headers: unscoped.headers } }))).rejects.toThrow();
+    expect(onConnection).toHaveBeenCalledTimes(calls);
+  });
+});

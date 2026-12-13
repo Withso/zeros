@@ -5687,6 +5687,42 @@ describe("ClaudeSdkAdapter", () => {
     } finally { await adapter.dispose(); }
   });
 
+  it.each([
+    [undefined, undefined],
+    ["50000", undefined],
+    ["abc", undefined],
+    ["150000", 150_000],
+  ])("passes an offered auto-compact window (%s) as Claude's autoCompactWindow and nothing for Default", async (value, expected) => {
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("auto-compact"), resultOk("auto-compact")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: value === undefined ? undefined : { ZEROS_CLAUDE_AUTO_COMPACT_WINDOW: value } });
+      await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("Continue")] });
+      if (expected === undefined) expect(captured[0].settings).not.toHaveProperty("autoCompactWindow");
+      else expect(captured[0].settings).toHaveProperty("autoCompactWindow", expected);
+    } finally { await adapter.dispose(); }
+  });
+
+  it("applies a changed auto-compact window live and clears it with null on Default", async () => {
+    const { queryFn, captured, control } = makeScriptedQuery([[initMsg("auto-compact-live")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: { ZEROS_CLAUDE_AUTO_COMPACT_WINDOW: "200000" } });
+      void adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("Continue")] });
+      await tick();
+      expect(captured[0].settings).toHaveProperty("autoCompactWindow", 200_000);
+      for (const [env, expected] of [
+        [{ ZEROS_CLAUDE_AUTO_COMPACT_WINDOW: "100000" }, 100_000],
+        [{}, null],
+        [{ ZEROS_CLAUDE_AUTO_COMPACT_WINDOW: "1000000" }, 1_000_000],
+      ] as const) {
+        await adapter.updateConfig({ sessionId: session.sessionId, env });
+        expect(control.flagSettings.at(-1)).toHaveProperty("autoCompactWindow", expected);
+      }
+      expect(captured).toHaveLength(1);
+    } finally { await adapter.dispose(); }
+  });
+
   it("clears the live idle-compaction override with null on On, then restores false on Off or a legacy snapshot", async () => {
     const { queryFn, captured, control } = makeScriptedQuery([[initMsg("idle-compaction-live")]]);
     const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });

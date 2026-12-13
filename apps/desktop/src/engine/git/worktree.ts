@@ -42,6 +42,7 @@ import { isConflictEntry, parsePorcelainZ } from "./porcelain";
 import {
   allocatedNameSuffix,
   branchDisplayName,
+  branchPrefixFor,
   DEFAULT_BRANCH_PREFIX,
   generateWorkspaceId,
   isValidBranchName,
@@ -1192,12 +1193,6 @@ export async function resolveNewBranchPrefix(
    *  network. Overridable so tests can pin it. */
   githubLogin: string | null = cachedGithubLogin(),
 ): Promise<string | null> {
-  /** The default type's namespace. Not signed in / login unusable as a ref →
-   *  `zeros` rather than null, so a missing login degrades the NAME and never
-   *  litters the repo with unprefixed branches. */
-  const fromLogin = () =>
-    normalizeBranchPrefix(githubLogin ?? undefined) ?? DEFAULT_BRANCH_PREFIX;
-
   let config;
   try {
     config = resolveRepoGit(repoRoot);
@@ -1206,23 +1201,9 @@ export async function resolveNewBranchPrefix(
     // but it must still mean the DEFAULT type, not the historical `zeros`, or
     // an unreadable settings tree would quietly answer a different question
     // from an empty one.
-    return fromLogin();
+    return branchPrefixFor(undefined, null, githubLogin);
   }
-  switch (config.branchPrefixType) {
-    case "none":
-      return null;
-    case "custom":
-      // Already normalized by resolveRepoGit; null when unset or unusable.
-      return config.branchPrefix ?? DEFAULT_BRANCH_PREFIX;
-    case "zeros":
-      // Only reachable from an explicit setting now (a hand-edited
-      // settings.toml or a team/managed layer) — unset resolves to the default
-      // type. Still honoured: it is what pre-2026-08-03 branches are under.
-      return DEFAULT_BRANCH_PREFIX;
-    case "github":
-    default:
-      return fromLogin();
-  }
+  return branchPrefixFor(config.branchPrefixType, config.branchPrefix, githubLogin);
 }
 
 /** Would `<namespace>/<anything>` collide with an existing ref?
@@ -3267,6 +3248,7 @@ async function archiveWorkspaceInner(
       {
         ...(archivedHead ? { parent: archivedHead } : {}),
         forceAddPaths: archiveIncludePaths,
+        keepContext: true,
         onTiming: recordSnapshotTiming,
         excludePaths: [
           path.relative(
@@ -3437,6 +3419,7 @@ async function archiveWorkspaceInner(
       {
         ...(finalHead ? { parent: finalHead } : {}),
         forceAddPaths: archiveIncludePaths,
+        keepContext: true,
         onTiming: recordSnapshotTiming,
         excludePaths: [
           path.relative(

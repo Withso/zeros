@@ -79,6 +79,7 @@ import {
   type WorkbenchColumnEvent,
   type WorkbenchColumnState,
 } from "./shell/workbench/workbench-visibility-controller";
+import { useWorkbenchHideFocusHandoff } from "./shell/workbench/workbench-hide-focus";
 import { isFeedbackConfigured } from "./features/feedback/submit-feedback";
 import { BrowserConfirmationController } from "./features/browser/browser-confirmation-controller";
 import { AgentControlConfirmationController } from "./features/agent-control/agent-control-confirmation-controller";
@@ -96,6 +97,7 @@ import { recordShellTabWorkbench } from "./shell/shell-tabs-store";
 import { ConversationPane } from "./shell/conversation/conversation-pane";
 import { WorkbenchPane } from "./shell/workbench/workbench-pane";
 import { useWorkspacePrSync } from "./shell/pr/use-workspace-pr-sync";
+import { useMergedArchiveCoordinator } from "./shell/pr/merged-archive";
 import { useProjectCapabilitiesRefresh } from "./shell/use-project-capabilities-refresh";
 import { useEditHistoryMenu } from "./shell/use-edit-history-menu";
 import { workspaceIsReadOnly } from "./state/workspace-history";
@@ -655,10 +657,11 @@ function ShellRouter() {
     },
     [workspaceToolsAvailable],
   );
-  const toggleWorkbench = React.useCallback(
-    () => updateWorkbenchColumn("toggle"),
-    [updateWorkbenchColumn],
-  );
+  const noteWorkbenchToggle = useWorkbenchHideFocusHandoff(workbenchCollapsed);
+  const toggleWorkbench = React.useCallback(() => {
+    noteWorkbenchToggle();
+    updateWorkbenchColumn("toggle");
+  }, [noteWorkbenchToggle, updateWorkbenchColumn]);
   const revealWorkbench = React.useCallback(
     () => updateWorkbenchColumn("reveal"),
     [updateWorkbenchColumn],
@@ -742,17 +745,22 @@ function ShellRouter() {
   // it fires inside editable surfaces too (⌥⌘/ types nothing, and the palette
   // must open from — and close over — a focused composer). See
   // apps/desktop/src/renderer/shell/use-shortcuts-hotkey.ts.
-  const [palette, setPalette] = React.useState<"commands" | "shortcuts" | null>(null);
+  const [palette, setPalette] = React.useState<"commands" | "files" | "shortcuts" | null>(null);
   const toggleShortcuts = React.useCallback(
     () => setPalette((prev) => prev === "shortcuts" ? null : "shortcuts"),
     [],
   );
   useShortcutsHotkey(toggleShortcuts);
+  // ⌘K and ⌘P both close an open command palette, whichever key opened it.
   const toggleCommands = React.useCallback(
-    () => setPalette((prev) => prev === "commands" ? null : "commands"),
+    () => setPalette((prev) => prev === "commands" || prev === "files" ? null : "commands"),
     [],
   );
-  useCommandPaletteHotkey(toggleCommands);
+  const toggleFileSearch = React.useCallback(
+    () => setPalette((prev) => prev === "commands" || prev === "files" ? null : "files"),
+    [],
+  );
+  useCommandPaletteHotkey(toggleCommands, toggleFileSearch);
   // ⇧⌘H goes Home from every page, Settings included.
   useGoHomeHotkey();
 
@@ -783,8 +791,9 @@ function ShellRouter() {
           toggleWorkbench={toggleWorkbench}
           revealWorkbench={revealWorkbench}
         />
-        {palette === "commands" && <CommandPaletteController
-          onDismiss={() => setPalette(current => current === "commands" ? null : current)}
+        {(palette === "commands" || palette === "files") && <CommandPaletteController
+          initialCategory={palette === "files" ? "files" : "all"}
+          onDismiss={() => setPalette(current => current === "commands" || current === "files" ? null : current)}
           onShowShortcuts={() => setPalette("shortcuts")}
           revealWorkbench={revealWorkbench}
           toggleWorkbench={toggleWorkbench}
@@ -816,6 +825,12 @@ function GitRefreshCoordinator(): null {
  *  stop discovery for the rest). */
 function WorkspacePrSync({ workspace }: { workspace: Parameters<typeof useWorkspacePrSync>[0] }): null {
   useWorkspacePrSync(workspace);
+  return null;
+}
+
+/** Notices PRs merged outside Zeros on any page and runs Archive on merge. */
+function MergedArchiveCoordinator(): null {
+  useMergedArchiveCoordinator();
   return null;
 }
 
@@ -942,6 +957,7 @@ function MainShellBody({
     >
       <GitRefreshCoordinator />
       <WorkspacePrSync workspace={prSyncWorkspace} />
+      <MergedArchiveCoordinator />
       {/* Always mounted: the sidebar also owns app-wide navigation keepers
           (project sync, run activity, workspace validation). Collapsing it or
           opening Settings (which shows its own section nav in its place) only
@@ -982,6 +998,7 @@ function MainShellBody({
                     onToggleWorkbench={toggleWorkbench}
                     surfaceActive={!isHome && !workbenchCollapsed}
                     collapsed={workbenchCollapsed}
+                    workspaceActive={!isHome}
                   />}
                 </div>}
               </div>

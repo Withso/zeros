@@ -20,3 +20,23 @@ export function workspaceScriptIdentity(
     return { ZEROS_WORKSPACE_CANONICAL_ID: workspace.canonicalId!.toLowerCase(), ZEROS_WORKSPACE_ROOT: root };
   } catch { return {}; }
 }
+
+let workspaceLinkResolver: ((folder: string) => string | null) | null = null;
+
+/** The engine registers the `zeros local link current` resolver; without it
+ * (another process, tests) a child gets no link rather than a guessed one. */
+export function setWorkspaceLinkResolver(resolver: (folder: string) => string | null): () => void {
+  workspaceLinkResolver = resolver;
+  return () => {
+    if (workspaceLinkResolver === resolver) workspaceLinkResolver = null;
+  };
+}
+
+/** ZEROS_WORKSPACE_URL for a process in `cwd`, or nothing outside a Local workspace. */
+export function workspaceLinkEnv(cwd: string | undefined): Record<string, string> {
+  if (!cwd || !workspaceLinkResolver) return {};
+  try {
+    const link = workspaceLinkResolver(cwd);
+    return link ? { ZEROS_WORKSPACE_URL: link } : {};
+  } catch { return {}; }
+}

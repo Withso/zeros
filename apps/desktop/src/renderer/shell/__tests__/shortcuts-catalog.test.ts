@@ -38,11 +38,18 @@ describe("SHORTCUT_CATEGORIES", () => {
     expect(matches.map(shortcut => shortcut.id)).toEqual(["command-palette"]);
   });
 
+  it("reserves Command+P for file search", () => {
+    const matches = SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts)
+      .filter(shortcut => shortcut.keys.includes("⌘P"));
+    expect(matches.map(shortcut => shortcut.id)).toEqual(["search-files"]);
+  });
+
   it("documents workspace positions, both tab strips, Create and user-message navigation", () => {
     const shortcuts = new Map(SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts).map(shortcut => [shortcut.id, shortcut]));
     for (const [id, keys] of [
       ["go-home", ["⇧⌘H"]],
       ["create-workspace", ["⌘N"]],
+      ["create-workspace-from-source", ["⇧⌘N"]],
       ["workspace-by-number", ["⌘1–9"]],
       ["close-tab", ["⌘W"]],
       ["close-window", ["⇧⌘W"]],
@@ -76,6 +83,19 @@ describe("SHORTCUT_CATEGORIES", () => {
     expect(owners("⌃Tab")).toEqual(["next-tab"]);
     expect(owners("⇧⌘[")).toEqual(["cycle-chat-tabs"]);
     expect(owners("⇧⌘]")).toEqual(["cycle-chat-tabs"]);
+  });
+
+  it("documents the terminal keys", () => {
+    const shortcuts = new Map(SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts).map(shortcut => [shortcut.id, shortcut]));
+    for (const [id, keys] of [
+      ["focus-terminal", ["⌃`"]],
+      ["toggle-terminal-panel", ["⌘J"]],
+      ["terminal-tab-by-number", ["⇧⌘1–9"]],
+      ["close-terminal", ["⌘W"]],
+      ["new-terminal", ["⌘T"]],
+    ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
+    expect(shortcuts.get("close-terminal")?.label).toBe("Close terminal (in a terminal)");
+    expect(shortcuts.get("new-terminal")?.label).toBe("New terminal (in a terminal)");
   });
 
   it("gives every shortcut a label and non-empty key chords", () => {

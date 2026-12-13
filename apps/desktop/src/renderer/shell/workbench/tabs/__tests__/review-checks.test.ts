@@ -2,8 +2,10 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PrCheck, PrChecksResult } from "../../../../platform/git";
+import type { PrCheck, PrCheckAnnotations, PrChecksResult } from "../../../../platform/git";
+import type { ReviewProvider } from "../../../pr/review-provider";
 import { ReviewChecksSection } from "../review-checks";
+import { useReviewCheckAnnotations } from "../review-check-annotations";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -180,6 +182,159 @@ describe("pull request checks", () => {
       expect(host.querySelector("[data-review-check-chevron]")).toBeNull();
       const row = host.querySelector('[data-review-check="lint"]')!;
       expect(row.firstElementChild?.classList.contains("lucide-circle-x")).toBe(true);
+    });
+  });
+
+  describe("GitHub's failure message, read when a check opens", () => {
+    const disclosure = (name: string) =>
+      host.querySelector<HTMLButtonElement>(`[data-review-check="${name}"] button[aria-expanded]`);
+    const details = () => host.querySelector<HTMLElement>("[data-review-check-reason]");
+    let reads: Array<{ checkRunId: number; workspaceId: string; resolve(value: PrCheckAnnotations): void; reject(error: Error): void }>;
+    let provider: ReviewProvider;
+    beforeEach(() => {
+      reads = [];
+      provider = {
+        cacheKey: "github:test", hostOrigin: "github.com",
+        getCheckAnnotations: vi.fn((target: { workspaceId: string }, checkRunId: number) =>
+          new Promise<PrCheckAnnotations>((resolve, reject) => reads.push({ checkRunId, workspaceId: target.workspaceId, resolve, reject }))),
+      } as unknown as ReviewProvider;
+    });
+
+    function View({ data, workspaceId = "local-ws", withReader = true }: {
+      data: PrChecksResult; workspaceId?: string; withReader?: boolean }) {
+      const reader = useReviewCheckAnnotations({ provider, workspaceId, prNumber: 7 });
+      return createElement(ReviewChecksSection, {
+        data, loading: false, error: null, prNumber: 7, branch: "topic", onAddToChat: () => {}, onRetry: () => {},
+        checkAnnotations: withReader ? reader : undefined,
+      });
+    }
+    const show = (props: Parameters<typeof View>[0]) => act(async () => root.render(createElement(View, props)));
+    const failing = result([check("test", "failure", { checkRunId: 41 })]);
+
+    it("reads nothing until the check opens, then reads it once and shows the message", async () => {
+      await show({ data: failing });
+      expect(provider.getCheckAnnotations).not.toHaveBeenCalled();
+      const button = disclosure("test")!;
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+
+      await act(async () => button.click());
+      expect(reads.map((read) => read.checkRunId)).toEqual([41]);
+      expect(details()?.textContent).toBe("Loading…");
+      expect(details()?.getAttribute("aria-busy")).toBe("true");
+      expect(button.getAttribute("aria-controls")).toBe(details()?.id);
+
+      await act(async () => button.click());
+      await act(async () => button.click());
+      expect(provider.getCheckAnnotations).toHaveBeenCalledTimes(1);
+
+      await act(async () => reads[0]!.resolve({ reason: "Process completed with exit code 1." }));
+      expect(details()?.textContent).toBe("Process completed with exit code 1.");
+      expect(details()?.dataset.reviewCheckDetails).toBe("reason");
+    });
+
+    it("keeps what it read when the check closes and opens again", async () => {
+      await show({ data: failing });
+      await act(async () => disclosure("test")!.click());
+      await act(async () => reads[0]!.resolve({ reason: "Billing failed." }));
+      await act(async () => disclosure("test")!.click());
+      expect(details()).toBeNull();
+      await show({ data: result([check("test", "failure", { checkRunId: 41 })]) });
+      await act(async () => disclosure("test")!.click());
+      expect(details()?.textContent).toBe("Billing failed.");
+      expect(provider.getCheckAnnotations).toHaveBeenCalledTimes(1);
+    });
+
+    it("says GitHub had nothing, and reads again after a failed read", async () => {
+      await show({ data: result([check("test", "failure", { checkRunId: 41 }), check("lint", "timed_out", { checkRunId: 42 })]) });
+      await act(async () => disclosure("test")!.click());
+      await act(async () => reads[0]!.resolve({ reason: null }));
+      expect(details()?.textContent).toBe("No details from GitHub.");
+      await act(async () => disclosure("test")!.click());
+
+      await act(async () => disclosure("lint")!.click());
+      await act(async () => reads[1]!.reject(new Error("unknown op")));
+      expect(details()?.textContent).toBe("Couldn’t load details.");
+      expect(details()?.dataset.reviewCheckDetails).toBe("error");
+      expect(host.querySelector('[data-review-check="lint"]')?.textContent).toContain("lint");
+      await act(async () => disclosure("lint")!.click());
+      await act(async () => disclosure("lint")!.click());
+      expect(reads.map((read) => read.checkRunId)).toEqual([41, 42, 42]);
+      expect(details()?.textContent).toBe("Loading…");
+    });
+
+    it("keeps Open logs beside a check whose details could not load", async () => {
+      await show({ data: result([check("test", "failure", { checkRunId: 41, detailsUrl: "https://github.com/o/r/actions/runs/1" })]) });
+      await act(async () => disclosure("test")!.click());
+      await act(async () => reads[0]!.reject(new Error("offline")));
+      expect(host.querySelector('[data-review-check="test"] a[href="https://github.com/o/r/actions/runs/1"]')).not.toBeNull();
+    });
+
+    it("shows a run's own reason without reading annotations", async () => {
+      await show({ data: result([check("test", "failure", { checkRunId: 41, reason: "3 tests failed" })]) });
+      await act(async () => disclosure("test")!.click());
+      expect(details()?.textContent).toBe("3 tests failed");
+      expect(provider.getCheckAnnotations).not.toHaveBeenCalled();
+    });
+
+    it("opens only check runs that failed, were cancelled, timed out or never started", async () => {
+      await show({ data: result([
+        check("approval", "action_required", { checkRunId: 43 }),
+        check("legacy", "failure"),
+        check("cancelled", "cancelled", { checkRunId: 44 }),
+        check("startup", "startup_failure", { checkRunId: 45 }),
+      ]) });
+      expect(disclosure("approval")).toBeNull();
+      expect(disclosure("legacy")).toBeNull();
+      expect(disclosure("cancelled")).not.toBeNull();
+      expect(disclosure("startup")).not.toBeNull();
+    });
+
+    it("leaves a check without a reason closed when the provider can't read annotations", async () => {
+      await show({ data: failing, withReader: false });
+      expect(disclosure("test")).toBeNull();
+    });
+
+    it("never shows another pull request's read", async () => {
+      await show({ data: failing, workspaceId: "local-a" });
+      await act(async () => disclosure("test")!.click());
+      await show({ data: failing, workspaceId: "local-b" });
+      await act(async () => reads[0]!.resolve({ reason: "From the first workspace" }));
+      expect(reads.map((read) => read.workspaceId)).toEqual(["local-a", "local-b"]);
+      expect(details()?.textContent).toBe("Loading…");
+      await act(async () => reads[1]!.resolve({ reason: "From the second workspace" }));
+      expect(details()?.textContent).toBe("From the second workspace");
+    });
+
+    it("reads an open check again only when its run changes", async () => {
+      await show({ data: failing });
+      await act(async () => disclosure("test")!.click());
+      await act(async () => reads[0]!.resolve({ reason: "First run" }));
+      await show({ data: result([check("test", "failure", { checkRunId: 41, completedAt: 1 })]) });
+      expect(details()?.textContent).toBe("First run");
+      await show({ data: result([check("test", "failure", { checkRunId: 51 })]) });
+      expect(details()?.textContent).toBe("Loading…");
+      expect(reads.map((read) => read.checkRunId)).toEqual([41, 51]);
+    });
+
+    it("shows a pull request's reads again after visiting another, and finishes one that was loading", async () => {
+      await show({ data: failing, workspaceId: "local-a" });
+      await act(async () => disclosure("test")!.click());
+      await act(async () => reads[0]!.resolve({ reason: "From A" }));
+      await show({ data: failing, workspaceId: "local-b" });
+      expect(reads.map((read) => read.workspaceId)).toEqual(["local-a", "local-b"]);
+      await show({ data: failing, workspaceId: "local-a" });
+      expect(details()?.textContent).toBe("From A");
+      await act(async () => reads[1]!.resolve({ reason: "From B" }));
+      await show({ data: failing, workspaceId: "local-b" });
+      expect(details()?.textContent).toBe("From B");
+      expect(reads).toHaveLength(2);
+    });
+
+    it("announces what it read", async () => {
+      await show({ data: failing });
+      await act(async () => disclosure("test")!.click());
+      expect(details()?.getAttribute("role")).toBe("status");
+      expect(details()?.getAttribute("aria-live")).toBe("polite");
     });
   });
 });

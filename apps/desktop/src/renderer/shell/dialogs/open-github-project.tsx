@@ -37,6 +37,7 @@ import { getActiveOrganizationSnapshot, getOrganizationStoreGeneration, useActiv
 import { cloudOrganizationFor } from "../../features/team/cloud-owner";
 import { parseRemote } from "../pr/github-url";
 import { createCloudWorkspaceDocument } from "../../platform/cloud-workspaces";
+import { useCloudBranchPrefix } from "../../features/settings/use-cloud-branch-prefix";
 import { useCloudCreateAvailability } from "../dispatcher/cloud-create";
 import { CloudComputerV2CreateNotice, useCloudComputerV2CreateGate } from "../../features/settings/cloud-computer-v2-create-gate";
 import { acceptCloudWorkspaceDocument, cloudProjectForFolder } from "../../state/cloud-workspace-catalog";
@@ -110,6 +111,7 @@ function ScopedOpenGithubProjectDialog({
   const source = useMemo(() => parseRemote(url.trim()), [url]);
   const availability = useCloudCreateAvailability(open && cloud);
   const computer = useCloudComputerV2CreateGate(open && cloud);
+  const branchPrefix = useCloudBranchPrefix(open && cloud);
   // v2 forks the organization's live Cloud Computer, so only a repository it
   // has installed can become a cloud workspace.
   const installed = source?.host === "github.com"
@@ -125,7 +127,7 @@ function ScopedOpenGithubProjectDialog({
       (source?.host === "github.com" && computer.repositories && !installed ? "Add this repository to your Cloud Computer first." : null))
     : null;
   const dispatch = useWorkspaceDispatch();
-  const cloudIntent = useRef<{ fingerprint: string; key: string; repository: { owner: string; name: string } } | null>(null);
+  const cloudIntent = useRef<{ fingerprint: string; key: string; repository: { owner: string; name: string }; branchPrefix: string | null | undefined } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -163,11 +165,13 @@ function ScopedOpenGithubProjectDialog({
         if (cloudIntent.current?.fingerprint !== fingerprint) {
           const chosen = selectedFixture ?? installed;
           if (!chosen) throw new Error("Add this repository to your Cloud Computer first.");
-          cloudIntent.current = { fingerprint, key: crypto.randomUUID(), repository: { owner: chosen.owner, name: chosen.name } };
+          // A retry under this key sends the same request, prefix included.
+          cloudIntent.current = { fingerprint, key: crypto.randomUUID(), repository: { owner: chosen.owner, name: chosen.name }, branchPrefix };
         }
         const intent = cloudIntent.current;
         const workspace = await createCloudWorkspaceDocument({ organizationId: cloudOwner.id,
-          repository: intent.repository, idempotencyKey: intent.key, onNotice: text => toast.info(text) });
+          repository: intent.repository, idempotencyKey: intent.key, onNotice: text => toast.info(text),
+          ...(intent.branchPrefix !== undefined ? { branchPrefix: intent.branchPrefix } : {}) });
         if (epoch !== getOrganizationStoreGeneration()) return;
         acceptCloudWorkspaceDocument(workspace);
         cloudIntent.current = null;

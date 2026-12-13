@@ -40,3 +40,22 @@ it.each([["Learning", { outputStyle: "Learning" }], [undefined, {}]] as const)("
     query.push(result(sent.uuid)); await turn;
   } finally { await driver.dispose(); }
 });
+
+it("starts Claude with the auto-compact window like Local, then sends only changes and clears it on Default", async () => {
+  const h = harness(), driver = new ClaudeDriver({ query: h.query, executable: "/fixture/claude", environment: {} });
+  const localWindow = (window?: string) => local.buildFlagSettings({ env: window ? { ZEROS_CLAUDE_AUTO_COMPACT_WINDOW: window } : {} }).autoCompactWindow;
+  try {
+    await driver.open({ ...input, autoCompactWindow: 150_000 });
+    const turn = driver.prompt(text("one")), query = h.queries[0], sent = await query.read();
+    expect((query.args.options.settings as Record<string, unknown>).autoCompactWindow).toBe(localWindow("150000"));
+    await driver.updateConfig({ fast: false, autoCompactWindow: 150_000 });
+    expect(query.flagSettings.at(-1)).not.toHaveProperty("autoCompactWindow");
+    await driver.updateConfig({ fast: false, autoCompactWindow: 300_000 });
+    expect(query.flagSettings.at(-1)).toHaveProperty("autoCompactWindow", 300_000);
+    await driver.updateConfig({ fast: false });
+    expect(query.flagSettings.at(-1)).toHaveProperty("autoCompactWindow", null);
+    expect(localWindow()).toBeUndefined();
+    query.push(result(sent.uuid)); await turn;
+    expect(h.queries).toHaveLength(1);
+  } finally { await driver.dispose(); }
+});

@@ -14,6 +14,7 @@ import type { RendererContext } from "../renderers/types";
 const controls = vi.hoisted(() => ({
   getLocalHomeDirectory: vi.fn(async () => "/Users/fixture"),
   revealInFinder: vi.fn(async () => {}),
+  shellOpenUrl: vi.fn(async () => {}),
 }));
 vi.mock("@/renderer/platform/files", async (original) => ({
   ...await original<typeof import("@/renderer/platform/files")>(),
@@ -249,11 +250,13 @@ describe("reply image activation", () => {
       expect(reply.click(reply.container.querySelector("img[alt=Remote]")!)).toBe(true);
       await act(async () => {});
       expect(reply.openPreviewUrl).toHaveBeenCalledWith("https://example.test/shot.png");
-      expect(reply.open).toHaveBeenCalledExactlyOnceWith("https://example.test/shot.png", "_blank", "noopener,noreferrer");
-      reply.open.mockClear();
+      // Through the validated shell command: the main window's open handler never opens the browser.
+      expect(controls.shellOpenUrl).toHaveBeenCalledExactlyOnceWith("https://example.test/shot.png");
+      expect(reply.open).not.toHaveBeenCalled();
+      controls.shellOpenUrl.mockClear();
       reply.click(reply.container.querySelector("img[alt=Linked]")!);
       await act(async () => {});
-      expect(reply.open).not.toHaveBeenCalled();
+      expect(controls.shellOpenUrl).not.toHaveBeenCalled();
     } finally {
       await reply.unmount();
     }
@@ -267,6 +270,7 @@ describe("reply image activation", () => {
       reply.click(reply.container.querySelector("img[alt=Remote]")!);
       await act(async () => {});
       expect(reply.open).not.toHaveBeenCalled();
+      expect(controls.shellOpenUrl).not.toHaveBeenCalled();
     } finally {
       await reply.unmount();
     }

@@ -4,7 +4,7 @@ const changed = vi.hoisted(() => vi.fn());
 vi.mock("../../platform/git", () => ({ ghPrSync: vi.fn() }));
 vi.mock("../use-projects", () => ({ notifyWorkspacesChanged: changed }));
 
-import { reconcileExternalMerges } from "../../features/dashboard/merge-reconciliation";
+import { mergedArchiveTarget, reconcileExternalMerges } from "../../features/dashboard/merge-reconciliation";
 
 const local = { id: "local-a", path: "/personal/project", status: "in-review" as const, prNumber: 7, repoSlug: "repo" };
 const cloud = { ...local, id: "cloud://org/workspace", path: "cloud://org/workspace" };
@@ -45,5 +45,25 @@ describe("dashboard merge reconciliation", () => {
     reconcileExternalMerges([], synced, sync);
     reconcileExternalMerges([local], synced, sync); await flush();
     expect(sync).toHaveBeenCalledTimes(2);
+  });
+
+  it("hands a merged PR to the caller with the workspace it read", async () => {
+    const merged = { number: 7, state: "merged", headBranch: "feature", headSha: "abc" };
+    const sync = vi.fn().mockResolvedValueOnce(merged).mockResolvedValueOnce({ ...merged, state: "ready" });
+    const onMerged = vi.fn();
+    reconcileExternalMerges([local, { ...local, id: "local-b" }], new Set(), sync, onMerged);
+    await flush();
+    expect(onMerged).toHaveBeenCalledExactlyOnceWith(local, merged);
+  });
+
+  it("archives only this workspace's merged PR at its merged head", () => {
+    const workspace = { prNumber: 7, branch: "feature" };
+    const pr = { number: 7, state: "merged" as const, headBranch: "feature", headSha: "abc" };
+    expect(mergedArchiveTarget(workspace, pr)).toEqual({ number: 7, head: "abc" });
+    expect(mergedArchiveTarget(workspace, { ...pr, state: "ready" })).toBeNull();
+    expect(mergedArchiveTarget(workspace, { ...pr, number: 8 })).toBeNull();
+    expect(mergedArchiveTarget(workspace, { ...pr, headBranch: "other" })).toBeNull();
+    expect(mergedArchiveTarget(workspace, { ...pr, headSha: undefined })).toBeNull();
+    expect(mergedArchiveTarget(workspace, null)).toBeNull();
   });
 });

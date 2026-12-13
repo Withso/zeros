@@ -61,6 +61,7 @@ import {
 } from "./shell-tabs-store";
 import { sidebarChatIdsByWorkspace } from "./use-sidebar-workspace-signals";
 import { workspaceLabel } from "./workspace-tabs";
+import { workbenchTerminalTarget } from "./terminal/terminal-hotkeys";
 
 const TAB_MAX_PX = 184;
 const TAB_MIN_PX = 120;
@@ -98,9 +99,11 @@ function useShellTabHotkeys(): void {
         }
         return;
       }
-      // ⌘W closes the tab; ⇧⌘W (the menu bar) closes the window.
+      // ⌘W closes the tab; ⇧⌘W (the menu bar) closes the window. In a workbench
+      // terminal, the terminal panel closes that terminal instead.
       if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyW") {
         if (target && isEditableHotkeyTarget(target) && target.closest("[data-zeros-native-overlay]")) return;
+        if (workbenchTerminalTarget(target)) return;
         event.preventDefault();
         event.stopPropagation();
         closeActiveShellTab();

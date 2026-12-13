@@ -193,4 +193,5 @@ private actor AccessScript: ShellTransport {
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
         throw ShellError.missingFixture
     }
+    func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? { nil }
 }

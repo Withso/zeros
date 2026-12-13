@@ -43,6 +43,7 @@ import { worktreeSeedPath } from "../../db/paths";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ensureContextGraph } from "../../files/context-graph";
+import { setWorkspaceLinkResolver } from "../../env/workspace-identity";
 
 import {
   archiveWorkspace,
@@ -5484,6 +5485,7 @@ printf ran > '${sentinel}'
     // The setup PTY env carries the ZEROS_* context + a real-terminal TERM, and
     // scrubs host secrets, which is the property the old synchronous test covered.
     process.env.ZEROS_TEST_SECRET = "leak-me";
+    const releaseLink = setWorkspaceLinkResolver((folder) => (folder === created.path ? "zeros-dev://local/w/3" : null));
     try {
       const env = await buildSetupCommandEnv({
         workspaceId: created.workspaceId,
@@ -5495,9 +5497,11 @@ printf ran > '${sentinel}'
       expect(env.ZEROS_WORKTREE_PATH).toBe(created.path);
       expect(env.ZEROS_REPO_ROOT).toBe(repoRoot);
       expect(env.ZEROS_BASE_BRANCH).toBe("main");
+      expect(env.ZEROS_WORKSPACE_URL).toBe("zeros-dev://local/w/3");
       expect(env.TERM).toBe("xterm-256color");
       expect(env.ZEROS_TEST_SECRET).toBeUndefined(); // scrubbed
     } finally {
+      releaseLink();
       delete process.env.ZEROS_TEST_SECRET;
     }
   });

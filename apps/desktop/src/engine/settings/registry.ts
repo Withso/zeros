@@ -97,6 +97,7 @@ const SPECS: readonly Spec[] = [
   ["models.claude_code.auto_memory_enabled", "boolean", PERSONAL, "account", "models"],
   ["models.claude_code.idle_compaction_enabled", "boolean", PERSONAL, "account", "models"],
   ["models.claude_code.output_style", "string", PERSONAL, "account", "models"],
+  ["models.claude_code.auto_compact_window", "number", PERSONAL, "account", "models"],
   ["models.codex.default_thinking_level", "string", PERSONAL, "account", "models"],
 
   ["workspaces.path", "string", USER_AND_REPO, "mac", "general"],
@@ -132,6 +133,7 @@ const SPECS: readonly Spec[] = [
   ["preferences.follow_up_behavior", "string", PERSONAL, "account", "general"],
   ["preferences.restart_automatically_on_update", "boolean", PERSONAL, "mac", "general"],
   ["preferences.show_in_between_messages", "boolean", PERSONAL, "account", "general"],
+  ["preferences.show_all_steps", "boolean", PERSONAL, "account", "general"],
   ["preferences.internal", "json", PERSONAL, "account", "internal"],
   ["preferences.enabled_agents", "json", PERSONAL, "account", "agents"],
   ["preferences.terminal_agents", "json", PERSONAL, "mac", "agents"],

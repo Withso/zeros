@@ -5,9 +5,10 @@
 
 export const CAPTURE_PAGE_TIMEOUT_MS = 4_000;
 
-/** Captures that passed their deadline but may still be running in Chromium,
- * per page. Past this many, that page starts no new capture until one of them
- * settles, so retries after a timeout cannot pile up behind a hung renderer. */
+/** Captures a page may have running in Chromium at once, those past their
+ * deadline included. A capture holds its place from the moment it starts
+ * until Chromium settles it, so neither retries after a timeout nor captures
+ * started together can pile up behind a hung renderer. */
 export const CAPTURE_ABANDONED_MAX = 2;
 
 export class CapturePageTimeoutError extends Error {
@@ -24,7 +25,7 @@ export class CapturePageUnavailableError extends Error {
   }
 }
 
-const abandonedByPage = new WeakMap<object, number>();
+const runningByPage = new WeakMap<object, number>();
 
 /** `capture`, or a `CapturePageTimeoutError` once `timeoutMs` has passed.
  * A result that arrives after the deadline is dropped. */
@@ -48,28 +49,29 @@ export async function captureWithin<T>(
 
 /** `capture()` on `page` within the deadline, or a
  * `CapturePageUnavailableError` without starting one while
- * CAPTURE_ABANDONED_MAX of that page's captures are still out. */
+ * CAPTURE_ABANDONED_MAX of that page's captures are still running. */
 export async function capturePageWithin<T>(
   page: object,
   capture: () => Promise<T>,
   timeoutMs: number = CAPTURE_PAGE_TIMEOUT_MS,
 ): Promise<T> {
-  if ((abandonedByPage.get(page) ?? 0) >= CAPTURE_ABANDONED_MAX) {
-    throw new CapturePageUnavailableError();
-  }
-  const pending = capture();
+  const running = runningByPage.get(page) ?? 0;
+  if (running >= CAPTURE_ABANDONED_MAX) throw new CapturePageUnavailableError();
+  runningByPage.set(page, running + 1);
+  let pending: Promise<T>;
   try {
-    return await captureWithin(pending, timeoutMs);
+    pending = capture();
   } catch (error) {
-    if (error instanceof CapturePageTimeoutError) {
-      abandonedByPage.set(page, (abandonedByPage.get(page) ?? 0) + 1);
-      const settle = () => {
-        const left = (abandonedByPage.get(page) ?? 1) - 1;
-        if (left > 0) abandonedByPage.set(page, left);
-        else abandonedByPage.delete(page);
-      };
-      pending.then(settle, settle);
-    }
+    release(page);
     throw error;
   }
+  const settle = () => release(page);
+  pending.then(settle, settle);
+  return captureWithin(pending, timeoutMs);
+}
+
+function release(page: object): void {
+  const left = (runningByPage.get(page) ?? 1) - 1;
+  if (left > 0) runningByPage.set(page, left);
+  else runningByPage.delete(page);
 }

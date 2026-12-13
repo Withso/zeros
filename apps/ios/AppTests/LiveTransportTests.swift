@@ -231,6 +231,25 @@ struct LiveTransportTests {
         #expect(native.phase == .signedOut && native.identity == nil)
     }
 
+    @Test func agentOptionsAreReadAndAnOlderServerKeepsTheChatsAgent() async throws {
+        defer { CloudProtocol.finish() }
+        let (_, native, transport, stores) = try await login()
+        let key = stores.key.workspace(ws)
+        let path = list + "/" + ws + "/agent-options"
+        let body = """
+        {"workspaceId":"\(ws)","agents":[{"id":"claude","name":"Claude","available":true,"defaultModel":"m",
+         "models":[{"id":"m","label":"M","effortLevels":[]}]}],
+         "permissionModes":[{"id":"bypass","label":"Full access"}],"defaultPermissionMode":"bypass"}
+        """
+        CloudProtocol.expect(path, Data(body.utf8)) { #expect($0.httpMethod == "GET") }
+        #expect(try await transport.agentOptions(key)?.offeredAgents.map(\.id) == ["claude"])
+        CloudProtocol.expect(path, Data(#"{"error":{"code":"not_found","message":"Not found"}}"#.utf8), status: 404)
+        #expect(try await transport.agentOptions(key) == nil)
+        CloudProtocol.expect(path, Data(body.replacingOccurrences(of: ws, with: "55555555-5555-4555-8555-555555555555").utf8))
+        await #expect(throws: ShellError.mismatchedOwner) { _ = try await transport.agentOptions(key) }
+        #expect(native.auth?.diagnostics.screenCounts["Send"] == 3)
+    }
+
     @Test func statusMappingAndOwnerBinding() async throws {
         defer { CloudProtocol.finish() }
         let (_, native, transport, stores) = try await login()

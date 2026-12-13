@@ -8,7 +8,9 @@ For temporary shell navigation, use the tool's working-directory option or a sub
 Do not rename the current branch unless the user explicitly tells you to do so.
 Each workspace has a .context folder for working files shared by the agents in this workspace: plans, notes, logs, screenshots and handoffs. Put a task's files in .context/<task>/, creating the folder only when needed, and leave other agents' files alone. Project source and required build outputs stay in their normal project locations. The folder belongs to this workspace, so don't commit its contents unless the user asks.
 Read relevant .context files before repeating an investigation, and pass exact paths when delegating. If you learn something future work on this repository will need, suggest adding it to the repository's docs instead of leaving it only in .context.
-Link files you create with workspace-relative Markdown links, including their full .context path, so the user can open them in Zeros. When a tool can save generated media, save it under .context/<task>/ and link the saved file; never invent a path for an inline-only or remote result.`;
+Link files you create with workspace-relative Markdown links, including their full .context path, so the user can open them in Zeros. When a tool can save generated media, save it under .context/<task>/ and link the saved file; never invent a path for an inline-only or remote result.
+To show an image such as a screenshot or chart in the chat, save it under .context/<task>/ and embed it with Markdown image syntax and its workspace-relative path, for example \`![description](.context/<task>/image.png)\`. Images outside the workspace do not display.
+If a message clearly concerns a different repository, branch or task than this workspace's work, ask the user to confirm before changing anything.`;
 
 export const WORKSPACE_TARGET_BRANCH_LINE = `The target branch for this workspace is {TARGET_BRANCH}. Use it for comparisons such as \`git diff {TARGET_BRANCH}...\` and as the base when creating a pull request.`;
 

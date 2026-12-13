@@ -131,7 +131,7 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
   const items = page.getByRole("menuitem");
   expect(await items.allTextContents()).toEqual([
     "Create workspace",
-    "Create from…",
+    "Create from…⇧⌘N",
     "Configuration",
     "Remove repository",
   ]);
@@ -174,7 +174,7 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
   // A late pointer-out from its former item must not reclaim that focus.
   await page.evaluate(() => {
     const item = [...document.querySelectorAll('[role="menuitem"]')].find(
-      (element) => element.textContent === "Create from…",
+      (element) => element.textContent.startsWith("Create from…"),
     );
     const menu = item.closest('[data-radix-menu-content]');
     window.__sidebarSourceMenuRetired = null;

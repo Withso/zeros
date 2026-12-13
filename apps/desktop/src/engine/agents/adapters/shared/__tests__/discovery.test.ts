@@ -9,6 +9,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -190,6 +191,15 @@ description: 'single-quoted'
     const out = await scanCommandDir(workdir);
     expect(out[0]?.name).toBe("quoted-name");
     expect(out[0]?.description).toBe("single-quoted");
+  });
+
+  it("skips oversized files and FIFOs without blocking", async () => {
+    await writeMd(path.join(workdir, "ok.md"), "Fine");
+    await writeMd(path.join(workdir, "huge.md"), "x".repeat(256 * 1024 + 1));
+    if (process.platform !== "win32")
+      execFileSync("mkfifo", [path.join(workdir, "pipe.md")]);
+    const out = await scanCommandDir(workdir);
+    expect(out.map((cmd) => cmd.name)).toEqual(["ok"]);
   });
 });
 

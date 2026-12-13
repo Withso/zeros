@@ -5,6 +5,7 @@ import { localWorkspaceOrganizationId } from "../../state/workspace-store";
 import { LocalLinksProvider } from "./local-links/provider";
 import { LocalTranscriptPaintProbeMount } from "./local-transcript-paint-probe";
 import { localTranscriptPerformance } from "./local-transcript-performance";
+import type { ImagePreviewItem } from "./image-preview-gallery";
 import {
   transcriptBenchmarkRootMetadata,
   transcriptPaintBenchmarkEnabled,
@@ -20,6 +21,7 @@ import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 // from useAgentSession.
 
 import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBoundary } from "./chat-scroll-navigation";
+import { createStepDisclosures, isToggleStepsShortcut, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
 import { useTranscriptHistoryStatus } from "./use-transcript-history-status";
 import { presentLeadingPrompt } from "./transcript-leading-prompt";
@@ -61,7 +63,7 @@ import { warmWorkspaceFiles } from "@/renderer/shell/workspace-files-cache";
 import { nativeInvoke, useNativeRuntime } from "@/renderer/platform/runtime";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
-import { scheduleComposerFocus } from "./composer-focus-handoff";
+import { listenForComposerFocusRequests, scheduleComposerFocus } from "./composer-focus-handoff";
 import {
   useWorkspaceStore,
   useWorkspaceDispatch,
@@ -825,6 +827,10 @@ function AgentChatBody({
   const previewImageThroughRef = useCallback((src: string) => {
     openPreviewRef.current?.(src);
   }, []);
+  const openPreviewGalleryRef = useRef<((items: readonly ImagePreviewItem[], index: number) => void) | null>(null);
+  const previewImagesThroughRef = useCallback((items: readonly ImagePreviewItem[], index: number) => {
+    openPreviewGalleryRef.current?.(items, index);
+  }, []);
   // Read through refs: the cwd resolves later and the open helper's identity
   // changes, but messageCtx must stay stable.
   const chatCwdRef = useRef<string | undefined>(undefined);
@@ -944,6 +950,7 @@ function AgentChatBody({
       setMode: setModeAvailable ? setModeThroughRef : null,
       editAndResubmit: editAndResubmitThroughRef,
       previewImage: previewImageThroughRef,
+      previewImages: readOnly ? undefined : previewImagesThroughRef,
       attachmentCwd: chatThread?.folder ?? session.cwd ?? null,
       attachmentImagesActive: surfaceActive,
       liveTextSource,
@@ -975,6 +982,7 @@ function AgentChatBody({
       setModeThroughRef,
       editAndResubmitThroughRef,
       previewImageThroughRef,
+      previewImagesThroughRef,
       chatThread?.folder,
       session.cwd,
       surfaceActive,
@@ -1271,6 +1279,7 @@ function AgentChatBody({
     updateChatSettings,
   ]);
 
+  const permissionCycleRef = useRef<(() => boolean) | null>(null);
   // A plan-shaped id goes through enterPlan so the pre-plan mode is remembered;
   // any other mode is set live and persisted.
   const selectNativeMode = useCallback(
@@ -1708,6 +1717,7 @@ function AgentChatBody({
             advertisedModes={advertisedModes}
             currentModeId={currentPermissionModeId}
             onSelectMode={selectNativeMode}
+            cycleRef={permissionCycleRef}
           />
         )}
         {session.setConfigOption && !stagedPick && liveOptions && (
@@ -2090,6 +2100,7 @@ function AgentChatBody({
     onArrowUp: () => queueKeysRef.current.arrowUp(),
     onArrowDown: () => queueKeysRef.current.arrowDown(),
     onDeleteKey: () => queueKeysRef.current.deleteKey(),
+    onShiftTab: () => permissionCycleRef.current?.() ?? false,
     onSlashCommand: runInlineSlashCommand,
     onSlashOpen: prepareSessionCommands,
     onTerminalCommand: openTerminalCommand,
@@ -2127,6 +2138,7 @@ function AgentChatBody({
     suggestionPopup: composerSuggestionPopup,
     imagePreviewOverlay,
     openPreview,
+    openPreviewGallery,
     dragActive,
     dragHandlers,
   } = composer;
@@ -3217,8 +3229,32 @@ function AgentChatBody({
     return () => window.removeEventListener("keydown", handler, true);
   }, [chatId, surfaceActive]);
 
+  // ⌃O opens or folds every step in this chat. Unlike the scroll keys it also
+  // works with nothing focused, the usual state after reading the transcript.
+  const [steps] = useState(createStepDisclosures);
+  useEffect(() => {
+    if (transcriptActive) return setActiveChatSteps(steps);
+  }, [transcriptActive, steps]);
+  useEffect(() => {
+    if (!transcriptActive) return;
+    const handler = (e: KeyboardEvent) => {
+      if (!isToggleStepsShortcut(e) || hasShortcutPriorityClaim() || navigationShortcutBlocked(e)) return;
+      if (useWorkspaceStore.getState().activePage !== "workspace") return;
+      const owner = scrollRef.current?.closest("[data-pane-root]") ?? scrollRef.current?.closest(".zeros-agent-surface");
+      const target = e.target;
+      const unfocused = target === document.body || target === document.documentElement;
+      if (!owner || !(target instanceof Node) || (!unfocused && !owner.contains(target))) return;
+      if (!steps.toggle()) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [transcriptActive, steps]);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   openPreviewRef.current = openPreview;
+  openPreviewGalleryRef.current = openPreviewGallery;
   // The editor's onChange mirrors the composer into composerLiveRef, which the
   // sidebar's "+ New Agent" reads synchronously; parking and unmount publish it
   // to the store.
@@ -3648,6 +3684,18 @@ function AgentChatBody({
       cardHoldsKeyboard: cardHoldsKeyboardRef.current,
     }), () => composerFocusRef.current());
   }, [chatId, activeChatId, composerConcealed, cardHoldsKeyboard, composerEditor]);
+
+  // An explicit request (hiding the side panel that held focus) hands the keyboard to the active
+  // chat's composer under the same rules.
+  useEffect(() => {
+    if (!composerEditor) return;
+    return listenForComposerFocusRequests(composerEditor.view.dom, () => composerOwnsFocus({
+      chatId,
+      activeChatId: useWorkspaceStore.getState().activeChatId,
+      composerConcealed: composerConcealedRef.current,
+      cardHoldsKeyboard: cardHoldsKeyboardRef.current,
+    }), () => composerFocusRef.current());
+  }, [chatId, composerEditor]);
 
   // A click inside the active window that blurs the composer returns focus to it,
   // except for the workbench, other panes, text selection and real inputs,
@@ -5186,6 +5234,7 @@ function AgentChatBody({
                 Includes context from parent
               </p>
             )}
+            <StepDisclosuresContext.Provider value={steps}>
             {turns.map((turn, i) => {
               // A steer starts a new VISUAL prompt segment but remains inside
               // the same provider turn. Only the visual tail owns sticky/tail
@@ -5251,6 +5300,7 @@ function AgentChatBody({
                 />
               );
             })}
+            </StepDisclosuresContext.Provider>
             {!readOnly && isCloudWorkspace(session.cwd) && (session.cloudStop?.state === "unconfirmed" || session.cloudStop?.state === "failed") && (
               <AgentNotice
                 data-cloud-stop-notice

@@ -20,12 +20,13 @@ vi.mock("../state", async (original) => ({
 vi.mock("../../settings/repo-git", () => ({ resolveRepoGit: () => ({ remote: "origin" }) }));
 
 import {
-  commitChecksFromRollup, getPrChecks, getPrCommits, rerunFailedPrChecks, setOctokitFactoryForTesting, setTokenStoreForTesting,
+  commitChecksFromRollup, getCheckRunAnnotations, getPrChecks, getPrCommits, rerunFailedPrChecks, setOctokitFactoryForTesting,
+  setTokenStoreForTesting,
 } from "../github";
 
 const head = "a".repeat(40);
 const run = (name: string, conclusion: string | null, slug = "github-actions") => ({
-  name, status: conclusion ? "completed" : "in_progress", conclusion,
+  id: 100 + name.length, name, status: conclusion ? "completed" : "in_progress", conclusion,
   details_url: `https://github.com/fixture/repository/actions/runs/1/job/${name.length}`,
   started_at: "2026-01-01T00:00:00Z", completed_at: conclusion ? "2026-01-01T00:01:00Z" : null,
   app: { slug },
@@ -51,6 +52,10 @@ function client() {
       listForRef: vi.fn(async () => ({
         data: { check_runs: [run("test", "failure"), run("lint", "success"), run("CodeRabbit", "failure", "coderabbitai")] },
       })),
+      listAnnotations: vi.fn(async (_args: { check_run_id: number; per_page: number }) => ({ data: [
+        { annotation_level: "warning", title: "", message: "Node.js 16 actions are deprecated." },
+        { annotation_level: "failure", title: "", message: "Process completed with exit code 1." },
+      ] })),
     },
     repos: {
       listCommitStatusesForRef: vi.fn(async () => ({ data: [] })),
@@ -115,6 +120,25 @@ describe("Local pull request checks", () => {
       build: undefined,
     });
     expect(result.checks.find((check) => check.name === "lint")).not.toHaveProperty("reason");
+  });
+
+  it("names each check run so its annotations can be read, and no commit status", async () => {
+    oct.repos.listCommitStatusesForRef.mockResolvedValue({ data: [
+      { context: "ci/legacy", state: "failure", target_url: null, description: "Failed" },
+    ] } as never);
+    const result = await getPrChecks({ workspaceId: "ws-ids", prNumber: 7 });
+    expect(result.checks.map(({ name, checkRunId }) => [name, checkRunId])).toEqual([
+      ["test", 104], ["lint", 104], ["CodeRabbit", 110], ["ci/legacy", undefined],
+    ]);
+  });
+
+  it("reads a check run's first page of annotations as one failure reason", async () => {
+    await expect(getCheckRunAnnotations({ workspaceId: "ws-annotations", checkRunId: 104 })).resolves.toEqual({
+      reason: "Process completed with exit code 1.\nNode.js 16 actions are deprecated.",
+    });
+    expect(oct.checks.listAnnotations).toHaveBeenCalledWith({ owner: "fixture", repo: "repository", check_run_id: 104, per_page: 50 });
+    oct.checks.listAnnotations.mockResolvedValue({ data: [] });
+    await expect(getCheckRunAnnotations({ workspaceId: "ws-annotations", checkRunId: 105 })).resolves.toEqual({ reason: null });
   });
 
   it("keeps the checks when branch protection and rules cannot be read", async () => {

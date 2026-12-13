@@ -21,6 +21,10 @@ describe("cloud GitHub protocol parity", () => {
     [{ op: "gh.authStatus", params: {} }, true],
     [{ op: "gh.prGet", params: { prNumber: 7 } }, true],
     [{ op: "gh.prSync", params: {} }, true],
+    [{ op: "gh.prCheckAnnotations", params: { prNumber: 7, checkRunId: 9001 } }, true],
+    [{ op: "gh.prCheckAnnotations", params: { prNumber: 7 } }, false],
+    [{ op: "gh.prCheckAnnotations", params: { prNumber: 7, checkRunId: 0 } }, false],
+    [{ op: "gh.prCheckAnnotations", params: { prNumber: 7, checkRunId: 1.5 } }, false],
     [
       {
         op: "gh.prCreate",

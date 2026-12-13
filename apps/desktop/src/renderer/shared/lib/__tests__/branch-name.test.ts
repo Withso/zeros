@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 
-import { branchDisplayName } from "../branch-name";
+import { branchDisplayName, branchPrefixFor } from "../branch-name";
 
 // The renderer's copy must agree with the engine's (engine/git/naming.ts,
 // covered by naming.test.ts) — the engine names the branch, this labels the
@@ -46,5 +46,24 @@ describe("branchDisplayName (renderer)", () => {
     // an empty tab label would be worse than an odd-looking one.
     expect(branchDisplayName("")).toBe("");
     expect(branchDisplayName("trailing/")).toBe("trailing/");
+  });
+});
+
+describe("branchPrefixFor", () => {
+  it("answers each Settings → Git type, unset meaning the GitHub login", () => {
+    expect(branchPrefixFor("github", null, "Jordan")).toBe("Jordan");
+    expect(branchPrefixFor(undefined, null, "jordan")).toBe("jordan");
+    expect(branchPrefixFor("custom", "team/web/", "jordan")).toBe("team/web");
+    expect(branchPrefixFor("zeros", "team", "jordan")).toBe("zeros");
+    expect(branchPrefixFor("none", "team", "jordan")).toBeNull();
+  });
+
+  it("falls back to zeros for a prefix or login git can't use, or no login", () => {
+    expect(branchPrefixFor("custom", "a..b", "jordan")).toBe("zeros");
+    expect(branchPrefixFor("custom", "", "jordan")).toBe("zeros");
+    expect(branchPrefixFor("custom", null, "jordan")).toBe("zeros");
+    expect(branchPrefixFor("github", null, null)).toBe("zeros");
+    expect(branchPrefixFor("github", null, "-bad")).toBe("zeros");
+    expect(branchPrefixFor("unknown", null, "jordan")).toBe("jordan");
   });
 });

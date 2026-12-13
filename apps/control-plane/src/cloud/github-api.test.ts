@@ -455,6 +455,55 @@ describe("cloud GitHub API", () => {
     expect(result.failed).toBe(5);
   });
 
+  it("names each check run so its annotations can be read", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.includes("/check-runs"))
+        return Response.json({ total_count: 1, check_runs: [{ id: 9001, name: "test", status: "completed", conclusion: "failure",
+          details_url: null, html_url: null, started_at: null, completed_at: null, app: { slug: "github-actions" } }] });
+      if (path.includes("/statuses"))
+        return Response.json([{ context: "ci/legacy", state: "failure", target_url: null, description: null }]);
+      if (path.includes("/branches/")) return new Response(null, { status: 404 });
+      return Response.json(pull);
+    });
+    const result = await api.checks(target, 7);
+    expect(result.checks.map(({ name, checkRunId }) => [name, checkRunId])).toEqual([["test", 9001], ["ci/legacy", undefined]]);
+  });
+
+  it("reads a failed check run's first page of annotations as one reason, for the workspace branch's PR", async () => {
+    const paths: string[] = [];
+    const { api } = fixture((path) => {
+      paths.push(path);
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.startsWith("/repositories/42/check-runs/9001/annotations"))
+        return Response.json([
+          { path: ".github", annotation_level: "notice", title: null, message: "Cache restored", raw_details: null },
+          { path: ".github", annotation_level: "failure", title: "", message: "Process completed with exit code 1." },
+          { path: ".github", annotation_level: "failure", title: "", message: "Process completed with exit code 1." },
+        ]);
+      if (path.startsWith("/repositories/42/check-runs/9002/annotations")) return Response.json([]);
+      return Response.json(pull);
+    });
+    await expect(api.checkAnnotations(target, 7, 9001)).resolves.toEqual({
+      reason: "Process completed with exit code 1.\nCache restored",
+    });
+    expect(paths).toContain("/repositories/42/pulls/7");
+    expect(paths).toContain("/repositories/42/check-runs/9001/annotations?per_page=50");
+    await expect(api.checkAnnotations(target, 7, 9002)).resolves.toEqual({ reason: null });
+    await expect(api.checkAnnotations(target, 7, 0)).rejects.toMatchObject({ status: 422 });
+  });
+
+  it("reads no annotations for a PR that isn't the workspace branch's", async () => {
+    const paths: string[] = [];
+    const { api } = fixture((path) => {
+      paths.push(path);
+      if (path === "/repositories/42") return Response.json(repository);
+      return Response.json({ ...pull, head: { ...pull.head, ref: "other" } });
+    });
+    await expect(api.checkAnnotations(target, 7, 9001)).rejects.toMatchObject({ code: "github_pr_identity_changed" });
+    expect(paths.some((path) => path.includes("/annotations"))).toBe(false);
+  });
+
   it("keeps the checks when the base branch's requirements cannot be read", async () => {
     const { api } = fixture((path) => {
       if (path === "/repositories/42") return Response.json(repository);

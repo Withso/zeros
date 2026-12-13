@@ -8,9 +8,11 @@ import { cursorContextWindow } from "@zeros/protocol/model-context";
 import { cursorCliConfigPath } from "@zeros/protocol/cursor-commit-credit";
 import { CURSOR_MCP_SERVERS_BLOCKED, cursorBlockedMcpMessage, cursorBlockedMcpServers } from "@zeros/protocol/cursor-mcp-policy";
 import type { SteerOutcome } from "@zeros/protocol/messages";
+import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { wrapSystemInstruction } from "@zeros/protocol/system-instructions";
 import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import type { DriverMcpServers } from "../../mcp/gateway";
+import { mcpInventory, mcpRowIdentity } from "../../mcp/session-inventory";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { driverTiming } from "../../agent-timings";
@@ -106,6 +108,15 @@ export class CursorDriver implements Driver {
     this.active = turn;
     void this.start(turn, message);
     return result;
+  }
+
+  /** Cursor reports no MCP connection status, as in Local. The worker adds
+   * what its gateway saw of each connection. */
+  async toolsInventory(): Promise<SessionToolsInventorySnapshot> {
+    this.ready();
+    return mcpInventory(Object.keys(this.input!.mcpServers ?? {}).map(name => this.blockedMcp.has(name)
+      ? { ...mcpRowIdentity(name), status: "error" as const, detail: "Your Cursor team blocks this server." }
+      : { ...mcpRowIdentity(name), status: "unverified" as const, detail: "Cursor does not report whether this server connected." }), "ready");
   }
 
   async steer(content: ContentBlock[]): Promise<SteerOutcome> {

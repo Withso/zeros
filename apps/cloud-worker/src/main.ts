@@ -10,9 +10,10 @@ import { homedir } from "node:os";
 import { bootClean, procDeps } from "./sharing/boot-clean";
 import { PersonalEnvironments } from "./sharing/personal-env";
 import { startWorkerHeartbeat } from "./heartbeat";
+import { LOCAL_LINK_SCHEMES, type LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 
 export const WORKER_STATE_DIRECTORY = "/home/user/.local/share/zeros/cloud-worker";
-interface BootOptions { apiUrl: string; workspaceId: string; runtimeSha256: string; tokenFile?: string; directory?: string; publicKeys?: readonly string[]; port?: number;
+interface BootOptions { apiUrl: string; workspaceId: string; runtimeSha256: string; linkScheme?: LocalLinkScheme; tokenFile?: string; directory?: string; publicKeys?: readonly string[]; port?: number;
   runtimeHandoff?: { id: string; bootId: string; instanceId: string } }
 
 /** The service receives only non-secret boot configuration. Model configuration
@@ -27,7 +28,9 @@ export function readBootEnvironment(environment: NodeJS.ProcessEnv = process.env
   const { ZEROS_RUNTIME_HANDOFF: id, ZEROS_RUNTIME_BOOT: bootId, ZEROS_RUNTIME_INSTANCE: instanceId } = environment;
   const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   if ([id, bootId, instanceId].some(Boolean) && ![id, bootId, instanceId].every(value => value && uuid.test(value))) throw new Error("Invalid runtime handoff.");
-  return { apiUrl, workspaceId, runtimeSha256, ...(id && bootId && instanceId ? { runtimeHandoff: { id, bootId, instanceId } } : {}) };
+  // Optional: a control plane that predates it, or an unknown value, leaves terminals without a link.
+  const linkScheme = LOCAL_LINK_SCHEMES.find(scheme => scheme === environment.CLOUD_V2_LINK_SCHEME);
+  return { apiUrl, workspaceId, runtimeSha256, ...(linkScheme ? { linkScheme } : {}), ...(id && bootId && instanceId ? { runtimeHandoff: { id, bootId, instanceId } } : {}) };
 }
 
 export function startWorker(options: BootOptions): { worker: CloudWorker; stop: (code?: number) => Promise<void> } {
@@ -53,7 +56,7 @@ export function startWorker(options: BootOptions): { worker: CloudWorker; stop: 
   const bootPath = join(directory, "runtime-boot");
   writeFileSync(`${bootPath}.${transport.bootId}`, transport.bootId, { mode: 0o600, flag: "wx" });
   renameSync(`${bootPath}.${transport.bootId}`, bootPath);
-  const worker = new CloudWorker({ directory, workspaceId: options.workspaceId, transport, runtimePermit: runtimePermit(directory, transport.bootId),
+  const worker = new CloudWorker({ directory, workspaceId: options.workspaceId, ...(options.linkScheme ? { linkScheme: options.linkScheme } : {}), transport, runtimePermit: runtimePermit(directory, transport.bootId),
     ...(runtimeHandoff ? { runtimeResume: { instanceId: runtimeHandoff.instanceId, handoffId: runtimeHandoff.id,
       ready: () => completeRuntimeHandoff(directory, runtimeHandoff) } } : {}),
     gitAskpassPath: fileURLToPath(new URL("./bin/git-askpass", import.meta.url)), onError: code => log(code), onSync: line => log(line),

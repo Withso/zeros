@@ -1,4 +1,3 @@
-import { branchDisplayName } from "../../shared/lib/branch-name";
 // The shared Changes/Review PR row: one derived state ("Draft PR open", "Ready
 // to merge", "Merged", …) with the button that resolves it. Inputs are net
 // change counts, gitStatus, ghPrGet and ghPrChecks. Local changes refetch on
@@ -11,6 +10,7 @@ import { branchDisplayName } from "../../shared/lib/branch-name";
 // the engine and flip the state optimistically.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { announceMergedArchive } from "./merged-archive";
 import {
   Archive as ArchiveIcon,
   ArrowDown,
@@ -358,7 +358,7 @@ export function PrStatusIsland({
     void archiveWorkspace(workspace, {
       mergedPullRequest: { number: prNumber, head: mergedHead },
       onDeferred: () => setDeferred(workspace.id),
-      onArchived: () => toast.info(`Archived ${workspace.title || branchDisplayName(workspace.branch)} after its PR merged.`),
+      onArchived: () => announceMergedArchive(workspace),
     });
   }, [foreground, archiveEnabled, retry, agentWorking, workspace, prNumber, mergedHead, refreshKey, archiveWorkspace]);
   const pushRetryKey = active && !agentWorking ? `${dataKey}@${workspace.branch}` : null;

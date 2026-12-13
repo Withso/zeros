@@ -208,6 +208,14 @@ export function slashCommandKind(
   return "text";
 }
 
+/** A mis-pick must not clear or compact the chat, so the picker inserts these and Enter runs the bare command. */
+const CONFIRM_BY_SEND = new Set<string>(["clear", "compact"]);
+
+/** Whether picking this command from the slash menu runs it at once. */
+export function slashCommandRunsOnPick(name: string): boolean {
+  return !CONFIRM_BY_SEND.has(name);
+}
+
 /** Do not consume slash prompts with arguments or attachments as inline actions. */
 export function bareInlineSlashCommand(
   agentId: string | null | undefined,
