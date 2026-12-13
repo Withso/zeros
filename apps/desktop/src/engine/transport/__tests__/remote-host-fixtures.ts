@@ -24,6 +24,9 @@ import { HostWorkspaceBindings } from "../../host/bindings";
 import { controllerAuthority, HostControllers } from "../../host/controllers";
 import { openHostStateDb } from "../../host/host-db";
 import { HostReceiptLedger } from "../../host/receipt-ledger";
+import { generateDeviceKey } from "../../host/device-keys";
+import { HostPairings } from "../../host/pairing";
+import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import { encodeRemoteFrame, RemoteFrameDecoder, RemoteHostTransport } from "../remote-host";
 
 export const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
@@ -208,12 +211,19 @@ export interface Harness {
   adapter: HostAdapter;
   transport: RemoteHostTransport;
   socketPath: string;
+  /** Device-key admission only. */
+  pairings: HostPairings | null;
+  hostSigner: RemoteDeviceSigner | null;
 }
 
 /** The host's real stores over a host.db in `dir`; a second call on the same dir is a restart. */
 export async function startHarness(
   dir: string,
-  options: { clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number } = {},
+  options: {
+    clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
+    /** Admit with the v2 device-key handshake instead of fixture credentials. */
+    device?: { signer?: RemoteDeviceSigner; pairingTtlMs?: number };
+  } = {},
 ): Promise<Harness> {
   const clock = options.clock ?? { now: START };
   const now = () => clock.now;
@@ -224,6 +234,10 @@ export async function startHarness(
   const port = options.port ?? new ScriptedPort();
   const controllers = new HostControllers(db, { hostId: HOST, profileId: PROFILE }, { now });
   const bindings = new HostWorkspaceBindings(db, now);
+  const hostSigner = options.device ? options.device.signer ?? generateDeviceKey().signer : null;
+  const pairings = hostSigner
+    ? new HostPairings({ controllers, hostKey: hostSigner.publicKey, now, monotonic: now, ...(options.device?.pairingTtlMs ? { ttlMs: options.device.pairingTtlMs } : {}) })
+    : null;
   const sink: { transport?: RemoteHostTransport } = {};
   const adapter = new HostAdapter({
     hostId: HOST, profileId: PROFILE, ledger: new HostReceiptLedger(db, bootId), bindings, port,
@@ -240,9 +254,14 @@ export async function startHarness(
     now,
     ...(options.replayLimit === undefined ? {} : { replayLimit: options.replayLimit }),
     ...(options.handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs: options.handshakeTimeoutMs }),
+    ...(options.closeFlushMs === undefined ? {} : { closeFlushMs: options.closeFlushMs }),
+    ...(hostSigner && pairings ? { admission: { kind: "device" as const, signer: hostSigner, pairings } } : {}),
   });
   await transport.start();
-  return { dir, runtimeDir, db, bootId, clock, port, controllers, bindings, adapter, transport, socketPath: transport.socketPath! };
+  return {
+    dir, runtimeDir, db, bootId, clock, port, controllers, bindings, adapter, transport, socketPath: transport.socketPath!,
+    pairings, hostSigner,
+  };
 }
 
 export function tempDir(prefix = "zrh-"): string {

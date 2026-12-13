@@ -14,6 +14,7 @@ import { ensureHostIdentity, type HostIdentity } from "../host-db";
 import { hostProfileEnv, hostProfileLayout } from "../profile";
 import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
+import { markHostFixtureProfile } from "../device-key-store";
 import { Client, FULL } from "../../transport/__tests__/remote-host-fixtures";
 
 export const REPO_ROOT = path.resolve(__dirname, "../../../../../..");
@@ -105,6 +106,7 @@ export function provisioned(options: { origin?: string; automation?: boolean } =
   const opened = openHostProfile({ root: profile });
   try {
     const identity = ensureHostIdentity(opened.hostDb);
+    markHostFixtureProfile(opened.layout.stateRoot);
     const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
     repositories.approve("web", repo);
     const controllers = new HostControllers(opened.hostDb, identity, { repositoryActive: id => repositories.isActive(id) });
@@ -176,4 +178,12 @@ export function remoteRequest(
 
 export function createRequest(principal: RemotePrincipal, operationId: string, params: Record<string, unknown> = {}) {
   return remoteRequest(principal, "workspace.create", { kind: "repository", hostId: principal.hostId, repositoryId: "web" }, params, operationId);
+}
+
+/** Marks a (possibly not yet created) profile as a disposable fixture profile, as only a test harness may. */
+export function markFixtureProfile(root: string): string {
+  const { stateRoot } = hostProfileLayout(root);
+  fs.mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
+  markHostFixtureProfile(stateRoot);
+  return root;
 }

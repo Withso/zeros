@@ -8,7 +8,7 @@ import { getWorkspaceById, getWorkspaceLifecycle, getWorkspaceMeta, setStateRoot
 import { createWorkspace, HOST_OPERATION_META_KEY } from "../../git/worktree";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "../serve";
 import { hostProfileEnv, hostProfileLayout } from "../profile";
-import { cleanUpHostProcesses, git, gitWorktrees, tempDir } from "./host-process-fixtures";
+import { cleanUpHostProcesses, git, gitWorktrees, markFixtureProfile, tempDir } from "./host-process-fixtures";
 
 afterEach(async () => {
   setStateRootForTesting(null);
@@ -71,7 +71,7 @@ describe("the desktop outside a host profile", () => {
     expect(hostGitEnvironment()).toBeNull();
     expect(isZerosDbOpen()).toBe(false);
 
-    const running = await serveHost(hostServeSteps({ root: path.join(t, "profile") }));
+    const running = await serveHost(hostServeSteps({ root: markFixtureProfile(path.join(t, "profile")) }));
     expect(running.selection).toEqual(HOST_SERVICES);
     expect(process.env.ZEROS_HOST_PROFILE).toBe(path.join(t, "profile"));
     await running.stop();

@@ -3,12 +3,13 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSy
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import path from "node:path";
 import { z } from "zod";
-import type { RemoteGrant } from "@zeros/protocol/remote-host";
+import { RemoteCapabilitySchema, type RemoteGrant } from "@zeros/protocol/remote-host";
 import {
   assertPrivateSocket, encodeRemoteFrame, preparePrivateSocket, RemoteFrameDecoder, removePrivateSocket,
   type ControllerSocketLocation,
 } from "../transport/remote-host";
 import type { HostAdmin } from "./admin";
+import type { PairingView } from "./pairing";
 import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
 
 /** What `zeros host status` reports about a running host. Paths and ids only: never a credential. */
@@ -30,7 +31,17 @@ export type HostAdminResult =
   | { ok: true; status: HostStatus }
   | { ok: true; grants: RemoteGrant[] }
   | { ok: true; grant: RemoteGrant | null }
-  | { ok: false; reason: "unknown-controller" | "invalid-request" | "failed" };
+  | { ok: true; pairings: PairingView[] }
+  | { ok: true; approved: { controllerId: string; grant: RemoteGrant } }
+  | { ok: true; refused: true }
+  | { ok: true; repositories: Array<{ repositoryId: string; root: string; retired: boolean }> }
+  | { ok: true; repository: { repositoryId: string; root: string; retired: boolean } }
+  | { ok: false; reason: HostAdminRefusal; message?: string };
+
+export type HostAdminRefusal =
+  | "unknown-controller" | "invalid-request" | "failed"
+  | "unknown-pairing" | "not-confirmed" | "expired" | "final" | "invalid-grant"
+  | "unknown-repository" | "repository-refused";
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 const TOKEN = /^[0-9a-f]{64}$/;
@@ -44,8 +55,21 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("status") }).strict(),
   z.object({ ...envelope, op: z.literal("grants.list") }).strict(),
   z.object({ ...envelope, op: z.literal("grants.revoke"), controllerId: uuid }).strict(),
+  z.object({ ...envelope, op: z.literal("pairing.pending") }).strict(),
+  z.object({
+    ...envelope, op: z.literal("pairing.approve"), pairingId: uuid,
+    repositories: z.record(z.string().min(1).max(256), z.array(RemoteCapabilitySchema).min(1).max(7)),
+    expiresAt: z.number().int().positive().safe().optional(),
+  }).strict(),
+  z.object({ ...envelope, op: z.literal("pairing.refuse"), pairingId: uuid }).strict(),
+  z.object({ ...envelope, op: z.literal("repositories.list") }).strict(),
+  z.object({ ...envelope, op: z.literal("repositories.approve"), repositoryId: z.string().min(1).max(256), root: z.string().min(1).max(4096) }).strict(),
+  z.object({ ...envelope, op: z.literal("repositories.retire"), repositoryId: z.string().min(1).max(256) }).strict(),
 ]);
 type AdminRequest = z.infer<typeof AdminRequestSchema>;
+
+/** One admin request, as the CLI sends it: the envelope is added by {@link callHostAdmin}. */
+export type HostAdminOp = AdminRequest extends infer R ? R extends unknown ? Omit<R, "type" | "id" | "token" | "profileRoot"> : never : never;
 
 const ADMIN_DIR = "admin";
 const ADMIN_SOCKET = "admin.sock";
@@ -192,6 +216,29 @@ export class HostAdminChannel {
           const grant = this.deps.admin.revokeController(request.controllerId);
           return grant ? { ok: true, grant } : { ok: false, reason: "unknown-controller" };
         }
+        case "pairing.pending":
+          return { ok: true, pairings: this.deps.admin.pendingPairings() };
+        case "pairing.approve": {
+          const approval = this.deps.admin.approvePairing(request.pairingId, {
+            repositories: request.repositories, ...(request.expiresAt === undefined ? {} : { expiresAt: request.expiresAt }),
+          });
+          if (approval.ok) return { ok: true, approved: { controllerId: approval.controllerId, grant: approval.grant } };
+          return { ok: false, reason: approval.reason === "unknown" ? "unknown-pairing" : approval.reason, ...(approval.message ? { message: approval.message } : {}) };
+        }
+        case "pairing.refuse":
+          return this.deps.admin.refusePairing(request.pairingId) ? { ok: true, refused: true } : { ok: false, reason: "unknown-pairing" };
+        case "repositories.list":
+          return { ok: true, repositories: this.deps.admin.listRepositories() };
+        case "repositories.approve":
+          try {
+            this.deps.admin.approveRepository(request.repositoryId, request.root);
+          } catch (error) {
+            return { ok: false, reason: "repository-refused", message: (error as Error).message };
+          }
+          return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)! };
+        case "repositories.retire":
+          if (!this.deps.admin.retireRepository(request.repositoryId)) return { ok: false, reason: "unknown-repository" };
+          return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)! };
       }
     } catch {
       return { ok: false, reason: "failed" };
@@ -241,7 +288,7 @@ function readPrivateToken(tokenFile: string): string {
  */
 export async function callHostAdmin(
   profileRoot: string,
-  request: { op: "status" } | { op: "grants.list" } | { op: "grants.revoke"; controllerId: string },
+  request: HostAdminOp,
   timeoutMs = 5_000,
 ): Promise<HostAdminResult> {
   const layout = hostProfileLayout(profileRoot);

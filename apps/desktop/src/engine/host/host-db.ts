@@ -229,6 +229,113 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'The host identity cannot be removed'); END;
     `,
   },
+  {
+    version: 5,
+    name: "device-key controllers and the host device key",
+    sql: `
+      -- Paired controllers hold an Ed25519 device key instead of a fixture
+      -- secret. SQLite cannot relax a CHECK in place, so host_controllers is
+      -- rebuilt inside this migration's transaction: every row, epoch and
+      -- revocation is copied, and the protections are recreated with the device
+      -- key and name added to the fixed identity. The key is unique across all
+      -- rows, revoked ones included, so re-pairing needs a fresh device key.
+      CREATE TABLE host_controllers_v5 (
+        controller_id   TEXT PRIMARY KEY CHECK (controller_id = lower(controller_id) AND length(controller_id) = 36),
+        host_id         TEXT NOT NULL CHECK (host_id = lower(host_id) AND length(host_id) = 36),
+        profile_id      TEXT NOT NULL CHECK (profile_id = lower(profile_id) AND length(profile_id) = 36),
+        credential_kind TEXT NOT NULL CHECK (credential_kind IN ('fixture', 'device')),
+        secret_hash     TEXT CHECK (secret_hash IS NULL OR (length(secret_hash) = 64 AND secret_hash = lower(secret_hash))),
+        device_key      TEXT CHECK (device_key IS NULL OR (length(device_key) = 43 AND device_key NOT GLOB '*[^A-Za-z0-9_-]*')),
+        display_name    TEXT CHECK (display_name IS NULL OR length(display_name) BETWEEN 1 AND 64),
+        grant_epoch     INTEGER NOT NULL CHECK (grant_epoch > 0),
+        repositories    TEXT NOT NULL CHECK (json_valid(repositories)),
+        issued_at       INTEGER NOT NULL,
+        expires_at      INTEGER,
+        revoked_at      INTEGER,
+        CHECK (
+          (credential_kind = 'fixture' AND secret_hash IS NOT NULL AND device_key IS NULL AND display_name IS NULL) OR
+          (credential_kind = 'device' AND secret_hash IS NULL AND device_key IS NOT NULL AND display_name IS NOT NULL)
+        )
+      );
+      INSERT INTO host_controllers_v5
+        (controller_id, host_id, profile_id, credential_kind, secret_hash, device_key, display_name,
+         grant_epoch, repositories, issued_at, expires_at, revoked_at)
+        SELECT controller_id, host_id, profile_id, credential_kind, secret_hash, NULL, NULL,
+          grant_epoch, repositories, issued_at, expires_at, revoked_at
+        FROM host_controllers;
+      DROP TABLE host_controllers;
+      ALTER TABLE host_controllers_v5 RENAME TO host_controllers;
+      CREATE UNIQUE INDEX host_controllers_device_key ON host_controllers (device_key);
+      CREATE TRIGGER host_controllers_epoch
+        BEFORE UPDATE ON host_controllers
+        WHEN NEW.grant_epoch <> OLD.grant_epoch + 1
+        BEGIN SELECT RAISE(ABORT, 'A controller grant changes only by a new epoch'); END;
+      CREATE TRIGGER host_controllers_identity_fixed
+        BEFORE UPDATE OF controller_id, host_id, profile_id, credential_kind, secret_hash, device_key, display_name, issued_at ON host_controllers
+        BEGIN SELECT RAISE(ABORT, 'A controller''s identity and credential cannot change'); END;
+      CREATE TRIGGER host_controllers_revoked_final
+        BEFORE UPDATE ON host_controllers
+        WHEN OLD.revoked_at IS NOT NULL
+        BEGIN SELECT RAISE(ABORT, 'A revoked controller stays revoked'); END;
+      CREATE TRIGGER host_controllers_kept
+        BEFORE DELETE ON host_controllers
+        BEGIN SELECT RAISE(ABORT, 'A controller is revoked, never removed'); END;
+      -- A conflict on the device key would let INSERT OR REPLACE delete a
+      -- (possibly revoked) registration and reissue its key under another
+      -- controller id; without recursive triggers the delete guard never sees
+      -- it, so the insert itself is refused.
+      CREATE TRIGGER host_controllers_not_replaced
+        BEFORE INSERT ON host_controllers
+        WHEN EXISTS (SELECT 1 FROM host_controllers WHERE controller_id = NEW.controller_id
+          OR (NEW.device_key IS NOT NULL AND device_key = NEW.device_key))
+        BEGIN SELECT RAISE(ABORT, 'A controller cannot be replaced'); END;
+
+      -- The public half of the host's own device key, recorded once. Its own
+      -- table: host_identity_fixed forbids adding it to the identity row. The
+      -- private key lives in the profile's key store, never here.
+      CREATE TABLE host_device_key (
+        singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+        host_key   TEXT NOT NULL CHECK (length(host_key) = 43 AND host_key NOT GLOB '*[^A-Za-z0-9_-]*'),
+        created_at INTEGER NOT NULL
+      );
+      CREATE TRIGGER host_device_key_once
+        BEFORE INSERT ON host_device_key
+        WHEN EXISTS (SELECT 1 FROM host_device_key)
+        BEGIN SELECT RAISE(ABORT, 'The host device key is already recorded'); END;
+      CREATE TRIGGER host_device_key_fixed
+        BEFORE UPDATE ON host_device_key
+        BEGIN SELECT RAISE(ABORT, 'The host device key cannot change'); END;
+      CREATE TRIGGER host_device_key_kept
+        BEFORE DELETE ON host_device_key
+        BEGIN SELECT RAISE(ABORT, 'The host device key cannot be removed'); END;
+
+      -- The device public key a provisioning means to publish, recorded
+      -- before its private key is stored anywhere. A stored key that is not
+      -- this one was never this host's, and is never adopted. Writable only
+      -- until host_device_key records the key, which must be the intended one.
+      CREATE TABLE host_device_key_intent (
+        singleton  INTEGER PRIMARY KEY CHECK (singleton = 1),
+        host_key   TEXT NOT NULL CHECK (length(host_key) = 43 AND host_key NOT GLOB '*[^A-Za-z0-9_-]*'),
+        created_at INTEGER NOT NULL
+      );
+      CREATE TRIGGER host_device_key_intent_inserted
+        BEFORE INSERT ON host_device_key_intent
+        WHEN EXISTS (SELECT 1 FROM host_device_key)
+        BEGIN SELECT RAISE(ABORT, 'The host device key is already recorded'); END;
+      CREATE TRIGGER host_device_key_intent_updated
+        BEFORE UPDATE ON host_device_key_intent
+        WHEN EXISTS (SELECT 1 FROM host_device_key)
+        BEGIN SELECT RAISE(ABORT, 'The host device key is already recorded'); END;
+      CREATE TRIGGER host_device_key_intent_deleted
+        BEFORE DELETE ON host_device_key_intent
+        WHEN EXISTS (SELECT 1 FROM host_device_key)
+        BEGIN SELECT RAISE(ABORT, 'The host device key is already recorded'); END;
+      CREATE TRIGGER host_device_key_intended
+        BEFORE INSERT ON host_device_key
+        WHEN NEW.host_key IS NOT (SELECT host_key FROM host_device_key_intent WHERE singleton = 1)
+        BEGIN SELECT RAISE(ABORT, 'Only the intended host device key can be recorded'); END;
+    `,
+  },
 ]);
 
 /** The host's migrations, in order. A shipped migration never changes: a

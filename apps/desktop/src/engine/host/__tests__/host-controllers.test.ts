@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-import { authorizeRemoteResume, remoteEventVisible } from "@zeros/protocol/remote-host";
+import { authorizeRemoteResume, remoteEventVisible, type RemoteGrant } from "@zeros/protocol/remote-host";
 import { controllerAuthority, HostControllerError, HostControllers, principalOf } from "../controllers";
 import { openHostStateDb } from "../host-db";
 
@@ -130,6 +130,68 @@ describe("host controller credentials", () => {
     expect(controllers.list().map(grant => grant.controllerId)).toEqual([a.controllerId]);
   });
 
+  it("refuses a grant that has already expired, at issue, registration and regrant, and writes nothing", () => {
+    const { db, controllers } = setup();
+    const deviceKey = Buffer.alloc(32, 7).toString("base64url");
+    expect(() => controllers.issue({ repositories: { web: ["read"] }, expiresAt: NOW })).toThrow(/already expired/);
+    expect(() => controllers.register({ deviceKey, displayName: "Mac", repositories: { web: ["read"] }, expiresAt: NOW - 1 })).toThrow(/already expired/);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM host_controllers").get()).toEqual({ n: 0 });
+    const a = controllers.register({ deviceKey, displayName: "Mac", repositories: { web: ["read"] }, expiresAt: NOW + 1 });
+    expect(() => controllers.regrant(a.controllerId, { repositories: { web: ["read"] }, expiresAt: NOW })).toThrow(/already expired/);
+    expect(controllers.record(a.controllerId)).toMatchObject({ epoch: 1, expiresAt: NOW + 1 });
+  });
+
+  it("refuses a grant whose lifetime ends while its repositories are being verified, at issue, registration and regrant", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-controllers-"));
+    dirs.push(dir);
+    const clock = { now: NOW };
+    const db = openHostStateDb(path.join(dir, "host.db"), { bootId: randomUUID(), now: () => clock.now });
+    handles.push(db);
+    // Verification is slow Git work: the clock moves on while it runs.
+    let slowBy = 0;
+    const controllers = new HostControllers(db, { hostId: HOST, profileId: PROFILE }, {
+      now: () => clock.now,
+      repositoryActive: () => { clock.now += slowBy; return true; },
+    });
+    const deviceKey = Buffer.alloc(32, 9).toString("base64url");
+    const committed: string[] = [];
+
+    slowBy = 10;
+    expect(() => controllers.issue({ repositories: { web: ["read"] }, expiresAt: clock.now + 5 })).toThrow(/expired while it was being approved/);
+    expect(() => controllers.register({ deviceKey, displayName: "Mac", repositories: { web: ["read"] }, expiresAt: clock.now + 5 },
+      grant => committed.push(grant.controllerId))).toThrow(/expired while it was being approved/);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM host_controllers").get()).toEqual({ n: 0 });
+
+    slowBy = 0;
+    const a = controllers.register({ deviceKey, displayName: "Mac", repositories: { web: ["read"] }, expiresAt: clock.now + 1_000 });
+    slowBy = 10;
+    expect(() => controllers.regrant(a.controllerId, { repositories: { web: ["read"] }, expiresAt: clock.now + 5 })).toThrow(/expired while it was being approved/);
+    expect(controllers.record(a.controllerId)).toMatchObject({ epoch: 1, expiresAt: a.expiresAt });
+
+    // The pairing's own commit check is slow too: a lapse during it is refused.
+    slowBy = 0;
+    const later = Buffer.alloc(32, 10).toString("base64url");
+    expect(() => controllers.register({ deviceKey: later, displayName: "Mac", repositories: { web: ["read"] }, expiresAt: clock.now + 5 },
+      () => { clock.now += 10; })).toThrow(/expired while it was being approved/);
+    expect(controllers.byDeviceKey(later)).toBeUndefined();
+    expect(controllers.list().map(grant => grant.controllerId)).toEqual([a.controllerId]);
+  });
+
+  it("grants Run agent only beside Read on the same repository, and never adds Read itself", () => {
+    const { controllers } = setup();
+    const deviceKey = Buffer.alloc(32, 8).toString("base64url");
+    const cases: Array<RemoteGrant["repositories"]> = [{ web: ["run-agent"] }, { web: ["read"], api: ["run-agent", "edit"] }];
+    for (const repositories of cases) {
+      expect(() => controllers.issue({ repositories })).toThrow(/Run agent needs Read/);
+      expect(() => controllers.register({ deviceKey, displayName: "Mac", repositories })).toThrow(/Run agent needs Read/);
+    }
+    expect(controllers.list()).toEqual([]);
+    const a = controllers.register({ deviceKey, displayName: "Mac", repositories: { web: ["read", "run-agent"] } });
+    expect(() => controllers.regrant(a.controllerId, { repositories: { web: ["run-agent"] } })).toThrow(/Run agent needs Read on the same repository \(web\)/);
+    expect(controllers.grant(a.controllerId)).toMatchObject({ epoch: 1, repositories: { web: ["read", "run-agent"] } });
+    expect(controllers.regrant(a.controllerId, { repositories: { web: ["read"] } }).repositories).toEqual({ web: ["read"] });
+  });
+
   it("stops admitting a controller whose grant expired", () => {
     const { controllers, clock } = setup();
     const a = controllers.issue({ repositories: { web: ["read"] }, expiresAt: NOW + 1000 });
@@ -160,8 +222,8 @@ describe("host controller credentials", () => {
     const { controllers } = setup();
     const a = controllers.issue({ repositories: { web: ["read"] } });
     const view = controllerAuthority(controllers) as unknown as Record<string, unknown>;
-    expect(Object.keys(view).sort()).toEqual(["activeControllerIds", "authenticate", "grant", "onChange"]);
-    for (const name of ["issue", "regrant", "revoke", "list"]) expect(view[name]).toBeUndefined();
+    expect(Object.keys(view).sort()).toEqual(["activeControllerIds", "authenticate", "byDeviceKey", "deviceKey", "grant", "onChange"]);
+    for (const name of ["issue", "register", "regrant", "revoke", "list"]) expect(view[name]).toBeUndefined();
     expect(Object.isFrozen(view)).toBe(true);
     expect((view.grant as (id: string) => unknown)(a.controllerId)).toEqual(a.grant);
   });
