@@ -10,9 +10,9 @@
 # enables socket activation (ssh.socket) and starts it from the package's
 # maintainer scripts. Starts are denied with policy-rc.d (honoured by
 # invoke-rc.d and deb-systemd-invoke) and, where systemd runs, both units are
-# masked first. The listening TCP sockets and the running sshd processes are
-# compared before the install, after it and after the suite: any difference
-# fails the lane.
+# masked first. The listening TCP sockets, the running sshd processes and the
+# active system SSH units are compared before the install, after it and after
+# the suite: any difference fails the lane.
 set -euo pipefail
 
 # Listening TCP sockets as local-address:port in /proc/net hex, one per line.
@@ -22,6 +22,15 @@ listeners() {
     if [ -r "$table" ]; then tables+=("$table"); fi
   done
   awk 'FNR > 1 && $4 == "0A" { print FILENAME, $2 }' "${tables[@]}" | sort -u
+}
+# The system SSH units that are active. Some runner images ship openssh-server
+# with ssh.socket already listening; only a change is the lane's doing.
+active_ssh_units() {
+  if [ -d /run/systemd/system ] && command -v systemctl >/dev/null; then
+    for unit in ssh.socket ssh.service; do
+      if systemctl is-active --quiet "$unit"; then echo "$unit"; fi
+    done
+  fi
 }
 # Running sshd processes; exited ones waiting to be reaped (state Z) are not counted.
 sshd_processes() {
@@ -38,6 +47,7 @@ same_or_fail() {
 
 listeners_before="$(listeners)"
 sshd_before="$(sshd_processes)"
+units_before="$(active_ssh_units)"
 
 policy=/usr/sbin/policy-rc.d
 created_policy=0
@@ -67,14 +77,7 @@ if [ ! -x /usr/sbin/sshd ]; then
 fi
 same_or_fail "the listening TCP sockets after installing openssh-server" "$listeners_before" "$(listeners)"
 same_or_fail "the running sshd processes after installing openssh-server" "$sshd_before" "$(sshd_processes)"
-if [ -d /run/systemd/system ] && command -v systemctl >/dev/null; then
-  for unit in ssh.socket ssh.service; do
-    if systemctl is-active --quiet "$unit"; then
-      echo "::error::remote-ssh-loopback: $unit is active after the install"
-      exit 1
-    fi
-  done
-fi
+same_or_fail "the active system SSH units after installing openssh-server" "$units_before" "$(active_ssh_units)"
 
 /usr/bin/ssh -V
 # The cleanup checks run even when the suite fails; the suite's status wins.
@@ -85,6 +88,7 @@ ZEROS_REQUIRE_LOOPBACK_SSHD=1 pnpm exec vitest run --config vitest.config.ts \
 cleanup=0
 (same_or_fail "the listening TCP sockets after the suite" "$listeners_before" "$(listeners)") || cleanup=1
 (same_or_fail "the running sshd processes after the suite" "$sshd_before" "$(sshd_processes)") || cleanup=1
+(same_or_fail "the active system SSH units after the suite" "$units_before" "$(active_ssh_units)") || cleanup=1
 if [ "$suite" -ne 0 ]; then
   echo "::error::remote-ssh-loopback: the real OpenSSH suite failed (exit $suite)"
   exit "$suite"
