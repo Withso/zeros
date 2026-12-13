@@ -656,25 +656,30 @@ export class CloudV2Relay implements PromptReceiptSink {
           // closes only at its own deadline, as today. Retries inside a connect window are not held.
           if (!backoffChecked && !room.stops.size) {
             backoffChecked = true;
-            let hold = this.takeBypass(room) ? 0 : this.dialBackoff.remaining(route);
+            let hold = room.dialBypass?.size ? 0 : this.dialBackoff.remaining(route);
             if (hold > 0) {
               this.metrics.count(room.workspace.id, "dialsHeldBack");
               while (hold > 0 && !room.stops.size && this.wanted(room) && Date.now() < deadline()) {
                 room.holding = true;
                 try { await this.retryWait(room, Math.min(hold, Math.max(0, deadline() - Date.now()))); }
                 finally { delete room.holding; }
-                hold = this.takeBypass(room) ? 0 : this.dialBackoff.remaining(route);
+                hold = room.dialBypass?.size ? 0 : this.dialBackoff.remaining(route);
               }
               // Re-read: the proof may have come from a new boot or route.
               reread = boundedRoute; attempt = -1;
               continue;
             }
           }
+          // The authority and route reads may have crossed the deadline: a route never dialed records nothing,
+          // and an explicit open's unused dial carries into the next window.
+          const timeoutMs = deadline() - Date.now();
+          if (timeoutMs <= 0) break;
+          delete room.dialBypass;
           const mark = room.proofs ?? 0;
           const dialStarted = this.deps.now?.() ?? Date.now();
           try {
             ws = await dialWorker(route, this.deps.mintWorkerToken(room.workspace.id, bootId),
-              { timeoutMs: Math.max(0, deadline() - Date.now()), signal: room.abort.signal });
+              { timeoutMs, signal: room.abort.signal });
           } catch (error) {
             if (error instanceof WorkerConnectionFailure) {
               lastFailure = { route, error, mark };
@@ -772,10 +777,6 @@ export class CloudV2Relay implements PromptReceiptSink {
       }
       return carry && !this.closed;
     }
-  }
-  /** Uses an explicit open's dial through the hold, if one is waiting. */
-  private takeBypass(room: Room): boolean {
-    const used = Boolean(room.dialBypass?.size); delete room.dialBypass; return used;
   }
   /** Resolves true when a ready hint, not the delay, ended the wait. */
   private retryWait(room: Room, ms: number): Promise<boolean> {
