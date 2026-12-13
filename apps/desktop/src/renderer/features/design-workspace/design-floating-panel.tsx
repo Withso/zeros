@@ -223,7 +223,7 @@ export const DesignFloatingPanel = React.forwardRef<
         clampValue={clampDesignWorkspaceStyleWidth}
         onCommit={persistWidth}
         onLivePaint={paintLiveWidth}
-        ariaLabel="Resize Style panel"
+        ariaLabel="Resize properties panel"
         controlsId={panelId}
       />
       <div

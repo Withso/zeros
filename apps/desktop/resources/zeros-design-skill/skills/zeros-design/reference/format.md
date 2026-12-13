@@ -102,7 +102,7 @@ A page's optional `items` list holds canvas annotations people place with the Se
 
 ### Components with options
 
-A frame becomes a component when its file declares options and its record in `meta/canvas.json` registers a name. People adjust options in the Style panel; you create and change them. There is no JavaScript: Zeros evaluates the template below itself, and nothing else runs.
+A frame becomes a component when its file declares options and its record in `meta/canvas.json` registers a name. People adjust options in the properties panel; you create and change them. There is no JavaScript: Zeros evaluates the template below itself, and nothing else runs.
 
 Register the frame with a `component` field on its record. The name is the tag other frames use:
 

@@ -635,7 +635,7 @@ async function exercisePages({ page, check }) {
     "Files Design files section includes meta, page folders, rules and shared tokens",
     true,
   );
-  await page.getByRole("tab", { name: "Design", exact: true }).click();
+  await page.locator('[data-workbench-tab][aria-label="Design"]').click();
   await expect(picker()).toHaveAccessibleName("Page: Landing screens");
   await picker().click();
   await page

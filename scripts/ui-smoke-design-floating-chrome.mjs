@@ -35,7 +35,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     });
     const fold = layers.locator("[data-design-layers-fold]");
     const split = page.getByRole("separator", { name: "Resize Layers panel" });
-    const seam = page.getByRole("separator", { name: "Resize Style panel" });
+    const seam = page.getByRole("separator", { name: "Resize properties panel" });
     const world = page.locator("[data-design-canvas-world]");
     const transform = () =>
       world.evaluate((element) => getComputedStyle(element).transform);

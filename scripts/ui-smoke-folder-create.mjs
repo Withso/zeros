@@ -389,7 +389,7 @@ export async function runFolderDesignSetupSmoke({ page, check }) {
   const folderRow = page.locator('[data-workspace-id="local:to-do-app"]');
   await expect(folderRow).toHaveCount(1);
   const chats = await page.locator("[data-folder-state]").textContent();
-  await page.getByRole("tab", { name: "Design", exact: true }).click();
+  await page.locator('[data-workbench-tab][aria-label="Design"]').click();
   const empty = page.locator("[data-design-tab-empty]");
   await expect(empty.locator("svg.lucide-folder-git-2")).toBeVisible();
   await expect(empty.getByText("Design needs Git", { exact: true })).toBeVisible();

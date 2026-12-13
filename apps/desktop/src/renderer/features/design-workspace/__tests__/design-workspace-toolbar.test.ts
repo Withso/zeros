@@ -79,7 +79,7 @@ describe("design workspace inspector toolbar", () => {
     expect(inspector).toBeDefined();
     expect(inspector).toContain('data-design-style-panel-header=""');
     expect(inspector).toContain('<TabsList aria-label="Inspector"');
-    expect(inspector).toContain('<TabsTrigger value="style">Style</TabsTrigger>');
+    expect(inspector).toContain('<TabsTrigger value="style">Design</TabsTrigger>');
     expect(inspector).toContain('<TabsTrigger value="css"');
     expect(inspector).not.toContain("DesignZoomMenu");
     expect(directoryPillSource).toContain("<DesignZoomMenu");
@@ -112,7 +112,7 @@ describe("design workspace inspector toolbar", () => {
     expect(inspector).not.toContain("data-design-style-panel-footer");
     expect(inspector).toContain("<DesignComputedCssEditor");
     expect(inspector).toContain("<Tabs value={activeTab} onValueChange=");
-    expect(inspector).toContain('<TabsTrigger value="style">Style</TabsTrigger>');
+    expect(inspector).toContain('<TabsTrigger value="style">Design</TabsTrigger>');
     expect(inspector).toContain('<TabsTrigger value="css"');
     expect(inspector).toContain('<InertTabsContent value="css"');
     expect(inspector).not.toContain("cssMode");
@@ -155,7 +155,7 @@ describe("design workspace inspector toolbar", () => {
     // One panel, one width: the Style width preference sizes Layers and the
     // inspector together; the drawer at the foot resizes from its top edge.
     expect(floatingPanelSource).toContain('edge="left"');
-    expect(floatingPanelSource).toContain('ariaLabel="Resize Style panel"');
+    expect(floatingPanelSource).toContain('ariaLabel="Resize properties panel"');
     expect(floatingPanelSource).toContain("DESIGN_WORKSPACE_STYLE_WIDTH_DEFAULT");
     expect(floatingPanelSource).toContain('edge="top"');
     expect(floatingPanelSource).toContain('ariaLabel="Resize Layers panel"');

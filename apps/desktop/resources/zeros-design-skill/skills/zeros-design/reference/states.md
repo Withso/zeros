@@ -4,7 +4,7 @@ Reviewers usually want every state of a surface side by side: default, hover, se
 
 A state is an attribute or a state class on the same markup, never a second version of it: `is-hover`, `is-disabled`, `aria-pressed="true"`, `aria-expanded="true"`, `data-state="open"`, styled by the directory's CSS or the component's main.
 
-A component's interaction states are its **state variants**: `<zd-variant name="hover" zd-state="hover"></zd-variant>` (also `active` for Pressed, `focus-visible` for Focus, `disabled`) with the main's own `:hover` rules (`reference/format.md`, Components). People add them with Add variant and edit them in the Style panel while the state shows; the edit writes a rule such as `:is([data-oid="root"], [data-zd-part="root"]):hover :is([data-oid="send"], [data-zd-part="send"]) { opacity: 0.8 !important; }`. Keep those rules when you edit the main.
+A component's interaction states are its **state variants**: `<zd-variant name="hover" zd-state="hover"></zd-variant>` (also `active` for Pressed, `focus-visible` for Focus, `disabled`) with the main's own `:hover` rules (`reference/format.md`, Components). People add them with Add variant and edit them in the properties panel while the state shows; the edit writes a rule such as `:is([data-oid="root"], [data-zd-part="root"]):hover :is([data-oid="send"], [data-zd-part="send"]) { opacity: 0.8 !important; }`. Keep those rules when you edit the main.
 
 ## One frame per state
 

@@ -650,7 +650,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   await page.setViewportSize({ width: 1440, height: 900 });
 
   const styleSplitter = page.getByRole("separator", {
-    name: "Resize Style panel",
+    name: "Resize properties panel",
   });
   const stylePanelBeforeKeyboard = await page
     .locator("[data-design-inspector]")
@@ -1148,7 +1148,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
   check(
     "the Design toolbar has one icon-free zoom menu and Style has no property search",
-    (await stylePanelHeader.getByText("Style", { exact: true }).count()) ===
+    (await stylePanelHeader.getByText("Design", { exact: true }).count()) ===
       1 &&
       (await styleZoomButton.locator("svg").count()) === 0 &&
       (await page.getByLabel("Find a style property").count()) === 0,
@@ -1239,7 +1239,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const inspectorScrollViewport = inspector
     .locator("[data-radix-scroll-area-viewport]")
     .first();
-  const cssModeButton = stylePanelHeader.getByRole("tab", { name: "CSS", exact: true });
+  const cssModeButton = stylePanelHeader.getByRole("tab", { name: "Code", exact: true });
   const styleHeaderTopBeforeScroll = (await stylePanelHeader.boundingBox())?.y;
   await inspectorScrollViewport.evaluate((element) => {
     element.scrollTop = 320;
@@ -1267,7 +1267,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     "the Style | CSS toggle lives in the header and the panel has no footer",
     initialCssPressed === "false" &&
       (await stylePanelHeader
-        .getByRole("tab", { name: "Style", exact: true })
+        .getByRole("tab", { name: "Design", exact: true })
         .getAttribute("aria-selected")) === "true" &&
       (await inspector.locator("[data-design-style-panel-footer]").count()) ===
         0,
@@ -1372,9 +1372,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     );
   }, "design-css-autosave-restore");
   check("removing a CSS line also persists automatically", cssEditRestored);
-  await stylePanelHeader.getByRole("tab", { name: "Style", exact: true }).click();
+  await stylePanelHeader.getByRole("tab", { name: "Design", exact: true }).click();
   check(
-    "the Style tab returns to the visual Style controls without a save or add action",
+    "the Design tab returns to the visual controls without a save or add action",
     (await page.locator("[data-design-style-editor]").isVisible()) &&
       (await computedCssEditor.count()) === 0 &&
       (await cssModeButton.getAttribute("aria-selected")) === "false",

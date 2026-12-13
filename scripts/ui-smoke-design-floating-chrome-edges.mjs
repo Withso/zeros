@@ -81,7 +81,7 @@ export async function runDesignFloatingChromeEdgesSmoke({
     );
 
     // Neighbouring chrome follows a held width seam, not only its release.
-    const seam = page.getByRole("separator", { name: "Resize Style panel" });
+    const seam = page.getByRole("separator", { name: "Resize properties panel" });
     const seamBox = await seam.boundingBox();
     await page.mouse.move(seamBox.x + seamBox.width / 2, seamBox.y + 200);
     await page.mouse.down();
@@ -175,7 +175,7 @@ export async function runDesignFloatingChromeEdgesSmoke({
         Number(await split.getAttribute("aria-valuenow")) === rendered - 8,
     );
     const narrowSeam = page.getByRole("separator", {
-      name: "Resize Style panel",
+      name: "Resize properties panel",
     });
     await narrowSeam.focus();
     const panelWidth = Math.round(

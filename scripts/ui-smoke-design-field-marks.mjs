@@ -61,9 +61,9 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   await card.waitFor();
   const computedCard = (await card.textContent()) ?? "";
   check(
-    "a press on a computed field opens its card at once, saying why, with Edit in CSS only",
+    "a press on a computed field opens its card at once, saying why, with Edit in Code only",
     computedCard.includes("Uses calc().") &&
-      (await card.locator("[data-design-card-action]").evaluateAll((actions) => actions.map((action) => action.textContent?.trim()).join(","))) === "Edit in CSS",
+      (await card.locator("[data-design-card-action]").evaluateAll((actions) => actions.map((action) => action.textContent?.trim()).join(","))) === "Edit in Code",
     computedCard,
   );
   await page.keyboard.press("Escape");
@@ -79,9 +79,9 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   await page.keyboard.press("Enter");
   await card.waitFor();
   await card.locator('[data-design-card-action="css"]').click();
-  await expect(page.getByRole("tab", { name: "CSS", exact: true })).toHaveAttribute("aria-selected", "true");
-  check("Edit in CSS shows the CSS tab", (await card.count()) === 0);
-  await page.getByRole("tab", { name: "Style", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Code", exact: true })).toHaveAttribute("aria-selected", "true");
+  check("Edit in Code shows the Code tab", (await card.count()) === 0);
+  await page.locator("[data-design-inspector]").getByRole("tab", { name: "Design", exact: true }).click();
 
   // Forced: a lock, Forced by the rule, and the agent.
   await layer("home-legacy").click();

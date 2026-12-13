@@ -108,7 +108,7 @@ export function designForcedValueBrief(input: {
   return {
     label: `Change ${inline(input.label)} on ${inline(input.layer)}`,
     text: [
-      `In the frame ${quoted(input.frame)} in the Design directory ${quoted(input.directory)}, the layer ${quoted(input.layer)} (data-oid ${quoted(input.nodeId)}) shows ${quoted(input.property)}: ${quoted(input.value)}, forced by ${where} with !important, so the Style panel cannot edit it.`,
+      `In the frame ${quoted(input.frame)} in the Design directory ${quoted(input.directory)}, the layer ${quoted(input.layer)} (data-oid ${quoted(input.nodeId)}) shows ${quoted(input.property)}: ${quoted(input.value)}, forced by ${where} with !important, so the properties panel cannot edit it.`,
       "Remove the !important, or move the value so this layer's own value can be edited, without changing how other layers look. Tell me what you changed.",
       CODE_RULE,
     ].join("\n"),
@@ -191,7 +191,7 @@ export function designComputedValueBrief(input: {
   return {
     label: `Change ${inline(input.label)} on ${inline(input.layer)}`,
     text: [
-      `In the frame ${quoted(input.frame)} in the Design directory ${quoted(input.directory)}, the layer ${quoted(input.layer)} (data-oid ${quoted(input.nodeId)}) shows ${quoted(input.property)}: ${quoted(input.value)}, written with a CSS function, so the Style panel cannot edit it. Ask me what to change first.`,
+      `In the frame ${quoted(input.frame)} in the Design directory ${quoted(input.directory)}, the layer ${quoted(input.layer)} (data-oid ${quoted(input.nodeId)}) shows ${quoted(input.property)}: ${quoted(input.value)}, written with a CSS function, so the properties panel cannot edit it. Ask me what to change first.`,
       "Change it in the source without changing how other layers look, and tell me what you changed. Do not stage or commit.",
       CODE_RULE,
     ].join("\n"),
@@ -219,7 +219,7 @@ export function designControlBoundValueBrief(input: {
   return {
     label: `Change ${inline(input.label)} on ${inline(input.title)}`,
     text: [
-      `In the main component ${quoted(input.title)} (${quoted(input.file)} in the Design directory ${quoted(input.directory)}), ${controls} set ${quoted(input.property)} on the layer ${quoted(input.layer)} (data-oid ${quoted(input.nodeId)}), so the Style panel does not edit it. Ask me what to change first.`,
+      `In the main component ${quoted(input.title)} (${quoted(input.file)} in the Design directory ${quoted(input.directory)}), ${controls} set ${quoted(input.property)} on the layer ${quoted(input.layer)} (data-oid ${quoted(input.nodeId)}), so the properties panel does not edit it. Ask me what to change first.`,
       'Change the control or how the main reads it, following "Change a component\'s options" in the Zeros Design skill. Do not stage or commit.',
       CODE_RULE,
     ].join("\n"),

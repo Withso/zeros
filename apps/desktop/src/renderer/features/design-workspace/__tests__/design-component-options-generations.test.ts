@@ -403,13 +403,13 @@ describe("the Options section across new generations of the same target", () => 
 
   it("gives a main Controls and Style, a layer inside it Style alone, and a plain layer Style and CSS", async () => {
     await show({ file: "components/chip.html", sourceVersion: V1, component: CHIP, componentIdentity: { kind: "main", name: "chip" } });
-    expect(tabs()).toEqual(["Controls", "Style"]);
+    expect(tabs()).toEqual(["Controls", "Design"]);
     await show({ file: "components/chip.html", nodeId: "label-1", sourceVersion: V1, component: CHIP, componentIdentity: { kind: "main", name: "chip" } });
     expect(tabs()).toEqual([]);
     expect(editor()).toBe("all");
     expect(container.querySelector("[data-design-style-panel-css-mode]")).toBeNull();
     await show({ file: "home/page.html", nodeId: "card", sourceVersion: V1, instances: instances(CHIP) });
-    expect(tabs()).toEqual(["Style", "CSS"]);
+    expect(tabs()).toEqual(["Design", "Code"]);
     expect(editor()).toBe("all");
     expect(container.querySelector("[data-design-component-options]")).toBeNull();
   });

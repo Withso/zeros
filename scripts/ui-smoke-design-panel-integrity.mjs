@@ -22,7 +22,7 @@ async function withPanel(page, workbench, run) {
       waitUntil: "networkidle",
     });
     if (workbench)
-      await page.getByRole("tab", { name: "Design", exact: true }).click();
+      await page.locator('[data-workbench-tab][aria-label="Design"]').click();
     await page.locator("[data-design-floating-panel]:visible").waitFor();
     await openLayersDrawer(page);
     await run();
@@ -58,7 +58,7 @@ export async function runDesignPanelResizeCancellationSmoke({ page, check }) {
   await withPanel(page, false, async () => {
     for (const [label, selector, axis, key, delta] of [
       [
-        "Resize Style panel",
+        "Resize properties panel",
         "[data-design-floating-panel]",
         "width",
         panelWidthKey,
@@ -141,7 +141,7 @@ export async function runDesignPanelResizePointerOwnershipSmoke({
     const baseline = await size();
     const { handle, start } = await startResize(
       page,
-      "Resize Style panel",
+      "Resize properties panel",
       -80,
     );
     await expect.poll(size).toBeGreaterThan(baseline);
@@ -163,7 +163,7 @@ export async function runDesignPanelResizePointerOwnershipSmoke({
       true,
     );
 
-    const committed = await startResize(page, "Resize Style panel", -80);
+    const committed = await startResize(page, "Resize properties panel", -80);
     await expect.poll(size).toBeGreaterThan(baseline);
     const held = await size();
     await page.mouse.up();
@@ -188,7 +188,7 @@ export async function runDesignPanelResizeRetentionSmoke({ page, check }) {
     );
     const panel = canvas.locator("[data-design-floating-panel]");
     const baseline = Math.round((await panel.boundingBox()).width);
-    await startResize(page, "Resize Style panel", -80);
+    await startResize(page, "Resize properties panel", -80);
     await expect
       .poll(async () => Math.round((await panel.boundingBox()).width))
       .toBeGreaterThan(baseline);
@@ -204,7 +204,7 @@ export async function runDesignPanelResizeRetentionSmoke({ page, check }) {
     expect(
       await page.evaluate((key) => localStorage.getItem(key), panelWidthKey),
     ).toBeNull();
-    await page.getByRole("tab", { name: "Design", exact: true }).click();
+    await page.locator('[data-workbench-tab][aria-label="Design"]').click();
     await expect
       .poll(async () => Math.round((await panel.boundingBox()).width))
       .toBe(baseline);
@@ -242,14 +242,14 @@ export async function runDesignPanelSharedWidthSmoke({ page, check }) {
     if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
     await activate("");
     await owner("")
-      .getByRole("separator", { name: "Resize Style panel" })
+      .getByRole("separator", { name: "Resize properties panel" })
       .press("Shift+ArrowLeft");
     const committed = await width("");
     expect(committed).toBeGreaterThan(280);
     await activate("_second");
     await expect.poll(() => width("_second")).toBe(committed);
     await owner("_second")
-      .getByRole("separator", { name: "Resize Style panel" })
+      .getByRole("separator", { name: "Resize properties panel" })
       .press("ArrowRight");
     await activate("");
     await expect.poll(() => width("")).toBe(committed - 8);

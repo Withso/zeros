@@ -693,7 +693,7 @@ export async function runDesignMotionRetainedSizeSmoke({ page, check }) {
       { waitUntil: "networkidle" },
     );
     await openLayersDrawer(page);
-    const designTab = page.getByRole("tab", { name: "Design", exact: true });
+    const designTab = page.locator('[data-workbench-tab][aria-label="Design"]');
     await designTab.click();
     const canvas = page.locator(
       '[data-design-retained-workspace="ws_design_harness"]',

@@ -1419,7 +1419,7 @@ describe("an inspector field scrub", () => {
     expect(xField.value).toBe("0");
 
     const styleTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-      .find((tab) => tab.textContent?.trim() === "Style")!;
+      .find((tab) => tab.textContent?.trim() === "Design")!;
     await act(async () => {
       styleTab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
     });
