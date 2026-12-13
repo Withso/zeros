@@ -462,7 +462,7 @@ export class Agents {
           const joined = !this.acting || await this.leaseSteer(route, entry, assigned);
           if (route.closed || stopping !== route.stopping) outcome = "interrupted";
           else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveMode() || route.interactions?.blocking) outcome = "queued";
-          else outcome = await route.driver!.steer(content);
+          else outcome = await route.driver!.steer(this.withSender(entry, content));
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
         if (outcome === "delivered") await this.update(route, { sessionId: route.id,
@@ -1299,6 +1299,12 @@ export class Agents {
     return personal;
   }
 
+  /** Activated: names a shared workspace's sender to the agent. Recorded and mirrored messages stay as sent. */
+  private withSender<T extends { type: string }>(entry: Pick<InboxEntry, "senderName">, content: T[]): Array<T | { type: "text"; text: string }> {
+    const name = entry.senderName?.replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
+    return this.acting && name ? [{ type: "text", text: `Message from ${name}:` }, ...content] : content;
+  }
+
   /** Wire "Personal env files in shared mode": one line, for the driver only, naming where the repository's expected env files are. */
   private withEnvNotice<T extends { type: string }>(route: Runtime, content: T[]): Array<T | { type: "text"; text: string }> {
     const files = route.context?.env ? route.context.lease.environment?.files ?? [] : [];
@@ -1512,7 +1518,7 @@ export class Agents {
                       route.driver !== reusedDriver || route.modeRevision !== modeRevision || !this.canReuseTurnContext(route, admittedEntry)))
                     return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
                   route.nativeRunning = true; route.activePermissionMode = route.permissionMode ?? "bypass";
-                  const completion = route.driver!.prompt(this.withEnvNotice(route, content)); void completion.catch(() => {});
+                  const completion = route.driver!.prompt(this.withEnvNotice(route, this.withSender(admittedEntry, content))); void completion.catch(() => {});
                   // Release mode admission immediately; a live turn still accepts mode controls.
                   return { completion };
                 });

@@ -395,6 +395,36 @@ it("keeps today's path without actingUser: the config's login, no lease, no begi
 
 const steer = (sender: string) => { const item = delivery(sender, "chat", "2"); item.payload.mode = "steer"; return item; };
 
+it("tells the agent who sent an activated message and steer, in a line the chat never records", async () => {
+  const f = await setup();
+  const first = { ...delivery(ALEX), senderName: "Alex\nRivera " }; f.relay.deliver(first);
+  await until(() => f.drivers[0]?.prompts.length ?? 0).toBe(1);
+  expect(f.drivers[0]!.prompts[0]).toEqual([{ type: "text", text: "Message from Alex Rivera:" }, { type: "text", text: "ok" }]);
+  const parent = f.relay.calls.find(call => call.op === "turn-lease")!.body;
+  const second = { ...steer(ALEX), senderName: "Alex Rivera" };
+  f.relay.beginReply = body => body.userMessageId === second.receipt.userMessageId ? { dispatch: true, state: "dispatching",
+    actingUser: { userId: ALEX, generation: parent.generation, userMessageId: first.receipt.userMessageId },
+    contextId: parent.contextId, mode: "steer", parentContextId: parent.contextId } : undefined;
+  f.relay.deliver(second);
+  await until(() => f.drivers[0]!.steers.length).toBe(1);
+  expect(f.drivers[0]!.steers[0]).toEqual([{ type: "text", text: "Message from Alex Rivera:" }, { type: "text", text: "ok" }]);
+  expect(JSON.stringify(f.relay.frames)).not.toContain("Message from");
+  f.drivers[0]!.complete();
+
+  // Without a name, or outside an activated workspace, the agent receives the message alone.
+  const unnamed = await setup();
+  unnamed.relay.deliver(delivery(SAM));
+  await until(() => unnamed.drivers[0]?.prompts.length ?? 0).toBe(1);
+  expect(unnamed.drivers[0]!.prompts[0]).toEqual([{ type: "text", text: "ok" }]);
+  unnamed.drivers[0]!.complete();
+  const legacy = await setup({ activated: false });
+  legacy.relay.beginReply = () => ({ dispatch: true, state: "dispatching" });
+  legacy.relay.deliver({ ...delivery(ALEX), senderName: "Alex Rivera" });
+  await until(() => legacy.drivers[0]?.prompts.length ?? 0).toBe(1);
+  expect(legacy.drivers[0]!.prompts[0]).toEqual([{ type: "text", text: "ok" }]);
+  legacy.drivers[0]!.complete();
+});
+
 it("joins a same-person steer to the running turn's context: its own receipt is leased, the driver keeps running", async () => {
   const f = await setup();
   const first = delivery(ALEX); f.relay.deliver(first);
