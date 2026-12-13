@@ -1,6 +1,12 @@
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { remoteHostStateBlocksExecution, type RemoteHostConnectionState } from "./connection-state";
-import type { RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession } from "./controller";
+import { randomUUID } from "node:crypto";
+import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
+import type {
+  PairCodeView, PairOutcome, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
+} from "./controller";
+import type { SshHostPin } from "./ssh-carrier";
+import { readSshIdentity, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
 
 /**
  * The Electron-main side of remote workspaces: the only place a window
@@ -26,8 +32,37 @@ export interface RemoteHostView {
   grant: { repositories: Record<string, string[]>; expiresAt?: number };
 }
 
+/** What the owner is asked to compare: the code typed on the host and both Zeros device keys, as the host's review shows them. */
+export interface RemotePairingCode {
+  code: string;
+  hostId: string;
+  hostKeyFingerprint: string;
+  controllerKeyFingerprint: string;
+  expiresAt: number;
+  instruction: string;
+}
+
+/** Where one Add a Mac pairing stands, as main tells the window that started it. */
+export type RemotePairingProgress =
+  | { step: "connecting" }
+  /** The owner compares the code and keys, then goes on or cancels. */
+  | { step: "confirm-code"; code: RemotePairingCode }
+  /** Confirmed: the host owner types the code on the host and chooses what to allow. */
+  | { step: "waiting"; code: RemotePairingCode }
+  | { step: "approved"; host: RemoteHostView }
+  /** `pending` names a pairing whose verdict was lost: it can be recovered or abandoned. */
+  | { step: "failed"; reason: string; state?: RemoteHostConnectionState; pending?: string };
+
+/** What a paired host needs to start an Add a Mac pairing: the SSH endpoint, the owner's SSH identity and the SSH key they confirmed. */
+export interface RemotePairRequest {
+  ssh: { user: string; host: string; port: number; identityFile: string };
+  sshPin: SshHostPin;
+  controllerName: string;
+}
+
 export type RemoteHostsEvent =
   | { kind: "hosts"; enabled: boolean; hosts: RemoteHostView[] }
+  | { kind: "pairing"; pairingId: string; progress: RemotePairingProgress }
   | { kind: "event"; hostId: string; event: RemoteHostEventView }
   | { kind: "sync"; hostId: string; mode: "replayed" | "resynced"; requests: readonly RemoteHostPrompt[] };
 
@@ -98,7 +133,31 @@ export interface RemoteHostsServiceDeps {
   /** Main → the owner's window document only. */
   emit: (owner: RemoteHostsOwner, event: RemoteHostsEvent) => void;
   now?: () => number;
+  /** Fetches a host's SSH keys for the owner to confirm; absent where no controller can be built. */
+  scanSshHost?: SshHostScanner;
+  /** Reads the public half of the owner's SSH identity; the default reads the `.pub` file. */
+  readSshIdentity?: (file: string) => SshIdentityResult;
 }
+
+/** One Add a Mac pairing in progress: bound to the document that started it and the generation it started under. */
+interface PairingRun {
+  contents: number;
+  document: number;
+  generation: number;
+  stop: AbortController;
+  progress: RemotePairingProgress;
+  /** Set while the owner is asked to compare the code: the window's answer resolves it. */
+  answer: ((go: boolean) => void) | null;
+}
+
+const codeOf = (view: PairCodeView): RemotePairingCode => ({
+  code: view.code,
+  hostId: view.hostId,
+  hostKeyFingerprint: deviceKeyFingerprint(view.hostKey),
+  controllerKeyFingerprint: deviceKeyFingerprint(view.controllerKey),
+  expiresAt: view.expiresAt,
+  instruction: view.instruction,
+});
 
 const refuse = (reason: string): RemoteCallResult => ({ ok: false, reason });
 
@@ -133,6 +192,8 @@ export class RemoteHostsService {
   private suspensions = 0;
   /** Each host's Connect in progress, with the generation and suspension count it started under. */
   private readonly connecting = new Map<string, { generation: number; suspensions: number; done: Promise<void> }>();
+  /** Add a Mac pairings in progress under the current generation, by the id main gave each. */
+  private readonly pairings = new Map<string, PairingRun>();
 
   constructor(private readonly deps: RemoteHostsServiceDeps) {}
 
@@ -313,6 +374,13 @@ export class RemoteHostsService {
     const controller = this.controller;
     this.controller = null;
     this.sessions.clear();
+    // A pairing waiting on the owner's answer is answered no; shutdown below stops every pairing at whatever step it is.
+    const pairings = [...this.pairings.values()];
+    this.pairings.clear();
+    for (const run of pairings) {
+      run.answer?.(false);
+      run.stop.abort();
+    }
     controller?.shutdown();
     // Only a document that still exists is told; a reloaded or closed one gets nothing.
     if (owner && tell) this.deps.emit(owner, { kind: "hosts", enabled: false, hosts: [] });
@@ -549,5 +617,180 @@ export class RemoteHostsService {
 
   async pending(caller: RemoteHostsCaller, hostId: string): Promise<RemoteCallResult> {
     return this.on(caller, hostId, undefined, "read", session => session.pending());
+  }
+
+  // ── Add a Mac ──────────────────────────────────────────
+
+  /** The pairing `pairingId` if the caller is the owner's document that started it under the current generation. */
+  private pairingOf(caller: RemoteHostsCaller, pairingId: string): PairingRun | null {
+    const run = this.pairings.get(pairingId);
+    if (!run || run.generation !== this.generation || run.contents !== caller.contents || run.document !== caller.document) return null;
+    return run;
+  }
+
+  private progress(pairingId: string, run: PairingRun, progress: RemotePairingProgress): void {
+    if (this.pairings.get(pairingId) !== run || run.generation !== this.generation) return;
+    run.progress = progress;
+    this.emitFrom(run.generation, { kind: "pairing", pairingId, progress });
+  }
+
+  /**
+   * The public half of the owner's dedicated controller SSH identity, for
+   * the `authorized_keys` line the host owner adds. Never the private key.
+   */
+  sshIdentity(caller: RemoteHostsCaller, identityFile: string): RemoteCallResult {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    if (!this.current()) return refuse("not-available");
+    const read = (this.deps.readSshIdentity ?? readSshIdentity)(identityFile);
+    return read.ok ? { ok: true, result: read.identity } : refuse(read.reason);
+  }
+
+  /**
+   * The host's SSH keys, fetched for the owner to compare with what the host
+   * shows. Nothing is pinned here: only the key the owner confirms and passes
+   * to {@link startPairing} becomes the pairing's pin.
+   */
+  async scanSshHost(caller: RemoteHostsCaller, target: { host: string; port: number }): Promise<RemoteCallResult> {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    if (!this.current() || !this.deps.scanSshHost) return refuse("not-available");
+    const generation = this.generation;
+    let scanned: SshScanResult;
+    try {
+      scanned = await this.deps.scanSshHost(target);
+    } catch {
+      scanned = { ok: false, reason: "scan-failed" };
+    }
+    if (this.generation !== generation || !this.owns(caller)) return refuse("feature-off");
+    return scanned.ok ? { ok: true, result: { keys: scanned.keys } } : refuse(scanned.reason);
+  }
+
+  /**
+   * Starts an Add a Mac pairing for the owner's document and returns its id
+   * at once; its steps reach that document as `pairing` events. It ends when
+   * the host decides, the owner cancels, or the admission ends (gate-off,
+   * account or session change, reload, closed window), which stops it at
+   * whatever step it is.
+   */
+  startPairing(caller: RemoteHostsCaller, request: RemotePairRequest): RemoteCallResult & { pairingId?: string } {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const controller = this.current();
+    if (!controller) return refuse("not-available");
+    const pairingId = randomUUID();
+    const run: PairingRun = {
+      contents: caller.contents, document: caller.document, generation: this.generation,
+      stop: new AbortController(), progress: { step: "connecting" }, answer: null,
+    };
+    this.pairings.set(pairingId, run);
+    void controller.pair({
+      ssh: { ...request.ssh },
+      sshPin: { ...request.sshPin },
+      controllerName: request.controllerName,
+      signal: run.stop.signal,
+      confirmCode: view => new Promise<boolean>(resolve => {
+        if (run.stop.signal.aborted) return resolve(false);
+        run.answer = go => {
+          run.answer = null;
+          resolve(go);
+        };
+        this.progress(pairingId, run, { step: "confirm-code", code: codeOf(view) });
+      }),
+      onWaiting: view => this.progress(pairingId, run, { step: "waiting", code: codeOf(view) }),
+    }).catch((): PairOutcome => ({ ok: false, reason: "failed" })).then(outcome => this.pairingEnded(pairingId, run, outcome));
+    return { ok: true, pairingId };
+  }
+
+  private pairingEnded(pairingId: string, run: PairingRun, outcome: PairOutcome): void {
+    if (this.pairings.get(pairingId) !== run || run.generation !== this.generation) return;
+    if (outcome.ok) {
+      const view = this.views().find(host => host.hostId === outcome.host.hostId);
+      this.progress(pairingId, run, view ? { step: "approved", host: view } : { step: "failed", reason: "not-paired" });
+      this.publish();
+    } else {
+      this.progress(pairingId, run, {
+        step: "failed", reason: outcome.reason,
+        ...(outcome.reading ? { state: outcome.reading.state } : {}),
+        ...(outcome.pending === undefined ? {} : { pending: outcome.pending }),
+      });
+    }
+    this.pairings.delete(pairingId);
+  }
+
+  /**
+   * The owner's answer to the code: go on (the confirmation is signed and
+   * sent) or cancel. Only the document that started the pairing may answer,
+   * and not while the account's authorization is being read again.
+   */
+  answerPairing(caller: RemoteHostsCaller, pairingId: string, go: boolean): RemoteCallResult {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const run = this.pairingOf(caller, pairingId);
+    if (!run) return refuse("not-found");
+    if (!run.answer) return refuse("not-asked");
+    run.answer(go);
+    return { ok: true };
+  }
+
+  /** Cancels a pairing at any step; the host is told whenever it can be. A pairing whose verdict may still come stays pending. */
+  cancelPairing(caller: RemoteHostsCaller, pairingId: string): RemoteCallResult {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const run = this.pairingOf(caller, pairingId);
+    if (!run) return refuse("not-found");
+    run.answer?.(false);
+    run.stop.abort();
+    return { ok: true };
+  }
+
+  /** This document's pairings in progress, with their last step, and the pairings whose verdict was lost. */
+  pairingState(caller: RemoteHostsCaller): RemoteCallResult {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const controller = this.current();
+    if (!controller) return refuse("not-available");
+    const active = [...this.pairings].filter(([, run]) => run.contents === caller.contents && run.document === caller.document)
+      .map(([pairingId, run]) => ({ pairingId, progress: run.progress }));
+    return { ok: true, result: { active, pending: controller.pendingPairings() } };
+  }
+
+  /** Completes a pairing whose verdict was lost, with the controller id the host owner reads on the host. */
+  async recoverPairing(caller: RemoteHostsCaller, alias: string, controllerId: string): Promise<RemoteCallResult> {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const controller = this.current();
+    if (!controller) return refuse("not-available");
+    const generation = this.generation;
+    const outcome = await controller.recoverPairing(alias, controllerId);
+    if (this.generation !== generation || !this.owns(caller)) return refuse("feature-off");
+    if (!outcome.ok) {
+      return { ok: false, reason: outcome.reason, ...(outcome.pending === undefined ? {} : { result: { pending: outcome.pending } }) };
+    }
+    this.publish();
+    return { ok: true, result: { host: this.views().find(host => host.hostId === outcome.host.hostId) ?? null } };
+  }
+
+  /** Ends a pairing that will not be recovered: its record, pin and key. */
+  abandonPairing(caller: RemoteHostsCaller, alias: string): RemoteCallResult {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const controller = this.current();
+    if (!controller) return refuse("not-available");
+    return controller.abandonPairing(alias) ? { ok: true } : refuse("not-pending");
+  }
+
+  /** Forgets a paired host: its record, SSH pin and device key. The window hears the new host list. */
+  forget(caller: RemoteHostsCaller, hostId: string): RemoteCallResult {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const controller = this.current();
+    if (!controller) return refuse("not-available");
+    if (!controller.paired().some(host => host.hostId === hostId)) return refuse("not-paired");
+    this.sessions.get(hostId)?.close();
+    this.sessions.delete(hostId);
+    controller.forget(hostId);
+    this.publish();
+    return { ok: true };
   }
 }
