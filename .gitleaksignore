@@ -34,3 +34,9 @@ c03ae82370c0825bc7f383a4669f34d4f9544f37:apps/desktop/src/renderer/platform/brid
 ce27f685b48dfcc6f3c78cc020cd9434a43a732b:scripts/__tests__/dev-acceptance.test.ts:generic-api-key:190
 # Fake MCP credential id (a random UUID) in the TOML import test; the next commit marks the line gitleaks:allow.
 7b91538618e7e2ef07414dd29f8a0f656c8bc40a:apps/desktop/src/engine/settings/__tests__/mcp-import.test.ts:generic-api-key:18
+# Synthetic SSH host public keys (pins) in remote host carrier test fixtures; public keys, not credentials. Later commits use generated keys.
+62b1ea9604b095f2acc030c96b2da25f6d4eb564:apps/desktop/electron/remote-hosts/__tests__/ssh-carrier.test.ts:generic-api-key:24
+019e9a501b03b48c3d38fa9079bd4259e10bd319:apps/desktop/electron/remote-hosts/__tests__/ssh-carrier-journey.test.ts:generic-api-key:35
+019e9a501b03b48c3d38fa9079bd4259e10bd319:apps/desktop/electron/remote-hosts/__tests__/ssh-carrier-loopback.test.ts:generic-api-key:43
+c03833c37811bc49f133a2ecef5fdd223f28ecf2:apps/desktop/electron/remote-hosts/__tests__/ssh-carrier-journey.test.ts:generic-api-key:35
+c03833c37811bc49f133a2ecef5fdd223f28ecf2:apps/desktop/electron/remote-hosts/__tests__/ssh-carrier-loopback.test.ts:generic-api-key:64
