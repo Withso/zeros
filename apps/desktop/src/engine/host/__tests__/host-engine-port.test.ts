@@ -477,6 +477,17 @@ describe("a create is proven by its own operation", () => {
     expect(await port.workspaceCreation(reservation)).toBe("unverified");
   });
 
+  it("leaves a create unresolved when its checkout was moved into another managed folder and replaced by a link", async () => {
+    const w = world();
+    const { port, reservation, wsPath } = await created(w);
+    const managedElsewhere = path.join(path.dirname(wsPath), "elsewhere-checkout");
+    fs.renameSync(wsPath, managedElsewhere);
+    fs.symlinkSync(managedElsewhere, wsPath);
+    expect(await port.workspaceCreation(reservation)).toBe("unverified");
+    expect(fs.lstatSync(wsPath).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(managedElsewhere, ".git"))).toBe(true);
+  });
+
   it("never proves a create whose operation marker is missing or another's", async () => {
     const w = world();
     const { port, reservation } = await created(w);

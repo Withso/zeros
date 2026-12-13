@@ -1,3 +1,4 @@
+import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { getChat, listChatsForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
@@ -110,6 +111,12 @@ export class RealHostEnginePort implements HostEnginePort {
       return false;
     if (!path.isAbsolute(ws.path) || path.dirname(ws.path) === ws.path) return false;
     assertHostWorkspacePath(ws.path);
+    // The checkout itself, not only its parents, must be a real folder at its
+    // recorded path: a link there could resolve into another managed checkout
+    // that Git would still accept as this workspace's worktree.
+    const checkout = lstatSync(ws.path, { throwIfNoEntry: false });
+    if (!checkout || checkout.isSymbolicLink() || !checkout.isDirectory()) return false;
+    if (realpathSync(ws.path) !== path.resolve(ws.path)) return false;
     return workspaceOwnsManagedCheckout(ws.id);
   }
 
