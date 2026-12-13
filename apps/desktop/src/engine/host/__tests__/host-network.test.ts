@@ -51,9 +51,15 @@ function procSocketsOf(rootPid: number): { inet: string[]; unixListening: string
   }
   const inet: string[] = [];
   for (const table of ["tcp", "tcp6", "udp", "udp6", "raw", "raw6"]) {
-    // A kernel without IPv6 has no tcp6 or udp6 table.
-    if (!fs.existsSync(`/proc/net/${table}`)) continue;
-    const lines = fs.readFileSync(`/proc/net/${table}`, "utf8").trim().split("\n").slice(1);
+    let text: string;
+    try {
+      text = fs.readFileSync(`/proc/net/${table}`, "utf8");
+    } catch (error) {
+      // A kernel without IPv6 has no tcp6 or udp6 table.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    const lines = text.trim().split("\n").slice(1);
     for (const line of lines) {
       const columns = line.trim().split(/\s+/);
       if (inodes.has(columns[9])) inet.push(`${table} ${columns[1]}`);
