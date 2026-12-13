@@ -139,10 +139,6 @@ private struct ChatComposer: View {
     let refreshAgents: () async -> Void
     @FocusState private var focused: Bool
     @State private var choosingAgent = false
-    @State private var choosingPhotos = false
-    @State private var photoItems: [PhotosPickerItem] = []
-    @State private var importingFiles = false
-    @State private var usingCamera = false
 
     /// The workspace's options and what the next message runs with; nil while unknown or on an older server.
     private var agentChoice: (options: CloudAgentOptions, choice: AgentChoice)? {
@@ -167,7 +163,7 @@ private struct ChatComposer: View {
         VStack(alignment: .leading, spacing: 0) {
             if !store.attachments.isEmpty { AttachmentStrip(store: store) }
             HStack(alignment: .bottom, spacing: 0) {
-                addMenu.padding(.leading, 4).padding(.bottom, 2)
+                AttachmentAddMenu(composer: store).padding(.leading, 4).padding(.bottom, 2)
                 TextField(placeholder, text: $store.draft, axis: .vertical)
                     .lineLimit(1...8)
                     .focused($focused)
@@ -181,18 +177,6 @@ private struct ChatComposer: View {
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
         .onChange(of: store.draft) { if !store.attachments.isEmpty { store.refit() } }
-        .photosPicker(isPresented: $choosingPhotos, selection: $photoItems, maxSelectionCount: 10, matching: .images)
-        .onChange(of: photoItems) { _, items in
-            guard !items.isEmpty else { return }
-            store.addPhotos(items)
-            photoItems = []
-        }
-        .fileImporter(isPresented: $importingFiles, allowedContentTypes: [.image, .text], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { store.addFiles(urls) }
-        }
-        .fullScreenCover(isPresented: $usingCamera) {
-            CameraPicker { store.addCameraPhoto($0) }.ignoresSafeArea()
-        }
         .sheet(isPresented: $choosingAgent) {
             if let agentChoice {
                 AgentSheet(options: agentChoice.options, choice: agentChoice.choice, savedAgent: store.savedAgent) { store.picked = $0 }
@@ -201,20 +185,6 @@ private struct ChatComposer: View {
         }
         // A refresh can leave no agent to pick; close the sheet rather than leave it empty.
         .onChange(of: agentChoice == nil) { _, gone in if gone { choosingAgent = false } }
-    }
-
-    private var addMenu: some View {
-        Menu {
-            Button("Photos", systemImage: "photo.on.rectangle") { choosingPhotos = true }
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                Button("Camera", systemImage: "camera") { usingCamera = true }
-            }
-            Button("Files", systemImage: "folder") { importingFiles = true }
-        } label: {
-            Image(systemName: "plus").font(.body.weight(.medium)).frame(width: 44, height: 44).contentShape(.rect)
-        }
-        .accessibilityLabel("Add photos or files")
-        .accessibilityIdentifier("add-attachment")
     }
 
     private func agentChip(_ options: CloudAgentOptions, _ choice: AgentChoice) -> some View {

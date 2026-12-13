@@ -41,17 +41,19 @@ nonisolated enum CreateFailure: Equatable {
 
 /// A new cloud workspace and its first message, kept while you move around the app, as a chat keeps its draft.
 @MainActor @Observable
-final class WorkspaceDraft {
+final class WorkspaceDraft: AttachmentComposer {
     private(set) var repository: RepositoryChoice?
     /// The picked base branch. Nil starts from the branch the Cloud Computer installed, as on the Mac.
     var branch: String?
     var text = ""
+    /// Photos and files for the first message. Kept only in memory, like a chat's.
+    var attachments: [DraftAttachment] = []
     var picked: AgentChoice?
     private(set) var creating = false
     var failure: CreateFailure?
     /// A first message that couldn't be sent, kept here until you open its session: that session isn't listed
     /// anywhere until a message creates it, and its own store may be let go meanwhile.
-    private(set) var unsent: (chat: ChatCacheKey, message: String)?
+    private(set) var unsent: (chat: ChatCacheKey, message: String, attachments: [PromptAttachment])?
     private var intent = CloudCreateIntent()
     private let uuid: () -> UUID
 
@@ -59,8 +61,12 @@ final class WorkspaceDraft {
         self.uuid = uuid
     }
 
+    var composedText: String { text }
+
+    /// A repository, and text or a photo or file that is ready; nothing still preparing or unreadable.
     var canCreate: Bool {
-        repository != nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !creating
+        let content = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || attachments.contains { $0.ready != nil }
+        return repository != nil && content && attachments.allSatisfy(\.canSend) && !creating
     }
 
     func choose(_ choice: RepositoryChoice) {
@@ -81,6 +87,9 @@ final class WorkspaceDraft {
         // What was sent, as it was: the composer is locked while creating, but the send must not depend on it.
         let message = text
         let agent = picked
+        let files = attachments.compactMap(\.ready)
+        // Sent, or left out for good: one that doesn't fit stays for the next message, as in a chat.
+        let submitted = Set(attachments.filter { if case .wontFit = $0.state { false } else { true } }.map(\.id))
         // Kept after a refusal too: a replay can be refused after the server already made the workspace, and the
         // same key then finds it instead of making another.
         let key = intent.key(for: request) { uuid().uuidString.lowercased() }
@@ -104,17 +113,20 @@ final class WorkspaceDraft {
             return nil
         }
         if text == message { text = "" }
+        attachments.removeAll { submitted.contains($0.id) }
+        refit()
         store.picked = agent
         await scope.workspaces.loadAgentOptions(workspace)
         // An unread list would send with the fallback agent, not the one picked here.
         if let read = scope.workspaces.agentOptions(workspace)?.value, let options = store.sendOptions(read),
-           (try? await store.sender.send(message, options: options)) != nil {
+           (try? await store.sender.send(message, attachments: files, options: options)) != nil {
             return chat
         }
         // No agent this app can send with, or the send wasn't saved: the session shows why, with the message in
         // its composer.
         store.draft = message
-        unsent = (chat, message)
+        store.restore(files)
+        unsent = (chat, message, files)
         failure = .unsent
         return chat
     }
@@ -126,9 +138,24 @@ final class WorkspaceDraft {
             if failure == .unsent { failure = nil }
             return nil
         }
-        if store.draft.isEmpty { store.draft = unsent.message }
+        if store.draft.isEmpty && store.attachments.isEmpty {
+            store.draft = unsent.message
+            store.restore(unsent.attachments)
+        }
         shown(unsent.chat)
         return unsent.chat
+    }
+
+    /// The account or organization changed: nothing here belongs to the next one.
+    func invalidate() {
+        repository = nil
+        branch = nil
+        text = ""
+        attachments = []
+        picked = nil
+        failure = nil
+        unsent = nil
+        intent.finish()
     }
 
     /// The creator screen on display, so a create finishing after you left doesn't move a later one.
@@ -183,30 +210,35 @@ struct WorkspaceCreator: View {
                 .accessibilityIdentifier("open-unsent")
             }
             chips.disabled(draft.creating)
-            HStack(alignment: .bottom, spacing: 0) {
-                TextField("What do you want to work on?", text: $draft.text, axis: .vertical)
-                    .lineLimit(1...8)
-                    .focused($focused)
-                    .disabled(draft.creating)
-                    .padding(.vertical, 12).padding(.leading, 16)
-                    .accessibilityIdentifier("workspace-draft")
-                Group {
-                    if draft.creating {
-                        ProgressView().frame(width: 44, height: 44).accessibilityLabel("Creating workspace")
-                    } else {
-                        Button(action: create) {
-                            Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 32, height: 32)
+            VStack(alignment: .leading, spacing: 0) {
+                if !draft.attachments.isEmpty { AttachmentStrip(store: draft).disabled(draft.creating) }
+                HStack(alignment: .bottom, spacing: 0) {
+                    AttachmentAddMenu(composer: draft).disabled(draft.creating).padding(.leading, 4).padding(.bottom, 2)
+                    TextField("What do you want to work on?", text: $draft.text, axis: .vertical)
+                        .lineLimit(1...8)
+                        .focused($focused)
+                        .disabled(draft.creating)
+                        .padding(.vertical, 12)
+                        .accessibilityIdentifier("workspace-draft")
+                    Group {
+                        if draft.creating {
+                            ProgressView().frame(width: 44, height: 44).accessibilityLabel("Creating workspace")
+                        } else {
+                            Button(action: create) {
+                                Image(systemName: "arrow.up").font(.body.weight(.semibold)).frame(width: 32, height: 32)
+                            }
+                            .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .disabled(!draft.canCreate)
+                            .accessibilityLabel("Send")
+                            .accessibilityIdentifier("create-workspace")
                         }
-                        .buttonStyle(.glassProminent).buttonBorderShape(.circle).tint(.white).foregroundStyle(.black)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .disabled(!draft.canCreate)
-                        .accessibilityLabel("Send")
-                        .accessibilityIdentifier("create-workspace")
                     }
+                    .padding(6)
                 }
-                .padding(6)
             }
             .glassEffect(.regular, in: .rect(cornerRadius: 26))
+            .onChange(of: draft.text) { if !draft.attachments.isEmpty { draft.refit() } }
         }
         .padding(.horizontal, 12).padding(.bottom, 8)
         .navigationTitle("New Workspace")

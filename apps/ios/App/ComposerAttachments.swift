@@ -128,7 +128,18 @@ nonisolated enum AttachmentImport {
     }
 }
 
-extension ChatStore {
+/// A composer that carries photos and files with its text: a chat's, or Home's for a new workspace.
+@MainActor protocol AttachmentComposer: AnyObject, Sendable {
+    var attachments: [DraftAttachment] { get set }
+    /// The text the attachments must fit beside in one message.
+    var composedText: String { get }
+}
+
+extension ChatStore: AttachmentComposer {
+    var composedText: String { draft }
+}
+
+extension AttachmentComposer {
     /// Puts a prepared attachment in its place, then rechecks what fits.
     func place(_ attachment: DraftAttachment) {
         guard let index = attachments.firstIndex(where: { $0.id == attachment.id }) else { return }
@@ -145,7 +156,7 @@ extension ChatStore {
     /// change, so removing a photo or shortening the text lets a waiting one back in.
     func refit() {
         let indices = attachments.indices.filter { attachments[$0].prepared != nil }
-        let fits = PromptAttachment.fitting(indices.compactMap { attachments[$0].prepared }, text: draft)
+        let fits = PromptAttachment.fitting(indices.compactMap { attachments[$0].prepared }, text: composedText)
         for (index, fit) in zip(indices, fits) {
             guard let prepared = attachments[index].prepared else { continue }
             let state: DraftAttachment.State = fit ? .ready(prepared) : .wontFit(prepared)
@@ -209,9 +220,44 @@ extension ChatStore {
     }
 }
 
+/// The composer's + menu: photos, the camera and files.
+struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
+    let composer: Composer
+    @State private var choosingPhotos = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var importingFiles = false
+    @State private var usingCamera = false
+
+    var body: some View {
+        Menu {
+            Button("Photos", systemImage: "photo.on.rectangle") { choosingPhotos = true }
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button("Camera", systemImage: "camera") { usingCamera = true }
+            }
+            Button("Files", systemImage: "folder") { importingFiles = true }
+        } label: {
+            Image(systemName: "plus").font(.body.weight(.medium)).frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .accessibilityLabel("Add photos or files")
+        .accessibilityIdentifier("add-attachment")
+        .photosPicker(isPresented: $choosingPhotos, selection: $photoItems, maxSelectionCount: 10, matching: .images)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            composer.addPhotos(items)
+            photoItems = []
+        }
+        .fileImporter(isPresented: $importingFiles, allowedContentTypes: [.image, .text], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { composer.addFiles(urls) }
+        }
+        .fullScreenCover(isPresented: $usingCamera) {
+            CameraPicker { composer.addCameraPhoto($0) }.ignoresSafeArea()
+        }
+    }
+}
+
 /// Thumbnails above the composer text. Tap × to remove one.
-struct AttachmentStrip: View {
-    @Bindable var store: ChatStore
+struct AttachmentStrip<Composer: AttachmentComposer>: View {
+    let store: Composer
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -311,7 +357,7 @@ struct AttachmentStrip: View {
 }
 
 #if DEBUG
-extension ChatStore {
+extension AttachmentComposer {
     /// UI tests can't drive the photo picker, so a fixture launch starts the composer with a photo and a text file.
     func addFixtureAttachments() {
         guard let context = CGContext(data: nil, width: 1200, height: 900, bitsPerComponent: 8, bytesPerRow: 0,
