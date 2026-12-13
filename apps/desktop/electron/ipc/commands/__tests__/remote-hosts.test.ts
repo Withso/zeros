@@ -4,7 +4,7 @@
 // anything else; the production build entitles nobody and reaches no host.
 
 import { EventEmitter } from "node:events";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
   window: null as null | { webContents: unknown },
