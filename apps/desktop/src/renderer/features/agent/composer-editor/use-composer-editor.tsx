@@ -80,7 +80,7 @@ import { workspacePathScore } from "@zeros/protocol/workspace-paths";
 import { ComposerPrSearch } from "../composer-pr-search";
 import { filterSlashCommands } from "../slash-command-filter";
 import {filterCloudNativeCommands} from "../cloud-native-ui";
-import { mergeCodexCommands } from "@zeros/protocol/builtin-commands";
+import { mergeCodexCommands, slashCommandRunsOnPick } from "@zeros/protocol/builtin-commands";
 import { filterPrs, type PrPickerItem } from "../pr-picker";
 import {
   composerCommandsFor,
@@ -649,10 +649,13 @@ export function useComposerEditor(
         editor.view.focus();
         return;
       }
-      // Inline action / terminal command → run it, insert nothing.
+      // Inline action / terminal command → run it, insert nothing. /clear and
+      // /compact insert instead, unless the user typed the whole name.
+      const typed = editor.state.doc.textBetween(range.from + 1, range.to);
       if (
-        optsRef.current.onSlashCommand?.(item.name) ||
-        optsRef.current.onTerminalCommand?.(item.name)
+        (slashCommandRunsOnPick(item.name) || typed === item.name) &&
+        (optsRef.current.onSlashCommand?.(item.name) ||
+          optsRef.current.onTerminalCommand?.(item.name))
       ) {
         // The action may have opened another editor or menu. It owns focus.
         editor.chain().deleteRange(range).run();
