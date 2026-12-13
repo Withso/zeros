@@ -13,7 +13,7 @@ import { deviceKeyFingerprint } from "../../../src/engine/host/device-key-finger
 import {
   RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemotePairingProgress,
 } from "../service";
-import { SSH, SSH_PIN, socketCarrier, testController, type TestController } from "./controller-fixtures";
+import { SSH, SSH_PIN, socketCarrier, testController, type CarrierScript, type DropGate, type TestController } from "./controller-fixtures";
 import { testHostKey } from "./ssh-keys";
 import { sshKeyFingerprint } from "../ssh-enrollment";
 
@@ -40,11 +40,13 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
   }
 }
 
-async function setup() {
+async function setup(options: { gate?: DropGate; script?: CarrierScript; timeoutMs?: number } = {}) {
   const h = await startHarness(tempDir(), { device: {} });
   harnesses.push(h);
-  const carrier = socketCarrier(() => h.socketPath);
-  const c: TestController = await testController(carrier, { account: A.account, now: () => h.clock.now });
+  const carrier = socketCarrier(() => h.socketPath, options.gate, options.script);
+  const c: TestController = await testController(carrier, {
+    account: A.account, now: () => h.clock.now, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+  });
   const other: TestController = await testController(carrier, { dir: c.dir, account: B.account, sealing: c.sealing, now: () => h.clock.now });
   const emitted: Array<{ owner: { contents: number; document: number; account: string }; event: RemoteHostsEvent }> = [];
   const account = { key: A as RemoteHostsIdentity | null };
@@ -59,7 +61,7 @@ async function setup() {
     event.kind === "pairing" && event.pairingId === pairingId ? [event.progress] : []);
   const step = (pairingId: string) => steps(pairingId).at(-1)?.step;
   const files = () => ({ pins: readdirSync(c.profile.pins), keys: readdirSync(c.profile.keys) });
-  return { h, c, other, service, emitted, account, steps, step, files };
+  return { h, c, other, carrier, service, emitted, account, steps, step, files };
 }
 
 /** Starts a pairing as the owner and waits until the owner is asked to compare the code. */
@@ -272,5 +274,121 @@ describe("the SSH steps before pairing", () => {
     expect(await production.scanSshHost(OWNER, { host: "studio.local", port: 22 })).toEqual({ ok: false, reason: "not-available" });
     expect(production.startPairing(OWNER, REQUEST)).toEqual({ ok: false, reason: "not-available" });
     expect(scanned).toEqual([{ host: "studio.local", port: 22 }]);
+  });
+});
+
+describe("cancelling while the host decides (review 19)", () => {
+  it("a cancel that races the host's approval: the approval wins and the host is paired, nothing discarded", async () => {
+    const gate: DropGate = { dropNext: false };
+    const sent: string[] = [];
+    const s = await setup({ gate, script: { outbound: frame => void sent.push(String(frame.type)) } });
+    const pairingId = await started(s);
+    expect(s.service.answerPairing(OWNER, pairingId, true)).toEqual({ ok: true });
+    await until(() => s.step(pairingId) === "waiting", "waiting");
+    await until(() => s.h.pairings!.pending()[0]?.state === "confirmed", "the host's confirmed pairing");
+    // The owner cancels, but the host's owner approves before the cancel reaches the host.
+    gate.dropNext = true;
+    expect(s.service.cancelPairing(OWNER, pairingId)).toEqual({ ok: true });
+    await until(() => sent.includes("pair-cancel") && !gate.dropNext, "the signed cancel, lost on the way");
+    await approveOnHost(s.h);
+    // The cancel only asked: the host's verdict decides, and it approved.
+    await until(() => s.step(pairingId) === "approved", "the approval");
+    expect(s.service.hosts(OWNER).hosts).toEqual([expect.objectContaining({ grant: { repositories: { web: [...FULL] } } })]);
+    expect(s.c.controller.pendingPairings()).toEqual([]);
+    expect(s.files()).toEqual({ pins: [expect.any(String)], keys: [expect.any(String)] });
+  });
+
+  it("a verdict lost after the host approved: the cancelled pairing stays pending and the owner recovers it", async () => {
+    let dropVerdicts = true;
+    const s = await setup({
+      timeoutMs: 400,
+      script: { inbound: frame => (dropVerdicts && frame.type === "pair-verdict" ? [] : "pass") },
+    });
+    const pairingId = await started(s);
+    expect(s.service.answerPairing(OWNER, pairingId, true)).toEqual({ ok: true });
+    await until(() => s.step(pairingId) === "waiting", "waiting");
+    await approveOnHost(s.h);
+    expect(s.service.cancelPairing(OWNER, pairingId)).toEqual({ ok: true });
+    await until(() => s.step(pairingId) === "failed", "the end of the wait");
+    const ended = s.steps(pairingId).at(-1);
+    expect(ended).toMatchObject({ step: "failed", reason: "approval-unknown", pending: expect.stringMatching(/^zeros-/) });
+    const alias = (ended as { pending: string }).pending;
+    // Kept, key and pin included, so the approval the host may have made is not thrown away.
+    const state = s.service.pairingState(OWNER) as { ok: true; result: { pending: Array<Record<string, unknown>> } };
+    expect(state.result.pending).toEqual([expect.objectContaining({ alias, name: SSH.host })]);
+    expect(s.files().keys).toHaveLength(1);
+    dropVerdicts = false;
+    const controllerId = s.h.controllers.byDeviceKey(s.c.store.getPending(alias)!.controllerKey)!.controllerId;
+    const recovered = await s.service.recoverPairing(OWNER, alias, controllerId);
+    expect(recovered).toMatchObject({ ok: true, result: { host: { grant: { repositories: { web: [...FULL] } } } } });
+    expect(s.c.controller.pendingPairings()).toEqual([]);
+  });
+});
+
+describe("who may answer a pairing (review 19, decision 4)", () => {
+  it("a replacement document answers nothing until it owns the feature and recovers the pairing from main", async () => {
+    const s = await setup();
+    const pairingId = await started(s);
+    expect(s.service.answerPairing(OWNER, pairingId, true)).toEqual({ ok: true });
+    await until(() => s.step(pairingId) === "waiting", "waiting");
+    const next: RemoteHostsCaller = { contents: OWNER.contents, document: OWNER.document + 1, appWindow: true };
+    // The window's new document, before main has ended the old one: not the owner, so nothing.
+    expect(s.service.cancelPairing(next, pairingId)).toEqual({ ok: false, reason: "not-authorized" });
+    expect(s.service.answerPairing(next, pairingId, false)).toEqual({ ok: false, reason: "not-authorized" });
+    s.service.contentsEnded(OWNER.contents);
+    await until(() => s.c.controller.pendingPairings().length === 1, "the stopped pairing");
+    expect(s.service.setEnabled(next, true)).toEqual({ enabled: true });
+    // The old pairing id is gone with its document; only main's pending record carries it on.
+    expect(s.service.answerPairing(next, pairingId, true)).toEqual({ ok: false, reason: "not-found" });
+    const state = s.service.pairingState(next) as { ok: true; result: { active: unknown[]; pending: Array<{ alias: string }> } };
+    expect(state.result.active).toEqual([]);
+    const alias = state.result.pending[0]!.alias;
+    await approveOnHost(s.h);
+    const controllerId = s.h.controllers.byDeviceKey(s.c.store.getPending(alias)!.controllerKey)!.controllerId;
+    expect(await s.service.recoverPairing(next, alias, controllerId)).toMatchObject({ ok: true });
+    expect(s.service.hosts(next).hosts).toHaveLength(1);
+  });
+});
+
+describe("what the window learns about hosts (review 19)", () => {
+  it("names, fingerprints, last seen and repository labels only: no key, SSH user, identity path or alias", async () => {
+    const s = await setup();
+    const pairingId = await started(s);
+    expect(s.service.answerPairing(OWNER, pairingId, true)).toEqual({ ok: true });
+    await until(() => s.step(pairingId) === "waiting", "waiting");
+    await approveOnHost(s.h);
+    await until(() => s.step(pairingId) === "approved", "approval");
+    const [host] = s.service.hosts(OWNER).hosts;
+    const stored = s.c.store.list()[0]!;
+    expect(Object.keys(host!).sort()).toEqual([
+      "connected", "grant", "hostId", "hostKeyFingerprint", "lastSeen", "name", "repositoryLabels", "sshKeyFingerprint", "state",
+    ]);
+    expect(host).toMatchObject({
+      name: SSH.host,
+      hostKeyFingerprint: deviceKeyFingerprint(stored.hostKey),
+      sshKeyFingerprint: sshKeyFingerprint(SSH_PIN.key),
+      lastSeen: stored.lastSeen,
+      repositoryLabels: {},
+    });
+    const everything = JSON.stringify([s.emitted, s.service.hosts(OWNER), s.service.pairingState(OWNER)]);
+    for (const secret of [SSH.identityFile, stored.ssh.hostKeyAlias, stored.hostKey, stored.controllerKey, SSH_PIN.key, stored.controllerId]) {
+      expect(everything).not.toContain(secret);
+    }
+    expect(everything).not.toContain('"user"');
+  });
+
+  it("labels a granted repository with the name the host last listed it under", async () => {
+    const s = await setup();
+    const pairingId = await started(s);
+    expect(s.service.answerPairing(OWNER, pairingId, true)).toEqual({ ok: true });
+    await approveOnHost(s.h);
+    await until(() => s.step(pairingId) === "approved", "approval");
+    const hostId = s.c.store.list()[0]!.hostId;
+    s.c.controller.learnWorkspaces(hostId, [
+      { workspaceId: "00000000-0000-4000-8000-0000000000a1", repository: { repositoryId: "web", name: "Web app" } },
+      // Not in the grant: never labelled.
+      { workspaceId: "00000000-0000-4000-8000-0000000000a2", repository: { repositoryId: "other", name: "Other" } },
+    ], false);
+    expect(s.service.hosts(OWNER).hosts[0]!.repositoryLabels).toEqual({ web: "Web app" });
   });
 });
