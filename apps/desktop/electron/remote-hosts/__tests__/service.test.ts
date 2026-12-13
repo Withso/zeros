@@ -668,6 +668,35 @@ describe("an authorization change being revalidated", () => {
     }
   });
 
+  it("opens no SSH for a key load that outlived the owner's right to act: suspended, or another account in main", async () => {
+    for (const change of ["suspend", "account"] as const) {
+      const { service, c, sent, account, opened } = await setup();
+      expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+      let reached!: () => void;
+      const loading = new Promise<void>(resolve => (reached = resolve));
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => (release = resolve));
+      const load = c.keys.load;
+      c.keys.load = async alias => {
+        reached();
+        await gate;
+        return load(alias);
+      };
+      const signatures = c.keys.signatures;
+      const attempt = service.connect(OWNER, HOST);
+      await loading;
+      if (change === "suspend") service.suspend();
+      // Main now holds B; its auth listener has not run, so the service was never told.
+      else account.key = B;
+      release();
+      expect((await attempt).ok, change).toBe(false);
+      await settle(20);
+      expect(opened(), change).toBe(0);
+      expect(sent.filter(frame => frame.type === "introduce"), change).toEqual([]);
+      expect(c.keys.signatures, change).toBe(signatures);
+    }
+  });
+
   it("has nothing to suspend while the feature is off", () => {
     const service = new RemoteHostsService({ controller: () => null, authorizer: entitling(A.account), identity: () => A, emit: () => {} });
     expect(service.suspend()).toBeNull();

@@ -379,12 +379,17 @@ export class RemoteHostsService {
     const generation = this.generation;
     const suspensions = this.suspensions;
     // An earlier Connect for this host that a revalidation has since invalidated is never joined (a gate change
-    // already ended it, with its controller):
-    // it is refused and closed by its own caller, so this one waits for it and then admits afresh with its own checks.
-    const earlier = this.connecting.get(hostId);
-    if (earlier && earlier.generation === generation && earlier.suspensions !== suspensions) {
+    // already ended it, with its controller): it is refused and closed by its own caller, so this one waits for it.
+    // The wait never renews this request: it goes on only under the generation, owner and revalidation count it
+    // began with, so a gate turned off and on again meanwhile needs a new explicit Connect.
+    for (let earlier = this.connecting.get(hostId);
+      earlier && earlier.generation === generation && earlier.suspensions !== suspensions;
+      earlier = this.connecting.get(hostId)) {
       await earlier.done;
-      return this.connect(caller, hostId);
+      if (this.generation !== generation) return refuse("feature-off");
+      const changed = this.refusal(caller);
+      if (changed) return changed;
+      if (this.suspensions !== suspensions) return refuse("revalidating");
     }
     let handedOut = false;
     /**

@@ -979,6 +979,8 @@ export class RemoteHostController {
     }
     if (signer.publicKey !== host.controllerKey) return this.settle(hostId, { state: "unreachable", cause: "controller-key-mismatch" }, generation);
     if (!current()) return { ok: false, reading: FORGOTTEN };
+    // Loading the key can wait: an owner that may no longer act never opens SSH or introduces itself.
+    if (!mayAct()) return { ok: false, reading: REVALIDATING };
     const opened = this.deps.open({ ...host.ssh, pinDirectory: this.deps.profile.pins, expectedPin: host.sshPin });
     if (!opened.ok) return this.settle(hostId, remoteHostStateOf(opened.evidence, { paired: true }), generation);
     const link = new FrameLink(opened.connection);
