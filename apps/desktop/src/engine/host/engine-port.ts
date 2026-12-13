@@ -36,6 +36,8 @@ export class RealHostEnginePort implements HostEnginePort {
   readonly provider: FixtureProvider;
   /** Edits the provider asked for and the host has not decided yet, by provider request id. */
   private readonly edits = new Map<string, { chatId: string; path: string; content: string }>();
+  /** Tests only: runs on the open descriptor once the write is authorized, before any byte changes. */
+  beforeWrite?: (fd: number) => void;
 
   constructor(
     private readonly repositories: HostRepositories,
@@ -100,9 +102,8 @@ export class RealHostEnginePort implements HostEnginePort {
 
   /**
    * Proof that `ws` is the workspace this reservation's create made: the
-   * operation marker written with the row names this reservation, the row
-   * came from the approved repository's recorded checkout, and its checkout
-   * exists inside the profile and is still this row's managed worktree.
+   * operation marker written with the row names this reservation, and the
+   * checkout is the approved repository's managed checkout (`ownedCheckout`).
    * Anything missing, replaced or unreadable is not proof.
    */
   private async ownCreation(
@@ -111,19 +112,57 @@ export class RealHostEnginePort implements HostEnginePort {
   ): Promise<boolean> {
     if (ws.id !== reservation.nativeWorkspaceId) return false;
     if (!sameOperation(getWorkspaceMeta(ws.id, HOST_OPERATION_META_KEY), reservation)) return false;
-    const root = this.repositories.root(reservation.repositoryId);
-    if (!root || !hostWorkspacesRoot() || ws.repoRoot !== root) return false;
+    return (await this.ownedCheckout(ws.id, reservation.repositoryId)) !== null;
+  }
+
+  /**
+   * Proof that a workspace's checkout is, right now, the managed worktree the
+   * host made from the approved repository `repositoryId` (the identity the
+   * binding recorded, never one read from the workspace row): the row came
+   * from that repository's recorded checkout, its folder is a real directory
+   * inside the profile at its recorded path (no link on it or anywhere on the
+   * way), and Git still names it this row's worktree. The proof carries the
+   * folder's identity, so `stillOwned` can check it again without awaiting.
+   */
+  private async ownedCheckout(nativeWorkspaceId: string, repositoryId: string): Promise<CheckoutProof | null> {
+    try {
+      const proof = this.checkoutShape(nativeWorkspaceId, repositoryId);
+      if (!proof) return null;
+      if (!(await workspaceOwnsManagedCheckout(nativeWorkspaceId))) return null;
+      // Git's answer took time: the folder it vouched for must still be the one proven.
+      return this.stillOwned(proof) ? proof : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The synchronous half of the proof, without Git: row, repository and the folder's identity. */
+  private checkoutShape(nativeWorkspaceId: string, repositoryId: string): CheckoutProof | null {
+    const ws = getWorkspaceById(nativeWorkspaceId);
+    if (!ws) return null;
+    const root = this.repositories.root(repositoryId);
+    if (!root || !hostWorkspacesRoot() || ws.repoRoot !== root) return null;
     if (ws.agentId !== FIXTURE_AGENT || (ws.placement ?? "local") !== "local" || (ws.organizationId ?? null) !== null)
-      return false;
-    if (!path.isAbsolute(ws.path) || path.dirname(ws.path) === ws.path) return false;
+      return null;
+    if (!path.isAbsolute(ws.path) || path.dirname(ws.path) === ws.path) return null;
     assertHostWorkspacePath(ws.path);
     // The checkout itself, not only its parents, must be a real folder at its
     // recorded path: a link there could resolve into another managed checkout
     // that Git would still accept as this workspace's worktree.
-    const checkout = lstatSync(ws.path, { throwIfNoEntry: false });
-    if (!checkout || checkout.isSymbolicLink() || !checkout.isDirectory()) return false;
-    if (realpathSync(ws.path) !== path.resolve(ws.path)) return false;
-    return workspaceOwnsManagedCheckout(ws.id);
+    const identity = directoryIdentity(ws.path);
+    if (!identity) return null;
+    if (realpathSync(ws.path) !== path.resolve(ws.path)) return null;
+    return { nativeWorkspaceId, repositoryId, path: ws.path, ...identity };
+  }
+
+  /** The proven folder is still at its path, under the same row and approved repository. Never awaits. */
+  private stillOwned(proof: CheckoutProof): boolean {
+    try {
+      const again = this.checkoutShape(proof.nativeWorkspaceId, proof.repositoryId);
+      return again !== null && again.path === proof.path && again.dev === proof.dev && again.ino === proof.ino;
+    } catch {
+      return false;
+    }
   }
 
   /** Approved, not retired, and still the recorded checkout (folder and Git directory identity). */
@@ -206,12 +245,17 @@ export class RealHostEnginePort implements HostEnginePort {
    * text conversion. File names come from Git, relative to the checkout; the
    * patch stops at a line boundary under the byte cap.
    */
-  async diff(nativeWorkspaceId: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView | null> {
-    const ws = getWorkspaceById(nativeWorkspaceId);
-    if (!ws) return null;
-    assertHostWorkspacePath(ws.path);
+  async diff(nativeWorkspaceId: string, repositoryId: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView | null> {
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
+    if (!proof) return null;
+    const read = await this.readDiff(proof.path, limits);
+    // Git ran in whatever was at the path: a folder replaced meanwhile delivers nothing.
+    return this.stillOwned(proof) ? read : null;
+  }
+
+  private async readDiff(checkout: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView> {
     const base = ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
-    const { stdout: numstat } = await runGitRead(ws.path, [...base, "--numstat", "-z", "HEAD", "--"], { maxBufferBytes: 4 * 1024 * 1024 });
+    const { stdout: numstat } = await runGitRead(checkout, [...base, "--numstat", "-z", "HEAD", "--"], { maxBufferBytes: 4 * 1024 * 1024 });
     const entries = numstat.split("\0").filter(Boolean).map(line => {
       const [added, deleted, ...rest] = line.split("\t");
       const count = (value: string | undefined) => (value === undefined || value === "-" ? null : Number(value));
@@ -222,7 +266,7 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!files.length) return { files, patch: "", truncated };
     let patch = "";
     try {
-      ({ stdout: patch } = await runGitRead(ws.path, [...base, "HEAD", "--", ...files.map(file => `:(literal)${file.path}`)], {
+      ({ stdout: patch } = await runGitRead(checkout, [...base, "HEAD", "--", ...files.map(file => `:(literal)${file.path}`)], {
         maxBufferBytes: limits.maxBytes * 4 + 64 * 1024,
       }));
     } catch {
@@ -237,45 +281,65 @@ export class RealHostEnginePort implements HostEnginePort {
     return { files, patch, truncated };
   }
 
-  async writeFixtureFile(input: { nativeWorkspaceId: string; providerRequestId: string; authorize: () => boolean }): Promise<"written" | "refused"> {
+  /**
+   * The turn's one controlled edit, decided once. `settle` records the
+   * outcome before the provider hears it, so nothing reports completion that
+   * the host has not recorded; a record that fails reports `uncertain`.
+   */
+  async writeFixtureFile(input: {
+    nativeWorkspaceId: string; repositoryId: string; providerRequestId: string;
+    authorize: () => boolean; settle?: (outcome: HostFixtureWriteOutcome) => void;
+  }): Promise<HostFixtureWriteOutcome> {
     const edit = this.edits.get(input.providerRequestId);
     if (!edit) return "refused";
     this.edits.delete(input.providerRequestId);
-    let outcome: "written" | "refused" = "refused";
+    let outcome: HostFixtureWriteOutcome = "refused";
     try {
       if ((await this.chatWorkspace(edit.chatId)) === input.nativeWorkspaceId)
-        outcome = await this.containedWrite(input.nativeWorkspaceId, edit.path, edit.content, input.authorize);
-    } finally {
-      this.provider.completeEdit(input.providerRequestId, outcome);
+        outcome = await this.containedWrite(input.nativeWorkspaceId, input.repositoryId, edit.path, edit.content, input.authorize);
+    } catch {
+      outcome = "uncertain";
     }
+    try {
+      input.settle?.(outcome);
+    } catch {
+      // The record still says claimed: the host can't vouch for either answer.
+      outcome = "uncertain";
+    }
+    this.provider.completeEdit(input.providerRequestId, outcome);
     return outcome;
   }
 
+  /** Answers a pending edit request as refused without touching the checkout (the host is stopping). */
+  declineFixtureEdit(providerRequestId: string): void {
+    if (!this.edits.delete(providerRequestId)) return;
+    this.provider.completeEdit(providerRequestId, "refused");
+  }
+
   /**
-   * Writes one tracked file inside the workspace's checkout. The file is
-   * opened first, without following a link and without blocking, then proven
-   * to be the regular, singly linked file at the contained path (no link
-   * anywhere on the way), and `authorize` is asked immediately before the
-   * bytes go to that same descriptor. Anything unproven writes nothing.
+   * Writes one tracked file inside the workspace's proven checkout. The
+   * checkout's ownership is proven first and proven again (without awaiting)
+   * after Git answers and immediately before the bytes go out. The file is
+   * opened without following a link and without blocking, then proven to be
+   * the regular, singly linked file at the contained path, and `authorize` is
+   * asked immediately before the bytes go to that same descriptor. Anything
+   * unproven writes nothing (`refused`); a failure once the file was
+   * truncated may have changed it (`uncertain`).
    */
-  private async containedWrite(nativeWorkspaceId: string, relative: string, content: string, authorize: () => boolean): Promise<"written" | "refused"> {
+  private async containedWrite(
+    nativeWorkspaceId: string, repositoryId: string, relative: string, content: string, authorize: () => boolean,
+  ): Promise<HostFixtureWriteOutcome> {
     if (!containedRelativePath(relative)) return "refused";
-    const ws = getWorkspaceById(nativeWorkspaceId);
-    if (!ws) return "refused";
-    let root: string;
-    try {
-      assertHostWorkspacePath(ws.path);
-      root = realpathSync(ws.path);
-    } catch {
-      return "refused";
-    }
-    if (root !== path.resolve(ws.path)) return "refused";
+    const proof = await this.ownedCheckout(nativeWorkspaceId, repositoryId);
+    if (!proof) return "refused";
+    const root = proof.path;
     try {
       const { stdout } = await runGitRead(root, ["-c", "core.quotePath=false", "ls-files", "-z", "--error-unmatch", "--", `:(literal)${relative}`]);
       if (stdout !== `${relative}\0`) return "refused";
     } catch {
       return "refused";
     }
+    if (!this.stillOwned(proof)) return "refused";
     const full = path.join(root, relative);
     let fd: number;
     try {
@@ -289,15 +353,42 @@ export class RealHostEnginePort implements HostEnginePort {
       if (realpathSync(full) !== full) return "refused";
       const there = lstatSync(full);
       if (there.dev !== opened.dev || there.ino !== opened.ino) return "refused";
+      if (!this.stillOwned(proof)) return "refused";
       if (!authorize()) return "refused";
       const bytes = Buffer.from(content, "utf8");
-      ftruncateSync(fd, 0);
-      for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset, bytes.length - offset, offset);
-      fsyncSync(fd);
+      try {
+        this.beforeWrite?.(fd);
+        ftruncateSync(fd, 0);
+        for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset, bytes.length - offset, offset);
+        fsyncSync(fd);
+      } catch {
+        return "uncertain";
+      }
       return "written";
     } finally {
       closeSync(fd);
     }
+  }
+}
+
+/** `uncertain`: the write started and failed, so the file may have changed. */
+export type HostFixtureWriteOutcome = "written" | "refused" | "uncertain";
+
+type CheckoutProof = { nativeWorkspaceId: string; repositoryId: string; path: string; dev: number; ino: number };
+
+/** A directory's identity, read from a descriptor opened without following a link. */
+function directoryIdentity(dir: string): { dev: number; ino: number } | null {
+  let fd: number;
+  try {
+    fd = openSync(dir, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync(fd);
+    return stat.isDirectory() ? { dev: stat.dev, ino: stat.ino } : null;
+  } finally {
+    closeSync(fd);
   }
 }
 

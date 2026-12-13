@@ -66,20 +66,31 @@ class FakePort implements HostEnginePort {
   }
   /** What a diff read returns, and every write the fixture edit made or refused. */
   diffView: HostDiffView = { files: [], patch: "", truncated: false };
-  writes: Array<{ providerRequestId: string; outcome: "written" | "refused" }> = [];
+  writes: Array<{ providerRequestId: string; outcome: "written" | "refused" | "uncertain" }> = [];
+  declined: string[] = [];
+  /** The outcome the port reports for an authorized write. */
+  writeOutcome: "written" | "uncertain" = "written";
   /** Called between the port's own checks and the write, as a slow containment proof would be. */
   beforeAuthorize: () => void | Promise<void> = () => undefined;
   async diff(native: string) {
     await this.step("diff");
     return this.workspaces.has(native) ? this.diffView : null;
   }
-  async writeFixtureFile(input: { nativeWorkspaceId: string; providerRequestId: string; authorize: () => boolean }) {
+  async writeFixtureFile(input: {
+    nativeWorkspaceId: string; repositoryId: string; providerRequestId: string;
+    authorize: () => boolean; settle?: (outcome: "written" | "refused" | "uncertain") => void;
+  }) {
     await this.step("writeFixtureFile");
     await this.beforeAuthorize();
-    const outcome = this.workspaces.has(input.nativeWorkspaceId) && input.authorize() ? "written" as const : "refused" as const;
+    const outcome = this.workspaces.has(input.nativeWorkspaceId) && input.authorize() ? this.writeOutcome : "refused" as const;
     this.writes.push({ providerRequestId: input.providerRequestId, outcome });
+    input.settle?.(outcome);
     this.provider.completeEdit(input.providerRequestId, outcome);
     return outcome;
+  }
+  declineFixtureEdit(providerRequestId: string) {
+    this.declined.push(providerRequestId);
+    this.provider.completeEdit(providerRequestId, "refused");
   }
   private async step(name: string) {
     this.calls.push(name);
@@ -1096,6 +1107,98 @@ describe("host adapter step 2.2b proof operations", () => {
     expect(removed.edits.get(prompt.input.operationId)).toMatchObject({ state: "refused" });
   });
 
+  async function editTurn(host: ReturnType<typeof setup>) {
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const turnId = ((await host.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    return { workspaceId, chatId, prompt, turnId };
+  }
+
+  it("records an edit whose write started and failed as uncertain, before the provider reports it, and never retries it", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    host.port.writeOutcome = "uncertain";
+    const turn = await editTurn(host);
+    const seen: string[] = [];
+    const settle = host.edits.settle.bind(host.edits);
+    host.edits.settle = (operationId, state) => {
+      seen.push(`settled ${state}`, ...texts(host).filter(text => text.includes("README")));
+      settle(operationId, state);
+    };
+    await allow(host, turn.turnId, turn.workspaceId);
+    expect(seen).toEqual(["settled uncertain"]);
+    expect(host.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "uncertain" });
+    expect(texts(host)).toContain("The host could not confirm whether README.md was edited.");
+    expect(await host.adapter.operate(me, turn.prompt.input, turn.prompt.params)).toMatchObject({ ok: true, replayed: true });
+    expect(host.port.writes).toHaveLength(1);
+  });
+
+  it("drains a decided edit before stopping, and declines an edit requested once stopping began", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    let open!: () => void;
+    host.port.hold.writeFixtureFile = new Promise<void>(resolve => (open = resolve));
+    const turn = await editTurn(host);
+    await allow(host, turn.turnId, turn.workspaceId);
+    expect(host.adapter.outstandingEdits).toBe(1);
+    let drained = false;
+    const draining = host.adapter.drainEdits().then(() => { drained = true; });
+    await flush();
+    expect(drained).toBe(false);
+    expect(host.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "claimed" });
+    open();
+    await draining;
+    expect(host.adapter.outstandingEdits).toBe(0);
+    expect(host.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "written" });
+
+    // A turn that asks for its edit after stopping began never reaches a checkout.
+    delete host.port.hold.writeFixtureFile;
+    const late = await editTurn(host);
+    await allow(host, late.turnId, late.workspaceId);
+    expect(host.port.declined).toHaveLength(1);
+    expect(host.port.writes).toHaveLength(1);
+    expect(host.edits.get(late.prompt.input.operationId)).toBeUndefined();
+    expect(texts(host)).toContain("The host did not allow editing README.md.");
+  });
+
+  it("reports transcript entries it could not record, and writes them down as a gap with the next entry it records", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const append = host.transcript.append.bind(host.transcript);
+    host.transcript.append = () => { throw new Error("SQLITE_FULL"); };
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const turnId = ((await host.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    // The live events still went out.
+    expect(texts(host).length).toBeGreaterThan(0);
+    const read = () => host.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId } });
+    const missing = 1 + texts(host).length;
+    expect(await read()).toEqual({ ok: true, result: { chatId, entries: [], hasOlder: false, unrecorded: missing } });
+
+    host.transcript.append = append;
+    await allow(host, turnId, workspaceId);
+    const after = await read() as { result: { entries: Array<{ kind: string; missing?: number }>; unrecorded?: number } };
+    expect(after.result.unrecorded).toBeUndefined();
+    expect(after.result.entries[0]).toMatchObject({ kind: "gap", missing });
+    expect(after.result.entries.slice(1).every(entry => entry.kind !== "gap")).toBe(true);
+    // The record survives a restart.
+    const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
+    expect(await restarted.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId } }))
+      .toEqual(after);
+  });
+
+  it("prepares a snapshot again when chat membership moved between its collection and its capture", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const prepared = await host.adapter.prepareSnapshot(me);
+    if (!prepared.ok) throw new Error(prepared.reason);
+    const chatId = await createChat(host, workspaceId);
+    expect(prepared.capture()).toBeNull();
+    const again = await host.adapter.prepareSnapshot(me);
+    if (!again.ok) throw new Error(again.reason);
+    const captured = again.capture() as { ok: true; result: { workspaces: Array<{ chats: Array<{ chatId: string }> }> } };
+    expect(captured.result.workspaces[0]!.chats.map(chat => chat.chatId)).toEqual([chatId]);
+  });
+
   it("reads a bounded diff and the host-owned transcript only with Read, without native paths, across a restart", async () => {
     const host = setup({ [ME]: grantFor(ME, { web: ALL, api: ALL }), [OTHER]: grantFor(OTHER, { api: ["read"] }) });
     const workspaceId = await createWorkspace(host);
@@ -1115,7 +1218,10 @@ describe("host adapter step 2.2b proof operations", () => {
     expect(all).toMatchObject({ ok: true, result: { chatId, hasOlder: false } });
     const entries = (all as { result: { entries: Array<{ seq: number; kind: string; text?: string }> } }).result.entries;
     expect(entries.map(entry => entry.seq)).toEqual(entries.map((_, index) => index + 1));
-    expect(entries[0]).toMatchObject({ kind: "text", text: "Looking at the workspace.", turnId });
+    // The prompt that started the turn comes first, recorded once, then what the provider reported.
+    expect(entries[0]).toMatchObject({ kind: "user", text: "go", turnId });
+    expect(entries[1]).toMatchObject({ kind: "text", text: "Looking at the workspace.", turnId });
+    expect(entries.filter(entry => entry.kind === "user")).toHaveLength(1);
     expect(await window(me, { limit: 1, before: 3 })).toMatchObject({ ok: true, result: { entries: [{ seq: 2 }], hasOlder: true } });
     expect(await window(other, {})).toEqual({ ok: false, reason: "repository-not-granted" });
     expect(await window(me, { limit: 500 })).toEqual({ ok: false, reason: "invalid-params" });

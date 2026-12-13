@@ -10,8 +10,15 @@ import { withImmediate } from "./host-db";
  */
 
 export type HostTranscriptEntry =
+  | { seq: number; turnId: string; kind: "user"; text: string; recordedAt: number }
   | { seq: number; turnId: string; kind: "text"; text: string; recordedAt: number }
-  | { seq: number; turnId: string; kind: "done"; stopReason: string; recordedAt: number };
+  | { seq: number; turnId: string; kind: "done"; stopReason: string; recordedAt: number }
+  /** Entries that were reported live but could not be recorded before this point. */
+  | { seq: number; turnId: string; kind: "gap"; missing: number; recordedAt: number };
+
+export type HostTranscriptAppend = {
+  workspaceId: string; bindingGeneration: number; chatId: string; turnId: string;
+} & ({ kind: "user" | "text"; text: string } | { kind: "done"; stopReason: string });
 
 export interface HostTranscriptWindow {
   entries: HostTranscriptEntry[];
@@ -23,22 +30,29 @@ export interface HostTranscriptWindow {
 export const TRANSCRIPT_WINDOW_LIMIT = 200;
 export const TRANSCRIPT_WINDOW_MAX_BYTES = 256 * 1024;
 
-type Row = { seq: number; turn_id: string; kind: "text" | "done"; body: string; recorded_at: number };
+type Row = { seq: number; turn_id: string; kind: HostTranscriptEntry["kind"]; body: string; recorded_at: number };
 
 export class HostTranscript {
   constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now) {}
 
-  append(input: {
-    workspaceId: string; bindingGeneration: number; chatId: string; turnId: string;
-  } & ({ kind: "text"; text: string } | { kind: "done"; stopReason: string })): number {
-    const body = input.kind === "text" ? input.text : input.stopReason;
+  /**
+   * Appends one entry. `missingBefore` entries that could not be recorded
+   * earlier are written first, in the same transaction, as one gap.
+   */
+  append(input: HostTranscriptAppend, options: { missingBefore?: number } = {}): number {
+    const body = input.kind === "done" ? input.stopReason : input.text;
     return withImmediate(this.db, () => {
       const last = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM host_transcript WHERE workspace_id = ? AND chat_id = ?")
         .get(input.workspaceId, input.chatId) as { seq: number };
-      const seq = last.seq + 1;
-      this.db.prepare(`INSERT INTO host_transcript
-        (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(input.workspaceId, input.bindingGeneration, input.chatId, seq, input.turnId, input.kind, body, this.now());
+      let seq = last.seq + 1;
+      const insert = this.db.prepare(`INSERT INTO host_transcript
+        (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+      const now = this.now();
+      if (options.missingBefore && options.missingBefore > 0) {
+        insert.run(input.workspaceId, input.bindingGeneration, input.chatId, seq, input.turnId, "gap", String(options.missingBefore), now);
+        seq += 1;
+      }
+      insert.run(input.workspaceId, input.bindingGeneration, input.chatId, seq, input.turnId, input.kind, body, now);
       return seq;
     });
   }
@@ -63,11 +77,22 @@ export class HostTranscript {
     }
     const hasOlder = rows.length > picked.length;
     return {
-      entries: picked.reverse().map(row => row.kind === "text"
-        ? { seq: row.seq, turnId: row.turn_id, kind: "text" as const, text: row.body, recordedAt: row.recorded_at }
-        : { seq: row.seq, turnId: row.turn_id, kind: "done" as const, stopReason: row.body, recordedAt: row.recorded_at }),
+      entries: picked.reverse().map(entryOf),
       hasOlder,
     };
+  }
+}
+
+function entryOf(row: Row): HostTranscriptEntry {
+  const base = { seq: row.seq, turnId: row.turn_id, recordedAt: row.recorded_at };
+  switch (row.kind) {
+    case "user":
+    case "text":
+      return { ...base, kind: row.kind, text: row.body };
+    case "done":
+      return { ...base, kind: "done", stopReason: row.body };
+    default:
+      return { ...base, kind: "gap", missing: Number(row.body) || 1 };
   }
 }
 
@@ -85,16 +110,19 @@ export class HostFixtureEdits {
     });
   }
 
-  settle(operationId: string, state: "written" | "refused"): void {
+  /** `uncertain`: the write started and failed, so the file may have changed; it is never retried. */
+  settle(operationId: string, state: "written" | "refused" | "uncertain"): void {
     withImmediate(this.db, () => {
       this.db.prepare("UPDATE host_fixture_edits SET state = ?, settled_at = ? WHERE operation_id = ? AND state = 'claimed'")
         .run(state, this.now(), operationId);
     });
   }
 
-  get(operationId: string): { turnId: string; workspaceId: string; path: string; state: "claimed" | "written" | "refused" } | undefined {
+  get(operationId: string): { turnId: string; workspaceId: string; path: string; state: HostFixtureEditState } | undefined {
     const row = this.db.prepare("SELECT turn_id, workspace_id, path, state FROM host_fixture_edits WHERE operation_id = ?")
-      .get(operationId) as { turn_id: string; workspace_id: string; path: string; state: "claimed" | "written" | "refused" } | undefined;
+      .get(operationId) as { turn_id: string; workspace_id: string; path: string; state: HostFixtureEditState } | undefined;
     return row ? { turnId: row.turn_id, workspaceId: row.workspace_id, path: row.path, state: row.state } : undefined;
   }
 }
+
+export type HostFixtureEditState = "claimed" | "written" | "refused" | "uncertain";

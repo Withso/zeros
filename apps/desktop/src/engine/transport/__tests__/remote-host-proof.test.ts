@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import type { RemoteEventCursor } from "@zeros/protocol/remote-host";
 import {
-  admitted, Client, FULL, operation, repoDestination, settle, startHarness, startTurn, tempDir, workspaceDestination,
+  admitted, Client, FULL, HOST, PROFILE, operation, repoDestination, settle, startHarness, startTurn, tempDir, workspaceDestination,
   type Frame, type Harness,
 } from "./remote-host-fixtures";
 
@@ -94,7 +94,7 @@ describe("remote host transport: snapshot with a cursor boundary", () => {
       workspaceId: turn.workspaceId, repository: { repositoryId: "web", name: "web" }, chats: [expect.objectContaining({ chatId: turn.chatId })],
     })]);
     expect(state.transcripts).toEqual([expect.objectContaining({ chatId: turn.chatId })]);
-    expect(state.transcripts[0]!.entries.map(entry => entry.text)).toEqual(["before", "during"]);
+    expect(state.transcripts[0]!.entries.map(entry => entry.text)).toEqual(["fix it", "before", "during"]);
     expect(state.requests.map(request => (request as unknown as { title: string }).title)).toEqual(["Edit README.md"]);
 
     // Live from the cursor on: only what happened after it arrives, once.
@@ -106,6 +106,111 @@ describe("remote host transport: snapshot with a cursor boundary", () => {
     // A second snapshot, or a resume, on a live session is refused.
     expect(await again.client.call("snapshot", {})).toEqual({ ok: false, reason: "invalid-request" });
     expect(await again.client.call("resume", {})).toEqual({ ok: false, reason: "invalid-request" });
+  });
+
+  it("never misses a chat created, and its turn completed, in a workspace already read while another is still loading", async () => {
+    const h = await host();
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const first = await admit(h, a.controllerId, a.secret);
+    expect((await first.client.call("resume", {})).ok).toBe(true);
+    const one = await startTurn(first.client, first.principal, "web");
+    h.port.finish(one.turnId);
+    const two = await startTurn(first.client, first.principal, "web");
+    h.port.finish(two.turnId);
+    // The workspace the snapshot reads second waits, once, until released.
+    const [readFirst, readSecond] = h.bindings.list(HOST, PROFILE).map(binding => binding.workspaceId);
+    const slow = h.bindings.get(readSecond!)!.nativeWorkspaceId;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    let entered = false;
+    const getWorkspace = h.port.getWorkspace.bind(h.port);
+    h.port.getWorkspace = async native => {
+      if (native === slow && !entered) {
+        entered = true;
+        await gate;
+      }
+      return getWorkspace(native);
+    };
+
+    const again = await admit(h, a.controllerId, a.secret);
+    again.client.send({ type: "snapshot", id: "s1" });
+    await until(() => entered);
+    // In the workspace already read: a new chat, and a turn that runs to completion in it.
+    const chatId = randomUUID();
+    expect((await first.client.call("operate", operation(first.principal, "chats.upsert", workspaceDestination(readFirst!), { chat: { chatId } }))).ok).toBe(true);
+    const started = await first.client.call("operate", operation(first.principal, "AGENT_PROMPT", workspaceDestination(readFirst!), { chatId, prompt: "new chat" }));
+    expect(started.ok).toBe(true);
+    const turnId = (started.result as { turnId: string }).turnId;
+    h.port.text(turnId, "while loading");
+    h.port.finish(turnId);
+    release();
+
+    const frame = await again.client.waitFor(candidate => candidate.type === "result" && candidate.id === "s1");
+    const snapshot = frame.result as SnapshotResult;
+    expect(snapshot.ok).toBe(true);
+    const state = snapshot.result!;
+    expect(state.workspaces.find(workspace => workspace.workspaceId === readFirst)!.chats.map(chat => chat.chatId)).toContain(chatId);
+    const transcript = state.transcripts.find(entry => entry.chatId === chatId);
+    expect(transcript?.entries.map(entry => entry.kind)).toEqual(["user", "text", "done"]);
+    // Everything that turn reported is below the cursor: nothing of it arrives live.
+    await settle();
+    expect(again.client.events()).toEqual([]);
+  });
+
+  it("bounds the whole snapshot, workspace and chat lists included, and flags what it left out", async () => {
+    const maxBytes = 6 * 1024;
+    const h = await startHarness((() => { const dir = tempDir(); dirs.push(dir); return dir; })(),
+      { snapshotLimits: { maxBytes, chatsPerWorkspace: 2, transcriptEntries: 50 } });
+    harnesses.push(h);
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const first = await admit(h, a.controllerId, a.secret);
+    expect((await first.client.call("resume", {})).ok).toBe(true);
+    const turn = await startTurn(first.client, first.principal, "web");
+    const busy = await first.client.call("operate", operation(first.principal, "workspace.create", repoDestination("web"), {}));
+    const busyId = (busy.result as { workspaceId: string }).workspaceId;
+    for (let i = 0; i < 3; i += 1)
+      await first.client.call("operate", operation(first.principal, "chats.upsert", workspaceDestination(busyId), { chat: { chatId: randomUUID(), title: "t".repeat(100) } }));
+    h.port.text(turn.turnId, "x".repeat(maxBytes));
+    type Bounded = SnapshotResult & { result: { transcriptsTruncated: boolean; workspacesTruncated?: boolean } };
+    const snapshotOf = async () => {
+      const session = await admit(h, a.controllerId, a.secret);
+      const before = session.client.bytes;
+      const result = await session.client.call("snapshot", {}) as Bounded;
+      expect(result.ok).toBe(true);
+      expect(session.client.bytes - before).toBeLessThanOrEqual(maxBytes);
+      return result.result;
+    };
+
+    const small = await snapshotOf();
+    expect(small.workspacesTruncated).toBeUndefined();
+    expect(small.transcriptsTruncated).toBe(true);
+    expect(small.workspaces.find(workspace => workspace.workspaceId === turn.workspaceId)!.chats).toHaveLength(1);
+    const listed = small.workspaces.find(workspace => workspace.workspaceId === busyId) as unknown as { chats: unknown[]; chatsTruncated?: boolean };
+    expect(listed.chats).toHaveLength(2);
+    expect(listed.chatsTruncated).toBe(true);
+
+    // More workspaces than fit.
+    for (let i = 0; i < 40; i += 1)
+      expect((await first.client.call("operate", operation(first.principal, "workspace.create", repoDestination("web"), {}))).ok).toBe(true);
+    const large = await snapshotOf();
+    expect(large.workspacesTruncated).toBe(true);
+    expect(large.workspaces.length).toBeLessThan(42);
+  });
+
+  it("keeps a session whose snapshot could not be encoded eligible for another snapshot", async () => {
+    const h = await host();
+    const a = h.controllers.issue({ repositories: { web: FULL } });
+    const session = await admit(h, a.controllerId, a.secret);
+    const prepare = h.adapter.prepareSnapshot.bind(h.adapter);
+    h.adapter.prepareSnapshot = async () => {
+      h.adapter.prepareSnapshot = prepare;
+      return { ok: true, capture: () => ({ ok: true, result: { oversized: "x".repeat(17 * 1024 * 1024) } }) };
+    };
+    expect(await session.client.call("snapshot", {})).toEqual({ ok: false, reason: "failed" });
+    // Not live: events wait below a cursor it never received, and a snapshot is still accepted.
+    const retried = await session.client.call("snapshot", {}) as SnapshotResult;
+    expect(retried.ok).toBe(true);
+    expect(retried.result!.workspaces).toEqual([]);
   });
 
   it("gives nothing when the grant changes while the snapshot is prepared, and ends the session", async () => {

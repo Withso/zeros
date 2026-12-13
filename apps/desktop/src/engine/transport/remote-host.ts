@@ -64,6 +64,8 @@ const MAX_SOCKET_PATH_BYTES = 103;
 const MAX_IN_FLIGHT = 32;
 /** A controller that stops reading is dropped rather than buffered without bound. */
 const MAX_QUEUED_WRITE_BYTES = 2 * MAX_BRIDGE_FRAME_BYTES;
+/** How many times a snapshot is prepared again when membership moved before its capture. */
+const SNAPSHOT_ATTEMPTS = 4;
 /** How long an ended session's last frame may take to flush before its socket is destroyed. */
 const CLOSE_FLUSH_MS = 2_000;
 /** setTimeout's longest delay; a later grant expiry re-arms in steps. */
@@ -792,29 +794,44 @@ export class RemoteHostTransport {
    * the cursor and delivered live.
    */
   private async snapshot(session: Session, id: string): Promise<void> {
-    const prepared = await this.deps.adapter.prepareSnapshot(session.principal);
-    if (session.ended) return;
-    if (!prepared.ok) {
-      this.send(session, { type: "result", id, result: { ok: false, reason: prepared.reason } });
+    const failed = (reason: string) => this.send(session, { type: "result", id, result: { ok: false, reason } });
+    // Membership that moved between collection and capture: collect again.
+    for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS; attempt += 1) {
+      const prepared = await this.deps.adapter.prepareSnapshot(session.principal);
+      if (session.ended) return;
+      if (!prepared.ok) {
+        failed(prepared.reason);
+        return;
+      }
+      if (session.live || !this.standing(session)) {
+        failed(session.live ? "invalid-request" : "stale-grant");
+        return;
+      }
+      const { principal } = session;
+      const stream = this.stream(principal.controllerId, principal.grantEpoch);
+      const last = stream.next - 1;
+      const captured = prepared.capture();
+      if (!captured) continue;
+      if (!captured.ok) {
+        this.send(session, { type: "result", id, result: captured });
+        return;
+      }
+      // The session goes live only on a snapshot that was encoded and
+      // written whole; one that can't be leaves it to ask again.
+      let frame: Buffer;
+      try {
+        frame = encodeRemoteFrame({
+          type: "result", id,
+          result: { ok: true, result: { bootId: this.deps.bootId, cursor: this.cursor(principal, last), ...(captured.result as object) } },
+        });
+      } catch {
+        failed("failed");
+        return;
+      }
+      if (this.write(session, frame)) session.live = true;
       return;
     }
-    if (session.live || !this.standing(session)) {
-      this.send(session, { type: "result", id, result: { ok: false, reason: session.live ? "invalid-request" : "stale-grant" } });
-      return;
-    }
-    const { principal } = session;
-    const stream = this.stream(principal.controllerId, principal.grantEpoch);
-    const last = stream.next - 1;
-    const captured = prepared.capture();
-    if (!captured.ok) {
-      this.send(session, { type: "result", id, result: captured });
-      return;
-    }
-    const sent = this.send(session, {
-      type: "result", id,
-      result: { ok: true, result: { bootId: this.deps.bootId, cursor: this.cursor(principal, last), ...(captured.result as object) } },
-    });
-    if (sent) session.live = true;
+    failed("failed");
   }
 
   private resume(session: Session, request: Extract<ControllerFrame, { type: "resume" }>): RemoteResumeResult {
@@ -970,6 +987,13 @@ export class RemoteHostTransport {
       if ((value as { type?: unknown }).type !== "result" || typeof id !== "string") return false;
       frame = encodeRemoteFrame({ type: "result", id, result: { ok: false, reason: "failed" } });
     }
+    return this.write(session, frame);
+  }
+
+  /** Writes one encoded frame, or closes a peer that stopped reading. */
+  private write(session: Session, frame: Buffer): boolean {
+    const { socket } = session;
+    if (session.ended || socket.destroyed || socket.writableEnded) return false;
     if (socket.writableLength + frame.length > MAX_QUEUED_WRITE_BYTES) {
       socket.destroy();
       return false;

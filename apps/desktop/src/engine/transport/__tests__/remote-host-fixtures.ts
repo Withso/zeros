@@ -109,9 +109,12 @@ export class ScriptedPort implements HostEnginePort {
   async diff(native: string) {
     return this.workspaces.has(native) ? { files: [], patch: "", truncated: false } : null;
   }
-  async writeFixtureFile(input: { nativeWorkspaceId: string; authorize: () => boolean }) {
-    return this.workspaces.has(input.nativeWorkspaceId) && input.authorize() ? "written" as const : "refused" as const;
+  async writeFixtureFile(input: { nativeWorkspaceId: string; authorize: () => boolean; settle?: (outcome: "written" | "refused") => void }) {
+    const outcome = this.workspaces.has(input.nativeWorkspaceId) && input.authorize() ? "written" as const : "refused" as const;
+    input.settle?.(outcome);
+    return outcome;
   }
+  declineFixtureEdit() {}
 
   text(turnId: string, text: string) {
     this.emit({ kind: "text", turnId, text });
@@ -234,6 +237,7 @@ export async function startHarness(
   dir: string,
   options: {
     clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
+    snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
     /** Admit with the v2 device-key handshake instead of fixture credentials. */
     device?: { signer?: RemoteDeviceSigner; pairingTtlMs?: number };
   } = {},
@@ -258,6 +262,7 @@ export async function startHarness(
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
     transcript: new HostTranscript(db, now),
+    ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });
   port.emit = event => adapter.onAgentEvent(event);
   const transport = sink.transport = new RemoteHostTransport({

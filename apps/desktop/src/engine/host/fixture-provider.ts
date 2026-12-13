@@ -95,14 +95,16 @@ export class FixtureProvider {
   }
 
   /** The host finished (or refused) the edit the turn asked for. */
-  completeEdit(requestId: string, outcome: "written" | "refused"): boolean {
+  completeEdit(requestId: string, outcome: "written" | "refused" | "uncertain"): boolean {
     for (const turn of this.turns.values()) {
       if (turn.finished || turn.waiting?.requestId !== requestId || turn.waiting.kind !== "edit") continue;
       turn.waiting = undefined;
       const step = this.script[turn.step] as Extract<FixtureStep, { kind: "edit" }>;
       this.emit({
         kind: "text", sessionId: turn.sessionId, turnId: turn.turnId,
-        text: outcome === "written" ? `Edited ${step.path}.` : `The host did not allow editing ${step.path}.`,
+        text: outcome === "written" ? `Edited ${step.path}.`
+          : outcome === "uncertain" ? `The host could not confirm whether ${step.path} was edited.`
+          : `The host did not allow editing ${step.path}.`,
       });
       turn.step += 1;
       this.advance(turn);

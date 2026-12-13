@@ -343,14 +343,15 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       -- The host-owned transcript: what each chat's turns reported, under the
       -- remote workspace id and the binding generation they ran under, so a
       -- restart reloads it from the host and a remapped workspace never shows
-      -- an older mapping's entries. Append-only.
+      -- an older mapping's entries. Append-only. 'user' is the prompt that
+      -- started a turn; 'gap' records how many entries could not be written.
       CREATE TABLE host_transcript (
         workspace_id       TEXT NOT NULL,
         binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
         chat_id            TEXT NOT NULL,
         seq                INTEGER NOT NULL CHECK (seq > 0),
         turn_id            TEXT NOT NULL,
-        kind               TEXT NOT NULL CHECK (kind IN ('text', 'done')),
+        kind               TEXT NOT NULL CHECK (kind IN ('user', 'text', 'done', 'gap')),
         body               TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 100000),
         recorded_at        INTEGER NOT NULL,
         PRIMARY KEY (workspace_id, chat_id, seq)
@@ -375,7 +376,7 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         turn_id      TEXT NOT NULL,
         workspace_id TEXT NOT NULL,
         path         TEXT NOT NULL CHECK (length(path) BETWEEN 1 AND 4096),
-        state        TEXT NOT NULL CHECK (state IN ('claimed', 'written', 'refused')),
+        state        TEXT NOT NULL CHECK (state IN ('claimed', 'written', 'refused', 'uncertain')),
         claimed_at   INTEGER NOT NULL,
         settled_at   INTEGER
       ) WITHOUT ROWID;

@@ -74,9 +74,17 @@ const READ_PARAMS = {
 
 /** Bounds of a `git.diff` read. */
 export const HOST_DIFF_LIMITS = Object.freeze({ maxBytes: 256 * 1024, maxFiles: 200 });
-/** Bounds of the transcripts a snapshot carries; older entries are read with `messages.window`. */
-const SNAPSHOT_TRANSCRIPT_ENTRIES = 50;
-const SNAPSHOT_TRANSCRIPT_BYTES = 1024 * 1024;
+/**
+ * Bounds of a snapshot, whole response included: the encoded result never
+ * exceeds `maxBytes`, each workspace lists at most `chatsPerWorkspace` of its
+ * newest chats, and transcripts fill what room is left. Whatever is left out
+ * is flagged and read with `workspace.list`, `chats.list` or `messages.window`.
+ */
+export const HOST_SNAPSHOT_LIMITS = Object.freeze({ maxBytes: 4 * 1024 * 1024, chatsPerWorkspace: 200, transcriptEntries: 50 });
+/** Room kept for the transport's envelope (result id, boot id and cursor). */
+const SNAPSHOT_ENVELOPE_BYTES = 4 * 1024;
+/** How many times a snapshot is collected again when chat or workspace membership changed during collection. */
+const SNAPSHOT_ATTEMPTS = 4;
 
 export type HostOperationName = keyof typeof OPERATION_PARAMS;
 export type HostReadName = keyof typeof READ_PARAMS;
@@ -121,15 +129,27 @@ export interface HostEnginePort {
   startTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string }): Promise<void>;
   cancelTurn(input: { nativeWorkspaceId: string; chatId: string; turnId: string }): Promise<{ cancelled: boolean }>;
   answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean>;
-  /** Uncommitted changes against HEAD, with repository-relative paths only; null for an unknown workspace. */
-  diff(nativeWorkspaceId: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView | null>;
   /**
-   * The turn's one controlled edit: a tracked file, contained in the
-   * workspace with no link on its path, written only if `authorize` (called
-   * immediately before the write) still says yes. Always answers the
-   * provider. `refused` means nothing was written.
+   * Uncommitted changes against HEAD, with repository-relative paths only.
+   * Null for an unknown workspace, or one whose checkout is not proven, before
+   * Git runs and again before delivery, to be the managed checkout of
+   * `repositoryId` (the binding's trusted repository).
    */
-  writeFixtureFile(input: { nativeWorkspaceId: string; providerRequestId: string; authorize: () => boolean }): Promise<"written" | "refused">;
+  diff(nativeWorkspaceId: string, repositoryId: string, limits: { maxBytes: number; maxFiles: number }): Promise<HostDiffView | null>;
+  /**
+   * The turn's one controlled edit: a tracked file in the proven managed
+   * checkout of `repositoryId`, with no link on its path, written only if
+   * `authorize` (called immediately before the write) still says yes.
+   * `settle` records the outcome before the provider hears it. Always answers
+   * the provider. `refused` means nothing was written; `uncertain` that the
+   * write started and failed.
+   */
+  writeFixtureFile(input: {
+    nativeWorkspaceId: string; repositoryId: string; providerRequestId: string;
+    authorize: () => boolean; settle?: (outcome: "written" | "refused" | "uncertain") => void;
+  }): Promise<"written" | "refused" | "uncertain">;
+  /** Answers an edit request as refused without touching any checkout: the host is stopping. */
+  declineFixtureEdit(providerRequestId: string): void;
 }
 
 export interface HostDiffView {
@@ -221,6 +241,8 @@ export interface HostAdapterDeps {
   transcript?: Pick<HostTranscript, "append" | "window">;
   /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
   fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
+  /** Tests only: smaller snapshot bounds. */
+  snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
 }
 
 /** Fixed, path-free error text for stored outcomes. */
@@ -320,6 +342,22 @@ export class HostAdapter {
   private readonly starting = new Map<string, Array<() => void>>();
   /** Creates this run started and has not finished; reconciliation leaves them alone. */
   private readonly creating = new Set<string>();
+  /** Controlled edits decided and not yet settled; stopping waits for them. */
+  private readonly editing = new Set<Promise<void>>();
+  /** Once stopping, a new edit request is declined without touching any checkout. */
+  private stopping = false;
+  /**
+   * Transcript entries published live that the host could not record, by
+   * chat, until the next entry that is recorded writes them down as a gap.
+   * Reads report them, so a controller never takes a short transcript as whole.
+   */
+  private readonly unrecorded = new Map<string, number>();
+  /**
+   * Moves on whenever a chat or workspace may have joined or left a
+   * workspace's membership. A snapshot whose collection saw it move collects
+   * again, so a chat created in a workspace it already read can't be missed.
+   */
+  private membershipRevision = 0;
   private readonly digest: (canonical: string) => string;
   private readonly now: () => number;
   private readonly newId: () => string;
@@ -531,16 +569,8 @@ export class HostAdapter {
     // The host-owned transcript records each entry in the same synchronous
     // step that publishes it, so a snapshot and its cursor always agree.
     const record = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
-      if (payload.kind === "text" || payload.kind === "done") {
-        try {
-          this.deps.transcript?.append({
-            workspaceId: turn.workspaceId, bindingGeneration: turn.bindingGeneration, chatId: turn.chatId, turnId: turn.turnId,
-            ...(payload.kind === "text" ? { kind: "text" as const, text: payload.text } : { kind: "done" as const, stopReason: payload.stopReason }),
-          });
-        } catch {
-          // A transcript that can't be written never stops the turn or its live events.
-        }
-      }
+      if (payload.kind === "text" || payload.kind === "done")
+        this.recordTranscript(turn, payload.kind === "text" ? { kind: "text", text: payload.text } : { kind: "done", stopReason: payload.stopReason });
       this.deps.publish?.(eventScope, payload, routing);
     };
     const publish = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
@@ -579,7 +609,14 @@ export class HostAdapter {
         return;
       }
       case "edit": {
-        const decide = () => void this.fixtureEdit(turn, event);
+        const decide = () => {
+          if (this.stopping) {
+            this.deps.port.declineFixtureEdit(event.providerRequestId);
+            return;
+          }
+          const work = this.fixtureEdit(turn, event).catch(() => undefined).finally(() => this.editing.delete(work));
+          this.editing.add(work);
+        };
         const held = this.starting.get(turn.turnId);
         if (held) held.push(decide);
         else decide();
@@ -613,17 +650,61 @@ export class HostAdapter {
     } catch {
       claimed = false;
     }
-    let outcome: "written" | "refused";
+    // The record settles inside the port, before the provider reports the
+    // outcome: completion is never shown for an edit the host has not recorded.
+    // A failure the port could not classify leaves the claim, which nothing
+    // ever retries.
+    await this.deps.port.writeFixtureFile({
+      nativeWorkspaceId: turn.nativeWorkspaceId, repositoryId: turn.repositoryId, providerRequestId: event.providerRequestId,
+      authorize: () => claimed && allowed(),
+      settle: outcome => {
+        if (claimed) this.deps.fixtureEdits?.settle(turn.operationId, outcome);
+      },
+    });
+  }
+
+  /**
+   * Stopping: no new controlled edit starts, and every one already decided
+   * settles (written, refused or uncertain, and recorded) before this
+   * returns. The host releases nothing the edits use until then.
+   */
+  async drainEdits(): Promise<void> {
+    this.stopping = true;
+    while (this.editing.size) await Promise.allSettled([...this.editing]);
+  }
+
+  get outstandingEdits(): number {
+    return this.editing.size;
+  }
+
+  /**
+   * Records one transcript entry in the same synchronous step that publishes
+   * it. An entry that can't be written never stops the turn or its live
+   * events: it is counted, reads report the count, and the next entry that is
+   * written records it as a gap first.
+   */
+  private recordTranscript(
+    turn: Pick<Turn, "workspaceId" | "bindingGeneration" | "chatId" | "turnId">,
+    entry: { kind: "user" | "text"; text: string } | { kind: "done"; stopReason: string },
+  ): void {
+    if (!this.deps.transcript) return;
+    const key = transcriptKey(turn.workspaceId, turn.bindingGeneration, turn.chatId);
+    const missing = this.unrecorded.get(key) ?? 0;
     try {
-      outcome = await this.deps.port.writeFixtureFile({
-        nativeWorkspaceId: turn.nativeWorkspaceId, providerRequestId: event.providerRequestId,
-        authorize: () => claimed && allowed(),
-      });
+      this.deps.transcript.append(
+        { workspaceId: turn.workspaceId, bindingGeneration: turn.bindingGeneration, chatId: turn.chatId, turnId: turn.turnId, ...entry },
+        missing ? { missingBefore: missing } : {},
+      );
+      this.unrecorded.delete(key);
     } catch {
-      // The write may have started: the claim stays, and nothing ever retries it.
-      return;
+      this.unrecorded.set(key, missing + 1);
     }
-    if (claimed) this.deps.fixtureEdits?.settle(turn.operationId, outcome);
+  }
+
+  /** Entries of one chat published but not yet recorded, if any. */
+  private unrecordedOf(workspaceId: string, bindingGeneration: number, chatId: string): { unrecorded: number } | Record<string, never> {
+    const missing = this.unrecorded.get(transcriptKey(workspaceId, bindingGeneration, chatId));
+    return missing ? { unrecorded: missing } : {};
   }
 
   /**
@@ -711,6 +792,7 @@ export class HostAdapter {
       const state = await this.deps.port.workspaceCreation(reservation).catch(() => "unverified" as const);
       if (state === "complete") {
         this.deps.bindings.bindReservation(reservation.operationId);
+        this.membershipRevision += 1;
         counts.bound += 1;
       } else if (state === "absent") {
         this.deps.bindings.abandonReservation(reservation.operationId);
@@ -750,58 +832,96 @@ export class HostAdapter {
    * (grants, bindings, prompts, the host.db transcript), so the transport can
    * take the stream cursor in the same step: an event is either reflected in
    * the snapshot or arrives after its cursor, never both and never neither.
+   * Chat and workspace membership is collected under one revision: when it
+   * moved during collection, collection runs again; when it moved after,
+   * `capture` returns null and the transport prepares again.
    */
-  async prepareSnapshot(session: RemotePrincipal): Promise<{ ok: false; reason: HostRefusal } | { ok: true; capture: () => HostResult }> {
+  async prepareSnapshot(session: RemotePrincipal): Promise<{ ok: false; reason: HostRefusal } | { ok: true; capture: () => HostResult | null }> {
     if (session.hostId !== this.deps.hostId || session.profileId !== this.deps.profileId) return { ok: false, reason: "wrong-host" };
     const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
     if (!standing.ok) return { ok: false, reason: standing.reason };
-    let collected: Awaited<ReturnType<HostAdapter["collectWorkspaces"]>>;
-    try {
-      collected = await this.collectWorkspaces(session, true);
-    } catch {
-      return { ok: false, reason: "failed" };
+    let collected: Awaited<ReturnType<HostAdapter["collectWorkspaces"]>> | undefined;
+    let revision = -1;
+    for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS && revision !== this.membershipRevision; attempt += 1) {
+      revision = this.membershipRevision;
+      try {
+        collected = await this.collectWorkspaces(session, true);
+      } catch {
+        return { ok: false, reason: "failed" };
+      }
     }
+    if (!collected || revision !== this.membershipRevision) return { ok: false, reason: "failed" };
+    const rowsCollected = collected;
     return {
       ok: true,
-      capture: () => {
-        const now = this.now();
-        const still = remoteGrantStanding(this.deps.grant(session.controllerId), session, now);
-        if (!still.ok) return refuse(still.reason);
-        const approved = this.approvalOnce();
-        const rows = collected.filter(row => this.recheck(session, "read", row.target, row.workspaceId, approved).ok);
-        const transcripts: Array<{ workspaceId: string; chatId: string } & HostTranscriptWindow> = [];
-        let bytes = 0;
-        let transcriptsTruncated = false;
-        for (const row of rows) for (const chat of row.chats) {
-          const window = this.deps.transcript?.window({
-            workspaceId: row.workspaceId, bindingGeneration: row.target.kind === "workspace" ? row.target.bindingGeneration : 0,
-            chatId: chat.chatId, limit: SNAPSHOT_TRANSCRIPT_ENTRIES,
-          });
-          if (!window?.entries.length) continue;
-          const size = window.entries.reduce((sum, entry) => sum + (entry.kind === "text" ? Buffer.byteLength(entry.text, "utf8") : 16), 0);
-          if (bytes + size > SNAPSHOT_TRANSCRIPT_BYTES) {
-            transcriptsTruncated = true;
-            continue;
-          }
-          bytes += size;
-          transcripts.push({ workspaceId: row.workspaceId, chatId: chat.chatId, ...window });
+      capture: () => (revision === this.membershipRevision ? this.captureSnapshot(session, rowsCollected) : null),
+    };
+  }
+
+  /** The synchronous half of a snapshot, bounded as a whole (`HOST_SNAPSHOT_LIMITS`). */
+  private captureSnapshot(
+    session: RemotePrincipal, collected: Awaited<ReturnType<HostAdapter["collectWorkspaces"]>>,
+  ): HostResult {
+    const limits = this.deps.snapshotLimits ?? HOST_SNAPSHOT_LIMITS;
+    const now = this.now();
+    const still = remoteGrantStanding(this.deps.grant(session.controllerId), session, now);
+    if (!still.ok) return refuse(still.reason);
+    const approved = this.approvalOnce();
+    const rows = collected.filter(row => this.recheck(session, "read", row.target, row.workspaceId, approved).ok);
+    const requests = [...this.pending.values()]
+      .filter(pending => this.promptOffered(session, pending, approved) && pending.expiresAt > now)
+      .sort((a, b) => a.expiresAt - b.expiresAt || a.requestId.localeCompare(b.requestId))
+      .map(pending => ({ ...pending.event }));
+    const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8") + 1;
+    // Fixed parts first: the flags, then the prompts, which are few and the owner's alone.
+    let budget = limits.maxBytes - SNAPSHOT_ENVELOPE_BYTES
+      - size({ workspaces: [], requests: [], transcripts: [], transcriptsTruncated: true, workspacesTruncated: true });
+    budget -= size(requests);
+    if (budget < 0) return hostFailed();
+    const workspaces: Array<ReturnType<typeof workspaceResult> & { chats: Array<ReturnType<typeof chatResult>>; chatsTruncated?: true }> = [];
+    let workspacesTruncated = false;
+    for (const row of rows) {
+      const newest = [...row.chats].sort((a, b) => b.updatedAt - a.updatedAt || a.chatId.localeCompare(b.chatId));
+      const chats = newest.slice(0, limits.chatsPerWorkspace).map(chatResult);
+      const entry = {
+        ...workspaceResult(row.workspaceId, row.view, row.target.repositoryId), chats,
+        ...(newest.length > chats.length ? { chatsTruncated: true as const } : {}),
+      };
+      const cost = size(entry);
+      if (cost > budget) {
+        workspacesTruncated = true;
+        continue;
+      }
+      budget -= cost;
+      workspaces.push(entry);
+    }
+    const transcripts: Array<{ workspaceId: string; chatId: string; unrecorded?: number } & HostTranscriptWindow> = [];
+    let transcriptsTruncated = false;
+    const listed = new Map(rows.map(row => [row.workspaceId, row]));
+    for (const workspace of workspaces) {
+      const row = listed.get(workspace.workspaceId)!;
+      const generation = row.target.kind === "workspace" ? row.target.bindingGeneration : 0;
+      for (const chat of workspace.chats) {
+        const window = this.deps.transcript?.window({
+          workspaceId: row.workspaceId, bindingGeneration: generation, chatId: chat.chatId, limit: limits.transcriptEntries,
+        });
+        const gap = this.unrecordedOf(row.workspaceId, generation, chat.chatId);
+        if (!window?.entries.length && !("unrecorded" in gap)) continue;
+        const entry = { workspaceId: row.workspaceId, chatId: chat.chatId, ...(window ?? { entries: [], hasOlder: false }), ...gap };
+        const cost = size(entry);
+        if (cost > budget) {
+          transcriptsTruncated = true;
+          continue;
         }
-        const requests = [...this.pending.values()]
-          .filter(pending => this.promptOffered(session, pending, approved) && pending.expiresAt > now)
-          .sort((a, b) => a.expiresAt - b.expiresAt || a.requestId.localeCompare(b.requestId))
-          .map(pending => ({ ...pending.event }));
-        const last = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
-        if (!last.ok) return refuse(last.reason);
-        return {
-          ok: true,
-          result: {
-            workspaces: rows.map(row => ({ ...workspaceResult(row.workspaceId, row.view, row.target.repositoryId), chats: row.chats.map(chatResult) })),
-            requests,
-            transcripts,
-            transcriptsTruncated,
-          },
-        };
-      },
+        budget -= cost;
+        transcripts.push(entry);
+      }
+    }
+    const last = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
+    if (!last.ok) return refuse(last.reason);
+    return {
+      ok: true,
+      result: { workspaces, requests, transcripts, transcriptsTruncated, ...(workspacesTruncated ? { workspacesTruncated } : {}) },
     };
   }
 
@@ -842,7 +962,7 @@ export class HostAdapter {
       return view ? { ok: true, result: workspaceResult(binding.workspaceId, view, binding.repositoryId) } : refuse("unknown-workspace");
     }
     if (operation === "git.diff") {
-      const diff = await this.deps.port.diff(binding.nativeWorkspaceId, HOST_DIFF_LIMITS);
+      const diff = await this.deps.port.diff(binding.nativeWorkspaceId, binding.repositoryId, HOST_DIFF_LIMITS);
       const after = this.recheck(session, "read", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
       if (!diff) return refuse("unknown-workspace");
@@ -865,7 +985,7 @@ export class HostAdapter {
         workspaceId: binding.workspaceId, bindingGeneration: binding.generation, chatId,
         ...(before === undefined ? {} : { before }), ...(limit === undefined ? {} : { limit }),
       });
-      return { ok: true, result: { chatId, ...window } };
+      return { ok: true, result: { chatId, ...window, ...this.unrecordedOf(binding.workspaceId, binding.generation, chatId) } };
     }
     const chats = await this.deps.port.listChats(binding.nativeWorkspaceId);
     const after = this.recheck(session, "read", target, binding.workspaceId);
@@ -961,7 +1081,11 @@ export class HostAdapter {
 
     if (operation === "chats.upsert") {
       const { chat } = params as z.infer<(typeof OPERATION_PARAMS)["chats.upsert"]>;
-      const claim = await this.deps.port.upsertChatIfOwnedOrAbsent(native, chat);
+      // Before and after the write: a snapshot collecting across it collects again.
+      this.membershipRevision += 1;
+      const claim = await this.deps.port.upsertChatIfOwnedOrAbsent(native, chat).finally(() => {
+        this.membershipRevision += 1;
+      });
       if (claim.status === "foreign") throw new HostFailure("chat-not-in-workspace");
       if (claim.status !== "saved") throw new HostFailure("chat-unavailable");
       return { chat: chatResult(claim.chat) };
@@ -997,6 +1121,10 @@ export class HostAdapter {
         throw error;
       }
       this.starting.delete(turnId);
+      // The prompt that started the turn is recorded once, with the turn's
+      // first reported output, so a restart restores the whole conversation.
+      // The receipt makes this operation run at most once.
+      this.recordTranscript({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId }, { kind: "user", text: prompt });
       for (const deliver of held) deliver();
       return { turnId };
     }
@@ -1045,6 +1173,7 @@ export class HostAdapter {
       if (created && created.nativeWorkspaceId !== reservation.nativeWorkspaceId) throw new OutcomeUnknown();
       try {
         this.deps.bindings.bindReservation(operationId);
+        this.membershipRevision += 1;
       } catch {
         // The workspace exists and its reservation still names it: reconciling
         // at the next start binds it, so the outcome is unknown, not failed.
@@ -1055,6 +1184,10 @@ export class HostAdapter {
       this.creating.delete(operationId);
     }
   }
+}
+
+function transcriptKey(workspaceId: string, bindingGeneration: number, chatId: string): string {
+  return `${workspaceId}\0${bindingGeneration}\0${chatId}`;
 }
 
 /**
