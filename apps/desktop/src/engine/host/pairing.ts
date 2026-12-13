@@ -40,6 +40,8 @@ interface Pairing {
   view: Omit<PairingView, "state">;
   state: PairingState;
   timer: ReturnType<typeof setTimeout> | null;
+  /** The pairing's end on the monotonic clock; the wall-clock expiresAt is for display only. */
+  deadline: number;
   listener: (final: PairingFinal) => void;
 }
 
@@ -47,6 +49,8 @@ export interface HostPairingsDeps {
   controllers: Pick<HostControllers, "register">;
   hostKey: string;
   now?: () => number;
+  /** Milliseconds on a clock that never jumps (performance.now by default): the pairing's lifetime. */
+  monotonic?: () => number;
   newId?: () => string;
   ttlMs?: number;
 }
@@ -54,11 +58,13 @@ export interface HostPairingsDeps {
 export class HostPairings {
   private current: Pairing | null = null;
   private readonly now: () => number;
+  private readonly monotonic: () => number;
   private readonly newId: () => string;
   private readonly ttlMs: number;
 
   constructor(private readonly deps: HostPairingsDeps) {
     this.now = deps.now ?? Date.now;
+    this.monotonic = deps.monotonic ?? (() => performance.now());
     this.newId = deps.newId ?? randomUUID;
     this.ttlMs = deps.ttlMs ?? REMOTE_PAIRING_TTL_MS;
   }
@@ -83,9 +89,10 @@ export class HostPairings {
       },
       state: "offered",
       timer: null,
+      deadline: this.monotonic() + this.ttlMs,
       listener,
     };
-    pairing.timer = setTimeout(() => this.expireIfDue(), Math.max(0, expiresAt - createdAt));
+    pairing.timer = setTimeout(() => this.expireIfDue(), this.ttlMs);
     pairing.timer.unref?.();
     this.current = pairing;
     return { ok: true, pairingId, expiresAt };
@@ -127,7 +134,7 @@ export class HostPairings {
       grant = this.deps.controllers.register(
         { deviceKey: pairing.view.controllerKey, displayName: pairing.view.controllerName, ...input },
         () => {
-          if (this.current !== pairing || pairing.state !== "confirmed" || this.now() >= pairing.view.expiresAt)
+          if (this.current !== pairing || pairing.state !== "confirmed" || this.monotonic() >= pairing.deadline)
             throw new Error("The pairing ended before approval committed.");
         },
       );
@@ -174,7 +181,8 @@ export class HostPairings {
 
   private expireIfDue(): void {
     const pairing = this.current;
-    if (pairing && !isFinal(pairing.state) && this.now() >= pairing.view.expiresAt) this.settle(pairing, { kind: "expired" });
+    // A wall clock set back never extends a pairing, and one set forward never cuts it short.
+    if (pairing && !isFinal(pairing.state) && this.monotonic() >= pairing.deadline) this.settle(pairing, { kind: "expired" });
   }
 
   private settle(pairing: Pairing, final: PairingFinal): void {

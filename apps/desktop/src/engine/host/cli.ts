@@ -360,9 +360,23 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
     io.out(`"${pairing.controllerName}" asked to pair and has not confirmed on its screen yet. Run this again once it has.`);
     return HOST_CLI_EXIT.ok;
   }
+  // Reports only what the host confirmed: a refusal it recorded, a pairing that
+  // had already ended some other way, or that the outcome is unknown.
   const refuse = async (why: string) => {
-    await callHostAdmin(layout.root, { op: "pairing.refuse", pairingId: pairing.pairingId }).catch(() => undefined);
-    io.err(`Pairing refused: ${why}`);
+    let result: HostAdminResult;
+    try {
+      result = await callHostAdmin(layout.root, { op: "pairing.refuse", pairingId: pairing.pairingId });
+    } catch (error) {
+      io.err(`Could not confirm that the pairing was refused (${(error as Error).message}). ` +
+        "It may still be waiting; it ends on its own at its deadline. Check with `zeros host pairing review` and `zeros host grants list`.");
+      return HOST_CLI_EXIT.failed;
+    }
+    if (result.ok && "refused" in result) {
+      io.err(`Pairing refused: ${why}`);
+      return HOST_CLI_EXIT.failed;
+    }
+    io.err("Nothing was refused: the pairing had already ended (approved, cancelled or expired). " +
+      "Check `zeros host grants list` to see whether it was approved.");
     return HOST_CLI_EXIT.failed;
   };
   io.out([
@@ -385,6 +399,8 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
     const typed = await prompt(`Capabilities for ${row.repositoryId} (Enter for none): `);
     const capabilities = parseCapabilities(typed);
     if (!capabilities) return refuse(`"${typed.trim()}" is not a list of capabilities.`);
+    if (capabilities.includes("run-agent") && !capabilities.includes("read"))
+      return refuse(`run-agent on ${row.repositoryId} needs read on the same repository. Choose both, or neither.`);
     if (capabilities.length) repositories[row.repositoryId] = capabilities;
   }
   if (!Object.keys(repositories).length) return refuse("no repository was chosen.");

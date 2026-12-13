@@ -283,6 +283,17 @@ export class HostControllers implements ControllerAuthority {
     const clean = Object.fromEntries(Object.entries(grant).filter(([, value]) => value !== undefined));
     const parsed = RemoteGrantSchema.safeParse(clean);
     if (!parsed.success) throw new HostControllerError("That grant is not valid: name at least one repository, each with at least one capability.");
+    // A grant that has already lapsed would be recorded and reported as
+    // approved while admitting nothing; refuse it before anything is written.
+    if (parsed.data.expiresAt !== undefined && parsed.data.expiresAt <= this.now())
+      throw new HostControllerError("That grant has already expired. Choose a lifetime that ends in the future.");
+    // Running an agent reads the repository, so it is granted only beside Read,
+    // which the owner chooses themselves: Zeros never adds it.
+    const runWithoutRead = Object.entries(parsed.data.repositories)
+      .filter(([, capabilities]) => capabilities.includes("run-agent") && !capabilities.includes("read"))
+      .map(([repositoryId]) => repositoryId);
+    if (runWithoutRead.length)
+      throw new HostControllerError(`Run agent needs Read on the same repository (${runWithoutRead.join(", ")}). Choose both, or neither.`);
     const unknown = Object.keys(parsed.data.repositories).filter(repositoryId => !this.repositoryActive(repositoryId));
     if (unknown.length) throw new HostControllerError(`A grant may only name approved repositories (${unknown.join(", ")}).`);
     return parsed.data;

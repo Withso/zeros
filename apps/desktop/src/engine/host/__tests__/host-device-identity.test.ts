@@ -197,7 +197,7 @@ describe("host.db schema 5", () => {
     expect(() => insert(db, { controller_id: id(10), credential_kind: "fixture", secret_hash: hash, device_key: key })).toThrow(/CHECK/);
     expect(() => insert(db, { controller_id: id(10), credential_kind: "device", device_key: "short", display_name: "M" })).toThrow(/CHECK/);
     insert(db, { controller_id: id(10), credential_kind: "device", device_key: key, display_name: "M" });
-    expect(() => insert(db, { controller_id: id(11), credential_kind: "device", device_key: key, display_name: "N" })).toThrow(/UNIQUE/);
+    expect(() => insert(db, { controller_id: id(11), credential_kind: "device", device_key: key, display_name: "N" })).toThrow(/cannot be replaced/);
     for (const column of ["device_key", "display_name", "credential_kind"])
       expect(() => db.prepare(`UPDATE host_controllers SET ${column} = ?, grant_epoch = 2 WHERE controller_id = ?`)
         .run(column === "device_key" ? generateDeviceKey().signer.publicKey : column === "display_name" ? "Other" : "fixture", id(10)))
@@ -210,6 +210,32 @@ describe("host.db schema 5", () => {
     const controllers = new HostControllers(db, { hostId: HOST, profileId: PROFILE });
     expect(controllers.authenticate(id(10), "x".repeat(43))).toBeUndefined();
     expect(controllers.deviceKey(id(10))).toBe(key);
+  });
+
+  it("never lets a device key be reissued under another controller id, even by REPLACE on a plain connection", () => {
+    const file = path.join(tempDir(), "host.db");
+    open(file).close();
+    const plain = openSqlite(file);
+    try {
+      expect(plain.pragma("recursive_triggers", { simple: true })).toBe(0);
+      const key = generateDeviceKey().signer.publicKey;
+      insert(plain, { controller_id: id(20), credential_kind: "device", device_key: key, display_name: "M" });
+      plain.prepare("UPDATE host_controllers SET grant_epoch = 2, revoked_at = 5 WHERE controller_id = ?").run(id(20));
+      const rows = () => plain.prepare("SELECT * FROM host_controllers ORDER BY controller_id").all();
+      const before = rows();
+      for (const verb of ["INSERT OR REPLACE", "REPLACE"])
+        expect(() => plain.prepare(`${verb} INTO host_controllers
+          (controller_id, host_id, profile_id, credential_kind, secret_hash, device_key, display_name, grant_epoch, repositories, issued_at, expires_at, revoked_at)
+          VALUES (?, ?, ?, 'device', NULL, ?, 'Thief', 1, '{"web":["read"]}', 9, NULL, NULL)`).run(id(21), HOST, PROFILE, key))
+          .toThrow(/cannot be replaced/);
+      expect(() => plain.prepare("UPDATE OR REPLACE host_controllers SET device_key = ?, grant_epoch = 3 WHERE controller_id = ?").run(key, id(20)))
+        .toThrow();
+      // The revoked registration stays exactly as it was.
+      expect(rows()).toEqual(before);
+      expect(before).toMatchObject([{ controller_id: id(20), device_key: key, revoked_at: 5, grant_epoch: 2 }]);
+    } finally {
+      plain.close();
+    }
   });
 
   it("rolls an interrupted migration back to schema 4 with every row intact, and completes it on the next start", () => {

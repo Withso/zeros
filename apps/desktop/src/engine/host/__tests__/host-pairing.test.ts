@@ -17,10 +17,10 @@ afterEach(() => {
 function setup(ttlMs = 5 * 60_000) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zpair-"));
   dirs.push(dir);
-  const clock = { now: 1_800_000_000_000 };
+  const clock = { now: 1_800_000_000_000, mono: 0 };
   const db = openHostStateDb(path.join(dir, "host.db"), { bootId: "00000000-0000-4000-8000-000000000009", now: () => clock.now });
   const controllers = new HostControllers(db, { hostId: HOST, profileId: PROFILE }, { now: () => clock.now });
-  const pairings = new HostPairings({ controllers, hostKey: generateDeviceKey().signer.publicKey, now: () => clock.now, ttlMs });
+  const pairings = new HostPairings({ controllers, hostKey: generateDeviceKey().signer.publicKey, now: () => clock.now, monotonic: () => clock.mono, ttlMs });
   const finals: PairingFinal[] = [];
   const open = (key = generateDeviceKey().signer.publicKey) => {
     const opened = pairings.open({ controllerKey: key, controllerName: "Mac", comparisonCode: () => "ABC123" }, final => finals.push(final));
@@ -40,7 +40,7 @@ describe("host pairings", () => {
     expect(approvedFirst.pairings.approve(a.pairingId, grant).ok).toBe(true);
     expect(approvedFirst.pairings.cancel(a.pairingId)).toBe(false);
     expect(approvedFirst.pairings.refuse(a.pairingId)).toBe(false);
-    approvedFirst.clock.now += 10 * 60_000;
+    approvedFirst.clock.mono += 10 * 60_000;
     expect(approvedFirst.pairings.state(a.pairingId)).toBe("approved");
     expect(approvedFirst.finals.map(final => final.kind)).toEqual(["approved"]);
 
@@ -55,7 +55,7 @@ describe("host pairings", () => {
     const expiredFirst = setup();
     const e = expiredFirst.open();
     expiredFirst.pairings.confirm(e.pairingId);
-    expiredFirst.clock.now += 5 * 60_000;
+    expiredFirst.clock.mono += 5 * 60_000;
     expect(expiredFirst.pairings.approve(e.pairingId, grant)).toEqual({ ok: false, reason: "expired" });
     expect(expiredFirst.pairings.cancel(e.pairingId)).toBe(false);
     expect(expiredFirst.controllers.list()).toEqual([]);
@@ -134,10 +134,30 @@ describe("host pairings", () => {
     expect(pairings.pending()).toEqual([]);
   });
 
+  it("measures its lifetime on the monotonic clock, whatever the wall clock does", () => {
+    const back = setup();
+    const a = back.open();
+    back.pairings.confirm(a.pairingId);
+    // The wall clock set back an hour never extends the pairing.
+    back.clock.now -= 60 * 60_000;
+    back.clock.mono += 5 * 60_000;
+    expect(back.pairings.approve(a.pairingId, grant)).toEqual({ ok: false, reason: "expired" });
+    expect(back.finals).toEqual([{ kind: "expired" }]);
+
+    const forward = setup();
+    const b = forward.open();
+    forward.pairings.confirm(b.pairingId);
+    // Nor does one set forward a day cut it short.
+    forward.clock.now += 24 * 60 * 60_000;
+    forward.clock.mono += 5 * 60_000 - 1;
+    expect(forward.pairings.state(b.pairingId)).toBe("confirmed");
+    expect(forward.pairings.approve(b.pairingId, grant).ok).toBe(true);
+  });
+
   it("expires on its own timer and tells the connection once", async () => {
     const { pairings, clock, open, finals } = setup(30);
     const p = open();
-    clock.now += 30;
+    clock.mono += 30;
     await new Promise(resolve => setTimeout(resolve, 60));
     expect(finals).toEqual([{ kind: "expired" }]);
     expect(pairings.state(p.pairingId)).toBe("expired");

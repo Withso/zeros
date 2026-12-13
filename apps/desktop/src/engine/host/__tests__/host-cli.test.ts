@@ -520,8 +520,7 @@ describe("zeros host pairing review and repositories", () => {
   }
 
   /** A controller asks to pair over the host's socket and confirms the offer, as the desktop would. */
-  async function requestPairing(socketPath: string) {
-    const key = generateDeviceKey().signer;
+  async function requestPairing(socketPath: string, key = generateDeviceKey().signer) {
     const client = await Client.connect(socketPath);
     const intro: RemoteIntroduction = { type: "introduce", protocol: "zeros.remote", mode: "pair", versions: [2], nonce: newRemoteNonce() };
     client.send(intro);
@@ -562,16 +561,127 @@ describe("zeros host pairing review and repositories", () => {
     expect(await pairing.verdict()).toMatchObject({ ok: true, verdict: { kind: "approved", grant: { repositories: { web: ["read", "run-agent"] } } } });
     await pairing.client.close();
 
-    for (const answers of [[""], ["ZZZZZZ"], ["CODE", "", ""], ["CODE", "bogus"], ["CODE", "read", "no"]]) {
+    for (const answers of [[""], ["ZZZZZZ"], ["CODE", "", ""], ["CODE", "bogus"], ["CODE", "read", "no"], ["CODE", "run-agent edit"]]) {
       const next = await requestPairing(host.status.controllerSocket!);
       await confirmed(profile);
       const refused = await review(profile, answers.map(answer => (answer === "CODE" ? next.code : answer)));
       expect(refused.code).toBe(HOST_CLI_EXIT.failed);
+      // Read is never added for the owner: Run agent alone is refused before anything is approved.
+      if (answers.includes("run-agent edit")) expect(refused.err).toMatch(/Pairing refused: run-agent on web needs read/);
       expect(await next.verdict()).toMatchObject({ ok: true, verdict: { kind: "refused" } });
       await next.client.close();
     }
     const grants = await cli("grants", "list", "--profile", profile, "--json");
     expect((JSON.parse(grants.out) as { grants: RemoteGrant[] }).grants).toHaveLength(2);
+  });
+
+  /** The same key asks again after its verdict was lost: the host answers at once, with no confirm or review. */
+  async function recoverPairing(socketPath: string, key: ReturnType<typeof generateDeviceKey>["signer"]) {
+    const client = await Client.connect(socketPath);
+    const intro: RemoteIntroduction = { type: "introduce", protocol: "zeros.remote", mode: "pair", versions: [2], nonce: newRemoteNonce() };
+    client.send(intro);
+    const challenge = await client.waitFor(frame => frame.type === "challenge") as unknown as RemoteChallenge;
+    const signed = signRemotePairRequest(nodeRemoteCrypto, key, intro, challenge, null, "Studio Mac");
+    if (!signed.ok) throw new Error(signed.reason);
+    client.send(signed.request);
+    const offer = verifyRemotePairOffer(nodeRemoteCrypto, challenge.hostKey, signed.transcript, await client.waitFor(frame => frame.type === "pair-offer"));
+    if (!offer.ok) throw new Error(offer.reason);
+    const verdict = verifyRemotePairVerdict(nodeRemoteCrypto, challenge.hostKey, signed.transcript, offer.pairingId,
+      await client.waitFor(frame => frame.type === "pair-verdict"));
+    await client.close();
+    return verdict;
+  }
+
+  /** Changes a stored grant with the host stopped, as the passage of time or an offline administrator would. */
+  function withHostDb(profile: string, change: (db: ReturnType<typeof openSqlite>) => void) {
+    const db = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
+    try {
+      change(db);
+    } finally {
+      db.close();
+    }
+  }
+
+  it("reports a refusal only when the host confirmed it", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    let host = await startHost(profile);
+
+    // Approval won while the owner was still typing: nothing was refused, and the CLI says so.
+    const raced = await requestPairing(host.status.controllerSocket!);
+    await confirmed(profile);
+    const lateErr: string[] = [];
+    const late = await runHostCli(["pairing", "review", "--profile", profile], {
+      io: { out: () => undefined, err: line => lateErr.push(line) },
+      prompt: async () => {
+        const [pending] = (await callHostAdmin(hostProfileLayout(profile).root, { op: "pairing.pending" }) as { pairings: Array<{ pairingId: string }> }).pairings;
+        expect(await callHostAdmin(hostProfileLayout(profile).root, { op: "pairing.approve", pairingId: pending!.pairingId, repositories: { web: ["read"] } }))
+          .toMatchObject({ ok: true });
+        return "";
+      },
+    });
+    expect(late).toBe(HOST_CLI_EXIT.failed);
+    expect(lateErr.join("\n")).toMatch(/Nothing was refused: the pairing had already ended/);
+    expect(lateErr.join("\n")).not.toMatch(/Pairing refused/);
+    expect(await raced.verdict()).toMatchObject({ ok: true, verdict: { kind: "approved" } });
+    await raced.client.close();
+
+    // The host went away before the refusal reached it: the outcome is unknown, not "refused".
+    const orphan = await requestPairing(host.status.controllerSocket!);
+    await confirmed(profile);
+    const lostErr: string[] = [];
+    const lost = await runHostCli(["pairing", "review", "--profile", profile], {
+      io: { out: () => undefined, err: line => lostErr.push(line) },
+      prompt: async () => {
+        await host.end();
+        return "";
+      },
+    });
+    expect(lost).toBe(HOST_CLI_EXIT.failed);
+    expect(lostErr.join("\n")).toMatch(/Could not confirm that the pairing was refused/);
+    expect(lostErr.join("\n")).not.toMatch(/Pairing refused/);
+    await orphan.client.close();
+
+    host = await startHost(profile);
+    const refused = await requestPairing(host.status.controllerSocket!);
+    await confirmed(profile);
+    const plain = await review(profile, [""]);
+    expect(plain.err).toMatch(/Pairing refused: no code was entered/);
+    expect(await refused.verdict()).toMatchObject({ ok: true, verdict: { kind: "refused" } });
+    await refused.client.close();
+  });
+
+  it("recovers a committed approval whose verdict was lost across a restart, only while its grant still stands", async () => {
+    process.env.ZEROS_HOST_DEVICE_ADMISSION = "1";
+    const { profile } = provisioned();
+    const key = generateDeviceKey().signer;
+    let host = await startHost(profile);
+    const lost = await requestPairing(host.status.controllerSocket!, key);
+    await confirmed(profile);
+    expect((await review(profile, [lost.code, "read", "yes"])).code).toBe(HOST_CLI_EXIT.ok);
+    // The verdict is never read: the controller drops the connection and the host restarts.
+    await lost.client.close();
+    await host.end();
+    const listed = JSON.parse((await cli("grants", "list", "--profile", profile, "--json")).out) as { grants: RemoteGrant[] };
+    const controllerId = listed.grants.find(grant => grant.repositories.web?.length === 1)!.controllerId;
+
+    host = await startHost(profile);
+    expect(await recoverPairing(host.status.controllerSocket!, key)).toMatchObject({
+      ok: true, verdict: { kind: "approved", controllerId, grant: { grantEpoch: 1, repositories: { web: ["read"] } } },
+    });
+    await host.end();
+
+    // Its lifetime ran out while nobody was connected: the same key learns nothing but a refusal.
+    withHostDb(profile, db => db.prepare("UPDATE host_controllers SET expires_at = ?, grant_epoch = grant_epoch + 1 WHERE controller_id = ?").run(Date.now() - 1, controllerId));
+    host = await startHost(profile);
+    expect(await recoverPairing(host.status.controllerSocket!, key)).toMatchObject({ ok: true, verdict: { kind: "refused" } });
+    await host.end();
+
+    withHostDb(profile, db => db.prepare("UPDATE host_controllers SET expires_at = NULL, grant_epoch = grant_epoch + 1 WHERE controller_id = ?").run(controllerId));
+    expect((await cli("grants", "revoke", controllerId, "--profile", profile)).code).toBe(HOST_CLI_EXIT.ok);
+    host = await startHost(profile);
+    expect(await recoverPairing(host.status.controllerSocket!, key)).toMatchObject({ ok: true, verdict: { kind: "refused" } });
+    await host.end();
   });
 
   it("keeps a device profile on device admission across restarts without the flag, and never falls back", async () => {

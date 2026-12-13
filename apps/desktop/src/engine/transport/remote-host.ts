@@ -64,6 +64,10 @@ const MAX_SOCKET_PATH_BYTES = 103;
 const MAX_IN_FLIGHT = 32;
 /** A controller that stops reading is dropped rather than buffered without bound. */
 const MAX_QUEUED_WRITE_BYTES = 2 * MAX_BRIDGE_FRAME_BYTES;
+/** How long an ended session's last frame may take to flush before its socket is destroyed. */
+const CLOSE_FLUSH_MS = 2_000;
+/** setTimeout's longest delay; a later grant expiry re-arms in steps. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export class RemoteHostSocketError extends Error {
   readonly code = "REMOTE_HOST_SOCKET";
@@ -250,6 +254,8 @@ export interface RemoteHostTransportDeps {
   replayLimit?: number;
   /** How long a new connection has to send its first frame (the introduction, or the fixture hello). */
   handshakeTimeoutMs?: number;
+  /** How long an ended session's last frame may take to flush before the socket is destroyed. */
+  closeFlushMs?: number;
   /**
    * How controllers are admitted. `fixture` (the default) is gate 1's issued
    * credential hello, for the test harness. `device` is the v2 device-key
@@ -286,6 +292,10 @@ type Session = {
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
+  /** Set the moment the session ends: nothing more is sent on it, results of work it started included. */
+  ended: boolean;
+  /** Fires at the grant's expiry, so an idle session is told without sending another request. */
+  expiryTimer: ReturnType<typeof setTimeout> | null;
   /** Device sessions only: a signed access-ended bound to this connection's handshake. */
   accessEnded?: (reason: RemoteAccessEndedReason) => RemoteAccessEnded;
 };
@@ -299,6 +309,8 @@ export class RemoteHostTransport {
   private location: ControllerSocketLocation | null = null;
   private readonly pending = new Set<Socket>();
   private readonly sessions = new Map<string, Set<Session>>();
+  /** Ended sessions' sockets, tracked until their close event so stop can still destroy them. */
+  private readonly closing = new Map<Socket, ReturnType<typeof setTimeout>>();
   private readonly streams = new Map<string, Stream>();
   /** Accepted adapter work, tracked apart from the socket that asked for it: a disconnect never cancels it, and stop waits for it. */
   private readonly outstanding = new Set<Promise<void>>();
@@ -307,11 +319,13 @@ export class RemoteHostTransport {
   private readonly now: () => number;
   private readonly replayLimit: number;
   private readonly handshakeTimeoutMs: number;
+  private readonly closeFlushMs: number;
 
   constructor(private readonly deps: RemoteHostTransportDeps) {
     this.now = deps.now ?? Date.now;
     this.replayLimit = Math.max(1, deps.replayLimit ?? REMOTE_REPLAY_LIMIT);
     this.handshakeTimeoutMs = deps.handshakeTimeoutMs ?? REMOTE_INTRODUCTION_TIMEOUT_MS;
+    this.closeFlushMs = deps.closeFlushMs ?? CLOSE_FLUSH_MS;
   }
 
   /** The socket path once started. */
@@ -354,8 +368,18 @@ export class RemoteHostTransport {
     this.unsubscribe = null;
     for (const socket of this.pending) socket.destroy();
     this.pending.clear();
-    for (const set of this.sessions.values()) for (const session of set) session.socket.destroy();
+    for (const set of [...this.sessions.values()]) for (const session of [...set]) {
+      this.unregister(session);
+      session.ended = true;
+      session.socket.destroy();
+    }
     this.sessions.clear();
+    // A half-open peer never finishes a graceful close; nothing outlives stop.
+    for (const [socket, timer] of this.closing) {
+      clearTimeout(timer);
+      socket.destroy();
+    }
+    this.closing.clear();
     const server = this.server;
     const location = this.location;
     this.server = null;
@@ -539,10 +563,14 @@ export class RemoteHostTransport {
       const newId = admission.newId ?? randomUUID;
       if (existing) {
         // The approval committed but its verdict was lost: the same key, proved
-        // again, learns its registration. A revoked one needs a fresh key.
+        // again, learns its registration as it stands now. A revoked, expired or
+        // otherwise lapsed grant is refused; the controller needs a fresh pairing.
         const pairingId = newId();
-        const verdict = existing.revokedAt === undefined
-          ? { kind: "approved" as const, controllerId: existing.controllerId, grant: grantSummary(existing) }
+        const current = existing.revokedAt === undefined ? this.deps.authority.grant(existing.controllerId) : undefined;
+        const standing = current && current.controllerId === existing.controllerId &&
+          remoteGrantStanding(current, principalOf(current), this.now()).ok;
+        const verdict = current && standing
+          ? { kind: "approved" as const, controllerId: current.controllerId, grant: grantSummary(current) }
           : { kind: "refused" as const };
         endWith(handle.offer(pairingId, this.now() + REMOTE_PAIRING_TTL_MS), handle.verdict(pairingId, verdict));
         return null;
@@ -598,11 +626,8 @@ export class RemoteHostTransport {
       return null;
     }
     finish();
-    const session: Session = { socket, principal, live: false, inFlight: 0, accessEnded: admitted.accessEnded };
-    this.pending.delete(socket);
-    let set = this.sessions.get(principal.controllerId);
-    if (!set) this.sessions.set(principal.controllerId, set = new Set());
-    set.add(session);
+    const session: Session = { socket, principal, live: false, inFlight: 0, ended: false, expiryTimer: null, accessEnded: admitted.accessEnded };
+    this.register(session);
     this.send(session, admitted.welcome({ principal, grant: grantSummary(grant) }));
     return session;
   }
@@ -620,11 +645,8 @@ export class RemoteHostTransport {
     const negotiated = negotiateRemoteVersion(hello.versions, REMOTE_HOST_VERSIONS);
     if ("error" in negotiated) return null;
 
-    const session: Session = { socket, principal, live: false, inFlight: 0 };
-    this.pending.delete(socket);
-    let set = this.sessions.get(controllerId);
-    if (!set) this.sessions.set(controllerId, set = new Set());
-    set.add(session);
+    const session: Session = { socket, principal, live: false, inFlight: 0, ended: false, expiryTimer: null };
+    this.register(session);
     this.send(session, {
       type: "welcome",
       hello: { protocol: REMOTE_PROTOCOL, versions: [...REMOTE_HOST_VERSIONS], hostId: this.deps.hostId, profileId: this.deps.profileId },
@@ -635,7 +657,33 @@ export class RemoteHostTransport {
     return session;
   }
 
+  private register(session: Session): void {
+    this.pending.delete(session.socket);
+    let set = this.sessions.get(session.principal.controllerId);
+    if (!set) this.sessions.set(session.principal.controllerId, set = new Set());
+    set.add(session);
+    this.armExpiry(session);
+  }
+
+  /** At the grant's expiry an idle session ends, with its signed reason, without waiting for a request. */
+  private armExpiry(session: Session): void {
+    if (session.expiryTimer) clearTimeout(session.expiryTimer);
+    session.expiryTimer = null;
+    if (session.ended) return;
+    const expiresAt = this.deps.authority.grant(session.principal.controllerId)?.expiresAt;
+    if (expiresAt === undefined) return;
+    session.expiryTimer = setTimeout(() => {
+      session.expiryTimer = null;
+      if (session.ended) return;
+      if (!this.standing(session)) this.endSession(session);
+      else this.armExpiry(session);
+    }, Math.min(MAX_TIMER_MS, Math.max(1, expiresAt - this.now())));
+    session.expiryTimer.unref?.();
+  }
+
   private unregister(session: Session): void {
+    if (session.expiryTimer) clearTimeout(session.expiryTimer);
+    session.expiryTimer = null;
     const set = this.sessions.get(session.principal.controllerId);
     if (!set) return;
     set.delete(session);
@@ -647,6 +695,8 @@ export class RemoteHostTransport {
   }
 
   private dispatch(session: Session, frame: unknown): void {
+    // An ended session's socket is only flushing its last frame: later frames start nothing.
+    if (session.ended) return;
     const parsed = ControllerFrameSchema.safeParse(frame);
     // A frame outside the protocol, an administration request included, ends the connection.
     if (!this.admitting || !parsed.success || session.inFlight >= MAX_IN_FLIGHT) {
@@ -667,7 +717,8 @@ export class RemoteHostTransport {
       .catch((): HostResult => ({ ok: false, reason: "failed" }))
       .then(result => {
         session.inFlight -= 1;
-        if (!session.socket.destroyed) this.send(session, { type: "result", id: request.id, result });
+        // The work settles whatever became of the session; an ended one hears nothing after its last frame.
+        if (!session.ended) this.send(session, { type: "result", id: request.id, result });
       })
       .finally(() => this.outstanding.delete(work));
     this.outstanding.add(work);
@@ -803,21 +854,34 @@ export class RemoteHostTransport {
    * just closes.
    */
   private endSession(session: Session): void {
+    if (session.ended) return;
+    const grant = this.deps.authority.grant(session.principal.controllerId);
+    const reason: RemoteAccessEndedReason = !grant ? "revoked" : grant.epoch !== session.principal.grantEpoch ? "grant-changed" : "expired";
+    const last = session.accessEnded?.(reason);
+    session.ended = true;
+    session.live = false;
     this.unregister(session);
     const { socket } = session;
-    if (!session.accessEnded || socket.destroyed) {
+    if (!last || socket.destroyed) {
       socket.destroy();
       return;
     }
-    const grant = this.deps.authority.grant(session.principal.controllerId);
-    const reason: RemoteAccessEndedReason = !grant ? "revoked" : grant.epoch !== session.principal.grantEpoch ? "grant-changed" : "expired";
-    socket.write(encodeRemoteFrame(session.accessEnded(reason)));
-    socket.end();
+    // The signed access-ended is the session's last frame. The socket stays
+    // tracked until it closes, and a peer that never finishes the close
+    // (half-open, or not reading) is destroyed after a bounded flush.
+    const timer = setTimeout(() => socket.destroy(), this.closeFlushMs);
+    timer.unref?.();
+    this.closing.set(socket, timer);
+    socket.once("close", () => {
+      clearTimeout(timer);
+      this.closing.delete(socket);
+    });
+    socket.end(encodeRemoteFrame(last));
   }
 
   private send(session: Session, value: unknown): boolean {
     const { socket } = session;
-    if (socket.destroyed) return false;
+    if (session.ended || socket.destroyed || socket.writableEnded) return false;
     let frame: Buffer;
     try {
       frame = encodeRemoteFrame(value);

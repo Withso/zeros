@@ -220,7 +220,7 @@ export interface Harness {
 export async function startHarness(
   dir: string,
   options: {
-    clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number;
+    clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
     /** Admit with the v2 device-key handshake instead of fixture credentials. */
     device?: { signer?: RemoteDeviceSigner; pairingTtlMs?: number };
   } = {},
@@ -236,7 +236,7 @@ export async function startHarness(
   const bindings = new HostWorkspaceBindings(db, now);
   const hostSigner = options.device ? options.device.signer ?? generateDeviceKey().signer : null;
   const pairings = hostSigner
-    ? new HostPairings({ controllers, hostKey: hostSigner.publicKey, now, ...(options.device?.pairingTtlMs ? { ttlMs: options.device.pairingTtlMs } : {}) })
+    ? new HostPairings({ controllers, hostKey: hostSigner.publicKey, now, monotonic: now, ...(options.device?.pairingTtlMs ? { ttlMs: options.device.pairingTtlMs } : {}) })
     : null;
   const sink: { transport?: RemoteHostTransport } = {};
   const adapter = new HostAdapter({
@@ -254,6 +254,7 @@ export async function startHarness(
     now,
     ...(options.replayLimit === undefined ? {} : { replayLimit: options.replayLimit }),
     ...(options.handshakeTimeoutMs === undefined ? {} : { handshakeTimeoutMs: options.handshakeTimeoutMs }),
+    ...(options.closeFlushMs === undefined ? {} : { closeFlushMs: options.closeFlushMs }),
     ...(hostSigner && pairings ? { admission: { kind: "device" as const, signer: hostSigner, pairings } } : {}),
   });
   await transport.start();

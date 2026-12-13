@@ -280,9 +280,14 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       CREATE TRIGGER host_controllers_kept
         BEFORE DELETE ON host_controllers
         BEGIN SELECT RAISE(ABORT, 'A controller is revoked, never removed'); END;
+      -- A conflict on the device key would let INSERT OR REPLACE delete a
+      -- (possibly revoked) registration and reissue its key under another
+      -- controller id; without recursive triggers the delete guard never sees
+      -- it, so the insert itself is refused.
       CREATE TRIGGER host_controllers_not_replaced
         BEFORE INSERT ON host_controllers
-        WHEN EXISTS (SELECT 1 FROM host_controllers WHERE controller_id = NEW.controller_id)
+        WHEN EXISTS (SELECT 1 FROM host_controllers WHERE controller_id = NEW.controller_id
+          OR (NEW.device_key IS NOT NULL AND device_key = NEW.device_key))
         BEGIN SELECT RAISE(ABORT, 'A controller cannot be replaced'); END;
 
       -- The public half of the host's own device key, recorded once. Its own

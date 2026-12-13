@@ -18,7 +18,7 @@ import {
   type RemoteIntroduction,
 } from "@zeros/protocol/remote-pairing";
 import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto as crypto } from "../../host/device-keys";
-import { Client, FULL, HOST, PROFILE, helloFrame, settle, startHarness, tempDir, type Frame, type Harness } from "./remote-host-fixtures";
+import { Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle, startHarness, tempDir, type Frame, type Harness } from "./remote-host-fixtures";
 
 const harnesses: Harness[] = [];
 const dirs: string[] = [];
@@ -239,6 +239,85 @@ describe("remote host transport: device-key admission and revocation", () => {
     expect(verifyRemoteAccessEnded(crypto, h.hostSigner!.publicKey, first.transcript, last(first.client))).toEqual({ ok: true, reason: "revoked" });
     expect(verifyRemoteAccessEnded(crypto, h.hostSigner!.publicKey, second.transcript, last(second.client))).toEqual({ ok: true, reason: "grant-changed" });
     expect(h.transport.connected(a.controllerId) + h.transport.connected(b.controllerId)).toBe(0);
+  });
+});
+
+describe("remote host transport: ending device sessions", () => {
+  /** Holds the next workspace create until released, so a request is in flight when the session ends. */
+  function suspendCreate(h: Harness) {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const original = h.port.createWorkspace.bind(h.port);
+    let started = false;
+    h.port.createWorkspace = async input => {
+      started = true;
+      await gate;
+      return original(input);
+    };
+    return { release, started: () => started };
+  }
+
+  const principalOf = (controllerId: string, grantEpoch = 1) => ({ hostId: HOST, profileId: PROFILE, controllerId, grantEpoch });
+
+  it("revoked during suspended work with a half-open peer: the work settles, access-ended is the last frame, and stop releases at once", async () => {
+    const h = await device();
+    const { key, controllerId } = await paired(h);
+    const session = await admit(h, key, controllerId);
+    const suspended = suspendCreate(h);
+    session.client.send({ type: "operate", id: "c1", ...operation(principalOf(controllerId), "workspace.create", repoDestination("web"), {}) });
+    for (let i = 0; i < 100 && !suspended.started(); i += 1) await settle(5);
+    expect(suspended.started()).toBe(true);
+    // From here the controller neither reads nor closes: a half-open peer.
+    session.client.socket.pause();
+    h.controllers.revoke(controllerId);
+    expect(h.transport.connected(controllerId)).toBe(0);
+    // Frames sent after the end start nothing.
+    session.client.send({ type: "pending", id: "p1", request: { principal: principalOf(controllerId) } });
+    suspended.release();
+    for (let i = 0; i < 100 && h.transport.outstandingRequests > 0; i += 1) await settle(5);
+    expect(h.transport.outstandingRequests).toBe(0);
+    expect(h.port.workspaces.size).toBe(1);
+
+    const started = Date.now();
+    await h.transport.stop();
+    expect(Date.now() - started).toBeLessThan(1_000);
+    session.client.socket.resume();
+    await session.client.done;
+    const after = session.client.frames.slice(session.client.frames.indexOf(session.reply!) + 1);
+    expect(after).toHaveLength(1);
+    expect(verifyRemoteAccessEnded(crypto, h.hostSigner!.publicKey, session.transcript, after[0])).toEqual({ ok: true, reason: "revoked" });
+  });
+
+  it("destroys an ended session's socket after a bounded flush when the peer never closes", async () => {
+    const h = await device({ closeFlushMs: 50 });
+    const { key, controllerId } = await paired(h);
+    const session = await admit(h, key, controllerId);
+    // The peer reads the host's end but never sends its own.
+    (session.client.socket as { allowHalfOpen: boolean }).allowHalfOpen = true;
+    h.controllers.revoke(controllerId);
+    await session.client.waitFor(frame => frame.type === "access-ended");
+    await settle(150);
+    expect(session.client.closed).toBe(false);
+    // Only a host that destroyed its end refuses this write, which closes the peer.
+    session.client.raw(Buffer.from([0, 0, 0, 2, 123, 125]));
+    const closed = await Promise.race([session.client.done.then(() => true), settle(1_000).then(() => false)]);
+    expect(closed).toBe(true);
+  });
+
+  it("tells an idle session its grant expired at the expiry, without another request", async () => {
+    const h = await device();
+    const key = generateDeviceKey().signer;
+    const pairing = await requestPairing(h, key);
+    await waitConfirmed(h, pairing.pairingId);
+    h.pairings!.approve(pairing.pairingId, { repositories: { web: FULL }, expiresAt: h.clock.now + 60 });
+    const verdict = await verdictOf(pairing) as { controllerId: string };
+    const session = await admit(h, key, verdict.controllerId);
+    h.clock.now += 60;
+    const ended = await Promise.race([session.client.done.then(() => true), settle(1_000).then(() => false)]);
+    expect(ended).toBe(true);
+    expect(verifyRemoteAccessEnded(crypto, h.hostSigner!.publicKey, session.transcript, session.client.frames.at(-1)!))
+      .toEqual({ ok: true, reason: "expired" });
+    expect(h.transport.connected(verdict.controllerId)).toBe(0);
   });
 });
 

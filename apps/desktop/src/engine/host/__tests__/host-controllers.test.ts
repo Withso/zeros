@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-import { authorizeRemoteResume, remoteEventVisible } from "@zeros/protocol/remote-host";
+import { authorizeRemoteResume, remoteEventVisible, type RemoteGrant } from "@zeros/protocol/remote-host";
 import { controllerAuthority, HostControllerError, HostControllers, principalOf } from "../controllers";
 import { openHostStateDb } from "../host-db";
 
@@ -128,6 +128,32 @@ describe("host controller credentials", () => {
     // Approving the repository later never makes a refused grant take effect.
     active.add("later");
     expect(controllers.list().map(grant => grant.controllerId)).toEqual([a.controllerId]);
+  });
+
+  it("refuses a grant that has already expired, at issue, registration and regrant, and writes nothing", () => {
+    const { db, controllers } = setup();
+    const deviceKey = Buffer.alloc(32, 7).toString("base64url");
+    expect(() => controllers.issue({ repositories: { web: ["read"] }, expiresAt: NOW })).toThrow(/already expired/);
+    expect(() => controllers.register({ deviceKey, displayName: "Mac", repositories: { web: ["read"] }, expiresAt: NOW - 1 })).toThrow(/already expired/);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM host_controllers").get()).toEqual({ n: 0 });
+    const a = controllers.register({ deviceKey, displayName: "Mac", repositories: { web: ["read"] }, expiresAt: NOW + 1 });
+    expect(() => controllers.regrant(a.controllerId, { repositories: { web: ["read"] }, expiresAt: NOW })).toThrow(/already expired/);
+    expect(controllers.record(a.controllerId)).toMatchObject({ epoch: 1, expiresAt: NOW + 1 });
+  });
+
+  it("grants Run agent only beside Read on the same repository, and never adds Read itself", () => {
+    const { controllers } = setup();
+    const deviceKey = Buffer.alloc(32, 8).toString("base64url");
+    const cases: Array<RemoteGrant["repositories"]> = [{ web: ["run-agent"] }, { web: ["read"], api: ["run-agent", "edit"] }];
+    for (const repositories of cases) {
+      expect(() => controllers.issue({ repositories })).toThrow(/Run agent needs Read/);
+      expect(() => controllers.register({ deviceKey, displayName: "Mac", repositories })).toThrow(/Run agent needs Read/);
+    }
+    expect(controllers.list()).toEqual([]);
+    const a = controllers.register({ deviceKey, displayName: "Mac", repositories: { web: ["read", "run-agent"] } });
+    expect(() => controllers.regrant(a.controllerId, { repositories: { web: ["run-agent"] } })).toThrow(/Run agent needs Read on the same repository \(web\)/);
+    expect(controllers.grant(a.controllerId)).toMatchObject({ epoch: 1, repositories: { web: ["read", "run-agent"] } });
+    expect(controllers.regrant(a.controllerId, { repositories: { web: ["read"] } }).repositories).toEqual({ web: ["read"] });
   });
 
   it("stops admitting a controller whose grant expired", () => {
