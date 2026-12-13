@@ -1,4 +1,4 @@
-/* global document, localStorage */
+/* global document, localStorage, requestAnimationFrame */
 import { expect } from "@playwright/test";
 
 // Ask agent (harness `?workbench`: the real conversation pane beside the
@@ -50,14 +50,17 @@ export async function runDesignAskAgentSmoke({ page, check }) {
     await page.keyboard.press("Delete");
     await page.keyboard.press("v");
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(300);
+    // Key handlers run synchronously; two painted frames let any state they set render.
+    await paintedFrames(page);
     check("keys in the composer never edit the canvas", (await heading.count()) === 1);
     check("nor switch its tool", (await canvas.getByRole("button", { name: "Select", exact: true }).getAttribute("aria-pressed")) === "true");
     const world = canvas.locator("[data-design-canvas-world]");
     const camera = await world.getAttribute("style");
     await slotComposer.hover();
     await page.mouse.wheel(0, 240);
-    await page.waitForTimeout(300);
+    // The wheel event is delivered before mouse.wheel resolves; a pan would
+    // land in the next frames.
+    await paintedFrames(page);
     check("scrolling over the composer leaves the canvas still", (await world.getAttribute("style")) === camera);
     await slotComposer.locator('[contenteditable="true"]').first().focus();
 
@@ -89,4 +92,8 @@ export async function runDesignAskAgentSmoke({ page, check }) {
       for (const [key, value] of entries) localStorage.setItem(key, value);
     }, storage);
   }
+}
+
+function paintedFrames(page) {
+  return page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 }

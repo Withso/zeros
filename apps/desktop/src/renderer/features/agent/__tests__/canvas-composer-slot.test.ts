@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { closeCanvasComposer, openCanvasComposer, readCanvasComposer } from "../canvas-composer-slot";
+import {
+  closeCanvasComposer,
+  hasCanvasComposerHost,
+  openCanvasComposer,
+  readCanvasComposer,
+  registerCanvasComposerHost,
+} from "../canvas-composer-slot";
 
 const element = {} as HTMLElement;
 
@@ -22,5 +28,18 @@ describe("canvas composer slot", () => {
     openCanvasComposer({ owner: "ws_a", chatId: "chat_1", element });
     expect(readCanvasComposer()).toBe(first);
     closeCanvasComposer();
+  });
+
+  it("keeps a chat's host until every surface lending it is released", () => {
+    expect(hasCanvasComposerHost("chat_1")).toBe(false);
+    const first = registerCanvasComposerHost("chat_1");
+    const second = registerCanvasComposerHost("chat_1");
+    first();
+    first();
+    expect(hasCanvasComposerHost("chat_1")).toBe(true);
+    expect(hasCanvasComposerHost("chat_2")).toBe(false);
+    second();
+    expect(hasCanvasComposerHost("chat_1")).toBe(false);
+    expect(hasCanvasComposerHost(null)).toBe(false);
   });
 });

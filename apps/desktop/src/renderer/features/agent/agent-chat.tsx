@@ -23,7 +23,7 @@ import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 import { beginChatScrollNavigation, CHAT_SCROLL_NAVIGATION_EVENT, scrollChatToBoundary } from "./chat-scroll-navigation";
 import { createStepDisclosures, isToggleStepsShortcut, setActiveChatSteps, StepDisclosuresContext } from "./step-disclosures";
 import { transcriptParentId } from "./transcript-parent";
-import { closeCanvasComposer, useCanvasComposerSlot } from "./canvas-composer-slot";
+import { closeCanvasComposer, useCanvasComposerHost, useCanvasComposerSlot } from "./canvas-composer-slot";
 import { CanvasComposerPlaceholder, withCanvasComposerSlot } from "./canvas-composer-placeholder";
 import { useTranscriptHistoryStatus } from "./use-transcript-history-status";
 import { presentLeadingPrompt } from "./transcript-leading-prompt";
@@ -494,6 +494,7 @@ function AgentChatBody({
   const activeChatId = useActiveChatId();
   const transcriptActive = surfaceActive && activeChatId === chatId;
   // Ask agent on the Design canvas hosts this composer over the canvas.
+  useCanvasComposerHost(chatId, interactive);
   const canvasComposerSlot = useCanvasComposerSlot(interactive ? chatId : null);
   const canvasComposerSlotRef = useRef(canvasComposerSlot);
   canvasComposerSlotRef.current = canvasComposerSlot;
@@ -3258,7 +3259,9 @@ function AgentChatBody({
       const owner = scrollRef.current?.closest("[data-pane-root]") ?? scrollRef.current?.closest(".zeros-agent-surface");
       const target = e.target;
       const unfocused = target === document.body || target === document.documentElement;
-      if (!owner || !(target instanceof Node) || (!unfocused && !owner.contains(target))) return;
+      // Ask agent portals this chat's composer onto the Design canvas.
+      const inSlot = target instanceof Node && Boolean(canvasComposerSlotRef.current?.contains(target));
+      if (!owner || !(target instanceof Node) || (!unfocused && !inSlot && !owner.contains(target))) return;
       if (!steps.toggle()) return;
       e.preventDefault();
       e.stopPropagation();

@@ -9,7 +9,7 @@
 // USED IN: DesignCanvas (Ask agent), AgentChat
 // ============================================
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 export interface CanvasComposerSlot {
   /** The Design workspace that opened the slot. */
@@ -20,6 +20,12 @@ export interface CanvasComposerSlot {
 
 let current: CanvasComposerSlot | null = null;
 const listeners = new Set<() => void>();
+/** Chats whose composer can move to the canvas now, by mounted surfaces. */
+const hosts = new Map<string, number>();
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
 
 function publish(next: CanvasComposerSlot | null): void {
   if (
@@ -28,7 +34,7 @@ function publish(next: CanvasComposerSlot | null): void {
   )
     return;
   current = next;
-  for (const listener of listeners) listener();
+  notify();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -60,4 +66,35 @@ export function useCanvasComposerSlot(chatId: string | null | undefined): HTMLEl
 /** Whether `owner` holds the slot. */
 export function useCanvasComposerOpen(owner: string | null | undefined): boolean {
   return useSyncExternalStore(subscribe, () => Boolean(owner) && current?.owner === owner);
+}
+
+/** Counts one mounted surface that can lend `chatId`'s composer; returns its
+ * release. */
+export function registerCanvasComposerHost(chatId: string): () => void {
+  hosts.set(chatId, (hosts.get(chatId) ?? 0) + 1);
+  notify();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const left = (hosts.get(chatId) ?? 1) - 1;
+    if (left > 0) hosts.set(chatId, left);
+    else hosts.delete(chatId);
+    notify();
+  };
+}
+
+/** Lends `chatId`'s composer while `available`: its conversation is shown and
+ * writable, not a subagent tab or a read-only chat. */
+export function useCanvasComposerHost(chatId: string | null | undefined, available: boolean): void {
+  useEffect(() => (chatId && available ? registerCanvasComposerHost(chatId) : undefined), [chatId, available]);
+}
+
+/** Whether `chatId` has a composer that can move to the canvas. */
+export function hasCanvasComposerHost(chatId: string | null | undefined): boolean {
+  return Boolean(chatId) && hosts.has(chatId!);
+}
+
+export function useCanvasComposerHostAvailable(chatId: string | null | undefined): boolean {
+  return useSyncExternalStore(subscribe, () => hasCanvasComposerHost(chatId));
 }

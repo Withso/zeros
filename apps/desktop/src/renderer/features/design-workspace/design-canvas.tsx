@@ -43,7 +43,7 @@ import React, {
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import { useActiveChatId } from "@/renderer/state/workspace-store";
-import { closeCanvasComposer, openCanvasComposer, useCanvasComposerOpen } from "../agent/canvas-composer-slot";
+import { closeCanvasComposer, openCanvasComposer, useCanvasComposerHostAvailable, useCanvasComposerOpen } from "../agent/canvas-composer-slot";
 
 import {
   DESIGN_FRAME_COORDINATE_LIMIT,
@@ -1721,9 +1721,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const askRequested = askChatId !== null;
   const [askSlot, setAskSlot] = useState<HTMLDivElement | null>(null);
   const askOpen = useCanvasComposerOpen(workspaceId);
+  // A subagent tab or a read-only chat has no composer to lend.
+  const askHostAvailable = useCanvasComposerHostAvailable(activeChatId);
   useEffect(() => {
-    if (askChatId && askChatId !== activeChatId) setAskChatId(null);
-  }, [activeChatId, askChatId]);
+    if (askChatId && (askChatId !== activeChatId || !askHostAvailable)) setAskChatId(null);
+  }, [activeChatId, askChatId, askHostAvailable]);
   useEffect(() => {
     if (!askChatId || !active || !askSlot || !workspaceId) return;
     openCanvasComposer({ owner: workspaceId, chatId: askChatId, element: askSlot });
@@ -1750,10 +1752,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (askChatId) {
       askRefocusRef.current = true;
       setAskChatId(null);
-    } else if (activeChatId && workspaceId) {
+    } else if (activeChatId && workspaceId && askHostAvailable) {
       setAskChatId(activeChatId);
     }
-  }, [activeChatId, askChatId, workspaceId]);
+  }, [activeChatId, askChatId, askHostAvailable, workspaceId]);
 
   /** With an item tool, a press places that item at the pointer. */
   const startCanvasItemPlacement = useCallback((event: React.PointerEvent<HTMLElement>) => {
@@ -7145,8 +7147,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         zoomAt(1);
       }
     };
+    // Releases are not filtered by target: a key held on the canvas may be let
+    // go inside Ask agent's composer.
     const keyUp = (event: KeyboardEvent) => {
-      if (event.target instanceof Element && event.target.closest("[data-design-canvas-ask]")) return;
       if (
         ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(
           event.key,
@@ -10320,11 +10323,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
             <DesignToolbarButton
               label="Ask agent"
-              tooltip={activeChatId ? "Ask agent" : "Open a chat to ask the agent"}
-              shortcut={activeChatId ? "⌘L" : undefined}
+              tooltip={!activeChatId ? "Open a chat to ask the agent" : askHostAvailable ? "Ask agent" : "Show the chat's conversation to ask the agent"}
+              shortcut={activeChatId && askHostAvailable ? "⌘L" : undefined}
               tooltipSide="top"
               pressed={askRequested}
-              disabled={!activeChatId || !workspaceId}
+              disabled={!activeChatId || !workspaceId || (!askRequested && !askHostAvailable)}
               aria-keyshortcuts="Meta+L"
               data-design-ask-agent=""
               className="zd-canvas-ask-tool"
