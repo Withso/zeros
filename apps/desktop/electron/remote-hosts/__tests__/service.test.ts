@@ -697,6 +697,30 @@ describe("an authorization change being revalidated", () => {
     }
   });
 
+  it("never lets a Connect queued behind an invalidated one connect after the gate went off and on; a new Connect does", async () => {
+    const { service, hold, carrier, c } = await setup();
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+    hold.type = "snapshot";
+    const first = service.connect(OWNER, HOST);
+    await until(() => hold.held, "the snapshot to be held");
+    // Revalidated with a matching yes while the first admission is still out.
+    service.resume(service.suspend()!);
+    // Queued: it waits for the invalidated first attempt.
+    const queued = service.connect(OWNER, HOST);
+    await settle(5);
+    service.setEnabled(OWNER, false);
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+    hold.type = null;
+    hold.ids.clear();
+    carrier.release();
+    expect((await first).ok).toBe(false);
+    expect(await queued).toEqual({ ok: false, reason: "feature-off" });
+    await settle(20);
+    expect(c.controller.status(HOST).connected).toBe(false);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(c.controller.status(HOST).connected).toBe(true);
+  });
+
   it("has nothing to suspend while the feature is off", () => {
     const service = new RemoteHostsService({ controller: () => null, authorizer: entitling(A.account), identity: () => A, emit: () => {} });
     expect(service.suspend()).toBeNull();
