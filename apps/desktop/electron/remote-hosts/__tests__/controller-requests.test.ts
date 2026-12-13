@@ -10,7 +10,7 @@ import {
   FULL, HOST, repoDestination, settle, startHarness, tempDir, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import type { ConnectOptions, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession } from "../controller";
-import { pairWithHarness, socketCarrier, testController, type CarrierScript, type DropGate, type TestController } from "./controller-fixtures";
+import { fixtureSealing, pairWithHarness, socketCarrier, testController, type CarrierScript, type DropGate, type TestController } from "./controller-fixtures";
 
 type Frame = Record<string, unknown>;
 
@@ -309,5 +309,218 @@ describe("the cursor moves past an event only once the consumer took it", () => 
     h.port.text(turn.turnId, "three");
     await until(() => texts.length === 4, "a live event after recovery");
     expect(texts).toEqual(["one", "boom", "two", "three"]);
+  });
+});
+
+describe("a read is bound to the request as it was sent", () => {
+  it("matches the reply against the copy it sent, whatever the caller changes while it is out", async () => {
+    const h = await deviceHarness();
+    const s = scripted();
+    const c = await testController(s.carrier);
+    await pairWithHarness(h, c, { web: FULL });
+    let session = await connected(c);
+    const { workspaceId, chatId } = await workspace(session);
+    const other = randomUUID();
+
+    // The genuine reply for what was sent still counts after the caller points its objects elsewhere.
+    const destination = { kind: "workspace" as const, hostId: HOST, workspaceId };
+    const read = session.read("workspace.get", destination);
+    destination.workspaceId = other;
+    expect(await read).toMatchObject({ ok: true, result: { workspaceId } });
+    const params = { chatId };
+    const window = session.read("messages.window", workspaceDestination(workspaceId), params);
+    params.chatId = other;
+    expect(await window).toMatchObject({ ok: true, result: { chatId } });
+    expect(session.closed).toBe(false);
+
+    // A reply about the id the caller switched to is still a reply about another one.
+    s.replaceNext("read", result => ({ ...result, result: { ...(result.result as Frame), workspaceId: other } }));
+    const moved = { kind: "workspace" as const, hostId: HOST, workspaceId };
+    const substituted = session.read("workspace.get", moved);
+    moved.workspaceId = other;
+    expect(await substituted).toEqual({ ok: false, reason: "invalid-response" });
+    expect(session.closed).toBe(true);
+
+    session = await connected(c);
+    s.replaceNext("read", result => ({ ...result, result: { ...(result.result as Frame), chatId: other } }));
+    const switched = { chatId };
+    const substitutedWindow = session.read("messages.window", workspaceDestination(workspaceId), switched);
+    switched.chatId = other;
+    expect(await substitutedWindow).toEqual({ ok: false, reason: "invalid-response" });
+    expect(session.closed).toBe(true);
+  });
+
+  it("refuses an optional param set to undefined as invalid params, with nothing sent and no notice", async () => {
+    const h = await deviceHarness();
+    const s = scripted();
+    const c = await testController(s.carrier);
+    await pairWithHarness(h, c, { web: FULL });
+    const session = await connected(c);
+    const { workspaceId, chatId } = await workspace(session);
+    const operates = s.sent.operate ?? 0;
+    const reads = s.sent.read ?? 0;
+    expect(await session.operate("workspace.create", repoDestination("web"), { baseBranch: undefined })).toEqual({ ok: false, reason: "invalid-params" });
+    expect(await session.read("messages.window", workspaceDestination(workspaceId), { chatId, limit: undefined }))
+      .toEqual({ ok: false, reason: "invalid-params" });
+    expect(s.sent.operate ?? 0).toBe(operates);
+    expect(s.sent.read ?? 0).toBe(reads);
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+    expect(session.closed).toBe(false);
+  });
+});
+
+describe("a pending refresh is authoritative for what came before it", () => {
+  const answerFor = (prompt: RemoteHostPrompt) => ({
+    destination: { hostId: HOST, workspaceId: prompt.workspaceId }, requestId: prompt.requestId,
+    resolverEpoch: prompt.resolverEpoch, turnId: prompt.turnId, kind: prompt.kind,
+  });
+  const permissions = (events: RemoteHostEventView[]) =>
+    events.filter((event): event is Extract<RemoteHostPrompt, { kind: "permission" }> => event.kind === "permission");
+
+  it("never shows again a replayed prompt answered elsewhere before the refresh, and keeps one that arrives after it", async () => {
+    const h = await deviceHarness();
+    const sent: Record<string, number> = {};
+    const hold = { events: false, pendingResult: false, pendingId: null as string | null, held: 0 };
+    const script: CarrierScript = {
+      outbound: frame => {
+        const type = String(frame.type);
+        sent[type] = (sent[type] ?? 0) + 1;
+        if (type === "pending" && hold.pendingResult && hold.pendingId === null) hold.pendingId = String(frame.id);
+      },
+      inbound: frame => {
+        if (hold.events && frame.type === "event") {
+          hold.events = false;
+          hold.held += 1;
+          return "hold";
+        }
+        if (hold.pendingId !== null && frame.type === "result" && frame.id === hold.pendingId) {
+          hold.pendingId = null;
+          hold.pendingResult = false;
+          hold.held += 1;
+          return "hold";
+        }
+        return "pass";
+      },
+    };
+    const carrier = socketCarrier(() => h.socketPath, undefined, script);
+    const c = await testController(carrier);
+    await pairWithHarness(h, c, { web: FULL });
+    const events: RemoteHostEventView[] = [];
+    const syncs: Array<readonly RemoteHostPrompt[]> = [];
+    const options: ConnectOptions = { onEvent: event => events.push(event), onSync: sync => syncs.push(sync.requests) };
+    let session = await connected(c, options);
+    const turn = await startTurn(session);
+    const principal = session.principal;
+    session.close();
+    await session.ended;
+
+    // Raised while away, so it comes back as a replayed event; held there until another connection answered it.
+    h.port.permission(turn.turnId, "Edit README.md");
+    await settle(40);
+    hold.events = true;
+    const connecting = c.controller.connect(HOST, options);
+    await until(() => hold.held === 1, "the replayed prompt to be held");
+    const [stale] = (await h.adapter.pendingRequests(principal) as { result: { requests: RemoteHostPrompt[] } }).result.requests;
+    expect(await h.adapter.answer(principal, { principal, answer: answerFor(stale!), response: { decision: "deny" } })).toMatchObject({ ok: true });
+    carrier.release();
+    const outcome = await connecting;
+    if (!outcome.ok) throw new Error(`connect failed: ${JSON.stringify(outcome.reading)}`);
+    session = outcome.session;
+    sessions.push(session);
+    expect(session.mode).toBe("replayed");
+    expect(syncs.at(-1)).toEqual([]);
+    expect(permissions(events).map(prompt => prompt.requestId)).not.toContain(stale!.requestId);
+    const answers = sent.answer ?? 0;
+    expect(await session.answer(answerFor(stale!), { decision: "allow" })).toEqual({ ok: false, reason: "wrong-request" });
+    expect(sent.answer ?? 0).toBe(answers);
+
+    // A prompt raised after the refresh was asked is newer than its answer: shown and answerable.
+    session.close();
+    await session.ended;
+    hold.pendingResult = true;
+    const again = c.controller.connect(HOST, options);
+    await until(() => hold.held === 2, "the pending result to be held");
+    h.port.permission(turn.turnId, "Run tests");
+    await settle(40);
+    carrier.release();
+    const back = await again;
+    if (!back.ok) throw new Error(`connect failed: ${JSON.stringify(back.reading)}`);
+    sessions.push(back.session);
+    const fresh = permissions(events).at(-1)!;
+    expect(fresh.title).toBe("Run tests");
+    expect(await back.session.answer(answerFor(fresh), { decision: "allow" })).toEqual({ ok: true, result: { answered: true } });
+  });
+
+  it("drops on an explicit refresh a prompt shown earlier and answered elsewhere since", async () => {
+    const h = await deviceHarness();
+    const s = scripted();
+    const c = await testController(s.carrier);
+    await pairWithHarness(h, c, { web: FULL });
+    const events: RemoteHostEventView[] = [];
+    const session = await connected(c, { onEvent: event => events.push(event) });
+    const turn = await startTurn(session);
+    h.port.permission(turn.turnId, "Edit README.md");
+    await until(() => permissions(events).length === 1, "the prompt");
+    const shown = permissions(events)[0]!;
+    const { principal } = session;
+    expect(await h.adapter.answer(principal, { principal, answer: answerFor(shown), response: { decision: "deny" } })).toMatchObject({ ok: true });
+    expect(await session.pending()).toEqual({ ok: true, result: { requests: [] } });
+    const answers = s.sent.answer ?? 0;
+    expect(await session.answer(answerFor(shown), { decision: "allow" })).toEqual({ ok: false, reason: "wrong-request" });
+    expect(s.sent.answer ?? 0).toBe(answers);
+  });
+});
+
+describe("a delivery failure right after a resync", () => {
+  it("leaves no cursor past the event, so the next connection resyncs again and the host's state still has it", async () => {
+    const h = await deviceHarness();
+    const sealing = fixtureSealing();
+    const first = await testController(socketCarrier(() => h.socketPath), { sealing });
+    await pairWithHarness(h, first, { web: FULL });
+    const before = await connected(first);
+    const turn = await startTurn(before);
+    before.close();
+    await before.ended;
+
+    // A restarted controller has no cursor: it resyncs. An event lands right behind the snapshot and the consumer throws on it.
+    const hold = { snapshotId: null as string | null, held: false };
+    const carrier = socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => {
+        if (frame.type === "snapshot" && hold.snapshotId === null) hold.snapshotId = String(frame.id);
+      },
+      inbound: frame => {
+        if (!hold.held && frame.type === "result" && frame.id === hold.snapshotId) {
+          hold.held = true;
+          return "hold";
+        }
+        return "pass";
+      },
+    });
+    const restarted = await testController(carrier, { dir: first.dir, sealing });
+    const texts: string[] = [];
+    let failOn: string | null = "boom";
+    const options: ConnectOptions = {
+      onEvent: event => {
+        if (event.kind !== "text") return;
+        if (event.text === failOn) throw new Error("renderer busy");
+        texts.push(event.text);
+      },
+    };
+    const failing = restarted.controller.connect(HOST, options);
+    await until(() => hold.held, "the snapshot to be held");
+    h.port.text(turn.turnId, "boom");
+    await settle(40);
+    carrier.release();
+    expect(await failing).toEqual({ ok: false, reading: { state: "unreachable", cause: "delivery-failed" } });
+
+    failOn = null;
+    const back = await connected(restarted, options);
+    expect(back.mode).toBe("resynced");
+    // The event the consumer missed is in the new snapshot's transcript, not lost behind a cursor.
+    const transcripts = (back.snapshot as { transcripts: Array<{ entries: Array<{ kind: string; text?: string }> }> }).transcripts;
+    expect(transcripts.flatMap(transcript => transcript.entries).filter(entry => entry.kind === "text").map(entry => entry.text)).toEqual(["boom"]);
+    h.port.text(turn.turnId, "after");
+    await until(() => texts.includes("after"), "a live event after the second resync");
+    expect(texts).not.toContain("boom");
   });
 });

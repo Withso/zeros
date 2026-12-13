@@ -5,6 +5,7 @@ import {
   REMOTE_PROTOCOL,
   RemoteDestinationSchema,
   RemoteEventCursorSchema,
+  canonicalRemoteJson,
   canonicalRemoteOperationInput,
   remoteOperationCapability,
   type RemoteCapability,
@@ -175,6 +176,22 @@ function deepFreeze<T>(value: T): T {
     for (const key of Object.keys(value)) deepFreeze((value as Record<string, unknown>)[key]);
   }
   return value;
+}
+
+/**
+ * A deep-frozen copy in plain JSON, taken once, or null for anything the
+ * host's canonical form refuses (an explicit undefined among them). Every
+ * later check, the frame and the reply's match read this copy, never the
+ * caller's objects, which may change while a request is out.
+ */
+function frozenJson<T>(value: T): T | null {
+  try {
+    const copy = structuredClone(value);
+    canonicalRemoteJson(copy);
+    return deepFreeze(copy);
+  } catch {
+    return null;
+  }
 }
 
 // ── Shapes the host sends ───────────────────────────────
@@ -1051,6 +1068,14 @@ export class RemoteHostSession {
    * only for one of these, exactly as it was shown.
    */
   private readonly prompts = new Map<string, RemotePrompt>();
+  /**
+   * Where in this connection's stream each shown prompt was learned. A
+   * refresh of pending prompts is authoritative only for what came before it
+   * was asked: a prompt learned later may be newer than the host's answer.
+   */
+  private readonly promptAt = new Map<string, number>();
+  /** After a replay: the last stream position received before the pending refresh was asked. */
+  private refreshedAt = -1;
   private ids = 0;
 
   constructor(
@@ -1110,10 +1135,37 @@ export class RemoteHostSession {
     return false;
   }
 
-  private notePrompt(prompt: RemotePrompt): void {
-    this.prompts.delete(prompt.requestId);
-    if (this.prompts.size >= PROMPT_LIMIT) this.prompts.delete(this.prompts.keys().next().value!);
+  private notePrompt(prompt: RemotePrompt, at: number): void {
+    const known = this.promptAt.get(prompt.requestId);
+    this.forgetPrompt(prompt.requestId);
+    if (this.prompts.size >= PROMPT_LIMIT) this.forgetPrompt(this.prompts.keys().next().value!);
     this.prompts.set(prompt.requestId, prompt);
+    this.promptAt.set(prompt.requestId, Math.max(known ?? at, at));
+  }
+
+  private forgetPrompt(requestId: string): void {
+    this.prompts.delete(requestId);
+    this.promptAt.delete(requestId);
+  }
+
+  /**
+   * Installs an authoritative list of pending prompts read when the stream
+   * stood at `at`: a prompt learned at or before that point and missing from
+   * the list was answered, expired or ended meanwhile.
+   */
+  private reconcilePrompts(requests: readonly RemotePrompt[], at: number): void {
+    const listed = new Set(requests.map(request => request.requestId));
+    for (const [requestId, learned] of this.promptAt) if (learned <= at && !listed.has(requestId)) this.forgetPrompt(requestId);
+    for (const request of requests) this.notePrompt(request, at);
+  }
+
+  /** Moves the cursor past an event the consumer is not shown. False when nothing more may be delivered on this connection. */
+  private pass(entry: z.infer<typeof EventFrameSchema>): boolean {
+    if (this.last && entry.cursor.sequence <= this.last.sequence) return true;
+    if (!this.options.alive() || this.closed) return false;
+    this.last = entry.cursor;
+    this.options.onCursor(entry.cursor);
+    return true;
   }
 
   /**
@@ -1134,9 +1186,9 @@ export class RemoteHostSession {
       return false;
     }
     this.last = entry.cursor;
-    if (event.kind === "permission" || event.kind === "question") this.notePrompt(event);
+    if (event.kind === "permission" || event.kind === "question") this.notePrompt(event, entry.cursor.sequence);
     else if (event.kind === "done")
-      for (const [requestId, prompt] of this.prompts) if (prompt.turnId === event.turnId) this.prompts.delete(requestId);
+      for (const [requestId, prompt] of this.prompts) if (prompt.turnId === event.turnId) this.forgetPrompt(requestId);
     this.options.onCursor(entry.cursor);
     return true;
   }
@@ -1155,6 +1207,8 @@ export class RemoteHostSession {
         if (!parsed.success || parsed.data.bootId !== this.bootId || !this.owned(parsed.data.cursor) || parsed.data.cursor.sequence < previous.sequence)
           return invalid("invalid-resume");
         // A replay starts after the saved cursor, so prompts shown before it are read again: the session starts with none.
+        // Every event received before the refresh is asked was sent before the host read its pending prompts.
+        this.refreshedAt = Math.max(parsed.data.cursor.sequence, this.held.at(-1)?.cursor.sequence ?? -1);
         const pending = await this.call("pending", {});
         if (!pending) return { ok: false, reason: "no-answer" };
         if (!pending.ok) return { ok: false, reason: pending.reason ?? "refused" };
@@ -1192,10 +1246,19 @@ export class RemoteHostSession {
     const { snapshot } = this;
     if (this.mode === "resynced" && snapshot)
       this.controller.learnWorkspaces(this.host.hostId, snapshot.workspaces, !snapshot.workspacesTruncated);
-    const requests = this.mode === "resynced" && snapshot ? snapshot.requests : this.recovered;
-    for (const request of requests) this.notePrompt(request);
+    const resynced = this.mode === "resynced" && snapshot;
+    const requests = resynced ? snapshot.requests : this.recovered;
+    const listedAt = resynced ? snapshot.cursor.sequence : this.refreshedAt;
+    this.reconcilePrompts(requests, listedAt);
     this.options.onSync?.({ mode: this.mode!, snapshot, requests });
-    for (const entry of this.held.splice(0)) if (!this.emit(entry)) return;
+    const listed = new Set(requests.map(request => request.requestId));
+    for (const entry of this.held.splice(0)) {
+      const { event } = entry;
+      // A replayed prompt the authoritative refresh no longer lists was answered meanwhile: it is never shown or made answerable again.
+      const settled = !resynced && (event.kind === "permission" || event.kind === "question") &&
+        entry.cursor.sequence <= listedAt && !listed.has(event.requestId);
+      if (!(settled ? this.pass(entry) : this.emit(entry))) return;
+    }
     if (this.catchUp && (!this.last || this.catchUp.sequence > this.last.sequence)) this.last = this.catchUp;
     if (this.last && this.options.alive() && !this.closed) this.options.onCursor(this.last);
   }
@@ -1264,13 +1327,8 @@ export class RemoteHostSession {
     const refused = this.refusal() ?? this.authorizeLocally(operation, destination);
     if (refused) return refused;
     if (!isOperationName(operation)) return refuse("not-available");
-    let frozen: unknown;
-    try {
-      frozen = deepFreeze(structuredClone(params));
-    } catch {
-      return refuse("invalid-params");
-    }
-    if (!paramsAdmitted(operation, frozen)) return refuse("invalid-params");
+    const frozen = frozenJson(params);
+    if (frozen === null || !paramsAdmitted(operation, frozen)) return refuse("invalid-params");
     const unsigned = { operationId: randomUUID(), principal: { ...this.principal }, destination: { ...destination }, operation };
     const request: Readonly<RemoteOperationRequest> = deepFreeze({ ...unsigned, payloadDigest: sha256(canonicalRemoteOperationInput(unsigned, frozen)) });
     const sentAt = this.controller.clock();
@@ -1412,22 +1470,25 @@ export class RemoteHostSession {
    */
   async read(operation: string, destination?: RemoteDestination, params: Record<string, unknown> = {}): Promise<RemoteCallResult> {
     if (this.refusal()) return refuse("not-connected");
+    const target = destination === undefined ? undefined : frozenJson(destination);
+    if (target === null) return refuse("invalid-request");
+    const asked = frozenJson(params);
     let refused: RemoteCallResult | null;
     if (operation === "workspace.list") {
-      refused = destination !== undefined ? refuse("invalid-request")
+      refused = target !== undefined ? refuse("invalid-request")
         : this.grant.expiresAt !== undefined && this.grant.expiresAt <= this.controller.clock() ? refuse("expired") : null;
     } else {
-      refused = this.authorizeLocally(operation, destination, "read");
+      refused = this.authorizeLocally(operation, target, "read");
     }
     if (refused) return refused;
     if (!isReadName(operation)) return refuse("not-available");
-    if (!paramsAdmitted(operation, params)) return refuse("invalid-params");
-    const request = { principal: this.principal, operation, ...(destination ? { destination } : {}), params };
+    if (asked === null || !paramsAdmitted(operation, asked)) return refuse("invalid-params");
+    const request = { principal: this.principal, operation, ...(target ? { destination: target } : {}), params: asked };
     const result = await this.call("read", { request });
     if (!result) return refuse("no-answer");
     if (!result.ok) return result;
     const parsed = READ_RESULTS[operation].safeParse(result.result);
-    if (!parsed.success || !answersRequest(operation, destination, params, parsed.data)) return this.malformed() ?? refuse("invalid-response");
+    if (!parsed.success || !answersRequest(operation, target, asked, parsed.data)) return this.malformed() ?? refuse("invalid-response");
     if (this.options.alive()) {
       if (operation === "workspace.list") {
         this.controller.learnWorkspaces(this.host.hostId, (parsed.data as z.infer<(typeof READ_RESULTS)["workspace.list"]>).workspaces, true);
@@ -1458,7 +1519,7 @@ export class RemoteHostSession {
       return refuse("wrong-request");
     if (("decision" in reply.data) !== (shown.kind === "permission")) return refuse("wrong-kind");
     if (shown.expiresAt <= this.controller.clock()) {
-      this.prompts.delete(requestId);
+      this.forgetPrompt(requestId);
       return refuse("expired");
     }
     const grant = this.authorizeLocally("AGENT_PROMPT", { kind: "workspace", hostId: destination.hostId, workspaceId: destination.workspaceId });
@@ -1468,7 +1529,7 @@ export class RemoteHostSession {
     if (!result.ok) return result;
     const parsed = AnsweredSchema.safeParse(result.result);
     if (!parsed.success) return this.malformed() ?? refuse("invalid-response");
-    this.prompts.delete(requestId);
+    this.forgetPrompt(requestId);
     return { ok: true, result: parsed.data };
   }
 
@@ -1476,12 +1537,14 @@ export class RemoteHostSession {
   async pending(): Promise<RemoteCallResult> {
     if (this.refusal()) return refuse("not-connected");
     if (this.grant.expiresAt !== undefined && this.grant.expiresAt <= this.controller.clock()) return refuse("expired");
+    // Live events are delivered in order, so every prompt learned up to here came before the host read its list.
+    const askedAt = this.last?.sequence ?? -1;
     const result = await this.call("pending", {});
     if (!result) return refuse("no-answer");
     if (!result.ok) return result;
     const parsed = PendingResultSchema.safeParse(result.result);
     if (!parsed.success) return this.malformed() ?? refuse("invalid-response");
-    if (this.options.alive()) for (const request of parsed.data.requests) this.notePrompt(request);
+    if (this.options.alive()) this.reconcilePrompts(parsed.data.requests, askedAt);
     return { ok: true, result: parsed.data };
   }
 }
