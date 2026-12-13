@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-import { editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
+import { openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 // States belong to components, as variants (the Options smoke covers them):
 // a plain layer has no State control, even one whose rules name states.
