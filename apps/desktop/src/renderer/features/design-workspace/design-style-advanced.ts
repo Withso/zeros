@@ -9,7 +9,7 @@ import { readDesignComputedStyle } from "./design-style-values";
 /** Properties a dedicated Style control already shows, including the
  * shorthands those controls read through their longhands. Everything else an
  * author (person or agent) declares on a layer is listed under More styles,
- * so no authored CSS is invisible in the Style tab. */
+ * so no authored CSS is invisible in the Design tab. */
 export const DESIGN_STYLE_FIELD_PROPERTIES: ReadonlySet<string> = new Set([
   // Layout, auto layout, constraints and sizing.
   "display", "position", "inset", "top", "right", "bottom", "left",

@@ -202,7 +202,7 @@ describe("where the canvas marks a component", () => {
 
 describe("canvas style tools on component layers", () => {
   const frame = { instances: { key: "0".repeat(16), components: {}, hosts: { inst: { component: "chip", attributes: {} } } } };
-  it("hides padding, gap and motion tools for an instance host, a part or a slot, and keeps them elsewhere", () => {
+  it("hides padding and gap tools for an instance host, a part or a slot, and keeps them elsewhere", () => {
     expect(designCanvasStyleToolsBlocked(frame, ["inst"])).toBe(true);
     expect(designCanvasStyleToolsBlocked(frame, ["card", "inst"])).toBe(true);
     expect(designCanvasStyleToolsBlocked(frame, [designComponentPartNodeId("inst", "cc-send")])).toBe(true);

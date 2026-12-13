@@ -73,6 +73,20 @@ export async function runDesignShadowLayersSmoke({ page, check }) {
     await advanced.getByRole("button", { name: "Add declaration" }).isDisabled(),
   );
   await name.fill("colr");
+  const nameState = () => name.evaluate((input) => ({
+    invalid: input.getAttribute("aria-invalid"),
+    focused: document.activeElement === input,
+  }));
+  const misspelled = await nameState();
+  await name.press("ControlOrMeta+A");
+  await page.keyboard.type("color");
+  const corrected = await nameState();
+  check(
+    "More styles keeps focus in the name field while it marks and clears an unknown property",
+    misspelled.invalid === "true" && misspelled.focused && corrected.invalid === "false" && corrected.focused,
+    JSON.stringify({ misspelled, corrected }),
+  );
+  await name.fill("colr");
   await advanced.getByLabel("Property value").fill("red");
   check(
     "More styles refuses a property the browser does not implement",
