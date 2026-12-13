@@ -78,3 +78,16 @@ it("does not resurrect an older chat snapshot when its replacement exceeds the b
   persistWorkspaceChatCache("chats-v1", [replacement]);
   expect(loadCloudChatCache().some(chat => chat.id === cloud.id)).toBe(false);
 });
+
+it("keeps remote workspace conversations out of Local settings and the cloud cache", () => {
+  writeAccountPresentation(CLOUD_CHATS_PRESENTATION_KEY, owner, [cloud], 1024 * 1024);
+  setCloudChatCacheOwner(owner);
+  completeCloudChatCacheRestore(owner);
+  const local = sanitizeCachedChat({ id: "local", folder: "/repo" })!;
+  const remote = sanitizeCachedChat({ id: "remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat", folder: "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002" })!;
+  const malformed = sanitizeCachedChat({ id: "remote-row", folder: "remote://not-a-host" })!;
+  const remoteId = sanitizeCachedChat({ id: "remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat", folder: "/repo" })!;
+  persistWorkspaceChatCache("chats-v1", [local, remote, malformed, remoteId, cloud]);
+  expect(getSetting("chats-v1", [])).toEqual([local]);
+  expect(loadCloudChatCache()).toEqual([cloud]);
+});

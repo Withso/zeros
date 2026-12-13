@@ -32,6 +32,7 @@ import { isWorktreePath, findProjectForFolder } from "./workspace-resolution";
 import type { InspectFolderResult } from "../platform/git";
 import { getCloudProjects } from "./cloud-workspace-catalog";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { isRemoteDestinationValue } from "./remote-destination";
 import {
   bridgeProjectUpsert,
   bridgeProjectRemove,
@@ -100,6 +101,10 @@ export function normalizeProjectRoot(repoRoot: string): string {
   return trimmed.replace(/^\/private(\/(?:var|tmp|etc)(?:\/|$))/, "$1");
 }
 
+function isRemoteProject(project: Pick<Project, "id" | "repoRoot" | "repoSlug">): boolean {
+  return [project.id, project.repoRoot, project.repoSlug].some(isRemoteDestinationValue);
+}
+
 function normalizeProjectList(projects: Project[]): {
   projects: Project[];
   changed: boolean;
@@ -107,6 +112,12 @@ function normalizeProjectList(projects: Project[]): {
   let changed = false;
   const byRoot = new Map<string, Project>();
   for (const project of projects) {
+    // A remote host's repository is never a Local project: drop it from the
+    // boot cache so it cannot be restored or pushed to the Local engine.
+    if (isRemoteProject(project)) {
+      changed = true;
+      continue;
+    }
     const root = normalizeProjectRoot(project.repoRoot);
     const existing = byRoot.get(root);
     if (root !== project.repoRoot) changed = true;
@@ -173,7 +184,7 @@ export function isKnownProjectRoot(cwd: string): boolean {
 
 function saveProjects(projects: Project[]): void {
   projectMutationRevision += 1;
-  projects = projects.filter(project => !isCloudWorkspace(project.repoRoot));
+  projects = projects.filter(project => !isCloudWorkspace(project.repoRoot) && !isRemoteProject(project));
   setSetting(STORAGE_KEY, projects);
   // Only update the backup when we have something worth keeping. An
   // accidental wipe-then-render cycle should NOT poison the backup
@@ -192,7 +203,7 @@ function saveProjects(projects: Project[]): void {
 // attached (e.g. before connect — the boot sync below re-pushes on connect).
 
 function pushUpsert(p: Project): void {
-  if (isCloudWorkspace(p.repoRoot)) return;
+  if (isCloudWorkspace(p.repoRoot) || isRemoteProject(p)) return;
   const bridge = getActiveBridge();
   if (!bridge) return;
   const revision = projectGitRevision(p.id);
@@ -210,6 +221,7 @@ function pushUpsert(p: Project): void {
 }
 
 function pushRemove(repoRoot: string): void {
+  if (isRemoteDestinationValue(repoRoot)) return;
   const bridge = getActiveBridge();
   if (!bridge) return;
   void bridgeProjectRemove(bridge, repoRoot).catch(() => {});
@@ -389,6 +401,7 @@ export function upsertProject(args: {
   name?: string;
   isGitRepository?: boolean;
 }): Project {
+  if (isRemoteDestinationValue(args.repoRoot)) throw new Error("A remote host's repository cannot be added as a Local project");
   const repoRoot = normalizeProjectRoot(args.repoRoot);
   const projects = loadProjects();
   const existing = projects.find((p) => p.repoRoot === repoRoot);

@@ -477,7 +477,7 @@ function ChatsPersistence() {
   // block backup recovery or wipe the sidebar. Backup writes are additive, so
   // they stay immediate.
   const prevChatsLengthRef = useRef<number | null>(null);
-  const prevChatIdsRef = useRef<Set<string> | null>(null);
+  const prevChatsRef = useRef<Map<string, ChatThread> | null>(null);
   const tombstoneTimerRef = useRef<number | null>(null);
   useEffect(() => {
     if (cacheGeneration !== accountPresentationGeneration()) return;
@@ -485,14 +485,14 @@ function ChatsPersistence() {
     // The bulk write below is a non-destructive MERGE, so a removed chat must be
     // deleted explicitly or it reappears on reload. Never for an empty list: that
     // is usually transient and must not mass-delete the engine copy.
-    const currentIds = new Set(chats.map((c) => c.id));
-    if (chats.length > 0 && prevChatIdsRef.current) {
-      for (const id of prevChatIdsRef.current) {
-        if (currentIds.has(id)) continue;
-        mirror.removed(id);
+    const current = new Map(chats.map((c) => [c.id, c] as const));
+    if (chats.length > 0 && prevChatsRef.current) {
+      for (const [id, prior] of prevChatsRef.current) {
+        if (current.has(id)) continue;
+        mirror.removed(prior);
       }
     }
-    prevChatIdsRef.current = currentIds;
+    prevChatsRef.current = current;
     // Mirror the (remaining) chats to the engine — the durable copy. Fire-and-
     // forget; the LS write above is the renderer's instant ack, the engine catches
     // up next tick. On failure the next mutation retries the full list.

@@ -28,6 +28,7 @@ import { hasDesignFrameAttachmentSelection } from "../design-frame-selection";
 import { providerFollowUpPolicy } from "../composer-submit-action";
 import { sessionOptionsBlockSend } from "../session-config-options";
 import { acceptsProvisionalLocalSend } from "../local-transcript-presentation";
+import { remoteGuardGlobals } from "./remote-guard-harness";
 
 const encoding = vi.hoisted(() => ({ run: vi.fn() }));
 const mocks = vi.hoisted(() => ({ failureToast: vi.fn() }));
@@ -139,6 +140,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
     reconcileHistoryMessages: (messages: unknown[]) => messages, messageSnapshotsEqual: (a: unknown[], b: unknown[]) => JSON.stringify(a) === JSON.stringify(b),
     reconcileChatMessages: vi.fn(),
   };
+  Object.assign(provider, remoteGuardGlobals(provider));
   vm.runInNewContext(providerCode, provider);
   provider.beginCloudSendWaitRef.current = provider.actions.beginCloudSendWait;
   provider.hydrateCloudSendRef.current = provider.actions.hydrateChat;

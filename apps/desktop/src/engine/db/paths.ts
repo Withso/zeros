@@ -108,6 +108,8 @@ export function zerosRendererProfileDir(): string {
 /** A new Local identity's log folder, else null (main.ts keeps every other
  *  launch's log folder). */
 export function zerosLocalLogDir(): string | null {
+  const hostLogDir = hostProfileOverride("ZEROS_LOG_DIR");
+  if (hostLogDir) return hostLogDir;
   const local = localV2();
   if (!local) return null;
   return process.platform === "darwin" ? local.logDir : path.join(zerosDataDir(), "logs");
@@ -148,7 +150,19 @@ export function zerosDotDirName(): string {
   return ch === "stable" ? ".zeros" : `.zeros-${ch}`;
 }
 
+/** A foreground host's own root (host/profile.ts). Only honoured beside the
+ *  host marker and inside its profile, so a desktop launch that inherits a
+ *  stray variable keeps its own roots. */
+function hostProfileOverride(name: "ZEROS_STATE_ROOT" | "ZEROS_LOG_DIR"): string | null {
+  const profile = process.env.ZEROS_HOST_PROFILE, value = process.env[name];
+  if (!profile || !value || !path.isAbsolute(profile) || !path.isAbsolute(value)) return null;
+  const relative = path.relative(profile, value);
+  return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? value : null;
+}
+
 export function zerosStateRoot(): string {
+  const hostStateRoot = hostProfileOverride("ZEROS_STATE_ROOT");
+  if (hostStateRoot) return hostStateRoot;
   if (isLocalDevelopmentRuntime()) {
     return localInstanceStateRoot(devInstanceSlug());
   }

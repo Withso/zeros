@@ -153,3 +153,15 @@ describe("cloud reload ownership", () => {
     })).toBeNull();
   });
 });
+
+describe("remote workspace selections", () => {
+  const remoteFolder = "remote://00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002";
+  const remoteChat = chat("remote:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002:chat", remoteFolder, 900);
+  it("are never reopened as Local, even while Local history is cold", () => {
+    const ctx = { lastWorkspaceFolder: remoteFolder, activeChatByFolder: { [remoteFolder]: remoteChat.id }, confirmedLocalChats: false };
+    expect(resolveBootActiveChatId([...chats, remoteChat], remoteChat.id, ctx)).toBe("a-new");
+    expect(resolveBootActiveChatId(chats, remoteChat.id, { lastWorkspaceFolder: A, activeChatByFolder: {}, confirmedLocalChats: false })).toBe("a-new");
+    expect(resolveBootActiveChatId(chats, null, { lastWorkspaceFolder: A, activeChatByFolder: { [A]: remoteChat.id }, confirmedLocalChats: false })).toBe("a-new");
+    expect(resolveBootActiveChatId([remoteChat], null, { lastWorkspaceFolder: null, activeChatByFolder: {} })).toBeNull();
+  });
+});

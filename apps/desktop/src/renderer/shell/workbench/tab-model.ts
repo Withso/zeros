@@ -5,6 +5,7 @@ import {
 
 import type { BrowserTabVariant } from "../../features/browser/variant-types";
 import { validSkillSource, type SkillSource } from "../../platform/skill-source";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import {
   isBrowserProductId,
   normalizeBrowserAppearance,
@@ -1123,7 +1124,7 @@ export function migrateScopes(parsed: WorkbenchScopeMap): WorkbenchScopeMap {
   for (const [scope, slice] of Object.entries(parsed ?? {}).slice(
     -MAX_PERSISTED_WORKBENCH_SCOPES,
   )) {
-    if (!slice || !Array.isArray(slice.tabs)) continue;
+    if (!slice || !Array.isArray(slice.tabs) || isRemoteDestinationValue(scope)) continue;
     const tabs = normalizeWorkbenchTabs(slice.tabs);
     if (
       slice.terminalTabsInitialized !== true &&
@@ -1192,8 +1193,12 @@ export function loadScopes(): WorkbenchScopeMap {
 export function saveScopes(map: WorkbenchScopeMap): void {
   if (typeof window === "undefined") return;
   try {
+    // A remote host's folder keeps its tabs in memory only: this Mac's storage
+    // never holds or restores a remote workspace.
     const bounded = Object.fromEntries(
-      Object.entries(map).slice(-MAX_PERSISTED_WORKBENCH_SCOPES),
+      Object.entries(map)
+        .filter(([scope]) => !isRemoteDestinationValue(scope))
+        .slice(-MAX_PERSISTED_WORKBENCH_SCOPES),
     );
     localStorage.setItem(STORAGE_KEY_SCOPES, JSON.stringify(bounded));
   } catch {

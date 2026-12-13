@@ -416,6 +416,42 @@ describe("persist-composer-drafts", () => {
     );
   });
 
+  it("never writes or restores a remote host's chat, edit or auto-send draft", () => {
+    const { store } = installStorage();
+    const scoped = "remote:host-1:ws-1:chat-9";
+    const draft = (text: string) => ({ text, attachments: [] });
+    const edit = { text: "edit", newAttachments: [], keptOriginals: [] };
+    const state = {
+      chats: [
+        { id: "chat-1", folder: "/Users/me/app" },
+        { id: "chat-2", folder: "remote://host-1/ws-1" },
+        { id: scoped, folder: "remote://host-1/ws-1" },
+      ],
+      chatComposerDrafts: { "chat-1": draft("local"), "chat-2": draft("remote folder"), [scoped]: draft("remote id") },
+      editComposerDrafts: { "chat-1:m1": edit, "chat-2:m1": edit, [`${scoped}:m1`]: edit },
+      pendingAutoSend: { "chat-1": 1, "chat-2": 2, [scoped]: 3 },
+    } as unknown as WorkspaceState;
+    expect(persistDraftsNow(state)).toBe(true);
+    const written = store.get(KEY) ?? "";
+    expect(written).not.toMatch(/remote|chat-2/);
+    expect(JSON.parse(written)).toEqual({
+      chats: { "chat-1": draft("local") },
+      edits: { "chat-1:m1": edit },
+      autoSend: { "chat-1": 1 },
+    });
+
+    store.set(KEY, JSON.stringify({
+      chats: { "chat-1": draft("local"), [scoped]: draft("remote id"), "remote:bad": draft("malformed") },
+      edits: { "chat-1:m1": edit, [`${scoped}:m1`]: edit },
+      autoSend: { "chat-1": 1, [scoped]: 3 },
+    }));
+    expect(loadPersistedDrafts()).toEqual({
+      chats: { "chat-1": draft("local") },
+      edits: { "chat-1:m1": edit },
+      autoSend: { "chat-1": 1 },
+    });
+  });
+
   it("falls to the original message only when there is nothing to restore", () => {
     expect(editSeedSource(null)).toBe("original");
     expect(editSeedSource({ text: "", json: null })).toBe("original");

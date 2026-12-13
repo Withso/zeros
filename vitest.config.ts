@@ -78,6 +78,8 @@ export default defineConfig({
       "apps/desktop/src/engine/__tests__/**/*.test.ts",
       // Spawn env: undoing the `npm/pnpm run` that launched the app.
       "apps/desktop/src/engine/env/__tests__/**/*.test.ts",
+      // Remote host mode: profile isolation, ownership, required migration backup.
+      "apps/desktop/src/engine/host/__tests__/**/*.test.ts",
       // Settings foundation: TOML layers, per-leaf sanitize, provenance resolve.
       "apps/desktop/src/engine/settings/__tests__/**/*.test.ts",
       // Small renderer primitives whose static markup carries accessibility

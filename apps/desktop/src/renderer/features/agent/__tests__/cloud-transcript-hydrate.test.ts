@@ -26,6 +26,7 @@ import { TranscriptRereads, transcriptNoticeReader } from "../transcript-rereads
 import { isCloudCatchUp } from "../cloud-catch-up";
 import { WorkspaceOpError } from "../../../platform/bridge/workspace-bridge";
 import { cloudRetryAfterMs, retryableCloudRequest } from "../../../platform/cloud-request-retry";
+import { remoteGuardGlobals } from "./remote-guard-harness";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const folder = cloudWorkspaceKey(target), id = cloudScopedId(target, "chat");
@@ -75,6 +76,7 @@ function harness(backgroundAllowed = true) {
     conversationResetFlightsRef: { current: flights }, bumpCancelGeneration, clearPrebindGoalSnapshotsForChat, chatChangeTargets, isCloudCatchUp, cloudCatchUpRef: { current: null },
     prebindBackgroundTasksRef: { current: { clearChat: vi.fn() } }, cloudPrompts: { refresh: vi.fn() }, discardLocalQueueRef: { current: vi.fn() },
   };
+  Object.assign(context, remoteGuardGlobals(context));
   vm.runInNewContext(code, context);
   return { read, resolve: page.resolve, hydrate: context.hydrateChat as (id: string, options?: { retry?: boolean }) => Promise<void>,
     reconcile: context.reconcileChatMessages as (id: string) => Promise<void>, subscribe: context.subscribe as () => () => void,

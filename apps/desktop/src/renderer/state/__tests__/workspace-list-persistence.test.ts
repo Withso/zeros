@@ -52,6 +52,38 @@ describe("workspace-list persistence", () => {
     persistWorkspaceList("owner/repo", [local, { ...local, id: "cloud-row", placement: "cloud", path: "cloud://another-account" }]);
     expect(loadPersistedWorkspaceLists().get("owner/repo")).toEqual([local]);
   });
+  it("never saves or restores a remote host's row, whatever placement it claims", () => {
+    const local = workspace("owner/repo");
+    const remote = (patch: Partial<Workspace> | Record<string, unknown>) => ({ ...local, id: "remote-row", ...patch }) as Workspace;
+    const remoteRows = [
+      remote({ path: "remote://host-1/ws-1" }),
+      remote({ path: "remote://host-1/ws-1", placement: "local" }),
+      remote({ repoRoot: "remote://host-1/ws-1" }),
+      remote({ id: "remote:host-1:ws-1:w" }),
+      remote({ parentWorkspaceId: "remote:bad" }),
+      remote({ placement: "remote" }),
+    ];
+    for (const row of remoteRows) {
+      expect(sanitizePersistedWorkspace(row, "owner/repo")).toBeNull();
+      persistWorkspaceList("owner/repo", [local, row]);
+      expect(loadPersistedWorkspaceLists().get("owner/repo")).toEqual([local]);
+    }
+    persistWorkspaceList("remote://host-1/ws-1", []);
+    persistArchivedWorkspaces([{ ...local, archivedAt: 1 }, { ...remoteRows[1], archivedAt: 1 }]);
+    expect(localStorage.getItem("zeros-workspace-lists:v1")).not.toMatch(/remote/);
+    expect(localStorage.getItem("zeros-workspace-archives:v1")).not.toMatch(/remote/);
+    expect(loadPersistedArchivedWorkspaces()).toEqual([{ ...local, archivedAt: 1 }]);
+
+    localStorage.setItem("zeros-workspace-lists:v1", JSON.stringify({ version: 1, entries: [
+      { repoSlug: "owner/repo", savedAt: 1, rows: [local] },
+      { repoSlug: "remote://host-1/ws-1", savedAt: 1, rows: [] },
+      { repoSlug: "owner/mixed", savedAt: 1, rows: [workspace("owner/mixed"), { ...workspace("owner/mixed", "w2"), path: "remote://host-1/ws-1" }] },
+    ] }));
+    expect([...loadPersistedWorkspaceLists()]).toEqual([["owner/repo", [local]]]);
+    localStorage.setItem("zeros-workspace-archives:v1", JSON.stringify({ version: 1, rows: [{ ...remoteRows[0], archivedAt: 1 }] }));
+    expect(loadPersistedArchivedWorkspaces()).toBeNull();
+  });
+
   it("round-trips complete rows under their exact repository key", () => {
     const row = workspace("owner/repo");
     persistWorkspaceList("owner/repo", [row]);
