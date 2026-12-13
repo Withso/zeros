@@ -129,6 +129,8 @@ export class RemoteHostsService {
   private suspension: { token: number; settled: Promise<void>; release: () => void } | null = null;
   /** Counts suspensions: a connect that saw one start meanwhile is not handed out. */
   private suspensions = 0;
+  /** Each host's Connect in progress, with the generation and suspension count it started under. */
+  private readonly connecting = new Map<string, { generation: number; suspensions: number; done: Promise<void> }>();
 
   constructor(private readonly deps: RemoteHostsServiceDeps) {}
 
@@ -318,6 +320,16 @@ export class RemoteHostsService {
     this.deps.emit(this.owner, event);
   }
 
+  /**
+   * Refuses a host event or sync by throwing, so the controller ends the
+   * connection without moving its cursor past it. An account change main has
+   * not announced yet also ends the admission.
+   */
+  private undeliverable(): never {
+    if (this.owner && !this.ownerCurrent()) queueMicrotask(() => this.accountChanged());
+    throw new Error("revalidating");
+  }
+
   private publish(): void {
     if (this.suspension) return;
     this.emitFrom(this.generation, { kind: "hosts", enabled: true, hosts: this.views() });
@@ -366,20 +378,49 @@ export class RemoteHostsService {
     }
     const generation = this.generation;
     const suspensions = this.suspensions;
-    const outcome = await controller.connect(hostId, {
-      onEvent: event => {
-        // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
-        if (this.suspension && this.generation === generation) throw new Error("revalidating");
-        this.emitFrom(generation, { kind: "event", hostId, event });
-      },
-      onSync: sync => {
-        // Refused the same way: the controller installs nothing and keeps its cursor, so the next Connect syncs again.
-        if (this.suspension && this.generation === generation) throw new Error("revalidating");
-        this.emitFrom(generation, { kind: "sync", hostId, mode: sync.mode, requests: sync.requests });
-      },
-      // Checked by the controller at the moment of sending, after any wait the send made (such as sealing its notice).
-      mayDispatch: () => this.generation === generation && this.owner !== null && this.suspension === null,
-    });
+    // An earlier Connect for this host that a revalidation has since invalidated is never joined (a gate change
+    // already ended it, with its controller):
+    // it is refused and closed by its own caller, so this one waits for it and then admits afresh with its own checks.
+    const earlier = this.connecting.get(hostId);
+    if (earlier && earlier.generation === generation && earlier.suspensions !== suspensions) {
+      await earlier.done;
+      return this.connect(caller, hostId);
+    }
+    let handedOut = false;
+    /**
+     * Whether this attempt may still deliver or act: the same generation, the
+     * same owner under the account session main holds now, no revalidation
+     * running, and (until the session is handed out) none started since the
+     * attempt began.
+     */
+    const valid = () =>
+      this.generation === generation && this.owns(caller) && this.suspension === null && (handedOut || this.suspensions === suspensions);
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => (finish = resolve));
+    const entry = { generation, suspensions, done };
+    this.connecting.set(hostId, entry);
+    let outcome: Awaited<ReturnType<RemoteHostController["connect"]>>;
+    try {
+      outcome = await controller.connect(hostId, {
+        onEvent: event => {
+          // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
+          if (this.generation === generation && !valid()) this.undeliverable();
+          this.emitFrom(generation, { kind: "event", hostId, event });
+        },
+        onSync: sync => {
+          // Refused the same way: the controller installs nothing and keeps its cursor, so the next Connect syncs again.
+          // A revalidation that started and already ended while the snapshot was held still invalidates it.
+          if (this.generation === generation && !valid()) this.undeliverable();
+          this.emitFrom(generation, { kind: "sync", hostId, mode: sync.mode, requests: sync.requests });
+        },
+        // Checked by the controller at the moment of sending, after any wait the send made (such as sealing its notice),
+        // and before each step of the admission itself: the challenge's answer and the catch-up requests.
+        mayDispatch: valid,
+      });
+    } finally {
+      if (this.connecting.get(hostId) === entry) this.connecting.delete(hostId);
+      finish();
+    }
     if (this.generation !== generation || !this.owns(caller)) {
       if (outcome.ok) outcome.session.close();
       return refuse("feature-off");
@@ -394,6 +435,7 @@ export class RemoteHostsService {
       return refuse(remoteHostStateBlocksExecution(outcome.reading.state) ? outcome.reading.state : "not-connected");
     }
     const { session } = outcome;
+    handedOut = true;
     if (this.sessions.get(hostId) !== session) {
       this.sessions.set(hostId, session);
       void session.ended.then(() => {

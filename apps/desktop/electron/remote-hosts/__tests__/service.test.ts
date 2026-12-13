@@ -315,8 +315,9 @@ describe("main owns admission", () => {
     expect(emitted.filter(event => event.kind === "event")).toHaveLength(1);
     // Main's auth listener has not run yet: the account under the owner is already B.
     identity = B;
-    options.onEvent?.({ kind: "text" } as never, {} as never);
-    options.onSync?.({ mode: "replayed", requests: [] } as never);
+    // Refused by throwing, so the controller keeps its cursor before them and A's next Connect replays them.
+    expect(() => options.onEvent?.({ kind: "text" } as never, {} as never)).toThrow("revalidating");
+    expect(() => options.onSync?.({ mode: "replayed", requests: [] } as never)).toThrow("revalidating");
     expect(emitted.filter(event => event.kind !== "hosts")).toHaveLength(1);
     await settle(5);
     expect(service.active).toBe(false);
@@ -581,6 +582,56 @@ describe("an authorization change being revalidated", () => {
     // Not resumed from the refused snapshot's cursor: a second snapshot, delivered this time.
     expect(sent.filter(frame => frame.type === "snapshot")).toHaveLength(2);
     expect(events().filter(event => event.kind === "sync")).toEqual([expect.objectContaining({ kind: "sync", hostId: HOST, mode: "resynced" })]);
+  });
+
+  it("sends nothing that waited on its notice while main's account changed unannounced: no frame and no notice", async () => {
+    const { service, c, sent, account } = await connectedService();
+    const record = c.notices.record.bind(c.notices);
+    let reached!: () => void;
+    const sealing = new Promise<void>(resolve => (reached = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    let recorded = false;
+    c.notices.record = async notice => {
+      reached();
+      await gate;
+      await record(notice);
+      recorded = true;
+    };
+    const before = sent.filter(frame => frame.type === "operate").length;
+    const waiting = service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+    await sealing;
+    // Main now holds B; its auth listener has not run, so the service was never told.
+    account.key = B;
+    release();
+    expect(await waiting).toEqual({ ok: false, reason: "feature-off" });
+    expect(recorded).toBe(true);
+    expect(sent.filter(frame => frame.type === "operate").length - before).toBe(0);
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
+    expect(readdirSync(c.profile.uncertain)).toEqual([]);
+  });
+
+  it("installs no snapshot held across a revalidation that already ended well; a Connect meanwhile admits afresh", async () => {
+    const { service, sent, hold, carrier, events, c } = await setup();
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+    hold.type = "snapshot";
+    const stale = service.connect(OWNER, HOST);
+    await until(() => hold.held, "the snapshot to be held");
+    // Suspended and resumed with a matching yes while the snapshot is still out.
+    service.resume(service.suspend()!);
+    expect(service.suspended).toBe(false);
+    // A fresh Connect while the invalidated one is still pending must not join it.
+    const fresh = service.connect(OWNER, HOST);
+    hold.type = null;
+    hold.ids.clear();
+    carrier.release();
+    expect(await stale).toEqual({ ok: false, reason: "revalidating" });
+    expect(await fresh).toEqual({ ok: true });
+    // The invalidated attempt published no sync and moved no cursor: the fresh one took a snapshot of its own.
+    expect(sent.filter(frame => frame.type === "snapshot")).toHaveLength(2);
+    expect(sent.filter(frame => frame.type === "resume")).toHaveLength(0);
+    expect(events().filter(event => event.kind === "sync")).toEqual([expect.objectContaining({ kind: "sync", hostId: HOST, mode: "resynced" })]);
+    expect(c.controller.status(HOST).connected).toBe(true);
   });
 
   it("has nothing to suspend while the feature is off", () => {
