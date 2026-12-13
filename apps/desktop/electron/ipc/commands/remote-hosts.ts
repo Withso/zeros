@@ -275,6 +275,7 @@ const ReadArgs = z.object({
   if (listed ? args.destination !== undefined : args.destination?.kind !== "workspace") context.addIssue({ code: "custom", message: "destination" });
   if (!HOST_READ_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
 });
+const UncertainArgs = z.object({ hostId: uuid, operationId: uuid }).strict();
 const AnswerArgs = z.object({ hostId: uuid, answer: RemoteAnswerSchema, response: RemoteAnswerResponseSchema }).strict();
 
 // Add a Mac. Every SSH value reaches OpenSSH as one argument or one config value: nothing that could read as an option or a second value.
@@ -380,4 +381,25 @@ export const remoteHostsPairAbandon: CommandHandler = (args, event) => {
 export const remoteHostsForget: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);
   return service.forget(callerOf(event), hostId);
+};
+
+export const remoteHostsResync: CommandHandler = (args, event) => {
+  const { hostId } = parsed(HostArgs, args);
+  return service.resync(callerOf(event), hostId);
+};
+export const remoteHostsUncertain: CommandHandler = (args, event) => {
+  const { hostId } = parsed(HostArgs, args);
+  return service.uncertain(callerOf(event), hostId);
+};
+export const remoteHostsUncertainStatus: CommandHandler = (args, event) => {
+  const { hostId, operationId } = parsed(UncertainArgs, args);
+  return service.checkStatus(callerOf(event), hostId, operationId);
+};
+export const remoteHostsUncertainRetry: CommandHandler = (args, event) => {
+  const { hostId, operationId } = parsed(UncertainArgs, args);
+  return service.retry(callerOf(event), hostId, operationId);
+};
+export const remoteHostsUncertainDismiss: CommandHandler = (args, event) => {
+  const { hostId, operationId } = parsed(UncertainArgs, args);
+  return service.dismiss(callerOf(event), hostId, operationId);
 };

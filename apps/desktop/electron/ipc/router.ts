@@ -207,6 +207,11 @@ const commandTable: Record<string, CommandHandler> = {
   remote_hosts_pair_recover: notImpl("remote_hosts_pair_recover", 1),
   remote_hosts_pair_abandon: notImpl("remote_hosts_pair_abandon", 1),
   remote_hosts_forget: notImpl("remote_hosts_forget", 1),
+  remote_hosts_resync: notImpl("remote_hosts_resync", 1),
+  remote_hosts_uncertain: notImpl("remote_hosts_uncertain", 1),
+  remote_hosts_uncertain_status: notImpl("remote_hosts_uncertain_status", 1),
+  remote_hosts_uncertain_retry: notImpl("remote_hosts_uncertain_retry", 1),
+  remote_hosts_uncertain_dismiss: notImpl("remote_hosts_uncertain_dismiss", 1),
   process_relaunch: notImpl("process_relaunch", 8),
   system_idle_time: notImpl("system_idle_time", 8),
 

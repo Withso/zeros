@@ -1248,6 +1248,32 @@ export class RemoteHostController {
       .map(send => ({ operationId: send.operationId, operation: send.operation, status: send.status, sentAt: send.sentAt }));
   }
 
+  /**
+   * The same sends, each with the destination it was sent to, so the window
+   * can scope it to that workspace or repository. Null for a send restored
+   * after a restart: its notice kept no destination.
+   */
+  uncertainSendViews(hostId: string): Array<{
+    operationId: string; operation: string; status: UncertainStatus; sentAt: number; destination: RemoteDestination | null;
+  }> {
+    return [...this.uncertain.values()]
+      .filter(send => send.hostId === hostId && this.currentPairing(hostId, send.alias, send.controllerId))
+      .map(send => ({
+        operationId: send.operationId, operation: send.operation, status: send.status, sentAt: send.sentAt,
+        destination: send.request ? structuredClone(send.request.destination) : null,
+      }));
+  }
+
+  /**
+   * The window lost track of this host's events: the next connection
+   * resyncs from a snapshot instead of replaying after the cursor, and the
+   * current session closes so that connection can be made.
+   */
+  requireSnapshot(hostId: string): void {
+    this.cursors.delete(hostId);
+    this.sessions.get(hostId)?.close();
+  }
+
   /** Notices this keychain could not read: shown, never silently dropped. */
   unreadableNotices(): string[] {
     return [...this.unreadable];
