@@ -12,6 +12,8 @@ final class LaunchTests: XCTestCase {
         let all = app.buttons["list-all"]
         XCTAssertTrue(all.waitForExistence(timeout: 10))
         all.tap()
+        // A busy simulator can drop the first tap while the app is still settling after launch.
+        if !all.waitForNonExistence(timeout: 10), all.isHittable { all.tap() }
     }
 
     @MainActor
@@ -57,7 +59,9 @@ final class LaunchTests: XCTestCase {
         // Home's first fixture page holds no workspace you can send in; the next page lists one, whose agents a new
         // workspace offers too.
         openAllAgents(app)
-        app.buttons["Load more"].tap()
+        let more = app.buttons["Load more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
         XCTAssertTrue(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
