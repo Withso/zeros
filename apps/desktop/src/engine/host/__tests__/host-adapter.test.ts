@@ -1186,6 +1186,79 @@ describe("host adapter step 2.2b proof operations", () => {
       .toEqual(after);
   });
 
+  it("shows a turn as incomplete after a restart that followed a failed final transcript insert", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const turn = await editTurn(host);
+    const append = host.transcript.append.bind(host.transcript);
+    host.transcript.append = (input, options) => {
+      if (input.kind === "done") throw new Error("SQLITE_IOERR");
+      return append(input, options);
+    };
+    await allow(host, turn.turnId, turn.workspaceId);
+    expect(host.events.some(entry => entry.event.kind === "done")).toBe(true);
+    const read = (adapter: HostAdapter) =>
+      adapter.read(me, { principal: me, operation: "messages.window", destination: ws(turn.workspaceId), params: { chatId: turn.chatId } });
+    const before = await read(host.adapter) as { result: { entries: Array<{ seq: number; kind: string }>; unrecorded?: number } };
+    expect(before.result.unrecorded).toBe(1);
+    expect(before.result.entries.at(-1)).toMatchObject({ kind: "text", text: "Done." });
+    // The host stops before any later entry records the loss. The next start does.
+    const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
+    const after = await read(restarted.adapter) as { result: { entries: Array<{ seq: number; kind: string }>; unrecorded?: number } };
+    expect(after.result.unrecorded).toBeUndefined();
+    expect(after.result.entries.slice(0, -1)).toEqual(before.result.entries);
+    expect(after.result.entries.at(-1)).toEqual({ seq: before.result.entries.length + 1, turnId: turn.turnId, kind: "gap", missing: 1, recordedAt: NOW });
+    // Recorded once: a second restart adds nothing.
+    const again = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
+    expect(await read(again.adapter)).toEqual(after);
+  });
+
+  it("closes a turn's open record once a later entry writes its loss down, and starts no turn it cannot record", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const turn = await editTurn(host);
+    const append = host.transcript.append.bind(host.transcript);
+    host.transcript.append = (input, options) => {
+      if (input.kind === "done") throw new Error("SQLITE_IOERR");
+      return append(input, options);
+    };
+    await allow(host, turn.turnId, turn.workspaceId);
+    host.transcript.append = append;
+    const next = request("AGENT_PROMPT", ws(turn.workspaceId), { chatId: turn.chatId, prompt: "again" });
+    const second = ((await host.adapter.operate(me, next.input, next.params)) as { result: { turnId: string } }).result.turnId;
+    await allow(host, second, turn.workspaceId);
+    const read = (adapter: HostAdapter) =>
+      adapter.read(me, { principal: me, operation: "messages.window", destination: ws(turn.workspaceId), params: { chatId: turn.chatId } });
+    const before = await read(host.adapter) as { result: { entries: Array<{ kind: string; turnId: string }> } };
+    expect(before.result.entries.filter(entry => entry.kind === "gap")).toEqual([expect.objectContaining({ missing: 1, turnId: second })]);
+    // Both turns are accounted for: a restart writes no second gap.
+    const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
+    expect(await read(restarted.adapter)).toEqual(before);
+
+    // A turn whose open record can't be written never starts.
+    restarted.transcript.openTurn = () => { throw new Error("SQLITE_FULL"); };
+    const invocations = host.port.provider.invocations;
+    const refused = request("AGENT_PROMPT", ws(turn.workspaceId), { chatId: turn.chatId, prompt: "third" });
+    expect(await restarted.adapter.operate(me, refused.input, refused.params)).toMatchObject({ ok: false });
+    expect(host.port.provider.invocations).toBe(invocations);
+  });
+
+  it("settles an edit interrupted between its write and its record as uncertain at the next start, without writing again", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const turn = await editTurn(host);
+    // The file is written, then the host stops before the outcome is recorded.
+    host.edits.settle = () => { throw new Error("host stopped"); };
+    await allow(host, turn.turnId, turn.workspaceId);
+    expect(host.port.writes).toEqual([expect.objectContaining({ outcome: "written" })]);
+    expect(host.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "claimed" });
+    const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
+    expect(restarted.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "uncertain" });
+    expect(() => restarted.edits.settle(turn.prompt.input.operationId, "written")).not.toThrow();
+    expect(restarted.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "uncertain" });
+    // The operation is never run again, so the file is never written again.
+    expect(await restarted.adapter.operate(me, turn.prompt.input, turn.prompt.params)).toMatchObject({ ok: true, replayed: true });
+    expect(host.port.writes).toHaveLength(1);
+    expect(restarted.edits.claim({ operationId: turn.prompt.input.operationId, turnId: "t", workspaceId: turn.workspaceId, path: "README.md" })).toBe(false);
+  });
+
   it("prepares a snapshot again when chat membership moved between its collection and its capture", async () => {
     const host = setup();
     const workspaceId = await createWorkspace(host);
@@ -1232,9 +1305,14 @@ describe("host adapter step 2.2b proof operations", () => {
       .toEqual({ ok: false, reason: "invalid-request" });
     expect(JSON.stringify(all)).not.toMatch(NATIVE_OR_PATH);
 
-    // The transcript is the host's own record: a restarted adapter reads it back.
+    // The transcript is the host's own record: a restarted adapter reads it
+    // back. The turn was still waiting on its question when the host stopped,
+    // so the restart shows its history as incomplete with a gap at the end.
     const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
-    expect(await restarted.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId } }))
-      .toEqual(all);
+    const reloaded = await restarted.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId } });
+    const allEntries = (all as { result: { entries: unknown[] } }).result.entries;
+    expect(reloaded).toEqual({ ok: true, result: { chatId, hasOlder: false, entries: [
+      ...allEntries, { seq: allEntries.length + 1, turnId, kind: "gap", missing: 1, recordedAt: NOW },
+    ] } });
   });
 });

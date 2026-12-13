@@ -22,6 +22,7 @@ export function downgradeHostDbToVersion5(db: Database.Database): void {
     DROP TABLE host_transcript;
     DROP TRIGGER host_fixture_edits_not_replaced; DROP TRIGGER host_fixture_edits_settle_once; DROP TRIGGER host_fixture_edits_kept;
     DROP TABLE host_fixture_edits;
+    DROP TABLE host_transcript_turns;
     DELETE FROM schema_migrations WHERE version = 6;
     COMMIT;
   `);

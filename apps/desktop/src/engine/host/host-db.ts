@@ -393,6 +393,20 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       CREATE TRIGGER host_fixture_edits_kept
         BEFORE DELETE ON host_fixture_edits
         BEGIN SELECT RAISE(ABORT, 'A fixture edit record cannot be removed'); END;
+
+      -- Turns whose transcript is not known to be whole: opened before the
+      -- provider starts, closed when the turn's 'done' entry is recorded (or
+      -- when a later entry records its losses as a gap). One still open when
+      -- the host starts was interrupted, and becomes a 'gap' entry then.
+      -- 'unrecorded' counts entries this turn reported live and could not write.
+      CREATE TABLE host_transcript_turns (
+        turn_id            TEXT PRIMARY KEY,
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        unrecorded         INTEGER NOT NULL DEFAULT 0 CHECK (unrecorded >= 0),
+        opened_at          INTEGER NOT NULL
+      ) WITHOUT ROWID;
     `,
   },
 ]);
@@ -444,6 +458,32 @@ export function recoverInterruptedReceipts(db: Database.Database, bootId: string
   return withImmediate(db, () =>
     db.prepare("UPDATE remote_receipts SET state = 'unknown', recorded_at = ? WHERE state = 'accepted' AND boot_id <> ?")
       .run(now, bootId).changes);
+}
+
+/**
+ * What an earlier host run left unfinished outside the receipts, settled
+ * once at open, under the profile lock, before anything is served:
+ * - a turn whose transcript was still open (its `done` never recorded) gets
+ *   a `gap` entry at the end of its chat, counting what it reported and could
+ *   not write (at least one), so a restart shows the history as incomplete;
+ * - a fixture edit still `claimed` may have written its file, so it becomes
+ *   `uncertain`. Nothing is written to any checkout, and nothing is retried.
+ */
+export function recoverInterruptedTurns(db: Database.Database, now: number): { gaps: number; uncertainEdits: number } {
+  return withImmediate(db, () => {
+    const open = db.prepare(`SELECT turn_id, workspace_id, binding_generation, chat_id, unrecorded FROM host_transcript_turns
+      ORDER BY opened_at, turn_id`).all() as Array<{ turn_id: string; workspace_id: string; binding_generation: number; chat_id: string; unrecorded: number }>;
+    const last = db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM host_transcript WHERE workspace_id = ? AND chat_id = ?");
+    const gap = db.prepare(`INSERT INTO host_transcript (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at)
+      VALUES (?, ?, ?, ?, ?, 'gap', ?, ?)`);
+    for (const turn of open) {
+      const { seq } = last.get(turn.workspace_id, turn.chat_id) as { seq: number };
+      gap.run(turn.workspace_id, turn.binding_generation, turn.chat_id, seq + 1, turn.turn_id, String(Math.max(1, turn.unrecorded)), now);
+    }
+    db.prepare("DELETE FROM host_transcript_turns").run();
+    const uncertainEdits = db.prepare("UPDATE host_fixture_edits SET state = 'uncertain', settled_at = ? WHERE state = 'claimed'").run(now).changes;
+    return { gaps: open.length, uncertainEdits };
+  });
 }
 
 /** A profile whose ledger was initialized must never start over with an
@@ -600,6 +640,7 @@ export function openHostStateDb(
     });
     if (ledgerId !== undefined && readHostLedgerId(handle) !== ledgerId) throw new HostLedgerMismatchError(file);
     recoverInterruptedReceipts(handle, bootId, now());
+    recoverInterruptedTurns(handle, now());
   } catch (error) {
     try {
       handle.close();

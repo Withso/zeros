@@ -238,7 +238,7 @@ export interface HostAdapterDeps {
   now?: () => number;
   newId?: () => string;
   /** The host-owned transcript (host.db). Without it `messages.window` is not available. */
-  transcript?: Pick<HostTranscript, "append" | "window">;
+  transcript?: Pick<HostTranscript, "append" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded">;
   /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
   fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
   /** Tests only: smaller snapshot bounds. */
@@ -352,6 +352,11 @@ export class HostAdapter {
    * Reads report them, so a controller never takes a short transcript as whole.
    */
   private readonly unrecorded = new Map<string, number>();
+  /**
+   * Turns whose `done` entry could not be recorded, by chat: their durable
+   * open-turn record stays until the gap that accounts for them is written.
+   */
+  private readonly endedUnrecorded = new Map<string, Set<string>>();
   /**
    * Moves on whenever a chat or workspace may have joined or left a
    * workspace's membership. A snapshot whose collection saw it move collects
@@ -690,14 +695,24 @@ export class HostAdapter {
     if (!this.deps.transcript) return;
     const key = transcriptKey(turn.workspaceId, turn.bindingGeneration, turn.chatId);
     const missing = this.unrecorded.get(key) ?? 0;
+    const ended = this.endedUnrecorded.get(key);
     try {
       this.deps.transcript.append(
         { workspaceId: turn.workspaceId, bindingGeneration: turn.bindingGeneration, chatId: turn.chatId, turnId: turn.turnId, ...entry },
-        missing ? { missingBefore: missing } : {},
+        missing ? { missingBefore: missing, closeTurns: [...(ended ?? [])] } : {},
       );
       this.unrecorded.delete(key);
+      this.endedUnrecorded.delete(key);
     } catch {
       this.unrecorded.set(key, missing + 1);
+      // The turn's open record stays, so a restart before the next recorded
+      // entry still shows this chat's history as incomplete.
+      if (entry.kind === "done") this.endedUnrecorded.set(key, (ended ?? new Set()).add(turn.turnId));
+      try {
+        this.deps.transcript.noteUnrecorded(turn.turnId);
+      } catch {
+        // The open record alone still marks the turn incomplete.
+      }
     }
   }
 
@@ -1098,6 +1113,15 @@ export class HostAdapter {
       this.assertAccess(session, capability, target, workspaceId);
       this.assertAccess(session, "read", target, workspaceId);
       const turnId = this.newId();
+      // Durable before the provider starts: if the host stops before the
+      // turn's last entry is recorded, the next start shows the gap.
+      if (this.deps.transcript) {
+        try {
+          this.deps.transcript.openTurn({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId });
+        } catch {
+          throw new HostFailure("host-operation-failed");
+        }
+      }
       const editAtStart = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, "edit", this.now()).ok;
       // Recorded before the provider starts: a provider may raise its first
       // prompt synchronously, and that prompt belongs to this turn's owner.
@@ -1118,6 +1142,12 @@ export class HostAdapter {
         this.starting.delete(turnId);
         this.forgetTurn(turnId);
         await this.endTurnQuietly(turnId, chatId, native);
+        // Nothing it reported was published or recorded: its transcript is whole.
+        try {
+          this.deps.transcript?.closeTurn(turnId);
+        } catch {
+          // Left open, a restart records a gap: incomplete is never shown as whole.
+        }
         throw error;
       }
       this.starting.delete(turnId);

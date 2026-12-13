@@ -32,14 +32,44 @@ export const TRANSCRIPT_WINDOW_MAX_BYTES = 256 * 1024;
 
 type Row = { seq: number; turn_id: string; kind: HostTranscriptEntry["kind"]; body: string; recorded_at: number };
 
+export type HostTranscriptTurn = { workspaceId: string; bindingGeneration: number; chatId: string; turnId: string };
+
 export class HostTranscript {
   constructor(private readonly db: Database.Database, private readonly now: () => number = Date.now) {}
 
   /**
-   * Appends one entry. `missingBefore` entries that could not be recorded
-   * earlier are written first, in the same transaction, as one gap.
+   * Durable evidence that a turn's transcript is not yet whole, written before
+   * the provider starts. It stays until the turn's `done` entry is recorded;
+   * a host that starts and finds it writes a gap (see host-db's recovery).
    */
-  append(input: HostTranscriptAppend, options: { missingBefore?: number } = {}): number {
+  openTurn(turn: HostTranscriptTurn): void {
+    withImmediate(this.db, () => {
+      this.db.prepare(`INSERT INTO host_transcript_turns (turn_id, workspace_id, binding_generation, chat_id, unrecorded, opened_at)
+        VALUES (?, ?, ?, ?, 0, ?)`).run(turn.turnId, turn.workspaceId, turn.bindingGeneration, turn.chatId, this.now());
+    });
+  }
+
+  /** A turn that never started reported nothing, so its transcript is whole. */
+  closeTurn(turnId: string): void {
+    withImmediate(this.db, () => {
+      this.db.prepare("DELETE FROM host_transcript_turns WHERE turn_id = ?").run(turnId);
+    });
+  }
+
+  /** Counts one entry the turn reported and could not record, where host.db still takes a write. */
+  noteUnrecorded(turnId: string): void {
+    withImmediate(this.db, () => {
+      this.db.prepare("UPDATE host_transcript_turns SET unrecorded = unrecorded + 1 WHERE turn_id = ?").run(turnId);
+    });
+  }
+
+  /**
+   * Appends one entry. `missingBefore` entries that could not be recorded
+   * earlier are written first, in the same transaction, as one gap; that gap
+   * accounts for the open turns' counts in this chat, and closes the ended
+   * turns in `closeTurns` whose only loss it records. A `done` entry closes its turn.
+   */
+  append(input: HostTranscriptAppend, options: { missingBefore?: number; closeTurns?: readonly string[] } = {}): number {
     const body = input.kind === "done" ? input.stopReason : input.text;
     return withImmediate(this.db, () => {
       const last = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM host_transcript WHERE workspace_id = ? AND chat_id = ?")
@@ -53,6 +83,13 @@ export class HostTranscript {
         seq += 1;
       }
       insert.run(input.workspaceId, input.bindingGeneration, input.chatId, seq, input.turnId, input.kind, body, now);
+      if (options.missingBefore && options.missingBefore > 0) {
+        this.db.prepare("UPDATE host_transcript_turns SET unrecorded = 0 WHERE workspace_id = ? AND binding_generation = ? AND chat_id = ?")
+          .run(input.workspaceId, input.bindingGeneration, input.chatId);
+        const close = this.db.prepare("DELETE FROM host_transcript_turns WHERE turn_id = ? AND workspace_id = ? AND chat_id = ?");
+        for (const turnId of options.closeTurns ?? []) close.run(turnId, input.workspaceId, input.chatId);
+      }
+      if (input.kind === "done") this.db.prepare("DELETE FROM host_transcript_turns WHERE turn_id = ?").run(input.turnId);
       return seq;
     });
   }
