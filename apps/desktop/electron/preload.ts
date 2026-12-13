@@ -156,6 +156,8 @@ const ALLOWED_COMMANDS = new Set<string>([
   "file_media_close",
   "file_media_reply",
   "file_media_download",
+  "artifact_open",
+  "artifact_close",
   "read_image_thumbnail",
   "write_file",
   "resolve_open_item",

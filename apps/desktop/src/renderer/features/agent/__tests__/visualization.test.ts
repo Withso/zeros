@@ -44,7 +44,7 @@ describe("visualization transcript", () => {
   });
 
   it("packages an artifact offline without passing it the Zeros appearance", () => {
-    const doc = { version: 1 as const, title: "Map", html: "<!doctype html><style>h1{color:red}</style><h1>Map</h1><script>window.ready=true</script>" };
+    const doc = "<!doctype html><style>h1{color:red}</style><h1>Map</h1><script>window.ready=true</script>";
     const embedded = htmlArtifactHtml(doc, true);
     const saved = htmlArtifactHtml(doc);
     for (const html of [embedded, saved]) {
@@ -56,7 +56,8 @@ describe("visualization transcript", () => {
     }
     expect(embedded).toContain("zeros-visualization-close");
     expect(saved).not.toContain("zeros-visualization-close");
-    expect(parseHtmlArtifact(htmlArtifactPrefix + JSON.stringify(doc))).toEqual(doc);
+    const artifact = { version: 1, title: "Map", html: doc };
+    expect(parseHtmlArtifact(htmlArtifactPrefix + JSON.stringify(artifact))).toEqual(artifact);
   });
 
   it("keeps kit cards and artifacts in the order the agent placed them", () => {

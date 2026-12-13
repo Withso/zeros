@@ -167,6 +167,8 @@ const commandTable: Record<string, CommandHandler> = {
   file_media_close: notImpl("file_media_close", 5),
   file_media_reply: notImpl("file_media_reply", 5),
   file_media_download: notImpl("file_media_download", 5),
+  artifact_open: notImpl("artifact_open", 5),
+  artifact_close: notImpl("artifact_close", 5),
   read_image_thumbnail: notImpl("read_image_thumbnail", 5),
   write_file: notImpl("write_file", 5),
   skills_list: notImpl("skills_list", 5),

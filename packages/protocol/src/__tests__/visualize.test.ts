@@ -151,6 +151,18 @@ describe("visualize", () => {
     expect(tools.call("artifact_present", { title: "Big", html: "x".repeat(44_001) })!.isError).toBe(true);
   });
 
+  it("presents a workspace .html file by its relative path", () => {
+    const tools = new VisualizationTools();
+    const shown = tools.call("artifact_present", { title: "Game map", path: "artifacts/map.html" })!;
+    expect(shown.isError).not.toBe(true);
+    expect(parseHtmlArtifact(shown.content[0].text)).toEqual({ version: 1, title: "Game map", path: "artifacts/map.html" });
+    for (const path of ["/tmp/map.html", "../map.html", "a/../map.html", "~/map.html", "C:\\map.html", "map.txt", "a//map.html"]) {
+      expect(tools.call("artifact_present", { title: "Game map", path })!.isError, path).toBe(true);
+    }
+    expect(tools.call("artifact_present", { title: "Game map", path: "map.html", html: "<h1>Map</h1>" })!.isError).toBe(true);
+    expect(expandVisualize([{ type: "text", text: "/visualize a game" }])[0].text).toMatch(/artifact_present \{title,path\}.*Write the \.html file in the workspace/);
+  });
+
   it.each(Object.keys(starters))("replays a %s after the execution ends", template => {
     const tools = new VisualizationTools();
     const created = tools.call("visualize_create", { template })!;

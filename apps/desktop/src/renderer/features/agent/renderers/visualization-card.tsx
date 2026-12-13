@@ -3,11 +3,12 @@ import { Download, FileCode2, Maximize2 } from "lucide-react";
 import {
   parseHtmlArtifact,
   parseVisualization,
-  type HtmlArtifact,
   type Visualization,
 } from "@zeros/protocol/visualize";
 import { useAppThemeRevision, useThemeVariant } from "../../../shared/theme/use-theme-variant";
 import { Button, Dialog, DialogCloseButton, DialogContent, DialogTitle, DialogTrigger } from "../../../shared/ui/primitives";
+import { isNativeRuntime, nativeInvoke } from "../../../platform/runtime";
+import { loadWorkspaceFileRead, useWorkspaceFileReadSnapshot } from "../../../shell/workspace-file-data-cache";
 import type { AgentToolMessage } from "../use-agent-session";
 import type { RendererContext } from "./types";
 import { visualizationSnapshot } from "./visualization-result";
@@ -119,10 +120,12 @@ export function VisualizationCard({ message, ctx }: { message: AgentToolMessage;
   return <Viewer key={id} id={id} doc={doc} />;
 }
 
-function Artifact({ doc }: { doc: HtmlArtifact }) {
+function Artifact({ title, source }: { title: string; source: string }) {
   const [kit, setKit] = useState<Kit>();
   const [error, setError] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  // undefined while the app is asked for an address; null where there is none.
+  const [address, setAddress] = useState<string | null>();
   const frame = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
@@ -141,29 +144,43 @@ function Artifact({ doc }: { doc: HtmlArtifact }) {
     return () => window.removeEventListener("message", receive);
   }, []);
 
-  const html = useMemo(() => kit?.htmlArtifactHtml(doc, true), [kit, doc]);
-  if (error) return <p className="text-red-text">Unable to load the artifact. Reopen the chat to retry.</p>;
-  if (!kit || !html) return <div aria-busy="true" aria-label="Loading artifact" className="h-64 rounded-lg bg-bg1-raised" />;
+  const html = useMemo(() => kit?.htmlArtifactHtml(source, true), [kit, source]);
+  // The app serves the document from its own address: a srcdoc frame would
+  // inherit the app's script policy, which blocks the artifact's own script.
+  useEffect(() => {
+    if (!html) return;
+    if (!isNativeRuntime()) { setAddress(null); return; }
+    let current = true, opened: string | undefined;
+    const close = () => { if (opened) void nativeInvoke("artifact_close", { url: opened }).catch(() => {}); };
+    nativeInvoke<string>("artifact_open", { html }).then(url => {
+      opened = url;
+      if (current) setAddress(url); else close();
+    }, () => { if (current) setAddress(null); });
+    return () => { current = false; setAddress(undefined); close(); };
+  }, [html]);
 
-  const save = () => download(doc.title, kit.htmlArtifactHtml(doc));
+  if (error) return <p className="text-red-text">Unable to load the artifact. Reopen the chat to retry.</p>;
+  if (!kit || !html || address === undefined) return <div aria-busy="true" aria-label="Loading artifact" className="h-64 rounded-lg bg-bg1-raised" />;
+
+  const save = () => download(title, kit.htmlArtifactHtml(source));
   const view = <iframe
     ref={frame}
     className="block w-full border-0"
-    title={doc.title}
+    title={title}
     sandbox="allow-scripts"
     referrerPolicy="no-referrer"
     height={360}
     style={expanded ? { height: "80vh" } : undefined}
-    srcDoc={html}
+    {...(address ? { src: address } : { srcDoc: html })}
   />;
   const heading = <div className="flex min-w-0 items-center gap-2">
     <FileCode2 className="size-4 shrink-0 text-fg3" aria-hidden />
-    <span className="truncate text-fg1">{doc.title}</span>
+    <span className="truncate text-fg1">{title}</span>
     <span className="shrink-0 text-fg3">HTML artifact</span>
   </div>;
   return (
     <Dialog open={expanded} onOpenChange={setExpanded}>
-      <section className="my-2 overflow-hidden rounded-lg border border-border2 bg-bg1" aria-label={doc.title}>
+      <section className="my-2 overflow-hidden rounded-lg border border-border2 bg-bg1" aria-label={title}>
         <div className="flex items-center justify-between gap-2 border-b border-border1 p-2">
           {heading}
           <div className="flex shrink-0 items-center gap-1">
@@ -176,7 +193,7 @@ function Artifact({ doc }: { doc: HtmlArtifact }) {
         {expanded ? <div style={{ height: 360 }} /> : view}
       </section>
       {expanded && <DialogContent className="max-w-6xl overflow-hidden" style={{ width: "94vw" }} aria-describedby={undefined}>
-        <DialogTitle className="sr-only">{doc.title}</DialogTitle>
+        <DialogTitle className="sr-only">{title}</DialogTitle>
         <div className="flex items-center justify-between gap-2 px-4 py-2">
           {heading}
           <div className="flex shrink-0 items-center gap-1">
@@ -190,6 +207,16 @@ function Artifact({ doc }: { doc: HtmlArtifact }) {
   );
 }
 
+function FileArtifact({ title, cwd, path }: { title: string; cwd: string; path: string }) {
+  const snapshot = useWorkspaceFileReadSnapshot({ cwd, path });
+  useEffect(() => { void loadWorkspaceFileRead({ cwd, path }, { maxAgeMs: 0 }).catch(() => {}); }, [cwd, path]);
+  const file = snapshot.data;
+  if (file?.kind === "text" && file.content) return <Artifact title={title} source={file.content} />;
+  if (!file && !snapshot.error) return <div aria-busy="true" aria-label="Loading artifact" className="h-64 rounded-lg bg-bg1-raised" />;
+  return <p className="text-red-text">{file?.kind === "too-large" ? `${path} is larger than 2 MB, so it cannot be shown as an artifact.`
+    : `Unable to read ${path}. Ask the agent to write the file and present it again.`}</p>;
+}
+
 /** A standalone document with its own design system: unlike a kit
  * visualization it is never sent the Zeros appearance. */
 export function HtmlArtifactCard({ message, ctx }: { message: AgentToolMessage; ctx: RendererContext }) {
@@ -197,5 +224,8 @@ export function HtmlArtifactCard({ message, ctx }: { message: AgentToolMessage; 
   const doc = useMemo(() => parseHtmlArtifact(snapshot), [snapshot]);
   if (ctx.attachmentImagesActive === false) return null;
   if (!doc) return <p className="text-red-text">Incomplete HTML artifact. Ask the agent to present it again.</p>;
-  return <Artifact key={JSON.stringify([ctx.chatId, message.id, message.resultRevision])} doc={doc} />;
+  const key = JSON.stringify([ctx.chatId, ctx.attachmentCwd, message.id, message.resultRevision]);
+  if ("html" in doc) return <Artifact key={key} title={doc.title} source={doc.html} />;
+  if (!ctx.attachmentCwd) return <p className="text-red-text">Open the workspace to show {doc.path}.</p>;
+  return <FileArtifact key={key} title={doc.title} cwd={ctx.attachmentCwd} path={doc.path} />;
 }

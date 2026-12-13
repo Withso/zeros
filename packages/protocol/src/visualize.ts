@@ -140,11 +140,16 @@ export type Visualization = z.infer<typeof visualizationSchema>;
 export const visualizationPrefix = "zeros-visualization-v1\n";
 export const htmlArtifactPrefix = "zeros-html-artifact-v1\n";
 export const visualizationLimit = 48_000;
-export const htmlArtifactSchema = z.strictObject({
-  version: z.literal(1),
-  title: label,
-  html: z.string().min(1).max(44_000),
-});
+export const HTML_ARTIFACT_SCHEME = "zeros-artifact";
+/** The workspace text reader's limit: a file artifact is read through it. */
+export const htmlArtifactFileLimit = 2_000_000;
+const artifactPath = z.string().min(1).max(512).refine(path => /\.html?$/i.test(path) && !/^[/~]|^[A-Za-z]:|[\\\0]/.test(path) &&
+  path.split("/").every(part => part && part !== "." && part !== ".."), "Use a .html path relative to the workspace folder.");
+// Either a small inline document or a file the agent wrote in the workspace.
+export const htmlArtifactSchema = z.union([
+  z.strictObject({ version: z.literal(1), title: label, html: z.string().min(1).max(44_000) }),
+  z.strictObject({ version: z.literal(1), title: label, path: artifactPath }),
+]);
 export type HtmlArtifact = z.infer<typeof htmlArtifactSchema>;
 
 export function parseVisualization(text: string): Visualization | null {

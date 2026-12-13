@@ -92,7 +92,7 @@ const reference = [
 export const visualizeSkill = [
   "/visualize: answer with visuals. There are two outputs, and you choose per visual:",
   "- INLINE VISUAL (default): visualize_present draws a card from the Zeros kit at the point in your answer where you call it. It matches the user's Zeros appearance and follows theme changes, and the user can expand it or save it as HTML. One call per visual; you do not need visualize_create or visualize_compile. Write text, call it, write more text, call it again: several small cards between paragraphs usually beat one large document.",
-  "- HTML ARTIFACT: artifact_present {title,html} shows a standalone .html document as its own card, where you call it. Use it when the user asks for their own or the repository's design system or brand, or the subject needs something the kit cannot express, such as a game, spatial scene or heavily animated interface. The artifact keeps its own design: it does not use the Zeros kit and does not follow Zeros appearance. Supply one complete self-contained offline document (inline CSS and JS, data: assets, no network), under 44000 characters.",
+  "- HTML ARTIFACT: artifact_present {title,path} shows a standalone .html document as its own card, where you call it. Write the .html file in the workspace with your normal file tools, then pass its path relative to the workspace folder; {title,html} passes a document under 44000 characters inline instead. Use it when the user asks for their own or the repository's design system or brand, or the subject needs something the kit cannot express, such as a game, spatial scene or heavily animated interface. The artifact keeps its own design: it does not use the Zeros kit and does not follow Zeros appearance. The document must be complete, self-contained and offline (inline CSS and JS, data: assets, no network, no links to other pages), at most 2 MB.",
   "CHOOSE: charts, diagrams, dashboards, reports and status layouts are inline visuals. Do not put a whole answer in one artifact when inline cards between text would do, and do not force the kit onto a branded or bespoke request. If the choice changes the result and cannot be inferred, ask once whether to use the Zeros kit, their design system or a bespoke design; otherwise use the kit.",
   "PICK THE CALL:",
   "- Numbers by category or time: {title, chart, columns:[x, ...measures], rows}. With long rows add group: columns [x, category, ...measures], group:'category' draws one series per category.",
@@ -157,8 +157,9 @@ export const visualizeDefinitions = [
   }),
   definition("artifact_present", "Show a standalone HTML artifact as a card where you call it. Use for the user's or repository's own design system, or an experience the Zeros kit cannot express. The artifact keeps its own design and does not follow Zeros appearance. For charts, diagrams and reports use visualize_present instead.", {
     title: { type: "string" },
-    html: { type: "string", maxLength: 44000, description: "One complete self-contained offline HTML document: inline CSS and JS, data: assets, no network requests." },
-  }, ["title", "html"]),
+    path: { type: "string", description: "A .html file you wrote, relative to the workspace folder. One complete self-contained offline document: inline CSS and JS, data: assets, no network requests, at most 2 MB." },
+    html: { type: "string", maxLength: 44000, description: "Instead of path, a small document passed inline." },
+  }, ["title"]),
 ];
 
 function result(text: string, isError = false) {
@@ -176,7 +177,7 @@ const quick = z.strictObject({
 });
 const diagram = z.strictObject({ ...meta, mermaid: z.string() });
 const graph = z.strictObject({ ...meta, edges: z.unknown(), nodes: z.unknown().optional(), direction: z.unknown().optional() });
-const custom = z.strictObject({ title: z.string(), html: z.string() });
+const custom = z.strictObject({ title: z.string(), html: z.string().optional(), path: z.string().optional() });
 
 function directDocument(input: unknown): Visualization {
   // A document may leave out what an agent has no reason to type.
@@ -240,9 +241,11 @@ export class VisualizationTools {
         return snapshot ? result(snapshot) : result("Revision unavailable. Compile again.", true);
       }
       if (name === "artifact_present") {
-        const artifact = htmlArtifactSchema.parse({ version: 1, ...custom.parse(input) });
+        const given = custom.parse(input);
+        if ((given.html === undefined) === (given.path === undefined)) return result("Pass either path or html.", true);
+        const artifact = htmlArtifactSchema.parse({ version: 1, ...given });
         const json = JSON.stringify(artifact);
-        if (json.length > visualizationLimit) return result("Reduce the HTML artifact to 44000 characters.", true);
+        if (json.length > visualizationLimit) return result("Write the HTML artifact to a file and pass its path.", true);
         return result(htmlArtifactPrefix + json);
       }
       const document = directDocument(name === "visualize_compile" ? compile.parse(input) : input);

@@ -8,8 +8,11 @@ import type { RendererContext } from "../renderers/types";
 import { HtmlArtifactCard, VisualizationCard } from "../renderers/visualization-card";
 
 vi.mock("../../../shared/theme/use-theme-variant", () => ({ useThemeVariant: () => "light", useAppThemeRevision: () => 0 }));
+const native = vi.hoisted(() => ({ active: false, invoke: vi.fn(), read: vi.fn() }));
+vi.mock("../../../platform/runtime", async original => ({ ...await original<object>(), isNativeRuntime: () => native.active, nativeInvoke: native.invoke }));
+vi.mock("../../../platform/files", () => ({ readWorkspaceFile: native.read }));
 vi.mock("../../../shared/visualize/html", () => ({
-  htmlArtifactHtml: () => "<h1>Custom</h1>",
+  htmlArtifactHtml: (html: string) => html.replace("Map", "Custom"),
   visualizationHtml: async () => "<p></p>",
   liveColors: () => ({}),
 }));
@@ -67,4 +70,50 @@ it("does not draw an artifact as a kit visualization or the reverse", async () =
   };
   expect((await render(VisualizationCard, artifact)).querySelector("iframe")).toBeNull();
   expect((await render(HtmlArtifactCard, visualizationPrefix + "{}")).querySelector("iframe")).toBeNull();
+});
+
+async function artifact(doc: object, cwd?: string) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(HtmlArtifactCard, {
+    message: { id: "tool", rawOutput: htmlArtifactPrefix + JSON.stringify({ version: 1, title: "Map", ...doc }) } as AgentToolMessage,
+    ctx: { chatId: "chat", attachmentCwd: cwd } as RendererContext,
+  })));
+  return { host, root };
+}
+
+it("loads an artifact from the app's own address so its script is not blocked, and releases it", async () => {
+  native.active = true;
+  native.invoke.mockImplementation(async (command: string) => command === "artifact_open" ? "zeros-artifact://artifact/" + "a".repeat(64) : undefined);
+  try {
+    const { host, root } = await artifact({ html: "<h1>Map</h1>" });
+    await vi.waitFor(() => expect(host.querySelector("iframe")).not.toBeNull());
+    const frame = host.querySelector("iframe")!;
+    expect(native.invoke).toHaveBeenCalledWith("artifact_open", { html: "<h1>Custom</h1>" });
+    expect(frame.getAttribute("src")).toBe("zeros-artifact://artifact/" + "a".repeat(64));
+    expect(frame.hasAttribute("srcdoc")).toBe(false);
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    act(() => root.unmount());
+    expect(native.invoke).toHaveBeenCalledWith("artifact_close", { url: "zeros-artifact://artifact/" + "a".repeat(64) });
+  } finally { native.active = false; native.invoke.mockReset(); }
+});
+
+it("shows a file artifact from the chat's workspace, Local or Cloud", async () => {
+  native.read.mockImplementation(async (_cwd: string, path: string) => ({ kind: "text", path, bytes: 12, content: "<h1>Map</h1>" }));
+  for (const cwd of ["/Users/me/project", "cloud://org/workspace"]) {
+    const { host } = await artifact({ path: "artifacts/map.html" }, cwd);
+    await vi.waitFor(() => expect(host.querySelector("iframe")?.srcdoc).toBe("<h1>Custom</h1>"));
+    expect(native.read).toHaveBeenCalledWith(cwd, "artifacts/map.html");
+  }
+});
+
+it("explains a file artifact that is missing, too large, or has no workspace", async () => {
+  native.read.mockImplementation(async (_cwd: string, path: string) => path === "big.html"
+    ? { kind: "too-large", path, bytes: 3_000_000 } : { kind: "error", path, bytes: 0, error: "file no longer exists on disk" });
+  const missing = await artifact({ path: "gone.html" }, "/Users/me/other");
+  await vi.waitFor(() => expect(missing.host.textContent).toContain("Unable to read gone.html"));
+  const big = await artifact({ path: "big.html" }, "/Users/me/other");
+  await vi.waitFor(() => expect(big.host.textContent).toContain("larger than 2 MB"));
+  expect((await artifact({ path: "map.html" })).host.textContent).toContain("Open the workspace to show map.html");
 });

@@ -84,7 +84,7 @@ export function buildElectronRendererCsp(controlPlaneOrigin: string): string {
     "img-src 'self' data: blob: https: zeros-media:",
     "font-src 'self' data:",
     `connect-src ${connectSrc}`,
-    "frame-src https: http: blob: data: zeros-design:",
+    "frame-src https: http: blob: data: zeros-design: zeros-artifact:",
     "worker-src 'self' blob:",
     "child-src 'self' blob:",
     "media-src 'self' blob: data: zeros-media: https://github.com/user-attachments/assets/ https://github-production-user-asset-6210df.s3.amazonaws.com",

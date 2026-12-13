@@ -33,7 +33,7 @@ describe("buildWorkspacePreamble", () => {
     const out = buildWorkspacePreamble({ workspaceDir: "/ws" });
     expect(out).toContain("without an explicit /visualize command");
     expect(out).toMatch(/visualize_present.*Zeros visualization kit.*matching the user's Zeros appearance.*several between paragraphs/);
-    expect(out).toMatch(/their own or the repository's design system.*artifact_present.*self-contained offline HTML.*keeps its own design/);
+    expect(out).toMatch(/their own or the repository's design system.*self-contained offline \.html file.*artifact_present.*its path.*keeps its own design/);
     expect(out).toContain("Do not force the Zeros kit onto an artifact");
   });
   it("fills workspace dir + target branch", () => {
