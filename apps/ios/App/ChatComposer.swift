@@ -360,7 +360,10 @@ private struct QueueCard: View {
                     Label(entry.attachments.formatted(.list(type: .and)), systemImage: "photo").font(.footnote)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            // The row opens a context menu, so its text is a touch target: one element, at least 44 pt tall.
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
+            .accessibilityElement(children: .combine)
             if entry.state == .waiting && !entry.steer {
                 Button { Task { await sender.sendNow(entry.id) } } label: {
                     Image(systemName: "arrow.up.circle").frame(minWidth: 44, minHeight: 44)
