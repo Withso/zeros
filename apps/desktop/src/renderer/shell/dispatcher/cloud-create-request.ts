@@ -17,6 +17,8 @@ export function cloudCreateRequest(source: {
   project?: { id: string; repositories: readonly { repository: string }[] } | null;
   /** Lowercased `owner/name` → branch, for repositories after the first. */
   projectBases?: Readonly<Record<string, string>>;
+  /** Settings → Git's namespace for a new branch (null: none); undefined leaves it to the server. */
+  branchPrefix?: string | null;
 }): Omit<
   Parameters<typeof createCloudWorkspaceDocument>[0],
   "idempotencyKey"
@@ -36,6 +38,7 @@ export function cloudCreateRequest(source: {
     ...(source.project ? { projectId: source.project.id } : {}),
     ...(others.length ? { repositories: others } : {}),
     ...(source.project && source.project.repositories.length > 1 ? { severalRepositories: true } : {}),
+    ...(source.branchPrefix !== undefined ? { branchPrefix: source.branchPrefix } : {}),
   };
 }
 export function refreshChangedCloudComputer(
