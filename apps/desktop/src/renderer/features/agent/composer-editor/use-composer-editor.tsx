@@ -26,7 +26,11 @@ import { Placeholder, UndoRedo } from "@tiptap/extensions";
 import { closeHistory } from "@tiptap/pm/history";
 import { TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { X as XIcon } from "lucide-react";
+import { ChevronLeft, ChevronRight, X as XIcon } from "lucide-react";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { Toolbar } from "@/renderer/shared/ui/primitives/toolbar";
+import { useAttachmentImageSource } from "../attachment-image-source";
+import { stepPreviewIndex, type ImagePreviewItem } from "../image-preview-gallery";
 
 import "./composer-editor.css";
 import { MentionNode, AttachmentNode, SkillNode } from "./nodes";
@@ -243,6 +247,9 @@ export interface ComposerEditorApi {
   imagePreviewOverlay: ReactNode;
   /** Open the lightbox for a data: URL (sent-bubble image clicks reuse it). */
   openPreview: (dataUri: string) => void;
+  /** Open the lightbox on one of a sent message's images; ← → step through
+   *  the rest. */
+  openPreviewGallery: (items: readonly ImagePreviewItem[], index: number) => void;
   dragActive: boolean;
   dragHandlers: {
     onDragEnter: (e: React.DragEvent) => void;
@@ -1237,18 +1244,37 @@ export function useComposerEditor(
     [insertFiles],
   );
 
-  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
-  const openPreview = useCallback((src: string) => setPreviewSrc(src), []);
-  const closePreview = useCallback(() => setPreviewSrc(null), []);
+  const [preview, setPreview] = useState<{ items: readonly ImagePreviewItem[]; index: number } | null>(null);
+  const openPreview = useCallback((src: string) => setPreview({ items: [{ name: "", src }], index: 0 }), []);
+  const openPreviewGallery = useCallback((items: readonly ImagePreviewItem[], index: number) => {
+    if (items.length > 0) setPreview({ items, index: stepPreviewIndex(index, 0, items.length) });
+  }, []);
+  const closePreview = useCallback(() => setPreview(null), []);
+  const stepPreview = useCallback((delta: number) => setPreview(current =>
+    current && { ...current, index: stepPreviewIndex(current.index, delta, current.items.length) }), []);
+  const previewOpen = preview !== null;
+  const previewGallery = (preview?.items.length ?? 0) > 1;
   useEffect(() => {
     if (!attachmentImagesActive) { closePreview(); return; }
-    if (!previewSrc) return;
+    if (!previewOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") closePreview();
     };
+    // Capture, so the editor or a list behind the lightbox never also moves.
+    const onArrow = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      stepPreview(e.key === "ArrowLeft" ? -1 : 1);
+    };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [previewSrc, closePreview, attachmentImagesActive]);
+    if (previewGallery) window.addEventListener("keydown", onArrow, true);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onArrow, true);
+    };
+  }, [previewOpen, previewGallery, closePreview, stepPreview, attachmentImagesActive]);
 
   const serialize = useCallback((): ComposerSerialized | null => {
     const ed = editorRef.current;
@@ -1404,7 +1430,7 @@ export function useComposerEditor(
   );
 
   const imagePreviewOverlay =
-    attachmentImagesActive && previewSrc && typeof document !== "undefined"
+    attachmentImagesActive && preview && typeof document !== "undefined"
       ? createPortal(
           <div data-zeros-root="">
             <div
@@ -1430,11 +1456,20 @@ export function useComposerEditor(
               >
                 <XIcon size={16} />
               </button>
-              <img
-                src={previewSrc}
-                alt=""
-                className="ring-fg1/10 max-h-[90vh] max-w-[min(90vw,1200px)] cursor-default rounded-lg ring-1"
-              />
+              <PreviewImage item={preview.items[preview.index]} />
+              {preview.items.length > 1 && (
+                <Toolbar role="group" aria-label="Images" className="absolute bottom-4 left-1/2 -translate-x-1/2">
+                  <IconButton label="Previous image" disabled={preview.index === 0} onClick={() => stepPreview(-1)}>
+                    <ChevronLeft />
+                  </IconButton>
+                  <span className="text-fg2 text-3xxs shrink-0 px-1 leading-4 tabular-nums">
+                    {preview.index + 1} / {preview.items.length}
+                  </span>
+                  <IconButton label="Next image" disabled={preview.index === preview.items.length - 1} onClick={() => stepPreview(1)}>
+                    <ChevronRight />
+                  </IconButton>
+                </Toolbar>
+              )}
             </div>
           </div>,
           document.body,
@@ -1460,7 +1495,27 @@ export function useComposerEditor(
     suggestionPopup,
     imagePreviewOverlay,
     openPreview,
+    openPreviewGallery,
     dragActive,
     dragHandlers,
   };
+}
+
+/** The lightbox's image. A transcript image is read only while it is the one
+ *  on screen, so stepping through a long message holds one full-size image. */
+function PreviewImage({ item }: { item: ImagePreviewItem }) {
+  const source = useAttachmentImageSource({
+    cwd: item.cwd,
+    diskPath: item.diskPath,
+    attachmentId: item.attachmentId,
+    legacyUri: item.src,
+  });
+  if (!source) return null;
+  return (
+    <img
+      src={source}
+      alt={item.name}
+      className="ring-fg1/10 max-h-[90vh] max-w-[min(90vw,1200px)] cursor-default rounded-lg ring-1"
+    />
+  );
 }

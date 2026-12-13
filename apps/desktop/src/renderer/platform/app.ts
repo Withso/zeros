@@ -5,6 +5,7 @@ import {
   nativeListen,
 } from "./runtime";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import type { AvailableCommand } from "@zeros/protocol/agent-events";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudWorkspaceKey } from "./bridge/cloud-workspace-key";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { workspaceOp } from "./bridge/workspace-bridge";
@@ -112,6 +113,20 @@ export async function listSkills(
     (skill.content !== undefined && typeof skill.content !== "string")))
     throw new Error("Invalid skill catalog response.");
   return result as Skill[];
+}
+
+/** Local file-based custom commands for a repository with no session yet.
+ *  Cloud Create has no checkout to read, so it lists built-ins only. */
+export async function listAgentCommands(
+  cwd: string,
+  agentId: string,
+): Promise<AvailableCommand[]> {
+  if (isCloudWorkspace(cwd) || !isNativeRuntime()) return [];
+  const result = await nativeInvoke<unknown>("agent_commands_list", { cwd, agentId });
+  if (!Array.isArray(result) || result.some(command => !command ||
+    typeof command.name !== "string" || typeof command.description !== "string"))
+    throw new Error("Invalid command catalog response.");
+  return result as AvailableCommand[];
 }
 
 export async function shellOpenUrl(url: string): Promise<void> {

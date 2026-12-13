@@ -368,6 +368,32 @@ function readCloudPrReviewDiffOnce<T>(workspaceId: string, prNumber: number, ser
   });
 }
 
+/** A failed check run's annotations for a cloud PR, read on this Mac when someone opens the check; through `server` when
+ * this Mac cannot read them, main declines, or its GitHub read fails. Null only where `server` is null. Bound to the
+ * lifetime it started in, as a PR read is. A rate limit keeps its own error. */
+export function readCloudPrCheckAnnotations<T>(workspaceId: string, prNumber: number, checkRunId: number,
+  server: () => Promise<T> | null): Promise<T> | null {
+  if (!isElectron()) return server();
+  let body: (NonNullable<ReturnType<typeof request>> & { prNumber: number }) | null;
+  try { const named = request(workspaceId); body = named && { ...named, prNumber }; } catch { return server(); }
+  const lifetime = body && lifetimeOf(workspaceId, prNumber);
+  if (!body || !lifetime) return server();
+  const current = () => lifetimeOf(workspaceId, prNumber)?.key === lifetime.key;
+  const throughZeros = () => {
+    if (!current()) throw changed();
+    return server() ?? Promise.reject(declinedReply());
+  };
+  return nativeInvoke<T | { declined: true }>("cloud_pr_check_annotations", { ...body, checkRunId, hint: lifetime.markers })
+    .then(reply => {
+      if (!current()) throw changed();
+      return reply && typeof reply === "object" && "declined" in reply ? throughZeros() : reply as T;
+    }, (error: unknown) => {
+      if (!current()) throw changed();
+      if (declinedByMain(error) || githubFailed(error)) return throughZeros();
+      throw error;
+    });
+}
+
 export type CloudPrFound = { number: number; url: string; state: "ready" | "draft" | "closed" | "merged" };
 const discoveries = new Map<string, Promise<CloudPrFound | null>>();
 /** The PR the control plane's lookup would find for a cloud workspace repository's branch, read on this Mac; null to

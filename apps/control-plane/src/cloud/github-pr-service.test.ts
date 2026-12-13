@@ -287,6 +287,20 @@ describe("cloud PR service authority", () => {
     expect(writes).toBe(1);
     expect(f.deps.access).toHaveBeenCalledOnce();
   });
+  it("reads a failed check run's annotations for the workspace branch's PR without a lifecycle mutation", async () => {
+    const f = fixture();
+    f.fetch.mockImplementation(async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path === "/repositories/42/check-runs/9001/annotations")
+        return Response.json([{ annotation_level: "failure", title: null, message: "Process completed with exit code 1." }]);
+      return Response.json(pull);
+    });
+    await expect(f.service.execute("workspace", "creator", { op: "gh.prCheckAnnotations", params: { prNumber: 7, checkRunId: 9001 } }))
+      .resolves.toMatchObject({ authority, result: { reason: "Process completed with exit code 1." } });
+    expect(f.deps.mutate).not.toHaveBeenCalled();
+    expect(f.deps.recordPr).not.toHaveBeenCalled();
+  });
   it("rejects another creator before requesting a credential or GitHub data", async () => {
     const { service, deps, fetch } = fixture();
     await expect(

@@ -1,8 +1,8 @@
 // The Browser tab's one stack of bottom cards. Newest in front; up to two
 // older ones peek 8px above it. Pointer hover or keyboard focus spreads the
 // stack upward, 8px apart, so every card's buttons can be reached. More than
-// three wait their turn. Feedback cards leave on their own unless the stack
-// is spread.
+// three wait their turn. Feedback cards leave on their own once their time
+// from first showing has run, held while the person is on the stack.
 
 import * as React from "react";
 
@@ -10,8 +10,10 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { BrowserBottomCard } from "./browser-bottom-card";
 import {
   closeBrowserNotice,
+  holdBrowserNoticeTimer,
   publishBrowserNoticeLayout,
   runBrowserNoticeAction,
+  startBrowserNoticeTimer,
   useBrowserNotices,
   useBrowserNoticeStackInset,
   type StoredBrowserNotice,
@@ -41,6 +43,11 @@ export function BrowserNoticeStack({
   const visible = notices.slice(0, BROWSER_NOTICE_VISIBLE);
   const [hovered, setHovered] = React.useState(false);
   const [focused, setFocused] = React.useState(false);
+  // A hidden stack gets no pointer leave or blur.
+  if (hidden && (hovered || focused)) {
+    setHovered(false);
+    setFocused(false);
+  }
   const spread = visible.length > 1 && (hovered || focused);
   const frontRef = React.useRef<HTMLDivElement | null>(null);
   const [frontHeight, setFrontHeight] = React.useState(0);
@@ -233,9 +240,14 @@ function BrowserNoticeCard({
 }) {
   const { host, id, autoDismissMs } = notice;
   React.useEffect(() => {
-    if (!autoDismissMs || paused) return;
-    const timer = window.setTimeout(() => closeBrowserNotice(host, id), autoDismissMs);
-    return () => window.clearTimeout(timer);
+    if (!autoDismissMs) return;
+    if (!paused) {
+      startBrowserNoticeTimer(host, id);
+      return;
+    }
+    holdBrowserNoticeTimer(host, id);
+    // Released, or off screen with its tab, the card gets its whole time.
+    return () => startBrowserNoticeTimer(host, id);
   }, [autoDismissMs, host, id, paused]);
   const behind = !spread && depth > 0;
   return (

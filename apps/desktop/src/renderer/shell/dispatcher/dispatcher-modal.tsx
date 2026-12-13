@@ -3,6 +3,8 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 // Project/source select its destination; attachment previews use app storage.
 
 import { useCreateOpenFocus } from "./create-open-focus";
+import { useSettingsEscape } from "../../features/settings/settings-escape";
+import { goBackInShellHistory } from "../shell-tabs-actions";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Cloud, Laptop } from "lucide-react";
 
@@ -372,6 +374,12 @@ function ActiveDispatcherPage({
     if (preview?.returnFocus?.isConnected) preview.returnFocus.focus();
     setPreview(null);
   };
+  // Escape leaves Create the way Settings leaves: out of the prompt first, then
+  // back through the sidebar's history. A shown attachment preview closes first.
+  useSettingsEscape(active, () => {
+    if (preview?.draftKey === draftKey) closePreview();
+    else goBackInShellHistory();
+  });
   const consumeDraft = (payload: DispatcherCreatePayload) => {
     if (payload.draft && createComposerDrafts.get(payload.draft.key)?.revision === payload.draft.revision) {
       if (!persistDraftsNow(useWorkspaceStore.getState())) {

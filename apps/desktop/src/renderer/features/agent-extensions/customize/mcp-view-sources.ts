@@ -52,7 +52,7 @@ import {
   setCloudMcpUsedIn,
   type CloudMcpExtension,
 } from "../mcp-cloud-api";
-import { cloudSecretsOf, mcpRowIds } from "./mcp-drawer-model";
+import { cloudSecretFields, mcpRowIds } from "./mcp-drawer-model";
 import { rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
 
 export interface McpRow extends McpAvailability {
@@ -359,43 +359,69 @@ export async function restoreLocalServer(bridge: RuntimeClient, input: { id: str
 
 /** This computer → Myself in one engine step (`mcp.moveToCloud`): the engine
  * uploads the server with its vault values over the private host pipe, so they
- * never reach the renderer, then soft-deletes it here. */
-export async function moveLocalServerToCloud(bridge: RuntimeClient, execution: string, input: { previous: RawServer; organizationId: string; key: string }): Promise<void> {
+ * never reach the renderer, then soft-deletes it here. Answers the Myself
+ * row's key. */
+export async function moveLocalServerToCloud(bridge: RuntimeClient, execution: string, input: { previous: RawServer; organizationId: string; key: string }): Promise<{ key: string }> {
   if (runtimeExecutionKey(bridge.executionIdentity) !== execution) throw new Error("The connection changed. Reopen this server before moving it.");
+  const serverId = crypto.randomUUID();
   const result = await workspaceOp(bridge, "mcp.moveToCloud", {
-    previous: input.previous, organizationId: input.organizationId, serverId: crypto.randomUUID(),
-  }, 60_000) as Pick<SettingsReadWire, "path" | "doc">;
+    previous: input.previous, organizationId: input.organizationId, serverId,
+  }, 60_000) as Pick<SettingsReadWire, "path" | "doc"> & { extension?: { id?: unknown } };
   primeSettingsLayer("user", undefined, result);
   cloudMcpCache.invalidate(input.key);
+  return { key: `cloud:${typeof result.extension?.id === "string" ? result.extension.id : serverId}` };
 }
 
-/** The This computer entry for a Myself server. Only a server without stored
- * secrets moves (their values never leave the control plane), and tool
- * choices the settings entry can't hold refuse the move. */
-export function localServerFromCloud(row: McpRow): RawServer {
+/** The This computer entry for a Myself server, with the secret values the
+ * person typed again (D76): Zeros never sends stored ones back. Tool choices
+ * the settings entry can't hold refuse the move. */
+export function localServerFromCloud(row: McpRow, typed: McpSecretChanges = {}): { server: RawServer; secrets?: McpSecretChanges } {
   const { tool_permissions: permissions, credential_id: _id, ...server } = row.server;
-  if (cloudSecretsOf(row)) throw new Error("Its API keys can’t be copied to this Mac yet.");
   if (permissions && typeof permissions === "object" && Object.values((permissions as { tools?: Record<string, unknown> }).tools ?? {}).includes("ask"))
     throw new Error("Its tool permissions can’t move yet.");
+  const fields = cloudSecretFields(row);
+  const secrets: McpSecretChanges = {};
+  for (const field of fields) {
+    const value = field.kind === "oauthClientSecret" ? typed.oauthClientSecret : typed[field.kind]?.[field.name];
+    if (typeof value !== "string" || !value.trim()) throw new Error(`Enter a value for ${field.label} before moving this server.`);
+    if (field.kind === "oauthClientSecret") secrets.oauthClientSecret = value;
+    else {
+      secrets[field.kind] = { ...secrets[field.kind], [field.name]: value };
+      // The vault takes a value only for a name the entry marks as secret.
+      const marked = server[field.kind];
+      server[field.kind] = { ...(marked && typeof marked === "object" && !Array.isArray(marked) ? marked : {}), [field.name]: MCP_SECRET_SENTINEL };
+    }
+  }
   // Zeros' published identity names the control plane's client document; this Mac names its own.
   if (server.oauth_client_mode === "metadata") delete server.oauth_client_id;
-  return { ...server, credential_id: crypto.randomUUID() };
+  // Zeros seals every header, so a server without its own sign-in comes back with only sealed headers. Here the
+  // registry drops those from a directly run server; it sends them through the gateway, as an import sets it up.
+  const headers = secrets.headers ? Object.keys(secrets.headers) : [];
+  if (transportOf(server) !== "stdio" && server.auth !== "oauth" && server.auth !== "header" && headers.length) {
+    delete server.header_name;
+    server.auth = "header";
+    server.header_names = headers;
+  }
+  return { server: { ...server, credential_id: crypto.randomUUID() }, ...(fields.length ? { secrets } : {}) };
 }
 
-/** Myself → This computer: write the copy here first, then remove it from
- * Zeros; if that fails, take the copy here back out so one remains. */
-export async function moveCloudServerToLocal(bridge: RuntimeClient, execution: string, input: { key: string; row: McpRow }): Promise<void> {
-  const server = localServerFromCloud(input.row);
-  const saved = await writeLocalServer(bridge, execution, { previous: null, server });
+/** Myself → This computer: write the copy here first, with any secrets typed
+ * again into this Mac's vault, then remove it from Zeros; if that fails, take
+ * the copy here back out so one remains. Answers the This computer row's key. */
+export async function moveCloudServerToLocal(bridge: RuntimeClient, execution: string, input: { key: string; row: McpRow; secrets?: McpSecretChanges }): Promise<{ key: string }> {
+  const { server, secrets } = localServerFromCloud(input.row, input.secrets);
+  const saved = await writeLocalServer(bridge, execution, { previous: null, server, ...(secrets ? { secrets } : {}) });
+  const id = saved.savedId ?? server.credential_id;
+  const index = saved.servers.findIndex((candidate) => candidate.credential_id === id);
   try {
     await deleteCloudServer(input.key, input.row);
   } catch (error) {
-    const id = saved.savedId ?? server.credential_id;
-    const entry = saved.servers.find((candidate) => candidate.credential_id === id);
+    const entry = saved.servers[index];
     const rolledBack = entry ? await writeLocalServer(bridge, execution, { previous: entry, server: null }).then(() => true, () => false) : false;
     if (!rolledBack) throw new Error("This server is now on this computer and still in Zeros. Remove one of them.");
     throw error;
   }
+  return { key: index >= 0 ? mcpRowIds(saved.servers, "local")[index]! : `local:${asString(server.name)}` };
 }
 
 /** A connection edit gets a credential id, as the full editor does, and an

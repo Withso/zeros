@@ -822,6 +822,54 @@ export async function captureBrowserSurface(
   return image ? browserSurfaceCaptureDataUrl(image, maximumBytes) : null;
 }
 
+/** How long a script that shows or hides Zeros' own marks on the page (the
+ * agent's tint and cursor, screenshot annotations) may take. */
+export const BROWSER_PAGE_MARKS_SCRIPT_TIMEOUT_MS = 2_000;
+
+interface BrowserPageScriptTarget {
+  isDestroyed(): boolean;
+  executeJavaScript(code: string, userGesture: boolean): Promise<unknown>;
+}
+
+/** The script's answer, or undefined once it fails or its deadline passes.
+ * Electron settles `executeJavaScript` only on the renderer's reply, so a hung
+ * renderer, or one destroyed mid-call, would otherwise hold the Browser
+ * operation that ran it and every operation queued behind it. A script that
+ * runs late still runs before any script sent after it. */
+export async function runBrowserPageMarksScript(
+  target: BrowserPageScriptTarget,
+  code: string,
+  timeoutMs: number = BROWSER_PAGE_MARKS_SCRIPT_TIMEOUT_MS,
+): Promise<unknown> {
+  if (target.isDestroyed()) return undefined;
+  let answer: Promise<unknown>;
+  try {
+    answer = target.executeJavaScript(code, true).catch(() => undefined);
+  } catch {
+    return undefined;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      answer,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Puts back the marks a screenshot hid or drew, best-effort and bounded. */
+export async function restoreBrowserPageMarks(
+  target: BrowserPageScriptTarget,
+  scripts: readonly string[],
+): Promise<void> {
+  await Promise.all(scripts.map((code) => runBrowserPageMarksScript(target, code)));
+}
+
 function actionRecord(
   value: BrowserJsonValue,
 ): Record<string, BrowserJsonValue> {

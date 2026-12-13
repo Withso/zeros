@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  cloudSecretChanges,
+  cloudSecretFieldId,
+  cloudSecretFields,
   macOnlyUrl,
   mcpRowIds,
   mcpServerMetadata,
@@ -75,9 +78,35 @@ describe("This computer only", () => {
     expect(thisComputerOnly(local(docs), { ...ready, signedIn: false })?.lock).toBe("Sign in to Zeros to store it there.");
     expect(thisComputerOnly(local(docs), { ...ready, cloud: false })?.lock).toBe("This organization has no cloud.");
     expect(thisComputerOnly(local(docs), { ...ready, online: false })?.lock).toBe("Offline");
-    expect(thisComputerOnly(mine(docs, { env: ["TOKEN"], headers: [], oauthClientSecret: false }), ready)?.lock).toBe("Its API keys can’t be copied to this Mac yet.");
     expect(thisComputerOnly(mine({ ...docs, tool_permissions: { v: 1, tools: { write: "ask" } } }), ready)?.lock).toBe("Its tool permissions can’t move yet.");
     expect(thisComputerOnly(mine(docs), { ...ready, localEngine: false })?.lock).toBe("Connect to the local engine to move it.");
+  });
+
+  it("keeps a command server whose command is a file or that has a working folder ticked, with the reason (D77)", () => {
+    const stdio = (server: Record<string, unknown>) => thisComputerOnly(local({ name: "fs", transport: "stdio", ...server }), ready);
+    for (const command of ["/usr/local/bin/fs-mcp", "~/bin/fs-mcp", "./fs-mcp", "../tools/fs-mcp", "bin/fs-mcp", "C:\\tools\\fs.exe"])
+      expect(stdio({ command })).toEqual({ checked: true, lock: "Its command is a file on this Mac." });
+    expect(stdio({ command: "npx", cwd: "/Users/me/fs" })).toEqual({ checked: true, lock: "Its working folder is on this Mac." });
+    for (const command of ["npx", "uvx", "node", "docker", "python"]) expect(stdio({ command })?.lock).toBeNull();
+    // Even signed out, the reason it can never move comes first.
+    expect(thisComputerOnly(local({ name: "fs", transport: "stdio", command: "./fs" }), { ...ready, signedIn: false })?.lock).toBe("Its command is a file on this Mac.");
+  });
+
+  it("lets a Myself server with stored keys move, asking for one field per key (D76)", () => {
+    const keyed = mine(docs, { env: ["TOKEN"], headers: ["X-Key"], oauthClientSecret: true });
+    expect(thisComputerOnly(keyed, ready)).toEqual({ checked: false, lock: null });
+    const fields = cloudSecretFields(keyed);
+    expect(fields).toEqual([
+      { kind: "env", name: "TOKEN", label: "TOKEN" },
+      { kind: "headers", name: "X-Key", label: "X-Key" },
+      { kind: "oauthClientSecret", name: "", label: "Client secret" },
+    ]);
+    expect(cloudSecretFields(mine(docs))).toEqual([]);
+    const values = { [cloudSecretFieldId(fields[0]!)]: "t", [cloudSecretFieldId(fields[1]!)]: "k" };
+    expect(cloudSecretChanges(fields, values)).toBeNull();
+    expect(cloudSecretChanges(fields, { ...values, [cloudSecretFieldId(fields[2]!)]: " " })).toBeNull();
+    expect(cloudSecretChanges(fields, { ...values, [cloudSecretFieldId(fields[2]!)]: "s" })).toEqual({ env: { TOKEN: "t" }, headers: { "X-Key": "k" }, oauthClientSecret: "s" });
+    expect(moveConfirmText(docs, true, true)).toEqual({ title: "Keep on this computer only?", body: "Enter its keys and values again; Zeros never sends them back." });
   });
 
   it("says keys are uploaded when unticking, and that sign-in servers need a fresh sign-in", () => {

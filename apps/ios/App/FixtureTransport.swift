@@ -205,6 +205,29 @@ actor FixtureTransport: ShellTransport {
         return .accepted(receipt)
     }
 
+    func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
+        guard key.account == Self.account, key.organizationID == organizationID,
+              [workspaceID, Self.writableID].contains(key.workspaceID) else { throw ShellError.mismatchedOwner }
+        func model(_ id: String, _ label: String, _ levels: [String], _ effort: String? = nil) -> [String: Any] {
+            ["id": id, "label": label, "effortLevels": levels, "defaultEffort": effort ?? NSNull()] as [String: Any]
+        }
+        func agent(_ id: String, _ name: String, _ models: [[String: Any]]) -> [String: Any] {
+            ["id": id, "name": name, "available": !models.isEmpty, "defaultModel": models.first?["id"] ?? NSNull(),
+             "models": models] as [String: Any]
+        }
+        let levels = ["low", "medium", "high", "xhigh", "max"]
+        let agents: [[String: Any]] = [
+            agent("claude", "Claude", [model("claude-opus-5-5", "Claude Opus 5.5", levels, "medium"),
+                                       model("claude-sonnet-5-5", "Claude Sonnet 5.5", levels)]),
+            agent("codex", "Codex", [model("gpt-5.5", "GPT-5.5", ["low", "medium", "high"], "high")]),
+            agent("cursor", "Cursor", []),
+        ]
+        let modes: [[String: Any]] = [["id": "bypass", "label": "Full access"], ["id": "plan", "label": "Plan"]]
+        let options: CloudAgentOptions = try decode(["workspaceId": key.workspaceID, "agents": agents,
+                                                     "permissionModes": modes, "defaultPermissionMode": "bypass"])
+        return options
+    }
+
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
         guard ownsChat(key), stop.chatId == key.chatID else { throw ShellError.mismatchedOwner }
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)

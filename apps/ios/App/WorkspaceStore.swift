@@ -45,6 +45,7 @@ final class WorkspaceStore {
     var filter = ListFilter()
     /// live-v1 turn states of followed workspaces' chats that are not idle, by workspace then chat.
     private(set) var live: [String: [String: AccountStreamLiveState]] = [:]
+    private var agentOptions: [ChatCacheKey.Workspace: Resource<AgentOptionsRead>] = [:]
     /// Workspaces whose access ended, by lowercase id, with the read order at removal. Only a list read sent after
     /// that can name one again.
     private var revoked: [String: (order: UInt64, removal: UInt64)] = [:]
@@ -208,6 +209,7 @@ final class WorkspaceStore {
         for key in details.keys where key.workspaceID.lowercased() == id { details.removeValue(forKey: key)?.invalidate() }
         for key in sessionLists.keys where key.workspaceID.lowercased() == id { sessionLists.removeValue(forKey: key)?.invalidate() }
         for key in confirmed.keys where key.lowercased() == id { confirmed[key] = nil }
+        for key in agentOptions.keys where key.workspaceID.lowercased() == id { agentOptions.removeValue(forKey: key)?.invalidate() }
         unread.forget(id)
     }
 
@@ -221,6 +223,26 @@ final class WorkspaceStore {
     }
 
     func detail(_ key: ChatCacheKey.Workspace) -> Resource<WorkspaceDetail>? { details[key] }
+
+    func agentOptions(_ key: ChatCacheKey.Workspace) -> Resource<AgentOptionsRead>? {
+        guard valid, !isRevoked(key.workspaceID) else { return nil }
+        return agentOptions[key]
+    }
+
+    /// Reads what a send to this workspace may name, once per workspace; `again` reads it afresh and keeps the last
+    /// answer on screen meanwhile. The server answers from its database, so this never wakes the workspace.
+    func loadAgentOptions(_ key: ChatCacheKey.Workspace, again: Bool = false) async {
+        guard valid, owner.workspace(key.workspaceID) == key, !isRevoked(key.workspaceID) else { return }
+        let previous = agentOptions[key]
+        if let previous, previous.value != nil || previous.loading, !again { return }
+        let resource = Resource<AgentOptionsRead>(retaining: previous?.value)
+        previous?.invalidate()
+        agentOptions[key] = resource
+        await resource.load { [transport] in
+            guard let options = try await transport.agentOptions(key) else { return .notServed }
+            return .options(options)
+        }
+    }
 
     func openWorkspace(_ key: ChatCacheKey.Workspace) async {
         guard valid, owner.workspace(key.workspaceID) == key, !isRevoked(key.workspaceID) else { return }
@@ -288,10 +310,18 @@ final class WorkspaceStore {
         repositories.invalidate()
         for detail in details.values { detail.invalidate() }
         details.removeAll()
+        for options in agentOptions.values { options.invalidate() }
+        agentOptions.removeAll()
         pages.removeAll()
         confirmed.removeAll()
         sessionLists.removeAll()
         live.removeAll()
         unread = WorkspaceUnread()
     }
+}
+
+/// A workspace's agent options, or a server that doesn't offer them yet.
+nonisolated enum AgentOptionsRead: Sendable, Equatable {
+    case options(CloudAgentOptions)
+    case notServed
 }

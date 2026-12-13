@@ -1,6 +1,8 @@
 import { sessionToolQuerySchema, legacySessionToolInventory, SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
 import { filterRunActionsForPlatform, parseRunActions } from "@zeros/protocol/run-actions";
 import { CLOUD_AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
+import { formatCloudWorkspaceLink } from "@zeros/protocol/cloud-workspace-link";
+import type { LocalLinkScheme } from "@zeros/protocol/local-orchestration";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { writeWorkspaceInstructions } from "./workspace/instructions";
@@ -88,6 +90,8 @@ interface WorkerOptions {
   /** Context renewal cadence override (tests); 10 s otherwise. */
   contextRenewMs?: number;
   workspaceId?: string;
+  /** The paired desktop's link scheme from the boot settings, for ZEROS_WORKSPACE_URL. */
+  linkScheme?: LocalLinkScheme;
   runtimeResume?: { instanceId: string; handoffId?: string; ready?(): void };
   runtimePermit?: RuntimePermit;
   runtimeClock?: () => number;
@@ -1002,7 +1006,8 @@ export class CloudWorker {
       if (this.disposed || this.stopping) return false;
       const application = new ApplicationEnvironment(config.environment && { variables: config.environment.variables, files: config.environment.files });
       application.protect([config.api?.token, config.workspace.devFixture?.capability]);
-      const workspaceApi = new WorkspaceApiEnvironment(scope.workspace.id);
+      const workspaceApi = new WorkspaceApiEnvironment(scope.workspace.id,
+        this.options.linkScheme && formatCloudWorkspaceLink(this.options.linkScheme, { organizationId: scope.workspace.organizationId, workspaceId: scope.workspace.id }));
       workspaceApi.configure(config.api);
       const restoreMarker = join(this.options.directory, "restored-from-checkpoint");
       const restored = await access(restoreMarker).then(() => true, (error: NodeJS.ErrnoException) => {

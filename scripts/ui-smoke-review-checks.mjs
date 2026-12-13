@@ -2,9 +2,10 @@ import { expect } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
-// A failed check whose run output says why opens and closes that reason under
-// its row. Hover or keyboard focus swaps the red X for the disclosure chevron;
-// rows without a reason keep the X and offer no toggle.
+// A failed check run opens and closes why it failed under its row: its run
+// output's reason, or GitHub's annotations, read once when it first opens.
+// Hover or keyboard focus swaps the red X for the disclosure chevron; a failed
+// commit status keeps the X and offers no toggle.
 export async function runReviewChecksSmoke({ page, harnessBase }) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -66,8 +67,38 @@ export async function runReviewChecksSmoke({ page, harnessBase }) {
   await page.keyboard.press("Space");
   await expect(reason).toHaveCount(0);
 
-  // A failure without a reason stays as it was: X, no toggle.
-  const plain = page.locator('[data-review-check="lint"]');
+  // A run with a reason reads no annotations.
+  expect(await page.evaluate(() => window.__checkAnnotationReads)).toEqual([]);
+
+  // Without a reason, opening reads GitHub's annotations once and shows Loading… until they arrive.
+  const lintDisclosure = lint.locator("button[aria-expanded]");
+  const details = (name) => page.locator(`[data-review-check="${name}"] + div [data-review-check-reason]`);
+  await lint.hover();
+  await expect(lint.locator("[data-review-check-chevron]")).toBeVisible();
+  await lintDisclosure.click();
+  await expect(lintDisclosure).toHaveAttribute("aria-expanded", "true");
+  await expect(details("lint")).toHaveText("Loading…");
+  await expect(details("lint")).toHaveAttribute("aria-busy", "true");
+  await page.evaluate(() => window.__releaseCheckAnnotations());
+  await expect(details("lint")).toHaveText("Process completed with exit code 1.");
+  await expect(details("lint")).not.toHaveAttribute("aria-busy", "true");
+  await lintDisclosure.click();
+  await expect(details("lint")).toHaveCount(0);
+  await lintDisclosure.click();
+  await expect(details("lint")).toHaveText("Process completed with exit code 1.");
+  expect(await page.evaluate(() => window.__checkAnnotationReads)).toEqual([41]);
+  if (screenshots) await page.locator("main").screenshot({ path: join(screenshots, "review-checks-annotations.png") });
+
+  // GitHub had nothing, or the read failed: a short line, with Open logs still on the row.
+  await page.locator('[data-review-check="docs"] button[aria-expanded]').click();
+  await expect(details("docs")).toHaveText("No details from GitHub.");
+  await page.locator('[data-review-check="e2e"] button[aria-expanded]').click();
+  await expect(details("e2e")).toHaveText("Couldn’t load details.");
+  await expect(page.locator('[data-review-check="e2e"]').getByRole("link", { name: "Open logs" })).toHaveCount(1);
+  expect(await page.evaluate(() => window.__checkAnnotationReads)).toEqual([41, 43, 42]);
+
+  // A failed commit status has no check run to read: X, no toggle.
+  const plain = page.locator('[data-review-check="legacy"]');
   await plain.hover();
   await expect(plain.locator(".lucide-circle-x")).toBeVisible();
   await expect(plain.locator("button[aria-expanded]")).toHaveCount(0);

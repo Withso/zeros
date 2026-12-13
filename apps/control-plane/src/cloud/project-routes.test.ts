@@ -171,6 +171,14 @@ describe("a create from a project", () => {
     expect(input.branch).toMatch(/^zeros\/zeros-app-[0-9a-f]{8}$/);
   });
 
+  it("names a project's one new branch under the creator's branch prefix", async () => {
+    const f = create(alice, APP);
+    expect((await f.send({ organizationId: org, projectId: P2, branchPrefix: "jordan" })).status).toBe(201);
+    const input = f.createWorkspace.mock.calls[0]![0] as { branch: string; repositories: { branch: string }[] };
+    expect(input.branch).toMatch(/^jordan\/zeros-app-[0-9a-f]{8}$/);
+    expect(new Set(input.repositories.map(entry => entry.branch))).toEqual(new Set([input.branch]));
+  });
+
   it("resolves submodules at create only for a repository with the setting on, and writes them with the workspace", async () => {
     const rows = [{ position: 1, path: "lib", status: "fetch", repository: "acme/lib", repositoryId: "501", commit: "a".repeat(40), gitDir: `modules/${"b".repeat(64)}` }];
     const projectSubmodules = vi.fn(async () => rows);

@@ -671,7 +671,9 @@ export function useAnnotateSession({
       const pageKeyNow = annotatePageKey(optionsRef.current.pageUrl);
       if (!pageKeyNow) return;
       // A full note takes no more; checked before anything is kept for the
-      // region, so its media never pushes out a picture the note holds.
+      // region, so a region the note refuses never pushes out a picture.
+      // Pictures are kept for as many regions as one full note holds, across
+      // every note and tab, so regions added in other notes still can.
       const current = noteRef.current;
       if (
         current &&

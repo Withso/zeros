@@ -21,6 +21,7 @@ const s = vi.hoisted(() => ({
   toastInfo: vi.fn(),
   localSource: null as null | { openRequestId?: number | null },
   cloudSource: null as null | { openRequestId?: number | null },
+  goBack: vi.fn(() => true),
 }));
 vi.mock("../../../shared/ui/primitives/elements", async (original) => {
   const actual = await original<typeof import("../../../shared/ui/primitives/elements")>();
@@ -66,6 +67,7 @@ vi.mock("../../../platform/runtime", async (original) => ({
   ...(await original<typeof import("../../../platform/runtime")>()),
   useNativeRuntime: () => ({ ready: false, expectedElectron: false }),
 }));
+vi.mock("../../shell-tabs-actions", () => ({ goBackInShellHistory: s.goBack }));
 vi.mock("../create-from-source", () => ({
   CreateFromSource: (props: NonNullable<typeof s.sourceProps> & { openRequestId?: number | null }) => {
     s.sourceProps = props;
@@ -81,10 +83,15 @@ vi.mock("../cloud-computer-source", () => ({
   warmComputerSources: () => {},
 }));
 vi.mock("../dispatcher-composer", () => ({
-  DispatcherComposer: ({ draftKey }: { draftKey: string | null }) => {
+  DispatcherComposer: ({ draftKey, onOpenAttachment }: { draftKey: string | null; onOpenAttachment?: (attachment: { id: string; name: string }) => void }) => {
     s.composerKeys.push(draftKey);
-    return createElement("div", { "data-composer": draftKey ?? "none" });
+    return createElement("div", null,
+      createElement("textarea", { "data-composer": draftKey ?? "none", "aria-label": "Prompt" }),
+      createElement("button", { type: "button", onClick: () => onOpenAttachment?.({ id: "file", name: "notes.md" }) }, "Open notes.md"));
   },
+}));
+vi.mock("../create-attachment-preview-panel", () => ({
+  CreateAttachmentPreviewPanel: () => createElement("aside", { "aria-label": "Attachment preview" }),
 }));
 vi.mock("../cloud-create", () => ({
   useCloudCreate: (_a: boolean, computerSource: unknown, _c: unknown, _d: unknown, placement?: "local" | "cloud") => {
@@ -174,6 +181,7 @@ beforeEach(() => {
   ];
   s.cloudReason = null;
   s.dispatch.mockClear();
+  s.goBack.mockClear();
   s.composerKeys = [];
   s.selectedCloud = null;
   s.selectComputerRepository.mockReset();
@@ -365,5 +373,55 @@ describe("Create from a branch or pull request (⇧⌘N)", () => {
     render(null);
     expect(document.querySelector('[role="menu"]')).not.toBeNull();
     expect(peekCreateFromSourceRequest()).toBeNull();
+  });
+});
+
+describe("Escape on the Create page", () => {
+  const escape = (target: EventTarget = document.body) => {
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { target.dispatchEvent(event); });
+    return event;
+  };
+
+  it("leaves the prompt first, then goes back with the draft kept", () => {
+    render();
+    createComposerDrafts.set(localDraft, { text: "half a thought", json: null, attachments: [] });
+    const prompt = container.querySelector<HTMLTextAreaElement>("[data-composer]")!;
+    prompt.focus();
+    escape(prompt);
+    expect(document.activeElement).not.toBe(prompt);
+    expect(s.goBack).not.toHaveBeenCalled();
+    expect(escape().defaultPrevented).toBe(true);
+    expect(s.goBack).toHaveBeenCalledTimes(1);
+    expect(createComposerDrafts.get(localDraft)?.draft.text).toBe("half a thought");
+  });
+
+  it("closes a shown attachment preview before going back", () => {
+    render();
+    const open = [...container.querySelectorAll("button")].find((button) => button.textContent === "Open notes.md")!;
+    act(() => { open.click(); });
+    expect(container.querySelector('[aria-label="Attachment preview"]')).not.toBeNull();
+    escape();
+    expect(container.querySelector('[aria-label="Attachment preview"]')).toBeNull();
+    expect(s.goBack).not.toHaveBeenCalled();
+    escape();
+    expect(s.goBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves Escape to an open menu or dialog, and does nothing while hidden", () => {
+    render();
+    const menu = document.body.appendChild(document.createElement("div"));
+    menu.setAttribute("role", "menu");
+    escape();
+    menu.remove();
+    expect(s.goBack).not.toHaveBeenCalled();
+    act(() => {
+      root?.render(
+        createElement(TooltipProvider, null,
+          createElement(DispatcherPage, { active: false, onOpenProject: noop, onOpenGithubProject: noop, onQuickStart: noop })),
+      );
+    });
+    escape();
+    expect(s.goBack).not.toHaveBeenCalled();
   });
 });

@@ -17,6 +17,7 @@
 import {
   ghAuthStatus,
   ghPrChecks,
+  ghPrCheckAnnotations,
   ghPrComment,
   ghPrCommits,
   ghPrGet,
@@ -28,6 +29,7 @@ import {
   type AuthStatusResult,
   type PR,
   type PrChecksResult,
+  type PrCheckAnnotations,
   type PrCommitSummary,
   type PrTimelineItem,
 } from "../../platform/git";
@@ -82,6 +84,8 @@ export interface ReviewProvider {
   authStatus(workspaceId?: string): Promise<AuthStatusResult>;
   getPr(target: ReviewTarget): Promise<PR>;
   getChecks(target: ReviewTarget): Promise<PrChecksResult>;
+  /** A failed check run's annotations, read when someone opens a check without a reason. */
+  getCheckAnnotations?(target: ReviewTarget, checkRunId: number): Promise<PrCheckAnnotations>;
   getCommits(target: ReviewTarget): Promise<PrCommitSummary[]>;
   /** Reviews + conversation comments, oldest-first. */
   getTimeline(target: ReviewTarget): Promise<PrTimelineItem[]>;
@@ -142,6 +146,7 @@ const githubProvider: ReviewProvider = {
   authStatus: (workspaceId) => ghAuthStatus(workspaceId),
   getPr: (target) => ghPrGet(githubArgs(target)),
   getChecks: (target) => ghPrChecks(githubArgs(target)),
+  getCheckAnnotations: (target, checkRunId) => ghPrCheckAnnotations({ ...githubArgs(target), checkRunId }),
   getCommits: (target) => ghPrCommits(githubArgs(target)),
   getTimeline: (target) => ghPrReviews(githubArgs(target)),
   getDiff: (target) => getPrReviewDiff(githubArgs(target)),

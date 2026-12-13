@@ -1,6 +1,8 @@
 import { asString, endpointSummary, transportOf, type RawServer } from "../mcp-server-model";
 import type { CloudMcpExtension } from "../mcp-cloud-api";
+import type { McpSecretChanges } from "../mcp-form-save";
 import { availableToLabel, type McpAvailability } from "./customize-view-model";
+import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
 
 const TRANSPORT_LABEL = { stdio: "STDIO", http: "Streamable HTTP", sse: "Legacy SSE" } as const;
 
@@ -55,10 +57,39 @@ export function toolAccessEnforced(row: { storage: McpAvailability["storage"]; s
 
 // ── This computer only (D18–D20) ─────────────────────────
 
-/** Whether a Myself server holds secret values in the control plane. */
-export function cloudSecretsOf(row: { cloud?: Pick<CloudMcpExtension, "secrets"> }): boolean {
+export interface CloudSecretField {
+  kind: "env" | "headers" | "oauthClientSecret";
+  /** The variable or header name; the OAuth client secret has none. */
+  name: string;
+  label: string;
+}
+
+/** One field per secret a Myself server stores in Zeros, which never sends the
+ * values back: moving it to this computer asks for each again (D76). */
+export function cloudSecretFields(row: { cloud?: Pick<CloudMcpExtension, "secrets"> }): CloudSecretField[] {
   const secrets = row.cloud?.secrets;
-  return !!secrets && (secrets.env.length > 0 || secrets.headers.length > 0 || secrets.oauthClientSecret);
+  if (!secrets) return [];
+  return [
+    ...[...new Set(secrets.env)].map((name) => ({ kind: "env" as const, name, label: name })),
+    ...[...new Set(secrets.headers)].map((name) => ({ kind: "headers" as const, name, label: name })),
+    ...(secrets.oauthClientSecret ? [{ kind: "oauthClientSecret" as const, name: "", label: "Client secret" }] : []),
+  ];
+}
+
+/** Every field filled: the secrets to store on this computer, otherwise null. */
+export function cloudSecretChanges(fields: readonly CloudSecretField[], values: Readonly<Record<string, string>>): McpSecretChanges | null {
+  const changes: McpSecretChanges = {};
+  for (const field of fields) {
+    const value = values[cloudSecretFieldId(field)] ?? "";
+    if (!value.trim()) return null;
+    if (field.kind === "oauthClientSecret") changes.oauthClientSecret = value;
+    else changes[field.kind] = { ...changes[field.kind], [field.name]: value };
+  }
+  return changes;
+}
+
+export function cloudSecretFieldId(field: CloudSecretField): string {
+  return `${field.kind}:${field.name}`;
 }
 
 const PRIVATE_V4 = [/^0\./, /^10\./, /^127\./, /^169\.254\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./];
@@ -104,7 +135,9 @@ export function thisComputerOnly(
   if (!context.localStore || !row.canEdit) return null;
   if (row.storage === "local" && !row.repoRoot) {
     const remote = transportOf(row.server) !== "stdio";
-    const lock = remote && macOnlyUrl(asString(row.server.url)) ? "Its address only works on this Mac."
+    const macOnlyCommand = remote ? null : mcpMacOnlyCommand(row.server);
+    const lock = macOnlyCommand ? MCP_MAC_ONLY_COMMAND_HINT[macOnlyCommand]
+      : remote && macOnlyUrl(asString(row.server.url)) ? "Its address only works on this Mac."
       // Zeros signs in from the control plane, which calls only public HTTPS.
       : remote && row.server.auth === "oauth" && !asString(row.server.url).toLowerCase().startsWith("https:") ? "Sign-in in Zeros needs an HTTPS address."
         : !context.signedIn ? "Sign in to Zeros to store it there."
@@ -114,8 +147,7 @@ export function thisComputerOnly(
   }
   if (row.storage === "cloud" && row.owner === "user" && !row.repository) {
     const permissions = row.server.tool_permissions as { tools?: Record<string, unknown> } | undefined;
-    const lock = cloudSecretsOf(row) ? "Its API keys can’t be copied to this Mac yet."
-      : Object.values(permissions?.tools ?? {}).includes("ask") ? "Its tool permissions can’t move yet."
+    const lock = Object.values(permissions?.tools ?? {}).includes("ask") ? "Its tool permissions can’t move yet."
         : !context.localEngine ? "Connect to the local engine to move it."
           : !context.online ? "Offline" : null;
     return { checked: false, lock };
@@ -124,11 +156,13 @@ export function thisComputerOnly(
 }
 
 /** The inline confirm for a move. Sign-ins can't move between this Mac and
- * Zeros, so a sign-in server needs a fresh one either way. */
-export function moveConfirmText(server: RawServer, toThisComputer: boolean): { title: string; body: string } {
+ * Zeros, so a sign-in server needs a fresh one either way; stored values never
+ * come back from Zeros, so they are entered again (D76). */
+export function moveConfirmText(server: RawServer, toThisComputer: boolean, secrets = false): { title: string; body: string } {
   const signIn = transportOf(server) !== "stdio" && server.auth === "oauth" ? " You’ll need to sign in again." : "";
   return toThisComputer
-    ? { title: "Keep on this computer only?", body: `It moves out of Zeros and stops running in cloud chats.${signIn}` }
+    ? { title: "Keep on this computer only?", body: secrets ? `Enter its keys and values again; Zeros never sends them back.${signIn}`
+      : `It moves out of Zeros and stops running in cloud chats.${signIn}` }
     : { title: "Store in Zeros?", body: `Its API keys are uploaded to Zeros, and it runs here and in cloud chats.${signIn}` };
 }
 

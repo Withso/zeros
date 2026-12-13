@@ -46,7 +46,7 @@ import { githubRemoteIdentity, type GithubRemoteIdentity } from "../db/projects"
 import { push } from "./ops";
 import type { PR, PrLabel, PrPerson, PrState } from "./types";
 import { setGitCredentialSource } from "./credential-broker";
-import { checkRunReason } from "../../../shared/check-run-reason";
+import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunReason } from "../../../shared/check-run-reason";
 import {
   GITHUB_GIT_HOST,
   GITHUB_GIT_HTTP_USERNAME,
@@ -2258,6 +2258,8 @@ export interface PrCheck {
   required?: boolean;
   /** A GitHub Actions run, which Re-run failed can start again. */
   rerunnable?: boolean;
+  /** The check run's ID, for reading its annotations; absent for commit statuses. */
+  checkRunId?: number;
   /** Why a failed, cancelled, timed-out or never-started run ended, as plain text from its output title and
    *  summary. Absent for other runs, commit statuses, and older engines. */
   reason?: string;
@@ -2385,6 +2387,7 @@ export async function getPrChecks(opts: {
     const reason = checkRunReason(c.conclusion, c.output);
     return {
       name: c.name,
+      checkRunId: c.id,
       status: c.status,
       conclusion: c.conclusion,
       detailsUrl: c.details_url ?? c.html_url ?? null,
@@ -2448,6 +2451,20 @@ export async function getPrChecks(opts: {
     pending: checks.filter((c) => c.conclusion === null).length,
     ...(expected ? { expected } : {}),
   };
+}
+
+/** A failed check run's annotations as one plain-text reason, null when GitHub has none with text. Read only when
+ *  someone opens the check. */
+export async function getCheckRunAnnotations(opts: {
+  workspaceId: string;
+  checkRunId: number;
+}): Promise<{ reason: string | null }> {
+  const { owner, repo } = await workspaceRemote(opts.workspaceId);
+  const annotations = await withAuthRetry(
+    (oct) => oct.checks.listAnnotations({ owner, repo, check_run_id: opts.checkRunId, per_page: CHECK_ANNOTATIONS_PAGE }),
+    ["checks.listAnnotations", owner, repo, opts.checkRunId, CHECK_ANNOTATIONS_PAGE],
+  );
+  return { reason: checkRunAnnotationsReason(annotations.data) ?? null };
 }
 
 export interface PrCommitAuthor {

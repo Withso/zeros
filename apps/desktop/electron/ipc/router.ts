@@ -170,6 +170,7 @@ const commandTable: Record<string, CommandHandler> = {
   read_image_thumbnail: notImpl("read_image_thumbnail", 5),
   write_file: notImpl("write_file", 5),
   skills_list: notImpl("skills_list", 5),
+  agent_commands_list: notImpl("agent_commands_list", 5),
   discover_localhost_services: notImpl("discover_localhost_services", 5),
 
   // ── Structured app logs (feedback / debugging) ────────────
@@ -325,6 +326,7 @@ const commandTable: Record<string, CommandHandler> = {
   cloud_pr_status: notImpl("cloud_pr_status", 3.7),
   cloud_pr_discover: notImpl("cloud_pr_discover", 3.7),
   cloud_pr_review_diff: notImpl("cloud_pr_review_diff", 3.7),
+  cloud_pr_check_annotations: notImpl("cloud_pr_check_annotations", 3.7),
   cloud_source_read: notImpl("cloud_source_read", 3.7),
   gh_app_connect: notImpl("gh_app_connect", 3.7),
   gh_method_select: notImpl("gh_method_select", 3.7),

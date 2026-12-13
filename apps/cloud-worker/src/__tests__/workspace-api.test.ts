@@ -11,11 +11,11 @@ const api = { url: "https://api.example.test/api/v0", token: TOKEN };
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function setup(delivered?: typeof api) {
+async function setup(delivered?: typeof api, linkScheme?: "zeros-alpha") {
   const directory = await mkdtemp(join(tmpdir(), "workspace-api-")), root = join(directory, "checkout");
   await mkdir(root);
   const relay = new FakeRelay(), drivers: FakeDriver[] = [], reconfigured = vi.fn();
-  const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, onReconfigure: reconfigured,
+  const worker = new CloudWorker({ directory, ...(linkScheme ? { linkScheme } : {}), transport: relay, prepareCheckout: async () => {}, onReconfigure: reconfigured,
     drivers: { codex: () => { const driver = new FakeDriver(); drivers.push(driver); return driver; } } });
   cleanups.push(async () => { await worker.dispose(); await rm(directory, { recursive: true, force: true }); });
   const configuration = { ...config, workspace: { ...config.workspace, checkoutPath: root }, ...(delivered ? { api: delivered } : {}) };
@@ -37,6 +37,14 @@ it("gives agents their workspace and chat identity, but no API variables, when t
   await f.request("AGENT_NEW_SESSION", { chatId: "chat-a", cwd: WORKSPACE_KEY });
   await expect.poll(() => f.drivers[0]?.opened).toBeDefined();
   expect(f.drivers[0].opened!.zerosEnvironment).toEqual({ ZEROS_WORKSPACE_ID: WORKSPACE_ID, ZEROS_SESSION_ID: "chat-a" });
+});
+
+it("gives agents the cloud workspace link for the booted desktop scheme", async () => {
+  const f = await setup(undefined, "zeros-alpha");
+  await f.request("AGENT_NEW_SESSION", { chatId: "chat-a", cwd: WORKSPACE_KEY });
+  await expect.poll(() => f.drivers[0]?.opened).toBeDefined();
+  expect(f.drivers[0].opened!.zerosEnvironment).toEqual({ ZEROS_WORKSPACE_ID: WORKSPACE_ID, ZEROS_SESSION_ID: "chat-a",
+    ZEROS_WORKSPACE_URL: `zeros-alpha://cloud-workspace/${f.configuration.workspace.organizationId}/${WORKSPACE_ID}` });
 });
 
 it("delivers the API base and token to agents and keeps the token out of history and the bridge", async () => {

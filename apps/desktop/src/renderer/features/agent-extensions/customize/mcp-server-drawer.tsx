@@ -15,10 +15,13 @@ import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/primitives/select";
 import { SkeletonLine } from "../../../shared/ui/primitives/skeleton";
 import { SideDrawerBody, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
-import { mcpDraftError } from "../mcp-form-save";
+import { mcpDraftError, type McpSecretChanges } from "../mcp-form-save";
 import { asString, disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
 import {
+  cloudSecretChanges,
+  cloudSecretFieldId,
+  cloudSecretFields,
   mcpServerMetadata,
   moveConfirmText,
   repositoryAccountChoice,
@@ -81,8 +84,9 @@ export interface McpServerDrawerActions {
   onCheck?: () => void;
   onSignOut?: () => void;
   onAddToMine?: () => void;
-  /** Move between This computer and Myself, after the inline confirm. */
-  onMove?: (toThisComputer: boolean) => Promise<boolean>;
+  /** Move between This computer and Myself, after the inline confirm. A
+   * Myself server's stored secrets come typed again (D76). */
+  onMove?: (toThisComputer: boolean, secrets?: McpSecretChanges) => Promise<boolean>;
   /** An organization server: the person's own Use switch (D5). */
   onUse?: (use: boolean) => void;
   /** An organization server's admins: whether members can turn it off (D81). */
@@ -157,12 +161,17 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // The move waits for an inline confirm; null when none is open.
   const [confirmMove, setConfirmMove] = useState<boolean | null>(null);
   const [moving, setMoving] = useState(false);
-  const confirm = confirmMove === null ? null : moveConfirmText(row.server, confirmMove);
+  // Moving here, a Myself server's stored secrets are typed again (D76).
+  const secretFields = useMemo(() => confirmMove === true ? cloudSecretFields(row) : [], [confirmMove, row]);
+  const [secretValues, setSecretValues] = useState<Record<string, string>>({});
+  const typedSecrets = secretFields.length ? cloudSecretChanges(secretFields, secretValues) : undefined;
+  const confirm = confirmMove === null ? null : moveConfirmText(row.server, confirmMove, secretFields.length > 0);
+  const closeConfirm = () => { setConfirmMove(null); setSecretValues({}); };
   const move = async (toThisComputer: boolean) => {
-    if (!actions.onMove) return;
+    if (!actions.onMove || typedSecrets === null) return;
     setMoving(true);
-    try { await actions.onMove(toThisComputer); }
-    finally { setMoving(false); setConfirmMove(null); }
+    try { await actions.onMove(toThisComputer, typedSecrets); }
+    finally { setMoving(false); closeConfirm(); }
   };
 
   const save = async () => {
@@ -263,7 +272,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             <Checkbox
               checked={confirmMove ?? placement.checked}
               disabled={!!placement.lock || moving || busy || signingIn}
-              onChange={() => setConfirmMove((open) => open === null ? !placement.checked : null)}
+              onChange={() => { if (confirmMove === null) setConfirmMove(!placement.checked); else closeConfirm(); }}
               label="This computer only"
             />
             {/* Outside the box's label, which dims when disabled. */}
@@ -272,9 +281,22 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               <div role="group" aria-label={confirm.title} className="flex flex-col gap-2">
                 <p className="text-fg1 m-0 text-xs leading-4.5 font-medium">{confirm.title}</p>
                 <p className="text-fg2 m-0 text-3xxs leading-4">{confirm.body}</p>
+                {secretFields.map((field) => {
+                  const fieldId = cloudSecretFieldId(field);
+                  return (
+                    <div key={fieldId} className="flex flex-col gap-1">
+                      <label htmlFor={`${row.key}-secret-${fieldId}`} className={cn("text-fg2 min-w-0 truncate text-3xxs leading-4", field.name && "font-mono")}>{field.label}</label>
+                      <Input id={`${row.key}-secret-${fieldId}`} type="password" autoComplete="new-password" spellCheck={false}
+                        value={secretValues[fieldId] ?? ""} disabled={moving}
+                        onChange={(event) => { const value = event.target.value; setSecretValues((values) => ({ ...values, [fieldId]: value })); }}
+                        className="text-fg1 font-sans text-xs" />
+                    </div>
+                  );
+                })}
                 <div className="flex items-center justify-end gap-2">
-                  <Button variant="ghost" size="compact" disabled={moving} onClick={() => setConfirmMove(null)}>Cancel</Button>
-                  <Button variant="primary" size="compact" loading={moving} disabled={busy || signingIn || !!placement.lock} onClick={() => void move(confirmMove!)}>Move</Button>
+                  <Button variant="ghost" size="compact" disabled={moving} onClick={closeConfirm}>Cancel</Button>
+                  <Button variant="primary" size="compact" loading={moving} disabled={busy || signingIn || !!placement.lock || typedSecrets === null}
+                    onClick={() => void move(confirmMove!)}>Move</Button>
                 </div>
               </div>
             ) : null}

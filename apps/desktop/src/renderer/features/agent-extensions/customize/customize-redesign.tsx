@@ -38,9 +38,9 @@ import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory 
 import { prefetchExtensions } from "../extensions-cache";
 import { HeadlessAuthModal } from "../customize-mcp";
 import { McpImportDialog } from "../mcp-import-dialog";
-import { saveMcpDraft } from "../mcp-form-save";
+import { saveMcpDraft, type McpSecretChanges } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
-import { cloudMcpCache, probeCloudMcp, setCloudMcpRequired } from "../mcp-cloud-api";
+import { cloudMcpCache, probeCloudMcp, readCloudMcp, setCloudMcpRequired } from "../mcp-cloud-api";
 import { mcpConnectionView } from "../mcp-connection-view";
 import type { McpProbeResult } from "../mcp-server-editor";
 import { asString, transportOf, withToggled, withToolDisabled, type Draft, type RawServer } from "../mcp-server-model";
@@ -181,6 +181,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
 
   const mcpActive = surfaceActive && category === "mcp";
   const [opened, setOpened] = useState<Opened | null>(null);
+  // The open server while it moves: its drawer stays on it until it lands (D80).
+  const [moving, setMoving] = useState<{ owner: string; key: string; row: McpRow } | null>(null);
   const cloud = useCloudMcpSource({ organizationId: signedIn ? cloudOrganization?.id ?? null : null, githubPlacement, active: mcpActive, editable: online });
   const offline = !online || (!!cloud.error && !!cloud.data);
   const [warmRepos, setWarmRepos] = useState(false);
@@ -302,6 +304,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   // ── Drawer, tied to its owner ──
   const openRow = opened?.kind === "server"
     ? allRows.find((row) => row.key === opened.key && ownerOf(row) === opened.owner)
+      ?? (moving?.owner === opened.owner && moving.key === opened.key ? moving.row : undefined)
     : undefined;
   const addOpen = opened?.kind === "add" && opened.view === view && opened.owner === (cloudView ? cloud.key : localOwner);
   const lastOpenKey = useRef<string | null>(null);
@@ -421,17 +424,44 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     });
   }, "Couldn’t remove this MCP server.");
   // This computer ↔ Myself (D18–D20): the new copy is written before the old
-  // one is removed, and a failed removal takes the new copy back out.
-  const move = (row: McpRow, toThisComputer: boolean) => run(async () => {
-    const name = asString(row.server.name) || "MCP server";
-    if (!local.bridge) throw new Error("Connect to the local engine to move this server.");
-    if (!cloud.key || !cloudOrganization) throw new Error("Sign in to move this server.");
-    if (toThisComputer) await moveCloudServerToLocal(local.bridge, local.execution, { key: cloud.key, row });
-    else await moveLocalServerToCloud(local.bridge, local.execution, { previous: row.server, organizationId: cloudOrganization.id, key: cloud.key });
-    cloud.refresh();
-    local.refreshGateway();
-    toast.success(toThisComputer ? `Moved ${name} to This computer` : `Moved ${name} to Myself`);
-  }, "Couldn’t move this MCP server.");
+  // one is removed, and a failed removal takes the new copy back out. The view
+  // and drawer then follow the server (D80), unless its destination is no
+  // longer this page's (another account, organization or engine) or the
+  // drawer moved on; then the drawer closes as the server leaves, as before.
+  const latest = useRef({ opened, cloudKey: cloud.key, localOwner, viewOwner, signedIn });
+  latest.current = { opened, cloudKey: cloud.key, localOwner, viewOwner, signedIn };
+  const move = (row: McpRow, toThisComputer: boolean, secrets?: McpSecretChanges) => {
+    const from = ownerOf(row);
+    const held = from && opened?.kind === "server" && opened.owner === from && opened.key === row.key ? { owner: from, key: row.key, row } : null;
+    return run(async () => {
+      const name = asString(row.server.name) || "MCP server";
+      const bridge = local.bridge, cloudKey = cloud.key;
+      if (!bridge || !localOwner) throw new Error("Connect to the local engine to move this server.");
+      if (!cloudKey || !cloudOrganization) throw new Error("Sign in to move this server.");
+      setMoving(held);
+      try {
+        const { key } = toThisComputer
+          ? await moveCloudServerToLocal(bridge, local.execution, { key: cloudKey, row, secrets })
+          : await moveLocalServerToCloud(bridge, local.execution, { previous: row.server, organizationId: cloudOrganization.id, key: cloudKey });
+        local.refreshGateway();
+        toast.success(toThisComputer ? `Moved ${name} to This computer` : `Moved ${name} to Myself`);
+        // This computer's list is primed by the write; Myself lists the server once Zeros is read again.
+        let arrived = true;
+        if (toThisComputer) cloud.refresh();
+        else arrived = await cloudMcpCache.load(cloudKey, () => readCloudMcp(cloudKey), { force: true })
+          .then((extensions) => extensions.some((extension) => `cloud:${extension.id}` === key), () => false);
+        const now = latest.current;
+        const stillOpen = !!held && now.opened?.kind === "server" && now.opened.owner === held.owner && now.opened.key === held.key;
+        const sameOwners = now.viewOwner === viewOwner && now.cloudKey === cloudKey && now.localOwner === localOwner && now.signedIn;
+        if (!mounted.current || !arrived || !stillOpen || !sameOwners) return;
+        chooseView(toThisComputer ? "local" : "user");
+        lastOpenKey.current = key;
+        setOpened({ kind: "server", owner: toThisComputer ? localOwner : cloudKey, key });
+      } finally {
+        if (mounted.current) setMoving(null);
+      }
+    }, "Couldn’t move this MCP server.");
+  };
   const placementContext = {
     localStore: local.inLocalStore, signedIn, cloud: !!cloudOrganization && !!cloud.key, online, localEngine: !!local.bridge,
   };
@@ -923,7 +953,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               onCancelSignIn: signIn.cancel,
               ...(localCheckable ? { onCheck: () => void checkLocal(openRow) } : {}),
               ...(openRow.storage === "found" || openRow.storage === "inherited" ? { onAddToMine: () => addToMine(openRow) } : {}),
-              onMove: (toThisComputer) => move(openRow, toThisComputer),
+              onMove: (toThisComputer, secrets) => move(openRow, toThisComputer, secrets),
               ...(openRow.storage === "cloud" && openRow.owner === "organization" ? {
                 onUse: (use: boolean) => changeUse(openRow, use),
                 onRequired: (required: boolean) => changeRequired(openRow, required),

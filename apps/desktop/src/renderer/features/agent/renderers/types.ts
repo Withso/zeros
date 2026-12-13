@@ -144,6 +144,9 @@ export interface RendererContext {
    *  composer uses; lifted to the chat level so any sent image is
    *  clickable for preview without entering edit mode. */
   previewImage?: (src: string) => void;
+  /** The same lightbox on one of a sent message's images, with ← → between
+   *  them. */
+  previewImages?: (items: readonly import("../image-preview-gallery").ImagePreviewItem[], index: number) => void;
   /** Workspace root used to resolve disk-backed transcript image paths. */
   attachmentCwd?: string | null;
   /** False while a retained chat surface is hidden; invisible transcripts must

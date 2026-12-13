@@ -27,3 +27,9 @@ it("reports the runtime it executes from, not only the one it was configured wit
   expect(readBootEnvironment(environment, undefined).runtimeSha256).toBe("a".repeat(64));
   expect(() => readBootEnvironment({ ...environment, CLOUD_V2_RUNTIME_SHA256: "" }, "/tmp/worker.mjs")).toThrow();
 });
+it("reads the workspace link scheme only when it names a copy of Zeros", () => {
+  const environment = { CLOUD_V2_API_URL: "https://fixture.example.test", CLOUD_V2_RUNTIME_SHA256: "a".repeat(64), ZEROS_WORKSPACE_ID: randomUUID() };
+  expect(readBootEnvironment({ ...environment, CLOUD_V2_LINK_SCHEME: "zeros-alpha" }, undefined).linkScheme).toBe("zeros-alpha");
+  expect(readBootEnvironment(environment, undefined)).not.toHaveProperty("linkScheme");
+  expect(readBootEnvironment({ ...environment, CLOUD_V2_LINK_SCHEME: "https" }, undefined)).not.toHaveProperty("linkScheme");
+});

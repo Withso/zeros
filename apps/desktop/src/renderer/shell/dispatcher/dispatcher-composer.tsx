@@ -73,6 +73,14 @@ import { cn } from "../../shared/ui/cn";
 import { AddedDirectories } from "../../features/agent/added-directories";
 import { WorkspaceDirectoryPicker } from "../../features/agent/workspace-directory-picker";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
+import type { AvailableCommand } from "../../platform/bridge/agent-events";
+import {
+  agentCommandCatalog,
+  agentCommandCatalogKey,
+  fetchAgentCommandCatalog,
+  loadAgentCommandCatalog,
+} from "../../platform/agent-command-catalog";
+import { useCachedRead } from "../../state/use-cached-read";
 import type { ChatEffort, ChatPermissionMode } from "../../state/store";
 import type { DesignDirectoryTarget } from "../../state/design-directory-target";
 import type { WorkspaceMode } from "../../shared/ui/workspace-mode-header";
@@ -139,6 +147,8 @@ export interface DispatcherCreatePayload {
   /** Only a confirmed creation may consume this exact submitted draft. */
   draft?: { key: string; revision: number };
 }
+
+const NO_REPOSITORY_COMMANDS: AvailableCommand[] = [];
 
 export type DispatcherComposerConfiguration = Pick<DispatcherCreatePayload,
   "selection" | "effort" | "fast" | "speed" | "permissionMode" | "lastModeId">;
@@ -303,6 +313,16 @@ export function DispatcherComposer({
   const submitRef = useRef<(afterReads?: boolean) => void>(() => {});
   const permissionCycleRef = useRef<(() => boolean) | null>(null);
 
+  // No session exists yet, so read the chosen repository's file-based custom
+  // commands, as a started chat lists them.
+  const commandKey = agentCommandCatalogKey(cwd, agentId);
+  const commandSnapshot = useCachedRead(agentCommandCatalog, commandKey, fetchAgentCommandCatalog, {
+    maxAgeMs: 10_000, enabled: active,
+  });
+  const repositoryCommands = commandKey === null
+    ? NO_REPOSITORY_COMMANDS
+    : commandSnapshot.data ?? NO_REPOSITORY_COMMANDS;
+
   const composer = useComposerEditor({
     agentId,
     agentName: selection?.agentName ?? null,
@@ -310,7 +330,8 @@ export function DispatcherComposer({
     modelId: model,
     cwd,
     originUrl,
-    availableCommands: [],
+    availableCommands: repositoryCommands,
+    onSlashOpen: () => void loadAgentCommandCatalog(cwd, agentId).catch(() => {}),
     placeholder: "What do you want to work on?",
     onSubmit: () => submitRef.current(),
     onShiftTab: () => permissionCycleRef.current?.() ?? false,

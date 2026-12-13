@@ -66,6 +66,20 @@ actor LiveTransport: ShellTransport {
         return result
     }
 
+    func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? {
+        let options: CloudAgentOptions
+        do {
+            options = try await read(.agentOptions, URLRequest(url: workspace(key).appending(component: "agent-options")),
+                                     key.account)
+        } catch let error as AuthHTTPError where error.status == 404 {
+            // A server before this route answers 404, as one does for a workspace you can't reach; either way the chat
+            // keeps its own agent and a send is judged by the server.
+            return nil
+        }
+        guard options.workspaceId.lowercased() == key.workspaceID.lowercased() else { throw ShellError.mismatchedOwner }
+        return options
+    }
+
     func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing {
         guard UUID(uuidString: owner.organizationID) != nil else { throw ShellError.mismatchedOwner }
         let url = api.appending(path: "v1/cloud-v2/organizations").appending(component: owner.organizationID)
