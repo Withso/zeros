@@ -337,6 +337,26 @@ describe("typed remote reads", () => {
     await expect(pending).rejects.toMatchObject({ code: "REMOTE_REFUSED", reason: "expired" });
   });
 
+  it("hand back only the outcome of a change whose grant lapsed while it was out, with no newer host report", async () => {
+    let now = 1_000;
+    type Reply = { ok: boolean; reason?: string; operationId?: string; result?: unknown };
+    const releases: Array<(value: Reply) => void> = [];
+    const held = () => new Promise<Reply>(resolve => { releases.push(resolve); });
+    const instance = new RemoteHostBridge({
+      commands: commands({ operate: vi.fn(held), answer: vi.fn(held) }), active: () => true, now: () => now,
+    });
+    instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ grant: { repositories: { web: ["read", "write"] }, expiresAt: 5_000 } })] });
+    const created = instance.operate({ kind: "repository", hostId: HOST_A, repositoryId: "web" }, "workspace.create", {});
+    const uncertain = instance.operate(destination, "AGENT_CANCEL", {});
+    await Promise.resolve();
+    now = 6_000;
+    releases[0]!({ ok: true, result: { workspaceId: WS }, operationId: CHAT });
+    releases[1]!({ ok: false, reason: "uncertain", operationId: CHAT, result: { detail: "host text" } });
+    // A confirmed success stays a success and an uncertain one keeps its id; nothing to open comes with either.
+    expect(await created).toEqual({ ok: true, operationId: CHAT });
+    expect(await uncertain).toEqual({ ok: false, reason: "uncertain", operationId: CHAT });
+  });
+
   it("read a diff with binary files, whose line counts the host leaves null, beside text files", async () => {
     const diff = {
       files: [{ path: "logo.png", additions: null, deletions: null }, { path: "a.ts", additions: 2, deletions: 1 }],

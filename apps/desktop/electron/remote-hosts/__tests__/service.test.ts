@@ -521,6 +521,68 @@ describe("an authorization change being revalidated", () => {
     expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
   });
 
+  it("sends nothing that waited on its notice while the role was read again: no frame and no notice for it, and a send already out stays uncertain", async () => {
+    for (const verdict of ["yes", "no"] as const) {
+      const { service, c, sent, hold, entitled } = await connectedService();
+      // Already out before the revalidation: its result is held, so it stays in flight.
+      hold.type = "operate";
+      const transmitted = service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+      await until(() => hold.held, "the first operation result to be held");
+      // The next one waits while its notice is sealed.
+      const record = c.notices.record.bind(c.notices);
+      let reached!: () => void;
+      const sealing = new Promise<void>(resolve => (reached = resolve));
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => (release = resolve));
+      let recorded = false;
+      c.notices.record = async notice => {
+        reached();
+        await gate;
+        await record(notice);
+        recorded = true;
+      };
+      const waiting = service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+      await sealing;
+      const token = service.suspend()!;
+      if (verdict === "no") entitled.delete(A.account);
+      release();
+      // Sealed, then held back at dispatch: its notice is removed again, leaving only the first one's.
+      await until(() => recorded && readdirSync(c.profile.uncertain).length === 1, "the held send to be refused at dispatch");
+      service.resume(token);
+      expect(await waiting, verdict).toEqual({ ok: false, reason: verdict === "yes" ? "revalidating" : "feature-off" });
+      // Only the first operation ever left.
+      expect(sent.filter(frame => frame.type === "operate"), verdict).toHaveLength(1);
+      const kept = c.controller.uncertainSends(HOST);
+      expect(kept, verdict).toHaveLength(1);
+      expect(readdirSync(c.profile.uncertain), verdict).toHaveLength(1);
+      if (verdict === "no") {
+        // The admission ended: the first one's result never came back, and it stays uncertain.
+        expect(await transmitted).toEqual({ ok: false, reason: "feature-off" });
+        expect(kept[0]!.status).toBe("sent");
+      }
+    }
+  });
+
+  it("installs no snapshot it held across a revalidation: the next Connect syncs it again", async () => {
+    const { service, sent, hold, carrier, events } = await setup();
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+    hold.type = "snapshot";
+    const connecting = service.connect(OWNER, HOST);
+    await until(() => hold.held, "the snapshot to be held");
+    const token = service.suspend()!;
+    hold.type = null;
+    hold.ids.clear();
+    carrier.release();
+    expect(await connecting).toEqual({ ok: false, reason: "revalidating" });
+    expect(events().filter(event => event.kind === "sync")).toEqual([]);
+    service.resume(token);
+    expect(service.active).toBe(true);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    // Not resumed from the refused snapshot's cursor: a second snapshot, delivered this time.
+    expect(sent.filter(frame => frame.type === "snapshot")).toHaveLength(2);
+    expect(events().filter(event => event.kind === "sync")).toEqual([expect.objectContaining({ kind: "sync", hostId: HOST, mode: "resynced" })]);
+  });
+
   it("has nothing to suspend while the feature is off", () => {
     const service = new RemoteHostsService({ controller: () => null, authorizer: entitling(A.account), identity: () => A, emit: () => {} });
     expect(service.suspend()).toBeNull();
@@ -674,6 +736,20 @@ describe("connection lifecycle", () => {
       expect(await call, type).toEqual({ ok: false, reason: "expired" });
       h.clock.now = START;
     }
+  });
+
+  it("hands back only the outcome of an operation whose grant lapsed while it was out, with nothing else changing", async () => {
+    const { service, hold, carrier, h, c } = await connectedService({ expiresAt: START + 60_000 });
+    hold.type = "operate";
+    const created = service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+    await until(() => hold.held, "the operation result to be held");
+    h.clock.now = START + 120_000;
+    hold.type = null;
+    hold.ids.clear();
+    carrier.release();
+    // Confirmed on the host, so a success; the workspace it made is not handed out under the lapsed grant.
+    expect(await created).toEqual({ ok: true, operationId: expect.any(String) });
+    expect(c.controller.uncertainSends(HOST)).toEqual([]);
   });
 
   it("reads content from the host every time: nothing is kept for the next read", async () => {

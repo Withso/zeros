@@ -127,6 +127,14 @@ export interface ConnectOptions {
    * this controller was away.
    */
   onSync?: (sync: { mode: "replayed" | "resynced"; snapshot: RemoteHostSnapshot | null; requests: readonly RemoteHostPrompt[] }) => void;
+  /**
+   * Asked right before anything is sent on the session (an operation, an
+   * answer, a read, a status lookup or a pending list): false holds it back.
+   * The owner's decision about whether this controller may act at all, made
+   * outside it (an entitlement being read again), checked at the moment of
+   * dispatch, after every wait the send made.
+   */
+  mayDispatch?: () => boolean;
 }
 
 /**
@@ -988,6 +996,7 @@ export class RemoteHostController {
         alive: current,
         ...(options.onEvent ? { onEvent: options.onEvent } : {}),
         ...(options.onSync ? { onSync: options.onSync } : {}),
+        ...(options.mayDispatch ? { mayDispatch: options.mayDispatch } : {}),
         onCursor: cursor => {
           if (current()) this.cursors.set(hostId, cursor);
         },
@@ -1158,6 +1167,7 @@ export interface RemoteHostSessionOptions {
   alive: () => boolean;
   onEvent?: ConnectOptions["onEvent"];
   onSync?: ConnectOptions["onSync"];
+  mayDispatch?: ConnectOptions["mayDispatch"];
   onCursor: (cursor: RemoteEventCursor) => void;
 }
 
@@ -1439,13 +1449,15 @@ export class RemoteHostSession {
     this.live = true;
     if (!this.options.alive() || this.closed) return;
     const { snapshot } = this;
-    if (this.mode === "resynced" && snapshot)
-      this.controller.learnWorkspaces(this.host.hostId, snapshot.workspaces, !snapshot.workspacesTruncated);
     const resynced = this.mode === "resynced" && snapshot;
     const requests = resynced ? snapshot.requests : this.recovered;
     const listedAt = resynced ? snapshot.cursor.sequence : this.refreshedAt;
     this.reconcilePrompts(requests, listedAt);
+    // A consumer that refuses it throws: the admission fails as sync-failed and closes the run before the cursor moves
+    // past the catch-up point, so the next connection syncs again.
     this.options.onSync?.({ mode: this.mode!, snapshot, requests });
+    // Installed only once the consumer took the snapshot: one it refused leaves nothing of itself behind.
+    if (resynced) this.controller.learnWorkspaces(this.host.hostId, snapshot.workspaces, !snapshot.workspacesTruncated);
     const listed = new Set(requests.map(request => request.requestId));
     for (const entry of this.held.splice(0)) {
       const { event } = entry;
@@ -1488,6 +1500,7 @@ export class RemoteHostSession {
   private refusal(): RemoteCallResult | null {
     if (this.closed || !this.options.alive()) return refuse("not-connected");
     if (!this.controller.currentPairing(this.host.hostId, this.host.ssh.hostKeyAlias, this.principal.controllerId)) return refuse("not-connected");
+    if (this.options.mayDispatch && !this.options.mayDispatch()) return refuse("revalidating");
     return null;
   }
 
@@ -1664,7 +1677,8 @@ export class RemoteHostSession {
    * the grant shows. Every other read names a workspace it may read.
    */
   async read(operation: string, destination?: RemoteDestination, params: Record<string, unknown> = {}): Promise<RemoteCallResult> {
-    if (this.refusal()) return refuse("not-connected");
+    const blocked = this.refusal();
+    if (blocked) return blocked;
     const target = destination === undefined ? undefined : frozenJson(destination);
     if (target === null) return refuse("invalid-request");
     const asked = frozenJson(params);
@@ -1731,7 +1745,8 @@ export class RemoteHostSession {
 
   /** The host's authoritative list of this controller's unanswered prompts. */
   async pending(): Promise<RemoteCallResult> {
-    if (this.refusal()) return refuse("not-connected");
+    const blocked = this.refusal();
+    if (blocked) return blocked;
     if (this.grant.expiresAt !== undefined && this.grant.expiresAt <= this.controller.clock()) return refuse("expired");
     // Live events are delivered in order, so every prompt learned up to here came before the host read its list.
     const askedAt = this.last?.sequence ?? -1;

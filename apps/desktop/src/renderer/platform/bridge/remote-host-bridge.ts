@@ -250,7 +250,7 @@ export class RemoteHostBridge implements RemoteRouter {
    * this bridge meanwhile. A read is handed back only while the host's
    * connection and grant are the ones it was sent under and the grant has not
    * lapsed; a change's outcome is handed back either way, without content
-   * once they changed.
+   * once they changed or the grant lapsed.
    */
   private async settled(call: () => Promise<CallResult>, hostId: string, kind: "read" | "change"): Promise<CallResult> {
     const epoch = this.epoch;
@@ -258,10 +258,11 @@ export class RemoteHostBridge implements RemoteRouter {
     const result = await call();
     if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
     const changed = this.revisions.get(hostId) !== revision;
-    if (kind === "change") return changed ? minimalOutcome(result) : result;
-    if (changed) throw new RemoteRefusedError("host-changed");
     const expiresAt = this.hosts.get(hostId)?.grant.expiresAt;
-    if (expiresAt !== undefined && expiresAt <= (this.deps.now?.() ?? Date.now())) throw new RemoteRefusedError("expired");
+    const expired = expiresAt !== undefined && expiresAt <= (this.deps.now?.() ?? Date.now());
+    if (kind === "change") return changed || expired ? minimalOutcome(result) : result;
+    if (changed) throw new RemoteRefusedError("host-changed");
+    if (expired) throw new RemoteRefusedError("expired");
     return result;
   }
 

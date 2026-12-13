@@ -372,7 +372,13 @@ export class RemoteHostsService {
         if (this.suspension && this.generation === generation) throw new Error("revalidating");
         this.emitFrom(generation, { kind: "event", hostId, event });
       },
-      onSync: sync => this.emitFrom(generation, { kind: "sync", hostId, mode: sync.mode, requests: sync.requests }),
+      onSync: sync => {
+        // Refused the same way: the controller installs nothing and keeps its cursor, so the next Connect syncs again.
+        if (this.suspension && this.generation === generation) throw new Error("revalidating");
+        this.emitFrom(generation, { kind: "sync", hostId, mode: sync.mode, requests: sync.requests });
+      },
+      // Checked by the controller at the moment of sending, after any wait the send made (such as sealing its notice).
+      mayDispatch: () => this.generation === generation && this.owner !== null && this.suspension === null,
     });
     if (this.generation !== generation || !this.owns(caller)) {
       if (outcome.ok) outcome.session.close();
@@ -432,16 +438,15 @@ export class RemoteHostsService {
     while (this.suspension && this.generation === generation) await this.suspension.settled;
     if (this.generation !== generation || !this.owns(caller)) return refuse("feature-off");
     const changed = this.sessions.get(hostId) !== session || session.closed;
+    // The grant can lapse while the call is out, with nothing else changing: checked again at delivery.
+    const now = controller.paired().find(entry => entry.hostId === hostId);
+    const expired = !!now && now.grant.expiresAt !== undefined && now.grant.expiresAt <= this.now();
     if (kind === "read") {
-      if (changed) return refuse("host-changed");
-      // The grant can lapse while the read is out, with nothing else changing: checked again at delivery.
-      const now = controller.paired().find(entry => entry.hostId === hostId);
-      if (!now) return refuse("host-changed");
-      if (now.grant.expiresAt !== undefined && now.grant.expiresAt <= this.now()) return refuse("expired");
-      return result;
+      if (changed || !now) return refuse("host-changed");
+      return expired ? refuse("expired") : result;
     }
-    // The outcome happened on the host and stays; the content it carries (ids to open, rows) is dropped once access changed.
-    return changed ? minimalOutcome(result) : result;
+    // The outcome happened on the host and stays; the content it carries (ids to open, rows) is dropped once access changed or lapsed.
+    return changed || !now || expired ? minimalOutcome(result) : result;
   }
 
   async operate(
