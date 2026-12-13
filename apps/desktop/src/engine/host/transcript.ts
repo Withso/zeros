@@ -26,6 +26,13 @@ export interface HostTranscriptWindow {
   hasOlder: boolean;
 }
 
+/**
+ * The most one entry's text may take, in UTF-8 bytes: what host.db's CHECK on
+ * host_transcript.body enforces, and what a prompt is admitted under, so an
+ * accepted prompt always fits its transcript entry.
+ */
+export const TRANSCRIPT_ENTRY_MAX_BYTES = 100_000;
+
 /** The most entries one read returns, and the most text it carries. */
 export const TRANSCRIPT_WINDOW_LIMIT = 200;
 export const TRANSCRIPT_WINDOW_MAX_BYTES = 256 * 1024;

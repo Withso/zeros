@@ -1186,6 +1186,42 @@ describe("host adapter step 2.2b proof operations", () => {
       .toEqual(after);
   });
 
+  it("admits a prompt by its UTF-8 size, so every accepted prompt is recorded whole in any script", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const cases: Array<[string, string, boolean]> = [
+      ["ASCII at the limit", "a".repeat(100_000), true],
+      ["ASCII one byte over", "a".repeat(100_001), false],
+      ["CJK just under", "中".repeat(33_333), true],
+      ["CJK just over", "中".repeat(33_334), false],
+      ["CJK at the limit", "中".repeat(33_333) + "a", true],
+      ["emoji at the limit", "😀".repeat(25_000), true],
+      ["emoji one byte over", "😀".repeat(25_000) + "a", false],
+      ["40,000 CJK characters", "中".repeat(40_000), false],
+    ];
+    for (const [name, prompt, accepted] of cases) {
+      const chatId = await createChat(host, workspaceId);
+      const invocations = host.port.provider.invocations;
+      const built = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt });
+      const result = await host.adapter.operate(me, built.input, built.params);
+      if (!accepted) {
+        expect(result, name).toEqual({ ok: false, reason: "invalid-params" });
+        expect(host.port.provider.invocations, name).toBe(invocations);
+        continue;
+      }
+      expect(result, name).toMatchObject({ ok: true });
+      const window = await host.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId } }) as
+        { result: { entries: Array<{ kind: string; text?: string }>; unrecorded?: number } };
+      expect(window.result.unrecorded, name).toBeUndefined();
+      expect(window.result.entries[0], name).toMatchObject({ kind: "user", text: prompt });
+    }
+    // host.db enforces the same byte limit.
+    const insert = (seq: number, body: string) => host.db.prepare(`INSERT INTO host_transcript
+      (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at) VALUES ('w', 1, 'c', ?, 't', 'text', ?, 1)`).run(seq, body);
+    expect(() => insert(1, "中".repeat(33_333) + "a")).not.toThrow();
+    expect(() => insert(2, "😀".repeat(25_000) + "a")).toThrow(/CHECK/);
+  });
+
   it("shows a turn as incomplete after a restart that followed a failed final transcript insert", async () => {
     const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
     const turn = await editTurn(host);

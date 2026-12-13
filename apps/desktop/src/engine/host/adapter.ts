@@ -25,7 +25,7 @@ import {
 } from "@zeros/protocol/remote-host";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../agents/adapters/shared/constants";
 import type { WorkspaceReservation } from "./bindings";
-import type { HostFixtureEdits, HostTranscript, HostTranscriptWindow } from "./transcript";
+import { TRANSCRIPT_ENTRY_MAX_BYTES, type HostFixtureEdits, type HostTranscript, type HostTranscriptWindow } from "./transcript";
 
 /**
  * The gate 1 host adapter: the only path from an authenticated controller to
@@ -54,7 +54,13 @@ const OPERATION_PARAMS = {
   "chats.upsert": z.object({
     chat: z.object({ chatId: uuid, title: text(512).optional(), agentId: HostAgentSchema.optional() }).strict(),
   }).strict(),
-  AGENT_PROMPT: z.object({ chatId: uuid, prompt: z.string().min(1).max(100_000) }).strict(),
+  // Bounded in UTF-8 bytes, as its transcript entry is stored: a prompt the
+  // host accepts is always recorded whole, in any script.
+  AGENT_PROMPT: z.object({
+    chatId: uuid,
+    prompt: z.string().min(1).max(TRANSCRIPT_ENTRY_MAX_BYTES)
+      .refine(prompt => Buffer.byteLength(prompt, "utf8") <= TRANSCRIPT_ENTRY_MAX_BYTES, "too-large"),
+  }).strict(),
   AGENT_CANCEL: z.object({ chatId: uuid, turnId: uuid }).strict(),
 } as const;
 
