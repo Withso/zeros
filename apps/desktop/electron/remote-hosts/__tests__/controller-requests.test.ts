@@ -46,6 +46,26 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
   }
 }
 
+/** Waits until the host lists a pending prompt with this title for the principal: it is in the host's event stream. */
+async function hostPrompt(h: Harness, principal: RemoteHostSession["principal"], title: string) {
+  for (const deadline = Date.now() + 5_000; Date.now() < deadline; await settle(5)) {
+    const listed = await h.adapter.pendingRequests(principal) as { ok: boolean; result?: { requests: RemoteHostPrompt[] } };
+    if (listed.ok && listed.result!.requests.some(prompt => "title" in prompt && prompt.title === title)) return;
+  }
+  throw new Error(`the host never listed "${title}"`);
+}
+
+/** Waits until the host's transcript of the chat holds this text: published, so any reconnect replays or snapshots it. */
+async function hostText(h: Harness, principal: RemoteHostSession["principal"], workspaceId: string, chatId: string, text: string) {
+  for (const deadline = Date.now() + 5_000; Date.now() < deadline; await settle(5)) {
+    const read = await h.adapter.read(principal, {
+      principal, operation: "messages.window", destination: { kind: "workspace", hostId: HOST, workspaceId }, params: { chatId },
+    }) as { ok: boolean; result?: { entries: Array<{ kind: string; text?: string }> } };
+    if (read.ok && read.result!.entries.some(entry => entry.kind === "text" && entry.text === text)) return;
+  }
+  throw new Error(`the host transcript never held "${text}"`);
+}
+
 async function workspace(session: RemoteHostSession) {
   const created = await session.operate("workspace.create", repoDestination("web"), {});
   if (!created.ok) throw new Error(`create refused: ${created.reason}`);
@@ -258,7 +278,7 @@ describe("a replay restores the prompts still waiting", () => {
       .toMatchObject({ ok: true });
     // And a newer prompt arrives meanwhile: it comes back both in the list and as a replayed event.
     h.port.permission(turn.turnId, "Run tests");
-    await settle(40);
+    await hostPrompt(h, principal, "Run tests");
 
     session = await connected(c, options);
     expect(session.mode).toBe("replayed");
@@ -298,7 +318,7 @@ describe("the cursor moves past an event only once the consumer took it", () => 
 
     // The replay brings it again; the consumer throws again, so this connection is not published either.
     h.port.text(turn.turnId, "two");
-    await settle(40);
+    await hostText(h, session.principal, turn.workspaceId, turn.chatId, "two");
     expect(await c.controller.connect(HOST, options)).toEqual({ ok: false, reading: { state: "unreachable", cause: "delivery-failed" } });
     expect(texts).toEqual(["one"]);
 
@@ -381,6 +401,7 @@ describe("a pending refresh is authoritative for what came before it", () => {
     const h = await deviceHarness();
     const sent: Record<string, number> = {};
     const hold = { events: false, pendingResult: false, pendingId: null as string | null, held: 0 };
+    const arrived: string[] = [];
     const script: CarrierScript = {
       outbound: frame => {
         const type = String(frame.type);
@@ -388,6 +409,7 @@ describe("a pending refresh is authoritative for what came before it", () => {
         if (type === "pending" && hold.pendingResult && hold.pendingId === null) hold.pendingId = String(frame.id);
       },
       inbound: frame => {
+        if (frame.type === "event") arrived.push(String((frame.event as { title?: string; kind: string }).title ?? (frame.event as { kind: string }).kind));
         if (hold.events && frame.type === "event") {
           hold.events = false;
           hold.held += 1;
@@ -416,7 +438,7 @@ describe("a pending refresh is authoritative for what came before it", () => {
 
     // Raised while away, so it comes back as a replayed event; held there until another connection answered it.
     h.port.permission(turn.turnId, "Edit README.md");
-    await settle(40);
+    await hostPrompt(h, principal, "Edit README.md");
     hold.events = true;
     const connecting = c.controller.connect(HOST, options);
     await until(() => hold.held === 1, "the replayed prompt to be held");
@@ -441,7 +463,8 @@ describe("a pending refresh is authoritative for what came before it", () => {
     const again = c.controller.connect(HOST, options);
     await until(() => hold.held === 2, "the pending result to be held");
     h.port.permission(turn.turnId, "Run tests");
-    await settle(40);
+    // Arrived behind the held pending result, so both reach the controller in one chunk.
+    await until(() => arrived.includes("Run tests"), "the new prompt to be held behind the pending result");
     carrier.release();
     const back = await again;
     if (!back.ok) throw new Error(`connect failed: ${JSON.stringify(back.reading)}`);
@@ -449,6 +472,51 @@ describe("a pending refresh is authoritative for what came before it", () => {
     const fresh = permissions(events).at(-1)!;
     expect(fresh.title).toBe("Run tests");
     expect(await back.session.answer(answerFor(fresh), { decision: "allow" })).toEqual({ ok: true, result: { answered: true } });
+  });
+
+  it("never restores a prompt whose turn finished while an explicit refresh was out, even in the same chunk", async () => {
+    const h = await deviceHarness();
+    const sent: Record<string, number> = {};
+    const hold = { pendingId: null as string | null, armed: false, held: false };
+    const arrived: string[] = [];
+    const carrier = socketCarrier(() => h.socketPath, undefined, {
+      outbound: frame => {
+        const type = String(frame.type);
+        sent[type] = (sent[type] ?? 0) + 1;
+        if (type === "pending" && hold.armed && hold.pendingId === null) hold.pendingId = String(frame.id);
+      },
+      inbound: frame => {
+        if (hold.held && frame.type === "event") arrived.push((frame.event as { kind: string }).kind);
+        if (!hold.held && frame.type === "result" && frame.id === hold.pendingId) {
+          hold.held = true;
+          return "hold";
+        }
+        return "pass";
+      },
+    });
+    const c = await testController(carrier);
+    await pairWithHarness(h, c, { web: FULL });
+    const events: RemoteHostEventView[] = [];
+    const session = await connected(c, { onEvent: event => events.push(event) });
+    const turn = await startTurn(session);
+    h.port.permission(turn.turnId, "Edit README.md");
+    await until(() => permissions(events).length === 1, "the prompt");
+    const shown = permissions(events)[0]!;
+
+    // The host reads its list while the prompt is still open; the reply is held.
+    hold.armed = true;
+    const refreshing = session.pending();
+    await until(() => hold.held, "the pending result to be held");
+    // The turn finishes: its done event queues behind the held reply, and both arrive together.
+    h.port.finish(turn.turnId);
+    await until(() => arrived.includes("done"), "the done event to be held behind the pending result");
+    carrier.release();
+
+    expect(await refreshing).toEqual({ ok: true, result: { requests: [] } });
+    expect(events.at(-1)).toMatchObject({ kind: "done", turnId: turn.turnId });
+    const answers = sent.answer ?? 0;
+    expect(await session.answer(answerFor(shown), { decision: "allow" })).toEqual({ ok: false, reason: "wrong-request" });
+    expect(sent.answer ?? 0).toBe(answers);
   });
 
   it("drops on an explicit refresh a prompt shown earlier and answered elsewhere since", async () => {
@@ -483,7 +551,7 @@ describe("a delivery failure right after a resync", () => {
     await before.ended;
 
     // A restarted controller has no cursor: it resyncs. An event lands right behind the snapshot and the consumer throws on it.
-    const hold = { snapshotId: null as string | null, held: false };
+    const hold = { snapshotId: null as string | null, held: false, after: [] as string[] };
     const carrier = socketCarrier(() => h.socketPath, undefined, {
       outbound: frame => {
         if (frame.type === "snapshot" && hold.snapshotId === null) hold.snapshotId = String(frame.id);
@@ -493,6 +561,7 @@ describe("a delivery failure right after a resync", () => {
           hold.held = true;
           return "hold";
         }
+        if (hold.held && frame.type === "event") hold.after.push(String((frame.event as { text?: string }).text));
         return "pass";
       },
     });
@@ -509,7 +578,7 @@ describe("a delivery failure right after a resync", () => {
     const failing = restarted.controller.connect(HOST, options);
     await until(() => hold.held, "the snapshot to be held");
     h.port.text(turn.turnId, "boom");
-    await settle(40);
+    await until(() => hold.after.includes("boom"), "the event to be held behind the snapshot");
     carrier.release();
     expect(await failing).toEqual({ ok: false, reading: { state: "unreachable", cause: "delivery-failed" } });
 

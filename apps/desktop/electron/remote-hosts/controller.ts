@@ -1076,6 +1076,12 @@ export class RemoteHostSession {
   private readonly promptAt = new Map<string, number>();
   /** After a replay: the last stream position received before the pending refresh was asked. */
   private refreshedAt = -1;
+  /**
+   * Prompts retired (answered or expired here, or their turn finished) while
+   * an explicit refresh is out: its list may have been read before that, so
+   * it must not bring them back.
+   */
+  private readonly refreshes = new Set<Set<string>>();
   private ids = 0;
 
   constructor(
@@ -1148,6 +1154,12 @@ export class RemoteHostSession {
     this.promptAt.delete(requestId);
   }
 
+  /** Forgets a prompt that is finished, not just evicted: an outstanding refresh must not restore it. */
+  private retirePrompt(requestId: string): void {
+    for (const refresh of this.refreshes) refresh.add(requestId);
+    this.forgetPrompt(requestId);
+  }
+
   /**
    * Installs an authoritative list of pending prompts read when the stream
    * stood at `at`: a prompt learned at or before that point and missing from
@@ -1188,7 +1200,7 @@ export class RemoteHostSession {
     this.last = entry.cursor;
     if (event.kind === "permission" || event.kind === "question") this.notePrompt(event, entry.cursor.sequence);
     else if (event.kind === "done")
-      for (const [requestId, prompt] of this.prompts) if (prompt.turnId === event.turnId) this.forgetPrompt(requestId);
+      for (const [requestId, prompt] of this.prompts) if (prompt.turnId === event.turnId) this.retirePrompt(requestId);
     this.options.onCursor(entry.cursor);
     return true;
   }
@@ -1519,7 +1531,7 @@ export class RemoteHostSession {
       return refuse("wrong-request");
     if (("decision" in reply.data) !== (shown.kind === "permission")) return refuse("wrong-kind");
     if (shown.expiresAt <= this.controller.clock()) {
-      this.forgetPrompt(requestId);
+      this.retirePrompt(requestId);
       return refuse("expired");
     }
     const grant = this.authorizeLocally("AGENT_PROMPT", { kind: "workspace", hostId: destination.hostId, workspaceId: destination.workspaceId });
@@ -1529,7 +1541,7 @@ export class RemoteHostSession {
     if (!result.ok) return result;
     const parsed = AnsweredSchema.safeParse(result.result);
     if (!parsed.success) return this.malformed() ?? refuse("invalid-response");
-    this.forgetPrompt(requestId);
+    this.retirePrompt(requestId);
     return { ok: true, result: parsed.data };
   }
 
@@ -1539,12 +1551,21 @@ export class RemoteHostSession {
     if (this.grant.expiresAt !== undefined && this.grant.expiresAt <= this.controller.clock()) return refuse("expired");
     // Live events are delivered in order, so every prompt learned up to here came before the host read its list.
     const askedAt = this.last?.sequence ?? -1;
-    const result = await this.call("pending", {});
+    const retired = new Set<string>();
+    this.refreshes.add(retired);
+    let result: RemoteCallResult | null;
+    try {
+      result = await this.call("pending", {});
+    } finally {
+      this.refreshes.delete(retired);
+    }
     if (!result) return refuse("no-answer");
     if (!result.ok) return result;
     const parsed = PendingResultSchema.safeParse(result.result);
     if (!parsed.success) return this.malformed() ?? refuse("invalid-response");
-    if (this.options.alive()) this.reconcilePrompts(parsed.data.requests, askedAt);
-    return { ok: true, result: parsed.data };
+    // The host may have read its list before a turn finished or a prompt was answered here: those stay retired.
+    const requests = parsed.data.requests.filter(request => !retired.has(request.requestId));
+    if (this.options.alive()) this.reconcilePrompts(requests, askedAt);
+    return { ok: true, result: { ...parsed.data, requests } };
   }
 }
