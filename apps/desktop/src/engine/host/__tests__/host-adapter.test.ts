@@ -19,7 +19,7 @@ import {
 } from "../adapter";
 import { HostWorkspaceBindings } from "../bindings";
 import { FixtureProvider } from "../fixture-provider";
-import { openHostStateDb } from "../host-db";
+import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
@@ -882,5 +882,114 @@ describe("host adapter creation crash safety", () => {
     await createWorkspace(host);
     expect(() => host.db.prepare("UPDATE remote_workspace_reservations SET native_workspace_id = 'ws_def456-x'").run()).toThrow();
     expect(() => host.db.prepare("DELETE FROM remote_workspace_reservations").run()).toThrow();
+  });
+});
+
+describe("host adapter status", () => {
+  const receiptCount = (host: ReturnType<typeof setup>) =>
+    (host.db.prepare("SELECT COUNT(*) AS n FROM remote_receipts").get() as { n: number }).n;
+  /** Everything a status check must leave untouched: receipts, worktrees and provider starts. */
+  const footprint = (host: ReturnType<typeof setup>) => ({
+    receipts: receiptCount(host),
+    worktrees: host.port.workspaces.size,
+    creates: host.port.calls.filter(call => call === "createWorkspace").length,
+    starts: host.port.calls.filter(call => call === "startTurn").length,
+  });
+
+  it("reports an operation that never arrived as unconfirmed, keeping its id for a retry, and does not start it", async () => {
+    const host = setup();
+    const before = footprint(host);
+    const create = request("workspace.create", repo(), { baseBranch: "main" });
+    expect(await host.adapter.status(me, create.input, create.params)).toEqual({ ok: true, result: { state: "unconfirmed", operationId: (create.input as { operationId: string }).operationId } });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const after = footprint(host);
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    expect(await host.adapter.status(me, prompt.input, prompt.params)).toEqual({ ok: true, result: { state: "unconfirmed", operationId: (prompt.input as { operationId: string }).operationId } });
+    expect(footprint(host)).toEqual(after);
+    expect(before.creates).toBe(0);
+    expect(host.port.provider.running(chatId)).toBe(false);
+  });
+
+  it("reports a running operation as accepted without a second claim or worktree", async () => {
+    const host = setup();
+    const gate = deferred();
+    host.port.hold.createWorkspace = gate.promise;
+    const create = request("workspace.create", repo(), { baseBranch: "main" });
+    const running = host.adapter.operate(me, create.input, create.params);
+    while (!host.port.calls.includes("createWorkspace")) await flush();
+    const during = footprint(host);
+    expect(await host.adapter.status(me, create.input, create.params)).toEqual({ ok: true, result: { state: "accepted" } });
+    expect(footprint(host)).toEqual(during);
+    gate.release();
+    expect(await running).toMatchObject({ ok: true });
+  });
+
+  it("returns a settled outcome without running the work again", async () => {
+    const host = setup();
+    const create = request("workspace.create", repo(), { baseBranch: "main" });
+    const created = await host.adapter.operate(me, create.input, create.params);
+    if (!created.ok) throw new Error(created.reason);
+    const workspaceId = (created.result as { workspaceId: string }).workspaceId;
+    const chatId = await createChat(host, workspaceId);
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const started = await host.adapter.operate(me, prompt.input, prompt.params);
+    if (!started.ok) throw new Error(started.reason);
+    const settled = footprint(host);
+    expect(await host.adapter.status(me, create.input, create.params)).toEqual({ ok: true, result: { state: "succeeded", result: { workspaceId } } });
+    expect(await host.adapter.status(me, prompt.input, prompt.params)).toEqual({ ok: true, result: { state: "succeeded", result: started.result } });
+    expect(footprint(host)).toEqual(settled);
+  });
+
+  it("returns a failed outcome as its fixed error, with no host path", async () => {
+    const host = setup();
+    host.port.explode.add("createWorkspace");
+    const create = request("workspace.create", repo(), { baseBranch: "main" });
+    expect(await host.adapter.operate(me, create.input, create.params)).toMatchObject({ ok: false, reason: "failed" });
+    const failed = footprint(host);
+    const status = await host.adapter.status(me, create.input, create.params);
+    expect(status).toMatchObject({ ok: true, result: { state: "failed", error: { code: expect.any(String) } } });
+    expect(JSON.stringify(status)).not.toMatch(NATIVE_OR_PATH);
+    expect(footprint(host)).toEqual(failed);
+  });
+
+  it("reports an operation an earlier host run left unfinished as unknown and never runs it", async () => {
+    const host = setup();
+    const gate = deferred();
+    host.port.hold.createWorkspace = gate.promise;
+    const create = request("workspace.create", repo(), { baseBranch: "main" });
+    const running = host.adapter.operate(me, create.input, create.params).catch(error => error);
+    while (!host.port.calls.includes("createWorkspace")) await flush();
+    // What a restart does to receipts the previous run claimed and never settled.
+    expect(recoverInterruptedReceipts(host.db, randomUUID(), NOW)).toBe(1);
+    const recovered = footprint(host);
+    expect(await host.adapter.status(me, create.input, create.params)).toEqual({ ok: true, result: { state: "unknown" } });
+    expect(footprint(host)).toEqual(recovered);
+    gate.release();
+    await running;
+  });
+
+  it("refuses status to another controller, to changed params and after access ends", async () => {
+    const grants: Record<string, RemoteGrant | undefined> = { [ME]: grantFor(ME, { web: ALL }), [OTHER]: grantFor(OTHER, { web: ALL }) };
+    const host = setup(grants);
+    const create = request("workspace.create", repo(), { baseBranch: "main" });
+    expect(await host.adapter.operate(me, create.input, create.params)).toMatchObject({ ok: true });
+    const settled = footprint(host);
+
+    const theirs = { ...create.input, principal: other };
+    const resigned = { ...theirs, payloadDigest: sha256(canonicalRemoteOperationInput({ ...theirs }, create.params)) };
+    expect(await host.adapter.status(other, resigned, create.params)).toEqual({ ok: false, reason: "identity-changed" });
+    expect(await host.adapter.status(me, create.input, { baseBranch: "dev" })).toEqual({ ok: false, reason: "payload-changed" });
+    expect(await host.adapter.status(me, { ...create.input, operation: "fs.listDir" }, create.params)).toEqual({ ok: false, reason: "unknown-operation" });
+    expect(await host.adapter.status(me, create.input, { repoRoot: "/Users/me/web" })).toEqual({ ok: false, reason: "invalid-params" });
+
+    grants[ME] = grantFor(ME, { web: ["read"] });
+    expect(await host.adapter.status(me, create.input, create.params)).toEqual({ ok: false, reason: "capability-not-granted" });
+    grants[ME] = undefined;
+    expect(await host.adapter.status(me, create.input, create.params)).toEqual({ ok: false, reason: "revoked" });
+    grants[ME] = grantFor(ME, { web: ALL });
+    host.port.retired.add("web");
+    expect(await host.adapter.status(me, create.input, create.params)).toEqual({ ok: false, reason: "repository-unavailable" });
+    expect(footprint(host)).toEqual(settled);
   });
 });

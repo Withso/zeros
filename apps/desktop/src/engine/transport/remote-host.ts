@@ -71,6 +71,8 @@ const HelloFrameSchema = z.object({
 /** Every frame a controller may send once admitted. There is deliberately no administration frame. */
 const ControllerFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("operate"), id: requestId, request: z.unknown(), params: z.unknown().optional() }).strict(),
+  /** Read-only: what the host recorded for an operation already sent. Never claims or starts it. */
+  z.object({ type: z.literal("status"), id: requestId, request: z.unknown(), params: z.unknown().optional() }).strict(),
   z.object({ type: z.literal("read"), id: requestId, request: z.unknown() }).strict(),
   z.object({ type: z.literal("answer"), id: requestId, request: z.unknown() }).strict(),
   z.object({ type: z.literal("resume"), id: requestId, bootId: uuid.optional(), cursor: z.unknown().optional() }).strict(),
@@ -199,7 +201,7 @@ export interface RemoteHostTransportDeps {
   runtimeDir: string;
   /** Read-only: authenticate and look up grants. The transport cannot change one. */
   authority: ControllerAuthority;
-  adapter: Pick<HostAdapter, "operate" | "read" | "answer" | "pendingRequests" | "promptLive">;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive">;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -460,6 +462,8 @@ export class RemoteHostTransport {
         return this.deps.adapter.pendingRequests(session.principal);
       case "operate":
         return this.deps.adapter.operate(session.principal, request.request, request.params);
+      case "status":
+        return this.deps.adapter.status(session.principal, request.request, request.params);
       case "read":
         return this.deps.adapter.read(session.principal, request.request);
       case "answer":
