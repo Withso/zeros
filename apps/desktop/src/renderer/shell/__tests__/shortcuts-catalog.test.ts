@@ -60,6 +60,7 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["previous-chat", ["⌘←"]],
       ["next-chat", ["⌘→"]],
       ["cycle-chat-tabs", ["⇧⌘[", "⇧⌘]"]],
+      ["next-chat-needs-you", ["⇧⌘U"]],
       ["previous-side-tab", ["⌥⌘←"]],
       ["next-side-tab", ["⌥⌘→"]],
       ["scroll-agent-panel-top", ["⇧⌘↑"]],

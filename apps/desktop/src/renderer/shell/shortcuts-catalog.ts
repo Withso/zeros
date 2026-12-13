@@ -215,6 +215,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["agent", "conversation", "switch", "cycle", "composer", "bracket"],
       },
       {
+        id: "next-chat-needs-you",
+        label: "Next chat that needs you",
+        keys: ["⇧⌘U"],
+        keywords: ["unread", "question", "approval", "attention", "waiting", "jump"],
+      },
+      {
         id: "previous-message",
         label: "Previous user message (outside composer)",
         keys: ["⌘↑"],

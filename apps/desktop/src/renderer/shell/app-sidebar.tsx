@@ -202,6 +202,7 @@ import {
 import { useWorkspaceRunActivitySync } from "./terminal/run-activity-store";
 import { useWorkspaceNavigationHotkeys } from "./use-workspace-navigation-hotkeys";
 import { requestCreateFromSource } from "./dispatcher/create-source-request";
+import { connectNextChatNeedingYou } from "./next-chat-needs-you";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
 import { resolveRepoWorkspaceDestination, workspaceLabel } from "./workspace-tabs";
 import { Surface } from "@/renderer/shared/ui/layout/surface";
@@ -878,6 +879,22 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     }).flatMap(item => item.kind === "workspace" ? [item.workspace] : []),
     [sections, preferences.view.collapsedSections, view.collapsedGroups, collapsedRepositories, activeSelectionKey],
   );
+  // ⇧⌘U and its palette row reach the selected owner's workspaces in every
+  // shown placement, past repository and status filters, grouping and
+  // collapsed sections.
+  const ownerOrganizationId = getActiveOrganizationIdSnapshot();
+  const ownerWorkspaces = useMemo(
+    () => rowsShownForPlacements(realWorkspaces, hiddenPlacements),
+    [hiddenPlacements, realWorkspaces],
+  );
+  useEffect(() => {
+    connectNextChatNeedingYou({
+      organizationId: ownerOrganizationId,
+      workspaces: ownerWorkspaces,
+      open: (workspace, chatId) => openWorkspace(workspace, { chatId }),
+    });
+    return () => connectNextChatNeedingYou(null);
+  }, [openWorkspace, ownerOrganizationId, ownerWorkspaces]);
   // ⌘N opens a new tab on Create for the current repository.
   const handleNewTab = useCallback(
     () => openNewShellTab(contextProject?.id ?? null),
