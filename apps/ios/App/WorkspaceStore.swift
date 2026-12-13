@@ -38,6 +38,7 @@ final class WorkspaceStore {
     private var sessionLists: [ChatCacheKey.Workspace: Resource<CloudChatListResult>] = [:]
     private var details: [ChatCacheKey.Workspace: Resource<WorkspaceDetail>] = [:]
     let repositories = Resource<RepositoryAvailability>()
+    private var branchLists: [String: Resource<[CloudSourceBranches.Branch]>] = [:]
     private var appending: Set<ListFilter> = []
     let isPersonal: Bool
     var sort = WorkspaceSort.activity
@@ -285,6 +286,42 @@ final class WorkspaceStore {
         }
     }
 
+    /// A repository's branches for a new workspace's base, by repository name.
+    func branches(_ repository: String) -> Resource<[CloudSourceBranches.Branch]>? { branchLists[repository.lowercased()] }
+
+    func loadBranches(_ repository: String, again: Bool = false) async {
+        guard valid else { return }
+        let resource = branchLists[repository.lowercased()] ?? Resource()
+        branchLists[repository.lowercased()] = resource
+        guard again || resource.value == nil else { return }
+        await resource.load { [owner, transport] in try await transport.branches(owner, repository: repository) }
+    }
+
+    /// Creates a cloud workspace and keeps its document, so it opens before Home's next read lists it.
+    func create(_ request: CloudWorkspaceCreateRequest, key: String) async throws -> ChatCacheKey.Workspace {
+        guard valid, request.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
+        let reply = try await transport.createWorkspace(owner, request, key: key)
+        guard valid else { throw CancellationError() }
+        let row = reply.workspace
+        guard row.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
+        order += 1
+        let creation = CloudWorkspaceDocument.instant(row.createdAt) ?? now()
+        confirmed[row.id] = Record(order: order, document: row,
+                                   activity: CloudWorkspaceDocument.instant(row.activeAt) ?? creation, creation: creation)
+        return owner.workspace(row.id)
+    }
+
+    /// The agents a new workspace will offer, read from the newest workspace you created here that you can send in,
+    /// listed or opened: both lists come from your own agent logins. The new workspace's own list decides once it exists.
+    var agentSource: ChatCacheKey.Workspace? {
+        let account = owner.account.accountID
+        func yours(_ row: CloudWorkspaceDocument) -> Bool {
+            row.archivedAt == nil && row.creatorUserId == account && row.access(for: account).allowsExecution
+        }
+        let opened = details.keys.sorted { $0.workspaceID < $1.workspaceID }.compactMap(document)
+        return (documents(activeFilter).first(where: yours) ?? opened.first(where: yours)).map { owner.workspace($0.id) }
+    }
+
     func sessions(in workspace: ChatCacheKey.Workspace) -> Resource<CloudChatListResult>? {
         sessionLists[workspace]
     }
@@ -333,6 +370,8 @@ final class WorkspaceStore {
         for page in pages.values { page.invalidate() }
         for list in sessionLists.values { list.invalidate() }
         repositories.invalidate()
+        for list in branchLists.values { list.invalidate() }
+        branchLists.removeAll()
         for detail in details.values { detail.invalidate() }
         details.removeAll()
         for options in agentOptions.values { options.invalidate() }

@@ -51,30 +51,54 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
-    func testNewWorkspaceKeepsDraftAndRepositorySelection() throws {
+    func testANewWorkspaceStartsFromHomeWithItsFirstMessage() throws {
         let app = fixtureApp()
         app.launch()
+        // Home's first fixture page holds no workspace you can send in; opening one makes its agents known.
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
         app.buttons["New Workspace"].tap()
         let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        // The agents come from a workspace you made here, as the new one will offer.
+        expect(app.buttons["agent-chip"], label: "Claude Opus 5.5")
+        try auditNamingIssues(app)
         entry.tap()
         entry.typeText("Plan the next change")
+        let create = app.buttons["create-workspace"]
+        XCTAssertFalse(create.isEnabled)
         app.buttons["repository-chip"].tap()
         let search = app.searchFields.firstMatch
         search.tap()
         search.typeText("notes")
-        let notes = app.buttons["repo-example/notes"]
         XCTAssertFalse(app.buttons["repo-example/project"].exists)
-        notes.tap()
-        XCTAssertTrue(app.buttons["repository-chip"].label.contains("example/notes"))
+        app.buttons["repo-example/notes"].tap()
+        expect(app.buttons["repository-chip"], label: "example/notes")
+        // The draft stays while you choose.
         XCTAssertTrue((entry.value as? String)?.contains("Plan the next change") == true)
-        XCTAssertFalse(app.buttons["Send"].isEnabled)
         app.buttons["repository-chip"].tap()
-        XCTAssertTrue(notes.isSelected)
-        app.buttons["Close"].tap()
-        let image = XCTAttachment(screenshot: app.screenshot())
-        image.name = "New Workspace draft and project selection"
-        image.lifetime = .keepAlways
-        add(image)
+        XCTAssertTrue(app.buttons["repo-example/notes"].isSelected)
+        app.buttons["repo-example/project"].tap()
+        let branch = app.buttons["branch-chip"]
+        expect(branch, label: "trunk")
+        branch.tap()
+        XCTAssertTrue(app.buttons["branch-trunk"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["branch-trunk"].isSelected)
+        app.buttons["branch-release/2.0"].tap()
+        expect(branch, label: "release/2.0")
+        XCTAssertTrue(create.isEnabled)
+        create.tap()
+        // The new workspace's first session opens with the message on its way.
+        let switcher = app.buttons["session-switcher"]
+        XCTAssertTrue(switcher.waitForExistence(timeout: 10))
+        expect(switcher, label: "Untitled session")
+        app.buttons["Back"].tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
+        app.buttons["New Workspace"].tap()
+        XCTAssertEqual((app.descendants(matching: .any)["workspace-draft"].firstMatch.value as? String)?
+            .contains("Plan the next change"), false)
     }
 
     @MainActor

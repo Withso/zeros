@@ -87,6 +87,39 @@ actor LiveTransport: ShellTransport {
         return try await read(.repositories, URLRequest(url: url), owner.account)
     }
 
+    func branches(_ owner: OrganizationKey, repository: String) async throws -> [CloudSourceBranches.Branch] {
+        let parts = repository.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard UUID(uuidString: owner.organizationID) != nil, parts.count == 2,
+              CloudWorkspaceCreateRequest(organizationId: owner.organizationID, repository: repository).isValid
+        else { throw ShellError.mismatchedOwner }
+        let url = api.appending(path: "v1/cloud-v2/organizations").appending(component: owner.organizationID)
+            .appending(path: "github/repositories").appending(component: parts[0]).appending(component: parts[1])
+            .appending(component: "branches")
+        do {
+            let reply: CloudSourceBranches = try await read(.branches, URLRequest(url: url), owner.account)
+            return reply.branches
+        } catch let error as AuthHTTPError where (400..<500).contains(error.status) {
+            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable")
+        }
+    }
+
+    func createWorkspace(_ owner: OrganizationKey, _ create: CloudWorkspaceCreateRequest, key: String) async throws
+        -> CloudWorkspaceCreateReply {
+        guard create.organizationId == owner.organizationID, create.isValid else { throw ShellError.mismatchedOwner }
+        var request = CloudWorkspaceAPI.request(to: list)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
+        request.httpBody = try JSONEncoder().encode(create)
+        let reply: CloudWorkspaceCreateReply
+        do { reply = try await read(.create, request, owner.account) }
+        catch let error as AuthHTTPError where (400..<500).contains(error.status) {
+            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable")
+        }
+        guard reply.workspace.organizationId == owner.organizationID else { throw ShellError.mismatchedOwner }
+        return reply
+    }
+
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
         guard query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
         let request = try query.request(to: workspace(key.workspace).appending(component: "prompts"))

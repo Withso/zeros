@@ -21,10 +21,12 @@ struct WorkspaceShell: View {
             .navigationDestination(for: Route.self) { route in
                 if scope.authorizes(route) {
                     switch route {
-                    #if DEBUG
-                    case .newWorkspace:
-                        NewWorkspace(store: scope.workspaces)
-                    #endif
+                    case .createWorkspace:
+                        WorkspaceCreator(scope: scope) { chat in
+                            // Only from the screen that asked: leaving it meanwhile keeps you where you went.
+                            guard path.last == .createWorkspace(scope.key), scope.authorizes(.chat(chat)) else { return }
+                            path[path.count - 1] = .chat(chat)
+                        }
                     case .list(_, let list):
                         WorkspaceList(scope: scope, list: list)
                     case .workspace(let key):
@@ -183,9 +185,7 @@ private struct VisibleRead: Equatable {
         case .workspace(let key): await scope.workspaces.openWorkspace(key)
         case .chat: await chat?.open()
         case .list(_, let list): await scope.workspaces.openList(list)
-        #if DEBUG
-        case .newWorkspace: break
-        #endif
+        case .createWorkspace: break
         }
     }
 

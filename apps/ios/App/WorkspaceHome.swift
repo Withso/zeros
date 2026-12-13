@@ -68,9 +68,8 @@ struct WorkspaceHome: View {
             ToolbarItem(placement: .topBarLeading) { organizationMenu }
             ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
         }
-        #if DEBUG
         .safeAreaInset(edge: .bottom, alignment: .trailing) {
-            NavigationLink(value: Route.newWorkspace(scope.key)) {
+            NavigationLink(value: Route.createWorkspace(scope.key)) {
                 Image(systemName: "plus").font(.title2).frame(minWidth: 44, minHeight: 44)
             }
             .buttonStyle(.borderedProminent)
@@ -78,7 +77,6 @@ struct WorkspaceHome: View {
             .accessibilityLabel("New Workspace")
             .padding(.horizontal)
         }
-        #endif
         .sheet(isPresented: $accountSheet) {
             if let native = session.native { NativeAccountView(account: native) }
         }
