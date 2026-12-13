@@ -10,22 +10,24 @@ const native = vi.hoisted(() => ({
   window: null as null | { webContents: unknown },
   user: null as null | { accountId: string; sessionId: string },
   changed: [] as Array<() => void>,
-  retired: [] as Array<() => void>,
+  retired: [] as Array<(session: { accountId: string; sessionId: string }) => void>,
   signOut: [] as Array<() => Promise<void>>,
 }));
 vi.mock("../../events", () => ({ getMainWindow: () => native.window, IPC_EVENT_CHANNEL: "zeros:event" }));
 vi.mock("../auth-session", () => ({
   getSessionUserForMain: () => native.user,
   onMainAuthSessionChanged: (listener: () => void) => native.changed.push(listener),
-  onMainAuthSessionRetired: (listener: () => void) => native.retired.push(listener),
+  onMainAuthSessionRetired: (listener: (session: { accountId: string; sessionId: string }) => void) => native.retired.push(listener),
+  getValidAccessTokenForMain: async () => (native.user ? "synthetic-access" : null),
   onBeforeMainSignOut: (listener: () => Promise<void>) => native.signOut.push(listener),
 }));
 
 import {
-  remoteHostsAnswer, remoteHostsConnect, remoteHostsFeature, remoteHostsForTests, remoteHostsList, remoteHostsOperate,
-  remoteHostsPending, remoteHostsRead, setRemoteHostsServiceForTests,
+  installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsConnect, remoteHostsFeature,
+  remoteHostsForTests, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsRead, setRemoteHostsServiceForTests,
 } from "../remote-hosts";
-import { denyRemoteHosts, RemoteHostsService } from "../../../remote-hosts/service";
+import { RemoteHostsService } from "../../../remote-hosts/service";
+import { RemoteHostsEntitlements } from "../../../remote-hosts/entitlement";
 import type { RemoteHostController } from "../../../remote-hosts/controller";
 
 const HOST = "00000000-0000-4000-8000-000000000001";
@@ -50,7 +52,17 @@ function contents() {
 }
 type Contents = ReturnType<typeof contents>;
 const from = (sender: Contents, frame: object = sender.mainFrame) => ({ sender, senderFrame: frame }) as never;
-const reload = (sender: Contents) => sender.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+/** A cross-document navigation of the main frame: it starts, then commits a new document in a new frame. */
+const startNavigation = (sender: Contents) => sender.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+const commitNavigation = (sender: Contents) => {
+  sender.mainFrame = {};
+  sender.emit("did-navigate");
+  sender.emit("did-stop-loading");
+};
+const reload = (sender: Contents) => {
+  startNavigation(sender);
+  commitNavigation(sender);
+};
 
 /** A fixture controller: one paired host, and every connect counted. */
 function fixtureController() {
@@ -67,14 +79,14 @@ function fixtureController() {
   return { state, controller };
 }
 
-function entitledService(fixture = fixtureController()) {
+function entitledService(fixture = fixtureController(), sessions = ["session-1"]) {
   const service = new RemoteHostsService({
     controller: () => {
       fixture.state.built += 1;
       return fixture.controller;
     },
-    authorizer: { entitled: account => account === "account-a:session-1" },
-    account: remoteHostsForTests.accountKey,
+    authorizer: { entitled: identity => identity.account === "account-a" && sessions.includes(identity.session) },
+    identity: remoteHostsForTests.identity,
     emit: remoteHostsForTests.sendToOwner,
   });
   setRemoteHostsServiceForTests(service);
@@ -87,11 +99,26 @@ beforeEach(() => {
   native.window = { webContents: app };
   native.user = { accountId: "account-a", sessionId: "session-1" };
 });
-afterEach(() => {
-  // As production builds it.
-  setRemoteHostsServiceForTests(new RemoteHostsService({
-    controller: () => null, authorizer: denyRemoteHosts, account: remoteHostsForTests.accountKey, emit: remoteHostsForTests.sendToOwner,
+/** The `/v1/me` reads the production entitlement makes, and the role each account has. */
+const lookups = { count: 0, roles: new Map<string, string | null>(), hold: null as Promise<void> | null };
+function productionService() {
+  // As production builds it, over a counted /v1/me.
+  remoteHostsForTests.setEntitlements(new RemoteHostsEntitlements({
+    lookup: async () => {
+      lookups.count += 1;
+      const user = native.user;
+      await lookups.hold;
+      if (!user) throw new Error("signed out");
+      return { accountId: user.accountId, staffRole: lookups.roles.get(user.accountId) ?? null };
+    },
+    api: () => "https://control-plane.test",
   }));
+}
+beforeEach(() => {
+  lookups.count = 0;
+  lookups.roles = new Map();
+  lookups.hold = null;
+  productionService();
 });
 
 describe("remote_hosts_* arguments", () => {
@@ -144,7 +171,7 @@ describe("remote_hosts_* arguments", () => {
 });
 
 describe("remote_hosts_* ownership", () => {
-  it("the production build entitles nobody: the feature stays off whatever the window asks", async () => {
+  it("production entitles no account without a staff role: the feature stays off whatever the window asks", async () => {
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "not-entitled" });
     expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
     expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: false, reason: "feature-off" });
@@ -229,12 +256,131 @@ describe("remote_hosts_* ownership", () => {
 
     native.user = { accountId: "account-a", sessionId: "session-1" };
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
-    for (const listener of native.retired) listener();
+    for (const listener of native.retired) listener({ accountId: "account-a", sessionId: "session-1" });
     expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
     await Promise.all(native.signOut.map(listener => listener()));
     expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
     native.user = null;
     expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "not-authorized" });
+  });
+});
+
+describe("remote_hosts_* committed documents", () => {
+  it("the outgoing document cannot enable while its navigation runs, nor its late messages after the next one committed", async () => {
+    const state = entitledService();
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    const outgoing = app.mainFrame;
+    startNavigation(app);
+    // The admission ended as the navigation started; the outgoing document still runs and asks again.
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "not-authorized" });
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: false, reason: "feature-off" });
+    commitNavigation(app);
+    // A message the outgoing document sent, arriving after the commit, comes from its own frame: not the app window's now.
+    expect(await remoteHostsFeature({ enabled: true }, from(app, outgoing))).toEqual({ enabled: false, reason: "not-authorized" });
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+    // The committed document asks for itself.
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app, outgoing))).toEqual({ ok: false, reason: "not-authorized" });
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: true });
+    expect(state.connects).toBe(1);
+  });
+
+  it("a navigation that never commits leaves the same document, which must enable again", async () => {
+    entitledService();
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    startNavigation(app);
+    app.emit("did-stop-loading");
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: true });
+  });
+});
+
+describe("remote_hosts_* account sessions", () => {
+  it("signing out a parked account leaves the active owner connected", async () => {
+    entitledService();
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: true });
+    const sent = app.sent.length;
+    for (const listener of native.retired) listener({ accountId: "account-b", sessionId: "session-9" });
+    expect(await remoteHostsList({}, from(app))).toMatchObject({ enabled: true });
+    expect(await remoteHostsPending({ hostId: HOST }, from(app))).toEqual({ ok: true, result: { requests: [] } });
+    expect(app.sent.length).toBe(sent);
+  });
+
+  it("refuses re-admission while the owner's sign-out runs", async () => {
+    entitledService(fixtureController(), ["session-1", "session-2"]);
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    await Promise.all(native.signOut.map(listener => listener()));
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+    // Main still holds the session until the sign-out clears it: the window cannot turn it back on meanwhile.
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "signing-out" });
+    for (const listener of native.retired) listener({ accountId: "account-a", sessionId: "session-1" });
+    native.user = null;
+    for (const listener of native.changed) listener();
+    // Signed in again: a new session of the same account is admitted.
+    native.user = { accountId: "account-a", sessionId: "session-2" };
+    for (const listener of native.changed) listener();
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+  });
+});
+
+describe("remote_hosts_* entitlement", () => {
+  it("reads the staff role once per account session, shared by concurrent requests, and never per command", async () => {
+    lookups.roles.set("account-a", "developer");
+    let release!: () => void;
+    lookups.hold = new Promise(resolve => (release = resolve));
+    const first = remoteHostsFeature({ enabled: true }, from(app));
+    const second = remoteHostsFeature({ enabled: true }, from(app));
+    release();
+    expect(await first).toEqual({ enabled: true });
+    expect(await second).toEqual({ enabled: true });
+    expect(lookups.count).toBe(1);
+    // Production has no controller: an entitled account sees no hosts and reaches none.
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: true, hosts: [] });
+    expect(await remoteHostsConnect({ hostId: HOST }, from(app))).toEqual({ ok: false, reason: "not-available" });
+    expect(await remoteHostsFeature({ enabled: false }, from(app))).toEqual({ enabled: false });
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    expect(lookups.count).toBe(1);
+  });
+
+  it("forgets the role on a session change and an authorization change, and ends an owner that lost it", async () => {
+    lookups.roles.set("account-a", "platform_owner");
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    native.user = { accountId: "account-a", sessionId: "session-2" };
+    for (const listener of native.changed) listener();
+    expect(app.sent.at(-1)).toEqual({ name: "remote-hosts", payload: { kind: "hosts", enabled: false, hosts: [] } });
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    expect(lookups.count).toBe(2);
+    // Still entitled after an authorization change: the owner keeps the feature.
+    await remoteHostsAuthorizationChanged();
+    expect(lookups.count).toBe(3);
+    expect(await remoteHostsList({}, from(app))).toMatchObject({ enabled: true });
+    // The role was taken away.
+    lookups.roles.set("account-a", "support_admin");
+    await remoteHostsAuthorizationChanged();
+    expect(await remoteHostsList({}, from(app))).toEqual({ enabled: false, hosts: [] });
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "not-entitled" });
+  });
+
+  it("learns nothing from a read that answered for another account, and fails closed when the read fails", async () => {
+    lookups.roles.set("account-b", "developer");
+    let release!: () => void;
+    lookups.hold = new Promise(resolve => (release = resolve));
+    const asked = remoteHostsFeature({ enabled: true }, from(app));
+    // Main's session moved to account B while A's read ran; the read reports B.
+    native.user = { accountId: "account-b", sessionId: "session-1" };
+    release();
+    expect(await asked).toEqual({ enabled: false, reason: "not-entitled" });
+    native.user = null;
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: false, reason: "not-authorized" });
+  });
+
+  it("accepts the Local development fixture only in the Local development launch", () => {
+    expect(() => installRemoteHostsLocalFixture({
+      identity: { account: "local", session: "local" }, authorizer: { entitled: () => true }, controller: () => null,
+    })).toThrow("Remote host fixtures run only in the Local development launch.");
   });
 });
