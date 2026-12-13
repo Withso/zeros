@@ -410,6 +410,25 @@ struct SendTests {
         try await waitUntil { await transport.posts.count == 1 }
     }
 
+    @Test func aMessageThatCouldNotBeSavedKeepsWhatChangedWhileItSaved() async throws {
+        let journal = GatedJournal(GRDBChatCache.inMemory())
+        let transport = SendScript(journal: GRDBChatCache.inMemory(), key: Self.key)
+        let sender = sender(transport, journal: journal)
+        await sender.load()
+        await journal.hold()
+        await journal.failNext()
+        let tap = Task { try await sender.send("hello", options: SendOptions()) }
+        try await waitUntil { !sender.queue.entries.isEmpty }
+        // Another device's Stop shows on the stream while the message saves.
+        sender.live = .stopping
+        await journal.release()
+        await #expect(throws: SendError.notSaved) { try await tap.value }
+        #expect(sender.queue.entries.isEmpty && sender.queue.pausedAfterStop)
+        // The Stop's own save held the message; the queue is saved again without it.
+        try await waitUntil { (try? await journal.sendQueue(Self.key))?.entries.isEmpty == true }
+        #expect(await transport.posts.isEmpty)
+    }
+
     @Test func aPhotoIsSavedWithTheMessageAndEditPutsItBack() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)

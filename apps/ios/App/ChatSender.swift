@@ -154,11 +154,18 @@ final class ChatSender {
                                          bubble: PromptAttachment.bubble(text: trimmed, attachments: attachments))
         let pending: CloudPendingSend
         do { pending = try CloudPendingSend(request) } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
-        let previous = queue
+        let wasPaused = queue.pausedAfterStop
         queue.enqueue(QueuedSend(pending, id: id, text: trimmed, attachments: attachments.map(\.name), createdAt: created))
         do { try await persist() } catch {
-            queue = previous
-            throw SendError.notSaved
+            // Only this message comes back out: what changed while it saved stays. A later save may already hold it,
+            // so the queue is saved again without it.
+            if queue.withdraw(id, wasPaused: wasPaused) {
+                try? await persist()
+                throw SendError.notSaved
+            }
+            // Something began posting it since, so it is on its way after all.
+            posting = Task { await drain() }
+            return
         }
         // Saved: the composer can clear now, while posting goes on without it.
         posting = Task { await drain() }
@@ -254,10 +261,10 @@ final class ChatSender {
             return
         }
         guard valid else { return }
-        let previous = queue
         queue.requestStop(through: epoch)
         do { try await persist() } catch {
-            queue = previous
+            queue.withdrawStop(through: epoch)
+            try? await persist()
             stop = .failed
             return
         }
@@ -309,10 +316,10 @@ final class ChatSender {
 
     /// Takes a message off the queue. Returns what it held, so Edit can put it back in the composer.
     func remove(_ id: String) async -> (text: String, attachments: [PromptAttachment])? {
-        let previous = queue
-        guard let removed = queue.remove(id) else { return nil }
+        guard let index = queue.entries.firstIndex(where: { $0.id == id }), let removed = queue.remove(id) else { return nil }
         do { try await persist() } catch {
-            queue = previous
+            queue.putBack(removed, at: index)
+            try? await persist()
             return nil
         }
         await drain()
