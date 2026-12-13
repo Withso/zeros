@@ -27,12 +27,14 @@ const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspa
 const owner = { ...target, backend: "https://api.example.test", accountId: "account", chatId: "chat" };
 const chatId = cloudScopedId(target, "chat"), cwd = cloudWorkspaceKey(target);
 let cleanup: (() => void) | undefined, rows: CloudV2PromptStatus[], revision: number, epoch: string;
+/** The workspace's state when the control plane accepts a send (its receipt names it). */
+let acceptedIn: CloudV2PromptStatus["receipt"]["workspaceState"] = "running";
 const listCalls = (api = f.api) => vi.mocked(api.list).mock.calls.length;
 const payloadCalls = (api = f.api) => vi.mocked(api.list).mock.calls.filter((call: unknown[]) => call[1]).length;
 function apiFor(chat: string, rowsOf: () => CloudV2PromptStatus[], workspaceId = target.workspaceId) {
   return { enqueue: vi.fn(async (payload: CloudV2Prompt) => {
     const receipt = { workspaceId, chatId: chat, userMessageId: payload.userMessageId, epoch, sequence: String(rowsOf().length + 1),
-      acceptedAt: new Date(1).toISOString(), workspaceState: "running" as const };
+      acceptedAt: new Date(1).toISOString(), workspaceState: acceptedIn };
     rowsOf().push({ payload, receipt, state: "queued", cancelRequested: false }); revision++; return receipt;
   }), list: vi.fn(async (_after: string, payload: boolean) => ({ epoch, nextAfter: null, queueRevision: revision,
     items: rowsOf().map(row => ({ ...row, payload: payload ? row.payload : null })) })), stop: vi.fn(async () => ({ chatId: chat, epoch: "1" })) };
@@ -48,7 +50,7 @@ const foreign = (userMessageId: string, state: CloudV2PromptStatus["state"], seq
 
 beforeEach(() => {
   vi.useFakeTimers(); vi.stubGlobal("window", new EventTarget());
-  f.apis.clear(); f.listeners.clear(); f.connected = true; f.push = true; f.stream = 1; revision = 0; epoch = "0"; rows = [];
+  f.apis.clear(); f.listeners.clear(); f.connected = true; f.push = true; f.stream = 1; revision = 0; epoch = "0"; rows = []; acceptedIn = "running";
   f.doc = { status: "ready", capabilities: { promptOutbox: 1 }, deletedAt: null };
   f.workspace = { activeChatId: chatId, chats: [{ id: chatId, folder: cwd, agentId: "codex" }] };
   useSessionsStore.setState({ sessions: { [chatId]: { ...BLANK, agentId: "codex", cwd, transcriptState: "resident" } }, executionToChatId: {}, pendingLocalTurns: {}, cancellingChats: new Set() });
@@ -290,6 +292,28 @@ it("leaves no cause read owed once this Mac's Stop proves it cancelled the turn,
   const reads = listCalls();
   await vi.advanceTimersByTimeAsync(10_000);
   expect(listCalls()).toBe(reads);
+});
+
+// A failed start cancels what was sent while the workspace started, without moving the conversation's epoch: a later
+// Stop still applies (moves it) and matches the turn's epoch, but did not cancel it.
+const failedStart = (row: CloudV2PromptStatus) => Object.assign(row, { state: "cancelled", cancelRequested: true, startFailed: true });
+it("keeps the failed start a Stop's fence read returned, and reads its cause instead of taking the turn as stopped", async () => {
+  const runtime = await sent();
+  failedStart(rows[0]); revision++;
+  vi.mocked(f.api.stop).mockImplementationOnce(async () => { epoch = "1"; revision++; return { chatId: "chat", epoch: "1", applied: true }; });
+  await runtime.stop(chatId); await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.api.list.mock.calls).toEqual([["0", false], [expect.any(String), false]]);
+  expect(presentations().one).toMatchObject({ status: "failed" });
+});
+it("reads the cause of a turn sent while the workspace started, should it fail to start between a Stop's read and its request", async () => {
+  acceptedIn = "starting";
+  const runtime = await sent();
+  vi.mocked(f.api.stop).mockImplementationOnce(async () => {
+    failedStart(rows[0]); epoch = "1"; revision += 2; return { chatId: "chat", epoch: "1", applied: true };
+  });
+  await runtime.stop(chatId); await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.api.list.mock.calls).toEqual([["0", false], [expect.any(String), false]]);
+  expect(presentations().one).toMatchObject({ status: "failed" });
 });
 
 it("reads exactly once for a revision gap", async () => {

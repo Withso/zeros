@@ -248,10 +248,14 @@ export class CloudPromptChannel {
         continue;
       }
       if (!fence) return;
+      // Turns the Stop's fence read already found ended (a failed start cancels without moving the epoch): this Stop
+      // cannot have cancelled them, so their cause is read rather than taken as its own.
+      const ended = new Set<string>();
       try {
         if (fence.throughEpoch === undefined) {
           this.metrics?.read("stopFence");
           const page = await this.api.list("0", false); this.assertOwner();
+          for (const row of page.items) if (promptTerminal(row.state)) ended.add(row.receipt.userMessageId);
           await this.edit(record => ({ ...record, epoch: page.epoch, stop: record.stop?.id === fence.id ? { ...record.stop, throughEpoch: page.epoch } : record.stop }));
         }
         const stop = this.snapshot.stop; if (!stop) continue;
@@ -262,8 +266,11 @@ export class CloudPromptChannel {
           entries: record.entries.map(value => {
             // The turn this Stop ended (its ending keeps the Stop's id once confirmed), when the Stop itself applied and
             // the turn was sent in the epoch it stopped through. A turn of an earlier epoch was cancelled by the stop that
-            // moved past it (the silent-worker or idle stop, say), whatever this one then did.
-            const own = reply.applied === true && value.presentation?.operationId === stop.id && value.receipt?.epoch === stop.throughEpoch;
+            // moved past it (the silent-worker or idle stop, say), whatever this one then did. A turn sent before the
+            // workspace was running may have been cancelled by a failed start, which moves no epoch and which the reply
+            // cannot tell apart, so it keeps its cause read too.
+            const own = reply.applied === true && value.presentation?.operationId === stop.id && value.receipt?.epoch === stop.throughEpoch &&
+              value.receipt?.workspaceState === "running" && !ended.has(value.payload.userMessageId);
             const cancels = !!value.receipt && BigInt(value.receipt.epoch) < BigInt(reply.epoch) && !promptTerminal(value.state);
             if (!own && !cancels) return value;
             return { ...value, ...(own ? { stopApplied: true as const } : {}), ...(cancels ? { cancelRequested: true,
