@@ -184,11 +184,13 @@ const folderNamed = (project: Project) => project.name === project.repoRoot.repl
 
 /** What a repository group is called: the default local folder's name, unless
  * that is only its clone folder's name and the repository is also in the cloud,
- * where the repository's own name wins. Another Local clone keeps its own name. */
+ * where the repository's own name wins. Another Local clone keeps its own name.
+ * A cloud repository joined to no Local clone may take its project's name. */
 export function projectDisplayName(project: Project, projectGroupOf?: ((projectId: string) => readonly Project[] | undefined) | null): string {
   const group = projectGroupOf?.(project.id);
   const head = group?.[0];
-  if (!group || !head || (project.id !== head.id && !isCloudWorkspace(project.repoRoot))) return project.name;
+  if (!group || !head || group.every(member => isCloudWorkspace(member.repoRoot))) return project.cloudProjectName ?? project.name;
+  if (project.id !== head.id && !isCloudWorkspace(project.repoRoot)) return project.name;
   const cloud = group.find(member => isCloudWorkspace(member.repoRoot));
   return cloud && cloud !== head && folderNamed(head) ? cloud.name : head.name;
 }

@@ -8,6 +8,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Tooltip,
 } from "../../shared/ui/primitives";
 
 /** What deleting a main component frame leaves without a definition, as the
@@ -43,7 +44,12 @@ export function DesignFrameDeleteDialog({
         if (!open) onCancel();
       }}
     >
-      <DialogContent size="sm">
+      <DialogContent
+        size="sm"
+        onSubmitShortcut={() => {
+          if (usage) onDelete();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Delete component {current?.title}?</DialogTitle>
           <DialogDescription>
@@ -56,14 +62,17 @@ export function DesignFrameDeleteDialog({
           <Button variant="ghost" onClick={onCancel}>
             Cancel
           </Button>
-          <Button
-            variant="destructive"
-            onClick={() => {
-              if (usage) onDelete();
-            }}
-          >
-            Delete
-          </Button>
+          <Tooltip label="Delete" shortcut="⌘↩">
+            <Button
+              variant="destructive"
+              onClick={() => {
+                if (usage) onDelete();
+              }}
+              aria-keyshortcuts="Meta+Enter Control+Enter"
+            >
+              Delete
+            </Button>
+          </Tooltip>
         </DialogFooter>
       </DialogContent>
     </Dialog>

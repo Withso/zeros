@@ -130,6 +130,11 @@ const gitSchema = z
           "workspace name with a single `/`, so `acme` gives `acme/Cream`. A " +
           "leading or trailing slash is optional and ignored.",
       ),
+    name_branch_from_first_message: z
+      .boolean()
+      .describe(
+        "Rename a new workspace's numbered branch after the task in its first message, before the first push. Never renames a pushed branch or one with a pull request. Off by default.",
+      ),
     delete_branch_on_archive: z
       .boolean()
       .describe("Delete the branch when archiving."),

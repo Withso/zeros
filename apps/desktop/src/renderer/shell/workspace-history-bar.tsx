@@ -10,6 +10,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Tooltip,
 } from "../shared/ui/primitives";
 import { toast } from "../shared/ui/primitives/elements";
 import { ComposerReplacementBar } from "./composer-replacement-bar";
@@ -195,7 +196,7 @@ export function WorkspaceHistoryBar({
       )}
     />
       <Dialog open={canDelete && confirming} onOpenChange={open => !open && !deleting && setConfirming(false)}>
-        <DialogContent size="sm">
+        <DialogContent size="sm" onSubmitShortcut={() => void confirmDelete()} submitDisabled={deleting}>
           <DialogHeader>
             <DialogTitle>Delete workspace?</DialogTitle>
           </DialogHeader>
@@ -206,7 +207,9 @@ export function WorkspaceHistoryBar({
           </DialogBody>
           <DialogFooter>
             <Button autoFocus variant="ghost" disabled={deleting} onClick={() => setConfirming(false)}>Cancel</Button>
-            <Button variant="destructive" loading={deleting} onClick={() => void confirmDelete()}>Delete workspace</Button>
+            <Tooltip label="Delete workspace" shortcut="⌘↩">
+              <Button variant="destructive" loading={deleting} onClick={() => void confirmDelete()} aria-keyshortcuts="Meta+Enter Control+Enter">Delete workspace</Button>
+            </Tooltip>
           </DialogFooter>
         </DialogContent>
       </Dialog>

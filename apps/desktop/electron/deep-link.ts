@@ -4,8 +4,11 @@
 
 import { app, shell } from "electron";
 import {
+  CREATE_LINK_ACTION,
+  formatCreateLink,
   formatLocalLink,
   formatParsedLocalLink,
+  parseCreateLink,
   parseLocalLink,
 } from "@zeros/protocol/local-orchestration";
 import {
@@ -104,6 +107,16 @@ export async function handleUrl(rawUrl: string): Promise<void> {
       return;
     }
     emitLocalNavigation(formatLocalLink(link.scheme, link.kind, link.id));
+    return;
+  }
+  if (action === CREATE_LINK_ACTION) {
+    // Pre-fills Create only; the renderer never creates from a link.
+    const link = parseCreateLink(rawUrl);
+    if (!link || link.scheme !== scheme()) {
+      console.warn("[Zeros] deep-link: invalid Create link");
+      return;
+    }
+    emitLocalNavigation(formatCreateLink(link.scheme, link));
     return;
   }
   if (IS_LOCAL_DEVELOPMENT) return;

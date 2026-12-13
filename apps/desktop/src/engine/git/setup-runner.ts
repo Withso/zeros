@@ -544,6 +544,7 @@ export class SetupManager {
           cols: 120,
           rows: 30,
           scrubEnv: false, // env is supplied verbatim (already scrubbed)
+          repositoryScript: true,
           wrapSpawn: (request) => {
             const launch = boundary.wrapSpawn(request);
             if (launch.stdio !== "inherit") {

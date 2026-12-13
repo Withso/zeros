@@ -38,6 +38,7 @@ import {
   bridgeMessageWindow,
   bridgeMessageWindowSnapshot,
   bridgeMessageWindowOlder,
+  bridgeMessagePrompts,
   bridgeMessageClear,
   bridgeMessageTruncateFrom,
   bridgeDbHead,
@@ -49,9 +50,10 @@ import {
   type ChatMessageDelta,
   type ChatSnapshotWire,
   type MessageWindowSnapshot,
+  type ChatPromptIndexEntry,
 } from "../../platform/bridge/workspace-bridge";
 
-export type { MessageSearchHit, DbPullResult, ChatMessageDelta };
+export type { MessageSearchHit, DbPullResult, ChatMessageDelta, ChatPromptIndexEntry };
 export { cachedWindowOlderMessages } from "./cloud-cached-transcript-page";
 
 function requireBridge(action: string) {
@@ -215,6 +217,12 @@ export async function windowOlderMessages(
   return rows
     .map(row => fromPersistedMessage(row, source))
     .filter((m): m is AgentMessage => m !== null);
+}
+
+/** Every prompt of a chat, oldest-first: Local engine history, or the cloud
+ *  control plane's mirror (never the worker). */
+export function listChatPrompts(chatId: string): Promise<ChatPromptIndexEntry[]> {
+  return bridgeMessagePrompts(requireBridge("list the chat's prompts"), chatId);
 }
 
 /** The engine clamps messages.window / messages.windowOlder at 1000 rows for

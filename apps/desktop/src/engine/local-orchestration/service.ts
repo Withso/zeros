@@ -19,9 +19,10 @@ import { randomBytes, randomUUID } from "node:crypto";
 import * as path from "node:path";
 import { AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
 import type { QuestionAnswer } from "@zeros/protocol/agent-events";
-import type { LocalMessageChatRef, LocalMessageNote } from "@zeros/protocol/agent-messages";
+import { searchableMessageText, type LocalMessageChatRef, type LocalMessageNote } from "@zeros/protocol/agent-messages";
 import type { CardAnsweredBy } from "@zeros/protocol/messages";
 import { agentControlUnavailableReason } from "@zeros/protocol/agent-control-rollout";
+import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
 import {
   LOCAL_ERROR_CODES,
   LOCAL_MUTATING_COMMANDS,
@@ -43,6 +44,7 @@ import {
   parseLocalLink,
   type LocalArgs,
   type LocalCard,
+  type LocalChatSearchResult,
   type LocalChatState,
   type LocalChatSummary,
   type LocalCommand,
@@ -88,6 +90,7 @@ import {
   upsertLocalFollow,
   type LocalNotificationRow,
 } from "../db/local-orchestration";
+import { searchMessages } from "../db/messages";
 import { listTurnsForChat } from "../db/turns";
 import { assertAnswerAllowed, cardKind, parseCardId, projectCard } from "./cards";
 import { FOLDER_WORKSPACE_PREFIX, isWithinPath, LocalOwnerIndex, requireLocalOwner } from "./owners";
@@ -111,6 +114,39 @@ const UNNAMED_CHAT_TITLES = new Set(["Untitled", "New chat"]);
 const PROVISIONING_STATES = new Set(["accepted", "provisioning", "ready", "dispatching"]);
 const CURSOR_TOOL_WAIT_MAX_MS = 50_000;
 const WAIT_RECHECK_MS = 1_000;
+/** Ranked message hits read per search before grouping them by chat. */
+const SEARCH_SCAN_HITS = 500;
+const SEARCH_DEFAULT_CHATS = 20;
+const SNIPPET_CHARS = 240;
+const SNIPPET_LEAD = 80;
+
+function messageRole(payload: string): string | null {
+  try {
+    const value = JSON.parse(payload) as { role?: unknown; kind?: unknown };
+    return typeof value.role === "string" ? value.role : typeof value.kind === "string" ? value.kind : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A short window of `text` around the first query term it contains. */
+export function searchSnippet(text: string, query: string): string {
+  const chars = Array.from(text.replace(/\s+/g, " ").trim());
+  const lower = chars.map((c) => c.toLowerCase());
+  let at = -1;
+  for (const term of query.trim().split(/\s+/)) {
+    const needle = Array.from(term.toLowerCase());
+    for (let i = 0; i + needle.length <= lower.length && (at < 0 || i < at); i++) {
+      if (needle.every((c, j) => lower[i + j] === c)) {
+        at = i;
+        break;
+      }
+    }
+  }
+  const start = Math.max(0, at - SNIPPET_LEAD);
+  const end = Math.min(chars.length, start + SNIPPET_CHARS);
+  return (start > 0 ? "…" : "") + chars.slice(start, end).join("") + (end < chars.length ? "…" : "");
+}
 
 /** Same shape as the renderer's local chat ids (state/chat-id.ts). */
 export function newLocalChatId(now = Date.now()): string {
@@ -212,8 +248,16 @@ export class LocalOrchestrationService {
         return this.withReceipt(ctx, command, args, requestId, (rid) =>
           this.workspaceCreate(ctx, args as LocalArgs<"workspace.create">, rid),
         );
+      case "workspace.rename":
+        return await this.workspaceRename(ctx, args as LocalArgs<"workspace.rename">);
+      case "workspace.set-status":
+        return await this.workspaceSetStatus(ctx, args as LocalArgs<"workspace.set-status">);
+      case "workspace.archive":
+        return await this.workspaceArchive(ctx, args as LocalArgs<"workspace.archive">);
       case "chat.list":
         return this.chatList(ctx, args as LocalArgs<"chat.list">);
+      case "chat.search":
+        return this.chatSearch(ctx, args as LocalArgs<"chat.search">);
       case "chat.create":
         return this.withReceipt(ctx, command, args, requestId, (rid) =>
           this.chatCreate(ctx, args as LocalArgs<"chat.create">, rid),
@@ -247,7 +291,7 @@ export class LocalOrchestrationService {
     if (ctx.callerLevel === "plan") {
       throw new LocalOrchestrationError(
         "MODE_FORBIDS",
-        "Agents in Plan (read-only) mode can read chats and answer questions, but not start or message agents.",
+        "Agents in Plan (read-only) mode can read chats and answer questions, but not start or message agents or change workspaces.",
       );
     }
     this.assertActiveTurn(ctx);
@@ -457,6 +501,7 @@ export class LocalOrchestrationService {
       branch: owner.branch,
       kind: owner.kind === "worktree" ? "worktree" : owner.path === owner.repoRoot && owner.projectId ? "main" : "folder",
       state,
+      status: owner.kind === "worktree" ? (owner.status as LocalWorkspaceSummary["status"]) : null,
       visibleAs,
     };
   }
@@ -576,9 +621,11 @@ export class LocalOrchestrationService {
     return { workspace: this.summarizeWorkspace(owner, visibleAs) };
   }
 
-  private chatList(ctx: CallContext, args: LocalArgs<"chat.list">) {
-    const filter = args.workspace ? this.visibleWorkspace(ctx, args.workspace).owner.id : null;
-    const out: LocalChatSummary[] = [];
+  /** The chats `chat list` shows: visible, not terminals, and closed tabs
+   * only within the caller's family. */
+  private listedChats(ctx: CallContext, workspaceRef: string | undefined) {
+    const filter = workspaceRef ? this.visibleWorkspace(ctx, workspaceRef).owner.id : null;
+    const out: Array<{ chat: ChatRow; owner: LocalWorkspaceOwner | null; visibleAs: LocalChatSummary["visibleAs"] }> = [];
     for (const chat of this.ports.listChats()) {
       if (chat.archived && !ctx.visibility.family.has(chat.id)) continue;
       if (chat.kind === "terminal") continue;
@@ -586,8 +633,15 @@ export class LocalOrchestrationService {
       if (owner === "foreign") continue;
       if (filter && (!owner || owner.id !== filter)) continue;
       const visibleAs = chatVisibleAs(ctx.visibility, chat.id, owner);
-      if (visibleAs) out.push(this.summarizeChat(ctx, chat, visibleAs));
+      if (visibleAs) out.push({ chat, owner, visibleAs });
     }
+    return out;
+  }
+
+  private chatList(ctx: CallContext, args: LocalArgs<"chat.list">) {
+    const out: LocalChatSummary[] = this.listedChats(ctx, args.workspace).map(({ chat, visibleAs }) =>
+      this.summarizeChat(ctx, chat, visibleAs),
+    );
     out.sort((a, b) => (a.chatId === ctx.scope.chatId ? -1 : b.chatId === ctx.scope.chatId ? 1 : 0));
     if (!args.tree) return { chats: out };
     const children = new Map<string, string[]>();
@@ -596,6 +650,35 @@ export class LocalOrchestrationService {
       children.set(chat.createdBy, [...(children.get(chat.createdBy) ?? []), chat.chatId]);
     }
     return { chats: out, tree: { root: ctx.visibility.rootChatId, children: Object.fromEntries(children) } };
+  }
+
+  /** Full-text search over the transcripts of the chats `chat list` shows;
+   * one row per chat, at its best-ranked message. */
+  private chatSearch(ctx: CallContext, args: LocalArgs<"chat.search">): { query: string; results: LocalChatSearchResult[] } {
+    const listed = new Map(this.listedChats(ctx, args.workspace).map((entry) => [entry.chat.id, entry]));
+    const limit = args.limit ?? SEARCH_DEFAULT_CHATS;
+    const results: LocalChatSearchResult[] = [];
+    for (const hit of searchMessages(args.query, SEARCH_SCAN_HITS, { chatIds: [...listed.keys()] })) {
+      const entry = listed.get(hit.chatId);
+      if (!entry || results.some((r) => r.chatId === hit.chatId)) continue;
+      const { chat, owner, visibleAs } = entry;
+      const workspaceId = owner?.id ?? null;
+      results.push({
+        chatId: chat.id,
+        link: this.chatLink(chat.id, owner),
+        title: chat.title || "Untitled",
+        workspaceId,
+        workspaceLink: workspaceId ? this.workspaceLink(workspaceId, owner) : null,
+        visibleAs,
+        messageId: hit.msgId,
+        role: messageRole(hit.payload),
+        createdAt: hit.createdAt,
+        snippet: searchSnippet(searchableMessageText(hit.payload), args.query),
+        untrusted: chat.id !== ctx.scope.chatId,
+      });
+      if (results.length >= limit) break;
+    }
+    return { query: args.query, results };
   }
 
   private chatStatus(ctx: CallContext, args: LocalArgs<"chat.status">) {
@@ -798,6 +881,60 @@ export class LocalOrchestrationService {
   }
 
   // ── Mutations ──────────────────────────────────────────
+
+  /** A visible, live managed worktree the sidebar could rename, set a status
+   * on or archive. Repository folders have no workspace row. */
+  private managedWorkspace(ctx: CallContext, ref: string) {
+    const target = this.visibleWorkspace(ctx, ref);
+    if (target.owner.kind !== "worktree") {
+      throw new LocalOrchestrationError("USAGE", `"${target.owner.name}" is a repository folder, not a worktree workspace.`);
+    }
+    if (target.owner.archived) throw new LocalOrchestrationError("STALE", `Workspace "${target.owner.name}" is archived.`);
+    return target;
+  }
+
+  private refreshedWorkspace(owner: LocalWorkspaceOwner, visibleAs: LocalWorkspaceSummary["visibleAs"]) {
+    const fresh = new LocalOwnerIndex(this.ports).ownerById(owner.id);
+    return { workspace: this.summarizeWorkspace(fresh && fresh !== "foreign" ? fresh : owner, visibleAs) };
+  }
+
+  private async workspaceRename(ctx: CallContext, args: LocalArgs<"workspace.rename">) {
+    const { owner, visibleAs } = this.managedWorkspace(ctx, args.workspace);
+    const parsed = parseWorkspaceDisplayName(args.name);
+    if ("error" in parsed) throw new LocalOrchestrationError("USAGE", parsed.error);
+    await this.ports.renameWorkspace(owner.id, parsed.title);
+    return this.refreshedWorkspace(owner, visibleAs);
+  }
+
+  private async workspaceSetStatus(ctx: CallContext, args: LocalArgs<"workspace.set-status">) {
+    const { owner, visibleAs } = this.managedWorkspace(ctx, args.workspace);
+    await this.ports.setWorkspaceStatus(owner.id, args.status);
+    return this.refreshedWorkspace(owner, visibleAs);
+  }
+
+  /** Archive stops every process in the worktree, so it never targets the
+   * caller's own workspace or one whose chats are still working. */
+  private async workspaceArchive(ctx: CallContext, args: LocalArgs<"workspace.archive">) {
+    const { owner, visibleAs } = this.managedWorkspace(ctx, args.workspace);
+    if (owner.id === ctx.owner.id) {
+      throw new LocalOrchestrationError("USAGE", "You cannot archive your own workspace. Ask the user to archive it.");
+    }
+    const working = this.ports.listChats().filter((chat) => {
+      if (chat.archived || chat.kind === "terminal") return false;
+      const chatOwner = ctx.index.ownerOfFolder(chat.folder);
+      if (!chatOwner || chatOwner === "foreign" || chatOwner.id !== owner.id) return false;
+      const live = this.ports.liveChat(chat.id).activeTurn;
+      return !!live && !live.cancelled;
+    });
+    if (working.length > 0) {
+      throw new LocalOrchestrationError("BUSY", `Workspace "${owner.name}" has chats still working. Wait for them or cancel them, then archive.`, {
+        retryable: true,
+        details: { chats: working.map((chat) => this.chatLink(chat.id, owner)) },
+      });
+    }
+    await this.ports.archiveWorkspace(owner.id);
+    return this.refreshedWorkspace(owner, visibleAs);
+  }
 
   private resolveRepoRoot(ctx: CallContext, repo: string): string {
     if (repo === "current") return ctx.owner.repoRoot;

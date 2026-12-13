@@ -192,6 +192,24 @@ export function readCloudWorkspaceByNumber(address: WorkspaceAddress): Promise<C
   return getCloudWorkspaceDocumentByNumber(address);
 }
 
+const repositoryGroupKey = (doc: CloudWorkspaceDocument) =>
+  `${doc.organizationId}:${doc.repository.forge}:${`${doc.repository.owner}/${doc.repository.name}`.toLowerCase()}`;
+
+/** One-repository groups, by key, whose workspaces all come from one project
+ * named other than the repository: that project's name. */
+function cloudRepositoryProjectNames(
+  single: readonly CloudWorkspaceDocument[],
+): Map<string, string> {
+  const named = new Map<string, { id: string; name: string } | null>();
+  for (const doc of single) {
+    const key = repositoryGroupKey(doc);
+    const project = doc.project && doc.project.name.trim().toLowerCase() !== doc.repository.name.trim().toLowerCase() ? doc.project : null;
+    const seen = named.get(key);
+    named.set(key, project && (seen === undefined || (seen?.id === project.id && seen.name === project.name)) ? project : null);
+  }
+  return new Map([...named].flatMap(([key, project]) => project ? [[key, project.name] as const] : []));
+}
+
 function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = {}): void {
   publishCloudGithubPrCapabilities(documents.filter(canReadCloudWorkspace));
   const knownKeys = new Set(
@@ -211,26 +229,30 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
   const nextOwners = new Map<string, Project>();
   const layouts = new Map<string, CloudRepositoryLayout>();
   const prior = new Map(rows.map((row) => [row.id, row]));
-  const nextRows = documents
-    .filter(canReadCloudWorkspace)
+  const readable = documents.filter(canReadCloudWorkspace);
+  const severalOf = new Map(readable.map(doc => [doc, cloudWorkspaceRepositories(doc, documentKey(doc))]));
+  const projectNames = cloudRepositoryProjectNames(readable.filter(doc => !severalOf.get(doc)));
+  const nextRows = readable
     .map((doc) => {
       const key = cloudWorkspaceKey({
         organizationId: doc.organizationId,
         workspaceId: doc.id,
       });
       const slug = `${doc.repository.owner}/${doc.repository.name}`;
-      const several = cloudWorkspaceRepositories(doc, key);
+      const several = severalOf.get(doc);
       if (several) layouts.set(key, { repositories: several.map(entry => ({ repository: entry.repository, folder: entry.folder })) });
       // A workspace of several repositories is grouped under its project, which
       // joins no Mac folder (Local workspaces hold one repository); one of one
       // repository stays under its repository, as before projects.
       const projectKey = several
         ? `${doc.organizationId}:project:${doc.project?.id ?? doc.root!.split("/").pop()!}`
-        : `${doc.organizationId}:${doc.repository.forge}:${slug.toLowerCase()}`;
+        : repositoryGroupKey(doc);
       const id = several ? `cloud-project:${projectKey}` : `cloud-repository:${projectKey}`;
       const name = several ? doc.project?.name ?? doc.root!.split("/").pop()! : doc.repository.name;
+      const cloudProjectName = several ? undefined : projectNames.get(projectKey);
       const known = projects.find(p => p.id === id && knownKeys.has(p.repoRoot));
-      const project = nextProjects.get(projectKey) ?? (known && (!several || known.name === name) ? known : undefined) ?? {
+      const project = nextProjects.get(projectKey) ??
+        (known && (!several || known.name === name) && known.cloudProjectName === cloudProjectName ? known : undefined) ?? {
           id,
           name,
           repoRoot: known?.repoRoot ?? key,
@@ -238,6 +260,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
           originUrl: several ? null : `https://${doc.repository.forge}/${slug}.git`,
           isGitRepository: true,
           addedAt: known?.addedAt ?? Date.parse(doc.createdAt),
+          ...(cloudProjectName ? { cloudProjectName } : {}),
         };
       nextProjects.set(projectKey, project);
       nextFilterOwners.set(project.id, sidebarRepositoryFilterOwner(doc.createdBy, doc.organizationId));

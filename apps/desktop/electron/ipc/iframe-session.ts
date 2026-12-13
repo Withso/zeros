@@ -23,6 +23,7 @@ import {
   resolveLocalDevServerScope,
   zerosListenerExclusions,
 } from "../browser/local-dev-servers";
+import { frameSitePermissions } from "../browser/frame-permissions";
 import { IS_DEV } from "../runtime-mode";
 import { currentPort, getEnginePid } from "../sidecar";
 import { engineBasePort } from "../../src/engine/runtime";
@@ -45,7 +46,9 @@ const listLocalDevServers = createLocalDevServerLister(
   ),
 );
 
+// Camera and microphone answers belong to the same sites the person clears.
 async function handleClearCache(): Promise<{ ok: true }> {
+  frameSitePermissions.clear();
   if (mainWindowRef && !mainWindowRef.isDestroyed()) {
     await mainWindowRef.webContents.session.clearCache();
   }
@@ -53,6 +56,7 @@ async function handleClearCache(): Promise<{ ok: true }> {
 }
 
 async function handleClearCookies(): Promise<{ ok: true }> {
+  frameSitePermissions.clear();
   if (mainWindowRef && !mainWindowRef.isDestroyed()) {
     await mainWindowRef.webContents.session.clearStorageData({
       storages: ["cookies"],

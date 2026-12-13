@@ -52,9 +52,11 @@ import {
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { RepositoryIcon } from "../../features/repositories/repository-icon";
+import { toast } from "../../shared/ui/primitives/elements";
 import {
   branchBase,
   defaultDispatcherBase,
+  linkedBranchBase,
   searchBranches,
   searchPullRequests,
   type DispatcherBase,
@@ -138,6 +140,9 @@ interface CreateFromSourceProps {
    *  Each new id opens it once; the caller clears it via onOpenRequestHandled. */
   openRequestId?: number | null;
   onOpenRequestHandled?: () => void;
+  /** A Create link's branch to choose once this project's branches are read. */
+  branchRequest?: { id: number; branch: string } | null;
+  onBranchRequestHandled?: (id: number) => void;
 }
 
 export function CreateFromSource({
@@ -148,6 +153,8 @@ export function CreateFromSource({
   disabled = false,
   openRequestId = null,
   onOpenRequestHandled,
+  branchRequest = null,
+  onBranchRequestHandled,
 }: CreateFromSourceProps) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<Tab | null>(null);
@@ -276,6 +283,25 @@ export function CreateFromSource({
     setOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequestId]);
+
+  // The default needs the catalog, so a linked default branch still means
+  // "start fresh" rather than continuing it.
+  const fetched = remoteRead.data !== undefined || !!remoteRead.error;
+  const localKnown = branchesRead.data !== undefined || !!branchesRead.error;
+  const catalogKnown = catalog !== undefined || !!catalogRead.error;
+  useEffect(() => {
+    if (!branchRequest || !active || !catalogKnown) return;
+    const base = linkedBranchBase(branchRequest.branch, {
+      catalogs: [catalogRead.data, remoteRead.data],
+      fetched,
+      localBranches: branchesRead.data,
+      localKnown,
+    });
+    if (base === "wait") return;
+    onBranchRequestHandled?.(branchRequest.id);
+    if (base) onChange(base.kind === "branch" && base.branch === defaultBase?.branch ? null : base);
+    else toast.info(`Couldn't find the branch ${branchRequest.branch}. Create starts from the default branch.`);
+  }, [active, branchRequest, branchesRead.data, catalogKnown, catalogRead.data, defaultBase, fetched, localKnown, onBranchRequestHandled, onChange, remoteRead.data]);
 
   const pick = (base: DispatcherBase) => {
     // Selecting the default restores the engine's fresh-default behavior.

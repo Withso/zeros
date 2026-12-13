@@ -8,6 +8,7 @@ public actor GRDBChatCache: ChatCache {
     private let afterWritingRows: @Sendable (Int) throws -> Void
     private var databases: [ChatCacheKey.Account: any DatabaseWriter] = [:]
     private var purgedAccounts = Set<ChatCacheKey.Account>()
+    private var purgedWorkspaces = Set<Fence>()
 
     public init() {
         self.init(directory: URL.applicationSupportDirectory.appending(path: "ChatCache", directoryHint: .isDirectory))
@@ -28,7 +29,7 @@ public actor GRDBChatCache: ChatCache {
     }
 
     public func read(_ key: ChatCacheKey) throws -> ChatCacheRead {
-        let writer = try database(for: key.workspace.account)
+        let writer = try open(key.workspace)
         if let hit = try writer.read({ db in try ChatRecord.lookup(key).fetchOne(db)?.read(key, db) }) {
             return hit
         }
@@ -44,7 +45,8 @@ public actor GRDBChatCache: ChatCache {
 
     public func commit(_ next: TranscriptSnapshot, replacing base: ChatCacheRead) throws -> ChatCacheCommit {
         let account = base.key.workspace.account
-        guard !purgedAccounts.contains(account), let writer = databases[account] else { return .invalidated }
+        guard !purgedAccounts.contains(account), !purgedWorkspaces.contains(Fence(base.key.workspace)),
+              let writer = databases[account] else { return .invalidated }
         return try writer.write { [afterWritingRows] db in
             guard var chat = try ChatRecord.lookup(base.key).fetchOne(db),
                   chat.generation == base.generation else { return .invalidated }
@@ -71,19 +73,60 @@ public actor GRDBChatCache: ChatCache {
         }
     }
 
+    /// Access to the workspace ended. Its chats and queued messages go, and until `activate` confirms access again no
+    /// late read, commit or queue save can put any of them back. Ids match in any letter case: the account stream
+    /// names workspaces in lowercase while reads keep the server's spelling.
     public func purge(_ scope: ChatCacheKey.Workspace) throws {
         let writer = try database(for: scope.account)
+        purgedWorkspaces.insert(Fence(scope))
         _ = try writer.write { db in
-            try ChatRecord.filter(Column("organizationID") == scope.organizationID && Column("workspaceID") == scope.workspaceID)
-                .deleteAll(db)
-            try SendQueueRecord.filter(Column("organizationID") == scope.organizationID && Column("workspaceID") == scope.workspaceID)
-                .deleteAll(db)
+            try ChatRecord.filter(Self.matching(scope)).deleteAll(db)
+            try SendQueueRecord.filter(Self.matching(scope)).deleteAll(db)
+        }
+    }
+
+    /// Access to the workspace was confirmed again after a purge: it starts empty.
+    public func activate(_ scope: ChatCacheKey.Workspace) throws {
+        purgedWorkspaces.remove(Fence(scope))
+    }
+
+    /// Erases every organization the account no longer belongs to, by the server's complete membership list.
+    public func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) throws {
+        let writer = try database(for: account)
+        let kept = organizationIDs.map { $0.lowercased() }
+        _ = try writer.write { db in
+            try ChatRecord.filter(!kept.contains(Column("organizationID").collating(.nocase))).deleteAll(db)
+            try SendQueueRecord.filter(!kept.contains(Column("organizationID").collating(.nocase))).deleteAll(db)
         }
     }
 
     public func purge(_ scope: ChatCacheKey.Account) throws {
         purgedAccounts.insert(scope)
+        purgedWorkspaces = purgedWorkspaces.filter { $0.account != scope }
         try removeDatabase(for: scope)
+    }
+
+    private struct Fence: Hashable {
+        let account: ChatCacheKey.Account
+        let organizationID: String
+        let workspaceID: String
+
+        init(_ scope: ChatCacheKey.Workspace) {
+            account = scope.account
+            organizationID = scope.organizationID.lowercased()
+            workspaceID = scope.workspaceID.lowercased()
+        }
+    }
+
+    private static func matching(_ scope: ChatCacheKey.Workspace) -> SQLExpression {
+        Column("organizationID").collating(.nocase) == scope.organizationID
+            && Column("workspaceID").collating(.nocase) == scope.workspaceID
+    }
+
+    private func open(_ scope: ChatCacheKey.Workspace) throws -> any DatabaseWriter {
+        let writer = try database(for: scope.account)
+        guard !purgedWorkspaces.contains(Fence(scope)) else { throw ChatCacheError.workspacePurged }
+        return writer
     }
 
     public func activate(_ account: ChatCacheKey.Account) throws {
@@ -204,13 +247,13 @@ private struct MessageRecord: Codable, Sendable, FetchableRecord, PersistableRec
 /// no other account can ever post them. Unlike transcript rows they are not a cache: nothing evicts them.
 extension GRDBChatCache: SendJournal {
     public func sendQueue(_ chat: ChatCacheKey) throws -> ChatSendQueue {
-        let writer = try database(for: chat.workspace.account)
+        let writer = try open(chat.workspace)
         guard let record = try writer.read({ db in try SendQueueRecord.lookup(chat).fetchOne(db) }) else { return ChatSendQueue() }
         return try JSONDecoder().decode(ChatSendQueue.self, from: record.queue)
     }
 
     public func save(_ queue: ChatSendQueue, for chat: ChatCacheKey) throws {
-        let writer = try database(for: chat.workspace.account)
+        let writer = try open(chat.workspace)
         let bytes = try JSONEncoder().encode(queue)
         try writer.write { db in
             if queue.isEmpty {

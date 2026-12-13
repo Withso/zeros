@@ -852,7 +852,7 @@ export function ChangesDiffViewer({
         // A remounted summary row must reuse its resolved diff immediately;
         // rendering a loading placeholder changes the virtual scroll geometry.
         const key = !file.patch
-          ? changesDiffDataKey(queryForFile(file), file, refreshKey)
+          ? changesDiffDataKey(queryForFile(file), file, refreshKey, "patch")
           : undefined;
         const cached = key ? peekChangesDiffData(key) : undefined;
         const value = cached ?? current?.value;
@@ -1251,7 +1251,13 @@ export function ChangesDiffViewer({
         peekChangesDiffData(key) ??
         (await loadChangesDiffData(key, query, file, cwd));
       if (!value.loadedFiles) {
-        publish(file, key, value);
+        // A no-patch card keeps the hunks it drew; the failure is a notice.
+        const drawn = file.patch
+          ? undefined
+          : peekChangesDiffData(changesDiffDataKey(query, file, refreshKey, "patch"));
+        const notice = value.notice ?? value.message;
+        if (file.patch) publish(file, key, value);
+        else if (drawn) publish(file, key, notice ? { ...drawn, notice } : drawn);
         throw new Error(
           value.notice ??
             value.message ??
@@ -1620,7 +1626,10 @@ function ChangesDiffHeader({
     onStep: (direction: 1 | -1) => void;
   } | null;
 }) {
-  const key = changesDiffDataKey(query, file, refreshKey);
+  // A card without a list patch draws its own -U3 patch first; full context
+  // waits for hidden-line expansion or copy.
+  const depth = file.patch ? "full" : "patch";
+  const key = changesDiffDataKey(query, file, refreshKey, depth);
   const [failure, setFailure] = useState<{ key: string; error: string | null }>(
     { key, error: null },
   );
@@ -1673,7 +1682,7 @@ function ChangesDiffHeader({
     try {
       const value =
         cached ??
-        (await loadChangesDiffData(key, args.query, args.file, args.cwd));
+        (await loadChangesDiffData(key, args.query, args.file, args.cwd, depth));
       if (trackConflictRead) args.onConflictReadResolved(args.file.path);
       args.onData(args.file, key, value);
       setError(null);
@@ -1685,7 +1694,17 @@ function ChangesDiffHeader({
     } finally {
       setPendingKey((current) => (current === key ? null : current));
     }
-  }, [key, setError]);
+  }, [key, depth, setError]);
+  const loadCopyText = useCallback(async () => {
+    const value = await load();
+    if (value.copyText !== undefined || depth === "full") return value.copyText;
+    const args = latest.current;
+    const fullKey = changesDiffDataKey(args.query, args.file, refreshKey);
+    const full =
+      peekChangesDiffData(fullKey) ??
+      (await loadChangesDiffData(fullKey, args.query, args.file, args.cwd));
+    return full.copyText;
+  }, [load, depth, refreshKey]);
   useEffect(() => {
     if (!active || collapsed || file.binary || !hydrateOnMount) return;
     let cancelled = false;
@@ -1795,12 +1814,12 @@ function ChangesDiffHeader({
             const immediate = initial(file).copyText;
             void (
               immediate === undefined
-                ? load().then((value) => {
-                    if (value.copyText === undefined)
+                ? loadCopyText().then((copyText) => {
+                    if (copyText === undefined)
                       throw new Error(
                         "File content is unavailable for this change",
                       );
-                    return value.copyText;
+                    return copyText;
                   })
                 : Promise.resolve(immediate)
             )

@@ -9,11 +9,21 @@ const s = vi.hoisted(() => ({
   cloudFeature: true,
   settings: new Map<string, unknown>(),
   organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso", isPersonal: false, workspaceCapabilities: { local: false, cloud: true } } as { id: string; name: string; isPersonal: boolean; workspaceCapabilities?: { local: boolean; cloud: boolean } },
-  projects: [] as Array<{ id: string; name: string; repoRoot: string; repoSlug: string; isGitRepository?: boolean }>,
+  projects: [] as Array<{ id: string; name: string; repoRoot: string; repoSlug: string; isGitRepository?: boolean; originUrl?: string }>,
   cloudReason: null as string | null,
   dispatch: vi.fn(),
   composerKeys: [] as Array<string | null>,
+  cloudRepositories: [{ id: "withso/zeros", owner: "withso", name: "zeros", defaultBranch: "main" }],
+  selectedCloud: null as string | null,
+  selectComputerRepository: vi.fn(),
+  computerSources: [] as unknown[],
+  sourceProps: null as null | { branchRequest: unknown; onBranchRequestHandled: (id: number) => void },
+  toastInfo: vi.fn(),
 }));
+vi.mock("../../../shared/ui/primitives/elements", async (original) => {
+  const actual = await original<typeof import("../../../shared/ui/primitives/elements")>();
+  return { ...actual, toast: Object.assign(Object.create(actual.toast), { info: s.toastInfo }) };
+});
 
 vi.mock("../../../config/release-channel", async (original) => ({
   ...(await original<typeof import("../../../config/release-channel")>()),
@@ -54,10 +64,17 @@ vi.mock("../../../platform/runtime", async (original) => ({
   ...(await original<typeof import("../../../platform/runtime")>()),
   useNativeRuntime: () => ({ ready: false, expectedElectron: false }),
 }));
-vi.mock("../create-from-source", () => ({ CreateFromSource: () => null, warmCreateSourceProject: () => {} }));
+vi.mock("../create-from-source", () => ({
+  CreateFromSource: (props: NonNullable<typeof s.sourceProps>) => {
+    s.sourceProps = props;
+    return null;
+  },
+  warmCreateSourceProject: () => {},
+}));
 vi.mock("../cloud-computer-source", () => ({
   CloudComputerSourcePicker: () => null,
   computerSourceReadKey: () => "source",
+  computerBranchBase: (name: string) => ({ kind: "branch", branch: `refs/heads/${name}`, label: name, source: "github" }),
   warmComputerSources: () => {},
 }));
 vi.mock("../dispatcher-composer", () => ({
@@ -67,9 +84,11 @@ vi.mock("../dispatcher-composer", () => ({
   },
 }));
 vi.mock("../cloud-create", () => ({
-  useCloudCreate: (_a: boolean, _b: unknown, _c: unknown, _d: unknown, placement?: "local" | "cloud") => {
+  useCloudCreate: (_a: boolean, computerSource: unknown, _c: unknown, _d: unknown, placement?: "local" | "cloud") => {
     const computerMode = placement === "cloud";
     const repository = { id: "repo-1", owner: "withso", name: "zeros", defaultBranch: "main" };
+    s.computerSources.push(computerSource);
+    const sourceOwner = computerMode && !s.organization.isPersonal ? "owner" : null;
     return {
       reason: computerMode ? s.cloudReason : null,
       checking: false,
@@ -78,11 +97,15 @@ vi.mock("../cloud-create", () => ({
       baseBranch: null,
       computerMode,
       computerOwner: s.organization.isPersonal ? null : JSON.stringify(["member", s.organization.id]),
-      computerRepository: computerMode && !s.organization.isPersonal ? repository : null,
+      computerRepository: computerMode && !s.organization.isPersonal
+        ? s.cloudRepositories.find(row => row.id === s.selectedCloud) ?? repository : null,
       rememberedRepositoryId: s.organization.isPersonal ? null : "repo-1",
-      computerRepositories: s.organization.isPersonal ? [] : [repository],
-      selectComputerRepository: vi.fn(),
-      sourceOwner: null,
+      computerRepositories: s.organization.isPersonal ? [] : [repository, ...s.cloudRepositories],
+      selectComputerRepository: s.selectComputerRepository,
+      projects: null,
+      project: null,
+      githubLevels: { key: "levels", connections: null, projects: undefined, refresh: () => {} },
+      sourceOwner,
       computerBase: null,
       defaultBranch: "main",
       refreshComputer: vi.fn(),
@@ -103,6 +126,7 @@ import { DispatcherPage } from "../dispatcher-modal";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { createComposerDrafts, createComposerDraftKey, createComposerDraftOwner } from "../../../state/create-composer-drafts";
 import { CONTROL_PLANE_URL } from "../../../features/team/control-plane";
+import { peekCreateLinkRequest, requestCreateLink, resetCreateLinkRequestForTests } from "../create-link-request";
 
 let container: HTMLDivElement;
 let root: Root | null = null;
@@ -147,6 +171,13 @@ beforeEach(() => {
   s.cloudReason = null;
   s.dispatch.mockClear();
   s.composerKeys = [];
+  s.selectedCloud = null;
+  s.selectComputerRepository.mockReset();
+  s.selectComputerRepository.mockImplementation((id: string) => { s.selectedCloud = id; });
+  s.toastInfo.mockClear();
+  s.computerSources = [];
+  s.sourceProps = null;
+  resetCreateLinkRequestForTests();
   for (const key of [localDraft, cloudDraft()]) createComposerDrafts.delete(key);
 });
 afterEach(() => {
@@ -254,5 +285,46 @@ describe("Create placement control", () => {
     expect(container.querySelector("[data-composer]")?.getAttribute("data-composer")).toBe(
       createComposerDraftKey({ owner: "local", placement: "cloud", project: null }),
     );
+  });
+});
+
+describe("Create links", () => {
+  const link = (repository: string, branch: string | null = null) => act(() => requestCreateLink({ repository, branch }));
+
+  it("chooses the linked Local repository and hands its branch to the source picker, creating nothing", () => {
+    s.projects = [
+      { id: "local-other", name: "Other", repoRoot: "/Users/me/other", repoSlug: "other", originUrl: "https://github.com/withso/other.git" },
+      { id: "local-zeros", name: "Zeros", repoRoot: "/Users/me/zeros", repoSlug: "zeros", originUrl: "git@github.com:Withso/Zeros.git" },
+    ];
+    render();
+    link("withso/zeros", "feature/x");
+    expect(s.dispatch).toHaveBeenCalledWith({ type: "OPEN_CREATE_PAGE", projectId: "local-zeros" });
+    expect(peekCreateLinkRequest()).toBeNull();
+    expect(tab("This Mac")?.getAttribute("aria-selected")).toBe("true");
+    expect(s.sourceProps?.branchRequest).toMatchObject({ branch: "feature/x", placement: "local", target: "local-zeros" });
+    act(() => s.sourceProps!.onBranchRequestHandled((s.sourceProps!.branchRequest as { id: number }).id));
+    expect(s.sourceProps?.branchRequest).toBeNull();
+    expect(s.toastInfo).not.toHaveBeenCalled();
+  });
+
+  it("switches to Cloud for a repository only the cloud has, then chooses it and its branch", () => {
+    render();
+    link("withso/zeros", "feature/x");
+    expect(tab("Cloud")?.getAttribute("aria-selected")).toBe("true");
+    expect(s.selectComputerRepository).toHaveBeenCalledExactlyOnceWith("withso/zeros");
+    expect(peekCreateLinkRequest()).toBeNull();
+    expect(s.computerSources.at(-1)).toEqual({
+      owner: "owner",
+      base: { kind: "branch", branch: "refs/heads/feature/x", label: "feature/x", source: "github" },
+    });
+    expect(s.toastInfo).not.toHaveBeenCalled();
+  });
+
+  it("opens Create with a short note for a repository on neither side", () => {
+    render();
+    link("acme/unknown");
+    expect(peekCreateLinkRequest()).toBeNull();
+    expect(s.selectComputerRepository).not.toHaveBeenCalled();
+    expect(s.toastInfo).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("acme/unknown"));
   });
 });

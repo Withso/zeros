@@ -83,6 +83,9 @@ export interface Project {
   /** Last confirmed folder inspection. Absent in older boot caches. */
   isGitRepository?: boolean;
   addedAt: number;
+  /** A cloud repository group whose workspaces all come from one project the
+   * person named: that project's name. Labels only; never groups or joins. */
+  cloudProjectName?: string;
 }
 
 /** Renderer-side path normalization for the localStorage boot cache.

@@ -756,6 +756,31 @@ describe("WorkspaceService", () => {
     expect(local.turnOpening?.msgId).toBe("u1");
   });
 
+  it("answers the prompt index for prompts outside the tail window", async () => {
+    const { upsertChatMessagesBulk } = await import("../../db/messages");
+    const chatId = "indexed";
+    const row = (id: string, role: string) => ({
+      msgId: id,
+      kind: "text",
+      payload: JSON.stringify({ id, kind: "text", role, text: `${role} ${id}`, createdAt: 1 }),
+      createdAt: 1,
+    });
+    upsertChatMessagesBulk(chatId, [
+      row("u1", "user"),
+      ...Array.from({ length: 400 }, (_, i) => row(`a${i}`, "agent")),
+      row("u2", "user"),
+    ]);
+
+    const result = (await svc.handle("messages.prompts", { chatId })) as {
+      prompts: Array<{ msgId: string; text: string }>;
+    };
+    expect(result.prompts.map(({ msgId, text }) => ({ msgId, text }))).toEqual([
+      { msgId: "u1", text: "user u1" },
+      { msgId: "u2", text: "user u2" },
+    ]);
+    await expect(svc.handle("messages.prompts", {})).rejects.toThrow();
+  });
+
   it("registers transcript-window migrations with the owning workspace barrier", async () => {
     const { upsertChat } = await import("../../db/chats");
     upsertChat({
@@ -3773,6 +3798,9 @@ describe("WorkspaceService", () => {
       ),
     ).rejects.toThrow(/restricted/i);
     await expect(
+      svc.handle("messages.prompts", { chatId: "c1" }, { remote: true }),
+    ).rejects.toThrow(/restricted/i);
+    await expect(
       svc.handle(
         "messages.truncateFrom",
         { chatId: "c1", fromMsgId: "m1" },
@@ -4352,6 +4380,82 @@ describe("WorkspaceService", () => {
       await changing.catch(() => undefined);
     }
     await expect(changing).resolves.toMatchObject({ baseBranch: "release" });
+  });
+
+  it("lets index-only Git actions in a linked workspace skip another workspace's history lane", async () => {
+    const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "Zeros Test", GIT_AUTHOR_EMAIL: "test@zeros.local", GIT_COMMITTER_NAME: "Zeros Test", GIT_COMMITTER_EMAIL: "test@zeros.local" };
+    execFileSync("git", ["add", "hello.txt"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir, env: gitEnv });
+    const linkedParent = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-ws-linked-"));
+    const linked = path.join(linkedParent, "linked");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "linked", linked], { cwd: dir });
+    const workspaceId = "ws_linked-index-lane";
+    const now = Date.now();
+    insertWorkspace({
+      id: workspaceId,
+      repoSlug: "linked-index-lane",
+      repoRoot: dir,
+      branch: "linked",
+      baseBranch: "main",
+      path: linked,
+      status: "in-progress",
+      createdAt: now,
+      archivedAt: null,
+      stashRef: null,
+      prNumber: null,
+      prState: null,
+      prUrl: null,
+      agentId: null,
+      lastActiveAt: now,
+      setupState: null,
+    } satisfies Workspace);
+    fs.writeFileSync(path.join(linked, "linked.txt"), "linked\n");
+
+    let release!: () => void;
+    let entered!: () => void;
+    const admitted = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const blocker = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Stands in for a slow push in the primary checkout of the same repository.
+    const held = withWorkspaceGitMutation(dir, async () => {
+      entered();
+      await blocker;
+    });
+    await admitted;
+
+    let committed = false;
+    let committing: Promise<unknown> | undefined;
+    try {
+      const staged = svc.handle("git.stage", { workspaceId, paths: ["linked.txt"] });
+      const state = await Promise.race([
+        staged.then(() => "staged" as const),
+        new Promise<"blocked">((resolve) => setTimeout(() => resolve("blocked"), 2_000)),
+      ]);
+      expect(state).toBe("staged");
+      await expect(
+        svc.handle("git.unstageHunk", {
+          workspaceId,
+          patch: execFileSync("git", ["diff", "--cached", "--", "linked.txt"], { cwd: linked, encoding: "utf8" }),
+        }),
+      ).resolves.toEqual({ ok: true });
+      await svc.handle("git.stage", { workspaceId, paths: ["linked.txt"] });
+
+      committing = svc
+        .handle("git.commit", { workspaceId, message: "linked" })
+        .finally(() => {
+          committed = true;
+        });
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      expect(committed).toBe(false);
+    } finally {
+      release();
+      await held;
+      await committing?.catch(() => undefined);
+      fs.rmSync(linkedParent, { recursive: true, force: true });
+    }
   });
 
   it("reads a file under local-main", async () => {
@@ -5583,6 +5687,7 @@ describe("WorkspaceService", () => {
       "db.pull",
       "messages.window",
       "messages.windowOlder",
+      "messages.prompts",
       "messages.search",
       "file.tree",
       "file.read",

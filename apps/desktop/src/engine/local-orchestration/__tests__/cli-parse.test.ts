@@ -23,6 +23,10 @@ describe("Local CLI argv", () => {
     [["card", "list", "a"], "card.list", { chat: "a" }],
     [["card", "answer", "c", "--deny"], "card.answer", { card: "c", deny: true }],
     [["link", "folder:project-1"], "link", { target: "folder:project-1" }],
+    [["workspace", "rename", "current", "--name", "parser-fix"], "workspace.rename", { workspace: "current", name: "parser-fix" }],
+    [["workspace", "set-status", "ws_1", "--status", "in-review"], "workspace.set-status", { workspace: "ws_1", status: "in-review" }],
+    [["workspace", "archive", "ws_1"], "workspace.archive", { workspace: "ws_1" }],
+    [["chat", "search", "retry", "limit", "--workspace", "ws_1", "--limit", "5"], "chat.search", { query: "retry limit", workspace: "ws_1", limit: 5 }],
   ] as const)("parses %j into a protocol call", (argv, command, args) => {
     const parsed = parseLocalCliArgs(argv);
     expect(parsed).toEqual({ command, args, json: false });
@@ -121,5 +125,15 @@ describe("Local CLI argv", () => {
       expect(error).toBeInstanceOf(LocalOrchestrationError);
       expect((error as LocalOrchestrationError).code).toBe("USAGE");
     }
+  });
+
+  it("requires the new workspace values and a search query", () => {
+    expect(() => parseLocalCliArgs(["workspace", "rename", "ws_1"])).toThrow("workspace rename requires --name NAME.");
+    expect(() => parseLocalCliArgs(["workspace", "set-status", "ws_1"])).toThrow("workspace set-status requires --status STATUS.");
+    expect(() => parseLocalCliArgs(["workspace", "set-status", "ws_1", "--status", "merged"])).toThrow(LocalOrchestrationError);
+    expect(() => parseLocalCliArgs(["chat", "search"])).toThrow("chat search requires <query>.");
+    expect(() => parseLocalCliArgs(["workspace", "archive", "ws_1", "--name", "x"])).toThrow("--name is not valid for workspace archive.");
+    expect(localCliHelp("workspace")).toContain("workspace set-status <workspace> --status STATUS");
+    expect(localCliHelp("chat.search")).toContain("--limit N");
   });
 });

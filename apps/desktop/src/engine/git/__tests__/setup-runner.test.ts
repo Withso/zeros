@@ -26,6 +26,7 @@ function fakePty() {
   const created: string[] = [];
   const killed: string[] = [];
   const wrapped: boolean[] = [];
+  const scripts: boolean[] = [];
   const svc = {
     has: (id: string) => live.has(id),
     kill: (id: string) => {
@@ -35,11 +36,13 @@ function fakePty() {
     create: (opts: {
       sessionId: string;
       resolvedCwd?: string;
+      repositoryScript?: boolean;
       wrapSpawn?: (request: unknown) => unknown;
     }) => {
       live.add(opts.sessionId);
       created.push(opts.sessionId);
       wrapped.push(typeof opts.wrapSpawn === "function");
+      scripts.push(opts.repositoryScript === true);
       return {
         sessionId: opts.sessionId,
         pid: 1,
@@ -49,7 +52,7 @@ function fakePty() {
       };
     },
   };
-  return { svc: svc as unknown as PtyService, created, killed, wrapped };
+  return { svc: svc as unknown as PtyService, created, killed, wrapped, scripts };
 }
 
 function sampleWorkspace(
@@ -208,7 +211,7 @@ describe("SetupManager", () => {
   it("prepares and applies a repo-code-task boundary before spawning setup", async () => {
     const wsId = "ws_bound1-cedar";
     insertWorkspace(sampleWorkspace(wsId));
-    const { svc, wrapped } = fakePty();
+    const { svc, wrapped, scripts } = fakePty();
     const requests: Array<{
       executionId: string;
       cwd: string;
@@ -240,6 +243,8 @@ describe("SetupManager", () => {
     });
     expect(requests[0]!.executionId).toMatch(/^repo-setup-/);
     expect(wrapped).toEqual([true]);
+    // Setup scripts use sh syntax, so a fish or nushell login shell must not run them.
+    expect(scripts).toEqual([true]);
   });
 
   it("publishes a starting setup's resolved authority before boundary admission finishes", async () => {
