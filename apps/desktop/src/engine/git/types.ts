@@ -302,6 +302,10 @@ export interface CreateWorkspaceOptions {
    *  base must already exist locally. Requests that would need any of those
    *  are refused rather than silently downgraded. */
   automation?: "off";
+  /** Host creates only: the accepted remote operation and remote workspace
+   *  this create serves, stored with the row and its create journal in one
+   *  transaction so recovery can prove which operation made the workspace. */
+  hostOperation?: { operationId: string; workspaceId: string };
 }
 
 export interface CreatedWorkspace {

@@ -112,6 +112,11 @@ export interface RunFileOptions {
   env?: Record<string, string | undefined>;
   /** Abort the process and its request when the owning capability is revoked. */
   signal?: AbortSignal;
+  /**
+   * A scratch index this call means to use. Host mode drops an inherited
+   * GIT_INDEX_FILE, so a caller that wants one names it here.
+   */
+  gitIndexFile?: string;
 }
 
 export interface RunFileResult {
@@ -206,7 +211,11 @@ export async function runFile(
     opts = { ...opts, env: withoutLocalDevelopment(childEnv) };
   }
   if (path.basename(command) === "git") {
-    const env = withWorkspaceCeiling(gitProcessOptions(opts.env).env, opts.cwd, args);
+    const env = withWorkspaceCeiling(
+      gitProcessOptions(opts.env, opts.gitIndexFile ? { indexFile: opts.gitIndexFile } : {}).env,
+      opts.cwd,
+      args,
+    );
     if (command === "git") {
       // Resolve once per effective PATH, excluding broker scripts and aliases.
       // Explicit shim paths (shell/credential tests) keep their path.
@@ -2030,6 +2039,9 @@ export async function runGit(
           // are applied afterward so settings/env can never redirect askpass or
           // the credential socket.
           env: { ...baseChildEnv, ...controlledEnv },
+          // Only the caller's own scratch index is passed on: in a host
+          // profile an index inherited from the engine's environment is dropped.
+          ...(opts.env?.GIT_INDEX_FILE ? { gitIndexFile: opts.env.GIT_INDEX_FILE } : {}),
           input: opts.input,
           signal: opts.signal,
         });

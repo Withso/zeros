@@ -158,6 +158,8 @@ import type {
 import type { RepoTaskBoundaryFactory } from "../agents/containment/types";
 
 const PROVISION_PATHS_META_KEY = "create.provision-paths.v1";
+/** Host-internal: which accepted remote operation created this workspace. */
+export const HOST_OPERATION_META_KEY = "host.create-operation.v1";
 const WORKTREE_REMOVE_TIMEOUT_MS = 30_000;
 const LEGACY_ATTACHMENT_ARCHIVE_PATHS = [
   ".context/.gitignore",
@@ -1230,8 +1232,11 @@ async function collectUsedWorkspaceNames(
     /* best effort; worktree add remains authoritative */
   }
   // Directory entries under this repo's workspace container.
+  const container = workspaceContainer(repoRoot, repoSlug);
+  // A host's container is checked before it is read: a linked folder on the
+  // way down must never be enumerated, not only never written.
+  if (hostWorkspacesRoot()) hostContainment(path.join(container, "x"));
   try {
-    const container = workspaceContainer(repoRoot, repoSlug);
     for (const entry of await readdir(container)) {
       used.add(entry.toLowerCase());
     }
@@ -1658,7 +1663,8 @@ async function createWorkspaceInner(
       internal || input.setupScript || input.copyPaths?.length || input.symlinkPaths?.length ||
       input.basePullRequest || input.continueSource || input.preparedBranch ||
       input.optimisticChatId || input.allowAutoSetup || input.runRepoScripts === true ||
-      (input.kind !== undefined && input.kind !== "code") || input.placement === "cloud"
+      (input.kind !== undefined && input.kind !== "code") || input.placement === "cloud" ||
+      (input.hostOperation !== undefined && !input.preparedId)
     ) {
       throw new GitError({
         code: "VALIDATION_FAILED",
@@ -1666,6 +1672,11 @@ async function createWorkspaceInner(
       });
     }
     input = { ...input, runRepoScripts: false, allowAutoSetup: false };
+  } else if (input.hostOperation) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "createWorkspace: a host operation marker is for host creates only",
+    });
   }
   if (!(await isRepo(input.repoRoot))) {
     throw new GitError({
@@ -1931,9 +1942,19 @@ async function createWorkspaceInner(
   insertWorkspaceWithLifecycle(
     workspace,
     createJournal,
-    provisionPaths.length > 0
-      ? { [PROVISION_PATHS_META_KEY]: JSON.stringify(provisionPaths) }
-      : {},
+    {
+      ...(provisionPaths.length > 0
+        ? { [PROVISION_PATHS_META_KEY]: JSON.stringify(provisionPaths) }
+        : {}),
+      ...(automationOff && input.hostOperation
+        ? {
+            [HOST_OPERATION_META_KEY]: JSON.stringify({
+              operationId: input.hostOperation.operationId,
+              workspaceId: input.hostOperation.workspaceId,
+            }),
+          }
+        : {}),
+    },
   );
   // The row now owns the name; the in-memory hold is redundant. Released here
   // rather than in a finally: if this create fails later, rollback deletes the

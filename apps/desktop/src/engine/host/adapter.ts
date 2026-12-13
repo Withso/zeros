@@ -78,16 +78,18 @@ export interface HostEnginePort {
   allocateNativeWorkspaceId(prompt?: string): string;
   /** Creates exactly `nativeWorkspaceId` for one operation, or fails having created nothing it keeps. */
   createWorkspace(input: {
-    operationId: string; nativeWorkspaceId: string; repositoryId: string;
+    operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string;
     baseBranch?: string; prompt?: string; agentId?: string;
   }): Promise<{ nativeWorkspaceId: string }>;
   /**
    * What a reservation's create left behind. `complete` only with evidence the
    * workspace is this reservation's own: the engine's create journal is closed,
-   * the workspace was created after the reservation, from the approved
-   * repository's recorded checkout, inside the host profile. `absent` when no
-   * workspace has the reserved id; `incomplete` while the journal is open;
-   * `unverified` when a workspace has the id but the evidence doesn't match.
+   * the workspace row carries this reservation's operation and remote
+   * workspace marker (written with the row), it came from the approved
+   * repository's recorded checkout, and its checkout exists inside the host
+   * profile with a verified Git identity. `absent` when no workspace has the
+   * reserved id; `incomplete` while the journal is open; `unverified` when a
+   * workspace has the id but the evidence doesn't match or can't be checked.
    */
   workspaceCreation(reservation: HostCreationReservation): Promise<HostCreationState>;
   /** The host administrator's approval is current and still names its recorded checkout. */
@@ -104,7 +106,7 @@ export interface HostEnginePort {
 }
 
 export type HostCreationState = "complete" | "incomplete" | "absent" | "unverified";
-export type HostCreationReservation = { operationId: string; nativeWorkspaceId: string; repositoryId: string; reservedAt: number };
+export type HostCreationReservation = { operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string; reservedAt: number };
 
 /** `foreign`: another workspace's chat. `unbound`: a chat with no workspace. `tombstoned`: a deleted id. */
 export type HostChatClaim =
@@ -254,6 +256,7 @@ const workspaceTarget = (binding: RemoteWorkspaceBinding): RemoteResolvedTarget 
 export class HostAdapter {
   private readonly turns = new Map<string, Turn>();
   private readonly pending = new Map<string, Pending>();
+  private readonly starting = new Map<string, Array<() => void>>();
   /** Creates this run started and has not finished; reconciliation leaves them alone. */
   private readonly creating = new Set<string>();
   private readonly digest: (canonical: string) => string;
@@ -393,6 +396,11 @@ export class HostAdapter {
   onAgentEvent(event: HostAgentEvent): void {
     const turn = this.turns.get(event.turnId);
     if (!turn) return;
+    const publish = (scope: RemoteEventScope, payload: Parameters<NonNullable<HostAdapterDeps["publish"]>>[1]) => {
+      const held = this.starting.get(turn.turnId);
+      if (held) held.push(() => this.deps.publish?.(scope, payload));
+      else this.deps.publish?.(scope, payload);
+    };
     if (event.kind === "done") this.forgetTurn(turn.turnId);
     if (!this.turnBindingCurrent(turn)) return;
     const base = { workspaceId: turn.workspaceId, chatId: turn.chatId, turnId: turn.turnId };
@@ -401,7 +409,7 @@ export class HostAdapter {
     });
     switch (event.kind) {
       case "text":
-        this.deps.publish?.(scope("transcript"), { kind: "text", ...base, text: event.text });
+        publish(scope("transcript"), { kind: "text", ...base, text: event.text });
         return;
       case "permission":
       case "question": {
@@ -412,13 +420,13 @@ export class HostAdapter {
           turnId: turn.turnId, turnOwnerId: turn.ownerId, grantEpoch: turn.grantEpoch, resolverEpoch: 1,
           providerRequestId: event.providerRequestId, chatId: turn.chatId,
         });
-        this.deps.publish?.(scope(event.kind), event.kind === "permission"
+        publish(scope(event.kind), event.kind === "permission"
           ? { kind: "permission", ...base, requestId, resolverEpoch: 1, title: event.title }
           : { kind: "question", ...base, requestId, resolverEpoch: 1, prompt: event.prompt });
         return;
       }
       case "done":
-        this.deps.publish?.(scope("transcript"), { kind: "done", ...base, stopReason: event.stopReason });
+        publish(scope("transcript"), { kind: "done", ...base, stopReason: event.stopReason });
     }
   }
 
@@ -433,7 +441,9 @@ export class HostAdapter {
     const counts = { bound: 0, abandoned: 0, unresolved: 0 };
     for (const reservation of this.deps.bindings.unboundReservations(this.deps.hostId, this.deps.profileId)) {
       if (this.creating.has(reservation.operationId)) continue;
-      const state = await this.deps.port.workspaceCreation(reservation);
+      // One reservation's repository can be unavailable without holding up
+      // the others: anything that can't be proven stays unresolved.
+      const state = await this.deps.port.workspaceCreation(reservation).catch(() => "unverified" as const);
       if (state === "complete") {
         this.deps.bindings.bindReservation(reservation.operationId);
         counts.bound += 1;
@@ -453,9 +463,13 @@ export class HostAdapter {
       const standing = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
       if (!standing.ok) return refuse(standing.reason);
       const collected: Array<{ workspaceId: string; target: RemoteResolvedTarget; view: HostWorkspaceView }> = [];
+      // Verifying a repository runs synchronous Git probes, so a list verifies
+      // each repository once while collecting and once more at delivery, not
+      // once per workspace. Grants and bindings are still read for every row.
+      const collecting = this.approvalOnce();
       for (const binding of this.deps.bindings.list(this.deps.hostId, this.deps.profileId)) {
         const target = workspaceTarget(binding);
-        if (!this.recheck(session, "read", target, binding.workspaceId).ok) continue;
+        if (!this.recheck(session, "read", target, binding.workspaceId, collecting).ok) continue;
         const view = await this.deps.port.getWorkspace(binding.nativeWorkspaceId);
         if (view) collected.push({ workspaceId: binding.workspaceId, target, view });
       }
@@ -464,8 +478,9 @@ export class HostAdapter {
       // remapped while later rows loaded is left out.
       const still = remoteGrantStanding(this.deps.grant(session.controllerId), session, this.now());
       if (!still.ok) return refuse(still.reason);
+      const delivering = this.approvalOnce();
       const workspaces = collected
-        .filter(row => this.recheck(session, "read", row.target, row.workspaceId).ok)
+        .filter(row => this.recheck(session, "read", row.target, row.workspaceId, delivering).ok)
         .map(row => workspaceResult(row.workspaceId, row.view));
       return { ok: true, result: { workspaces } };
     }
@@ -491,7 +506,10 @@ export class HostAdapter {
   }
 
   /** Grant, binding and repository approval as they stand now, for a target resolved earlier. */
-  private recheck(session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null): Allowed {
+  private recheck(
+    session: RemotePrincipal, capability: RemoteCapability, target: RemoteResolvedTarget, workspaceId: string | null,
+    approved: (repositoryId: string) => boolean = id => this.deps.port.repositoryApproved(id),
+  ): Allowed {
     const authorized = authorizeRemote(this.deps.grant(session.controllerId), session, target.repositoryId, capability, this.now());
     if (!authorized.ok) return authorized;
     if (target.kind === "workspace") {
@@ -501,8 +519,21 @@ export class HostAdapter {
         binding.generation !== target.bindingGeneration)
         return { ok: false, reason: "binding-changed" };
     }
-    if (!this.deps.port.repositoryApproved(target.repositoryId)) return { ok: false, reason: "repository-unavailable" };
+    if (!approved(target.repositoryId)) return { ok: false, reason: "repository-unavailable" };
     return { ok: true };
+  }
+
+  /** Repository approval remembered for one synchronous pass over many rows. */
+  private approvalOnce(): (repositoryId: string) => boolean {
+    const seen = new Map<string, boolean>();
+    return repositoryId => {
+      let approved = seen.get(repositoryId);
+      if (approved === undefined) {
+        approved = this.deps.port.repositoryApproved(repositoryId);
+        seen.set(repositoryId, approved);
+      }
+      return approved;
+    };
   }
 
   /** Throws when access changed; used before anything the operation would change. */
@@ -577,16 +608,22 @@ export class HostAdapter {
         turnId, workspaceId, chatId, repositoryId: target.repositoryId, nativeWorkspaceId: native,
         bindingGeneration: target.bindingGeneration, ownerId: session.controllerId, grantEpoch: session.grantEpoch,
       });
+      // Events a provider raises while starting are held until the start
+      // succeeds: a failed start publishes nothing, prompts included.
+      const held: Array<() => void> = [];
+      this.starting.set(turnId, held);
       try {
         await this.deps.port.startTurn({ nativeWorkspaceId: native, chatId, turnId, prompt });
       } catch (error) {
         // A provider that fails after it started may still be running the turn:
         // end it, so the chat is not left with a turn nobody can reach.
-        // The controller never learned this turn's id, so nothing it reports is published.
+        this.starting.delete(turnId);
         this.forgetTurn(turnId);
         await this.endTurnQuietly(turnId, chatId, native);
         throw error;
       }
+      this.starting.delete(turnId);
+      for (const deliver of held) deliver();
       return { turnId };
     }
     const { chatId, turnId } = params as z.infer<(typeof OPERATION_PARAMS)["AGENT_CANCEL"]>;
@@ -618,7 +655,8 @@ export class HostAdapter {
       let created: { nativeWorkspaceId: string } | undefined;
       try {
         created = await this.deps.port.createWorkspace({
-          operationId, nativeWorkspaceId: reservation.nativeWorkspaceId, repositoryId, ...input,
+          operationId, workspaceId: reservation.workspaceId, nativeWorkspaceId: reservation.nativeWorkspaceId,
+          repositoryId, ...input,
         });
       } catch {
         const state = await this.deps.port.workspaceCreation(reservation).catch(() => "unverified" as const);

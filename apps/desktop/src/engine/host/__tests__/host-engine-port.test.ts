@@ -4,7 +4,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const probes = vi.hoisted(() => ({ fetchRemote: 0, detectRemote: [] as Array<{ offline?: boolean } | undefined> }));
+const probes = vi.hoisted(() => ({ fetchRemote: 0, detectRemote: [] as Array<{ offline?: boolean } | undefined>, readdirs: [] as string[] }));
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const readdir = ((target: Parameters<typeof actual.readdir>[0], ...rest: unknown[]) => {
+    probes.readdirs.push(String(target));
+    return (actual.readdir as (...args: unknown[]) => unknown)(target, ...rest);
+  }) as typeof actual.readdir;
+  return { ...actual, default: { ...actual, readdir }, readdir };
+});
 vi.mock("../../git/default-branch", async importOriginal => {
   const actual = await importOriginal<typeof import("../../git/default-branch")>();
   return {
@@ -22,17 +30,17 @@ vi.mock("../../git/default-branch", async importOriginal => {
 
 import { randomUUID } from "node:crypto";
 import { deleteChat, upsertChat as upsertEngineChat, getChat } from "../../db/chats";
-import { getWorkspaceById, getWorkspaceLifecycle } from "../../git/state";
+import { getWorkspaceById, getWorkspaceLifecycle, setWorkspaceMeta } from "../../git/state";
 import { gitProcessOptions } from "../../git/git-process-options";
 import { runFile, runGitProbeSync } from "../../git/git-exec";
 import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-environment";
-import { createWorkspace } from "../../git/worktree";
+import { createWorkspace, HOST_OPERATION_META_KEY } from "../../git/worktree";
 import { opSettingsWrite } from "../../settings/ops";
 import { RealHostEnginePort, HostEnginePortError } from "../engine-port";
 
 /** What the adapter does for a create: reserve a native id, then create exactly it. */
 function createVia(port: RealHostEnginePort, repositoryId: string, extra: { agentId?: string; baseBranch?: string } = {}) {
-  return port.createWorkspace({ operationId: randomUUID(), nativeWorkspaceId: port.allocateNativeWorkspaceId("task"), repositoryId, ...extra });
+  return port.createWorkspace({ operationId: randomUUID(), workspaceId: randomUUID(), nativeWorkspaceId: port.allocateNativeWorkspaceId("task"), repositoryId, ...extra });
 }
 import { HostRepositories, HostRepositoryError } from "../repositories";
 import { hostProfileEnv, hostProfileLayout } from "../profile";
@@ -40,7 +48,7 @@ import { openHostProfile, type OpenHostProfile } from "../start";
 
 const ENV_NAMES = [
   ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
-  "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_DIR",
+  "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_DIR", "GIT_INDEX_FILE",
 ];
 let savedEnv: Record<string, string | undefined>;
 let host: OpenHostProfile | null = null;
@@ -50,6 +58,7 @@ beforeEach(() => {
   savedEnv = Object.fromEntries(ENV_NAMES.map(name => [name, process.env[name]]));
   probes.fetchRemote = 0;
   probes.detectRemote = [];
+  probes.readdirs = [];
 });
 afterEach(() => {
   host?.release();
@@ -151,8 +160,10 @@ describe("host workspace creation with automation off", () => {
     const port = new RealHostEnginePort(w.repositories, event => events.push(event));
 
     const reserved = port.allocateNativeWorkspaceId("task");
-    const reservation = { operationId: randomUUID(), nativeWorkspaceId: reserved, repositoryId: "repo-1", reservedAt: Date.now() };
-    const { nativeWorkspaceId } = await port.createWorkspace({ operationId: reservation.operationId, nativeWorkspaceId: reserved, repositoryId: "repo-1" });
+    const reservation = { operationId: randomUUID(), workspaceId: randomUUID(), nativeWorkspaceId: reserved, repositoryId: "repo-1", reservedAt: Date.now() };
+    const { nativeWorkspaceId } = await port.createWorkspace({
+      operationId: reservation.operationId, workspaceId: reservation.workspaceId, nativeWorkspaceId: reserved, repositoryId: "repo-1",
+    });
     // Exactly the id the host reserved, with its create journal closed.
     expect(nativeWorkspaceId).toBe(reserved);
     expect(getWorkspaceLifecycle(reserved)).toBeNull();
@@ -413,11 +424,14 @@ describe("host checkouts stay inside the profile", () => {
     const port = new RealHostEnginePort(w.repositories, () => {});
     const reservedAt = Date.now();
     const first = port.allocateNativeWorkspaceId("task");
-    const reservation = { operationId: randomUUID(), nativeWorkspaceId: first, repositoryId: "repo-1", reservedAt };
-    await port.createWorkspace({ operationId: reservation.operationId, nativeWorkspaceId: first, repositoryId: "repo-1" });
+    const reservation = { operationId: randomUUID(), workspaceId: randomUUID(), nativeWorkspaceId: first, repositoryId: "repo-1", reservedAt };
+    await port.createWorkspace({
+      operationId: reservation.operationId, workspaceId: reservation.workspaceId, nativeWorkspaceId: first, repositoryId: "repo-1",
+    });
     expect(await port.workspaceCreation(reservation)).toBe("complete");
-    // Created before its reservation: someone else's workspace with that id.
-    expect(await port.workspaceCreation({ ...reservation, reservedAt: Date.now() + 60_000 })).toBe("unverified");
+    // Another operation's marker: someone else's workspace with that id.
+    expect(await port.workspaceCreation({ ...reservation, operationId: randomUUID() })).toBe("unverified");
+    expect(await port.workspaceCreation({ ...reservation, workspaceId: randomUUID() })).toBe("unverified");
 
     // The repository's folder inside the profile is swapped for a link to outside.
     const container = path.dirname(getWorkspaceById(first)!.path);
@@ -428,6 +442,73 @@ describe("host checkouts stay inside the profile", () => {
     expect(await port.workspaceCreation(reservation)).toBe("unverified");
     await expect(createVia(port, "repo-1")).rejects.toThrow(/link or file/);
     expect(fs.readdirSync(outside)).toEqual([]);
+  });
+});
+
+describe("a create is proven by its own operation", () => {
+  async function created(w: ReturnType<typeof world>) {
+    w.repositories.approve("repo-1", w.repo);
+    const port = new RealHostEnginePort(w.repositories, () => {});
+    const reservation = {
+      operationId: randomUUID(), workspaceId: randomUUID(), nativeWorkspaceId: port.allocateNativeWorkspaceId("task"),
+      repositoryId: "repo-1", reservedAt: Date.now(),
+    };
+    await port.createWorkspace({
+      operationId: reservation.operationId, workspaceId: reservation.workspaceId,
+      nativeWorkspaceId: reservation.nativeWorkspaceId, repositoryId: "repo-1",
+    });
+    expect(await port.workspaceCreation(reservation)).toBe("complete");
+    return { port, reservation, wsPath: getWorkspaceById(reservation.nativeWorkspaceId)!.path };
+  }
+
+  it("leaves a create whose checkout is gone unresolved", async () => {
+    const w = world();
+    const { port, reservation, wsPath } = await created(w);
+    fs.rmSync(wsPath, { recursive: true, force: true });
+    expect(await port.workspaceCreation(reservation)).toBe("unverified");
+  });
+
+  it("leaves a create whose path now holds an unrelated folder unresolved", async () => {
+    const w = world();
+    const { port, reservation, wsPath } = await created(w);
+    fs.rmSync(wsPath, { recursive: true, force: true });
+    fs.mkdirSync(wsPath);
+    git(wsPath, "init", "-q");
+    expect(await port.workspaceCreation(reservation)).toBe("unverified");
+  });
+
+  it("never proves a create whose operation marker is missing or another's", async () => {
+    const w = world();
+    const { port, reservation } = await created(w);
+    setWorkspaceMeta(reservation.nativeWorkspaceId, HOST_OPERATION_META_KEY, "not json");
+    expect(await port.workspaceCreation(reservation)).toBe("unverified");
+    setWorkspaceMeta(reservation.nativeWorkspaceId, HOST_OPERATION_META_KEY,
+      JSON.stringify({ operationId: randomUUID(), workspaceId: reservation.workspaceId }));
+    expect(await port.workspaceCreation(reservation)).toBe("unverified");
+    setWorkspaceMeta(reservation.nativeWorkspaceId, HOST_OPERATION_META_KEY,
+      JSON.stringify({ operationId: reservation.operationId, workspaceId: reservation.workspaceId }));
+    expect(await port.workspaceCreation(reservation)).toBe("complete");
+  });
+
+  it("leaves a create unresolved when its repository moved", async () => {
+    const w = world();
+    const { port, reservation } = await created(w);
+    fs.renameSync(w.repo, `${w.repo}-moved`);
+    expect(await port.workspaceCreation(reservation)).toBe("unverified");
+  });
+
+  it("refuses a linked repository container before reading it", async () => {
+    const w = world();
+    const { port, wsPath } = await created(w);
+    const container = path.dirname(wsPath);
+    const outside = path.join(w.t, "outside-list");
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, "secret-name"), "");
+    fs.renameSync(container, path.join(w.t, "moved-container-list"));
+    fs.symlinkSync(outside, container);
+    probes.readdirs = [];
+    await expect(createVia(port, "repo-1")).rejects.toThrow(/link or file/);
+    expect(probes.readdirs.filter(dir => dir === container || dir.startsWith(outside))).toEqual([]);
   });
 });
 
@@ -479,5 +560,25 @@ describe("host Git is offline", () => {
     expect(runGitProbeSync(w.repo, "rev_parse", ["config", "--get", "zeros.envcanary"], { expectedExitCodes: [1] })).toBe("");
     expect(runGitProbeSync(w.repo, "rev_parse", ["rev-parse", "--show-toplevel"]).trim()).toBe(w.repo);
     expect((await runFile("git", ["config", "--get", "zeros.envcanary"], { cwd: w.repo }).then(r => r.stdout, () => "")).trim()).toBe("");
+  });
+
+  it("honours only an index the engine names, never an inherited one", async () => {
+    const w = world();
+    // An inherited alternate index that knows nothing: every tracked file would look untracked.
+    const inherited = path.join(w.t, "inherited-index");
+    process.env.GIT_INDEX_FILE = inherited;
+    try {
+      expect(gitProcessOptions().env.GIT_INDEX_FILE).toBeUndefined();
+      expect(runGitProbeSync(w.repo, "rev_parse", ["ls-files"]).trim()).not.toBe("");
+      expect((await runFile("git", ["ls-files"], { cwd: w.repo })).stdout.trim()).not.toBe("");
+      expect(fs.existsSync(inherited)).toBe(false);
+      // A scratch index the engine names is used.
+      const scratch = path.join(w.t, "scratch-index");
+      await runFile("git", ["read-tree", "--empty"], { cwd: w.repo, gitIndexFile: scratch });
+      expect(fs.existsSync(scratch)).toBe(true);
+      expect((await runFile("git", ["ls-files"], { cwd: w.repo, gitIndexFile: scratch })).stdout.trim()).toBe("");
+    } finally {
+      delete process.env.GIT_INDEX_FILE;
+    }
   });
 });

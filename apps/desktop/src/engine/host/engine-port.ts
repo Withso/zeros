@@ -1,10 +1,9 @@
-import { lstatSync } from "node:fs";
 import path from "node:path";
 import { getChat, listChatsForFolder, upsertChatIfOwnedOrAbsent, type ChatRow } from "../db/chats";
 import { assertHostWorkspacePath, hostWorkspacesRoot } from "../git/host-git-environment";
 import { generateWorkspaceId } from "../git/naming";
-import { createWorkspace } from "../git/worktree";
-import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle } from "../git/state";
+import { createWorkspace, HOST_OPERATION_META_KEY, workspaceOwnsManagedCheckout } from "../git/worktree";
+import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, getWorkspaceMeta } from "../git/state";
 import type {
   HostAgentEvent, HostAnswerResponse, HostChatClaim, HostChatView, HostCreationReservation, HostCreationState,
   HostEnginePort, HostWorkspaceView,
@@ -61,7 +60,7 @@ export class RealHostEnginePort implements HostEnginePort {
   /** Creates exactly the reserved native id, so the engine's create journal for
    * that id is the record of how far this operation got. */
   async createWorkspace(input: {
-    operationId: string; nativeWorkspaceId: string; repositoryId: string;
+    operationId: string; workspaceId: string; nativeWorkspaceId: string; repositoryId: string;
     baseBranch?: string; prompt?: string; agentId?: string;
   }) {
     if (input.agentId !== undefined && input.agentId !== FIXTURE_AGENT)
@@ -75,6 +74,7 @@ export class RealHostEnginePort implements HostEnginePort {
       automation: "off",
       agentId: FIXTURE_AGENT,
       preparedId: input.nativeWorkspaceId,
+      hostOperation: { operationId: input.operationId, workspaceId: input.workspaceId },
       ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
       ...(input.prompt ? { prompt: input.prompt } : {}),
     });
@@ -85,28 +85,32 @@ export class RealHostEnginePort implements HostEnginePort {
     if (getWorkspaceLifecycle(reservation.nativeWorkspaceId)) return "incomplete";
     const ws = getWorkspaceById(reservation.nativeWorkspaceId);
     if (!ws) return "absent";
-    return this.ownCreation(ws, reservation) ? "complete" : "unverified";
+    // Anything that stops the proof (a moved repository, a linked folder)
+    // leaves the create unproven rather than failing reconciliation.
+    const owned = await this.ownCreation(ws, reservation).catch(() => false);
+    return owned ? "complete" : "unverified";
   }
 
-  /** Evidence that `ws` is the workspace this reservation's create made. */
-  private ownCreation(
-    ws: { id: string; repoRoot: string; path: string; createdAt: number; agentId: string | null; placement?: string; organizationId?: string | null },
+  /**
+   * Proof that `ws` is the workspace this reservation's create made: the
+   * operation marker written with the row names this reservation, the row
+   * came from the approved repository's recorded checkout, and its checkout
+   * exists inside the profile and is still this row's managed worktree.
+   * Anything missing, replaced or unreadable is not proof.
+   */
+  private async ownCreation(
+    ws: { id: string; repoRoot: string; path: string; agentId: string | null; placement?: string; organizationId?: string | null },
     reservation: HostCreationReservation,
-  ): boolean {
+  ): Promise<boolean> {
+    if (ws.id !== reservation.nativeWorkspaceId) return false;
+    if (!sameOperation(getWorkspaceMeta(ws.id, HOST_OPERATION_META_KEY), reservation)) return false;
     const root = this.repositories.root(reservation.repositoryId);
-    const workspacesRoot = hostWorkspacesRoot();
-    if (!root || !workspacesRoot) return false;
-    if (ws.id !== reservation.nativeWorkspaceId || ws.repoRoot !== root) return false;
-    if (ws.createdAt < reservation.reservedAt || ws.agentId !== FIXTURE_AGENT) return false;
-    if ((ws.placement ?? "local") !== "local" || (ws.organizationId ?? null) !== null) return false;
-    if (!path.isAbsolute(ws.path) || path.dirname(ws.path) === ws.path) return false;
-    try {
-      assertHostWorkspacePath(ws.path);
-    } catch {
+    if (!root || !hostWorkspacesRoot() || ws.repoRoot !== root) return false;
+    if (ws.agentId !== FIXTURE_AGENT || (ws.placement ?? "local") !== "local" || (ws.organizationId ?? null) !== null)
       return false;
-    }
-    const stat = lstatSync(ws.path, { throwIfNoEntry: false });
-    return !stat || (stat.isDirectory() && !stat.isSymbolicLink());
+    if (!path.isAbsolute(ws.path) || path.dirname(ws.path) === ws.path) return false;
+    assertHostWorkspacePath(ws.path);
+    return workspaceOwnsManagedCheckout(ws.id);
   }
 
   /** Approved, not retired, and still the recorded checkout (folder and Git directory identity). */
@@ -182,5 +186,15 @@ export class RealHostEnginePort implements HostEnginePort {
 
   async answer(input: { providerRequestId: string; kind: "permission" | "question"; response: HostAnswerResponse }): Promise<boolean> {
     return this.provider.answer(input.providerRequestId, input.kind, input.response);
+  }
+}
+
+function sameOperation(marker: string | null, reservation: HostCreationReservation): boolean {
+  if (!marker) return false;
+  try {
+    const parsed = JSON.parse(marker) as { operationId?: unknown; workspaceId?: unknown };
+    return parsed.operationId === reservation.operationId && parsed.workspaceId === reservation.workspaceId;
+  } catch {
+    return false;
   }
 }

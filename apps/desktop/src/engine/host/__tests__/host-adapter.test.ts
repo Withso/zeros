@@ -48,10 +48,14 @@ class FakePort implements HostEnginePort {
   /** A call named here throws a host-path error instead of answering. */
   explode = new Set<string>();
   provider: FixtureProvider;
+  /** Prompts the provider raised, and those raised by a start that then failed. */
+  raised = 0;
+  raisedDuringFailedStart = 0;
   private allocated = 0;
   private created = 0;
   constructor(onEvent: (event: Parameters<HostAdapter["onAgentEvent"]>[0]) => void) {
     this.provider = new FixtureProvider(event => {
+      if (event.kind === "permission" || event.kind === "question") this.raised += 1;
       if (event.kind === "text") onEvent({ kind: "text", turnId: event.turnId, text: event.text });
       else if (event.kind === "done") onEvent({ kind: "done", turnId: event.turnId, stopReason: event.stopReason });
       else if (event.kind === "permission") onEvent({ kind: "permission", turnId: event.turnId, providerRequestId: event.requestId, title: event.title });
@@ -77,7 +81,10 @@ class FakePort implements HostEnginePort {
   }
   /** Native workspaces that exist but were not made by their reservation's create. */
   foreign = new Set<string>();
+  /** Repositories whose verification throws, as a moved checkout does. */
+  unavailable = new Set<string>();
   async workspaceCreation(reservation: { nativeWorkspaceId: string; repositoryId: string }) {
+    if (this.unavailable.has(reservation.repositoryId)) throw new Error("/Users/me/zeros: repository moved");
     const native = reservation.nativeWorkspaceId;
     if (this.incomplete.has(native)) return "incomplete" as const;
     const found = this.workspaces.get(native);
@@ -117,7 +124,9 @@ class FakePort implements HostEnginePort {
   }
   async startTurn(input: { chatId: string; turnId: string; prompt: string }) {
     this.calls.push("startTurn");
+    const before = this.raised;
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });
+    if (this.explode.has("startTurn")) this.raisedDuringFailedStart += this.raised - before;
     if (this.explode.has("startTurn")) throw new Error("/Users/me/zeros: provider exited");
     await this.hold.startTurn;
   }
@@ -540,6 +549,15 @@ describe("host adapter access across engine calls", () => {
     expect(result.ok && (result.result as { workspaces: Array<{ workspaceId: string }> }).workspaces.map(w => w.workspaceId)).toEqual([keep]);
   });
 
+  it("verifies each repository once while collecting a list and once at delivery, not once per workspace", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ALL, api: ALL }) });
+    for (const repositoryId of ["web", "web", "web", "api"]) await createWorkspace(host, repositoryId);
+    const approved = vi.spyOn(host.port, "repositoryApproved");
+    const listed = await host.adapter.read(me, { principal: me, operation: "workspace.list" });
+    expect(listed.ok && (listed.result as { workspaces: unknown[] }).workspaces).toHaveLength(4);
+    expect(approved.mock.calls.map(([id]) => id).sort()).toEqual(["api", "api", "web", "web"]);
+  });
+
   it("revalidates every collected row before a list returns, not only the row being read", async () => {
     for (const change of ["remap", "retire", "narrow"] as const) {
       const host = setup({ [ME]: grantFor(ME, { web: ALL, api: ALL }) });
@@ -679,18 +697,27 @@ describe("host adapter receipts and failures", () => {
     })).toEqual(fixed);
   });
 
-  it("clears a prompt raised by a provider that then fails to start", async () => {
+  it("publishes nothing for a provider that raises a prompt and then fails to start", async () => {
     const host = setup();
     const workspaceId = await createWorkspace(host);
     const chatId = await createChat(host, workspaceId);
+    const before = host.events.length;
     host.port.explode.add("startTurn");
     const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
     expect(await host.adapter.operate(me, prompt.input, prompt.params)).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
-    const raised = host.events.find(entry => entry.event.kind === "permission")!.event as Extract<RemoteHostEvent, { kind: "permission" }>;
-    expect(await host.adapter.answer(me, {
-      principal: me, answer: { destination: { hostId: HOST, workspaceId }, requestId: raised.requestId, resolverEpoch: 1, turnId: raised.turnId, kind: "permission" },
-      response: { decision: "allow" },
-    })).toEqual({ ok: false, reason: "wrong-request" });
+    // The prompt the provider raised while starting, and the end of the turn,
+    // reach no controller: a failed start leaves nothing to answer.
+    expect(host.port.raisedDuringFailedStart).toBeGreaterThan(0);
+    expect(host.events.slice(before)).toEqual([]);
+    expect(host.port.provider.running(chatId)).toBe(false);
+  });
+
+  it("delivers what a provider raised while starting once the start succeeds", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const turnId = await startTurn(host, workspaceId, chatId);
+    expect(permissionOf(host, turnId).requestId).toBeTruthy();
   });
 
   it("ends a turn whose answer could not be delivered, so the same chat can be used again", async () => {
@@ -792,6 +819,22 @@ describe("host adapter creation crash safety", () => {
     expect(await restarted.adapter.reconcileReservations()).toEqual({ bound: 0, abandoned: 1, unresolved: 1 });
     expect(restarted.bindings.unboundReservations(HOST, PROFILE).map(r => r.operationId)).toEqual([ra.operationId]);
     expect(restarted.bindings.list(HOST, PROFILE)).toEqual([]);
+  });
+
+  it("keeps a moved repository's create unresolved while another repository's create is bound", async () => {
+    const first = setup({ [ME]: grantFor(ME, { web: ALL, api: ALL }) });
+    first.port.hold["createWorkspace:after"] = new Promise(() => {});
+    for (const repositoryId of ["web", "api"]) {
+      const built = request("workspace.create", repo(repositoryId), {});
+      void first.adapter.operate(me, built.input, built.params);
+    }
+    await flush();
+    expect(first.port.workspaces.size).toBe(2);
+    const restarted = setup(first.grants, { dir: first.dir, port: first.port, sink: first.sink });
+    first.port.unavailable.add("web");
+    expect(await restarted.adapter.reconcileReservations()).toEqual({ bound: 1, abandoned: 0, unresolved: 1 });
+    expect(restarted.bindings.list(HOST, PROFILE).map(binding => binding.repositoryId)).toEqual(["api"]);
+    expect(restarted.bindings.unboundReservations(HOST, PROFILE).map(r => r.repositoryId)).toEqual(["web"]);
   });
 
   it("reports unknown when the engine fails a create it can't prove finished or absent", async () => {
