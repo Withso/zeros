@@ -56,7 +56,15 @@ private struct SessionRoot: View {
                     Button("Try again") { Task { await session.open() } }
                 }
             } else if session.identity.value != nil {
-                ContentUnavailableView("No organizations", systemImage: "building.2")
+                ContentUnavailableView {
+                    Label("No organization yet", systemImage: "building.2")
+                } description: {
+                    Text("Create one in Zeros on your Mac.")
+                } actions: {
+                    if let native = session.native {
+                        Button("Sign out") { Task { await native.logout(.current) } }.disabled(native.working)
+                    }
+                }
             } else {
                 ProgressView("Loading account")
             }
