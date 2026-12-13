@@ -167,9 +167,6 @@ export async function editLayer(page, row, tab = "Design") {
   await showPropertiesTab(page, tab);
 }
 
-/** One snapshot of Layout's More layout actions menu as [text, disabled]
- * rows, or [] when the layer has no such menu. The rows follow fresh runtime
- * details, so separate reads of one row could straddle a re-render. */
 /** Leaves the Layers tab for one of the inspector's own tabs (Design by
  * default), whose content a Layers selection then edits. */
 export async function showPropertiesTab(page, name = "Design") {
@@ -186,6 +183,9 @@ export async function showPropertiesTab(page, name = "Design") {
     .waitFor({ state: "attached", timeout: 15_000 });
 }
 
+/** One snapshot of Layout's More layout actions menu as [text, disabled]
+ * rows, or [] when the layer has no such menu. The rows follow fresh runtime
+ * details, so separate reads of one row could straddle a re-render. */
 export async function designLayoutMenuRows(page) {
   const trigger = page
     .locator("[data-design-layout-section]")

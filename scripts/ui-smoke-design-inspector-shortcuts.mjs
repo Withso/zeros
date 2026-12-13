@@ -9,12 +9,12 @@ export async function runDesignInspectorShortcutsSmoke({ page, check }) {
     `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
     { waitUntil: "networkidle" },
   );
-  await openLayersDrawer(page);
-  await page
-    .locator(
+  await editLayer(
+    page,
+    page.locator(
       '[data-design-sidebar-panel] [data-design-layer-id="home-heading"]',
-    )
-    .click();
+    ),
+  );
   const selectedHeading = page
     .frameLocator(
       '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',

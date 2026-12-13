@@ -283,11 +283,15 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
   await page.mouse.down();
   await page.mouse.move(empty.x + 160, empty.y + 140, { steps: 6 });
   await page.mouse.up();
-  await waitFor(async () => {
+  // The Design tab stays shown, so the selection is read on the canvas and
+  // the inspector; its Layers row is checked once the probe ends.
+  const createdSelected = await waitFor(async () => {
     const created = await page.evaluate(() => window.__designFrameCreation.created);
-    return created && (await page.locator(`[data-design-frame-row="${created}"][aria-selected="true"]`).count()) === 1 &&
+    return created && (await page.locator(`[data-design-frame="${created}"][data-design-frame-selected]`).count()) === 1 &&
+      (await page.locator('[data-design-inspector-header][data-design-selection-type="Frame"]').count()) === 1 &&
       (await layout.count()) === 1;
   }, "top-level-frame-selected");
+  check("a new top-level frame is selected with its Layout section", createdSelected);
   await page.waitForTimeout(300);
   const topLevel = await page.evaluate(() => {
     const probe = window.__designFrameCreation;
@@ -298,5 +302,10 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
     "a new top-level frame never blinks empty or shows the fallback inspector",
     Boolean(topLevel.created) && topLevel.blank === 0 && topLevel.fallback === 0,
     JSON.stringify(topLevel),
+  );
+  await openLayersDrawer(page);
+  check(
+    "the new top-level frame's Layers row is selected",
+    (await page.locator(`[data-design-frame-row="${topLevel.created}"][aria-selected="true"]`).count()) === 1,
   );
 }

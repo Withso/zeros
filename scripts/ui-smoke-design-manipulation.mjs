@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium } from "@playwright/test";
-import { designFrameElementBox, editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 const { values } = parseArgs({ options: {
   "base-url": { type: "string", default: "http://127.0.0.1:5299" },
@@ -93,7 +93,8 @@ async function load(node = "home-hero", extra = {}) {
   await page.goto(url.href, { waitUntil: "networkidle" });
   await openLayersDrawer(page);
   await page.waitForFunction(() => window.__zerosHarnessDesignSurface?.measurement);
-  await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
+  // Rows live on the Layers tab: pick the frame and node there, then show Design.
+  await page.locator('[data-design-frame-row="home.html"]').click();
   await page.locator(iframeSelector).waitFor();
   if (node) {
     const row = page.locator(`[data-design-sidebar-panel] [data-design-layer-id="${node}"]`);
@@ -105,6 +106,7 @@ async function load(node = "home-hero", extra = {}) {
     }
     await row.click();
   }
+  await showPropertiesTab(page);
   await page.getByLabel("Rotation", { exact: true }).waitFor();
   await page.waitForFunction(id => !window.__zerosHarnessDesignSurface.measurement.editing(id), workspaceId);
   await nextPaints();
