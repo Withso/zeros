@@ -13,6 +13,8 @@ if app["CFBundleIdentifier"] != "build.zeros.ios.alpha":
 
 bundle = archive / "Products" / app["ApplicationPath"]
 check_release_sign_in(bundle, "build.zeros.ios.alpha")
+if not (bundle / "PrivacyInfo.xcprivacy").is_file():
+    sys.exit("error: archived app must carry PrivacyInfo.xcprivacy")
 with (bundle / "Info.plist").open("rb") as file:
     info = plistlib.load(file)
 if info.get("UIDeviceFamily") != [1]:
