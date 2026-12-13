@@ -118,6 +118,7 @@ export class HostControllers implements ControllerAuthority {
     });
     const hash = credentialHash(grant.hostId, grant.profileId, controllerId, secret).toString("hex");
     withImmediate(this.db, () => {
+      this.unexpired(grant);
       this.db.prepare(`INSERT INTO host_controllers
         (controller_id, host_id, profile_id, credential_kind, secret_hash, grant_epoch, repositories, issued_at, expires_at, revoked_at)
         VALUES (?, ?, ?, 'fixture', ?, 1, ?, ?, ?, NULL)`)
@@ -149,6 +150,10 @@ export class HostControllers implements ControllerAuthority {
         VALUES (?, ?, ?, 'device', NULL, ?, ?, 1, ?, ?, ?, NULL)`)
         .run(controllerId, grant.hostId, grant.profileId, input.deviceKey, input.displayName, JSON.stringify(grant.repositories), grant.issuedAt, grant.expiresAt ?? null);
       commit(grant);
+      // Last, right before the transaction completes: the repository checks
+      // and the pairing's own commit check may have taken long enough for a
+      // short lifetime to lapse.
+      this.unexpired(grant);
     });
     return grant;
   }
@@ -178,6 +183,7 @@ export class HostControllers implements ControllerAuthority {
       expiresAt: input.expiresAt,
     });
     withImmediate(this.db, () => {
+      this.unexpired(next);
       this.db.prepare("UPDATE host_controllers SET grant_epoch = ?, repositories = ?, expires_at = ? WHERE controller_id = ? AND grant_epoch = ?")
         .run(next.epoch, JSON.stringify(next.repositories), next.expiresAt ?? null, controllerId, current.epoch);
     });
@@ -277,6 +283,15 @@ export class HostControllers implements ControllerAuthority {
       ...(row.revoked_at === null ? {} : { revokedAt: row.revoked_at }),
     });
     return parsed.success ? parsed.data : undefined;
+  }
+
+  /**
+   * Inside the write transaction, after the slow repository checks: a grant
+   * whose lifetime ran out while it was being verified is never recorded.
+   */
+  private unexpired(grant: RemoteGrant): void {
+    if (grant.expiresAt !== undefined && grant.expiresAt <= this.now())
+      throw new HostControllerError("That grant expired while it was being approved. Choose a lifetime that ends in the future.");
   }
 
   private checked(grant: Record<string, unknown>): RemoteGrant {
