@@ -70,7 +70,7 @@ export async function introduce(client: Client, mode: "pair" | "admit") {
   return { intro, challenge };
 }
 
-async function reviewOnHost(profile: string, answers: string[]) {
+export async function reviewOnHost(profile: string, answers: string[]) {
   const pending = answers.slice();
   return runHostCli(["pairing", "review", "--profile", profile], {
     io: { out: () => undefined, err: () => undefined },
@@ -78,7 +78,7 @@ async function reviewOnHost(profile: string, answers: string[]) {
   });
 }
 
-async function waitConfirmed(profile: string) {
+export async function waitConfirmed(profile: string) {
   for (let i = 0; i < 400; i += 1) {
     const listed = await callHostAdmin(hostProfileLayout(profile).root, { op: "pairing.pending" });
     if (listed.ok && "pairings" in listed && listed.pairings[0]?.state === "confirmed") return;

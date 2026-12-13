@@ -372,6 +372,21 @@ export function recordSshHostPin(
 }
 
 /**
+ * Removes a host's pin. Only the owner forgetting a host (to pair it again)
+ * does this; connecting never does.
+ */
+export function forgetSshHostPin(pinDirectory: string, alias: string, uid: number | undefined = process.getuid?.()): void {
+  if (!ALIAS.test(alias)) throw new SshCarrierError("The host key name is not valid.");
+  const dir = pinFolder(pinDirectory, uid, false);
+  if (!dir) return;
+  try {
+    unlinkSync(path.join(dir, `${alias}.pin`));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+/**
  * The known_hosts OpenSSH gets for one run: a new private folder holding a
  * file with exactly the selected pin. Its key material is copied from the
  * pin that was checked, so a pin store changed after selection does not
