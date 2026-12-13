@@ -284,9 +284,6 @@
       "apps/desktop/src/renderer/features/design-workspace/design-workspace-overlays.tsx": {
         "button": 4
       },
-      "apps/desktop/src/renderer/features/design-workspace/design-workspace-sidebar-panels.tsx": {
-        "button": 1
-      },
       "apps/desktop/src/renderer/features/repositories/files-to-copy-section.tsx": {
         "button": 2
       },

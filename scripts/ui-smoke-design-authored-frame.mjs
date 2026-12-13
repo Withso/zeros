@@ -1,6 +1,6 @@
 import {
   designLayoutMenuState,
-  openLayersDrawer,
+  editLayer, openLayersDrawer, showPropertiesTab,
 } from "./ui-smoke-design-helpers.mjs";
 // An unmarked, visibly smaller HTML root must remain a real layer beneath the
 // canvas frame. Exercise both rows through the production inspector and API.
@@ -48,12 +48,14 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
     (await row.count()) === 1 &&
       (await row.getAttribute("aria-selected")) === "false",
   );
+  await showPropertiesTab(page);
   check(
     "the canvas frame with an authored child offers its children's actions in None, and no constraints of its own",
     (await designLayoutMenuState(page, "Align children left")) === "enabled" &&
       (await position.locator("[data-design-layout-constraints]").count()) === 0,
   );
-  await row.click();
+  await editLayer(page, row);
+  await openLayersDrawer(page);
   await row.press("ArrowRight");
   await childRow.waitFor({ state: "visible" });
   check(
@@ -61,7 +63,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
     (await row.getAttribute("aria-selected")) === "true" &&
       (await canvasRow.getAttribute("aria-selected")) === "false",
   );
-  await childRow.click();
+  await editLayer(page, childRow);
   check(
     "an empty, freely placed child offers no children's actions but its own constraints",
     (await designLayoutMenuState(page, "Align children left")) === "absent" &&
@@ -72,7 +74,10 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
     ["red", body, "Grid", "grid"],
     ["canvas", red, "None", "block"],
   ]) {
-    await (target === "canvas" ? label : row).click();
+    if (target === "canvas") {
+      await label.click();
+      await showPropertiesTab(page);
+    } else await editLayer(page, row);
     const before = await other.evaluate((el) => el.style.display);
     await committed(() =>
       layout
@@ -96,6 +101,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
   await committed(() =>
     layout.getByText("Clip content", { exact: true }).click(),
   );
+  await openLayersDrawer(page);
   check(
     "canvas clipping preserves the authored frame's styles and layer rows",
     (await red.evaluate(
@@ -108,6 +114,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
   const grandchildBefore = await runtime
     .locator('[data-oid="red-child"]')
     .evaluate((el) => el.style.cssText);
+  await showPropertiesTab(page);
   await committed(async () => {
     await layout.getByRole("button", { name: "More layout actions" }).click();
     await page
@@ -126,11 +133,10 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
           grandchildBefore,
         )),
   );
-  await row.click();
+  await editLayer(page, row);
   const height = layout.getByLabel("H", { exact: true });
   const heightReady = await waitFor(
-    async () => (await row.getAttribute("aria-selected")) === "true" &&
-      (await height.inputValue()) === "64",
+    async () => (await height.inputValue()) === "64",
     "authored-frame-height-input",
   );
   check("the inspector targets the authored frame before resizing", heightReady);
@@ -150,6 +156,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
     fullBounds.x + fullBounds.width * 0.5,
     fullBounds.y + fullBounds.height * 0.5,
   );
+  await openLayersDrawer(page);
   check(
     "the outer frame takes precedence over a viewport-sized authored child",
     (await canvasRow.getAttribute("aria-selected")) === "true",
@@ -168,6 +175,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
     "a viewport-sized authored frame stays selectable on the canvas",
     (await row.getAttribute("aria-selected")) === "true",
   );
+  await showPropertiesTab(page);
   await height.fill("64");
   await committed(() => height.press("Enter"));
   // Draw on the white portion, outside the red layer: this belongs to the
@@ -189,6 +197,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
     () => runtime.locator("body > div[data-oid]").count(),
     "authored-frame-sibling-created",
   );
+  await openLayersDrawer(page);
   check(
     "drawing on the canvas background adds a sibling without replacing existing layers",
     (await red.count()) === 1 &&

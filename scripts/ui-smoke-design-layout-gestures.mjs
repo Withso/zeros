@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox, openLayersDrawer, pressDesignScrub } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, editLayer, openLayersDrawer, showPropertiesTab, pressDesignScrub } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignLayoutGesturesSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
@@ -16,7 +16,7 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
   const heading = runtime.locator('[data-oid="home-heading"]');
   const layout = page.locator("[data-design-layout-section]");
   const select = (id) =>
-    page.locator(`[data-design-sidebar-panel] [data-design-layer-id="${id}"]`).click();
+    editLayer(page, page.locator(`[data-design-sidebar-panel] [data-design-layer-id="${id}"]`));
   await select("home-hero");
   await expect(page.locator("[data-design-lint-review]")).toHaveCount(0);
   await expect(
@@ -28,6 +28,7 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
   await layout
     .getByRole("button", { name: "Independent padding", exact: true })
     .click();
+  await showPropertiesTab(page);
   const padding = layout.getByLabel("Left", { exact: true });
   await padding.fill("21.7");
   await padding.press("Enter");
@@ -55,6 +56,7 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
     nestedBox.y + nestedBox.height / 2,
   );
   await page.keyboard.up("ControlOrMeta");
+  await openLayersDrawer(page);
   await expect(
     page.locator('[data-design-layer-id="home-heading"][aria-selected="true"]'),
   ).toBeVisible();
@@ -107,6 +109,7 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
   // positional value the drop previewed, and the canvas keeps none of them.
   const positional = ["position", "left", "top", "right", "bottom", "order"];
   const unset = positional.map(() => "");
+  await showPropertiesTab(page);
   await expect
     .poll(() =>
       page.evaluate((properties) => {

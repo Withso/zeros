@@ -3,7 +3,7 @@ import { expect } from "@playwright/test";
 import { runDesignPageFocusSmoke } from "./ui-smoke-design-focus.mjs";
 import { runDesignCanvasItemsSmoke } from "./ui-smoke-design-canvas-items.mjs";
 import { designCanvasPoint,
-  designCanvasSafeRect, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+  designCanvasSafeRect, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignPagesSmoke({ page, check }) {
   await visitPageStorage(page);
@@ -419,6 +419,7 @@ async function exercisePages({ page, check }) {
     await expect(picker()).toHaveAccessibleName("Page: " + title);
   };
   const setBackground = async (hex) => {
+    await showPropertiesTab(page);
     const field = page.getByRole("textbox", {
       name: "Canvas background",
       exact: true,

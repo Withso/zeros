@@ -1,7 +1,7 @@
 // Inline-tool regressions use the real inspector and the layout/history harness.
 // Only camera setup uses the UI store; document setup never patches the iframe,
 // runtime details, or snapshot caches. Each subscenario starts with a fresh source.
-import { designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
   const origin = new URL(page.url()).origin;
@@ -170,7 +170,9 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
         ? '[data-design-frame-row="home.html"]'
         : `[data-design-sidebar-panel] [data-design-layer-id="${id}"]`,
     );
+    await openLayersDrawer(page);
     await row.click({ timeout: 3_000, ...options });
+    await showPropertiesTab(page);
     await page
       .locator("[data-design-style-editor]")
       .waitFor({ timeout: 3_000 });

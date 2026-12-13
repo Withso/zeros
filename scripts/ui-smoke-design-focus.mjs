@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 // Hold the real Design transaction while a second edit claims focus. These
 // nonmodal tool windows must not take it back when the earlier save completes.
@@ -71,7 +71,7 @@ export async function runDesignCloseFocusSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
   await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`);
   await openLayersDrawer(page);
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   const size = page.getByRole("textbox", { name: "Size", exact: true });
   await expect(size).toBeVisible();
   const trigger = page.getByRole("button", { name: "Open theme editor", exact: true });

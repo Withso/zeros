@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 const workspaceId = "ws_design_harness";
 const displayed = '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]';
@@ -537,7 +537,7 @@ async function runDesignGroupClipboardChecks(page, check) {
   await copyAndPasteGroup(false);
   await page.waitForFunction(() => window.__zerosHarnessDesignSurface.measurement.requests.some(request =>
     request.op === "design.transaction.apply" && request.released === null));
-  await page.locator('[data-design-frame-row="home.html"]').click();
+  await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
   await release(page);
   await settled(page);
   await expect(frame.locator("[data-zeros-selection-wrapper]")).toHaveCount(1);

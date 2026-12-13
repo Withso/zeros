@@ -2,7 +2,6 @@ import { expect } from "@playwright/test";
 import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 const panelWidthKey = "zeros.design.style.width";
-const layersHeightKey = "zeros.design.layers.height";
 
 async function withPanel(page, workbench, run) {
   const origin = new URL(page.url()).origin;
@@ -14,7 +13,6 @@ async function withPanel(page, workbench, run) {
   try {
     await page.evaluate(() => {
       localStorage.removeItem("zeros.design.style.width");
-      localStorage.removeItem("zeros.design.layers.height");
       localStorage.removeItem("zeros:design-workspace-ui-v1");
     });
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -41,15 +39,10 @@ async function startResize(page, label, delta) {
   const handle = page.getByRole("separator", { name: label, exact: true });
   const box = await handle.boundingBox();
   if (!box) throw new Error(`${label} has no visible bounds`);
-  const vertical = label === "Resize Layers panel";
   const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
-  await page.mouse.move(
-    start.x + (vertical ? 0 : delta),
-    start.y + (vertical ? delta : 0),
-    { steps: 4 },
-  );
+  await page.mouse.move(start.x + delta, start.y, { steps: 4 });
   await expect(handle).toHaveAttribute("data-dragging", "");
   return { handle, start };
 }
@@ -63,13 +56,6 @@ export async function runDesignPanelResizeCancellationSmoke({ page, check }) {
         "width",
         panelWidthKey,
         -80,
-      ],
-      [
-        "Resize Layers panel",
-        "[data-design-layers-slot]",
-        "height",
-        layersHeightKey,
-        64,
       ],
     ]) {
       const size = () =>

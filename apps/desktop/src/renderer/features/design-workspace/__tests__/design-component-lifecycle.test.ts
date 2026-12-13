@@ -99,7 +99,7 @@ describe("an instance whose component is gone", () => {
     expect(source).toContain("data-design-component-missing=");
   });
 
-  it("is named zd-<name> in Layers and in the selection path, not Frame", () => {
+  it("is named zd-<name> in Layers, not Frame", () => {
     const node = (oid: string, tag: string, name = tag) => ({ oid, tag, name, children: [] });
     expect(designLayerDisplayName(frame, node("gone", "zd-chip"))).toBe("zd-chip");
     expect(designLayerDisplayName(frame, { ...node("gone", "zd-chip"), layerName: "Status" })).toBe("zd-chip");
@@ -112,7 +112,6 @@ describe("an instance whose component is gone", () => {
     const panels = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-workspace-sidebar-panels.tsx"), "utf8");
     // Names follow the subscribed snapshot, so renaming a main renames its instances' rows.
     expect(panels).toContain("displayName={designLayerDisplayName(frame, layer.node, mainTitle)}");
-    expect(panels).toContain("designLayerDisplayName(selectedFrame, node, mainTitle)");
     expect(panels).toContain("designPresentedFrame(row.frame)");
     expect(panels).toContain("designComponentIdentityLabel(presentation.label, shownVariant)");
     expect(panels).not.toContain("peekSnapshot(workspaceId).data?.frames");

@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignSavedEditingSmoke({ page, check }) {
   await runDesignSavedEditingOwnerAdmissionSmoke({ page, check });
@@ -28,7 +28,7 @@ export async function runDesignSavedEditingSmoke({ page, check }) {
   await frame.locator('iframe[data-design-agent-draft-buffer="shown"]').waitFor();
   await expect.poll(async () => (await read()).x).toBe(saved.x + 241);
   check("passive viewing retains both HTML and CSS advisory previews", true);
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   await expect(page.locator('[data-design-workspace-surface]')).toHaveAttribute("data-design-saved-editing", "viewing");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowUp");
@@ -41,7 +41,7 @@ export async function runDesignSavedEditingSmoke({ page, check }) {
   await page.evaluate(() => window.__savedEditingDraft(2));
   await expect.poll(read).toEqual(saved);
   expect(await frame.locator("iframe[data-design-agent-draft-buffer]").count()).toBe(0);
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   await page.getByLabel("Design canvas", { exact: true }).focus();
   await expect(page.locator('[data-design-workspace-surface]')).toHaveAttribute("data-design-saved-editing", "ready");
   await page.keyboard.press("ArrowRight");
@@ -148,7 +148,7 @@ export async function runDesignSavedEditingPendingSaveSmoke({ page, check }) {
   await expect.poll(x).toBe(152);
   await page.getByLabel("Design canvas", { exact: true }).focus();
   await expect(page.locator('[data-design-workspace-surface]')).toHaveAttribute("data-design-saved-editing", "ready");
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   await page.getByLabel("Design canvas", { exact: true }).focus();
   await page.keyboard.press("ArrowRight");
   await expect.poll(() => page.evaluate(() => window.__zerosHarnessFoundation.reads.length)).toBeGreaterThan(0);
@@ -183,7 +183,7 @@ export async function runDesignSavedEditingFreshDetailsSmoke({ page, check }) {
   await page.mouse.move(-10, -10);
   await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?designTokens`, { waitUntil: "networkidle" });
   await openLayersDrawer(page);
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   await page.evaluate(() => {
     const outside = document.createElement("button");
     outside.textContent = "Outside Design";
@@ -429,7 +429,7 @@ export async function runDesignSavedEditingRaceSmoke({
     expect(await page.evaluate(() => window.__zerosHarnessFoundation.transactions.length)).toBe(0);
     // A replaced directory restarts from the default view, drawer closed.
     await openLayersDrawer(page);
-    await page.locator('[data-design-layer-id="home-heading"]').click();
+    await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
     await page.getByLabel("Design canvas", { exact: true }).focus();
     await page.keyboard.press("ArrowRight");
     await expect.poll(x).toBe((change === "source" ? 170 : savedX) + 1);

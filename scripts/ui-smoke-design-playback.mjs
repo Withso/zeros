@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { clickFramePlay, designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { clickFramePlay, designFrameElementBox, editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 import { runDesignSavedEditingRaceSmoke, runDesignSavedEditingRevisionSmoke } from "./ui-smoke-design-saved-editing.mjs";
 
 /* global window, getComputedStyle */
@@ -14,7 +14,7 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
     { waitUntil: "networkidle" },
   );
   await openLayersDrawer(page);
-  await page.locator('[data-design-frame-row="home.html"]').click();
+  await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
   await runDesignSavedEditingRevisionSmoke({ page, check });
   // A folder change must retire the editing document as well as a playing
   // document, including any pending restoration of advisory stylesheets.
@@ -91,7 +91,7 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
   await expect.poll(playShown).toBe(false);
   check("Play hides after an empty-canvas click, stays hidden under the pointer and returns with a selection", true);
 
-  await page.locator('[data-design-frame-row="home.html"]').click();
+  await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
   await clickFramePlay(play);
   await expect(play).toHaveAttribute("aria-pressed", "true");
   await expect.poll(running).toBe(true);
@@ -163,7 +163,7 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
 
   await clickFramePlay(play);
   await expect.poll(running).toBe(true);
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   await stopped();
   await expect(
     frame.locator('[data-design-element-overlay="home-heading"]'),
@@ -206,7 +206,7 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
 
   await clickFramePlay(play);
   await expect.poll(running).toBe(true);
-  await page.locator('[data-design-frame-row="pricing.html"]').click();
+  await editLayer(page, page.locator('[data-design-frame-row="pricing.html"]'));
   await stopped();
   await clickFramePlay(play);
   await expect.poll(running).toBe(true);

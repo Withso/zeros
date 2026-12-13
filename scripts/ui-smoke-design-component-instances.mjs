@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 // Variants, instances and inner parts (harness `?componentOptions`): the
 // main's Variant menu shows a variant without writing and saves a new one in
@@ -46,18 +46,25 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
       last = now;
     }
   };
-  const selectMain = () =>
-    expect(async () => {
+  // Rows live on the Layers tab; a component's controls on the Controls tab.
+  const selectMain = async () => {
+    await openLayersDrawer(page);
+    await expect(async () => {
       if ((await frameRow("pricing.html").getAttribute("aria-selected")) !== "true") await frameRow("pricing.html").click();
       await expect(section).toHaveAttribute("data-design-component-options", "main", { timeout: 2_000 });
     }).toPass();
-  const selectInstance = () =>
-    expect(async () => {
+    await showPropertiesTab(page, "Controls");
+  };
+  const selectInstance = async () => {
+    await openLayersDrawer(page);
+    await expect(async () => {
       if (!(await layer("home-composer").count())) await frameRow("home.html").locator("[data-layer-disclosure]").click();
       if (!(await layer("home-composer").count())) await layer("home-main").locator("[data-layer-disclosure]").click();
       await layer("home-composer").click();
       await expect(section).toHaveAttribute("data-design-component-options", "instance", { timeout: 2_000 });
     }).toPass();
+    await showPropertiesTab(page, "Controls");
+  };
   const drag = async (locator, fromFraction, toFraction, { release = true, steps = 12 } = {}) => {
     await locator.scrollIntoViewIfNeeded();
     const box = await locator.boundingBox();
@@ -82,6 +89,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   // ── The main component's variants ──
   await selectMain();
   // One box on the main: its frame row is its root layer, the component.
+  await openLayersDrawer(page);
   if (!(await layer("cc-chips").count())) await frameRow("pricing.html").locator("[data-layer-disclosure]").click();
   await expect(layer("cc-chips")).toHaveCount(1);
   check("a main's frame row is its root layer: the root has no row of its own and its layers sit under the frame",
@@ -89,6 +97,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   check("selecting a main edits its root: its Style shows the Width control in place of W, since Width sets the root's width",
     (await page.locator('[data-design-style-panel] [data-design-embedded-controls] [data-option-row]').filter({ hasText: "Width" }).count()) === 1 &&
       (await page.locator('[data-design-style-panel] [data-design-size-axis="x"]').count()) === 0);
+  await showPropertiesTab(page, "Controls");
   await expect(variantRow()).toContainText("Default");
   await variantRow().click();
   const items = await page.getByRole("menuitemradio").allInnerTexts();
@@ -178,6 +187,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   // its winner reads the main's own --chip-round, which Gap sets. Once the
   // layer is selected its Corner radius field is the Gap control, and a raw
   // write is refused before anything is sent.
+  await openLayersDrawer(page);
   await expect(async () => {
     await layer("cc-chips").click({ timeout: 2_000 });
     await expect(layer("cc-chips")).toHaveAttribute("aria-selected", "true", { timeout: 2_000 });
@@ -195,6 +205,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
     refused.includes("Gap") && (await writes()) === writesBeforeRefused, refused);
 
   // Deleting a layer controls drive asks first; Cancel keeps it and its selection.
+  await openLayersDrawer(page);
   await expect(async () => {
     await layer("cc-toolbar").click({ timeout: 2_000 });
     await expect(layer("cc-toolbar")).toHaveAttribute("aria-selected", "true", { timeout: 2_000 });
@@ -217,6 +228,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   for (const [file, nodeId] of [["pricing.html", "cc-prompt"], ["home.html", "home-composer"]]) {
     await expect(async () => {
       await selectMain();
+      await openLayersDrawer(page);
       await layer("cc-toolbar").click({ timeout: 2_000 });
       await expect(layer("cc-toolbar")).toHaveAttribute("aria-selected", "true", { timeout: 2_000 });
     }).toPass({ timeout: 15_000 });
@@ -246,11 +258,13 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   // field shows it in place.
   const stylePanel = page.locator("[data-design-style-panel]");
   const styleCard = page.locator("[data-design-style-card]");
+  await openLayersDrawer(page);
   await expect(async () => {
     if (!(await layer("cc-send").count())) await layer("cc-toolbar").locator("[data-layer-disclosure]").click({ timeout: 2_000 });
     await layer("cc-send").click({ timeout: 2_000 });
     await expect(layer("cc-send")).toHaveAttribute("aria-selected", "true", { timeout: 2_000 });
   }).toPass({ timeout: 15_000 });
+  await showPropertiesTab(page);
   const compactRows = stylePanel.locator('[data-design-component-options="main"] [data-option-row]');
   await expect.poll(() => compactRows.count()).toBeGreaterThan(1);
   const lockedDuration = stylePanel.locator('[data-design-style-property="transition-duration"]').first();
@@ -303,16 +317,16 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   check("on a main's root, a locked field's card opens Controls", (await section.getByText("Ink", { exact: true }).count()) >= 1);
 
   // The root selected as a layer, as a restored or programmatic selection
-  // names it ({ frame, nodeId: root }), is still the main: Controls and
-  // Design, no Code tab.
+  // names it ({ frame, nodeId: root }), is still the main: Controls,
+  // Design and Layers, no Code tab.
   await page.evaluate(async () => {
     const ui = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
     ui.useDesignWorkspaceUiStore.getState().setSelection("ws_design_harness", "pricing.html", "cc-root");
   });
   await expect(section).toHaveAttribute("data-design-component-options", "main");
   const rootTabs = await page.locator('[data-design-inspector] [role="tab"]').allInnerTexts();
-  check("the main's root selected as a layer (a restored selection) is still the main, with Controls and Design and no Code tab",
-    rootTabs.join(",") === "Controls,Design", rootTabs.join(","));
+  check("the main's root selected as a layer (a restored selection) is still the main, with Controls, Design and Layers and no Code tab",
+    rootTabs.join(",") === "Controls,Design,Layers", rootTabs.join(","));
 
   // ── An instance in another frame ──
   await selectInstance();
@@ -352,6 +366,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
     (await frameLabel("home.html").locator("[data-design-component-mark]").count()) === 0 &&
       (await frameLabel("home.html").getAttribute("title")) !== null &&
       !(await frameLabel("home.html").getAttribute("title")).includes("component"));
+  await openLayersDrawer(page);
   await expect(async () => {
     await layer("home-send").click({ timeout: 2_000 });
     await expect(layer("home-send")).toHaveAttribute("aria-selected", "true", { timeout: 2_000 });
@@ -372,6 +387,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
 
   // ── One box: the instance is its main's root layer ──
   const rootBox = frame("home.html").locator('[data-oid="home-composer"] > [data-zd-root]');
+  await openLayersDrawer(page);
   if (!(await page.locator('[data-design-layer-id^="::zeros-part:home-composer:"]').count())) await layer("home-composer").locator("[data-layer-disclosure]").click();
   await expect(page.locator('[data-design-layer-id="::zeros-part:home-composer:cc-chip"]')).toHaveCount(1);
   check("an instance is one Layers row: its main's root layer has no row of its own, and its layers sit under the instance",
@@ -383,15 +399,17 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   check("the host lays out no box of its own; the root is the instance's box",
     (await frame("home.html").locator('[data-oid="home-composer"]').evaluate((element) => getComputedStyle(element).display)) === "contents" &&
       (await rootBox.count()) === 1);
+  await showPropertiesTab(page, "Controls");
   const inspectorPanel = page.locator("[data-design-inspector]");
+  const tabNames = () => inspectorPanel.getByRole("tab").allInnerTexts().then((names) => names.join(","));
   // Its Width control sets its root's width, so Size shows that control instead of W, and Controls does not repeat it.
   check("an instance's Size shows the control that drives its width in place of W",
     (await inspectorPanel.locator('[data-design-size-section] [data-design-embedded-controls]').getByRole("slider", { name: "Width", exact: true }).count()) === 1 &&
       (await inspectorPanel.locator('[data-design-size-section] [data-design-size-axis="x"]').count()) === 0 &&
       (await section.getByRole("slider", { name: "Width", exact: true }).count()) === 0);
-  // An instance has no tabs: its Size, then its Controls, and nothing else.
-  check("an instance shows Size then Controls, with no tabs, Style or CSS",
-    (await inspectorPanel.getByRole("tab").count()) === 0 && (await inspectorPanel.locator("[data-design-size-section]").count()) === 1 &&
+  // An instance has only Controls (its Size, then its controls) and Layers.
+  check("an instance shows Size then Controls, with only the Controls and Layers tabs, no Style or CSS",
+    (await tabNames()) === "Controls,Layers" && (await inspectorPanel.locator("[data-design-size-section]").count()) === 1 &&
       (await inspectorPanel.locator("[data-design-style-panel], [data-design-style-panel-css-mode]").count()) === 0 &&
       (await inspectorPanel.getByLabel("Opacity", { exact: true }).count()) === 0);
   const instanceHeight = inspectorPanel.getByLabel("H", { exact: true });
@@ -469,6 +487,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   await selectInstance();
 
   // Edit main selects and reveals the main component.
+  await openLayersDrawer(page);
   await expect(async () => {
     await page.locator("[data-design-edit-main]").click();
     await expect(frameRow("pricing.html")).toHaveAttribute("aria-selected", "true", { timeout: 1_000 });
@@ -509,13 +528,15 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
       (await header.getByRole("button").count()) === 1 + (await header.locator("[data-design-frame-lint]").count()), partHeader);
   await expect(section).toHaveAttribute("data-design-component-options", "instance");
   check("a part shows only the controls bound to it, and no Style, CSS or Size",
-    (await inspectorPanel.getByRole("tab").count()) === 0 && (await inspectorPanel.locator("[data-design-size-section], [data-design-style-panel]").count()) === 0 &&
+    (await tabNames()) === "Controls,Layers" && (await inspectorPanel.locator("[data-design-size-section], [data-design-style-panel]").count()) === 0 &&
       (await inspectorPanel.getByLabel("Opacity", { exact: true }).count()) === 0 &&
       (await section.getByRole("slider", { name: "Corner radius", exact: true }).count()) === 1 &&
       (await section.getByRole("radiogroup", { name: "Mode" }).count()) === 0 && (await section.getByRole("slider", { name: "Gap", exact: true }).count()) === 0 &&
       (await section.getByRole("button", { name: "Ask agent to add a control" }).count()) === 1);
+  await openLayersDrawer(page);
   check("Layers lists the selected part once, under its one instance row",
     (await page.locator('[data-design-layer-id="::zeros-part:home-composer:cc-send"]').count()) === 1 && (await layer("home-composer").count()) === 1);
+  await showPropertiesTab(page, "Controls");
   check("a part has no resize, spacing or rotation handle",
     (await page.locator("[data-design-selected-element] [data-design-resize-handle], [data-design-selected-element] button").count()) === 0);
   // A part's Controls are its instance's: a change writes the host's attribute.
@@ -540,6 +561,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   const sourceBeforeEye = await home();
   const writesBeforeEye = await writes();
   const partRow = page.locator('[data-design-layer-id="::zeros-part:home-composer:cc-send"]');
+  await openLayersDrawer(page);
   await partRow.hover();
   await partRow.locator("..").getByRole("button", { name: /^Hide / }).click();
   await expect(sendPart).toBeHidden();
@@ -610,6 +632,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   check("⌘/Ctrl-click on an instance selects its deepest bound part, and the instance over a layer no control drives", true);
   await at(sendPart, "dblclick");
   await expect(line).toHaveAttribute("data-design-component-of", "part");
+  await openLayersDrawer(page);
   await page.locator("[data-design-edit-main]").click();
   await expect(layer("cc-send")).toHaveAttribute("aria-selected", "true");
   check("a part's Edit main opens the main with the layer of the same id selected", true);
@@ -626,6 +649,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   await quiet();
   await selectInstance();
   const slotRow = page.locator('[data-design-layer-id="::zeros-slot:home-composer:extras"]');
+  await openLayersDrawer(page);
   if (!(await slotRow.count())) await layer("home-composer").locator("[data-layer-disclosure]").click();
   await expect(slotRow).toHaveCount(1);
   check("Layers shows the instance's slot as a slot row",
@@ -658,10 +682,12 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
 
   // Dropped into the slot: a free layer of the frame moves into the instance.
   await quiet();
+  await openLayersDrawer(page);
   await expect(async () => {
     await layer("home-drawn").click({ timeout: 2_000 });
     await expect(layer("home-drawn")).toHaveAttribute("aria-selected", "true", { timeout: 2_000 });
   }).toPass({ timeout: 15_000 });
+  await showPropertiesTab(page);
   const writesBeforeFree = await writes();
   await page.locator("[data-design-inspector]").getByRole("checkbox", { name: "Absolute position", exact: true }).locator("..").click();
   await expect.poll(writes).toBe(writesBeforeFree + 1);
@@ -714,6 +740,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   const legacyHeader = await header.innerText();
   check("an instance whose main is a components/ file offers Move main to canvas, not Open in Files",
     legacyHeader.includes("Move main to canvas") && !legacyHeader.includes("Open in Files") && !legacyHeader.includes("Edit main"), legacyHeader);
+  await openLayersDrawer(page);
   await page.locator("[data-design-edit-main]").click();
   await expect(frameRow("pricing.html")).toHaveAttribute("aria-selected", "true");
   const mainMoves = await page.evaluate(() => window.__zerosHarnessComponentMoves);
@@ -770,10 +797,12 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   // takes the app's own layout bookkeeping, so the change goes through.
   const toasts = page.locator("[data-sonner-toast]");
   const toastsBeforeFlow = await toasts.count();
+  await openLayersDrawer(page);
   await expect(async () => {
     if ((await frameRow("home.html").getAttribute("aria-selected")) !== "true") await frameRow("home.html").click();
     await expect(frameRow("home.html")).toHaveAttribute("aria-selected", "true", { timeout: 1_000 });
   }).toPass();
+  await showPropertiesTab(page);
   const flow = (name) => page.locator("[data-design-inspector]").getByRole("button", { name: `Auto layout: ${name}`, exact: true });
   // The home frame's root is already vertical: None removes auto layout, Vertical puts it back.
   for (const name of ["None", "Vertical"]) {
@@ -792,10 +821,11 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   const rootPanel = page.locator("[data-design-inspector]");
   await expect(line).toHaveAttribute("data-design-component-of", "instance");
   await expect(rootPanel.locator("[data-design-size-section]")).toHaveCount(1);
-  check("a frame-root instance shows its Size and then its Controls, with no tabs",
-    (await rootPanel.getByRole("tab").count()) === 0 && (await section.getAttribute("data-design-component-options")) === "instance" &&
+  check("a frame-root instance shows its Size and then its Controls, with only the Controls and Layers tabs",
+    (await rootPanel.getByRole("tab").allInnerTexts()).join(",") === "Controls,Layers" && (await section.getAttribute("data-design-component-options")) === "instance" &&
       /Chat composer\s*\/Default/.test(await header.innerText()) && (await rootPanel.locator("[data-design-style-panel]").count()) === 0,
     await header.innerText());
+  await showPropertiesTab(page, "Controls");
   const rootHeightField = rootPanel.locator("[data-design-size-section]").getByLabel("H", { exact: true });
   await expect(rootHeightField).toBeEnabled();
   const writesBeforeRootSize = await writes();

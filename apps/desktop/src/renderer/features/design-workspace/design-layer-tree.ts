@@ -119,8 +119,7 @@ export function designLayerPathIds(
   return [];
 }
 
-/** The tree nodes from a top-level layer down to `nodeId`, for the closed
- * Layers drawer's path to the selection. */
+/** The tree nodes from a top-level layer down to `nodeId`. */
 export function designLayerPathNodes(
   nodes: readonly DesignRuntimeTreeNode[],
   nodeId: string,

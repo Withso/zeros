@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 import { runDesignSavedEditingSmoke } from "./ui-smoke-design-saved-editing.mjs";
 import { runDesignNestingSmoke } from "./ui-smoke-design-nesting.mjs";
 import { runDesignCopySmoke } from "./ui-smoke-design-copy.mjs";
@@ -129,7 +129,7 @@ export async function runDesignFramePointerOwnershipSmoke({ page, check }) {
 
 export async function runDesignNodeResizeCaptureSmoke({ page, check }) {
   await openCanvasFixture(page);
-  await page.locator('[data-design-layer-id="home-hero"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-hero"]'));
   const overlay = page.locator('[data-design-element-overlay="home-hero"]');
   const handle = overlay.locator('[data-design-resize-edge="e"]');
   const runtime = page.frameLocator(
@@ -167,7 +167,8 @@ export async function runDesignGroupResizePointerOwnershipSmoke({
   check,
 }) {
   await openCanvasFixture(page, "autoLayout");
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await openLayersDrawer(page);
   await page
     .locator('[data-design-layer-id="home-copy"]')
     .click({ modifiers: ["Shift"] });
@@ -216,7 +217,7 @@ export async function runDesignLayoutDragPointerOwnershipSmoke({
   check,
 }) {
   await openCanvasFixture(page);
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   const runtime = page.frameLocator(
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
@@ -259,7 +260,7 @@ export async function runDesignLayoutDragPointerOwnershipSmoke({
  * "the bounding box is somewhere and the mouse cursor is somewhere"). */
 export async function runDesignFreeDragSyncSmoke({ page, check }) {
   await openCanvasFixture(page, "autoLayout=1");
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   await expect(overlay).toBeVisible();
   const runtime = page.frameLocator(
@@ -307,7 +308,7 @@ export async function runDesignFreeDragSyncSmoke({ page, check }) {
  * only discards that read. */
 export async function runDesignDragPrepareOnPressSmoke({ page, check }) {
   await openCanvasFixture(page, "autoLayout=1");
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   await expect(overlay).toBeVisible();
   await page.evaluate(async () => {
@@ -336,7 +337,7 @@ export async function runDesignDragPrepareOnPressSmoke({ page, check }) {
  * captures them, so the layer follows the pointer instead of an empty box. */
 export async function runDesignDragOutPixelsSmoke({ page, check }) {
   await openCanvasFixture(page, "autoLayout=1");
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   await expect(overlay).toBeVisible();
   const frame = await page.locator('[data-design-frame="home.html"]').boundingBox();
@@ -367,7 +368,7 @@ export async function runDesignDragOutPixelsSmoke({ page, check }) {
 
 export async function runDesignGestureReleasePositionSmoke({ page, check }) {
   await openCanvasFixture(page);
-  await page.locator('[data-design-layer-id="home-hero"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-hero"]'));
   const handle = page.locator(
     '[data-design-element-overlay="home-hero"] [data-design-resize-edge="e"]',
   );
@@ -423,7 +424,7 @@ async function runDesignGestureReleasePreviewChecks({ page, check }) {
   // must still show the released size, not one sample short of it until the
   // save is adopted. The save stays held, so only the gesture can resize it.
   await openCanvasFixture(page, "layoutGestures&measureManipulation&engineDelayMs=0");
-  await page.locator('[data-design-layer-id="home-hero"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-hero"]'));
   const handle = page.locator(
     '[data-design-element-overlay="home-hero"] [data-design-resize-edge="e"]',
   );
@@ -522,15 +523,17 @@ export async function runDesignUnrelatedPreparationRenderSmoke({ page: parent, c
     await page.goto(`${new URL(parent.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?layoutGestures&scopedMutations&measureContinuity&engineDelayMs=0`,
       { waitUntil: "networkidle" });
     await openLayersDrawer(page);
-    await page.locator('[data-design-frame-row="home.html"]').click();
+    await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
     await page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]').waitFor();
     const row = page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-hero"]');
+    await openLayersDrawer(page);
     for (let attempt = 0; attempt < 8 && !await row.isVisible(); attempt++) {
       const folded = page.locator('[data-design-sidebar-panel] [role="treeitem"][aria-expanded="false"]:visible').first();
       if (!await folded.count()) break;
       await folded.locator("[data-layer-disclosure]").click();
     }
     await row.click();
+    await showPropertiesTab(page);
     await page.getByLabel("Rotation", { exact: true }).waitFor();
     const quiet = async () => {
       await page.waitForFunction(() => {
@@ -601,7 +604,7 @@ export async function runDesignCompletedCanvasGesturesSmoke({ page, check }) {
     .toMatchObject({ x: baseline.x + 100, y: baseline.y + 50 });
   await expect.poll(() => canvasWrites(page)).toBe(frameWritesBefore + 1);
 
-  await page.locator('[data-design-layer-id="home-hero"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-hero"]'));
   const handle = page.locator(
     '[data-design-element-overlay="home-hero"] [data-design-resize-edge="e"]',
   );
@@ -634,7 +637,7 @@ export async function runDesignCompletedCanvasGesturesSmoke({ page, check }) {
 
 export async function runDesignNoopCanvasResizeSmoke({ page, check }) {
   await openCanvasFixture(page, "");
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   // W shows the measured number live; its sizing word carries Fill.
   const width = page.getByRole("textbox", { name: "W", exact: true });
   const sizing = page.getByRole("button", { name: /^Width sizing: / });
@@ -693,7 +696,8 @@ export async function runDesignNoopFrameGestureSmoke({ page, check }) {
 
 export async function runDesignNoopGroupResizeSmoke({ page, check }) {
   await openCanvasFixture(page, "autoLayout");
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await openLayersDrawer(page);
   await page
     .locator('[data-design-layer-id="home-copy"]')
     .click({ modifiers: ["Shift"] });
@@ -850,7 +854,7 @@ export async function runDesignLayoutAffineCameraSmoke({ page, check }) {
       },
     });
   });
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   await expect(overlay).toHaveCount(1);
   const runtime = page.frameLocator(
@@ -951,7 +955,7 @@ export async function runDesignWorldNudgeSmoke({ page, check }) {
       });
     }
   });
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   await page.locator('[data-design-element-overlay="home-heading"]').click();
   const child = page
     .frameLocator(
@@ -1052,7 +1056,7 @@ async function runDesignFrameNudgeWithoutRuntimeChecks({ page, check }) {
 
 export async function runDesignFreeRelocationSmoke({ page, check }) {
   await openCanvasFixture(page, "layoutGestures&freeRelocation");
-  await page.locator('[data-design-layer-id="home-hero"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-hero"]'));
   const originalFrame = page.locator('[data-design-frame="home.html"]');
   const live = originalFrame.frameLocator(
     'iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
@@ -1289,6 +1293,7 @@ export async function runDesignRelativePinnedMovementSmoke({ page, check }) {
       }
     }, direction);
     for (const grouped of [false, true]) {
+      await openLayersDrawer(page);
       await page.locator('[data-design-layer-id="home-heading"]').click();
       if (grouped) await page.locator('[data-design-layer-id="home-copy"]').click({ modifiers: ["Shift"] });
       await page.getByLabel("Design canvas", { exact: true }).focus();
@@ -1316,7 +1321,7 @@ export async function runDesignCompletedNudgeRuntimeSmoke({ page, check }) {
     await openCanvasFixture(page, "layoutGestures&coldFoundation");
     // Start on the fixture's resolved page: a synthetic page_1 makes layer
     // selection refuse before any gesture exists, vacuously passing zero.
-    await page.locator('[data-design-layer-id="home-heading"]').click();
+    await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
     await expect(page.locator('[data-design-element-overlay="home-heading"][data-design-selected-element]')).toHaveCount(1);
     await page.getByLabel("Design canvas", { exact: true }).focus();
     await expect(page.getByLabel("Design canvas", { exact: true })).toBeFocused();
@@ -1433,7 +1438,7 @@ export async function runDesignCompletedNudgeRuntimeSmoke({ page, check }) {
 export async function runDesignFlowPendingSaveSmoke({ page, check }) {
   for (const cancelled of [false, true]) {
     await openCanvasFixture(page);
-    await page.locator('[data-design-layer-id="home-heading"]').click();
+    await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
     await page.evaluate(() => {
       window.__zerosHarnessHoldTransactionReply = true;
     });
@@ -1520,7 +1525,8 @@ export async function runDesignMixedParentMovementSmoke({ page, check }) {
   await page
     .locator('[data-design-layer-id="home-panel"] [data-layer-disclosure]')
     .click();
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await openLayersDrawer(page);
   await page
     .locator('[data-design-layer-id="home-copy"]')
     .click({ modifiers: ["Shift"] });
@@ -1566,7 +1572,8 @@ export async function runDesignGroupDetachmentRefusalSmoke({ page, check }) {
   await page
     .locator('[data-design-layer-id="home-panel"] [data-layer-disclosure]')
     .click();
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await openLayersDrawer(page);
   await page
     .locator('[data-design-layer-id="home-copy"]')
     .click({ modifiers: ["Shift"] });

@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designCanvasPoint, openLayersDrawer, pressDesignScrub } from "./ui-smoke-design-helpers.mjs";
+import { designCanvasPoint, editLayer, openLayersDrawer, pressDesignScrub } from "./ui-smoke-design-helpers.mjs";
 
 async function openDesign(page) {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -19,7 +19,7 @@ async function openDesign(page) {
       panY: 96,
     });
   });
-  await page.locator('[data-design-layer-id="home-heading"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   await expect(
     page.getByRole("textbox", { name: "Size", exact: true }),
   ).toHaveValue("88");
@@ -183,7 +183,7 @@ export async function runDesignMarqueeSelectionRaceSmoke({ page, check }) {
   await expect
     .poll(() => page.evaluate(() => typeof window.__zerosReleaseMarquee))
     .toBe("function");
-  await page.locator('[data-design-layer-id="home-copy"]').click();
+  await editLayer(page, page.locator('[data-design-layer-id="home-copy"]'));
   await page.evaluate(async () => {
     window.__zerosReleaseMarquee();
     await new Promise((resolve) =>
