@@ -20,6 +20,7 @@ import {
   HostAdapter,
   type HostAgentEvent, type HostAnswerResponse, type HostChatView, type HostEnginePort, type RemoteHostEvent,
 } from "../../host/adapter";
+import { HostTranscript } from "../../host/transcript";
 import { HostWorkspaceBindings } from "../../host/bindings";
 import { controllerAuthority, HostControllers } from "../../host/controllers";
 import { openHostStateDb } from "../../host/host-db";
@@ -55,6 +56,7 @@ export class ScriptedPort implements HostEnginePort {
     return `ws_${(0xabc000 + this.allocated).toString(16)}-task-${this.allocated}`;
   }
   async createWorkspace(input: { nativeWorkspaceId: string; repositoryId: string }) {
+    if (this.holdCreate) await this.holdCreate;
     this.workspaces.set(input.nativeWorkspaceId, { repositoryId: input.repositoryId });
     return { nativeWorkspaceId: input.nativeWorkspaceId };
   }
@@ -81,9 +83,12 @@ export class ScriptedPort implements HostEnginePort {
     this.chats.set(chat.chatId, row);
     return { status: "saved" as const, chat: { chatId: row.chatId, title: row.title, agentId: row.agentId, updatedAt: row.updatedAt } };
   }
-  async startTurn(input: { chatId: string; turnId: string }) {
+  async startTurn(input: { chatId: string; turnId: string; authorize: () => boolean }) {
     this.starts += 1;
+    if (this.holdStart) await this.holdStart;
+    if (!input.authorize()) return false;
     this.turns.set(input.turnId, { chatId: input.chatId, running: true });
+    return true;
   }
   async cancelTurn(input: { turnId: string }) {
     this.cancels.push(input.turnId);
@@ -99,6 +104,19 @@ export class ScriptedPort implements HostEnginePort {
     this.answers.push({ providerRequestId: input.providerRequestId, response: input.response });
     return true;
   }
+
+  /** A create or a turn start waits for these while set, for tests of lost acknowledgements. */
+  holdCreate: Promise<void> | null = null;
+  holdStart: Promise<void> | null = null;
+  async diff(native: string) {
+    return this.workspaces.has(native) ? { files: [], patch: "", truncated: false } : null;
+  }
+  async writeFixtureFile(input: { nativeWorkspaceId: string; authorize: () => boolean; settle?: (outcome: "written" | "refused") => void }) {
+    const outcome = this.workspaces.has(input.nativeWorkspaceId) && input.authorize() ? "written" as const : "refused" as const;
+    input.settle?.(outcome);
+    return outcome;
+  }
+  declineFixtureEdit() {}
 
   text(turnId: string, text: string) {
     this.emit({ kind: "text", turnId, text });
@@ -221,6 +239,7 @@ export async function startHarness(
   dir: string,
   options: {
     clock?: { now: number }; port?: ScriptedPort; replayLimit?: number; handshakeTimeoutMs?: number; closeFlushMs?: number;
+    snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
     /** Admit with the v2 device-key handshake instead of fixture credentials. */
     device?: { signer?: RemoteDeviceSigner; pairingTtlMs?: number };
   } = {},
@@ -244,6 +263,8 @@ export async function startHarness(
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
+    transcript: new HostTranscript(db, now),
+    ...(options.snapshotLimits ? { snapshotLimits: options.snapshotLimits } : {}),
   });
   port.emit = event => adapter.onAgentEvent(event);
   const transport = sink.transport = new RemoteHostTransport({

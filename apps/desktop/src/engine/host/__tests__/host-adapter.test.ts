@@ -15,16 +15,19 @@ import {
 import type Database from "better-sqlite3";
 import {
   HostAdapter, HOST_IMPLEMENTED_OPERATIONS,
-  type HostAnswerResponse, type HostEnginePort, type HostChatView, type RemoteHostEvent,
+  type HostAnswerResponse, type HostDiffView, type HostEnginePort, type HostChatView, type RemoteHostEvent,
 } from "../adapter";
 import { HostWorkspaceBindings } from "../bindings";
-import { FixtureProvider } from "../fixture-provider";
+import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureStep } from "../fixture-provider";
+import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { openHostStateDb, recoverInterruptedReceipts } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
 const HOST = uuid(1), PROFILE = uuid(2), ME = uuid(3), OTHER = uuid(4);
 const NOW = 1_800_000_000_000;
+/** The adapter's clock; a test may move it, and it is reset after each one. */
+const clock = { now: NOW };
 const sha256 = (input: string) => createHash("sha256").update(input).digest("hex");
 const me: RemotePrincipal = { hostId: HOST, profileId: PROFILE, controllerId: ME, grantEpoch: 1 };
 const other: RemotePrincipal = { hostId: HOST, profileId: PROFILE, controllerId: OTHER, grantEpoch: 1 };
@@ -47,20 +50,56 @@ class FakePort implements HostEnginePort {
   hold: Partial<Record<string, Promise<unknown>>> = {};
   /** A call named here throws a host-path error instead of answering. */
   explode = new Set<string>();
+  /** Runs where the real port awaits its ownership lookup, before the last check. */
+  beforeStart?: () => unknown;
   provider: FixtureProvider;
   /** Prompts the provider raised, and those raised by a start that then failed. */
   raised = 0;
   raisedDuringFailedStart = 0;
   private allocated = 0;
   private created = 0;
-  constructor(onEvent: (event: Parameters<HostAdapter["onAgentEvent"]>[0]) => void) {
+  constructor(onEvent: (event: Parameters<HostAdapter["onAgentEvent"]>[0]) => void, script?: readonly FixtureStep[]) {
     this.provider = new FixtureProvider(event => {
       if (event.kind === "permission" || event.kind === "question") this.raised += 1;
       if (event.kind === "text") onEvent({ kind: "text", turnId: event.turnId, text: event.text });
       else if (event.kind === "done") onEvent({ kind: "done", turnId: event.turnId, stopReason: event.stopReason });
       else if (event.kind === "permission") onEvent({ kind: "permission", turnId: event.turnId, providerRequestId: event.requestId, title: event.title });
+      else if (event.kind === "edit") onEvent({ kind: "edit", turnId: event.turnId, providerRequestId: event.requestId, path: event.path });
       else onEvent({ kind: "question", turnId: event.turnId, providerRequestId: event.requestId, prompt: event.prompt });
-    });
+    }, script);
+  }
+  /** What a diff read returns, and every write the fixture edit made or refused. */
+  diffView: HostDiffView = { files: [], patch: "", truncated: false };
+  writes: Array<{ providerRequestId: string; outcome: "written" | "refused" | "uncertain" }> = [];
+  declined: string[] = [];
+  /** The outcome the port reports for an authorized write. */
+  writeOutcome: "written" | "uncertain" = "written";
+  /** Called between the port's own checks and the write, as a slow containment proof would be. */
+  beforeAuthorize: () => void | Promise<void> = () => undefined;
+  async diff(native: string) {
+    await this.step("diff");
+    return this.workspaces.has(native) ? this.diffView : null;
+  }
+  async writeFixtureFile(input: {
+    nativeWorkspaceId: string; repositoryId: string; providerRequestId: string;
+    verify?: () => boolean; authorize: () => boolean; settle?: (outcome: "written" | "refused" | "uncertain") => void;
+  }) {
+    await this.step("writeFixtureFile");
+    await this.beforeAuthorize();
+    const verified = this.workspaces.has(input.nativeWorkspaceId) && (input.verify?.() ?? true);
+    // The final check must run no repository verification (in the real port, Git).
+    const approvals = this.approvals;
+    const authorized = verified && input.authorize();
+    this.approvalsInAuthorize += this.approvals - approvals;
+    const outcome = authorized ? this.writeOutcome : "refused" as const;
+    this.writes.push({ providerRequestId: input.providerRequestId, outcome });
+    input.settle?.(outcome);
+    this.provider.completeEdit(input.providerRequestId, outcome);
+    return outcome;
+  }
+  declineFixtureEdit(providerRequestId: string) {
+    this.declined.push(providerRequestId);
+    this.provider.completeEdit(providerRequestId, "refused");
   }
   private async step(name: string) {
     this.calls.push(name);
@@ -91,7 +130,13 @@ class FakePort implements HostEnginePort {
     if (!found) return "absent" as const;
     return found.repositoryId === reservation.repositoryId && !this.foreign.has(native) ? "complete" as const : "unverified" as const;
   }
+  /** Repository verifications so far, those made inside an edit's final check, and a hook each one runs. */
+  approvals = 0;
+  approvalsInAuthorize = 0;
+  onApproval: () => void = () => undefined;
   repositoryApproved(repositoryId: string) {
+    this.approvals += 1;
+    this.onApproval();
     return !this.retired.has(repositoryId);
   }
   /** A getWorkspace for the named native workspace waits for the promise. */
@@ -122,13 +167,16 @@ class FakePort implements HostEnginePort {
     this.chats.set(chat.chatId, row);
     return { status: "saved" as const, chat: { ...row, folder: `/Users/me/${native}` } as never };
   }
-  async startTurn(input: { chatId: string; turnId: string; prompt: string }) {
+  async startTurn(input: { chatId: string; turnId: string; prompt: string; authorize: () => boolean }) {
     this.calls.push("startTurn");
+    await this.beforeStart?.();
+    if (!input.authorize()) return false;
     const before = this.raised;
     this.provider.start({ sessionId: input.chatId, turnId: input.turnId, prompt: input.prompt });
     if (this.explode.has("startTurn")) this.raisedDuringFailedStart += this.raised - before;
     if (this.explode.has("startTurn")) throw new Error("/Users/me/zeros: provider exited");
     await this.hold.startTurn;
+    return true;
   }
   async cancelTurn(input: { chatId: string; turnId: string }) {
     await this.step("cancelTurn");
@@ -143,6 +191,7 @@ class FakePort implements HostEnginePort {
 const dirs: string[] = [];
 const handles: Database.Database[] = [];
 afterEach(() => {
+  clock.now = NOW;
   for (const handle of handles.splice(0)) handle.close();
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -150,6 +199,7 @@ afterEach(() => {
 function setup(
   grants: Record<string, RemoteGrant | undefined> = { [ME]: grantFor(ME, { web: ALL }) },
   reuse?: { dir: string; port: FakePort; sink: { adapter?: HostAdapter } },
+  script?: readonly FixtureStep[],
 ) {
   const dir = reuse?.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "zeros-host-adapter-"));
   if (!reuse) dirs.push(dir);
@@ -160,13 +210,15 @@ function setup(
   const bindings = new HostWorkspaceBindings(db, () => NOW);
   const events: Array<{ scope: RemoteEventScope; event: RemoteHostEvent }> = [];
   const sink: { adapter?: HostAdapter } = reuse?.sink ?? {};
-  const port = reuse?.port ?? new FakePort(event => sink.adapter?.onAgentEvent(event));
+  const port = reuse?.port ?? new FakePort(event => sink.adapter?.onAgentEvent(event), script);
+  const transcript = new HostTranscript(db, () => NOW);
+  const edits = new HostFixtureEdits(db, () => NOW);
   const adapter = sink.adapter = new HostAdapter({
     hostId: HOST, profileId: PROFILE, ledger, bindings, port,
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
-    digest: sha256, now: () => NOW,
+    digest: sha256, now: () => clock.now, transcript, fixtureEdits: edits,
   });
-  return { adapter, port, bindings, ledger, events, grants, db, dir, sink };
+  return { adapter, port, bindings, ledger, events, grants, db, dir, sink, transcript, edits };
 }
 
 let ops = 100;
@@ -197,7 +249,8 @@ const NATIVE_OR_PATH = /ws_[0-9a-f]{6}|\/Users\/|worktree|folder/;
 describe("host adapter", () => {
   it("serves exactly the narrow proof and denies every other registered operation without touching the engine", async () => {
     expect(HOST_IMPLEMENTED_OPERATIONS).toEqual([
-      "AGENT_CANCEL", "AGENT_PROMPT", "chats.list", "chats.upsert", "workspace.create", "workspace.get", "workspace.list",
+      "AGENT_CANCEL", "AGENT_PROMPT", "chats.list", "chats.upsert", "git.diff", "messages.window",
+      "workspace.create", "workspace.get", "workspace.list",
     ]);
     for (const name of HOST_IMPLEMENTED_OPERATIONS) expect(Object.hasOwn(REMOTE_OPERATIONS, name)).toBe(true);
     const host = setup();
@@ -316,7 +369,9 @@ describe("host adapter", () => {
     const apiChat = await createChat(host, api);
     host.port.calls = [];
     const listed = await host.adapter.read(other, { principal: other, operation: "workspace.list", params: {} });
-    expect(listed).toEqual({ ok: true, result: { workspaces: [{ workspaceId: web, branch: "task-1", title: null, status: "ready" }] } });
+    expect(listed).toEqual({ ok: true, result: { workspaces: [{
+      workspaceId: web, branch: "task-1", title: null, status: "ready", repository: { repositoryId: "web", name: "web" },
+    }] } });
     expect(host.port.calls).toEqual(["getWorkspace"]);
     expect(await host.adapter.read(other, { principal: other, operation: "workspace.get", destination: ws(api) }))
       .toEqual({ ok: false, reason: "repository-not-granted" });
@@ -991,5 +1046,451 @@ describe("host adapter status", () => {
     host.port.retired.add("web");
     expect(await host.adapter.status(me, create.input, create.params)).toEqual({ ok: false, reason: "repository-unavailable" });
     expect(footprint(host)).toEqual(settled);
+  });
+});
+
+describe("host adapter step 2.2b proof operations", () => {
+  const EDITOR: RemoteGrant["repositories"][string] = ["read", "edit", "create-workspace", "run-agent"];
+
+  async function allow(host: ReturnType<typeof setup>, turnId: string, workspaceId: string, principal = me) {
+    const { requestId, resolverEpoch } = permissionOf(host, turnId);
+    const answered = await host.adapter.answer(principal, {
+      principal, answer: { destination: { hostId: HOST, workspaceId }, requestId, resolverEpoch, turnId, kind: "permission" },
+      response: { decision: "allow" },
+    });
+    expect(answered).toEqual({ ok: true, result: { answered: true } });
+    await flush();
+  }
+  const texts = (host: ReturnType<typeof setup>) => host.events.flatMap(entry => entry.event.kind === "text" ? [entry.event.text] : []);
+
+  it("starts an agent only with Read beside Run agent, never implying Read", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ["create-workspace", "run-agent"] }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    host.port.calls = [];
+    const { input, params } = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    expect(await host.adapter.operate(me, input, params)).toEqual({ ok: false, reason: "capability-not-granted" });
+    expect(host.port.calls).not.toContain("startTurn");
+    expect(host.port.provider.invocations).toBe(0);
+  });
+
+  it("writes the one controlled edit only with Edit at turn start and at the write, once, on the turn's receipt", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const started = await host.adapter.operate(me, prompt.input, prompt.params);
+    const turnId = (started as { result: { turnId: string } }).result.turnId;
+    await allow(host, turnId, workspaceId);
+    expect(host.port.writes).toEqual([{ providerRequestId: expect.any(String), outcome: "written" }]);
+    expect(host.edits.get(prompt.input.operationId)).toEqual({ turnId, workspaceId, path: "README.md", state: "written" });
+    expect(texts(host)).toContain("Edited README.md.");
+    // A replay of the operation that started the turn starts nothing and writes nothing again.
+    expect(await host.adapter.operate(me, prompt.input, prompt.params)).toMatchObject({ ok: true, replayed: true });
+    expect(host.port.writes).toHaveLength(1);
+  });
+
+  it("refuses the edit without Edit, when Edit was added after the start, and when it is removed before the write", async () => {
+    const without = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    let workspaceId = await createWorkspace(without);
+    let chatId = await createChat(without, workspaceId);
+    let prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    let turnId = ((await without.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    await allow(without, turnId, workspaceId);
+    expect(without.port.writes).toEqual([{ providerRequestId: expect.any(String), outcome: "refused" }]);
+    expect(without.edits.get(prompt.input.operationId)).toBeUndefined();
+    expect(texts(without)).toContain("The host did not allow editing README.md.");
+
+    // Edit granted only after the turn started (a new grant at the same epoch, as a fake can show it) is not enough.
+    const later = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    workspaceId = await createWorkspace(later);
+    chatId = await createChat(later, workspaceId);
+    prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    turnId = ((await later.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    later.grants[ME] = grantFor(ME, { web: EDITOR });
+    await allow(later, turnId, workspaceId);
+    expect(later.port.writes.map(write => write.outcome)).toEqual(["refused"]);
+
+    // Edit removed between the port's own checks and the write: the recheck immediately before the write refuses it.
+    const removed = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    workspaceId = await createWorkspace(removed);
+    chatId = await createChat(removed, workspaceId);
+    prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    turnId = ((await removed.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    removed.port.beforeAuthorize = () => {
+      removed.grants[ME] = grantFor(ME, { web: ALL });
+    };
+    await allow(removed, turnId, workspaceId);
+    expect(removed.port.writes.map(write => write.outcome)).toEqual(["refused"]);
+    // The claim was taken under Edit and settles as refused: nothing ever retries it.
+    expect(removed.edits.get(prompt.input.operationId)).toMatchObject({ state: "refused" });
+  });
+
+  async function editTurn(host: ReturnType<typeof setup>) {
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const turnId = ((await host.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    return { workspaceId, chatId, prompt, turnId };
+  }
+
+  it("makes the edit's last check without repository verification, so a grant that expires during that verification writes nothing", async () => {
+    const expiresAt = NOW + 60_000;
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }, { expiresAt }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const turn = await editTurn(host);
+    // Verifying the repository (Git, in the real port) takes long enough for the grant to lapse.
+    host.port.beforeAuthorize = () => {
+      host.port.onApproval = () => {
+        clock.now = expiresAt;
+      };
+    };
+    await allow(host, turn.turnId, turn.workspaceId);
+    expect(host.port.approvals).toBeGreaterThan(0);
+    expect(host.port.approvalsInAuthorize).toBe(0);
+    expect(host.port.writes.map(write => write.outcome)).toEqual(["refused"]);
+    expect(host.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "refused" });
+
+    // With the grant current throughout, the same edit is written, and its final check still verifies no repository.
+    const current = setup({ [ME]: grantFor(ME, { web: EDITOR }, { expiresAt }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    clock.now = NOW;
+    const again = await editTurn(current);
+    await allow(current, again.turnId, again.workspaceId);
+    expect(current.port.writes.map(write => write.outcome)).toEqual(["written"]);
+    expect(current.port.approvalsInAuthorize).toBe(0);
+  });
+
+  it("checks Run agent and Read again after recording the turn, and starts no provider when the grant lapsed meanwhile", async () => {
+    const expiresAt = NOW + 60_000;
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }, { expiresAt }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const openTurn = host.transcript.openTurn.bind(host.transcript);
+    const opened: string[] = [];
+    host.transcript.openTurn = input => {
+      opened.push(input.turnId);
+      openTurn(input);
+      // The durable write is slow enough for the grant to expire.
+      clock.now = expiresAt;
+    };
+    host.port.calls = [];
+    const { input, params } = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    expect(await host.adapter.operate(me, input, params)).toEqual({ ok: false, reason: "expired" });
+    expect(opened).toHaveLength(1);
+    expect(host.port.calls).not.toContain("startTurn");
+    expect(host.port.provider.invocations).toBe(0);
+    // Nothing ran, so the recorded turn is closed whole: no gap after a restart.
+    expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript_turns").get()).toEqual({ n: 0 });
+    expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript").get()).toEqual({ n: 0 });
+
+    // Read removed by the same write: refused too.
+    clock.now = NOW;
+    const reading = setup({ [ME]: grantFor(ME, { web: ALL }) });
+    const ws2 = await createWorkspace(reading);
+    const chat2 = await createChat(reading, ws2);
+    const open2 = reading.transcript.openTurn.bind(reading.transcript);
+    reading.transcript.openTurn = turnInput => {
+      open2(turnInput);
+      reading.grants[ME] = grantFor(ME, { web: ["create-workspace", "run-agent"] });
+    };
+    const second = request("AGENT_PROMPT", ws(ws2), { chatId: chat2, prompt: "go" });
+    expect(await reading.adapter.operate(me, second.input, second.params)).toEqual({ ok: false, reason: "capability-not-granted" });
+    expect(reading.port.provider.invocations).toBe(0);
+  });
+
+  it("checks Run agent and Read last inside the port's start, after its ownership lookup, and starts nothing when the grant lapsed there", async () => {
+    const expiresAt = NOW + 60_000;
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }, { expiresAt }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    host.port.beforeStart = () => { clock.now = expiresAt; };
+    const { input, params } = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    expect(await host.adapter.operate(me, input, params)).toEqual({ ok: false, reason: "expired" });
+    expect(host.port.provider.invocations).toBe(0);
+    expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript_turns").get()).toEqual({ n: 0 });
+    expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript").get()).toEqual({ n: 0 });
+  });
+
+  it("checks Read again after reading the transcript window and delivers nothing when the grant lapsed during the read", async () => {
+    const expiresAt = NOW + 60_000;
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }, { expiresAt }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const turnId = await startTurn(host, workspaceId, chatId);
+    await allow(host, turnId, workspaceId);
+    const read = () => host.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId } });
+    expect(await read()).toMatchObject({ ok: true });
+    const window = host.transcript.window.bind(host.transcript);
+    let reads = 0;
+    host.transcript.window = input => {
+      reads += 1;
+      clock.now = expiresAt;
+      return window(input);
+    };
+    expect(await read()).toEqual({ ok: false, reason: "expired" });
+    expect(reads).toBe(1);
+  });
+
+  it("records an edit whose write started and failed as uncertain, before the provider reports it, and never retries it", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    host.port.writeOutcome = "uncertain";
+    const turn = await editTurn(host);
+    const seen: string[] = [];
+    const settle = host.edits.settle.bind(host.edits);
+    host.edits.settle = (operationId, state) => {
+      seen.push(`settled ${state}`, ...texts(host).filter(text => text.includes("README")));
+      settle(operationId, state);
+    };
+    await allow(host, turn.turnId, turn.workspaceId);
+    expect(seen).toEqual(["settled uncertain"]);
+    expect(host.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "uncertain" });
+    expect(texts(host)).toContain("The host could not confirm whether README.md was edited.");
+    expect(await host.adapter.operate(me, turn.prompt.input, turn.prompt.params)).toMatchObject({ ok: true, replayed: true });
+    expect(host.port.writes).toHaveLength(1);
+  });
+
+  it("drains a decided edit before stopping, and declines an edit requested once stopping began", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    let open!: () => void;
+    host.port.hold.writeFixtureFile = new Promise<void>(resolve => (open = resolve));
+    const turn = await editTurn(host);
+    await allow(host, turn.turnId, turn.workspaceId);
+    expect(host.adapter.outstandingEdits).toBe(1);
+    let drained = false;
+    const draining = host.adapter.drainEdits().then(() => { drained = true; });
+    await flush();
+    expect(drained).toBe(false);
+    expect(host.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "claimed" });
+    open();
+    await draining;
+    expect(host.adapter.outstandingEdits).toBe(0);
+    expect(host.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "written" });
+
+    // A turn that asks for its edit after stopping began never reaches a checkout.
+    delete host.port.hold.writeFixtureFile;
+    const late = await editTurn(host);
+    await allow(host, late.turnId, late.workspaceId);
+    expect(host.port.declined).toHaveLength(1);
+    expect(host.port.writes).toHaveLength(1);
+    expect(host.edits.get(late.prompt.input.operationId)).toBeUndefined();
+    expect(texts(host)).toContain("The host did not allow editing README.md.");
+  });
+
+  it("reports transcript entries it could not record, and writes them down as a gap with the next entry it records", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const append = host.transcript.append.bind(host.transcript);
+    host.transcript.append = () => { throw new Error("SQLITE_FULL"); };
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const turnId = ((await host.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    // The live events still went out.
+    expect(texts(host).length).toBeGreaterThan(0);
+    const read = () => host.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId } });
+    const missing = 1 + texts(host).length;
+    expect(await read()).toEqual({ ok: true, result: { chatId, entries: [], hasOlder: false, unrecorded: missing } });
+
+    host.transcript.append = append;
+    await allow(host, turnId, workspaceId);
+    const after = await read() as { result: { entries: Array<{ kind: string; missing?: number }>; unrecorded?: number } };
+    expect(after.result.unrecorded).toBeUndefined();
+    expect(after.result.entries[0]).toMatchObject({ kind: "gap", missing });
+    expect(after.result.entries.slice(1).every(entry => entry.kind !== "gap")).toBe(true);
+    // The record survives a restart.
+    const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
+    expect(await restarted.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId } }))
+      .toEqual(after);
+  });
+
+  it("admits a prompt by its UTF-8 size, so every accepted prompt is recorded whole in any script", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const cases: Array<[string, string, boolean]> = [
+      ["ASCII at the limit", "a".repeat(100_000), true],
+      ["ASCII one byte over", "a".repeat(100_001), false],
+      ["CJK just under", "中".repeat(33_333), true],
+      ["CJK just over", "中".repeat(33_334), false],
+      ["CJK at the limit", "中".repeat(33_333) + "a", true],
+      ["emoji at the limit", "😀".repeat(25_000), true],
+      ["emoji one byte over", "😀".repeat(25_000) + "a", false],
+      ["40,000 CJK characters", "中".repeat(40_000), false],
+    ];
+    for (const [name, prompt, accepted] of cases) {
+      const chatId = await createChat(host, workspaceId);
+      const invocations = host.port.provider.invocations;
+      const built = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt });
+      const result = await host.adapter.operate(me, built.input, built.params);
+      if (!accepted) {
+        expect(result, name).toEqual({ ok: false, reason: "invalid-params" });
+        expect(host.port.provider.invocations, name).toBe(invocations);
+        continue;
+      }
+      expect(result, name).toMatchObject({ ok: true });
+      const window = await host.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId } }) as
+        { result: { entries: Array<{ kind: string; text?: string }>; unrecorded?: number } };
+      expect(window.result.unrecorded, name).toBeUndefined();
+      expect(window.result.entries[0], name).toMatchObject({ kind: "user", text: prompt });
+    }
+    // host.db enforces the same byte limit.
+    const insert = (seq: number, body: string) => host.db.prepare(`INSERT INTO host_transcript
+      (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at) VALUES ('w', 1, 'c', ?, 't', 'text', ?, 1)`).run(seq, body);
+    expect(() => insert(1, "中".repeat(33_333) + "a")).not.toThrow();
+    expect(() => insert(2, "😀".repeat(25_000) + "a")).toThrow(/CHECK/);
+  });
+
+  it("shows a turn as incomplete after a restart that followed a failed final transcript insert", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const turn = await editTurn(host);
+    const append = host.transcript.append.bind(host.transcript);
+    host.transcript.append = (input, options) => {
+      if (input.kind === "done") throw new Error("SQLITE_IOERR");
+      return append(input, options);
+    };
+    await allow(host, turn.turnId, turn.workspaceId);
+    expect(host.events.some(entry => entry.event.kind === "done")).toBe(true);
+    const read = (adapter: HostAdapter) =>
+      adapter.read(me, { principal: me, operation: "messages.window", destination: ws(turn.workspaceId), params: { chatId: turn.chatId } });
+    const before = await read(host.adapter) as { result: { entries: Array<{ seq: number; kind: string }>; unrecorded?: number } };
+    expect(before.result.unrecorded).toBe(1);
+    expect(before.result.entries.at(-1)).toMatchObject({ kind: "text", text: "Done." });
+    // The host stops before any later entry records the loss. The next start does.
+    const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
+    const after = await read(restarted.adapter) as { result: { entries: Array<{ seq: number; kind: string }>; unrecorded?: number } };
+    expect(after.result.unrecorded).toBeUndefined();
+    expect(after.result.entries.slice(0, -1)).toEqual(before.result.entries);
+    expect(after.result.entries.at(-1)).toEqual({ seq: before.result.entries.length + 1, turnId: turn.turnId, kind: "gap", missing: 1, recordedAt: NOW });
+    // Recorded once: a second restart adds nothing.
+    const again = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
+    expect(await read(again.adapter)).toEqual(after);
+  });
+
+  it("closes a turn's open record once a later entry writes its loss down, and starts no turn it cannot record", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const turn = await editTurn(host);
+    const append = host.transcript.append.bind(host.transcript);
+    host.transcript.append = (input, options) => {
+      if (input.kind === "done") throw new Error("SQLITE_IOERR");
+      return append(input, options);
+    };
+    await allow(host, turn.turnId, turn.workspaceId);
+    host.transcript.append = append;
+    const next = request("AGENT_PROMPT", ws(turn.workspaceId), { chatId: turn.chatId, prompt: "again" });
+    const second = ((await host.adapter.operate(me, next.input, next.params)) as { result: { turnId: string } }).result.turnId;
+    await allow(host, second, turn.workspaceId);
+    const read = (adapter: HostAdapter) =>
+      adapter.read(me, { principal: me, operation: "messages.window", destination: ws(turn.workspaceId), params: { chatId: turn.chatId } });
+    const before = await read(host.adapter) as { result: { entries: Array<{ kind: string; turnId: string }> } };
+    expect(before.result.entries.filter(entry => entry.kind === "gap")).toEqual([expect.objectContaining({ missing: 1, turnId: second })]);
+    // Both turns are accounted for: a restart writes no second gap.
+    const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
+    expect(await read(restarted.adapter)).toEqual(before);
+
+    // A turn whose open record can't be written never starts.
+    restarted.transcript.openTurn = () => { throw new Error("SQLITE_FULL"); };
+    const invocations = host.port.provider.invocations;
+    const refused = request("AGENT_PROMPT", ws(turn.workspaceId), { chatId: turn.chatId, prompt: "third" });
+    expect(await restarted.adapter.operate(me, refused.input, refused.params)).toMatchObject({ ok: false });
+    expect(host.port.provider.invocations).toBe(invocations);
+  });
+
+  it("settles an edit interrupted between its write and its record as uncertain at the next start, without writing again", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const turn = await editTurn(host);
+    // The file is written, then the host stops before the outcome is recorded.
+    host.edits.settle = () => { throw new Error("host stopped"); };
+    await allow(host, turn.turnId, turn.workspaceId);
+    expect(host.port.writes).toEqual([expect.objectContaining({ outcome: "written" })]);
+    expect(host.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "claimed" });
+    const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
+    expect(restarted.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "uncertain" });
+    expect(() => restarted.edits.settle(turn.prompt.input.operationId, "written")).not.toThrow();
+    expect(restarted.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "uncertain" });
+    // The operation is never run again, so the file is never written again.
+    expect(await restarted.adapter.operate(me, turn.prompt.input, turn.prompt.params)).toMatchObject({ ok: true, replayed: true });
+    expect(host.port.writes).toHaveLength(1);
+    expect(restarted.edits.claim({ operationId: turn.prompt.input.operationId, turnId: "t", workspaceId: turn.workspaceId, path: "README.md" })).toBe(false);
+  });
+
+  it("leaves out of a snapshot a prompt that expired while its transcripts were read", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const turnId = await startTurn(host, workspaceId, chatId);
+    const prompt = permissionOf(host, turnId);
+    const pending = await host.adapter.pendingRequests(me) as { result: { requests: Array<{ requestId: string; expiresAt: number }> } };
+    expect(pending.result.requests.map(request => request.requestId)).toEqual([prompt.requestId]);
+    const expiresAt = pending.result.requests[0]!.expiresAt;
+    const window = host.transcript.window.bind(host.transcript);
+    let reads = 0;
+    host.transcript.window = input => {
+      reads += 1;
+      // The prompt's deadline passes while the snapshot reads the transcript.
+      clock.now = expiresAt;
+      return window(input);
+    };
+    const prepared = await host.adapter.prepareSnapshot(me);
+    if (!prepared.ok) throw new Error(prepared.reason);
+    const captured = prepared.capture() as { ok: true; result: { requests: unknown[]; transcripts: Array<{ chatId: string }> } };
+    expect(reads).toBeGreaterThan(0);
+    expect(captured.ok).toBe(true);
+    expect(captured.result.requests).toEqual([]);
+    expect(captured.result.transcripts.map(entry => entry.chatId)).toEqual([chatId]);
+    expect(await host.adapter.pendingRequests(me)).toEqual({ ok: true, result: { requests: [] } });
+  });
+
+  it("prepares a snapshot again when chat membership moved between its collection and its capture", async () => {
+    const host = setup();
+    const workspaceId = await createWorkspace(host);
+    const prepared = await host.adapter.prepareSnapshot(me);
+    if (!prepared.ok) throw new Error(prepared.reason);
+    const chatId = await createChat(host, workspaceId);
+    expect(prepared.capture()).toBeNull();
+    const again = await host.adapter.prepareSnapshot(me);
+    if (!again.ok) throw new Error(again.reason);
+    const captured = again.capture() as { ok: true; result: { workspaces: Array<{ chats: Array<{ chatId: string }> }> } };
+    expect(captured.result.workspaces[0]!.chats.map(chat => chat.chatId)).toEqual([chatId]);
+  });
+
+  it("reads a bounded diff and the host-owned transcript only with Read, without native paths, across a restart", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ALL, api: ALL }), [OTHER]: grantFor(OTHER, { api: ["read"] }) });
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    host.port.diffView = { files: [{ path: "README.md", additions: 1, deletions: 1 }], patch: "diff --git a/README.md b/README.md\n", truncated: false };
+    const diffRead = (principal: RemotePrincipal) => host.adapter.read(principal, { principal, operation: "git.diff", destination: ws(workspaceId), params: {} });
+    expect(await diffRead(me)).toEqual({ ok: true, result: host.port.diffView });
+    expect(await diffRead(other)).toEqual({ ok: false, reason: "repository-not-granted" });
+    expect(await host.adapter.read(me, { principal: me, operation: "git.diff", destination: ws(workspaceId), params: { path: "/etc" } }))
+      .toEqual({ ok: false, reason: "invalid-params" });
+
+    const turnId = await startTurn(host, workspaceId, chatId);
+    await allow(host, turnId, workspaceId);
+    const window = (principal: RemotePrincipal, params: Record<string, unknown>) =>
+      host.adapter.read(principal, { principal, operation: "messages.window", destination: ws(workspaceId), params: { chatId, ...params } });
+    const all = await window(me, {});
+    expect(all).toMatchObject({ ok: true, result: { chatId, hasOlder: false } });
+    const entries = (all as { result: { entries: Array<{ seq: number; kind: string; text?: string }> } }).result.entries;
+    expect(entries.map(entry => entry.seq)).toEqual(entries.map((_, index) => index + 1));
+    // The prompt that started the turn comes first, recorded once, then what the provider reported.
+    expect(entries[0]).toMatchObject({ kind: "user", text: "go", turnId });
+    expect(entries[1]).toMatchObject({ kind: "text", text: "Looking at the workspace.", turnId });
+    expect(entries.filter(entry => entry.kind === "user")).toHaveLength(1);
+    expect(await window(me, { limit: 1, before: 3 })).toMatchObject({ ok: true, result: { entries: [{ seq: 2 }], hasOlder: true } });
+    expect(await window(other, {})).toEqual({ ok: false, reason: "repository-not-granted" });
+    expect(await window(me, { limit: 500 })).toEqual({ ok: false, reason: "invalid-params" });
+    // A chat of another workspace is not readable through this one.
+    const api = await createWorkspace(host, "api");
+    const apiChat = await createChat(host, api);
+    expect(await host.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId: apiChat } }))
+      .toEqual({ ok: false, reason: "invalid-request" });
+    expect(JSON.stringify(all)).not.toMatch(NATIVE_OR_PATH);
+
+    // The transcript is the host's own record: a restarted adapter reads it
+    // back. The turn was still waiting on its question when the host stopped,
+    // so the restart shows its history as incomplete with a gap at the end.
+    const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink });
+    const reloaded = await restarted.adapter.read(me, { principal: me, operation: "messages.window", destination: ws(workspaceId), params: { chatId } });
+    const allEntries = (all as { result: { entries: unknown[] } }).result.entries;
+    expect(reloaded).toEqual({ ok: true, result: { chatId, hasOlder: false, entries: [
+      ...allEntries, { seq: allEntries.length + 1, turnId, kind: "gap", missing: 1, recordedAt: NOW },
+    ] } });
   });
 });

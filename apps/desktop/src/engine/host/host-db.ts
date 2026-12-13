@@ -336,6 +336,79 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'Only the intended host device key can be recorded'); END;
     `,
   },
+  {
+    version: 6,
+    name: "host transcript and fixture edits",
+    sql: `
+      -- The host-owned transcript: what each chat's turns reported, under the
+      -- remote workspace id and the binding generation they ran under, so a
+      -- restart reloads it from the host and a remapped workspace never shows
+      -- an older mapping's entries. Append-only. 'user' is the prompt that
+      -- started a turn; 'gap' records how many entries could not be written.
+      CREATE TABLE host_transcript (
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        seq                INTEGER NOT NULL CHECK (seq > 0),
+        turn_id            TEXT NOT NULL,
+        kind               TEXT NOT NULL CHECK (kind IN ('user', 'text', 'done', 'gap')),
+        body               TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 100000),
+        recorded_at        INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, chat_id, seq)
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_transcript_appended
+        BEFORE INSERT ON host_transcript
+        WHEN EXISTS (SELECT 1 FROM host_transcript WHERE workspace_id = NEW.workspace_id AND chat_id = NEW.chat_id AND seq >= NEW.seq)
+        BEGIN SELECT RAISE(ABORT, 'A transcript only grows at its end'); END;
+      CREATE TRIGGER host_transcript_fixed
+        BEFORE UPDATE ON host_transcript
+        BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot change'); END;
+      CREATE TRIGGER host_transcript_kept
+        BEFORE DELETE ON host_transcript
+        BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot be removed'); END;
+
+      -- The one controlled fixture edit a turn may make, keyed by the receipt
+      -- of the operation that started the turn: claimed before the write and
+      -- settled after it, so a turn writes at most once and a crash between
+      -- the two leaves a claim, never a silent second write.
+      CREATE TABLE host_fixture_edits (
+        operation_id TEXT PRIMARY KEY REFERENCES remote_receipts(operation_id),
+        turn_id      TEXT NOT NULL,
+        workspace_id TEXT NOT NULL,
+        path         TEXT NOT NULL CHECK (length(path) BETWEEN 1 AND 4096),
+        state        TEXT NOT NULL CHECK (state IN ('claimed', 'written', 'refused', 'uncertain')),
+        claimed_at   INTEGER NOT NULL,
+        settled_at   INTEGER
+      ) WITHOUT ROWID;
+      CREATE TRIGGER host_fixture_edits_not_replaced
+        BEFORE INSERT ON host_fixture_edits
+        WHEN EXISTS (SELECT 1 FROM host_fixture_edits WHERE operation_id = NEW.operation_id)
+        BEGIN SELECT RAISE(ABORT, 'A fixture edit cannot be replaced'); END;
+      CREATE TRIGGER host_fixture_edits_settle_once
+        BEFORE UPDATE ON host_fixture_edits
+        WHEN OLD.state <> 'claimed' OR NEW.state = 'claimed' OR NEW.operation_id IS NOT OLD.operation_id
+          OR NEW.turn_id IS NOT OLD.turn_id OR NEW.workspace_id IS NOT OLD.workspace_id OR NEW.path IS NOT OLD.path
+          OR NEW.claimed_at IS NOT OLD.claimed_at OR NEW.settled_at IS NULL
+        BEGIN SELECT RAISE(ABORT, 'A fixture edit settles once'); END;
+      CREATE TRIGGER host_fixture_edits_kept
+        BEFORE DELETE ON host_fixture_edits
+        BEGIN SELECT RAISE(ABORT, 'A fixture edit record cannot be removed'); END;
+
+      -- Turns whose transcript is not known to be whole: opened before the
+      -- provider starts, closed when the turn's 'done' entry is recorded (or
+      -- when a later entry records its losses as a gap). One still open when
+      -- the host starts was interrupted, and becomes a 'gap' entry then.
+      -- 'unrecorded' counts entries this turn reported live and could not write.
+      CREATE TABLE host_transcript_turns (
+        turn_id            TEXT PRIMARY KEY,
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        unrecorded         INTEGER NOT NULL DEFAULT 0 CHECK (unrecorded >= 0),
+        opened_at          INTEGER NOT NULL
+      ) WITHOUT ROWID;
+    `,
+  },
 ]);
 
 /** The host's migrations, in order. A shipped migration never changes: a
@@ -385,6 +458,32 @@ export function recoverInterruptedReceipts(db: Database.Database, bootId: string
   return withImmediate(db, () =>
     db.prepare("UPDATE remote_receipts SET state = 'unknown', recorded_at = ? WHERE state = 'accepted' AND boot_id <> ?")
       .run(now, bootId).changes);
+}
+
+/**
+ * What an earlier host run left unfinished outside the receipts, settled
+ * once at open, under the profile lock, before anything is served:
+ * - a turn whose transcript was still open (its `done` never recorded) gets
+ *   a `gap` entry at the end of its chat, counting what it reported and could
+ *   not write (at least one), so a restart shows the history as incomplete;
+ * - a fixture edit still `claimed` may have written its file, so it becomes
+ *   `uncertain`. Nothing is written to any checkout, and nothing is retried.
+ */
+export function recoverInterruptedTurns(db: Database.Database, now: number): { gaps: number; uncertainEdits: number } {
+  return withImmediate(db, () => {
+    const open = db.prepare(`SELECT turn_id, workspace_id, binding_generation, chat_id, unrecorded FROM host_transcript_turns
+      ORDER BY opened_at, turn_id`).all() as Array<{ turn_id: string; workspace_id: string; binding_generation: number; chat_id: string; unrecorded: number }>;
+    const last = db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM host_transcript WHERE workspace_id = ? AND chat_id = ?");
+    const gap = db.prepare(`INSERT INTO host_transcript (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at)
+      VALUES (?, ?, ?, ?, ?, 'gap', ?, ?)`);
+    for (const turn of open) {
+      const { seq } = last.get(turn.workspace_id, turn.chat_id) as { seq: number };
+      gap.run(turn.workspace_id, turn.binding_generation, turn.chat_id, seq + 1, turn.turn_id, String(Math.max(1, turn.unrecorded)), now);
+    }
+    db.prepare("DELETE FROM host_transcript_turns").run();
+    const uncertainEdits = db.prepare("UPDATE host_fixture_edits SET state = 'uncertain', settled_at = ? WHERE state = 'claimed'").run(now).changes;
+    return { gaps: open.length, uncertainEdits };
+  });
 }
 
 /** A profile whose ledger was initialized must never start over with an
@@ -541,6 +640,7 @@ export function openHostStateDb(
     });
     if (ledgerId !== undefined && readHostLedgerId(handle) !== ledgerId) throw new HostLedgerMismatchError(file);
     recoverInterruptedReceipts(handle, bootId, now());
+    recoverInterruptedTurns(handle, now());
   } catch (error) {
     try {
       handle.close();

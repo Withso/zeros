@@ -11,6 +11,7 @@ import { vi } from "vitest";
 import { FixtureFileKeyStore, HostDeviceKeyError, hostDeviceSigner, markHostFixtureProfile, readHostDeviceKey, readHostDeviceKeyIntent, type HostKeyStore } from "../device-key-store";
 import { deviceSigner, generateDeviceKey } from "../device-keys";
 import { hostMigrations, latestHostSchemaVersion, openHostStateDb } from "../host-db";
+import { HostFixtureEdits, HostTranscript } from "../transcript";
 import { downgradeHostDbToVersion4 } from "./host-db-fixtures";
 
 const HOST = "00000000-0000-4000-8000-000000000001";
@@ -298,7 +299,7 @@ describe("host.db schema 5", () => {
 
   it("ties each credential kind to its own fields and keeps device keys unique, fixed and final", () => {
     const db = open(path.join(tempDir(), "host.db"));
-    expect(latestHostSchemaVersion()).toBe(5);
+    expect(latestHostSchemaVersion()).toBe(6);
     const key = generateDeviceKey().signer.publicKey;
     const hash = "a".repeat(64);
     expect(() => insert(db, { controller_id: id(10), credential_kind: "device", device_key: key })).toThrow(/CHECK/);
@@ -380,12 +381,58 @@ describe("host.db schema 5", () => {
     check.close();
 
     const again = open(file);
-    expect((again.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(5);
+    expect((again.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(6);
     const reopened = new HostControllers(again, { hostId: HOST, profileId: PROFILE });
     expect(reopened.authenticate(kept.controllerId, kept.secret)).toMatchObject({ controllerId: kept.controllerId, epoch: 1 });
     expect(reopened.record(revoked.controllerId)).toMatchObject({ epoch: 2, revokedAt: expect.any(Number) });
     expect(reopened.authenticate(revoked.controllerId, revoked.secret)).toBeUndefined();
     expect(() => again.prepare("UPDATE host_controllers SET secret_hash = ?, grant_epoch = 2 WHERE controller_id = ?").run("b".repeat(64), kept.controllerId))
       .toThrow(/cannot change/);
+  });
+});
+
+describe("host.db schema 6", () => {
+  it("keeps the transcript append-only and each fixture edit on a receipt, settled once, even on a plain connection", () => {
+    const file = path.join(tempDir(), "host.db");
+    const db = open(file);
+    const transcript = new HostTranscript(db, () => 7);
+    const entry = { workspaceId: "w", bindingGeneration: 1, chatId: "c", turnId: "t" };
+    expect(transcript.append({ ...entry, kind: "text", text: "one" })).toBe(1);
+    expect(transcript.append({ ...entry, kind: "done", stopReason: "end_turn" })).toBe(2);
+    // A remapped workspace never shows an older mapping's entries.
+    expect(transcript.window({ workspaceId: "w", bindingGeneration: 2, chatId: "c" })).toEqual({ entries: [], hasOlder: false });
+    const edits = new HostFixtureEdits(db, () => 7);
+    // Only an operation the host accepted can carry an edit.
+    expect(() => edits.claim({ operationId: "00000000-0000-4000-8000-000000000077", turnId: "t", workspaceId: "w", path: "README.md" }))
+      .toThrow(/FOREIGN KEY/);
+    db.close();
+    handles.splice(handles.indexOf(db), 1);
+
+    const plain = openSqlite(file);
+    try {
+      expect(plain.pragma("recursive_triggers", { simple: true })).toBe(0);
+      const before = plain.prepare("SELECT * FROM host_transcript ORDER BY seq").all();
+      for (const sql of [
+        "INSERT OR REPLACE INTO host_transcript VALUES ('w', 1, 'c', 1, 't', 'text', 'forged', 9)",
+        "INSERT INTO host_transcript VALUES ('w', 1, 'c', 1, 't', 'text', 'forged', 9)",
+        "UPDATE host_transcript SET body = 'forged' WHERE seq = 1",
+        "DELETE FROM host_transcript",
+      ]) expect(() => plain.exec(sql), sql).toThrow();
+      expect(plain.prepare("SELECT * FROM host_transcript ORDER BY seq").all()).toEqual(before);
+
+      plain.pragma("foreign_keys = OFF");
+      plain.exec("INSERT INTO host_fixture_edits VALUES ('op', 't', 'w', 'README.md', 'claimed', 1, NULL)");
+      for (const sql of [
+        "INSERT OR REPLACE INTO host_fixture_edits VALUES ('op', 't2', 'w', 'other.md', 'claimed', 2, NULL)",
+        "UPDATE host_fixture_edits SET path = 'other.md', state = 'written', settled_at = 2",
+        "UPDATE host_fixture_edits SET state = 'written'",
+        "DELETE FROM host_fixture_edits",
+      ]) expect(() => plain.exec(sql), sql).toThrow();
+      plain.exec("UPDATE host_fixture_edits SET state = 'written', settled_at = 2");
+      expect(() => plain.exec("UPDATE host_fixture_edits SET state = 'refused', settled_at = 3")).toThrow(/settles once/);
+      expect(plain.prepare("SELECT path, state, settled_at FROM host_fixture_edits").all()).toEqual([{ path: "README.md", state: "written", settled_at: 2 }]);
+    } finally {
+      plain.close();
+    }
   });
 });

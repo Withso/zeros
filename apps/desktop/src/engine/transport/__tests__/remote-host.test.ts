@@ -691,9 +691,11 @@ describe("remote host transport: prompts and the clock", () => {
     const raised: Array<{ turnId: string; providerRequestId: string }> = [];
     h.port.startTurn = async input => {
       h.port.starts += 1;
+      if (!input.authorize()) return false;
       h.port.turns.set(input.turnId, { chatId: input.chatId, running: true });
       raised.push({ turnId: input.turnId, providerRequestId: h.port.permission(input.turnId) });
       await gate;
+      return true;
     };
     // The adapter's own ids, so the test can answer the exact request the provider raised.
     const ids: string[] = [];

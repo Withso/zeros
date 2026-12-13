@@ -6,6 +6,7 @@ import { HostAdapter, type HostAgentEvent, type HostEnginePort } from "./adapter
 import { createHostAdmin, type HostAdmin } from "./admin";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
+import { HostFixtureEdits, HostTranscript } from "./transcript";
 import { FixtureFileKeyStore, hostDeviceSigner, HostDeviceKeyError, hostFixtureKeysAllowedInBuild, isHostFixtureProfile, readHostDeviceKey, type HostKeyStore } from "./device-key-store";
 import { HostPairings } from "./pairing";
 import { RealHostEnginePort } from "./engine-port";
@@ -48,7 +49,7 @@ export interface HostServeProfile {
 
 /** The services serving starts. Nothing here admits a controller until `transport.start`. */
 export interface HostServices {
-  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending">;
+  adapter: Pick<HostAdapter, "reconcileReservations" | "expirePending" | "drainEdits">;
   transport: { start(): Promise<void>; stop(): Promise<void> };
 }
 
@@ -108,6 +109,9 @@ export async function serveHost<P extends HostServeProfile, S extends HostServic
   // (resolver, databases, Git environment, profile lock) is released.
   const unwind = async () => {
     if (transportStarted && services) await services.transport.stop();
+    // A controlled edit runs on after the request that raised it: it settles
+    // (and is recorded) before its Git, databases or profile are released.
+    if (services) await services.adapter.drainEdits();
     while (sweeping) await sweeping;
     if (resolverInstalled) {
       steps.uninstallChatWorkspaceResolver?.(profile);
@@ -258,6 +262,8 @@ export function composeHostServices(
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
     now,
+    transcript: new HostTranscript(db, now),
+    fixtureEdits: new HostFixtureEdits(db, now),
   });
   const transport = sink.transport = new RemoteHostTransport({
     hostId: options.hostId, profileId: options.profileId, bootId: profile.bootId,

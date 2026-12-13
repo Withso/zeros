@@ -50,6 +50,7 @@ import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-en
 import { createWorkspace, HOST_OPERATION_META_KEY } from "../../git/worktree";
 import { opSettingsWrite } from "../../settings/ops";
 import { RealHostEnginePort, HostEnginePortError } from "../engine-port";
+import { FIXTURE_EDIT_CONTENT } from "../fixture-provider";
 
 /** What the adapter does for a create: reserve a native id, then create exactly it. */
 function createVia(port: RealHostEnginePort, repositoryId: string, extra: { agentId?: string; baseBranch?: string } = {}) {
@@ -63,7 +64,8 @@ import { acquireHostProfileLock, HostProfileBusyError } from "../profile-lock";
 import { HostRecoveryError, recoverHostWorkspaceCreates } from "../recovery";
 import { composeHostServices, hostServeSteps, serveHost } from "../serve";
 import type { RemotePrincipal } from "@zeros/protocol/remote-host";
-import { Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle } from "../../transport/__tests__/remote-host-fixtures";
+import { Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle, workspaceDestination, type EventFrame } from "../../transport/__tests__/remote-host-fixtures";
+import { HOST_DIFF_LIMITS } from "../adapter";
 
 const ENV_NAMES = [
   ...Object.keys(hostProfileEnv(hostProfileLayout("/x"))), "HOME", "XDG_CONFIG_HOME", "ZEROS_STATE_ROOT", "ZEROS_LOG_DIR",
@@ -389,9 +391,9 @@ describe("real engine port", () => {
     expect(await port.upsertChatIfOwnedOrAbsent(one, { chatId: "chat-1", title: "Renamed" })).toMatchObject({ status: "saved", chat: { title: "Renamed" } });
     await expect(port.upsertChatIfOwnedOrAbsent(one, { chatId: "chat-2", agentId: "claude" })).rejects.toThrow(/fixture agent only/);
 
-    await expect(port.startTurn({ nativeWorkspaceId: two, chatId: "chat-1", turnId: "t1", prompt: "hi" })).rejects.toThrow(/another workspace/);
+    await expect(port.startTurn({ nativeWorkspaceId: two, chatId: "chat-1", turnId: "t1", prompt: "hi" , authorize: () => true })).rejects.toThrow(/another workspace/);
     expect(await port.cancelTurn({ nativeWorkspaceId: two, chatId: "chat-1", turnId: "t1" })).toEqual({ cancelled: false });
-    await port.startTurn({ nativeWorkspaceId: one, chatId: "chat-1", turnId: "t1", prompt: "hi" });
+    await port.startTurn({ nativeWorkspaceId: one, chatId: "chat-1", turnId: "t1", prompt: "hi" , authorize: () => true });
     await vi.waitFor(() => expect(events.length).toBeGreaterThan(0));
     // Cancel names the turn: another turn id in the same chat cancels nothing.
     expect(await port.cancelTurn({ nativeWorkspaceId: one, chatId: "chat-1", turnId: "t0" })).toEqual({ cancelled: false });
@@ -420,6 +422,404 @@ describe("real engine port", () => {
     deleteChat("race");
     expect(await port.upsertChatIfOwnedOrAbsent(one, { chatId: "race" })).toEqual({ status: "tombstoned" });
     expect(getChat("race")).toBeNull();
+  });
+});
+
+describe("real engine port: the controlled fixture edit and the bounded diff", () => {
+  type Event = { kind: string; turnId?: string; providerRequestId?: string; text?: string };
+
+  async function setupEdit() {
+    const w = world();
+    w.repositories.approve("a", w.repo);
+    const events: Event[] = [];
+    const port = new RealHostEnginePort(w.repositories, event => events.push(event as Event));
+    const native = (await createVia(port, "a")).nativeWorkspaceId;
+    const checkout = getWorkspaceById(native)!.path;
+    await port.upsertChatIfOwnedOrAbsent(native, { chatId: "chat-1" });
+    let turns = 0;
+    /** Runs a turn up to its edit request, with the permission allowed. */
+    const editRequest = async () => {
+      const turnId = `t${++turns}`;
+      await port.startTurn({ nativeWorkspaceId: native, chatId: "chat-1", turnId, prompt: "edit it" , authorize: () => true });
+      const permission = events.find(event => event.kind === "permission" && event.turnId === turnId)!;
+      expect(await port.answer({ providerRequestId: permission.providerRequestId!, kind: "permission", response: { decision: "allow" } })).toBe(true);
+      const edit = events.find(event => event.kind === "edit" && event.turnId === turnId);
+      expect(edit).toMatchObject({ providerRequestId: expect.any(String) });
+      return { turnId, providerRequestId: edit!.providerRequestId! };
+    };
+    const write = async (authorize = () => true) => {
+      const { turnId, providerRequestId } = await editRequest();
+      const outcome = await port.writeFixtureFile({ nativeWorkspaceId: native, repositoryId: "a", providerRequestId, authorize });
+      // The provider always hears the outcome and finishes the turn.
+      expect(events.some(event => event.kind === "done" && event.turnId === turnId)).toBe(true);
+      return outcome;
+    };
+    return { w, port, native, checkout, readme: path.join(checkout, "README.md"), events, write, editRequest };
+  }
+
+  it("writes the tracked fixture file only when authorized immediately before the write", async () => {
+    const e = await setupEdit();
+    const original = fs.readFileSync(e.readme, "utf8");
+    let asked = 0;
+    expect(await e.write(() => { asked += 1; return false; })).toBe("refused");
+    expect(asked).toBe(1);
+    expect(fs.readFileSync(e.readme, "utf8")).toBe(original);
+    expect(await e.write()).toBe("written");
+    expect(fs.readFileSync(e.readme, "utf8")).toBe(FIXTURE_EDIT_CONTENT);
+    expect(e.events.filter(event => event.kind === "text").map(event => event.text)).toEqual(expect.arrayContaining([
+      "The host did not allow editing README.md.", "Edited README.md.",
+    ]));
+    // A request the provider never made, or one already decided, writes nothing.
+    expect(await e.port.writeFixtureFile({ nativeWorkspaceId: e.native, repositoryId: "a", providerRequestId: "fixture-request-999", authorize: () => true })).toBe("refused");
+  });
+
+  it("refuses a link, a second name, a FIFO, a missing file or another workspace, without blocking or touching the target", async () => {
+    const e = await setupEdit();
+    const outside = path.join(e.w.t, "outside.txt");
+    fs.writeFileSync(outside, "outside\n");
+    const swap = (make: () => void) => {
+      fs.rmSync(e.readme, { force: true });
+      make();
+    };
+    swap(() => fs.symlinkSync(outside, e.readme));
+    expect(await e.write()).toBe("refused");
+    expect(fs.readFileSync(outside, "utf8")).toBe("outside\n");
+    swap(() => fs.linkSync(outside, e.readme));
+    expect(await e.write()).toBe("refused");
+    expect(fs.readFileSync(outside, "utf8")).toBe("outside\n");
+    swap(() => execFileSync("mkfifo", [e.readme]));
+    expect(await e.write()).toBe("refused");
+    swap(() => undefined);
+    expect(await e.write()).toBe("refused");
+    expect(fs.readdirSync(path.dirname(e.readme))).not.toContain(path.basename(e.readme));
+
+    fs.writeFileSync(e.readme, "one\n", { flag: "wx" });
+    const other = (await createVia(e.port, "a")).nativeWorkspaceId;
+    const { providerRequestId } = await e.editRequest();
+    expect(await e.port.writeFixtureFile({ nativeWorkspaceId: other, repositoryId: "a", providerRequestId, authorize: () => true })).toBe("refused");
+    expect(fs.readFileSync(e.readme, "utf8")).toBe("one\n");
+    expect(fs.readFileSync(path.join(getWorkspaceById(other)!.path, "README.md"), "utf8")).toBe("one\n");
+  });
+
+  it("reads a diff against HEAD with relative paths only, bounded in files and bytes", async () => {
+    const e = await setupEdit();
+    expect(await e.port.diff(e.native, "a", { maxBytes: 64 * 1024, maxFiles: 10 })).toEqual({ files: [], patch: "", truncated: false });
+    expect(await e.write()).toBe("written");
+    fs.writeFileSync(path.join(e.checkout, ".gitignore"), ".env\nnode_modules\n");
+    const full = await e.port.diff(e.native, "a", { maxBytes: 64 * 1024, maxFiles: 10 });
+    expect(full!.files).toEqual([
+      { path: ".gitignore", additions: 1, deletions: 0 },
+      { path: "README.md", additions: 1, deletions: 1 },
+    ]);
+    expect(full!.patch).toContain("diff --git a/README.md b/README.md");
+    expect(full!.truncated).toBe(false);
+    expect(JSON.stringify(full)).not.toContain(e.checkout);
+    expect(JSON.stringify(full)).not.toContain(e.w.t);
+
+    const bounded = await e.port.diff(e.native, "a", { maxBytes: 40, maxFiles: 1 });
+    expect(bounded!.files).toEqual([{ path: ".gitignore", additions: 1, deletions: 0 }]);
+    expect(bounded!.truncated).toBe(true);
+    expect(Buffer.byteLength(bounded!.patch)).toBeLessThanOrEqual(40);
+    expect(bounded!.patch).not.toContain("README.md");
+    expect(await e.port.diff("ws_000000-missing", "a", { maxBytes: 40, maxFiles: 1 })).toBeNull();
+  });
+});
+
+describe("real engine port: diff and edit only in the proven managed checkout", () => {
+  type Event = { kind: string; turnId?: string; providerRequestId?: string; text?: string };
+  const LIMITS = { maxBytes: 64 * 1024, maxFiles: 10 };
+
+  /** A bound workspace with an uncommitted change, an edit request ready, and a second managed checkout of the same repository. */
+  async function bound() {
+    const w = world();
+    w.repositories.approve("a", w.repo);
+    const events: Event[] = [];
+    const port = new RealHostEnginePort(w.repositories, event => events.push(event as Event));
+    const native = (await createVia(port, "a")).nativeWorkspaceId;
+    const checkout = getWorkspaceById(native)!.path;
+    fs.writeFileSync(path.join(checkout, "README.md"), "changed in place\n");
+    const sibling = getWorkspaceById((await createVia(port, "a")).nativeWorkspaceId)!.path;
+    fs.writeFileSync(path.join(sibling, "README.md"), "sibling change\n");
+    await port.upsertChatIfOwnedOrAbsent(native, { chatId: "chat-1" });
+    let turns = 0;
+    const editRequest = async () => {
+      const turnId = `t${++turns}`;
+      await port.startTurn({ nativeWorkspaceId: native, chatId: "chat-1", turnId, prompt: "edit it" , authorize: () => true });
+      const permission = events.find(event => event.kind === "permission" && event.turnId === turnId)!;
+      await port.answer({ providerRequestId: permission.providerRequestId!, kind: "permission", response: { decision: "allow" } });
+      return events.find(event => event.kind === "edit" && event.turnId === turnId)!.providerRequestId!;
+    };
+    const moved = path.join(path.dirname(checkout), "moved-away");
+    return { w, port, native, checkout, sibling, moved, events, editRequest };
+  }
+
+  /** Every README the test could have touched, by path. */
+  const readmes = (...dirs: string[]) => Object.fromEntries(dirs.map(dir => [dir, fs.readFileSync(path.join(dir, "README.md"), "utf8")]));
+
+  it("diffs and edits the bound checkout while it is still the one the host made", async () => {
+    const b = await bound();
+    expect((await b.port.diff(b.native, "a", LIMITS))!.patch).toContain("+changed in place");
+    // The trusted repository identity comes from the binding: any other is refused.
+    const other = path.join(b.w.t, "other-repo");
+    git(b.w.t, "clone", "-q", b.w.repo, other);
+    b.w.repositories.approve("b", other);
+    expect(await b.port.diff(b.native, "b", LIMITS)).toBeNull();
+    expect(await b.port.diff(b.native, "missing", LIMITS)).toBeNull();
+    const providerRequestId = await b.editRequest();
+    expect(await b.port.writeFixtureFile({ nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId, authorize: () => true })).toBe("written");
+  });
+
+  it("neither diffs nor edits a bound checkout replaced by a link to itself", async () => {
+    const b = await bound();
+    fs.renameSync(b.checkout, b.moved);
+    fs.symlinkSync(b.moved, b.checkout);
+    expect(await b.port.diff(b.native, "a", LIMITS)).toBeNull();
+    const providerRequestId = await b.editRequest();
+    expect(await b.port.writeFixtureFile({ nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId, authorize: () => true })).toBe("refused");
+    expect(readmes(b.moved, b.sibling)).toEqual({ [b.moved]: "changed in place\n", [b.sibling]: "sibling change\n" });
+  });
+
+  it("neither diffs nor edits a bound checkout replaced by another managed checkout of the same repository", async () => {
+    const b = await bound();
+    fs.renameSync(b.checkout, b.moved);
+    fs.renameSync(b.sibling, b.checkout);
+    expect(await b.port.diff(b.native, "a", LIMITS)).toBeNull();
+    const providerRequestId = await b.editRequest();
+    expect(await b.port.writeFixtureFile({ nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId, authorize: () => true })).toBe("refused");
+    expect(readmes(b.moved, b.checkout)).toEqual({ [b.moved]: "changed in place\n", [b.checkout]: "sibling change\n" });
+  });
+
+  it("neither diffs nor edits a bound checkout replaced by an ordinary clone", async () => {
+    const b = await bound();
+    fs.renameSync(b.checkout, b.moved);
+    git(path.dirname(b.checkout), "clone", "-q", b.w.repo, b.checkout);
+    fs.writeFileSync(path.join(b.checkout, "README.md"), "clone change\n");
+    expect(await b.port.diff(b.native, "a", LIMITS)).toBeNull();
+    const providerRequestId = await b.editRequest();
+    expect(await b.port.writeFixtureFile({ nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId, authorize: () => true })).toBe("refused");
+    expect(readmes(b.moved, b.checkout)).toEqual({ [b.moved]: "changed in place\n", [b.checkout]: "clone change\n" });
+  });
+
+  it("delivers no diff and makes no edit when the checkout is replaced after its ownership was proven", async () => {
+    const b = await bound();
+    const swap = () => {
+      fs.renameSync(b.checkout, b.moved);
+      fs.renameSync(b.sibling, b.checkout);
+    };
+    const port = b.port as unknown as {
+      readDiff: (...args: unknown[]) => Promise<unknown>;
+      ownedCheckout: (...args: unknown[]) => Promise<unknown>;
+    };
+    // During the diff's own Git read.
+    const readDiff = port.readDiff.bind(b.port);
+    port.readDiff = async (...args) => {
+      const read = await readDiff(...args);
+      swap();
+      return read;
+    };
+    expect(await b.port.diff(b.native, "a", LIMITS)).toBeNull();
+    port.readDiff = readDiff;
+    // Back, then swapped again once the edit's ownership proof has returned.
+    fs.renameSync(b.checkout, b.sibling);
+    fs.renameSync(b.moved, b.checkout);
+    expect(await b.port.diff(b.native, "a", LIMITS)).not.toBeNull();
+    const owned = port.ownedCheckout.bind(b.port);
+    port.ownedCheckout = async (...args) => {
+      const proof = await owned(...args);
+      swap();
+      return proof;
+    };
+    const providerRequestId = await b.editRequest();
+    expect(await b.port.writeFixtureFile({ nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId, authorize: () => true })).toBe("refused");
+    expect(readmes(b.moved, b.checkout)).toEqual({ [b.moved]: "changed in place\n", [b.checkout]: "sibling change\n" });
+  });
+
+  {
+    const changes: Array<[string, (b: Awaited<ReturnType<typeof bound>>) => () => void]> = [
+      ["the file is moved away and another takes its name", b => {
+        const readme = path.join(b.checkout, "README.md");
+        const away = path.join(b.w.t, "moved-readme");
+        fs.renameSync(readme, away);
+        fs.writeFileSync(readme, "planted\n");
+        return () => expect([fs.readFileSync(away, "utf8"), fs.readFileSync(readme, "utf8")]).toEqual(["changed in place\n", "planted\n"]);
+      }],
+      ["the file gains a second name", b => {
+        const second = path.join(b.w.t, "second-name");
+        fs.linkSync(path.join(b.checkout, "README.md"), second);
+        return () => expect(fs.readFileSync(second, "utf8")).toBe("changed in place\n");
+      }],
+      ["the checkout is replaced by another managed checkout", b => {
+        fs.renameSync(b.checkout, b.moved);
+        fs.renameSync(b.sibling, b.checkout);
+        return () => expect(readmes(b.moved, b.checkout)).toEqual({ [b.moved]: "changed in place\n", [b.checkout]: "sibling change\n" });
+      }],
+      ["the folder stays, but Git now names it another worktree", b => {
+        const gitFile = path.join(b.checkout, ".git");
+        fs.writeFileSync(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
+        return () => expect(readmes(b.checkout, b.sibling)).toEqual({ [b.checkout]: "changed in place\n", [b.sibling]: "sibling change\n" });
+      }],
+      ["the folder stays, but its worktree registration moves to another branch", b => {
+        const admin = fs.readFileSync(path.join(b.checkout, ".git"), "utf8").replace(/^gitdir: /, "").trim();
+        fs.writeFileSync(path.join(admin, "HEAD"), "ref: refs/heads/elsewhere\n");
+        return () => expect(readmes(b.checkout)).toEqual({ [b.checkout]: "changed in place\n" });
+      }],
+    ];
+    for (const [name, change] of changes) it(`checks again after verification, which may run Git, and writes nothing when ${name}`, async () => {
+      const b = await bound();
+      let unchanged: (() => void) | undefined;
+      const providerRequestId = await b.editRequest();
+      const outcome = await b.port.writeFixtureFile({
+        nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId,
+        // Verification is the slow step: it verifies the repository with Git.
+        verify: () => {
+          unchanged = change(b);
+          return true;
+        },
+        authorize: () => true,
+      });
+      expect(unchanged).toBeDefined();
+      expect(outcome).toBe("refused");
+      unchanged!();
+    });
+  }
+
+  it("runs no Git once the final authorization starts, so a grant that lapses during the last repository verification writes nothing", async () => {
+    const b = await bound();
+    const clock = { now: 1_000 };
+    const expiresAt = 2_000;
+    const order: string[] = [];
+    const repositories = b.w.repositories as unknown as { root: (id: string) => string | null };
+    const root = repositories.root.bind(b.w.repositories);
+    let verifying = false;
+    repositories.root = id => {
+      order.push("repository verification");
+      // The last full verification (Git) takes long enough for the grant to expire.
+      if (verifying) clock.now = expiresAt;
+      return root(id);
+    };
+    const providerRequestId = await b.editRequest();
+    const outcome = await b.port.writeFixtureFile({
+      nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId,
+      verify: () => {
+        order.push("verify");
+        verifying = true;
+        return true;
+      },
+      authorize: () => {
+        order.push("authorize");
+        return clock.now < expiresAt;
+      },
+    });
+    expect(outcome).toBe("refused");
+    expect(readmes(b.checkout)).toEqual({ [b.checkout]: "changed in place\n" });
+    expect(order.at(-1)).toBe("authorize");
+    expect(order.slice(order.indexOf("verify"))).toContain("repository verification");
+    // Granted throughout: the same sequence writes.
+    verifying = false;
+    clock.now = 1_000;
+    order.length = 0;
+    const next = await b.editRequest();
+    expect(await b.port.writeFixtureFile({
+      nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId: next,
+      verify: () => true, authorize: () => { order.push("authorize"); return clock.now < expiresAt; },
+    })).toBe("written");
+    expect(order.at(-1)).toBe("authorize");
+  });
+
+  it("refuses the edit when the file stops being tracked during authorization while its folder, branch and descriptor stay", async () => {
+    const b = await bound();
+    const branch = git(b.checkout, "rev-parse", "--abbrev-ref", "HEAD");
+    const providerRequestId = await b.editRequest();
+    const outcome = await b.port.writeFixtureFile({
+      nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId,
+      verify: () => {
+        git(b.checkout, "rm", "--cached", "-q", "README.md");
+        return true;
+      },
+      authorize: () => true,
+    });
+    expect(outcome).toBe("refused");
+    expect(readmes(b.checkout)).toEqual({ [b.checkout]: "changed in place\n" });
+    expect(git(b.checkout, "ls-files", "--", "README.md")).toBe("");
+    expect(git(b.checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe(branch);
+  });
+
+  it("delivers no diff when the checkout switches branch while the diff is collected", async () => {
+    const b = await bound();
+    const port = b.port as unknown as { readDiff: (...args: unknown[]) => Promise<unknown> };
+    const readDiff = port.readDiff.bind(b.port);
+    port.readDiff = async (...args) => {
+      const read = await readDiff(...args);
+      git(b.checkout, "switch", "-q", "-c", "elsewhere");
+      return read;
+    };
+    expect(await b.port.diff(b.native, "a", LIMITS)).toBeNull();
+    port.readDiff = readDiff;
+    git(b.checkout, "switch", "-q", "-");
+    expect(await b.port.diff(b.native, "a", LIMITS)).not.toBeNull();
+  });
+
+  it("delivers no diff and makes no edit when Git's ownership of the checkout changes while the folder stays", async () => {
+    const b = await bound();
+    const gitFile = path.join(b.checkout, ".git");
+    const own = fs.readFileSync(gitFile);
+    const port = b.port as unknown as { readDiff: (...args: unknown[]) => Promise<unknown>; ownedCheckout: (...args: unknown[]) => Promise<unknown> };
+    const readDiff = port.readDiff.bind(b.port);
+    port.readDiff = async (...args) => {
+      const read = await readDiff(...args);
+      fs.writeFileSync(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
+      return read;
+    };
+    expect(await b.port.diff(b.native, "a", LIMITS)).toBeNull();
+    port.readDiff = readDiff;
+    fs.writeFileSync(gitFile, own);
+    expect(await b.port.diff(b.native, "a", LIMITS)).not.toBeNull();
+    // Once the edit's ownership proof has returned.
+    const owned = port.ownedCheckout.bind(b.port);
+    port.ownedCheckout = async (...args) => {
+      const proof = await owned(...args);
+      fs.writeFileSync(gitFile, fs.readFileSync(path.join(b.sibling, ".git")));
+      return proof;
+    };
+    const providerRequestId = await b.editRequest();
+    expect(await b.port.writeFixtureFile({ nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId, authorize: () => true })).toBe("refused");
+    expect(readmes(b.checkout, b.sibling)).toEqual({ [b.checkout]: "changed in place\n", [b.sibling]: "sibling change\n" });
+  });
+
+  it("reports a write that failed after it started as uncertain, records it before the provider reports, and never retries", async () => {
+    const b = await bound();
+    const order: string[] = [];
+    b.port.beforeWrite = fd => {
+      fs.ftruncateSync(fd, 0);
+      throw new Error("ENOSPC");
+    };
+    const providerRequestId = await b.editRequest();
+    const seen = b.events.length;
+    const outcome = await b.port.writeFixtureFile({
+      nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId, authorize: () => true,
+      settle: settled => order.push(`settled ${settled}`, `events ${b.events.length - seen}`),
+    });
+    expect(outcome).toBe("uncertain");
+    // The file did change: it is never reported as refused.
+    expect(fs.readFileSync(path.join(b.checkout, "README.md"), "utf8")).toBe("");
+    expect(order).toEqual(["settled uncertain", "events 0"]);
+    expect(b.events.slice(seen).map(event => event.text).filter(Boolean)).toContain("The host could not confirm whether README.md was edited.");
+    // The same request is decided once.
+    b.port.beforeWrite = undefined;
+    expect(await b.port.writeFixtureFile({ nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId, authorize: () => true })).toBe("refused");
+    expect(fs.readFileSync(path.join(b.checkout, "README.md"), "utf8")).toBe("");
+  });
+
+  it("reports uncertain when the outcome can't be recorded, and still answers the provider", async () => {
+    const b = await bound();
+    const providerRequestId = await b.editRequest();
+    const outcome = await b.port.writeFixtureFile({
+      nativeWorkspaceId: b.native, repositoryId: "a", providerRequestId, authorize: () => true,
+      settle: () => { throw new Error("SQLITE_FULL"); },
+    });
+    expect(outcome).toBe("uncertain");
+    expect(b.events.some(event => event.text === "The host could not confirm whether README.md was edited.")).toBe(true);
+    expect(b.events.some(event => event.kind === "done")).toBe(true);
   });
 });
 
@@ -834,3 +1234,225 @@ describe("host shutdown drains accepted work", () => {
     expect(getWorkspaceLifecycle(binding.nativeWorkspaceId)).toBeNull();
   });
 });
+
+const EDITOR = [...FULL, "edit"] as typeof FULL;
+
+/** A controller on a served host: admitted, with the calls a fixture turn needs. */
+async function controllerOn(socketPath: string, controllerId: string, secret: string) {
+  const client = await Client.connect(socketPath);
+  client.send(helloFrame(controllerId, secret));
+  const welcome = await client.waitFor(frame => frame.type === "welcome");
+  const principal = welcome.principal as RemotePrincipal;
+  const operate = async (name: string, destination: Parameters<typeof operation>[2], params: unknown) => {
+    const result = await client.call("operate", operation(principal, name, destination, params));
+    if (!result.ok) throw new Error(`${name} refused: ${result.reason}`);
+    return result.result as Record<string, unknown>;
+  };
+  const read = (name: string, workspaceId: string, params: Record<string, unknown> = {}) =>
+    client.call("read", { request: { principal, operation: name, destination: workspaceDestination(workspaceId), params } });
+  /** Creates a workspace and a chat and starts the edit turn; answers its permission with Allow. */
+  const editTurn = async () => {
+    const { workspaceId } = await operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+    const chatId = randomUUID();
+    await operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
+    const { turnId } = await operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "fix it" }) as { turnId: string };
+    const permission = (await client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "permission", 10_000) as unknown as EventFrame).event as { requestId: string; resolverEpoch: number };
+    const answered = await client.call("answer", {
+      request: {
+        principal,
+        answer: { destination: { hostId: HOST, workspaceId }, requestId: permission.requestId, resolverEpoch: permission.resolverEpoch, turnId, kind: "permission" },
+        response: { decision: "allow" },
+      },
+    });
+    expect(answered).toEqual({ ok: true, result: { answered: true } });
+    return { workspaceId, chatId, turnId };
+  };
+  return { client, principal, operate, read, editTurn };
+}
+
+describe("host shutdown drains controlled edits", () => {
+  it("keeps the profile owned until a suspended edit whose controller left has settled, across concurrent stops", async () => {
+    const w = world();
+    host!.release();
+    host = null;
+    let open!: () => void;
+    let reached!: () => void;
+    const opened = new Promise<void>(resolve => (open = resolve));
+    const arrived = new Promise<void>(resolve => (reached = resolve));
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: profile => composeHostServices(profile, {
+        hostId: HOST, profileId: PROFILE,
+        createPort: (repositories, emit) => {
+          const real = new RealHostEnginePort(repositories, emit);
+          const write = real.writeFixtureFile.bind(real);
+          real.writeFixtureFile = async input => {
+            reached();
+            await opened;
+            return write(input);
+          };
+          return real;
+        },
+      }),
+    });
+    running.services.admin.approveRepository("repo-1", w.repo);
+    const issued = running.services.admin.issueController({ repositories: { "repo-1": EDITOR } });
+    const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+    expect((await a.client.call("resume", {})).ok).toBe(true);
+    const turn = await a.editTurn();
+    await arrived;
+
+    await a.client.close();
+    const stopping = [running.stop(), running.stop()];
+    await settle(50);
+    // Another host can't take the profile while the edit is still suspended.
+    expect(() => acquireHostProfileLock(hostProfileLayout(w.profile))).toThrow(HostProfileBusyError);
+
+    open();
+    await Promise.all(stopping);
+    host = openHostProfile({ root: w.profile });
+    const edit = host.hostDb.prepare("SELECT state FROM host_fixture_edits WHERE turn_id = ?").get(turn.turnId) as { state: string };
+    expect(edit.state).toBe("written");
+    const binding = new HostWorkspaceBindings(host.hostDb).get(turn.workspaceId)!;
+    expect(fs.readFileSync(path.join(getWorkspaceById(binding.nativeWorkspaceId)!.path, "README.md"), "utf8")).toBe(FIXTURE_EDIT_CONTENT);
+  });
+});
+
+describe("a served host starts a turn only while access still holds", () => {
+  it("checks Run agent and Read again after the real port's ownership lookup, and starts no provider when the grant lapses there", async () => {
+    const w = world();
+    host!.release();
+    host = null;
+    const clock = { now: Date.now() };
+    const expiresAt = clock.now + 60 * 60_000;
+    let real!: RealHostEnginePort;
+    let hostDb!: Parameters<typeof composeHostServices>[0]["hostDb"];
+    let lookupsInStart = 0;
+    const running = await serveHost({
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: profile => {
+        hostDb = profile.hostDb;
+        return composeHostServices(profile, {
+          hostId: HOST, profileId: PROFILE, now: () => clock.now,
+          createPort: (repositories, emit) => {
+            real = new RealHostEnginePort(repositories, emit, () => clock.now);
+            const lookup = real.chatWorkspace.bind(real);
+            const start = real.startTurn.bind(real);
+            let starting = false;
+            real.chatWorkspace = async chatId => {
+              const found = await lookup(chatId);
+              // The lookup inside the start outlasts the grant.
+              if (starting) {
+                lookupsInStart += 1;
+                clock.now = expiresAt;
+              }
+              return found;
+            };
+            real.startTurn = async input => {
+              starting = true;
+              try {
+                return await start(input);
+              } finally {
+                starting = false;
+              }
+            };
+            return real;
+          },
+        });
+      },
+    });
+    try {
+      running.services.admin.approveRepository("repo-1", w.repo);
+      const issued = running.services.admin.issueController({ repositories: { "repo-1": EDITOR }, expiresAt });
+      const a = await controllerOn(running.services.transport.socketPath!, issued.controllerId, issued.secret);
+      const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+      const chatId = randomUUID();
+      await a.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
+      const result = await a.client.call("operate", operation(a.principal, "AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "fix it" }));
+      expect(result).toEqual({ ok: false, reason: "expired" });
+      expect(lookupsInStart).toBe(1);
+      expect(real.provider.invocations).toBe(0);
+      // Nothing ran: the turn record is closed whole, so no gap after a restart.
+      expect(hostDb.prepare("SELECT COUNT(*) AS n FROM host_transcript_turns").get()).toEqual({ n: 0 });
+      expect(hostDb.prepare("SELECT COUNT(*) AS n FROM host_transcript").get()).toEqual({ n: 0 });
+      await a.client.close();
+    } finally {
+      await running.stop();
+    }
+  });
+});
+
+describe("a served host runs the whole fixture proof on the real port", () => {
+  it("edits with permission, shows a bounded diff, is visible to a second controller, and restores the transcript after a restart", async () => {
+    const w = world();
+    host!.release();
+    host = null;
+    const steps = {
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: (profile: Parameters<typeof composeHostServices>[0]) => composeHostServices(profile, { hostId: HOST, profileId: PROFILE }),
+    };
+    const running = await serveHost(steps);
+    running.services.admin.approveRepository("repo-1", w.repo);
+    const editor = running.services.admin.issueController({ repositories: { "repo-1": EDITOR } });
+    const reader = running.services.admin.issueController({ repositories: { "repo-1": ["read"] } });
+    const socketPath = running.services.transport.socketPath!;
+    const a = await controllerOn(socketPath, editor.controllerId, editor.secret);
+    const b = await controllerOn(socketPath, reader.controllerId, reader.secret);
+    expect((await a.client.call("resume", {})).ok).toBe(true);
+    expect((await b.client.call("resume", {})).ok).toBe(true);
+
+    const turn = await a.editTurn();
+    const doneOn = (client: Client) => client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done", 10_000);
+    await doneOn(a.client);
+    await doneOn(b.client);
+
+    // The actual file change, in the workspace's own checkout.
+    const native = new HostWorkspaceBindings(hostDbOf(running)).get(turn.workspaceId)!.nativeWorkspaceId;
+    const checkout = getWorkspaceById(native)!.path;
+    expect(fs.readFileSync(path.join(checkout, "README.md"), "utf8")).toBe(FIXTURE_EDIT_CONTENT);
+
+    // A bounded diff, with repository-relative paths only, for any controller with Read.
+    for (const who of [a, b]) {
+      const diff = await who.read("git.diff", turn.workspaceId) as { ok: true; result: { files: Array<{ path: string }>; patch: string; truncated: boolean } };
+      expect(diff.ok).toBe(true);
+      expect(diff.result.files).toEqual([{ path: "README.md", additions: 1, deletions: 1 }]);
+      expect(diff.result.patch).toContain(`+${FIXTURE_EDIT_CONTENT.trim()}`);
+      expect(diff.result.truncated).toBe(false);
+      expect(Buffer.byteLength(diff.result.patch)).toBeLessThanOrEqual(HOST_DIFF_LIMITS.maxBytes);
+      expect(JSON.stringify(diff)).not.toContain(checkout);
+    }
+
+    // The second controller saw the turn's output live, and never its owner's permission prompt.
+    const kinds = (client: Client) => client.events().map(frame => frame.event.kind);
+    const textsOf = (client: Client) => client.events().flatMap(frame => frame.event.kind === "text" ? [frame.event.text] : []);
+    const reported = ["Looking at the workspace.", "Permission allowed.", "Edited README.md.", "Done."];
+    expect(textsOf(b.client)).toEqual(reported);
+    expect(kinds(b.client)).not.toContain("permission");
+    expect(kinds(a.client)).toContain("permission");
+    await a.client.close();
+    await b.client.close();
+    await running.stop();
+
+    // Restart: the transcript comes back from the host's own record.
+    const restarted = await serveHost(steps);
+    try {
+      const again = await controllerOn(restarted.services.transport.socketPath!, reader.controllerId, reader.secret);
+      const snapshot = await again.client.call("snapshot", {}) as { ok: true; result: { transcripts: Array<{ chatId: string; entries: Array<{ kind: string; text?: string }> }> } };
+      expect(snapshot.ok).toBe(true);
+      const restored = snapshot.result.transcripts.find(entry => entry.chatId === turn.chatId)!;
+      expect(restored.entries.map(entry => [entry.kind, entry.text ?? null])).toEqual([
+        ["user", "fix it"], ...reported.map(text => ["text", text]), ["done", null],
+      ]);
+      const window = await again.read("messages.window", turn.workspaceId, { chatId: turn.chatId }) as { ok: true; result: { entries: unknown[] } };
+      expect(window.result.entries).toEqual(restored.entries);
+      await again.client.close();
+    } finally {
+      await restarted.stop();
+    }
+    host = openHostProfile({ root: w.profile });
+  });
+});
+
+function hostDbOf(running: { profile: unknown }) {
+  return (running.profile as OpenHostProfile).hostDb;
+}
