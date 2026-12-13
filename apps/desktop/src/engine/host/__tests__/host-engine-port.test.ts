@@ -491,9 +491,9 @@ describe("real engine port: the controlled fixture edit and the bounded diff", (
     expect(await e.write()).toBe("refused");
     swap(() => undefined);
     expect(await e.write()).toBe("refused");
-    expect(fs.existsSync(e.readme)).toBe(false);
+    expect(fs.readdirSync(path.dirname(e.readme))).not.toContain(path.basename(e.readme));
 
-    fs.writeFileSync(e.readme, "one\n");
+    fs.writeFileSync(e.readme, "one\n", { flag: "wx" });
     const other = (await createVia(e.port, "a")).nativeWorkspaceId;
     const { providerRequestId } = await e.editRequest();
     expect(await e.port.writeFixtureFile({ nativeWorkspaceId: other, repositoryId: "a", providerRequestId, authorize: () => true })).toBe("refused");
