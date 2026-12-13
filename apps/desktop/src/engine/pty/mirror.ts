@@ -71,6 +71,25 @@ export class TerminalMirror {
     return joinTerminalHistory("", current, true, 0).text;
   }
 
+  /** The newest logical lines of the visible buffer for agents, bounded like
+   * the cloud worker's terminal mirror. */
+  async lines(maxLines: number, maxBytes: number): Promise<{ lines: string[]; truncated: boolean }> {
+    await this.flush();
+    const buffer = this.term.buffer.active, logical: string[] = [];
+    for (let index = 0; index < buffer.length; index++) {
+      const line = buffer.getLine(index);
+      if (!line) continue;
+      const text = line.translateToString(true);
+      if (line.isWrapped && logical.length) logical[logical.length - 1] += text;
+      else logical.push(text);
+    }
+    while (logical.length && !logical[logical.length - 1].trim()) logical.pop();
+    let lines = logical.slice(-maxLines), bytes = lines.reduce((sum, line) => sum + Buffer.byteLength(line) + 1, 0);
+    let truncated = logical.length > lines.length;
+    while (lines.length > 1 && bytes > maxBytes) { bytes -= Buffer.byteLength(lines[0]) + 1; lines = lines.slice(1); truncated = true; }
+    return { lines, truncated };
+  }
+
   resize(cols: number, rows: number): void {
     if (cols === this.term.cols && rows === this.term.rows) return;
     try {

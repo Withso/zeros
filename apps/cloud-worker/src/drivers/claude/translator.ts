@@ -499,6 +499,11 @@ export class ClaudeStreamTranslator {
     return this.toolCallIds.get(nativeToolUseId);
   }
 
+  /** The call answered with Allow for this workspace owns a later unsaved-rule notice. */
+  noteProjectRuleTool(nativeToolId: string | undefined): void {
+    this.projectRuleToolId = nativeToolId;
+  }
+
   /** Host-side MCP elicitation has no assistant tool_use block, so synthesize
    * the durable question row and register its native id for settle-time stamps. */
   emitBlockingQuestionToolCall(
@@ -540,8 +545,10 @@ export class ClaudeStreamTranslator {
    * process without publishing the acknowledgement as a completed result. */
   private readonly detachedToolKeys = new Set<string>();
   private readonly lifecycleFrames = new Set<string>();
+  private projectRuleToolId: string | undefined;
   private readonly feedback = new ClaudeEventFeedback({
     onLog: (message) => this.onLog(message),
+    projectRuleTool: () => this.projectRuleToolId,
     emitQuiet: (noticeId, message, parentToolId, code) => {
       this.emit({ sessionId: this.sessionId, update: quietProviderNotice(noticeId, message, parentToolId, code) });
     },

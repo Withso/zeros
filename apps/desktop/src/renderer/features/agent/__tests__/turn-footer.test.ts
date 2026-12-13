@@ -734,4 +734,42 @@ describe("turn footer first paint after a reopen", () => {
   it("without a cached row there is nothing to paint — hence the cache", () => {
     expect(renderFooter()).not.toContain("STOPPED BY USER");
   });
+
+  it.each(["/personal/local", "/organization/local", "cloud"])("quiets older %s turn actions until the turn is hovered or focused", (placement) => {
+    const summary = row({ status: "failed", stopReason: null, files: [{ path: "src/a.ts", status: "modified", additions: 2, deletions: 1 }] });
+    turnRowCache.setData(turnRowKey("chat-1", "user-1"), summary);
+    const props: Partial<Parameters<typeof TurnFooter>[0]> = {
+      events: [{ kind: "text", role: "agent", id: "answer", text: "Done.", createdAt: 1_500 }],
+      onFork: vi.fn(), onSideChat: vi.fn(),
+      ...(placement === "cloud" ? {
+        chatId: "cloud:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:chat",
+        recordedSummary: summary,
+      } : { folder: placement }),
+    };
+    const actions = (html: string) => {
+      const start = html.indexOf("data-turn-footer-actions");
+      expect(start).toBeGreaterThan(-1);
+      const open = html.lastIndexOf("<div", start);
+      return { tag: html.slice(open, html.indexOf(">", start) + 1), after: html.slice(start) };
+    };
+
+    const older = renderFooter({ ...props, isLastTurn: false });
+    const quiet = actions(older);
+    expect(quiet.tag).toContain("opacity-0");
+    expect(quiet.tag).toContain("group-hover/turn:opacity-100");
+    expect(quiet.tag).toContain("group-focus-within/turn:opacity-100");
+    // An open usage card or actions menu keeps its trigger in view.
+    expect(quiet.tag).toContain("has-[[data-state=open]]:opacity-100");
+    for (const label of ["Turn usage", "Copy output", "Side chat from here", "Turn actions"]) {
+      expect(quiet.after).toContain(label);
+    }
+    // Status and the changes toggle stay outside the quiet group.
+    expect(older.indexOf("AGENT STOPPED")).toBeLessThan(older.indexOf("data-turn-footer-actions"));
+    expect(quiet.after.indexOf("data-turn-changes-toggle")).toBeGreaterThan(quiet.after.indexOf("Turn actions"));
+    expect(older.match(/data-turn-changes-toggle[^>]*/)?.[0]).not.toContain("opacity-0");
+
+    const latest = actions(renderFooter({ ...props, isLastTurn: true }));
+    expect(latest.tag).not.toContain("opacity-0");
+    expect(latest.after).toContain("Copy output");
+  });
 });

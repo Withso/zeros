@@ -8,6 +8,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Tooltip,
 } from "../../shared/ui/primitives";
 import { designPendingDeletionFor, type DesignPendingDeletion } from "./state/design-node-actions";
 import { designWorkspaceSnapshotCache } from "./state/design-workspace-cache";
@@ -72,7 +73,13 @@ export function DesignBoundDeleteDialog({
         if (!open) onCancel();
       }}
     >
-      <DialogContent size="sm" data-design-bound-delete="">
+      <DialogContent
+        size="sm"
+        data-design-bound-delete=""
+        onSubmitShortcut={() => {
+          if (controls) onDelete();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Delete a layer controls drive?</DialogTitle>
           <DialogDescription>
@@ -83,14 +90,17 @@ export function DesignBoundDeleteDialog({
           <Button variant="ghost" onClick={onCancel}>
             Cancel
           </Button>
-          <Button
-            variant="destructive"
-            onClick={() => {
-              if (controls) onDelete();
-            }}
-          >
-            Delete
-          </Button>
+          <Tooltip label="Delete" shortcut="⌘↩">
+            <Button
+              variant="destructive"
+              onClick={() => {
+                if (controls) onDelete();
+              }}
+              aria-keyshortcuts="Meta+Enter Control+Enter"
+            >
+              Delete
+            </Button>
+          </Tooltip>
         </DialogFooter>
       </DialogContent>
     </Dialog>

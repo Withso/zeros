@@ -157,8 +157,7 @@ export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererCon
     e.preventDefault();
     return;
   }
-  // A bare remote image opens like a link, through the validated shell command
-  // (the main window's window-open handler opens nothing).
+  // A bare remote image opens in the person's browser through the validated shell command.
   const image = !anchor && e.target instanceof HTMLImageElement
     ? normalizeExternalHttpUrl(e.target.getAttribute("src") ?? "") : null;
   if (image && ctx.attachmentImagesActive !== false) {
