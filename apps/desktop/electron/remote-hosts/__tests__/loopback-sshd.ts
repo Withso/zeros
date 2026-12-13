@@ -7,6 +7,7 @@
 // them (ZEROS_REQUIRE_LOOPBACK_SSHD=1, the designated CI lane), when it fails.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
@@ -47,8 +48,81 @@ export interface LoopbackSshd {
   strangerIdentityFile: string;
   agentSocket: string;
   ssh: string;
-  /** Ends sshd (with its sessions) and the agent, awaited and bounded. */
+  /** The processes of this server's sessions that are still running (the forced command and anything it started). */
+  sessionProcesses(): number[];
+  /** Ends sshd, every session process it started and the agent, awaited and bounded. */
   stop(): Promise<void>;
+}
+
+/**
+ * Every listening TCP socket on this machine, as `127.0.0.1:2222` for IPv4
+ * and `[hex]:2222` for IPv6, from /proc/net (Linux). Used to prove the fixture
+ * adds exactly its own loopback listener and leaves none behind.
+ */
+export function tcpListeners(): string[] {
+  const found = new Set<string>();
+  for (const [file, v6] of [["/proc/net/tcp", false], ["/proc/net/tcp6", true]] as const) {
+    let text: string;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    for (const line of text.split("\n").slice(1)) {
+      const fields = line.trim().split(/\s+/);
+      // State 0A is LISTEN.
+      if (fields.length < 4 || fields[3] !== "0A") continue;
+      const [address, portHex] = fields[1]!.split(":");
+      const port = parseInt(portHex!, 16);
+      found.add(v6 ? `[${address}]:${port}` : `${Buffer.from(address!, "hex").reverse().join(".")}:${port}`);
+    }
+  }
+  return [...found].sort();
+}
+
+/** Processes whose environment carries `marker`, from /proc (Linux); other users' processes can't be read and are not ours. */
+function processesMarked(marker: string): number[] {
+  const pids: number[] = [];
+  for (const name of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      if (fs.readFileSync(`/proc/${name}/environ`, "latin1").split("\0").includes(marker)) pids.push(Number(name));
+    } catch {
+      // Exited meanwhile, or not ours.
+    }
+  }
+  return pids;
+}
+
+/**
+ * Ends every process carrying `marker`: SIGTERM to each and its process
+ * group, then SIGKILL after the grace period. Throws if any outlives it.
+ */
+async function terminateMarked(marker: string, graceMs = 5_000): Promise<void> {
+  const signalAll = (name: NodeJS.Signals) => {
+    for (const pid of processesMarked(marker)) {
+      for (const target of [-pid, pid]) {
+        try {
+          process.kill(target, name);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+      }
+    }
+  };
+  const gone = async (ms: number) => {
+    for (const deadline = Date.now() + ms; processesMarked(marker).length; ) {
+      if (Date.now() > deadline) return false;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return true;
+  };
+  if (!processesMarked(marker).length) return;
+  signalAll("SIGTERM");
+  if (await gone(graceMs)) return;
+  signalAll("SIGKILL");
+  if (!(await gone(graceMs))) throw new Error(`fixture session processes ${processesMarked(marker).join(", ")} did not exit`);
 }
 
 function freePort(): Promise<number> {
@@ -81,30 +155,55 @@ function exited(child: ChildProcess, ms: number): Promise<boolean> {
 }
 
 /**
- * Ends a fixture process and everything it started (each runs in its own
- * process group, so sshd's per-connection children go too): SIGTERM, then
+ * Ends a fixture process and everything in its process group (sshd's
+ * per-connection processes, but not the sessions: OpenSSH starts each
+ * non-PTY session in a new session and process group, see
+ * {@link terminateMarked}): SIGTERM, then
  * SIGKILL if it outlives the grace period. Resolves only once it has exited;
  * throws if it never does.
  */
 async function terminate(child: ChildProcess, graceMs = 5_000): Promise<void> {
+  const group = child.pid;
+  if (group === undefined) return;
   const signal = (name: NodeJS.Signals) => {
     try {
-      if (child.pid !== undefined) process.kill(-child.pid, name);
+      process.kill(-group, name);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
     }
   };
-  if (child.exitCode !== null || child.signalCode !== null) {
-    signal("SIGKILL");
-    return;
-  }
-  signal("SIGTERM");
-  if (await exited(child, graceMs)) {
-    signal("SIGKILL");
-    return;
+  // The leader exiting is not enough: its group's other processes (sshd's per-connection ones) must be gone too.
+  const groupGone = async (ms: number) => {
+    for (const deadline = Date.now() + ms; groupMembers(group).length;) {
+      if (Date.now() > deadline) return false;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return true;
+  };
+  if (child.exitCode === null && child.signalCode === null) {
+    signal("SIGTERM");
+    if (await exited(child, graceMs) && await groupGone(graceMs)) return;
   }
   signal("SIGKILL");
-  if (!(await exited(child, graceMs))) throw new Error(`fixture process ${child.pid} did not exit`);
+  if (!(await exited(child, graceMs)) || !(await groupGone(graceMs)))
+    throw new Error(`fixture process group ${group} did not exit (${groupMembers(group).join(", ")})`);
+}
+
+/** Running members of a process group, from /proc (Linux); exited ones waiting to be reaped are not counted. */
+function groupMembers(group: number): number[] {
+  const members: number[] = [];
+  for (const name of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      // Fields after the command name: state, ppid, pgrp.
+      const stat = fs.readFileSync(`/proc/${name}/stat`, "latin1");
+      const [state, , pgrp] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (Number(pgrp) === group && state !== "Z") members.push(Number(name));
+    } catch {
+      // Exited meanwhile.
+    }
+  }
+  return members;
 }
 
 /** Whether something accepts connections on 127.0.0.1:port right now. */
@@ -125,20 +224,24 @@ function accepting(port: number): Promise<boolean> {
  */
 export async function startLoopbackSshd(dir: string, profile: string): Promise<LoopbackSshd> {
   const started: ChildProcess[] = [];
+  // Every session's forced command runs with this in its environment, and so does anything it starts.
+  const marker = `ZEROS_LOOPBACK_SESSION=${randomUUID()}`;
   const stopAll = async () => {
+    // The daemon has exited before its sessions are ended, so no new one can start meanwhile.
     const results = await Promise.allSettled(started.splice(0).reverse().map(child => terminate(child)));
+    results.push(...await Promise.allSettled([terminateMarked(marker)]));
     const failed = results.find(result => result.status === "rejected");
     if (failed) throw (failed as PromiseRejectedResult).reason;
   };
   try {
-    return await startUnder(dir, profile, started, stopAll);
+    return await startUnder(dir, profile, marker, started, stopAll);
   } catch (error) {
     await stopAll().catch(() => undefined);
     throw error;
   }
 }
 
-async function startUnder(dir: string, profile: string, started: ChildProcess[], stopAll: () => Promise<void>): Promise<LoopbackSshd> {
+async function startUnder(dir: string, profile: string, marker: string, started: ChildProcess[], stopAll: () => Promise<void>): Promise<LoopbackSshd> {
   const home = path.join(dir, "home");
   fs.mkdirSync(home, { mode: 0o700 });
   const keygen = (file: string) => execFileSync(BINARIES.sshKeygen, ["-q", "-t", "ed25519", "-N", "", "-C", "zeros-fixture", "-f", file]);
@@ -146,7 +249,7 @@ async function startUnder(dir: string, profile: string, started: ChildProcess[],
   const clientKey = path.join(dir, "controller_ed25519");
   const strangerKey = path.join(dir, "stranger_ed25519");
   for (const file of [hostKeyFile, clientKey, strangerKey]) keygen(file);
-  const forced = `cd ${quote(REPO_ROOT)} && exec ${quote(process.execPath)} --import tsx ${quote(ATTACH_ENTRY)} --profile ${quote(profile)}`;
+  const forced = `cd ${quote(REPO_ROOT)} && exec /usr/bin/env ${marker} ${quote(process.execPath)} --import tsx ${quote(ATTACH_ENTRY)} --profile ${quote(profile)}`;
   const authorizedKeys = path.join(dir, "authorized_keys");
   fs.writeFileSync(authorizedKeys, `restrict,command=${JSON.stringify(forced)} ${fs.readFileSync(`${clientKey}.pub`, "utf8").trim()}\n`, { mode: 0o600, flag: "wx" });
   const port = await freePort();
@@ -193,6 +296,7 @@ async function startUnder(dir: string, profile: string, started: ChildProcess[],
   return {
     port, user: os.userInfo().username, hostKey: { algorithm: "ssh-ed25519", key: key! },
     identityFile: `${clientKey}.pub`, strangerIdentityFile: `${strangerKey}.pub`, agentSocket, ssh: BINARIES.ssh,
+    sessionProcesses: () => processesMarked(marker),
     // Resolves once sshd and the agent have exited and the port accepts nothing.
     stop: async () => {
       await stopAll();

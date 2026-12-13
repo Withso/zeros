@@ -6,6 +6,7 @@ import { remoteHostStateOf } from "../connection-state";
 import { openSshCarrier, recordSshHostPin, type SshCarrierTarget } from "../ssh-carrier";
 import { relayingSsh } from "./fake-ssh";
 import { admitThrough, runCarrierJourney, startServedHost, type OpenCarrier } from "./journey";
+import { testHostKey } from "./ssh-keys";
 
 const FLAG = "ZEROS_HOST_DEVICE_ADMISSION";
 const saved = process.env[FLAG];
@@ -32,7 +33,7 @@ function relayCarrier(profile: string): { open: OpenCarrier; argvOf: () => strin
     pinDirectory: path.join(controller, "pins"),
     hostKeyAlias: "zeros-host-journey",
   };
-  recordSshHostPin(target.pinDirectory, target.hostKeyAlias, { algorithm: "ssh-ed25519", key: "AAAAC3NzaC1lZDI1NTE5AAAAIGq9QfJcI0yRk0Tqv1xYz3lmyQbH8C9p7bZ0QfY0aB1c" });
+  recordSshHostPin(target.pinDirectory, target.hostKeyAlias, testHostKey());
   const open: OpenCarrier = () => {
     const opened = openSshCarrier(target, { sshPath: relay.path, agentSocket: null });
     if (!opened.ok) return { evidence: opened.evidence };

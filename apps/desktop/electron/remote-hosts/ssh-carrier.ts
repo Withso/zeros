@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createPublicKey, randomUUID } from "node:crypto";
 import {
   closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, unlinkSync, writeSync,
 } from "node:fs";
@@ -86,6 +86,65 @@ const USER = /^[A-Za-z_][A-Za-z0-9._-]{0,63}$/;
 const HOST = /^(?!-)[A-Za-z0-9.:-]{1,253}$/;
 const ALIAS = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+/** Longer than any accepted key's encoding (ecdsa-sha2-nistp521 is 232 characters); checked before decoding. */
+export const SSH_PIN_KEY_MAX_CHARS = 256;
+
+/** Each accepted type's curve: its name inside the key record, its JWK name and its coordinate size in bytes. */
+const ECDSA_CURVES: Record<string, { name: string; crv: string; size: number }> = {
+  "ecdsa-sha2-nistp256": { name: "nistp256", crv: "P-256", size: 32 },
+  "ecdsa-sha2-nistp384": { name: "nistp384", crv: "P-384", size: 48 },
+  "ecdsa-sha2-nistp521": { name: "nistp521", crv: "P-521", size: 66 },
+};
+
+/**
+ * Whether `key` is one complete SSH public key record (RFC 4253 section 6.6,
+ * RFC 5656 section 3.1, RFC 8709 section 4) of exactly the declared type: the
+ * canonical Base64 of the record, the type named inside it equal to the
+ * declared one, the key of that type's exact size and a valid public key for
+ * it, and nothing after it. A Base64 string alone could hold a truncated key
+ * or one of another type.
+ */
+export function sshHostKeyValid(algorithm: string, key: string): boolean {
+  if (!(SSH_PIN_ALGORITHMS as readonly string[]).includes(algorithm)) return false;
+  if (typeof key !== "string" || key.length > SSH_PIN_KEY_MAX_CHARS || key.length % 4 !== 0 || !BASE64.test(key)) return false;
+  const blob = Buffer.from(key, "base64");
+  if (blob.toString("base64") !== key) return false;
+  let offset = 0;
+  const field = (): Buffer | null => {
+    if (blob.length - offset < 4) return null;
+    const length = blob.readUInt32BE(offset);
+    if (blob.length - offset - 4 < length) return null;
+    const value = blob.subarray(offset + 4, offset + 4 + length);
+    offset += 4 + length;
+    return value;
+  };
+  if (field()?.toString("latin1") !== algorithm) return false;
+  let jwk: Record<string, string>;
+  if (algorithm === "ssh-ed25519") {
+    const point = field();
+    if (!point || point.length !== 32) return false;
+    jwk = { kty: "OKP", crv: "Ed25519", x: point.toString("base64url") };
+  } else {
+    const curve = ECDSA_CURVES[algorithm]!;
+    if (field()?.toString("latin1") !== curve.name) return false;
+    const point = field();
+    // Uncompressed points only, as OpenSSH writes them.
+    if (!point || point.length !== 1 + 2 * curve.size || point[0] !== 0x04) return false;
+    jwk = {
+      kty: "EC", crv: curve.crv,
+      x: point.subarray(1, 1 + curve.size).toString("base64url"),
+      y: point.subarray(1 + curve.size).toString("base64url"),
+    };
+  }
+  if (offset !== blob.length) return false;
+  try {
+    createPublicKey({ key: jwk, format: "jwk" });
+  } catch {
+    return false;
+  }
+  return true;
+}
 const STDERR_LIMIT = 16 * 1024;
 
 function assertTarget(target: SshCarrierTarget): void {
@@ -97,15 +156,17 @@ function assertTarget(target: SshCarrierTarget): void {
 }
 
 function assertSshPath(file: string): void {
-  if (typeof file !== "string" || !path.isAbsolute(file) || /[\0\n\r"'\\]/.test(file))
-    throw new SshCarrierError("SSH files must be absolute paths without quotes or backslashes.");
+  // OpenSSH expands `${NAME}` from the environment in these options: `$` is refused, never escaped.
+  if (typeof file !== "string" || !path.isAbsolute(file) || /[\0\n\r"'\\$]/.test(file))
+    throw new SshCarrierError("SSH files must be absolute paths without quotes, backslashes or $.");
 }
 
 /**
  * A path as one OpenSSH configuration value. `-o` values are split like a
  * configuration line (whitespace separates values, `#` starts a comment), and
- * these options expand `%` tokens, so the path is double-quoted and each `%`
- * doubled. Quotes and backslashes are refused rather than escaped.
+ * these options expand `%` tokens and `${NAME}` variables, so the path is
+ * double-quoted and each `%` doubled. Quotes, backslashes and `$` are refused
+ * rather than escaped.
  */
 export function sshConfigPath(file: string): string {
   assertSshPath(file);
@@ -121,6 +182,7 @@ export function sshConfigPath(file: string): string {
  */
 export function sshCarrierArgs(target: SshCarrierTarget, pin: SshHostPin, knownHostsFile: string): string[] {
   assertTarget(target);
+  if (!sshHostKeyValid(pin.algorithm, pin.key)) throw new SshCarrierError("The host key is not valid.");
   const options: Array<[string, string]> = [
     ["IdentityFile", sshConfigPath(target.identityFile)],
     ["IdentitiesOnly", "yes"],
@@ -215,7 +277,7 @@ const pinLine = (alias: string, pin: SshHostPin) => `${alias} ${pin.algorithm} $
 function pinIn(text: string, alias: string): SshHostPin | null {
   const match = /^([^\s]+) ([^\s]+) ([^\s]+)\n$/.exec(text);
   if (!match || match[1] !== alias) return null;
-  if (!(SSH_PIN_ALGORITHMS as readonly string[]).includes(match[2]!) || !BASE64.test(match[3]!)) return null;
+  if (!sshHostKeyValid(match[2]!, match[3]!)) return null;
   return { algorithm: match[2] as SshPinAlgorithm, key: match[3]! };
 }
 
@@ -265,7 +327,7 @@ export function recordSshHostPin(
   pinDirectory: string, alias: string, pin: SshHostPin, uid: number | undefined = process.getuid?.(),
 ): "recorded" | "already-recorded" | "conflict" {
   if (!ALIAS.test(alias)) throw new SshCarrierError("The host key name is not valid.");
-  if (!(SSH_PIN_ALGORITHMS as readonly string[]).includes(pin.algorithm) || !BASE64.test(pin.key)) throw new SshCarrierError("The host key is not valid.");
+  if (!sshHostKeyValid(pin.algorithm, pin.key)) throw new SshCarrierError("The host key is not valid.");
   const dir = pinFolder(pinDirectory, uid, true)!;
   const final = path.join(dir, `${alias}.pin`);
   const temp = path.join(dir, `.${alias}.${randomUUID()}.tmp`);
@@ -306,6 +368,7 @@ export function recordSshHostPin(
  */
 function sessionKnownHosts(base: string, alias: string, pin: SshHostPin): { file: string; dispose: () => void } {
   assertSshPath(base);
+  if (!sshHostKeyValid(pin.algorithm, pin.key)) throw new SshCarrierError("The host key is not valid.");
   const dir = mkdtempSync(path.join(base, "zeros-ssh-"));
   const dispose = () => rmSync(dir, { recursive: true, force: true });
   try {

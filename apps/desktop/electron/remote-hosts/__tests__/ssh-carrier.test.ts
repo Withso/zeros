@@ -7,9 +7,11 @@ import { HOST_ATTACH_NOT_RUNNING_LINE } from "../../../src/engine/host/attach-co
 import { remoteHostStateBlocksExecution, remoteHostStateOf, type RemoteHostConnectionState, type RemoteHostEvidence } from "../connection-state";
 import {
   classifySshExit, openSshCarrier, readSshHostPin, recordSshHostPin, sshCarrierArgs, SshCarrierError, sshConfigPath,
+  sshHostKeyValid, SSH_PIN_KEY_MAX_CHARS,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
 } from "../ssh-carrier";
 import { REPO_ROOT, replayingSsh } from "./fake-ssh";
+import { sshString, testHostKey } from "./ssh-keys";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -21,8 +23,8 @@ function tempDir(): string {
   return dir;
 }
 
-const PIN: SshHostPin = { algorithm: "ssh-ed25519", key: "AAAAC3NzaC1lZDI1NTE5AAAAIGq9QfJcI0yRk0Tqv1xYz3lmyQbH8C9p7bZ0QfY0aB1c" };
-const OTHER_PIN: SshHostPin = { algorithm: "ssh-ed25519", key: "AAAAC3NzaC1lZDI1NTE5AAAAIBbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" };
+const PIN: SshHostPin = testHostKey();
+const OTHER_PIN: SshHostPin = testHostKey();
 
 function target(dir: string, change: Partial<SshCarrierTarget> = {}): SshCarrierTarget {
   return {
@@ -112,6 +114,19 @@ describe("SSH carrier argument vector", () => {
     expect(args).toContain('IdentityFile="/Users/me/Library/Application Support/Zeros/id.pub"');
     expect(args).toContain('UserKnownHostsFile="/Users/me/Library/Application Support/Zeros/s/known_hosts"');
   });
+
+  it("refuses identity, pin and known_hosts paths that OpenSSH would expand from the environment", () => {
+    const dir = tempDir();
+    for (const file of ["/Users/${USER}/id.pub", "/Users/me/$HOME/id.pub", "/Users/me/Zeros$/id.pub", "/Users/me/${HOME/id.pub"]) {
+      expect(() => sshConfigPath(file), file).toThrow(SshCarrierError);
+      expect(() => sshCarrierArgs(target(dir, { identityFile: file }), PIN, path.join(dir, "known_hosts")), file).toThrow(SshCarrierError);
+      expect(() => sshCarrierArgs(target(dir, { pinDirectory: file }), PIN, path.join(dir, "known_hosts")), file).toThrow(SshCarrierError);
+      expect(() => sshCarrierArgs(target(dir), PIN, file), file).toThrow(SshCarrierError);
+      const fake = replayingSsh(tempDir(), "", 0);
+      expect(() => openSshCarrier(target(dir, { identityFile: file }), { sshPath: fake.path }), file).toThrow(SshCarrierError);
+      expect(fake.argv(), file).toBeNull();
+    }
+  });
 });
 
 describe("SSH host pins: one file per host, recorded once", () => {
@@ -159,10 +174,59 @@ describe("SSH host pins: one file per host, recorded once", () => {
     }
   });
 
+  it("accepts only a complete SSH public key record of exactly the declared type, and runs ssh for none of the others", () => {
+    for (const algorithm of ["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"] as const) {
+      const pin = testHostKey(algorithm);
+      expect(sshHostKeyValid(algorithm, pin.key), algorithm).toBe(true);
+      expect(pin.key.length).toBeLessThanOrEqual(SSH_PIN_KEY_MAX_CHARS);
+    }
+    const blob = Buffer.from(PIN.key, "base64");
+    // The character before the padding carries bits no decoder reads: setting one decodes to the same bytes.
+    const unusedBitsSet = (key: string) => {
+      const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      const at = key.indexOf("=") - 1;
+      return `${key.slice(0, at)}${alphabet[alphabet.indexOf(key[at]!) ^ 1]}${key.slice(at + 1)}`;
+    };
+    const ed = (point: Buffer) => Buffer.concat([sshString("ssh-ed25519"), sshString(point)]).toString("base64");
+    const p256 = Buffer.from(testHostKey("ecdsa-sha2-nistp256").key, "base64");
+    const offCurve = Buffer.from(p256);
+    offCurve[offCurve.length - 1] ^= 0x01;
+    const cases: Array<[string, SshHostPin]> = [
+      ["a record cut short", { algorithm: "ssh-ed25519", key: blob.subarray(0, blob.length - 3).toString("base64") }],
+      ["a record with bytes after the key", { algorithm: "ssh-ed25519", key: Buffer.concat([blob, Buffer.from([0, 0, 0, 0])]).toString("base64") }],
+      ["a key of the wrong size", { algorithm: "ssh-ed25519", key: ed(Buffer.alloc(31, 7)) }],
+      ["a length past the end", { algorithm: "ssh-ed25519", key: Buffer.concat([sshString("ssh-ed25519"), Buffer.from([0, 0, 0, 64]), Buffer.alloc(32, 7)]).toString("base64") }],
+      ["a record naming another type", { algorithm: "ssh-ed25519", key: Buffer.concat([sshString("ssh-ed448"), blob.subarray(15)]).toString("base64") }],
+      ["an ECDSA key declared as Ed25519", { algorithm: "ssh-ed25519", key: p256.toString("base64") }],
+      ["an Ed25519 key declared as ECDSA", { algorithm: "ecdsa-sha2-nistp256", key: PIN.key }],
+      ["a P-256 key declared as P-384", { algorithm: "ecdsa-sha2-nistp384", key: p256.toString("base64") }],
+      ["a point that is not on the curve", { algorithm: "ecdsa-sha2-nistp256", key: offCurve.toString("base64") }],
+      ["an RSA record", { algorithm: "ssh-ed25519", key: Buffer.concat([sshString("ssh-rsa"), sshString(Buffer.from([1, 0, 1])), sshString(Buffer.alloc(256, 9))]).toString("base64") }],
+      ["Base64 with unused bits set", { algorithm: "ecdsa-sha2-nistp256", key: unusedBitsSet(p256.toString("base64")) }],
+      ["Base64 without its padding", { algorithm: "ecdsa-sha2-nistp256", key: p256.toString("base64").replace(/=+$/, "") }],
+      ["an oversized record", { algorithm: "ssh-ed25519", key: "A".repeat(SSH_PIN_KEY_MAX_CHARS + 4) }],
+    ];
+    for (const [name, pin] of cases) {
+      expect(sshHostKeyValid(pin.algorithm, pin.key), name).toBe(false);
+      const dir = tempDir();
+      const pins = path.join(dir, "pins");
+      expect(() => recordSshHostPin(pins, ALIAS, pin), name).toThrow(SshCarrierError);
+      expect(fs.existsSync(pins) ? fs.readdirSync(pins) : [], name).toEqual([]);
+      expect(() => sshCarrierArgs(target(dir), pin, path.join(dir, "known_hosts")), name).toThrow(SshCarrierError);
+      // Written by hand as a pin record, it is unverifiable and ssh never runs.
+      fs.mkdirSync(pins, { mode: 0o700 });
+      fs.writeFileSync(path.join(pins, `${ALIAS}.pin`), `${ALIAS} ${pin.algorithm} ${pin.key}\n`, { mode: 0o600 });
+      expect(readSshHostPin(pins, ALIAS), name).toEqual({ kind: "unverifiable" });
+      const fake = replayingSsh(dir, "", 0);
+      expect(openSshCarrier(target(dir), { sshPath: fake.path }), name).toEqual({ ok: false, evidence: { kind: "ssh-host-key-pin-unverifiable" } });
+      expect(fake.argv(), name).toBeNull();
+    }
+  });
+
   it("records exactly one of many concurrent registrations for a host, from separate processes", async () => {
     const dir = tempDir();
     const pins = path.join(dir, "pins");
-    const keys = Array.from({ length: 6 }, (_, index) => `AAAAC3NzaC1lZDI1NTE5AAAAI${String(index).repeat(43)}`.slice(0, 68));
+    const keys = Array.from({ length: 6 }, () => testHostKey().key);
     const child = path.join(__dirname, "fixtures", "record-pin-child.ts");
     const start = Date.now() + 1_500;
     const results = await Promise.all(keys.map(key => new Promise<string>((resolve, reject) => {

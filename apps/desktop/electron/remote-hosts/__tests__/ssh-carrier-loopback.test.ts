@@ -6,13 +6,23 @@ import { cleanUpHostProcesses, provisioned, tempDir } from "../../../src/engine/
 import { Client } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { remoteHostStateOf } from "../connection-state";
 import { openSshCarrier, recordSshHostPin, sshCarrierArgs, sshConfigPath, type SshCarrierTarget } from "../ssh-carrier";
-import { loopbackSshdAvailability, startLoopbackSshd, type LoopbackSshd } from "./loopback-sshd";
+import { loopbackSshdAvailability, startLoopbackSshd, tcpListeners, type LoopbackSshd } from "./loopback-sshd";
 import { admitThrough, runCarrierJourney, startServedHost, type OpenCarrier } from "./journey";
+import { testHostKey } from "./ssh-keys";
 
 const availability = loopbackSshdAvailability();
+
+/** Whether a process is still running: an exited one waiting to be reaped (state Z) is not. */
+function running(pid: number): boolean {
+  try {
+    return !/^\d+ \(.*\) Z /s.test(fs.readFileSync(`/proc/${pid}/stat`, "latin1"));
+  } catch {
+    return false;
+  }
+}
 /** Set by the designated Linux CI lane: there, a run that can't reach real OpenSSH fails instead of skipping. */
 const REQUIRED = process.env.ZEROS_REQUIRE_LOOPBACK_SSHD === "1";
-const REAL_SCENARIOS = 4;
+const REAL_SCENARIOS = 5;
 let ran = 0;
 const FLAG = "ZEROS_HOST_DEVICE_ADMISSION";
 const saved = process.env[FLAG];
@@ -61,7 +71,7 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
       pinDirectory: path.join(controller, "ssh pins"), hostKeyAlias: "zeros-loopback",
     };
     if (pinned === "right") expect(recordSshHostPin(target.pinDirectory, target.hostKeyAlias, sshd.hostKey)).toBe("recorded");
-    if (pinned === "wrong") recordSshHostPin(target.pinDirectory, target.hostKeyAlias, { algorithm: "ssh-ed25519", key: "AAAAC3NzaC1lZDI1NTE5AAAAIGq9QfJcI0yRk0Tqv1xYz3lmyQbH8C9p7bZ0QfY0aB1c" });
+    if (pinned === "wrong") recordSshHostPin(target.pinDirectory, target.hostKeyAlias, testHostKey());
     const open: OpenCarrier = () => {
       const opened = openSshCarrier(target, { sshPath: sshd.ssh, agentSocket: sshd.agentSocket, sessionDirectory: controller });
       if (!opened.ok) return { evidence: opened.evidence };
@@ -106,6 +116,34 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
     expect(remoteHostStateOf(await endedWith(closed.open), paired)).toMatchObject({ state: "unreachable" });
     ran += 1;
   }, 180_000);
+
+  it("adds only its own loopback listener, and ends every session process of an active attachment when it stops", async () => {
+    const before = tcpListeners();
+    const s = await setup();
+    const served = await startServedHost(s.host.profile);
+    cleanups.push(served.end);
+    const added = tcpListeners().filter(listener => !before.includes(listener));
+    // The designated lane runs this file alone, so any other new listener came from the fixture.
+    if (REQUIRED) expect(added).toEqual([`127.0.0.1:${s.sshd.port}`]);
+    else expect(added).toContain(`127.0.0.1:${s.sshd.port}`);
+
+    // An attachment that stays open: the forced command is relaying to the running host.
+    const attempt = s.open();
+    if ("evidence" in attempt) throw new Error(`carrier refused: ${JSON.stringify(attempt.evidence)}`);
+    let sessions: number[] = [];
+    for (const deadline = Date.now() + 30_000; !(sessions = s.sshd.sessionProcesses()).length;) {
+      if (Date.now() > deadline) throw new Error("no session process appeared");
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    await s.sshd.stop();
+    expect(s.sshd.sessionProcesses()).toEqual([]);
+    for (const pid of sessions) expect(running(pid), String(pid)).toBe(false);
+    expect(await attempt.connection.ended).toMatchObject({ kind: expect.any(String) });
+    const left = tcpListeners().filter(listener => !before.includes(listener));
+    if (REQUIRED) expect(left).toEqual([]);
+    else expect(left).not.toContain(`127.0.0.1:${s.sshd.port}`);
+    ran += 1;
+  }, 120_000);
 
   it("runs only the forced command, whatever the client asks", async () => {
     const s = await setup();
