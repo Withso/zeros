@@ -108,6 +108,12 @@ export interface PairInput {
   onWaiting?(view: PairCodeView): void;
   /** Cancels the pairing at any step; the host is told whenever it can be. */
   signal?: AbortSignal;
+  /**
+   * Whether the owner may still act, checked before the carrier opens and
+   * before each signature. Refused before the confirmation leaves, the
+   * pairing ends with nothing kept; refused after, it stays pending.
+   */
+  mayAct?: () => boolean;
 }
 
 /** A pending pairing as the owner may see it. */
@@ -629,6 +635,8 @@ export class RemoteHostController {
       }
       // Sealing a key is asynchronous: a cancel while it ran launches nothing.
       if (input.signal?.aborted) return { ok: false, reason: "cancelled" };
+      // So is an authorization change while it ran: nothing is launched for an owner who may not act.
+      if (input.mayAct && !input.mayAct()) return { ok: false, reason: "revalidating" };
       const opened = this.deps.open({ ...input.ssh, pinDirectory: pins, hostKeyAlias: alias, expectedPin: input.sshPin });
       if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }) };
       const link = new FrameLink(opened.connection);
@@ -709,6 +717,7 @@ export class RemoteHostController {
 
   private async pairOver(link: FrameLink, alias: string, signer: RemoteDeviceSigner, input: PairInput): Promise<{ outcome: PairOutcome; kept: boolean }> {
     const { signal } = input;
+    const mayAct = () => !input.mayAct || input.mayAct();
     const fail = (reason: string, reading?: RemoteHostStateReading) => ({ outcome: { ok: false as const, reason, ...(reading ? { reading } : {}) }, kept: false });
     const ended = async (reason: string) => {
       link.close();
@@ -719,6 +728,8 @@ export class RemoteHostController {
     const challenge = await link.next(frame => frame.type === "challenge", this.timeoutMs, signal);
     if (signal?.aborted) return fail("cancelled");
     if (!challenge) return ended("no-challenge");
+    // Nothing is signed for an owner who may no longer act.
+    if (!mayAct()) return fail("revalidating");
     const signed = signRemotePairRequest(crypto, signer, intro, challenge, null, input.controllerName);
     if (!signed.ok) return fail(signed.reason);
     const { hostId, profileId, hostKey } = signed.challenge;
@@ -746,6 +757,8 @@ export class RemoteHostController {
     // A late timer can let an answer win the race after the deadline: the deadline still decides.
     if (this.now() >= offer.expiresAt) return cancel("expired");
     if (generation !== this.generationOf(hostId)) return cancel("forgotten");
+    // Not even a cancel is signed for an owner who may no longer act; the host's unconfirmed offer just expires.
+    if (!mayAct()) return fail("revalidating");
 
     // Kept before the confirmation leaves: from then on the owner may approve,
     // and this pairing's key must survive to recover a verdict that is lost.
@@ -783,6 +796,8 @@ export class RemoteHostController {
       return this.pendingGone(alias) ? fail("abandoned") : unknown("stopped");
     }
     if (!verdictFrame) return unknown("approval-unknown");
+    // The confirmation left, so the host may have approved: an owner who may no longer act keeps the pairing pending to recover.
+    if (!mayAct()) return unknown("revalidating");
     const verdict = verifyRemotePairVerdict(crypto, hostKey, signed.transcript, offer.pairingId, verdictFrame);
     if (!verdict.ok) return unknown(`verdict-${verdict.reason}`);
     if (verdict.verdict.kind !== "approved") return fail(verdict.verdict.kind);
@@ -823,7 +838,8 @@ export class RemoteHostController {
     }
   }
 
-  async recoverPairing(alias: string, controllerId: string): Promise<PairOutcome> {
+  async recoverPairing(alias: string, controllerId: string, options: { mayAct?: () => boolean } = {}): Promise<PairOutcome> {
+    const mayAct = () => !options.mayAct || options.mayAct();
     const pending = this.deps.store.getPending(alias);
     if (!pending) return { ok: false, reason: "not-pending" };
     if (!uuid.safeParse(controllerId).success) return { ok: false, reason: "invalid-controller-id", pending: alias };
@@ -845,14 +861,17 @@ export class RemoteHostController {
       this.pendingGone(alias) ? { ok: false, reason: "abandoned" } : { ok: false, reason: "stopped", pending: alias };
     if (!current()) return interrupted();
     if (this.recoveries.has(alias)) return { ok: false, reason: "recovery-in-progress", pending: alias };
+    // Loading the key is asynchronous: an owner who may no longer act launches nothing, and the pairing stays pending.
+    if (!mayAct()) return { ok: false, reason: "revalidating", pending: alias };
     const opened = this.deps.open({ ...pending.ssh, pinDirectory: this.deps.profile.pins, expectedPin: pending.sshPin });
     if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }), pending: alias };
     const link = new FrameLink(opened.connection);
     this.recoveries.set(alias, link);
     try {
       const pinned = { hostId: pending.hostId, profileId: pending.profileId, hostKey: pending.hostKey };
-      const admitted = await this.handshake(link, pinned, signer, controllerId, current, { paired: false });
+      const admitted = await this.handshake(link, pinned, signer, controllerId, current, { paired: false }, mayAct);
       if (!current()) return interrupted();
+      if (!mayAct()) return { ok: false, reason: "revalidating", pending: alias };
       if (!admitted.ok) return { ok: false, reason: "not-admitted", reading: admitted.reading, pending: alias };
       const now = this.now();
       const host: PairedHost = {

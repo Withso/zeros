@@ -393,3 +393,171 @@ describe("what the window learns about hosts (review 19)", () => {
     expect(s.service.hosts(OWNER).hosts[0]!.repositoryLabels).toEqual({ web: "Web app" });
   });
 });
+
+describe("Connect's checks before each step of a pairing or a recovery (review 22)", () => {
+  type Change = "revalidation" | "account";
+  const CHANGES: Change[] = ["revalidation", "account"];
+  /** What ends the owner's right to act without ending the run: a revalidation, or an account change main has not announced yet. */
+  const change = (s: Awaited<ReturnType<typeof setup>>, kind: Change) => {
+    if (kind === "revalidation") return s.service.suspend();
+    s.account.key = B;
+    return null;
+  };
+  /** Holds the host's frames from the first `when` matches, while armed, until the carrier releases them. */
+  const holdFrom = (when: (frame: Record<string, unknown>) => boolean) => {
+    const state = { armed: false, held: 0 };
+    const script: CarrierScript = {
+      inbound: frame => {
+        if (state.armed && (state.held > 0 || when(frame))) {
+          state.held += 1;
+          return "hold";
+        }
+        return "pass";
+      },
+    };
+    return { state, script };
+  };
+  /** Every outcome of the controller's pairings and recoveries, as they settle. */
+  const outcomes = (s: Awaited<ReturnType<typeof setup>>) => {
+    const settled: unknown[] = [];
+    const pair = s.c.controller.pair.bind(s.c.controller);
+    const recover = s.c.controller.recoverPairing.bind(s.c.controller);
+    s.c.controller.pair = input => pair(input).then(outcome => (settled.push(outcome), outcome));
+    s.c.controller.recoverPairing = (...args) => recover(...args).then(outcome => (settled.push(outcome), outcome));
+    return settled;
+  };
+
+  it("a change while the key is created: the carrier never opens, nothing is signed, nothing is kept", async () => {
+    for (const kind of CHANGES) {
+      const s = await setup();
+      const settled = outcomes(s);
+      expect(s.service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+      const create = s.c.keys.create.bind(s.c.keys);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => (release = resolve));
+      let reached = false;
+      s.c.keys.create = async alias => {
+        reached = true;
+        await gate;
+        return create(alias);
+      };
+      const offers = s.h.pairings!.pending().length;
+      expect(s.service.startPairing(OWNER, REQUEST)).toMatchObject({ ok: true });
+      await until(() => reached, "key creation");
+      const at = { opened: s.carrier.opened, signatures: s.c.keys.signatures };
+      change(s, kind);
+      release();
+      await until(() => settled.length === 1, `the pairing's end (${kind})`);
+      expect(settled[0], kind).toEqual({ ok: false, reason: "revalidating" });
+      expect({ opened: s.carrier.opened, signatures: s.c.keys.signatures }, kind).toEqual(at);
+      expect(s.h.pairings!.pending(), kind).toHaveLength(offers);
+      expect(s.files(), kind).toEqual({ pins: [], keys: [] });
+      expect(s.c.controller.pendingPairings(), kind).toEqual([]);
+    }
+  });
+
+  it("a change while the host's challenge is held: nothing is signed, the host's offer is never confirmed, nothing is kept", async () => {
+    for (const kind of CHANGES) {
+      const { state, script } = holdFrom(frame => frame.type === "challenge");
+      const s = await setup({ script });
+      const settled = outcomes(s);
+      expect(s.service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+      state.armed = true;
+      expect(s.service.startPairing(OWNER, REQUEST)).toMatchObject({ ok: true });
+      await until(() => state.held > 0, "the held challenge");
+      const signatures = s.c.keys.signatures;
+      change(s, kind);
+      state.armed = false;
+      s.carrier.release();
+      await until(() => settled.length === 1, `the pairing's end (${kind})`);
+      expect(settled[0], kind).toEqual({ ok: false, reason: "revalidating" });
+      expect(s.c.keys.signatures, kind).toBe(signatures);
+      expect(s.h.pairings!.pending().filter(entry => entry.state === "confirmed"), kind).toEqual([]);
+      await until(() => s.files().pins.length === 0 && s.files().keys.length === 0, "the pairing's files to go");
+      expect(s.c.controller.pendingPairings(), kind).toEqual([]);
+    }
+  });
+
+  it("a revalidation when the host's verdict arrives, after the confirmation left: the pairing stays pending and recovers once resumed", async () => {
+    const s = await setup();
+    const settled = outcomes(s);
+    const pairingId = await started(s);
+    expect(s.service.answerPairing(OWNER, pairingId, true)).toEqual({ ok: true });
+    await until(() => s.step(pairingId) === "waiting", "waiting");
+    const token = s.service.suspend()!;
+    await approveOnHost(s.h);
+    await until(() => settled.length === 1, "the pairing's end");
+    expect(settled[0]).toEqual({ ok: false, reason: "revalidating", pending: expect.stringMatching(/^zeros-/) });
+    // Not completed while the owner could not act, and nothing thrown away: the host approved.
+    expect(s.c.store.list()).toEqual([]);
+    expect(s.c.controller.pendingPairings()).toHaveLength(1);
+    expect(s.files().keys).toHaveLength(1);
+    s.service.resume(token);
+    const alias = (settled[0] as { pending: string }).pending;
+    const controllerId = s.h.controllers.byDeviceKey(s.c.store.getPending(alias)!.controllerKey)!.controllerId;
+    expect(await s.service.recoverPairing(OWNER, alias, controllerId)).toMatchObject({ ok: true });
+    expect(s.c.store.list()).toHaveLength(1);
+  });
+
+  /** A pending pairing the host approved, as a replacement document finds it. */
+  async function pendingApproved(options: { script?: CarrierScript } = {}) {
+    const s = await setup(options);
+    const pairingId = await started(s);
+    expect(s.service.answerPairing(OWNER, pairingId, true)).toEqual({ ok: true });
+    await until(() => s.step(pairingId) === "waiting", "waiting");
+    s.service.contentsEnded(OWNER.contents);
+    await until(() => s.c.controller.pendingPairings().length === 1, "the stopped pairing");
+    const next: RemoteHostsCaller = { contents: OWNER.contents, document: OWNER.document + 1, appWindow: true };
+    expect(s.service.setEnabled(next, true)).toEqual({ enabled: true });
+    await approveOnHost(s.h);
+    const alias = s.c.controller.pendingPairings()[0]!.alias;
+    const controllerId = s.h.controllers.byDeviceKey(s.c.store.getPending(alias)!.controllerKey)!.controllerId;
+    return { s, next, alias, controllerId };
+  }
+
+  it("a recovery across a change while its key loads: the carrier never opens, nothing is signed, the pairing stays pending", async () => {
+    for (const kind of CHANGES) {
+      const { s, next, alias, controllerId } = await pendingApproved();
+      const settled = outcomes(s);
+      const load = s.c.keys.load.bind(s.c.keys);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => (release = resolve));
+      let reached = false;
+      s.c.keys.load = async key => {
+        reached = true;
+        await gate;
+        return load(key);
+      };
+      const recovering = s.service.recoverPairing(next, alias, controllerId);
+      await until(() => reached, "the key load");
+      const at = { opened: s.carrier.opened, signatures: s.c.keys.signatures };
+      change(s, kind);
+      release();
+      await recovering;
+      expect(settled[0], kind).toEqual({ ok: false, reason: "revalidating", pending: alias });
+      expect({ opened: s.carrier.opened, signatures: s.c.keys.signatures }, kind).toEqual(at);
+      expect(s.c.store.list(), kind).toEqual([]);
+      expect(s.c.controller.pendingPairings().map(entry => entry.alias), kind).toEqual([alias]);
+    }
+  });
+
+  it("a recovery across a change while the host's challenge is held: nothing is signed, nothing completes, the pairing stays pending", async () => {
+    for (const kind of CHANGES) {
+      const { state, script } = holdFrom(frame => frame.type === "challenge");
+      const { s, next, alias, controllerId } = await pendingApproved({ script });
+      const settled = outcomes(s);
+      state.armed = true;
+      const recovering = s.service.recoverPairing(next, alias, controllerId);
+      await until(() => state.held > 0, "the held challenge");
+      const signatures = s.c.keys.signatures;
+      change(s, kind);
+      state.armed = false;
+      s.carrier.release();
+      await recovering;
+      expect(settled[0], kind).toMatchObject({ ok: false, pending: alias });
+      expect(s.c.keys.signatures, kind).toBe(signatures);
+      expect(s.c.store.list(), kind).toEqual([]);
+      expect(s.c.controller.pendingPairings().map(entry => entry.alias), kind).toEqual([alias]);
+    }
+  });
+});

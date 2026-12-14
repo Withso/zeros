@@ -651,6 +651,16 @@ export class RemoteHostsService {
     return run;
   }
 
+  /**
+   * Whether work for `caller` begun under `generation` may still act: the
+   * same generation, the same owner document under the account session main
+   * holds now, and no revalidation running. Checked by the controller before
+   * it opens a carrier and before each signature, after any wait.
+   */
+  private mayActFor(caller: RemoteHostsCaller, generation: number): () => boolean {
+    return () => this.generation === generation && this.owns(caller) && this.suspension === null;
+  }
+
   private progress(pairingId: string, run: PairingRun, progress: RemotePairingProgress): void {
     if (this.pairings.get(pairingId) !== run || run.generation !== this.generation) return;
     run.progress = progress;
@@ -712,6 +722,7 @@ export class RemoteHostsService {
       sshPin: { ...request.sshPin },
       controllerName: request.controllerName,
       signal: run.stop.signal,
+      mayAct: this.mayActFor(caller, run.generation),
       confirmCode: view => new Promise<boolean>(resolve => {
         if (run.stop.signal.aborted) return resolve(false);
         run.answer = go => {
@@ -790,7 +801,7 @@ export class RemoteHostsService {
     const controller = this.current();
     if (!controller) return refuse("not-available");
     const generation = this.generation;
-    const outcome = await controller.recoverPairing(alias, controllerId);
+    const outcome = await controller.recoverPairing(alias, controllerId, { mayAct: this.mayActFor(caller, generation) });
     if (this.generation !== generation || !this.owns(caller)) return refuse("feature-off");
     if (!outcome.ok) {
       return { ok: false, reason: outcome.reason, ...(outcome.pending === undefined ? {} : { result: { pending: outcome.pending } }) };
