@@ -1,6 +1,6 @@
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { remoteHostStateBlocksExecution, type RemoteHostConnectionState } from "./connection-state";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import type {
   PairCodeView, PairOutcome, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
@@ -45,6 +45,8 @@ export interface RemoteHostView {
   state: RemoteHostConnectionState | null;
   /** The grant the host last confirmed: repositories and their capabilities, and its expiry. */
   grant: { repositories: Record<string, string[]>; expiresAt?: number };
+  /** This pairing of the host, opaque: replies about a pairing that was forgotten are told apart by it. */
+  pairing: string;
 }
 
 /** What the owner is asked to compare: the code typed on the host and both Zeros device keys, as the host's review shows them. */
@@ -241,13 +243,32 @@ function snapshotView(snapshot: RemoteHostSnapshot): RemoteHostSnapshotView {
   };
 }
 
-/** Whether an operation or answer happened, and its id to follow an uncertain one up; nothing the host returned with it. */
+/** A status lookup's receipt states: whether the host claimed, finished or failed the send, never what it returned. */
+const RECEIPT_STATES = new Set(["unconfirmed", "accepted", "unknown", "outcome-unknown", "succeeded", "failed"]);
+
+function receiptState(result: unknown): string | undefined {
+  const state = typeof result === "object" && result !== null ? (result as { state?: unknown }).state : undefined;
+  return typeof state === "string" && RECEIPT_STATES.has(state) ? state : undefined;
+}
+
+/**
+ * Whether it happened, its id and (for a status lookup) its receipt state, so
+ * a send whose notice was settled can still be told apart as succeeded or
+ * failed; nothing the host returned with it.
+ */
 function minimalOutcome(result: RemoteCallResult & { operationId?: string }): RemoteCallResult & { operationId?: string } {
+  const state = receiptState(result.result);
   return {
     ok: result.ok,
     ...(result.reason === undefined ? {} : { reason: result.reason }),
     ...(result.operationId === undefined ? {} : { operationId: result.operationId }),
+    ...(state === undefined ? {} : { result: { state } }),
   };
+}
+
+/** An opaque name for one pairing of a host: a Forget and a new pairing of the same host give another one. */
+function pairingRevision(host: { hostId: string; controllerId: string; ssh: { hostKeyAlias: string } }): string {
+  return createHash("sha256").update(`zeros-remote-pairing:${host.hostId}:${host.ssh.hostKeyAlias}:${host.controllerId}`).digest("hex").slice(0, 32);
 }
 
 export class RemoteHostsService {
@@ -536,6 +557,7 @@ export class RemoteHostsService {
           repositories: Object.fromEntries(Object.entries(host.grant.repositories).map(([id, caps]) => [id, [...caps]])),
           ...(host.grant.expiresAt === undefined ? {} : { expiresAt: host.grant.expiresAt }),
         },
+        pairing: pairingRevision(host),
       };
     });
   }
@@ -755,7 +777,10 @@ export class RemoteHostsService {
     const changed = this.refusal(caller);
     if (changed) return changed;
     if (this.suspensions !== suspensions) return refuse("revalidating");
-    if (pairing === undefined || controller.paired().find(entry => entry.hostId === hostId)?.ssh.hostKeyAlias !== pairing) return refuse("not-paired");
+    const now = controller.paired().find(entry => entry.hostId === hostId);
+    if (pairing === undefined || now?.ssh.hostKeyAlias !== pairing) return refuse("not-paired");
+    // A grant that lapsed while the old connection ended needs the owner's explicit Connect, which can find a renewed one.
+    if (now.grant.expiresAt !== undefined && now.grant.expiresAt <= this.now()) return refuse("expired");
     return this.connect(caller, hostId);
   }
 
@@ -767,9 +792,11 @@ export class RemoteHostsService {
     if (refused) return refused;
     const controller = this.current();
     if (!controller) return refuse("not-available");
-    if (!controller.paired().some(host => host.hostId === hostId)) return refuse("not-paired");
+    const host = controller.paired().find(entry => entry.hostId === hostId);
+    if (!host) return refuse("not-paired");
     const sends: RemoteUncertainSendView[] = controller.uncertainSendViews(hostId);
-    return { ok: true, result: { sends, unreadable: controller.unreadableNotices().length } };
+    // Named with the pairing it was read under: a window that has since seen a Forget and a new pairing drops it.
+    return { ok: true, result: { sends, unreadable: controller.unreadableNotices().length, pairing: pairingRevision(host) } };
   }
 
   private uncertainOf(hostId: string, operationId: string) {
@@ -784,7 +811,7 @@ export class RemoteHostsService {
    */
   async checkStatus(caller: RemoteHostsCaller, hostId: string, operationId: string): Promise<RemoteCallResult> {
     if (!this.refusal(caller) && !this.uncertainOf(hostId, operationId)) return refuse("unknown-operation");
-    return this.on(caller, hostId, undefined, "change", session => session.statusOf(operationId));
+    return this.on(caller, hostId, undefined, "change", async session => ({ ...(await session.statusOf(operationId)), operationId }));
   }
 
   /** Sends an `unconfirmed` send again, under its original id and exactly its original request; nothing else is ever resent. */

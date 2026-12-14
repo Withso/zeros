@@ -29,6 +29,8 @@ const HostSchema = z.object({
   connected: z.boolean(),
   state: z.string().nullable(),
   grant: GrantSchema,
+  /** This pairing, opaque (a digest): never the alias itself. */
+  pairing: z.string().regex(/^[0-9a-f]{32}$/),
 }).strict();
 const CodeSchema = z.object({
   code: z.string().min(1).max(32),

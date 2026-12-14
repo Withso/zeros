@@ -37,11 +37,13 @@ export interface RemoteHostView {
   connected: boolean;
   state: string | null;
   grant: { repositories: Record<string, string[]>; expiresAt?: number };
+  /** This pairing of the host, opaque; a Forget and a new pairing of the same host give another. */
+  pairing: string;
 }
 
 export type RemoteHostsMessage =
   | { kind: "hosts"; enabled: boolean; hosts: RemoteHostView[] }
-  /** One connection's stream of host content: checked and ordered by the workspace store (remote-host-stream.ts); this bridge ignores it. */
+  /** One connection's stream of host content, checked and ordered by applyRemoteStream (remote-host-stream.ts); this bridge ignores it. */
   | { kind: "event"; hostId: string; stream: string; seq: number; order: unknown; event: unknown }
   | { kind: "sync"; hostId: string; stream: string; seq: number; mode: "replayed" | "resynced"; snapshot: unknown; requests: readonly unknown[] }
   /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
@@ -49,12 +51,23 @@ export type RemoteHostsMessage =
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string };
 
-/** Whether it happened, and its id to follow an uncertain one up; nothing the host returned with it. */
-const minimalOutcome = (result: CallResult): CallResult => ({
-  ok: result.ok,
-  ...(result.reason === undefined ? {} : { reason: result.reason }),
-  ...(result.operationId === undefined ? {} : { operationId: result.operationId }),
-});
+/** A status lookup's receipt states: whether the host claimed, finished or failed the send, never what it returned. */
+const RECEIPT_STATES = new Set(["unconfirmed", "accepted", "unknown", "outcome-unknown", "succeeded", "failed"]);
+
+/**
+ * Whether it happened, its id to follow an uncertain one up and (for a status
+ * lookup) its receipt state, so a settled send still reads as succeeded or
+ * failed; nothing the host returned with it.
+ */
+const minimalOutcome = (result: CallResult): CallResult => {
+  const state = typeof result.result === "object" && result.result !== null ? (result.result as { state?: unknown }).state : undefined;
+  return {
+    ok: result.ok,
+    ...(result.reason === undefined ? {} : { reason: result.reason }),
+    ...(result.operationId === undefined ? {} : { operationId: result.operationId }),
+    ...(typeof state === "string" && RECEIPT_STATES.has(state) ? { result: { state } } : {}),
+  };
+};
 
 /** The main-process commands, by literal name (the preload allowlist reads these call sites). */
 export interface RemoteHostCommands {
@@ -132,7 +145,7 @@ const UncertainSendSchema = z.object({
   sentAt: time,
   destination: RemoteDestinationViewSchema.nullable(),
 }).strict();
-const UncertainListSchema = z.object({ sends: z.array(UncertainSendSchema), unreadable: count }).strict();
+const UncertainListSchema = z.object({ sends: z.array(UncertainSendSchema), unreadable: count, pairing: z.string().min(1) }).strict();
 export type RemoteUncertainSend = z.infer<typeof UncertainSendSchema>;
 export type RemoteUncertainStatus = RemoteUncertainSend["status"];
 
@@ -422,8 +435,11 @@ export class RemoteHostBridge implements RemoteRouter {
   /** The window missed part of this host's stream: main reconnects it from a fresh snapshot. */
   async resync(hostId: string): Promise<CallResult> {
     this.dispatchable(hostId);
+    const epoch = this.epoch;
     const result = await this.settled(() => this.deps.commands.resync(hostId), hostId, "change");
     await this.refresh();
+    // As connect(): a gate-off during the refresh drops the reply.
+    if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
     return result;
   }
 
@@ -432,14 +448,17 @@ export class RemoteHostBridge implements RemoteRouter {
    * for any paired host, connected or not: a notice outlives its connection.
    */
   async uncertain(hostId: string): Promise<{ sends: RemoteUncertainSend[]; unreadable: number }> {
-    if (!this.live() || !this.hosts.has(hostId)) throw remoteUnavailableError();
+    const pairing = this.hosts.get(hostId)?.pairing;
+    if (!this.live() || pairing === undefined) throw remoteUnavailableError();
     const epoch = this.epoch;
     const result = await this.deps.commands.uncertain(hostId);
     if (epoch !== this.epoch || !this.live()) throw remoteUnavailableError();
     if (!result.ok) throw new RemoteRefusedError(result.reason ?? "refused");
     const parsed = UncertainListSchema.safeParse(result.result);
     if (!parsed.success) throw new RemoteRefusedError("invalid-response");
-    return parsed.data;
+    // Read under the pairing it was asked for, and that pairing is still the host's: a Forget and a new pairing meanwhile make it another host's list.
+    if (parsed.data.pairing !== pairing || this.hosts.get(hostId)?.pairing !== pairing) throw new RemoteRefusedError("host-changed");
+    return { sends: parsed.data.sends, unreadable: parsed.data.unreadable };
   }
 
   /** Asks the host what it recorded for an uncertain send; an outcome, so only that is kept once access changed. */

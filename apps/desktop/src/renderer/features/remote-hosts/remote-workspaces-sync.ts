@@ -14,7 +14,6 @@ import {
   type RemoteHostView,
 } from "../../platform/bridge/remote-host-bridge";
 import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
-import { RemoteWorkspaceStore } from "./remote-workspace-store";
 import { isInternalFeatureActive, useInternalFeatureActive } from "../settings/internal-features";
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown };
@@ -82,16 +81,13 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
   let live = true;
   const bridge = new RemoteHostBridge({ commands: runtime.commands, active: () => live && runtime.active() });
   const pairing = new RemotePairingClient({ commands: runtime.pairing, active: () => live && runtime.active() });
-  const store = new RemoteWorkspaceStore(bridge);
   setRemoteRouter(bridge);
   setActivePairing(pairing);
-  setActiveStore(store);
   let unlisten: (() => void) | null = null;
   void runtime.listen(message => {
     if (!live) return;
     bridge.apply(message);
     pairing.apply(message);
-    store.apply(message);
   }).then(stop => {
     if (live) unlisten = stop;
     else stop();
@@ -130,10 +126,8 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     live = false;
     bridge.close();
     pairing.close();
-    store.close();
     setRemoteRouter(null);
     setActivePairing(null);
-    setActiveStore(null);
     unlisten?.();
     void runtime.report(false).catch(() => {});
   };
@@ -156,25 +150,6 @@ export function activeRemotePairing(): RemotePairingClient | null {
 export function subscribeActiveRemotePairing(listener: () => void): () => void {
   pairingListeners.add(listener);
   return () => pairingListeners.delete(listener);
-}
-
-let activeStore: RemoteWorkspaceStore | null = null;
-const storeListeners = new Set<() => void>();
-
-function setActiveStore(next: RemoteWorkspaceStore | null): void {
-  activeStore = next;
-  for (const listener of [...storeListeners]) listener();
-}
-
-/** The remote workspace store while remote workspaces are on for this window; null otherwise. */
-export function activeRemoteWorkspaceStore(): RemoteWorkspaceStore | null {
-  return activeStore;
-}
-
-/** Calls `listener` whenever the active store is installed or removed. */
-export function subscribeActiveRemoteWorkspaceStore(listener: () => void): () => void {
-  storeListeners.add(listener);
-  return () => storeListeners.delete(listener);
 }
 
 /** Renders nothing; mounted once in the app shell. */

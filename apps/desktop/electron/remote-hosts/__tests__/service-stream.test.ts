@@ -13,6 +13,7 @@ import type { RemoteHostSession } from "../controller";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript, type DropGate } from "./controller-fixtures";
 
 type Frame = Record<string, unknown>;
+const sessionOf = (service: RemoteHostsService) => (service as unknown as { sessions: Map<string, RemoteHostSession> }).sessions.get(HOST)!;
 type Delivered = Extract<RemoteHostsEvent, { kind: "event" | "sync" }>;
 
 const A: RemoteHostsIdentity = { account: "account-a", session: "session-1" };
@@ -36,7 +37,7 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
   }
 }
 
-async function connected(options: { timeoutMs?: number } = {}) {
+async function connected(options: { timeoutMs?: number; expiresIn?: number } = {}) {
   const h = await startHarness(tempDir(), { device: {} });
   harnesses.push(h);
   const sent: Frame[] = [];
@@ -57,7 +58,7 @@ async function connected(options: { timeoutMs?: number } = {}) {
   const gate: DropGate = { dropNext: false };
   const carrier = socketCarrier(() => h.socketPath, gate, script);
   const c = await testController(carrier, { now: () => h.clock.now, account: A.account, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
-  await pairWithHarness(h, c, { web: FULL });
+  await pairWithHarness(h, c, { web: FULL }, options.expiresIn === undefined ? undefined : h.clock.now + options.expiresIn);
   const emitted: RemoteHostsEvent[] = [];
   const service = new RemoteHostsService({
     controller: account => (account === A.account ? c.controller : null),
@@ -172,6 +173,16 @@ describe("a resync only under the admission it began with", () => {
     expect(carrier.opened).toBe(opened);
   });
 
+  it("never reconnects under a grant that lapsed while the old connection ended: an explicit Connect decides", async () => {
+    const { h, service, carrier } = await connected({ expiresIn: 60_000 });
+    const opened = carrier.opened;
+    const asked = service.resync(OWNER, HOST);
+    h.clock.now += 120_000;
+    expect(await asked).toEqual({ ok: false, reason: "expired" });
+    await settle(20);
+    expect(carrier.opened).toBe(opened);
+  });
+
   it("refuses for an account main no longer holds", async () => {
     let identity: RemoteHostsIdentity = A;
     const { c, service } = await connected();
@@ -238,6 +249,7 @@ describe("following up an uncertain send from the window", () => {
       result: {
         sends: [{ operationId: outcome.operationId, operation: "workspace.create", status: "sent", sentAt: expect.any(Number), destination: repoDestination("web") }],
         unreadable: 0,
+        pairing: expect.stringMatching(/^[0-9a-f]{32}$/),
       },
     });
     expect(JSON.stringify(listed)).not.toContain("secret prompt");
@@ -265,6 +277,29 @@ describe("following up an uncertain send from the window", () => {
     expect(await service.checkStatus(OWNER, HOST, operationId!)).toMatchObject({ ok: true, result: { state: "succeeded" } });
     expect(service.uncertain(OWNER, HOST)).toMatchObject({ ok: true, result: { sends: [] } });
     expect(await service.checkStatus(OWNER, HOST, operationId!)).toEqual({ ok: false, reason: "unknown-operation" });
+  });
+
+  it("keeps a status lookup's operation id and receipt state, and only that, when the connection ended while it was out", async () => {
+    for (const result of [
+      { state: "succeeded", result: { workspaceId: uuid(30) } },
+      { state: "failed", error: { code: "x", message: "host text" } },
+      { state: "accepted" },
+      { state: "unknown" },
+    ]) {
+      const { service, gate } = await connected({ timeoutMs: 400 });
+      gate.dropNext = true;
+      const lost = await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+      expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
+      const session = sessionOf(service);
+      let release!: () => void;
+      session.statusOf = () => new Promise(resolve => (release = () => resolve({ ok: true, result })));
+      const checking = service.checkStatus(OWNER, HOST, lost.operationId!);
+      await until(() => release !== undefined, "the lookup");
+      session.close();
+      await session.ended;
+      release();
+      expect(await checking, result.state).toEqual({ ok: true, operationId: lost.operationId, result: { state: result.state } });
+    }
   });
 
   it("retries an unconfirmed send under its original id and request, once the host reports it unconfirmed", async () => {

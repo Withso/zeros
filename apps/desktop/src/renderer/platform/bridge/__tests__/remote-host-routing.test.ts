@@ -14,7 +14,7 @@ import { cloudScopedId, cloudWorkspaceKey, type CloudWorkspaceTarget } from "../
 import { activeRemoteHostBridge, RemoteHostBridge, RemoteRefusedError, remoteRequestTarget, type RemoteHostCommands, type RemoteHostView } from "../remote-host-bridge";
 import { bridgeGitDiff, bridgeWorkspaceGet } from "../workspace-bridge";
 import { remoteRouter, setRemoteRouter } from "../remote-router";
-import { activeRemoteWorkspaceStore, startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
+import { startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../../features/remote-hosts/remote-workspaces-sync";
 import type { BridgeMessage } from "../messages";
 
 const HOST_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -27,6 +27,7 @@ const getWorkspace = { type: "WORKSPACE_REQUEST", op: "workspace.get", params: {
 const CHAT = "44444444-4444-4444-8444-444444444444";
 const chatKey = remoteScopedId({ hostId: HOST_A, workspaceId: WS }, CHAT);
 const destination = { kind: "workspace", hostId: HOST_A, workspaceId: WS } as const;
+const PAIRING = "a".repeat(32);
 
 /** What a host returns for each read, as main hands it back: a new object every time. */
 function hostRead(op: string, reads: number, params: Record<string, unknown> = {}): unknown {
@@ -49,7 +50,7 @@ function hostRead(op: string, reads: number, params: Record<string, unknown> = {
 const hostView = (change: Partial<RemoteHostView> = {}): RemoteHostView =>
   ({
     hostId: HOST_A, name: "studio.local", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: "SHA256:ssh", lastSeen: null,
-    repositoryLabels: {}, connected: true, state: null, grant: { repositories: { web: ["read"] } }, ...change,
+    repositoryLabels: {}, connected: true, state: null, grant: { repositories: { web: ["read"] } }, pairing: PAIRING, ...change,
   });
 
 function commands(change: Partial<RemoteHostCommands> = {}) {
@@ -64,7 +65,7 @@ function commands(change: Partial<RemoteHostCommands> = {}) {
     answer: vi.fn(async () => ({ ok: true })),
     pending: vi.fn(async () => ({ ok: true, result: { requests: [] } })),
     resync: vi.fn(async () => ({ ok: true })),
-    uncertain: vi.fn(async () => ({ ok: true, result: { sends: [], unreadable: 0 } })),
+    uncertain: vi.fn(async () => ({ ok: true, result: { sends: [], unreadable: 0, pairing: PAIRING } })),
     checkStatus: vi.fn(async () => ({ ok: true })),
     retry: vi.fn(async () => ({ ok: true })),
     dismiss: vi.fn(async () => ({ ok: true })),
@@ -560,20 +561,6 @@ describe("routing follows the effective gate", () => {
       stop();
     }
   });
-  it("installs the workspace store for the gate-on period, feeds it main's stream, and removes it at teardown", async () => {
-    const rt = runtime();
-    const stop = startRemoteWorkspaces(rt.value);
-    const store = activeRemoteWorkspaceStore();
-    expect(store).not.toBeNull();
-    const snapshot = { order: { bootId: WS, sequence: 1 }, workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false };
-    // Main may stream the first sync before the window has its host list: it waits for the list that names the host.
-    rt.emit({ kind: "sync", hostId: HOST_A, stream: WS, seq: 0, mode: "resynced", snapshot, requests: [] });
-    rt.emit({ kind: "hosts", enabled: true, hosts: [hostView()] });
-    expect(store!.getSnapshot().content[HOST_A]).toMatchObject({ stream: WS, nextSeq: 1 });
-    stop();
-    expect(activeRemoteWorkspaceStore()).toBeNull();
-    expect(store!.getSnapshot().content).toEqual({});
-  });
 });
 
 describe("following up a host's stream and uncertain sends through the bridge", () => {
@@ -581,10 +568,10 @@ describe("following up a host's stream and uncertain sends through the bridge", 
 
   it("lists uncertain sends strictly: a reply carrying parameters or an unknown status is refused", async () => {
     for (const bad of [{ ...sendView, params: { prompt: "x" } }, { ...sendView, status: "maybe" }]) {
-      const { instance } = bridge({ commands: commands({ uncertain: vi.fn(async () => ({ ok: true, result: { sends: [bad], unreadable: 0 } })) }) });
+      const { instance } = bridge({ commands: commands({ uncertain: vi.fn(async () => ({ ok: true, result: { sends: [bad], unreadable: 0, pairing: PAIRING } })) }) });
       await expect(instance.uncertain(HOST_A)).rejects.toMatchObject({ reason: "invalid-response" });
     }
-    const { instance } = bridge({ commands: commands({ uncertain: vi.fn(async () => ({ ok: true, result: { sends: [sendView], unreadable: 2 } })) }) });
+    const { instance } = bridge({ commands: commands({ uncertain: vi.fn(async () => ({ ok: true, result: { sends: [sendView], unreadable: 2, pairing: PAIRING } })) }) });
     expect(await instance.uncertain(HOST_A)).toEqual({ sends: [sendView], unreadable: 2 });
   });
 
@@ -639,5 +626,51 @@ describe("remote host list while main revalidates", () => {
     instance.close();
     answer({ enabled: true, hosts: [hostView()] });
     await expect(connecting).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+  });
+
+  it("never hands back an uncertain list read under a pairing the host no longer has, even after it is paired again", async () => {
+    const sendView = { operationId: WS, operation: "chats.upsert", status: "unconfirmed", sentAt: 1, destination: { kind: "workspace", hostId: HOST_A, workspaceId: WS } };
+    let release!: (value: { ok: boolean; result: unknown }) => void;
+    const uncertain = vi.fn(() => new Promise<{ ok: boolean; result: unknown }>(resolve => (release = resolve)));
+    const { instance } = bridge({ commands: commands({ uncertain }) });
+    const listing = instance.uncertain(HOST_A);
+    // Forgotten, then paired again: the same host id, another pairing, the feature on throughout.
+    instance.apply({ kind: "hosts", enabled: true, hosts: [] });
+    instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ pairing: "b".repeat(32) })] });
+    release({ ok: true, result: { sends: [sendView], unreadable: 0, pairing: PAIRING } });
+    await expect(listing).rejects.toMatchObject({ reason: "host-changed" });
+    // A list main read under another pairing than the one this window asked about is refused too.
+    uncertain.mockImplementation(async () => ({ ok: true, result: { sends: [sendView], unreadable: 0, pairing: PAIRING } }));
+    await expect(instance.uncertain(HOST_A)).rejects.toMatchObject({ reason: "host-changed" });
+    uncertain.mockImplementation(async () => ({ ok: true, result: { sends: [sendView], unreadable: 0, pairing: "b".repeat(32) } }));
+    expect(await instance.uncertain(HOST_A)).toEqual({ sends: [sendView], unreadable: 0 });
+  });
+
+  it("drops a resync's reply when the feature goes off while its host list is read again", async () => {
+    let answer!: (value: { enabled: boolean; hosts: RemoteHostView[] }) => void;
+    const fake = commands({ list: vi.fn(() => new Promise<{ enabled: boolean; hosts: RemoteHostView[] }>(resolve => (answer = resolve))) });
+    const { instance } = bridge({ commands: fake });
+    const resyncing = instance.resync(HOST_A);
+    await vi.waitFor(() => expect(fake.list).toHaveBeenCalled());
+    instance.apply({ kind: "hosts", enabled: false, hosts: [] });
+    answer({ enabled: true, hosts: [hostView()] });
+    await expect(resyncing).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+  });
+
+  it("keeps a status lookup's receipt state, and only that, once the host's access changed while it was out", async () => {
+    for (const result of [
+      { state: "succeeded", result: { workspaceId: WS } },
+      { state: "failed", error: { code: "x", message: "host text" } },
+      { state: "accepted" },
+      { state: "unknown" },
+    ]) {
+      let release!: (value: { ok: boolean; result: unknown; operationId: string }) => void;
+      const fake = commands({ checkStatus: vi.fn(() => new Promise<{ ok: boolean; result: unknown; operationId: string }>(resolve => (release = resolve))) });
+      const { instance } = bridge({ commands: fake });
+      const checking = instance.checkStatus(HOST_A, WS);
+      instance.apply({ kind: "hosts", enabled: true, hosts: [hostView({ grant: { repositories: { web: ["read", "edit"] } } })] });
+      release({ ok: true, result, operationId: WS });
+      expect(await checking, result.state).toEqual({ ok: true, operationId: WS, result: { state: result.state } });
+    }
   });
 });

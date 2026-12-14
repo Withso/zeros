@@ -147,7 +147,7 @@ describe("Add a Mac from the window", () => {
     const host = {
       hostId: "00000000-0000-4000-8000-000000000002", name: "studio.local", hostKeyFingerprint: "SHA256:abc",
       sshKeyFingerprint: `SHA256:${"A".repeat(43)}`, lastSeen: null, repositoryLabels: {}, connected: false, state: null,
-      grant: { repositories: { web: ["read"] } },
+      grant: { repositories: { web: ["read"] } }, pairing: "c".repeat(32),
     };
     s.window.apply({ kind: "pairing", pairingId: "00000000-0000-4000-8000-000000000003", progress: { step: "approved", host: { ...host, identityFile: "/Users/owner/.ssh/id.pub" } } });
     expect(s.window.snapshot()).toBe(before);
