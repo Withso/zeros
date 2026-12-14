@@ -122,7 +122,9 @@ function driverProcess(argv: string[], ssh: string) {
   const exited = new Promise<{ code: number | null; at: number }>(resolve => child.once("close", code => resolve({ code, at: Date.now() })));
   const until = async (match: () => boolean, what: string) => {
     for (const deadline = Date.now() + 30_000; !match();) {
-      if (Date.now() > deadline || child.exitCode !== null) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(lines)}`);
+      // Only the line types: a full line can hold the pairing comparison code.
+      if (Date.now() > deadline || child.exitCode !== null)
+        throw new Error(`timed out waiting for ${what}; lines: ${lines.map(line => String(line.type)).join(", ")}`);
       await new Promise(resolve => setTimeout(resolve, 20));
     }
   };
@@ -268,7 +270,7 @@ describe("stopping the driver process (SIGTERM, stdin still open)", () => {
     expect(await pairing).toBe(DRIVER_EXIT.failed);
     expect(lossy.loseVerdict).toBe(false);
     const alias = (terminal.out.find(value => value.type === "pair-failed") as { pending?: string } | undefined)?.pending;
-    if (!alias) throw new Error(`no recoverable pairing: ${JSON.stringify(terminal.out)}`);
+    if (!alias) throw new Error(`no recoverable pairing; lines: ${terminal.out.map(value => String(value.type)).join(", ")}`);
     // The owner reads the new controller's id on the host.
     const [controllerId] = (await listGrants()).map(grant => grant.controllerId).filter(id => !before.has(id));
     if (!controllerId) throw new Error("the host approved no new controller");

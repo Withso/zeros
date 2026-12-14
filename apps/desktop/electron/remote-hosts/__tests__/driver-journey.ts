@@ -56,7 +56,8 @@ export class ScriptedTerminal {
     for (;;) {
       const found = this.out.slice(from).find(match);
       if (found) return found;
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; output: ${JSON.stringify(this.out).slice(-2000)}; ${this.err.join("\n")}`);
+      // Only the output's types: a full line can hold the pairing comparison code.
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; output: ${this.out.map(value => String(value.type)).join(", ")}; ${this.err.join("\n")}`);
       await new Promise(resolve => setTimeout(resolve, 20));
     }
   }
