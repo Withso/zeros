@@ -2,7 +2,7 @@ import type pg from "pg";
 import { afterEach, expect, it, vi } from "vitest";
 import { HttpError } from "../authz.js";
 import { GithubTemporaryError } from "../github-availability.js";
-import { CLOUD_SOURCE_ADMISSION_MS, CLOUD_SOURCE_RENEWAL_MS, CLOUD_SOURCE_GRACE_MS, CloudV2SourceAuthority } from "./source-authority.js";
+import { CLOUD_SOURCE_ADMISSION_MS, CLOUD_SOURCE_RENEWAL_MS, CLOUD_SOURCE_GRACE_MS, CloudV2SourceAuthority, GITHUB_PENDING_BACKOFF_MS } from "./source-authority.js";
 import type { GithubVerification, GithubVerificationStore } from "./github-verification-store.js";
 import type { CloudV2Workspace } from "./store.js";
 
@@ -143,13 +143,42 @@ it("releases its claim without recording a failure when the renewal is still pen
   expect(f.store.finish).not.toHaveBeenCalled();
   expect(f.store.release).toHaveBeenCalledTimes(1);
   expect(f.record()).toMatchObject({ failure: null, retryAt: 0, claimId: null });
-  // A sibling workspace of the same person and repository, a moment later: no stored backoff refuses it.
-  await vi.advanceTimersByTimeAsync(250);
+  // A sibling workspace of the same person and repository, after this process's short pending backoff: no stored
+  // backoff refuses it, and it verifies.
+  await vi.advanceTimersByTimeAsync(GITHUB_PENDING_BACKOFF_MS);
   await f.source.workspace({ ...f.workspace("running"), id: "sibling" });
   await vi.advanceTimersByTimeAsync(0);
   expect(f.github.check).toHaveBeenCalledTimes(3);
   expect(f.store.claim).toHaveBeenCalledTimes(2);
   expect(f.store.finish).toHaveBeenCalledTimes(1);
+  expect(f.store.finish).toHaveBeenCalledWith(expect.anything(), "renewal", { allowed: true });
+});
+
+// Review of the fix above: with nothing stored while a renewal stays pending (a lease of up to 45 s, a cooldown of up to
+// 60 s), every sibling request claimed and verified again, polling at several transactions each. A short in-process
+// backoff keeps each sibling in that window to the one stored-verification read.
+it("refuses siblings with one read each while a credential renewal stays pending, then verifies again", async () => {
+  const f = fixture(CLOUD_SOURCE_GRACE_MS + 1000);
+  f.github.check.mockRejectedValue(pending());
+  await expect(f.source.workspace(f.workspace("running"))).rejects.toMatchObject({ code: "github_refresh_pending" });
+  expect(f.github.check).toHaveBeenCalledTimes(2);
+  expect(f.store.release).toHaveBeenCalledTimes(1);
+  for (const store of Object.values(f.store)) store.mockClear();
+  f.github.check.mockClear();
+  for (const id of ["b", "c", "d"]) {
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(f.source.workspace({ ...f.workspace("running"), id })).rejects.toMatchObject({ code: "github_refresh_pending" });
+  }
+  // One durable read per sibling; no claim, backoff read, release or GitHub call.
+  expect(f.store.read).toHaveBeenCalledTimes(3);
+  for (const method of ["backoff", "claim", "finish", "release"] as const) expect(f.store[method]).not.toHaveBeenCalled();
+  expect(f.github.check).not.toHaveBeenCalled();
+  expect(f.record()).toMatchObject({ failure: null, retryAt: 0, claimId: null });
+  // Once the backoff passes, the next request verifies again (here the renewal has finished).
+  f.github.check.mockResolvedValue("fingerprint");
+  await vi.advanceTimersByTimeAsync(GITHUB_PENDING_BACKOFF_MS);
+  await expect(f.source.workspace({ ...f.workspace("running"), id: "e" })).resolves.toBeUndefined();
+  expect(f.github.check).toHaveBeenCalledTimes(1);
   expect(f.store.finish).toHaveBeenCalledWith(expect.anything(), "renewal", { allowed: true });
 });
 

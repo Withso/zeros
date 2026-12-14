@@ -20,6 +20,10 @@ export const CLOUD_SOURCE_RENEWAL_MS = 2 * 60_000;
 const VERIFICATION_WAIT_MS = 5_000;
 export const CLOUD_SOURCE_REFRESH_MS = 10 * 60_000;
 export const CLOUD_SOURCE_GRACE_MS = 60 * 60_000;
+/** A source verification found the person's GitHub credential still renewing (a lease of up to 45 s, a cooldown of up
+ * to 60 s). Nothing is stored, as that says nothing about the repository; for this long, this process refuses the
+ * person's other verifications on that connection after their one stored read, instead of each claiming and polling. */
+export const GITHUB_PENDING_BACKOFF_MS = 5_000;
 const MAX_LEASES = 1024;
 /** The person's GitHub credential is being renewed (github-connections-store): not an answer about any repository. */
 const refreshPending = (error: unknown): boolean => error instanceof HttpError && error.code === "github_refresh_pending";
@@ -298,6 +302,8 @@ export class CloudV2SourceAuthority {
         // every workspace of this person on this repository for a minute or more after the renewal finished.
         if (refreshPending(failure)) {
           if (persistent && claim?.claimId) await this.verificationStore!.release(persistent, claim.claimId).catch(() => {});
+          this.assertRevision(scope, revision);
+          this.rememberBackoff(actor, { until: this.now() + GITHUB_PENDING_BACKOFF_MS, error: failure });
           throw failure;
         }
         const temporary = isGithubTemporary(failure);

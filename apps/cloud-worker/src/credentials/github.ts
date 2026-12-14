@@ -5,16 +5,15 @@ import { chmod, link, lstat, mkdir, mkdtemp, rename, rmdir, unlink } from "node:
 import { dirname, isAbsolute, join } from "node:path";
 import type { CloudV2ControlFrame, CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
 import { GithubAuthenticationError, githubAuthenticationError, GITHUB_REQUEST_TIMEOUT_MS, GITHUB_SOCKET_TIMEOUT_MS } from "./github-failure";
-import { equalJitter } from "../retry-jitter";
 
 export interface GithubToken { token: string; expiresAt: number }
 export const githubTokenHash = (token: string): string => createHash("sha256").update(token).digest("hex");
 export interface GithubTokenRequest { purpose?: "git" | "gh"; failedTokenSha256?: string; timeoutMs?: number }
 const unavailable = () => githubAuthenticationError();
 /** A control-plane deploy answers 503 for seconds while the old server drains: "unavailable" is retried with backoff
- * (250 ms doubling to 2 s, equal jitter: each wait is half its step plus up to another half at random, so a person's
- * workspaces refused at the same moment do not retry in lockstep) until the caller's deadline, never more than this
- * many requests per caller. */
+ * (250 ms doubling to 2 s, jittered up: each wait is its step plus up to half a step at random, so a person's workspaces
+ * refused at the same moment do not retry in lockstep, and the attempts below still span at least the unjittered 9.75 s)
+ * until the caller's deadline, never more than this many requests per caller. */
 const MAX_ATTEMPTS = 8;
 /** github-token-hold-v1/v2: a grant longer than ten minutes is refreshed five minutes before its expiresAt. The control
  * plane places that deadline (15 minutes for v1; for v2 about two hours, as Conductor holds an eight-hour token) at
@@ -103,7 +102,8 @@ export class GithubTokens {
     pending.id = undefined; this.cached = undefined;
     if (error.reason !== "unavailable" || pending.attempts >= MAX_ATTEMPTS) { this.finish(pending, error); return; }
     pending.failure ??= error;
-    const wait = equalJitter(Math.min(2000, 250 * 2 ** (pending.attempts - 1)), this.options.random);
+    const step = Math.min(2000, 250 * 2 ** (pending.attempts - 1));
+    const wait = step + Math.floor((this.options.random ?? Math.random)() * step / 2);
     if (pending.deadline - this.now() <= wait) return;
     pending.retry = setTimeout(() => { pending.retry = undefined; this.dispatch(pending); }, wait);
     pending.retry.unref?.();
