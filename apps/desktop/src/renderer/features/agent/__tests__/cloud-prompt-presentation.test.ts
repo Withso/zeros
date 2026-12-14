@@ -176,6 +176,18 @@ it("labels a message cancelled because its workspace failed to start as a start 
   expect(failedStart.card?.message).toBe("The workspace failed to start before this message ran. Retry to send it again.");
   expect(ending("two")).toEqual({ card: null, label: "STOPPED BY USER" });
 });
+it("does not call a failed message undelivered, and lets the worker's own notice name the reason", () => {
+  const record = journal();
+  record.entries[0] = { ...record.entries[0]!, state: "failed" };
+  const row = cloudPromptView(record, "ready").rows.find(value => value.id === "one")!;
+  expect(row.recoveryFailure).toEqual({ kind: "protocol-error", message: "The agent could not complete this request." });
+  const rateLimited = { id: "notice-failure:one", kind: "error_notice" as const, severity: "error" as const, recoverable: false, createdAt: 3,
+    message: "The provider's usage or rate limit was reached. Try again later.", turnFailure: { turnId: "one", kind: "rate-limited" } };
+  expect(turnFailureForCard({ events: [rateLimited], turnId: "one", recoveryFailure: row.recoveryFailure, status: "failed" }))
+    .toMatchObject({ kind: "rate-limited", message: rateLimited.message });
+  expect(turnFailureForCard({ events: [], turnId: "one", recoveryFailure: row.recoveryFailure, status: "failed" }))
+    .toMatchObject({ message: "The agent could not complete this request." });
+});
 it("names an automatic stop's cause on its ending, and keeps a person's Stop or an unknown cause as stopped by user", () => {
   const record = journal();
   record.entries.push(...["three", "four"].map((id, index) => ({ ...record.entries[0]!, order: index + 2,
