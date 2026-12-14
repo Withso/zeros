@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OWNER_WARNING_THRESHOLD, onWindowClosed } from "../window-closed";
@@ -65,11 +65,12 @@ it("main-process window owners subscribe through onWindowClosed", () => {
   ]);
   const found = new Map<string, number>();
   const walk = (dir: string): void => {
-    for (const name of readdirSync(dir)) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const name = entry.name;
       const file = path.join(dir, name);
       if (name === "__tests__" || name === "node_modules") continue;
-      if (statSync(file).isDirectory()) walk(file);
-      else if (/\.tsx?$/.test(name)) {
+      if (entry.isDirectory()) walk(file);
+      else if (entry.isFile() && /\.tsx?$/.test(name)) {
         const count = readFileSync(file, "utf8").split("\n").filter((line) => native.test(line)).length;
         if (count > 0) found.set(path.relative(root, file), count);
       }
