@@ -12,10 +12,15 @@ const revision = (overrides: Record<string, unknown> = {}) => ({ data: {
     baseRepository: { databaseId: 4242 }, headRepository: { databaseId: 4242 }, ...overrides } },
 } });
 
-function harness(revisions: Array<Record<string, unknown>> = [{}, {}], diff: () => Response = () => new Response(patch)) {
+/** `files`: the pulls files listing, by page; by default GitHub cannot list them either. */
+function harness(revisions: Array<Record<string, unknown>> = [{}, {}], diff: () => Response = () => new Response(patch),
+  files: (page: number) => Response = () => new Response("", { status: 406 })) {
   const replies = [...revisions];
-  const githubFetch = vi.fn<typeof fetch>(async input => String(input).endsWith("/graphql")
-    ? Response.json(revision(replies.shift() ?? {})) : diff());
+  const githubFetch = vi.fn<typeof fetch>(async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/graphql")) return Response.json(revision(replies.shift() ?? {}));
+    return url.pathname.endsWith("/files") ? files(Number(url.searchParams.get("page"))) : diff();
+  });
   const controlPlane = vi.fn(async (path: string) => path.startsWith("/v1/cloud-v2/github/connection")
     ? { generation: "c".repeat(64), selectedMethod: "github-app", methods: { "github-app": { health: "connected", githubUserId: "77" } } }
     : { workspace: { id: workspaceId, organizationId, repository: "withso/zeros-dev-fixture", capabilities: { githubPullRequests: 1 },
@@ -128,5 +133,74 @@ describe("a Review diff GitHub cannot produce (406)", () => {
     expect(diffReads(failing.githubFetch)).toBe(2);
     const slow = harness([{}, {}], () => { throw Object.assign(new Error("timed out"), { name: "TimeoutError" }); });
     await expect(slow.reader.diff(request)).rejects.toMatchObject({ code: "GITHUB_API_ERROR", failure: { cause: "timeout", lookup: "diff" } });
+  });
+});
+
+describe("a Review diff too large for GitHub's whole-diff reply", () => {
+  const tooLarge = () => new Response(JSON.stringify({ message: "Sorry, the diff exceeded the maximum number of lines (20000).",
+    errors: [{ resource: "PullRequest", field: "diff", code: "too_large" }], status: "406" }), { status: 406 });
+  const listing = (rows: unknown[]) => Response.json(rows);
+  const fileReads = (githubFetch: ReturnType<typeof harness>["githubFetch"]) =>
+    githubFetch.mock.calls.map(([input]) => new URL(String(input))).filter(url => url.pathname.endsWith("/files"));
+  const rows = [
+    { filename: "src/a.ts", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-a\n+b" },
+    { filename: "src/new.ts", status: "added", additions: 2, deletions: 0, patch: "@@ -0,0 +1,2 @@\n+one\n+two" },
+    { filename: "src/gone.ts", status: "removed", additions: 0, deletions: 1, patch: "@@ -1 +0,0 @@\n-old" },
+    { filename: "src/moved.ts", previous_filename: "src/before.ts", status: "renamed", additions: 1, deletions: 1,
+      patch: "@@ -1 +1 @@\n-x\n+y\n\\ No newline at end of file" },
+    // GitHub leaves `patch` out for a binary file and for one whose own diff is too large.
+    { filename: "assets/logo.png", status: "modified", additions: 0, deletions: 0 },
+  ];
+
+  it("shows each file's diff from the paginated files listing instead of answering too_large", async () => {
+    const pages = [Array.from({ length: 100 }, (_, index) => ({ filename: `gen/f${index}.ts`, status: "modified", additions: 1,
+      deletions: 0, patch: "@@ -1 +1,2 @@\n a\n+b" })), rows];
+    const { reader, githubFetch } = harness([{}, {}, {}], tooLarge, page => listing(pages[page - 1] ?? []));
+    const reply = await reader.diff(request);
+    expect(reply).toMatchObject({ headSha: head, baseSha: base });
+    const sections = (reply as { patch: string }).patch.split(/(?=^diff --git )/m);
+    expect(sections).toHaveLength(105);
+    expect(sections.slice(100)).toEqual([
+      "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
+      "diff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -0,0 +1,2 @@\n+one\n+two\n",
+      "diff --git a/src/gone.ts b/src/gone.ts\ndeleted file mode 100644\n--- a/src/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n",
+      "diff --git a/src/before.ts b/src/moved.ts\nrename from src/before.ts\nrename to src/moved.ts\n--- a/src/before.ts\n" +
+        "+++ b/src/moved.ts\n@@ -1 +1 @@\n-x\n+y\n\\ No newline at end of file\n",
+      // GitHub gives no patch for this file: a section without hunks, which Review shows in its no-textual-diff state.
+      "diff --git a/assets/logo.png b/assets/logo.png\n",
+    ]);
+    const pagesRead = fileReads(githubFetch);
+    expect(pagesRead.map(url => [url.searchParams.get("per_page"), url.searchParams.get("page")])).toEqual([["100", "1"], ["100", "2"]]);
+    expect(new Headers(githubFetch.mock.calls.find(([input]) => String(input).includes("/files"))![1]!.headers).get("accept"))
+      .toBe("application/vnd.github+json");
+  });
+
+  it("lists per file again for that revision without asking GitHub for the whole diff once more", async () => {
+    const { reader, githubFetch } = harness(Array.from({ length: 6 }, () => ({})), tooLarge, () => listing(rows));
+    await reader.diff(request);
+    await expect(reader.diff(request)).resolves.toMatchObject({ headSha: head, baseSha: base });
+    expect(githubFetch.mock.calls.filter(([input]) => String(input).endsWith("/pulls/56")).length).toBe(1);
+    expect(fileReads(githubFetch)).toHaveLength(2);
+  });
+
+  it("keeps too_large when the files cannot be listed either, or GitHub's listing cap may hide some", async () => {
+    await expect(harness([{}, {}], tooLarge).reader.diff(request))
+      .resolves.toEqual({ unavailable: "too_large", headSha: head, baseSha: base });
+    await expect(harness([{}, {}], tooLarge, () => new Response("", { status: 502 })).reader.diff(request))
+      .resolves.toEqual({ unavailable: "too_large", headSha: head, baseSha: base });
+    const full = Array.from({ length: 100 }, (_, index) => ({ filename: `f${index}`, status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }));
+    const capped = harness([{}, {}], tooLarge, () => listing(full));
+    await expect(capped.reader.diff(request)).resolves.toEqual({ unavailable: "too_large", headSha: head, baseSha: base });
+    expect(fileReads(capped.githubFetch)).toHaveLength(30);
+    for (const bad of [{ filename: "a\nb", status: "modified" }, { status: "modified" }, { filename: "a", status: "modified", patch: 3 }])
+      await expect(harness([{}, {}], tooLarge, () => listing([bad])).reader.diff(request))
+        .resolves.toMatchObject({ unavailable: "too_large" });
+  });
+
+  it("backs off on a rate limit while listing, and hands a head that moved meanwhile to Zeros", async () => {
+    await expect(harness([{}, {}], tooLarge, () => new Response("", { status: 429, headers: { "retry-after": "30" } })).reader.diff(request))
+      .rejects.toMatchObject({ code: "GITHUB_RATE_LIMITED" });
+    await expect(harness([{}, {}, { headRefOid: "c".repeat(40) }], tooLarge, () => listing(rows)).reader.diff(request))
+      .rejects.toMatchObject({ code: "MAC_READ_UNAVAILABLE" });
   });
 });
