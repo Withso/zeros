@@ -18,7 +18,21 @@ export class TranscriptRereads {
   private readonly attempts = new Map<string, number>();
   private readonly timers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryAfter: number; run: () => void }>();
   private readonly readEnds = new Map<string, () => void>();
+  /** Streaming cloud chats whose relay reconnected since their last applied read: live updates may have been lost. */
+  private readonly streamGaps = new Set<string>();
   private disposed = false;
+
+  /** The chat's live updates may have a gap (its workspace caught up after a reconnect or wake). */
+  streamGap(chatId: string): void {
+    this.streamGaps.delete(chatId); this.streamGaps.add(chatId);
+    while (this.streamGaps.size > 1024) this.streamGaps.delete(this.streamGaps.values().next().value!);
+  }
+  /** A gap is owed a repair read even while the chat's turn streams. */
+  streamGapOwed(chatId: string): boolean { return this.streamGaps.has(chatId); }
+  /** A read that covers the gap was applied. */
+  streamGapRepaired(chatId: string): void { this.streamGaps.delete(chatId); }
+  /** A catch-up read is still owed: a counted change, or a streaming gap (a hidden chat's notices do not repair it). */
+  owesRead(chatId: string): boolean { return this.take(chatId) || this.streamGaps.has(chatId); }
 
   noticed(chatId: string): void { this.noticedCount.set(chatId, (this.noticedCount.get(chatId) ?? 0) + 1); }
 
@@ -88,12 +102,14 @@ export class TranscriptRereads {
   forget(chatId: string): void {
     clearTimeout(this.timers.get(chatId)?.timer);
     for (const map of [this.noticedCount, this.settled, this.attempts, this.timers]) map.delete(chatId);
+    this.streamGaps.delete(chatId);
     this.endRead(chatId);
   }
 
   clear(): void {
     for (const { timer } of this.timers.values()) clearTimeout(timer);
     for (const map of [this.noticedCount, this.settled, this.attempts, this.timers]) map.clear();
+    this.streamGaps.clear();
     for (const chatId of [...this.readEnds.keys()]) this.endRead(chatId);
   }
 
