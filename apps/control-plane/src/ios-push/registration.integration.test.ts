@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from "jose";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { IOS_PUSH_ELIGIBLE_SESSION } from "./store.js";
 import { createApp } from "../app.js";
 import { ensureUser } from "../auth.js";
@@ -326,37 +326,48 @@ describe.skipIf(!database)("iOS push registrations", () => {
     const user = await ensureUser(pool, { provider: "workos", providerSubject: p.subject, email: p.subject + "@example.test", displayName: null,
       session: { id: p.sid, clientKind: "ios", authTime: null, tokenExpiresAt: Math.floor(Date.now() / 1000) + 3600 } });
     const { createIosPushRoutes } = await import("./routes.js");
+    // The routes run on one session of their own, so the WAL it counts is theirs. The server's insert position also
+    // moves for autovacuum, checkpoints and every other test file sharing the server.
+    const routes = new pg.Pool({ connectionString: database, max: 1 });
+    onTestFinished(() => routes.end());
     const endpoint = new Hono();
-    endpoint.use("*", requestTiming({ slowMs: Infinity, databasePool: pool, costObserver: cost => { costs.push(cost); } }));
+    endpoint.use("*", requestTiming({ slowMs: Infinity, databasePool: routes, costObserver: cost => { costs.push(cost); } }));
     endpoint.use("*", async (c, next) => { c.set("user", user); await next(); });
-    endpoint.route("/", createIosPushRoutes(pool, "zeros-ios-alpha", { currentKeyVersion: 1, keys: { 1: ring } }));
+    endpoint.route("/", createIosPushRoutes(routes, "zeros-ios-alpha", { currentKeyVersion: 1, keys: { 1: ring } }));
     const send = (method: string, path: string, data?: unknown) => endpoint.request(prefix + path, { method,
       headers: { "content-type": "application/json" }, ...(data ? { body: JSON.stringify(data) } : {}) });
     const stamps = async () => (await pool.query(`SELECT 'i' kind,xmin::text,xmax::text,updated_at FROM ios_push_installations
       UNION ALL SELECT 'a',xmin::text,xmax::text,updated_at FROM ios_push_activities ORDER BY kind`)).rows;
-    const wal = async () => (await pool.query("SELECT pg_current_wal_insert_lsn()::text lsn")).rows[0].lsn;
+    /** WAL records the routes' session has written. A session publishes its statistics when it next goes idle, at once
+     * only when forced, so they are read in a later statement of that session. */
+    const wal = async () => {
+      const client = await routes.connect();
+      try {
+        await client.query("SELECT pg_stat_force_next_flush()");
+        return Number((await client.query("SELECT wal_records FROM pg_stat_get_backend_wal(pg_backend_pid())")).rows[0].wal_records);
+      } finally { client.release(); }
+    };
     const events = async () => (await pool.query("SELECT count(*)::int n FROM security_events")).rows[0].n;
     const before = await stamps(), notices = await events();
+    // The session's first read of rows written above may set their hint bits, which with data checksums logs a page
+    // image once. That replay must not write a row either (stamps).
+    await ok(send("PUT", "/installations", row));
+    await ok(send("PUT", "/activities", child));
     costs.length = 0;
-    // The insert position is server-wide: autovacuum, a checkpoint or another test's connection can move it during
-    // one replay. A replay that writes moves it on every attempt, so one quiet attempt in five proves it wrote nothing.
-    let attempts = 0, quiet = false;
-    while (!quiet && attempts < 5) {
-      attempts++;
-      const start = await wal();
-      await ok(send("PUT", "/installations", row));
-      await ok(send("PUT", "/activities", child));
-      quiet = await wal() === start;
-    }
-    expect(quiet).toBe(true);
+    const start = await wal();
+    await ok(send("PUT", "/installations", row));
+    await ok(send("PUT", "/activities", child));
+    expect(await wal()).toBe(start);
     expect(await stamps()).toEqual(before);
     await ok(send("PUT", "/installations", { ...row, deviceToken: fixtureToken("rotated phone") }));
     await ok(send("PUT", "/activities", { ...child, token: fixtureToken("rotated activity") }));
     expect((await stamps())[0].xmin === before[0].xmin).toBe(false);
+    // The same count sees a write.
+    expect(await wal()).toBeGreaterThan(start);
     await ok(send("DELETE", "/installations/" + row.installationId + "/activities/" + child.activityId));
     await ok(send("DELETE", "/installations/" + row.installationId));
     expect(await events()).toBe(notices);
-    expect(costs).toHaveLength(2 * attempts + 4);
+    expect(costs).toHaveLength(6);
     for (const cost of costs) expect({ tx: cost.transactions, statements: cost.sqlStatements, calls: cost.queriesCompleted })
       .toEqual({ tx: 1, statements: 5, calls: 3 });
   });

@@ -477,6 +477,11 @@ export async function runModelMenuSmoke({
   await effortTrigger.click();
   const maxEffort = page.getByRole("menuitemradio", { name: "Max", exact: true });
   check("Effort opens a submenu", await waitFor(() => maxEffort.isVisible(), "effort-submenu"));
+  // Radix arms a menu's outside-pointer listener in a setTimeout(0) after it
+  // mounts, so the opening click cannot dismiss it. Chromium may run the next
+  // input before that timer, and the outside click is then ignored. Equal-delay
+  // timers run in order, so one page timer turn proves the listener is armed.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
   await page.mouse.click(5, 5);
   check(
     "a click outside closes only the submenu",

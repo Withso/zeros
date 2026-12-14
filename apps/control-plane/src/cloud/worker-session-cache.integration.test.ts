@@ -147,9 +147,9 @@ suite("worker session verdicts for environment reload", () => {
       expect((await poll()).transactions).toBe(0);
       const deaf = sessions.at(-1)!, before = sessions.length;
       await deaf.query("UNLISTEN *");
-      // Lost within the proof window: every poll reads, and nothing cached survives.
-      await vi.waitFor(() => expect(cache.healthy()).toBe(false), { timeout: 1_500 });
-      expect(cache.size).toBe(0);
+      // Lost within the proof window: every poll reads, and nothing cached survives. healthy() turns false as the
+      // window passes; the lapse empties the cache from its timer just after, so both are awaited together.
+      await vi.waitFor(() => expect({ healthy: cache.healthy(), size: cache.size }).toEqual({ healthy: false, size: 0 }), { timeout: 1_500 });
       expect((await poll()).transactions).toBe(1);
       expect((await poll()).transactions).toBe(1);
       await vi.waitFor(() => expect(cache.healthy()).toBe(true), { timeout: 5_000 });
@@ -252,13 +252,17 @@ suite("worker session verdicts for environment reload", () => {
     expect((await poll()).transactions).toBe(1);
     expect((await poll()).transactions).toBe(1);
     expect(cache.counters).toMatchObject({ hits: 1, mismatches: 0 });
-    // A missed notification, which shadow mode exists to find: the trigger is off for this one write.
+    // A missed notification, which shadow mode exists to find: the trigger is off for this one write. The removal
+    // also rewrites the member's seat periods, whose own notice names the organization; it is off too, or that notice
+    // would drop the cached verdict before the poll compares it.
     const owner = await pool.connect();
     try {
       await owner.query("BEGIN");
-      await owner.query("ALTER TABLE organization_members DISABLE TRIGGER zz_cloud_v2_worker_session");
+      for (const table of ["organization_members", "organization_member_seat_periods"])
+        await owner.query(`ALTER TABLE ${table} DISABLE TRIGGER zz_cloud_v2_worker_session`);
       await owner.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.creator.id]);
-      await owner.query("ALTER TABLE organization_members ENABLE TRIGGER zz_cloud_v2_worker_session");
+      for (const table of ["organization_members", "organization_member_seat_periods"])
+        await owner.query(`ALTER TABLE ${table} ENABLE TRIGGER zz_cloud_v2_worker_session`);
       await owner.query("COMMIT");
     } finally { owner.release(); }
     expect((await poll()).status).toBe(401);
