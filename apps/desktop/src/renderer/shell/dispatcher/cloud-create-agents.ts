@@ -2,7 +2,7 @@
 // registry only names and draws them; its own CLI logins say nothing about the cloud. A created workspace lists its own
 // agents from its worker (workspace-agent-registry.ts); before it exists, the organization's logins are the truth.
 import { useMemo } from "react";
-import { AGENT_PROVIDERS, CLOUD_AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
+import { AGENT_PROVIDERS, CLOUD_AGENT_PROVIDER_IDS, agentProviderHas } from "@zeros/protocol/agent-providers";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 import { cloudOrganizationConnectionsCache, readCloudOrganizationConnections } from "../../features/settings/cloud-provider-connection";
 import { settingsOwnerKey } from "../../features/settings/settings-scope";
@@ -19,6 +19,12 @@ export function cloudCreateAgents(local: readonly BridgeRegistryAgent[] | null, 
     const entry = local?.find(agent => agent.id === id) ?? { id, name, version: "", description: "" };
     return { ...entry, authenticated: connections.some(connection => connection.provider === id && connection.connected) };
   });
+}
+
+/** The Create page shares one agent choice between its sides. A choice the cloud cannot run (OpenCode, Antigravity)
+ * stays on This Mac, so the cloud composer seeds its default from the agents it offers instead. */
+export function cloudCreateConfiguration<T extends { selection: { agentId: string } }>(configuration: T | undefined): T | undefined {
+  return configuration && agentProviderHas(configuration.selection.agentId, "cloud") ? configuration : undefined;
 }
 
 /** The organization's cloud logins through Settings' own keyed read, so connecting one there re-lists them here. */
