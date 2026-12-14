@@ -49,7 +49,7 @@ import { type Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { useCloudWorkspaceAsleep, useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
-import { useCloudWorkspaceStop } from "./cloud-workspace-stop";
+import { useCloudWorkspaceRestart, useCloudWorkspaceStop } from "./cloud-workspace-stop";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import {
   prMarkGroups,
@@ -333,6 +333,7 @@ export function SidebarWorkspaceRow({
   const unread = useAnyChatUnread(chatIds);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace.id);
   const stopCloud = useCloudWorkspaceStop(cloudRow ? workspace.path : null);
+  const restartCloud = useCloudWorkspaceRestart(cloudRow ? workspace.path : null);
   const rowStatus = sidebarRowStatus({
     archiving,
     setupFailed: setupFailureShown(workspace, setupAcknowledged),
@@ -563,6 +564,8 @@ export function SidebarWorkspaceRow({
         workspace={workspace}
         onArchive={() => onArchive(workspace)}
         archiveDisabled={archiving || modeSwitching}
+        onRestart={archiving ? undefined : restartCloud?.onRestart}
+        restartDisabledReason={restartCloud?.disabledReason}
         onStop={archiving ? undefined : stopCloud}
         openInTab={{
           label: shellTabForFolder(workspace.path) ? "Go to tab" : "Open in new tab",
