@@ -369,6 +369,7 @@ function existsInRepo(): boolean {
 describe("This computer MCP saves with the switch off", () => {
   it("writes the settings file exactly as before and never touches zeros.db or the store hooks", async () => {
     openZerosDb().prepare("DELETE FROM settings WHERE key = ?").run(MCP_LOCAL_STORE_FLAG);
+    setFlag(MCP_LOCAL_STORE_FLAG, "0");
     const rowsBefore = listMcpServers({ includeDeleted: true });
     const locked = vi.spyOn(vault, "exclusive");
     const server = { name: "plain", transport: "http", url: "https://plain.example.test/mcp" };

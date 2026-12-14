@@ -54,6 +54,18 @@ export interface McpResolution {
   servers: RuntimeMcpServer[]; accounts: Map<string, string>;
   omitted: { id: string; name: string; reason: McpOmission }[];
 }
+/** Organization servers that both run delivers under a generated name, with
+ * the name they are configured with. Kept beside the object, never sent: a
+ * workspace of several repositories reads it so a name configured in one
+ * repository wins over a name generated in another. */
+const generatedNames = new WeakMap<RuntimeMcpServer, string>();
+export function withMcpGeneratedName(server: RuntimeMcpServer, name: string): RuntimeMcpServer {
+  const renamed = { ...server, name };
+  generatedNames.set(renamed, generatedNames.get(server) ?? server.name);
+  return renamed;
+}
+/** The configured name of a server delivered under a generated name; undefined for every other server. */
+export const mcpConfiguredName = (server: RuntimeMcpServer): string | undefined => generatedNames.get(server);
 export type AttachOAuth = (tx: Tx, organizationId: string, userId: string, attemptId: string, row: McpRow) => Promise<void>;
 export type CloudMcpRepositoryTarget = { repositoryId: string };
 export type CloudMcpRepositoryAdmission = (organizationId: string, userId: string, repository: string) => Promise<
@@ -623,7 +635,7 @@ export class McpStore {
       }
       if (bothRun) {
         const names = mcpBothRunNames(result.servers.map(server => ({ id: server.id, name: server.name, owner: owners.get(server.id)! })));
-        result.servers = result.servers.map(server => names.has(server.id) ? { ...server, name: names.get(server.id)! } : server);
+        result.servers = result.servers.map(server => names.has(server.id) ? withMcpGeneratedName(server, names.get(server.id)!) : server);
       }
       return result;
     };

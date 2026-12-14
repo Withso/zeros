@@ -253,29 +253,40 @@ const MCP_NAME_MAX = 128;
 /** The tool namespace a name becomes: the Mac gateway's sanitizing, without case. */
 const mcpNamespace = (name: string) => name.replace(/[^A-Za-z0-9-]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase();
 
+/** The tool namespace of an MCP server name, as the Mac gateway sanitizes it, without case. */
+export const mcpNameNamespace = (name: string) => mcpNamespace(name);
+
+/** Both run: the name an organization server takes beside an own server of
+ * the same name. `<name>-org`, then `<name>-org-<8 hex of its ID>`, then the
+ * whole ID, whichever is first free of `taken` (tool namespaces); each cut to
+ * 128 characters. */
+export function mcpOrganizationAlias(name: string, id: string, taken: ReadonlySet<string>): string {
+  const hex = id.replaceAll("-", "").toLowerCase();
+  const withSuffix = (suffix: string) => {
+    let base = name.slice(0, MCP_NAME_MAX - suffix.length);
+    if (/[\uD800-\uDBFF]$/.test(base)) base = base.slice(0, -1);
+    return `${base}${suffix}`;
+  };
+  const names = [MCP_ORGANIZATION_NAME_SUFFIX, `${MCP_ORGANIZATION_NAME_SUFFIX}-${hex.slice(0, 8)}`, `${MCP_ORGANIZATION_NAME_SUFFIX}-${hex}`].map(withSuffix);
+  let alias = names.find(candidate => !taken.has(mcpNamespace(candidate)));
+  // Every candidate taken by other delivered names: count up after the whole ID.
+  for (let n = 2; !alias; n++) {
+    const candidate = withSuffix(`${MCP_ORGANIZATION_NAME_SUFFIX}-${hex}-${n}`);
+    if (!taken.has(mcpNamespace(candidate))) alias = candidate;
+  }
+  return alias;
+}
+
 /** Both run: the names to deliver, by server ID, for organization servers whose
- * name a running own server also has. `<name>-org`, then `<name>-org-<8 hex of
- * its ID>`, then the whole ID, whichever is first free of every other
- * delivered name's tool namespace; each cut to 128 characters. */
+ * name a running own server also has (mcpOrganizationAlias), each free of
+ * every other delivered name's tool namespace. */
 export function mcpBothRunNames(servers: readonly { id: string; name: string; owner: "user" | "organization" }[]): Map<string, string> {
   const own = new Set(servers.filter(server => server.owner === "user").map(server => server.name));
   const renamed = servers.filter(server => server.owner === "organization" && own.has(server.name)).sort((a, b) => a.id.localeCompare(b.id));
   const taken = new Set(servers.filter(server => !renamed.includes(server)).map(server => mcpNamespace(server.name)));
   const result = new Map<string, string>();
   for (const server of renamed) {
-    const hex = server.id.replaceAll("-", "").toLowerCase();
-    const withSuffix = (suffix: string) => {
-      let base = server.name.slice(0, MCP_NAME_MAX - suffix.length);
-      if (/[\uD800-\uDBFF]$/.test(base)) base = base.slice(0, -1);
-      return `${base}${suffix}`;
-    };
-    const names = [MCP_ORGANIZATION_NAME_SUFFIX, `${MCP_ORGANIZATION_NAME_SUFFIX}-${hex.slice(0, 8)}`, `${MCP_ORGANIZATION_NAME_SUFFIX}-${hex}`].map(withSuffix);
-    let name = names.find(candidate => !taken.has(mcpNamespace(candidate)));
-    // Every candidate taken by other delivered names: count up after the whole ID.
-    for (let n = 2; !name; n++) {
-      const candidate = withSuffix(`${MCP_ORGANIZATION_NAME_SUFFIX}-${hex}-${n}`);
-      if (!taken.has(mcpNamespace(candidate))) name = candidate;
-    }
+    const name = mcpOrganizationAlias(server.name, server.id, taken);
     taken.add(mcpNamespace(name));
     result.set(server.id, name);
   }
