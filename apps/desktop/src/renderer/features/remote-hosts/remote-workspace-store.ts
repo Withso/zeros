@@ -1,7 +1,7 @@
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import type { RemoteHostBridge, RemoteHostsMessage, RemoteHostView, RemoteUncertainSend } from "../../platform/bridge/remote-host-bridge";
 import { applyRemoteStream, type RemoteHostContent } from "./remote-host-stream";
-import { remoteUncertainCard, uncertainSendConcerns, type RemoteUncertainCard } from "./remote-uncertain-sends";
+import { RESENDABLE_OPERATION, remoteUncertainCard, uncertainSendConcerns, type RemoteUncertainCard } from "./remote-uncertain-sends";
 
 /**
  * The window's in-memory view of each connected host for one gate-on period:
@@ -20,10 +20,12 @@ import { remoteUncertainCard, uncertainSendConcerns, type RemoteUncertainCard } 
  * that, and answers to calls started before it, are never applied; only a new
  * connection, after main reports the host usable again, brings content back.
  *
- * The original request of each operation sent through this store is kept in
- * memory, keyed by its operation id, only so "Send as new" can send the same
- * text again under a new id after an outcome-unknown result. It is never
- * persisted, and it goes when the send settles, is dismissed or the store closes.
+ * The original request of each prompt sent through this store is kept in
+ * memory, keyed by its operation id, only so "Send prompt as new" can send the
+ * same text again under a new id after an outcome-unknown result. Nothing else
+ * is kept or ever sent under a new id: a workspace or chat creation never is.
+ * It is never persisted, and it goes when the send settles, is dismissed,
+ * access to its host ends or the store closes.
  */
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string };
@@ -250,7 +252,7 @@ export class RemoteWorkspaceStore {
       .map(send => remoteUncertainCard(send, this.originals.has(send.operationId)));
   }
 
-  /** One operation; an outcome that is not known keeps its request here for "Send as new". */
+  /** One operation; a prompt whose outcome is not known keeps its request here for "Send prompt as new". */
   async operate(destination: RemoteDestination, operation: string, params: Record<string, unknown> = {}): Promise<CallResult> {
     const epoch = this.epoch;
     const access = this.accessOf(destination.hostId);
@@ -258,7 +260,7 @@ export class RemoteWorkspaceStore {
     const result = await this.bridge.operate(destination, operation, params);
     if (epoch !== this.epoch || this.closed || access !== this.accessOf(destination.hostId)) return result;
     if (!result.ok && result.operationId && UNSETTLED.has(result.reason ?? "")) {
-      this.originals.set(result.operationId, original);
+      if (operation === RESENDABLE_OPERATION) this.originals.set(result.operationId, original);
       await this.refreshUncertain(destination.hostId);
     }
     return result;
@@ -287,14 +289,15 @@ export class RemoteWorkspaceStore {
   }
 
   /**
-   * Sends an outcome-unknown operation's original request again under a new
-   * id, after the owner accepted the duplicate warning. The earlier send stays
-   * listed until it is dismissed.
+   * Sends an outcome-unknown prompt's original request again under a new id,
+   * after the owner accepted the duplicate warning. The earlier send stays
+   * listed until it is dismissed. Nothing but a prompt is ever sent this way.
    */
   async sendAsNew(hostId: string, operationId: string): Promise<CallResult> {
     const original = this.originals.get(operationId);
     const send = this.snapshot.uncertain[hostId]?.find(entry => entry.operationId === operationId);
     if (!original || original.hostId !== hostId || !send) return { ok: false, reason: "original-not-kept" };
+    if (original.operation !== RESENDABLE_OPERATION || send.operation !== RESENDABLE_OPERATION) return { ok: false, reason: "not-a-prompt" };
     if (!remoteUncertainCard(send, true).actions.includes("send-as-new")) return { ok: false, reason: "not-outcome-unknown" };
     return this.operate(original.destination, original.operation, original.params);
   }

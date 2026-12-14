@@ -1,8 +1,9 @@
 // Gate 2.6b: the window's remote workspace store. A missed stream message
 // asks main for one resync at a time; feature-off, account or document
 // changes drop everything; uncertain sends offer exactly what the host's
-// evidence allows, scoped to their own destination; "Send as new" only
-// resends the original text of an outcome-unknown operation, under a new id.
+// evidence allows, scoped to their own destination; "Send prompt as new" only
+// resends the original text of an outcome-unknown prompt, under a new id, and
+// a workspace or chat creation is never sent under a new id.
 import { describe, expect, it, vi } from "vitest";
 import type { RemoteHostView, RemoteUncertainSend } from "../../../platform/bridge/remote-host-bridge";
 import { RemoteWorkspaceStore, type RemoteWorkspaceBridge } from "../remote-workspace-store";
@@ -21,8 +22,8 @@ const text = (seq: number, stream = S1) => ({
   kind: "event" as const, hostId: HOST, stream, seq, order: { bootId: BOOT, sequence: seq + 1 },
   event: { workspaceId: W1, chatId: CHAT, turnId: TURN, kind: "text", text: `t${seq}` },
 });
-const send = (status: RemoteUncertainSend["status"], destination: RemoteUncertainSend["destination"], n = 50): RemoteUncertainSend =>
-  ({ operationId: id(n), operation: "chats.upsert", status, sentAt: 1, destination });
+const send = (status: RemoteUncertainSend["status"], destination: RemoteUncertainSend["destination"], n = 50, operation = "chats.upsert"): RemoteUncertainSend =>
+  ({ operationId: id(n), operation, status, sentAt: 1, destination });
 const inW1 = { kind: "workspace" as const, hostId: HOST, workspaceId: W1 };
 const inWeb = { kind: "repository" as const, hostId: HOST, repositoryId: "web" };
 
@@ -234,17 +235,25 @@ describe("the remote workspace store when access ends", () => {
 describe("uncertain sends in the window", () => {
   it("offers exactly what each piece of evidence allows", () => {
     const actions = (entry: RemoteUncertainSend, original = true) => remoteUncertainCard(entry, original);
-    expect(actions(send("sent", inW1))).toMatchObject({ state: "no-reply", actions: ["check-status"], duplicateWarning: false });
-    expect(actions(send("unconfirmed", inW1))).toMatchObject({ state: "never-received", actions: ["retry", "dismiss"], duplicateWarning: false });
-    expect(actions(send("accepted", inW1))).toMatchObject({ state: "running", actions: ["check-status"] });
-    for (const status of ["unknown", "outcome-unknown"] as const) {
-      expect(actions(send(status, inW1))).toMatchObject({ state: "outcome-unknown", actions: ["send-as-new", "dismiss"], duplicateWarning: true });
-      // Never a same-id retry, and no Send as new without the original text.
-      expect(actions(send(status, inW1), false).actions).toEqual(["dismiss"]);
+    for (const operation of ["AGENT_PROMPT", "workspace.create", "chats.upsert"]) {
+      const of = (status: RemoteUncertainSend["status"], destination: RemoteUncertainSend["destination"] = inW1) => send(status, destination, 50, operation);
+      expect(actions(of("sent"))).toMatchObject({ state: "no-reply", actions: ["check-status"], duplicateWarning: false });
+      // A missing receipt does not show the host never received it: only the identical request goes again.
+      expect(actions(of("unconfirmed"))).toMatchObject({ state: "unconfirmed", actions: ["retry", "dismiss"], duplicateWarning: false });
+      expect(actions(of("accepted"))).toMatchObject({ state: "running", actions: ["check-status"] });
+      // May have run, original retained: never a new send, whatever the operation.
+      expect(actions(of("may-have-run"))).toMatchObject({ actions: ["check-status", "dismiss"], restored: false, duplicateWarning: true });
+      // Restored after a restart: no parameters, no destination, so no status lookup and nothing to resend.
+      expect(actions(of("may-have-run", null))).toMatchObject({ state: "may-have-run", actions: ["dismiss"], restored: true });
+      for (const status of ["unknown", "outcome-unknown"] as const) {
+        // Send prompt as new only for a prompt with its original text here; never for a workspace or chat creation.
+        expect(actions(of(status))).toMatchObject({
+          state: "outcome-unknown", actions: operation === "AGENT_PROMPT" ? ["send-as-new", "dismiss"] : ["dismiss"], duplicateWarning: true,
+        });
+        expect(actions(of(status), false).actions).toEqual(["dismiss"]);
+        expect(actions(of(status, null)).actions).toEqual(["dismiss"]);
+      }
     }
-    // Restored after a restart: no parameters, no destination, so no status lookup and nothing to resend.
-    expect(actions(send("may-have-run", null))).toMatchObject({ state: "may-have-run", actions: ["dismiss"], restored: true });
-    expect(actions(send("may-have-run", inW1))).toMatchObject({ actions: ["check-status", "dismiss"], restored: false });
   });
 
   it("scopes a send to its own workspace, or to its repository for a create, and never a restored one to a workspace", () => {
@@ -270,27 +279,52 @@ describe("uncertain sends in the window", () => {
     expect(store.cards(HOST, inW1)).toEqual([]);
   });
 
-  it("sends an outcome-unknown operation's original text again under a new id, and only that", async () => {
+  it("sends an outcome-unknown prompt's original text again under a new id, and only that", async () => {
     const operate = vi.fn(async () => ({ ok: false, reason: "outcome-unknown", operationId: id(60) }));
     const { store, listed } = fake({ operate });
     store.apply(hosts(view()));
-    const params = { chat: { chatId: CHAT, title: "Plan" } };
-    listed.sends = [send("outcome-unknown", inW1, 60)];
-    expect(await store.operate(inW1, "chats.upsert", params)).toMatchObject({ reason: "outcome-unknown" });
+    const params = { turnId: TURN, prompt: [{ type: "text", text: "Plan" }] };
+    listed.sends = [send("outcome-unknown", inW1, 60, "AGENT_PROMPT")];
+    expect(await store.operate(inW1, "AGENT_PROMPT", params)).toMatchObject({ reason: "outcome-unknown" });
     expect(store.cards(HOST, inW1)[0]!.actions).toEqual(["send-as-new", "dismiss"]);
     operate.mockResolvedValueOnce({ ok: true, operationId: id(61) } as never);
     expect(await store.sendAsNew(HOST, id(60))).toEqual({ ok: true, operationId: id(61) });
-    expect(operate).toHaveBeenLastCalledWith(inW1, "chats.upsert", params);
+    expect(operate).toHaveBeenLastCalledWith(inW1, "AGENT_PROMPT", params);
     // Nothing else is ever resent: an id with no kept original, or a send that is not outcome-unknown.
     expect(await store.sendAsNew(HOST, id(99))).toEqual({ ok: false, reason: "original-not-kept" });
-    listed.sends = [send("unconfirmed", inW1, 60)];
+    listed.sends = [send("unconfirmed", inW1, 60, "AGENT_PROMPT")];
+    await store.refreshUncertain(HOST);
+    expect(await store.sendAsNew(HOST, id(60))).toEqual({ ok: false, reason: "not-outcome-unknown" });
+    listed.sends = [send("may-have-run", inW1, 60, "AGENT_PROMPT")];
     await store.refreshUncertain(HOST);
     expect(await store.sendAsNew(HOST, id(60))).toEqual({ ok: false, reason: "not-outcome-unknown" });
     // Dismissed: the original text goes with it.
     listed.sends = [];
     await store.dismiss(HOST, id(60));
-    listed.sends = [send("outcome-unknown", inW1, 60)];
+    listed.sends = [send("outcome-unknown", inW1, 60, "AGENT_PROMPT")];
     await store.refreshUncertain(HOST);
     expect(store.cards(HOST, inW1)[0]!.actions).toEqual(["dismiss"]);
+    expect(operate).toHaveBeenCalledTimes(2);
+  });
+
+  it("never sends a workspace or chat creation again under a new id, and keeps no request for one", async () => {
+    const cases = [
+      { operation: "workspace.create", destination: inWeb, params: { workspaceId: W2 } },
+      { operation: "chats.upsert", destination: inW1, params: { chat: { chatId: CHAT, title: "Plan" } } },
+    ];
+    for (const [n, { operation, destination, params }] of cases.entries()) {
+      const operate = vi.fn(async () => ({ ok: false, reason: "outcome-unknown", operationId: id(80 + n) }));
+      const { store, listed } = fake({ operate });
+      store.apply(hosts(view()));
+      listed.sends = [send("outcome-unknown", destination, 80 + n, operation)];
+      expect(await store.operate(destination, operation, params)).toMatchObject({ reason: "outcome-unknown" });
+      expect(store.cards(HOST, destination)[0]!.actions).toEqual(["dismiss"]);
+      expect(await store.sendAsNew(HOST, id(80 + n))).toMatchObject({ ok: false });
+      // Even listed as a prompt, a kept creation is never sent under a new id.
+      listed.sends = [send("outcome-unknown", destination, 80 + n, "AGENT_PROMPT")];
+      await store.refreshUncertain(HOST);
+      expect(await store.sendAsNew(HOST, id(80 + n))).toMatchObject({ ok: false });
+      expect(operate).toHaveBeenCalledTimes(1);
+    }
   });
 });

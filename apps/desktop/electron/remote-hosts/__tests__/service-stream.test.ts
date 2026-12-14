@@ -267,7 +267,7 @@ describe("following up an uncertain send from the window", () => {
     expect(await service.checkStatus(OWNER, HOST, operationId!)).toEqual({ ok: false, reason: "unknown-operation" });
   });
 
-  it("retries an unconfirmed send under its original id, once the host says it never received it", async () => {
+  it("retries an unconfirmed send under its original id and request, once the host reports it unconfirmed", async () => {
     const { service, gate, sent } = await connected({ timeoutMs: 400 });
     gate.dropNext = true;
     const lost = await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
