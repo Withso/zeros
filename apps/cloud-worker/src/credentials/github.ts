@@ -5,13 +5,16 @@ import { chmod, link, lstat, mkdir, mkdtemp, rename, rmdir, unlink } from "node:
 import { dirname, isAbsolute, join } from "node:path";
 import type { CloudV2ControlFrame, CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
 import { GithubAuthenticationError, githubAuthenticationError, GITHUB_REQUEST_TIMEOUT_MS, GITHUB_SOCKET_TIMEOUT_MS } from "./github-failure";
+import { equalJitter } from "../retry-jitter";
 
 export interface GithubToken { token: string; expiresAt: number }
 export const githubTokenHash = (token: string): string => createHash("sha256").update(token).digest("hex");
 export interface GithubTokenRequest { purpose?: "git" | "gh"; failedTokenSha256?: string; timeoutMs?: number }
 const unavailable = () => githubAuthenticationError();
 /** A control-plane deploy answers 503 for seconds while the old server drains: "unavailable" is retried with backoff
- * (250 ms doubling to 2 s) until the caller's deadline, never more than this many requests per caller. */
+ * (250 ms doubling to 2 s, equal jitter: each wait is half its step plus up to another half at random, so a person's
+ * workspaces refused at the same moment do not retry in lockstep) until the caller's deadline, never more than this
+ * many requests per caller. */
 const MAX_ATTEMPTS = 8;
 /** github-token-hold-v1/v2: a grant longer than ten minutes is refreshed five minutes before its expiresAt. The control
  * plane places that deadline (15 minutes for v1; for v2 about two hours, as Conductor holds an eight-hour token) at
@@ -36,7 +39,8 @@ export class GithubTokens {
   private pending?: Pending;
   private readonly now: () => number;
   /** `repository`: a workspace of several repositories asks for this one's token (workspace-repositories-v1). */
-  constructor(private readonly send: (frame: CloudV2WorkerFrame, timeoutMs: number) => Promise<boolean>, private readonly options: { now?: () => number; timeoutMs?: number; purpose?: "git" | "gh"; contextId?: string; repository?: string } = {}) { this.now = options.now ?? Date.now; }
+  constructor(private readonly send: (frame: CloudV2WorkerFrame, timeoutMs: number) => Promise<boolean>, private readonly options: { now?: () => number; timeoutMs?: number; purpose?: "git" | "gh"; contextId?: string; repository?: string;
+    /** [0, 1), as Math.random: the retry jitter. */ random?: () => number } = {}) { this.now = options.now ?? Date.now; }
   connect(): void {
     if (this.disposed) return;
     this.online = true;
@@ -99,7 +103,7 @@ export class GithubTokens {
     pending.id = undefined; this.cached = undefined;
     if (error.reason !== "unavailable" || pending.attempts >= MAX_ATTEMPTS) { this.finish(pending, error); return; }
     pending.failure ??= error;
-    const wait = Math.min(2000, 250 * 2 ** (pending.attempts - 1));
+    const wait = equalJitter(Math.min(2000, 250 * 2 ** (pending.attempts - 1)), this.options.random);
     if (pending.deadline - this.now() <= wait) return;
     pending.retry = setTimeout(() => { pending.retry = undefined; this.dispatch(pending); }, wait);
     pending.retry.unref?.();
