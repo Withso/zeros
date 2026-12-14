@@ -13,6 +13,7 @@ const s = vi.hoisted(() => ({
   cloudReason: null as string | null,
   dispatch: vi.fn(),
   composerKeys: [] as Array<string | null>,
+  composerProps: null as null | { initialConfiguration?: { selection: { agentId: string } }; onConfigurationChange?: (configuration: unknown) => void },
   cloudRepositories: [{ id: "withso/zeros", owner: "withso", name: "zeros", defaultBranch: "main" }],
   selectedCloud: null as string | null,
   selectComputerRepository: vi.fn(),
@@ -83,8 +84,10 @@ vi.mock("../cloud-computer-source", () => ({
   warmComputerSources: () => {},
 }));
 vi.mock("../dispatcher-composer", () => ({
-  DispatcherComposer: ({ draftKey, onOpenAttachment }: { draftKey: string | null; onOpenAttachment?: (attachment: { id: string; name: string }) => void }) => {
+  DispatcherComposer: (props: { draftKey: string | null; onOpenAttachment?: (attachment: { id: string; name: string }) => void } & NonNullable<typeof s.composerProps>) => {
+    const { draftKey, onOpenAttachment } = props;
     s.composerKeys.push(draftKey);
+    s.composerProps = props;
     return createElement("div", null,
       createElement("textarea", { "data-composer": draftKey ?? "none", "aria-label": "Prompt" }),
       createElement("button", { type: "button", onClick: () => onOpenAttachment?.({ id: "file", name: "notes.md" }) }, "Open notes.md"));
@@ -183,6 +186,7 @@ beforeEach(() => {
   s.dispatch.mockClear();
   s.goBack.mockClear();
   s.composerKeys = [];
+  s.composerProps = null;
   s.selectedCloud = null;
   s.selectComputerRepository.mockReset();
   s.selectComputerRepository.mockImplementation((id: string) => { s.selectedCloud = id; });
@@ -275,6 +279,21 @@ describe("Create placement control", () => {
     expect(container.querySelector("[data-composer]")?.getAttribute("data-composer")).toBe(cloudDraft());
     press(tab("This Mac")!);
     expect(createComposerDrafts.get(localDraft)?.draft.text).toBe("ship it");
+  });
+
+  it("carries the agent choice to the cloud side only when cloud workspaces can run it", () => {
+    const configuration = (agentId: string) => ({ selection: { agentId, agentName: agentId, model: null },
+      effort: "high", fast: false, permissionMode: "auto", lastModeId: null });
+    render();
+    act(() => s.composerProps!.onConfigurationChange!(configuration("opencode")));
+    press(tab("Cloud")!);
+    // The cloud composer seeds its own default from the agents the cloud runs.
+    expect(s.composerProps!.initialConfiguration).toBeUndefined();
+    press(tab("This Mac")!);
+    expect(s.composerProps!.initialConfiguration?.selection.agentId).toBe("opencode");
+    act(() => s.composerProps!.onConfigurationChange!(configuration("claude")));
+    press(tab("Cloud")!);
+    expect(s.composerProps!.initialConfiguration?.selection.agentId).toBe("claude");
   });
 
   it("explains a blocked cloud side in the tray under the composer, with nothing above it", () => {

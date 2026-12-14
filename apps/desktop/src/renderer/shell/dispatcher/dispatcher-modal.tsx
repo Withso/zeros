@@ -120,7 +120,7 @@ import { CONTROL_PLANE_URL } from "../../features/team/control-plane";
 import { createComposerDraftKey, createComposerDraftOwner, createComposerDrafts } from "../../state/create-composer-drafts";
 import type { ComposerAttachment } from "../../features/agent/composer-attachments";
 import { CreateAttachmentPreviewPanel } from "./create-attachment-preview-panel";
-import { useCloudCreateAgents } from "./cloud-create-agents";
+import { cloudCreateConfiguration, useCloudCreateAgents } from "./cloud-create-agents";
 
 interface DispatcherPageProps {
   /** Retained Home surfaces stay mounted. Gate effects and selection resets to
@@ -995,7 +995,9 @@ function ActiveDispatcherPage({
               draftKey={draftKey}
               focusOnReady={openFocus.requested}
               onFocused={openFocus.take}
-              initialConfiguration={getCloudCreateRecovery(draftKey)?.configuration ?? composerConfiguration}
+              initialConfiguration={placement === "cloud"
+                ? cloudCreateConfiguration(getCloudCreateRecovery(draftKey)?.configuration ?? composerConfiguration)
+                : getCloudCreateRecovery(draftKey)?.configuration ?? composerConfiguration}
               onConfigurationChange={setComposerConfiguration}
               active={active}
               onOpenAttachment={openAttachment}
