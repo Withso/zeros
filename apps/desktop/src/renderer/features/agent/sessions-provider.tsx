@@ -547,7 +547,7 @@ export function AgentSessionsProvider({
   useEffect(() => {
     const catchUp = cloudCatchUpRef.current = new CloudCatchUp({
       noticed: chatId => transcriptRereadsRef.current.noticed(chatId),
-      owes: chatId => transcriptRereadsRef.current.take(chatId),
+      owes: chatId => transcriptRereadsRef.current.owesRead(chatId),
       resident: chatId => getStore().sessions[chatId]?.transcriptState === "resident",
       visible: () => document.visibilityState !== "hidden",
       read: chatId => reconcileChatMessagesRef.current(chatId),
@@ -5789,8 +5789,9 @@ export function AgentSessionsProvider({
           return;
         }
         if (slot.status === "streaming") {
-          // The live turn here is canonical. Only a cloud relay reconnect leaves a gap in it: repair that once.
-          if (!cloud || !transcriptRereadsRef.current.streamGapOwed(chatId)) return;
+          // The live turn here is canonical. Only a cloud relay reconnect leaves a gap in it: repair that once, and only
+          // on screen. A hidden chat keeps the gap and repairs when the catch-up reads it on screen.
+          if (!cloud || !transcriptRereadsRef.current.streamGapOwed(chatId) || !cloudCatchUpRef.current?.onScreen(chatId)) return;
           try {
             const page = await persistMessageWindow(chatId, HYDRATE_WINDOW);
             if (cache?.epoch !== cacheEpoch || !isCurrentTranscriptRequest(reconcileInFlightRef.current, chatId, request)) return;

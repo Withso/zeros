@@ -42,7 +42,7 @@ let reconcileSource = "", changedSubscription = "";
 const code = ts.transpileModule(`globalThis.reconcileChatMessages = ${reconcileSource};\nglobalThis.subscribeChanges = ${changedSubscription};`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
-function harness(window: () => AgentMessage[]) {
+function harness(window: () => AgentMessage[], options: { onScreen?: boolean } = {}) {
   let reads = 0;
   const persistMessageWindow = vi.fn(async () => { reads++; return { messages: window(), source: "worker", complete: false }; });
   let changed: (message: unknown) => void = () => {};
@@ -60,15 +60,15 @@ function harness(window: () => AgentMessage[]) {
   const reconcile = context.reconcileChatMessages as (chatId: string) => Promise<void>;
   context.reconcileChatMessagesRef = { current: reconcile };
   const catchUp = new CloudCatchUp({
-    noticed: chatId => rereads.noticed(chatId), owes: chatId => rereads.take(chatId),
+    noticed: chatId => rereads.noticed(chatId), owes: chatId => rereads.owesRead(chatId),
     resident: chatId => useSessionsStore.getState().sessions[chatId]?.transcriptState === "resident",
     visible: () => true, read: chatId => reconcile(chatId), readEnded: chatId => rereads.readEnded(chatId),
   });
-  catchUp.shown(new Set([chat]));
+  catchUp.shown(new Set(options.onScreen === false ? [] : [chat]));
   context.cloudCatchUpRef = { current: catchUp };
   const unsubscribe = (context.subscribeChanges as () => () => void)();
   const settle = async () => { for (let round = 0; round < 20; round++) await new Promise(resolve => setTimeout(resolve, 0)); };
-  return { reads: () => reads, rereads, settle, changed: (message: unknown) => changed(message), stop: () => { unsubscribe(); expect(warn).not.toHaveBeenCalled(); } };
+  return { reads: () => reads, rereads, settle, show: () => catchUp.shown(new Set([chat])), changed: (message: unknown) => changed(message), stop: () => { unsubscribe(); expect(warn).not.toHaveBeenCalled(); } };
 }
 
 /** What the workspace client publishes when its relay reconnects: a change naming no chat. */
@@ -148,12 +148,10 @@ it("merges only what the worker proves newer", () => {
   // A Background Task can reopen after it settles: the live copy stays.
   const task = { ...tool("t", "in_progress", 1), toolKind: "background_task" }, settledTask = { ...tool("t", "completed", 1), toolKind: "background_task" };
   expect(mergeStreamingWindow([task], [settledTask])[0]).toBe(task);
-  // Text the worker extends replaces the live copy; text that diverges does not.
-  const partial = text("m", "Hello"), longer = text("m", "Hello there"), other = text("m", "Goodbye, all");
-  expect(mergeStreamingWindow([partial], [longer])[0]).toBe(longer);
-  expect(mergeStreamingWindow([partial], [other])[0]).toBe(partial);
-  const retracted = text("m", "", { retracted: true });
-  expect(mergeStreamingWindow([partial], [retracted])[0]).toBe(retracted);
+  // Text and prompts stay as they streamed: live deltas carry no offset, so the worker's copy is never taken mid-turn.
+  const partial = text("m", "Hello"), longer = text("m", "Hello there");
+  expect(mergeStreamingWindow([partial, running], [longer, done])).toEqual([partial, done]);
+  expect(mergeStreamingWindow([running], [prompt, longer, done])).toEqual([done]);
   // Nothing in common: the live copy stays until the turn's end replaces it.
   const live = [prompt, running];
   expect(mergeStreamingWindow(live, [tool("z", "completed", 9)])).toBe(live);
@@ -162,4 +160,42 @@ it("merges only what the worker proves newer", () => {
   // Older history above the window stays.
   const older = text("old", "earlier turn");
   expect(ids(mergeStreamingWindow([older, prompt, running], [prompt, done, tool("b", "pending", 2)]))).toEqual(["old", "user", "a:completed", "b:pending"]);
+});
+
+it("leaves a hidden streaming chat unread after a reconnect, and repairs it once it comes on screen", async () => {
+  const worker = [prompt, tool("bash-1", "completed", 2_000), tool("bash-2", "pending", 592_000)];
+  const h = harness(() => worker, { onScreen: false });
+  h.changed(reconnect);
+  await h.settle();
+  // A named notice for the hidden chat while its turn streams still reads nothing.
+  h.changed({ type: "DB_CHANGED", kinds: ["messages"], chatIds: [chat], workspaceId: folder, cloudWorkspace: folder });
+  await h.settle();
+  expect(h.reads()).toBe(0);
+  expect(ids(messages())).toEqual(["user", "bash-1:pending"]);
+
+  h.show();
+  await h.settle();
+  expect(h.reads()).toBe(1);
+  expect(ids(messages())).toEqual(["user", "bash-1:completed", "bash-2:pending"]);
+  h.stop();
+});
+
+it("adds nothing twice when live events the worker's answer already holds arrive after it", async () => {
+  // The worker's answer already includes the whole sentence and the second command, whose events are still in flight.
+  const said = (value: string): AgentTextMessage => ({ id: "agent-worker-row", messageId: "m1", kind: "text", role: "agent", text: value, createdAt: 3_000 });
+  const h = harness(() => [prompt, tool("bash-1", "completed", 2_000), said("Running the next one."), tool("bash-2", "pending", 592_000)]);
+  live({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "Running " } });
+  h.changed(reconnect);
+  await h.settle();
+  expect(h.reads()).toBe(1);
+  live({ sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "the next one." } });
+  live({ sessionUpdate: "tool_call", toolCallId: "bash-2", title: "Bash", kind: "execute", status: "pending" });
+  live({ sessionUpdate: "tool_call_update", toolCallId: "bash-1", status: "completed" });
+  // A late start for a tool the answer already shows settled updates it in place and keeps the result.
+  live({ sessionUpdate: "tool_call", toolCallId: "bash-1", title: "Bash", kind: "execute", status: "pending" });
+  const text = messages().filter(message => message.kind === "text" && message.role === "agent").map(message => (message as AgentTextMessage).text);
+  expect(text).toEqual(["Running the next one."]);
+  expect(messages().filter(message => message.id === "tool-bash-2")).toHaveLength(1);
+  expect(ids(messages())).toEqual(["user", "bash-1:completed", "bash-2:pending", expect.any(String)]);
+  h.stop();
 });

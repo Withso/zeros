@@ -31,6 +31,8 @@ export class TranscriptRereads {
   streamGapOwed(chatId: string): boolean { return this.streamGaps.has(chatId); }
   /** A read that covers the gap was applied. */
   streamGapRepaired(chatId: string): void { this.streamGaps.delete(chatId); }
+  /** A catch-up read is still owed: a counted change, or a streaming gap (a hidden chat's notices do not repair it). */
+  owesRead(chatId: string): boolean { return this.take(chatId) || this.streamGaps.has(chatId); }
 
   noticed(chatId: string): void { this.noticedCount.set(chatId, (this.noticedCount.get(chatId) ?? 0) + 1); }
 

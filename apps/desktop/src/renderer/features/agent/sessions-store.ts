@@ -486,6 +486,21 @@ export function canBatchLocalTranscriptUpdate(state: SessionsStoreState, notific
   return !!slot?.cwd && !isCloudWorkspace(slot.cwd) && !parseCloudScopedId(chatId);
 }
 
+/** A cloud tool's start event for a row the transcript already holds (a stream repair took it from the worker before
+ * the event arrived) updates that row instead of adding a second one, and never moves a settled result back. */
+function repeatedToolStart(messages: AgentMessage[], notification: SessionNotification): SessionNotification {
+  const update = notification.update;
+  if (update.sessionUpdate !== "tool_call") return notification;
+  const existing = messages.find(message => message.kind === "tool" && message.toolCallId === update.toolCallId);
+  if (!existing || existing.kind !== "tool") return notification;
+  const { sessionUpdate: _start, status, ...fields } = update;
+  const settled = (value: unknown) => value === "completed" || value === "failed";
+  return { ...notification, update: {
+    ...fields, sessionUpdate: "tool_call_update",
+    ...(status && !(settled(existing.status) && !settled(status)) ? { status } : {}),
+  } as SessionNotification["update"] };
+}
+
 function reduceTranscriptUpdate(state: SessionsStoreState, chatId: string, notification: SessionNotification): SessionsStoreState {
   const slot = state.sessions[chatId];
   if (!slot) return state;
@@ -524,7 +539,7 @@ function reduceTranscriptUpdate(state: SessionsStoreState, chatId: string, notif
       ...(parseCloudScopedId(chatId) ? { transcriptSource: "worker" as const } : {}),
     } } };
   }
-  const updated = applyUpdate(slot.messages, notification);
+  const updated = applyUpdate(slot.messages, parseCloudScopedId(chatId) ? repeatedToolStart(slot.messages, notification) : notification);
   const messages = slot.historyExpanded ? updated : capMessages(updated);
   if (messages === slot.messages) return state;
   return { ...state, sessions: { ...state.sessions, [chatId]: settleSlotLeadingPrompt(chatId, slot, {
