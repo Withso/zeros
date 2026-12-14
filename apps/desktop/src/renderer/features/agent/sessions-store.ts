@@ -215,10 +215,14 @@ import {
  *  thousands of deltas. SQLite stays the source of truth; older history loads
  *  through the windowed view. */
 export const MAX_MESSAGES_PER_CHAT = 1000;
+/** A scrolled-up transcript outside the deck keeps its paged-in history while the turn streams, up to this ceiling, so
+ *  it does not grow for as long as its agent works. The oldest rows page back in on scroll. A chat on screen is never
+ *  trimmed. */
+export const MAX_EXPANDED_MESSAGES_PER_CHAT = 5 * MAX_MESSAGES_PER_CHAT;
 
-function capMessages(messages: AgentMessage[]): AgentMessage[] {
-  if (messages.length <= MAX_MESSAGES_PER_CHAT) return messages;
-  return messages.slice(-MAX_MESSAGES_PER_CHAT);
+function capMessages(messages: AgentMessage[], limit = MAX_MESSAGES_PER_CHAT): AgentMessage[] {
+  if (messages.length <= limit) return messages;
+  return messages.slice(-limit);
 }
 
 /** Keep a slot's leading prompt consistent with the front of its window
@@ -374,6 +378,8 @@ export interface SessionsStoreState {
    *  bounded retained-view deck. The live runtime shell and reverse routing
    *  index stay intact so turns, gates and scheduled work keep functioning. */
   evictTranscript: (chatId: string) => void;
+  /** Keep only the newest `limit` rows of a resident transcript (a scrolled-up chat outside the deck). */
+  capTranscript: (chatId: string, limit: number) => void;
   /** Drop the message fromMsgId and every later one from memory, for
    *  click-to-edit. The caller persists the matching SQLite truncation. */
   truncateMessagesFromInMemory: (chatId: string, fromMsgId: string) => void;
@@ -541,6 +547,7 @@ function reduceTranscriptUpdate(state: SessionsStoreState, chatId: string, notif
     } } };
   }
   const updated = applyUpdate(slot.messages, parseCloudScopedId(chatId) ? repeatedToolStart(slot.messages, notification) : notification);
+  // A reader who paged in older history keeps it here; a hidden copy is bounded by the provider (capTranscript).
   const messages = slot.historyExpanded ? updated : capMessages(updated);
   if (messages === slot.messages) return state;
   return { ...state, sessions: { ...state.sessions, [chatId]: settleSlotLeadingPrompt(chatId, slot, {
@@ -876,6 +883,15 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
     return applied;
   },
 
+  capTranscript: (chatId, limit) => {
+    set((state) => {
+      const slot = state.sessions[chatId];
+      if (!slot || slot.transcriptState !== "resident" || slot.messages.length <= limit) return state;
+      return { ...state, sessions: { ...state.sessions, [chatId]: settleSlotLeadingPrompt(chatId, slot, {
+        ...slot, messages: capMessages(slot.messages, limit), transcriptPresentation: null,
+      }, undefined) } };
+    });
+  },
   evictTranscript: (chatId) => {
     set((state) => {
       const slot = state.sessions[chatId];
