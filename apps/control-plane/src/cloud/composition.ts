@@ -812,7 +812,12 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(v2.environmentReloadQuiet ? { onDisconnect: () => environmentSignals.wakeAll() } : {}),
     onReady: () => { environmentSignals.wakeAll(); source.invalidate(); relay?.revalidateSources({}); void relay?.refreshLogins(); void executionScope({}).catch(() => {}); void executionSweep().catch(() => {}); },
     onNotification: notice => {
-      if (notice.channel === CLOUD_V2_BOOT_CHANNEL) { readySignals.notification(notice.payload ?? ""); return; }
+      if (notice.channel === CLOUD_V2_BOOT_CHANNEL) {
+        // A new boot's hello ends a relay connect waiting out a boot that refused its grant (an in-VM worker restart).
+        const hello = readySignals.notification(notice.payload ?? "");
+        if (hello) connections?.hintBoot(hello);
+        return;
+      }
       if (notice.channel === CLOUD_ENVIRONMENT_RELOAD_CHANNEL) {
         if (/^[a-f0-9-]{36}$/.test(notice.payload ?? "")) environmentSignals.wake(notice.payload!);
         return;
