@@ -746,6 +746,8 @@ export class RemoteHostController {
       code, hostId, hostKey, controllerKey: signer.publicKey, expiresAt: offer.expiresAt, instruction: pairingInstruction(code),
     };
     const cancel = async (reason: string) => {
+      // Not even a cancel is signed for an owner who may no longer act; the host's unconfirmed offer just expires.
+      if (!mayAct()) return fail("revalidating");
       link.send(signRemotePairCancel(crypto, signer, signed.transcript, offer.pairingId));
       await link.next(frame => frame.type === "pair-verdict", this.timeoutMs);
       return fail(reason);
@@ -757,7 +759,6 @@ export class RemoteHostController {
     // A late timer can let an answer win the race after the deadline: the deadline still decides.
     if (this.now() >= offer.expiresAt) return cancel("expired");
     if (generation !== this.generationOf(hostId)) return cancel("forgotten");
-    // Not even a cancel is signed for an owner who may no longer act; the host's unconfirmed offer just expires.
     if (!mayAct()) return fail("revalidating");
 
     // Kept before the confirmation leaves: from then on the owner may approve,
@@ -773,18 +774,31 @@ export class RemoteHostController {
     } catch {
       return cancel("store-unavailable");
     }
-    let verdictFrame: Frame | null;
+    let verdictFrame: Frame | null = null;
+    let unsigned = false;
     this.recoveries.set(alias, link);
     try {
       link.send(signRemotePairConfirm(crypto, signer, signed.transcript, offer.pairingId));
-      input.onWaiting?.(view);
+      try {
+        input.onWaiting?.(view);
+      } catch {
+        // Only a report to the window: a failure to deliver it never decides a pairing the host may approve.
+      }
       const wait = Math.min(Math.max(0, offer.expiresAt - this.now()), REMOTE_PAIRING_TTL_MS) + this.timeoutMs;
       verdictFrame = await link.next(frame => frame.type === "pair-verdict", wait, signal);
       if (!verdictFrame && signal?.aborted && !link.closed) {
-        // The owner may still have approved before the cancel arrives: the verdict decides.
-        link.send(signRemotePairCancel(crypto, signer, signed.transcript, offer.pairingId));
-        verdictFrame = await link.next(frame => frame.type === "pair-verdict", this.timeoutMs);
+        if (mayAct()) {
+          // The owner may still have approved before the cancel arrives: the verdict decides.
+          link.send(signRemotePairCancel(crypto, signer, signed.transcript, offer.pairingId));
+          verdictFrame = await link.next(frame => frame.type === "pair-verdict", this.timeoutMs);
+        } else {
+          // No cancel is signed for an owner who may no longer act: the pairing stays pending to recover or abandon.
+          unsigned = true;
+        }
       }
+    } catch {
+      // The confirmation may have left: anything failing after it keeps the pairing, to recover or abandon.
+      verdictFrame = null;
     } finally {
       if (this.recoveries.get(alias) === link) this.recoveries.delete(alias);
     }
@@ -795,7 +809,7 @@ export class RemoteHostController {
       // A record that can't be read is not proof it is gone: the pairing is kept, so it can still be recovered.
       return this.pendingGone(alias) ? fail("abandoned") : unknown("stopped");
     }
-    if (!verdictFrame) return unknown("approval-unknown");
+    if (!verdictFrame) return unknown(unsigned ? "revalidating" : "approval-unknown");
     // The confirmation left, so the host may have approved: an owner who may no longer act keeps the pairing pending to recover.
     if (!mayAct()) return unknown("revalidating");
     const verdict = verifyRemotePairVerdict(crypto, hostKey, signed.transcript, offer.pairingId, verdictFrame);
