@@ -188,6 +188,18 @@ it("does not wake for an app shortcut or a bare modifier key, and still wakes fo
   } finally { await page.close(); }
 });
 
+// Cmd-S saves a file into the VM: a restored draft saved with no other input must still wake the workspace.
+it("wakes for the save shortcut", async () => {
+  const page = await fixture();
+  try {
+    await page.locator("#outside").click();
+    await page.keyboard.press("Tab");
+    await page.evaluate(() => { const f = (window as any).cloudWake; for (const call of f.opens) call.finish(); f.opens.length = 0; });
+    await page.keyboard.press("Meta+s");
+    expect(await calls(page)).toEqual([{ key: a, wake: true, reason: "interaction", aborted: false }]);
+  } finally { await page.close(); }
+});
+
 it.each(["stopping", "archiving", "archived", "deleting", "deleted", "failed", "error", "stop", "archive", "delete"])("ignores interaction and navigation while %s owns the lifecycle", async status => {
   const page = await fixture();
   try {

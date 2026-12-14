@@ -50,18 +50,18 @@ function runtime(): WorkspaceRuntimeClient | null {
   return bridge instanceof WorkspaceRuntimeClient ? bridge : null;
 }
 
-/** Account and catalog lifecycle for cloud workspaces, mounted once beside the
- * persistence controller. The conversation and workbench renderers are the
- * Local ones; this only keeps the catalog current and opens what is selected. */
-/** Keys that are not work in the workspace: a bare modifier, Escape, or a Command shortcut that edits no text (quit,
- * close, settings, tab switching). Typing, paste, cut, undo/redo, deletion and Command-Return still wake. */
+/** Keys that are not work in the workspace: a bare modifier, Escape, or a Command shortcut that edits or saves no text
+ * (quit, close, settings, tab switching). Typing, paste, cut, undo/redo, deletion, save and Command-Return still wake. */
 const NON_WORK_KEYS = new Set(["Meta", "Control", "Alt", "Shift", "CapsLock", "Fn", "FnLock", "Hyper", "Super", "OS", "Escape"]);
-const COMMAND_EDIT_KEYS = new Set(["v", "x", "z", "y", "Backspace", "Delete", "Enter"]);
+const COMMAND_EDIT_KEYS = new Set(["v", "x", "z", "y", "s", "Backspace", "Delete", "Enter"]);
 function wakingKey(event: KeyboardEvent): boolean {
   if (NON_WORK_KEYS.has(event.key)) return false;
   return !event.metaKey || COMMAND_EDIT_KEYS.has(event.key.length === 1 ? event.key.toLowerCase() : event.key);
 }
 
+/** Account and catalog lifecycle for cloud workspaces, mounted once beside the
+ * persistence controller. The conversation and workbench renderers are the
+ * Local ones; this only keeps the catalog current and opens what is selected. */
 export function CloudWorkspaceLifecycle() {
   return isFeatureEnabled("cloud-workspaces") ? <ActiveCloudWorkspaceLifecycle /> : null;
 }
