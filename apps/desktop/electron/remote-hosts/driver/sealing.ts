@@ -14,7 +14,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, openSync, readSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
 import path from "node:path";
 import type { DeviceKeySealing } from "../controller-identity";
 
@@ -138,6 +138,15 @@ export function createFileKey(profileRoot: string, platform: NodeJS.Platform = p
     fsyncSync(fd);
   } finally {
     closeSync(fd);
+  }
+}
+
+/** Takes back `createFileKey` for an `init` that could not finish. Missing already is fine. */
+export function removeFileKey(profileRoot: string): void {
+  try {
+    unlinkSync(path.join(profileRoot, DRIVER_SEAL_KEY_FILE));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 }
 

@@ -19,6 +19,7 @@ import { UncertainSendStore } from "../uncertain-sends";
 import type { SshHostPin } from "../ssh-carrier";
 import { profileText } from "./controller-fixtures";
 import { reviewOnHost, waitConfirmed } from "./journey";
+import { lossyConnections } from "./lossy-connection";
 
 const SLOW = 20_000;
 
@@ -82,11 +83,15 @@ export interface DriverJourneyInput {
   scan?: true;
 }
 
-export async function runDriverJourney(input: DriverJourneyInput) {
+const isCreate = (frame: Record<string, unknown>) => frame.type === "operate" && (frame.request as { operation?: unknown } | undefined)?.operation === "workspace.create";
+
+/** A driver profile for this journey's host: made, scanned (real OpenSSH only) and paired with the owner's approval on the host. */
+export async function initAndPair(input: DriverJourneyInput, extra: Partial<DriverDeps> = {}) {
   const profile = path.join(tempDir("zrdj-"), "driver profile");
+  // The file key is plain Node file and AES code: named "linux" here so the journey runs on a developer's Mac too.
   const deps = (terminal: ScriptedTerminal): DriverDeps => ({
-    io: terminal.io, env: input.env, ssh: input.ssh, timeoutMs: SLOW,
-    checks: { env: input.env, desktop: { profileRoots: [], appData: "/nonexistent-app-data" } },
+    io: terminal.io, env: input.env, ssh: input.ssh, timeoutMs: SLOW, platform: "linux",
+    checks: { env: input.env, desktop: { profileRoots: [], appData: "/nonexistent-app-data" } }, ...extra,
   });
   const run = (argv: string[], terminal = new ScriptedTerminal()) => ({ terminal, exit: runRemoteDriver([...argv, "--profile", profile], deps(terminal)) });
 
@@ -115,6 +120,12 @@ export async function runDriverJourney(input: DriverJourneyInput) {
   expect(paired.host.grant.repositories).toEqual({ web: ["read", "create-workspace", "run-agent", "edit"] });
   const hostId = paired.host.hostId;
   expect(hostId).toBe(input.host.identity.hostId);
+  return { profile, hostId, run };
+}
+
+export async function runDriverJourney(input: DriverJourneyInput) {
+  const lossy = lossyConnections();
+  const { profile, hostId, run } = await initAndPair(input, { connection: lossy.wrap });
 
   // One connection that stays up: every command is a JSON line, every reply carries its id.
   const session = run(["connect", hostId]);
@@ -128,10 +139,16 @@ export async function runDriverJourney(input: DriverJourneyInput) {
     .toMatchObject({ ok: true });
   const prompted = await t.command({ op: "operate", operation: "AGENT_PROMPT", destination: { workspace: workspaceId }, params: { chatId, prompt: "fix it" } });
   expect(prompted).toMatchObject({ ok: true, result: { turnId: expect.any(String) }, operationId: expect.any(String) });
-  const permission = (await t.waitFor(value => value.type === "event" && (value.event as { kind: string }).kind === "permission", "the permission")).event as { requestId: string };
+  const permission = (await t.waitFor(value => value.type === "event" && (value.event as { kind: string }).kind === "permission", "the permission")).event as {
+    requestId: string; workspaceId: string; resolverEpoch: number; turnId: string;
+  };
+  // A raw answer naming another host is refused, never sent to this one.
+  const foreignAnswer = { destination: { hostId: randomUUID(), workspaceId: permission.workspaceId }, requestId: permission.requestId, resolverEpoch: permission.resolverEpoch, turnId: permission.turnId, kind: "permission" };
+  expect(await t.command({ op: "answer", answer: foreignAnswer, response: { decision: "allow" } })).toMatchObject({ ok: false, reason: "foreign-destination" });
   // An answer must say what it is: no default.
   expect(await t.command({ op: "answer", requestId: permission.requestId })).toMatchObject({ ok: false, reason: "bad-command" });
-  expect(await t.command({ op: "answer", requestId: permission.requestId, decision: "allow" })).toMatchObject({ ok: true, result: { answered: true } });
+  const answered = await t.command({ op: "answer", requestId: permission.requestId, decision: "allow" });
+  expect(answered).toMatchObject({ ok: true, result: { answered: true } });
   await t.waitFor(value => value.type === "event" && (value.event as { kind: string }).kind === "done", "the turn to finish");
   const worktrees = gitWorktrees(input.host.repo);
   expect(fs.readFileSync(path.join(worktrees[0]!, "README.md"), "utf8")).toBe(FIXTURE_EDIT_CONTENT);
@@ -146,7 +163,66 @@ export async function runDriverJourney(input: DriverJourneyInput) {
   const before = t.out.length;
   expect(await t.command({ op: "reconnect" })).toMatchObject({ ok: true });
   expect(await t.waitFor(value => value.type === "connected", "the reconnection", before)).toMatchObject({ mode: "replayed" });
-  expect(await t.command({ op: "read", operation: "workspace.list" })).toMatchObject({ ok: true });
+  const workspaces = async () => {
+    const listed = await t.command({ op: "read", operation: "workspace.list" });
+    expect(listed).toMatchObject({ ok: true });
+    return (listed.result as { workspaces: unknown[] }).workspaces.length;
+  };
+  const count = await workspaces();
+
+  // Refused before anything is sent: another host's destination, a missing or unknown field, parameters the
+  // controller won't send (an explicit null stays null), and a notice not listed for this host.
+  const notices = () => fs.readdirSync(controllerProfile(profile).uncertain).sort();
+  const sentBefore = lossy.sent;
+  const noticesBefore = notices();
+  const foreign = { kind: "repository", hostId: randomUUID(), repositoryId: "web" };
+  expect(await t.command({ op: "operate", operation: "workspace.create", destination: foreign, params: {} })).toMatchObject({ ok: false, reason: "foreign-destination" });
+  expect(await t.command({ op: "operate", operation: "workspace.create", destination: { repository: "web" } })).toMatchObject({ ok: false, reason: "bad-command" });
+  expect(await t.command({ op: "read", operation: "workspace.list", follow: true })).toMatchObject({ ok: false, reason: "bad-command" });
+  expect(await t.command({ op: "operate", operation: "workspace.create", destination: { repository: "web" }, params: null })).toMatchObject({ ok: false, reason: "invalid-params" });
+  expect(await t.command({ op: "dismiss", operationId: randomUUID() })).toMatchObject({ ok: false, reason: "unknown-operation" });
+  expect(lossy.sent).toBe(sentBefore);
+  expect(notices()).toEqual(noticesBefore);
+  expect(await workspaces()).toBe(count);
+
+  // The host creates the workspace but its answer is lost with the connection: the send is uncertain, a reconnect's
+  // read-only status lookup settles it as succeeded, and the workspace exists once.
+  lossy.loseResultOf = isCreate;
+  const lost = await t.command({ op: "operate", operation: "workspace.create", destination: { repository: "web" }, params: {} });
+  expect(lost).toMatchObject({ ok: false, reason: "uncertain", operationId: expect.any(String) });
+  expect(await t.command({ op: "uncertain" })).toMatchObject({ ok: true, sends: [{ operationId: lost.operationId, operation: "workspace.create", status: "sent" }] });
+  expect(await t.command({ op: "reconnect" })).toMatchObject({ ok: true });
+  expect(await t.command({ op: "retry", operationId: lost.operationId })).toMatchObject({ ok: false, reason: "not-unconfirmed" });
+  expect(await t.command({ op: "status", operationId: lost.operationId })).toMatchObject({ ok: true, result: { state: "succeeded" } });
+  expect(await t.command({ op: "uncertain" })).toMatchObject({ ok: true, sends: [] });
+  expect(await workspaces()).toBe(count + 1);
+
+  // The request never reaches the host: the status lookup says unconfirmed, and Retry sends it once, under its own id.
+  lossy.loseRequest = isCreate;
+  const unsent = await t.command({ op: "operate", operation: "workspace.create", destination: { repository: "web" }, params: {} });
+  expect(unsent).toMatchObject({ ok: false, reason: "uncertain", operationId: expect.any(String) });
+  expect(await t.command({ op: "reconnect" })).toMatchObject({ ok: true });
+  expect(await workspaces()).toBe(count + 1);
+  expect(await t.command({ op: "status", operationId: unsent.operationId })).toMatchObject({ ok: true, result: { state: "unconfirmed" } });
+  expect(await t.command({ op: "retry", operationId: unsent.operationId })).toMatchObject({ ok: true, operationId: unsent.operationId });
+  expect(await t.command({ op: "retry", operationId: unsent.operationId })).toMatchObject({ ok: false });
+  expect(await workspaces()).toBe(count + 2);
+
+  // A stored destination changed while disconnected is checked where the SSH run opens: nothing is launched.
+  expect(await t.command({ op: "disconnect" })).toMatchObject({ ok: true });
+  const hostsFile = controllerProfile(profile).hosts;
+  const stored = fs.readFileSync(hostsFile, "utf8");
+  const moved = JSON.parse(stored) as { hosts: Array<{ ssh: { host: string } }> };
+  moved.hosts[0]!.ssh.host = "192.0.2.10";
+  fs.writeFileSync(hostsFile, JSON.stringify(moved));
+  const launches = lossy.launches;
+  const sentBeforeMove = lossy.sent;
+  expect(await t.command({ op: "reconnect" })).toMatchObject({ ok: false, reason: "loopback-only" });
+  expect(lossy.launches).toBe(launches);
+  expect(lossy.sent).toBe(sentBeforeMove);
+  fs.writeFileSync(hostsFile, stored);
+  expect(await t.command({ op: "reconnect" })).toMatchObject({ ok: true });
+  expect(await workspaces()).toBe(count + 2);
   t.type(JSON.stringify({ op: "quit" }));
   expect(await session.exit).toBe(DRIVER_EXIT.ok);
 
@@ -164,7 +240,7 @@ export async function runDriverJourney(input: DriverJourneyInput) {
   const kept = controllerProfile(profile);
   const record = new PairedHostStore(kept.hosts).list()[0]!;
   const operationId = randomUUID();
-  await new UncertainSendStore(kept.uncertain, fileSealing(profile)).record({
+  await new UncertainSendStore(kept.uncertain, fileSealing(profile, "linux")).record({
     hostId, alias: record.ssh.hostKeyAlias, controllerId: record.controllerId, operationId, operation: "AGENT_PROMPT", sentAt: Date.now(), lastStatus: "sent",
   });
   const restored = run(["uncertain"]);
@@ -180,6 +256,18 @@ export async function runDriverJourney(input: DriverJourneyInput) {
   expect(await a.command({ op: "uncertain" })).toMatchObject({ ok: true, sends: [] });
   a.type(null);
   expect(await again.exit).toBe(DRIVER_EXIT.ok);
+
+  // Dismissing names the host: an operation id alone, or under another host, removes nothing.
+  const other = randomUUID();
+  const second = randomUUID();
+  await new UncertainSendStore(kept.uncertain, fileSealing(profile, "linux")).record({
+    hostId, alias: record.ssh.hostKeyAlias, controllerId: record.controllerId, operationId: second, operation: "AGENT_PROMPT", sentAt: Date.now(), lastStatus: "sent",
+  });
+  expect(await run(["dismiss", other, second]).exit).toBe(DRIVER_EXIT.refused);
+  expect(await run(["dismiss", "unreadable", second]).exit).toBe(DRIVER_EXIT.refused);
+  const dismissed = run(["dismiss", hostId, second]);
+  expect(await dismissed.exit).toBe(DRIVER_EXIT.ok);
+  expect(dismissed.terminal.out[0]).toMatchObject({ type: "dismissed", operationId: second, removed: true });
 
   // Forget removes the pairing; cleanup removes the profile.
   const forgotten = run(["forget", hostId]);

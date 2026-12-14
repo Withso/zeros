@@ -8,126 +8,174 @@ Everything here runs from a source checkout. None of it is in a shipped build.
 
 Your own Zeros app, its profiles and its Keychain items are not touched.
 
+The steps run in order. Native evidence (sections 1 and 2) comes before any SSH setup: if it fails or is inconclusive, stop there.
+
 ## 0. Both Macs
 
 - Use the same commit of this repository, with Node `>=22.18.0` and pnpm `10.28.0`. Run `pnpm install` in the checkout.
-- Run every command from the checkout root.
-- Keep proof folders outside any `Zeros`-named folder and outside the app's data folders. This guide uses `~/remote-proof`.
+- Run every command from the checkout root, in zsh or bash.
+- Make one fresh proof folder per Mac. `mktemp` makes a new, empty folder each time, so nothing already on the Mac is reused or overwritten:
 
-## 1. Host Mac: profile, host and repository
+```sh
+P=$(mktemp -d "$HOME/zeros-remote-proof.XXXXXX") && echo "$P"
+```
+
+Every path below is inside `$P`. Keep the printed path. If you open a new Terminal tab, set `P` again to that same path.
+
+## 1. Host Mac: native suites
+
+```sh
+pnpm vitest run apps/desktop/src/engine/host apps/desktop/src/engine/transport/__tests__/remote-host*.test.ts
+```
+
+All must pass. Note the commit (`git rev-parse HEAD`), `sw_vers -productVersion` and `uname -m`.
+
+## 2. Host Mac: offline evidence (SIP stays on)
+
+This shows that the host, the attach helper and every Git child they start make no network connection and open no listener. It runs before Remote Login is turned on.
+
+1. In one tab, start a watch on network calls by command name, so short-lived Git children are covered from their first call:
+
+   ```sh
+   sudo fs_usage -w -f network node git git-remote-https ssh > "$P/fs_usage.txt"
+   ```
+
+2. In a second tab, run the host process proof suite while the watch runs:
+
+   ```sh
+   pnpm vitest run apps/desktop/src/engine/host/__tests__/host-network.test.ts apps/desktop/src/engine/host/__tests__/host-serve.test.ts
+   ```
+
+3. Run the three positive controls in the same second tab. Each must show up in `fs_usage.txt`; if any does not, the watch can't see that kind of call and the evidence is **inconclusive**:
+
+   ```sh
+   node -e 'require("net").connect(443, "example.com").on("connect", s => process.exit(0)).on("error", () => process.exit(0))'   # outbound TCP connect
+   node -e 'require("dns").lookup("example.com", () => process.exit(0))'                                                          # DNS lookup
+   node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => s.close())'                                     # TCP listener
+   git ls-remote https://example.com/none.git 2>/dev/null; true                                                                     # a Git child's connect
+   ```
+
+4. Stop the watch (Ctrl-C). In `fs_usage.txt`, the controls appear and the suite's host, helper and Git processes show no `connect`, `bind`/`listen` on a TCP or UDP socket, or `sendto`. Their only sockets are the host's private Unix sockets.
+
+## 3. Host Mac: profile, host and repository
 
 ```sh
 export ZEROS_REMOTE_DRIVER=1
-# A disposable repository with a tracked README.md, outside both profiles.
-mkdir -p ~/remote-proof/repo && cd ~/remote-proof/repo && git init -q -b main && echo x > README.md \
-  && git add README.md && git commit -qm x && cd -
-node --import tsx apps/desktop/src/engine/host/fixture-entry.ts init --profile ~/remote-proof/host
+# A disposable repository with a tracked README.md, in the new proof folder.
+mkdir "$P/repo" && git -C "$P/repo" init -q -b main && echo x > "$P/repo/README.md" \
+  && git -C "$P/repo" add README.md && git -C "$P/repo" commit -qm x
+node --import tsx apps/desktop/src/engine/host/fixture-entry.ts init --profile "$P/host"
 ```
 
-Start the host in its own Terminal tab and leave it running. A fresh profile can only approve a repository once the host has started.
+Start the host in its own tab and leave it running. A fresh profile can only approve a repository once the host has started.
 
 ```sh
-ZEROS_HOST_DEVICE_ADMISSION=1 node --import tsx apps/desktop/src/cli.ts host start --profile ~/remote-proof/host
+ZEROS_HOST_DEVICE_ADMISSION=1 node --import tsx apps/desktop/src/cli.ts host start --profile "$P/host"
 ```
 
 In another tab, approve the repository:
 
 ```sh
-node --import tsx apps/desktop/src/cli.ts host repositories approve web ~/remote-proof/repo --profile ~/remote-proof/host
+node --import tsx apps/desktop/src/cli.ts host repositories approve web "$P/repo" --profile "$P/host"
 ```
 
-Turn on Remote Login for your user in System Settings → General → Sharing.
+Note whether Remote Login is on now (`sudo systemsetup -getremotelogin`), so cleanup can put it back. Then turn it on for your user in System Settings → General → Sharing.
 
-## 2. Controller Mac: a dedicated SSH key
+## 4. Controller Mac: a dedicated SSH key
 
 ```sh
-ssh-keygen -t ed25519 -f ~/.ssh/zeros_driver_ed25519 -C zeros-driver
-ssh-add --apple-use-keychain ~/.ssh/zeros_driver_ed25519
+ssh-keygen -t ed25519 -f "$P/zeros_driver_ed25519" -C zeros-driver
+ssh-add -t 4h "$P/zeros_driver_ed25519"
 ```
 
-The driver reads only the `.pub` file. The private key stays in the agent. Copy `zeros_driver_ed25519.pub` to the host Mac.
+The passphrase is not stored anywhere: the agent forgets the key after 4 hours or at logout. The driver reads only the `.pub` file. Copy `zeros_driver_ed25519.pub` to the host Mac's `$P`.
 
-## 3. Host Mac: enroll the key
+## 5. Host Mac: enroll the key
 
 ```sh
-node --import tsx apps/desktop/src/engine/host/fixture-entry.ts enroll --profile ~/remote-proof/host --key <path to zeros_driver_ed25519.pub>
+node --import tsx apps/desktop/src/engine/host/fixture-entry.ts enroll --profile "$P/host" --key "$P/zeros_driver_ed25519.pub"
 ```
 
 This prints `{"type":"authorized-key","line":"restrict,command=…"}`.
 
-1. Back up `~/.ssh/authorized_keys`.
-2. Append the `line` value to it, unquoted, as one line.
+1. Back up `~/.ssh/authorized_keys` to `$P/authorized_keys.before` (or note that it didn't exist).
+2. Append the `line` value to it, as one line, without the JSON quotes around it.
 
-The forced command runs only this checkout's attach helper for this profile. It ignores whatever the controller asks to run.
+The forced command runs only this checkout's attach helper for this profile. It ignores whatever the controller asks to run. `enroll` refuses a path holding a double quote or a control character.
 
-## 4. Controller Mac: driver profile, scan, pair
+## 6. Controller Mac: driver profile, scan, pair
 
 ```sh
 export ZEROS_REMOTE_DRIVER=1 ZEROS_REMOTE_LIVE_ADMISSION=1
-D="node --import tsx apps/desktop/electron/remote-hosts/driver/entry.ts"
-$D init --profile ~/remote-proof/controller
-$D scan --profile ~/remote-proof/controller --host <host>.local
+zr() { node --import tsx apps/desktop/electron/remote-hosts/driver/entry.ts "$@"; }
+zr init --profile "$P/controller"
+zr scan --profile "$P/controller" --host <host>.local
 ```
 
-`init` stores a new key in the login Keychain and may ask for permission. A missing Keychain item blocks the profile. It is never silently replaced.
+`init` stores a new key in the login Keychain and may ask for permission. The profile is usable only once `init` printed `initialized`. A missing Keychain item blocks the profile; it is never silently replaced.
 
-Before going further, compare the scanned `ssh-ed25519` fingerprint with the host's own key. On the host Mac, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Stop if the two differ.
+Compare the scanned `ssh-ed25519` fingerprint with the host's own key. On the host Mac, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Stop if the two differ.
 
 Start the pairing:
 
 ```sh
-$D pair --profile ~/remote-proof/controller --user <host user> --host <host>.local \
-  --identity ~/.ssh/zeros_driver_ed25519.pub --host-key "ssh-ed25519 <key from scan>" --name "Controller Mac"
+zr pair --profile "$P/controller" --user <host user> --host <host>.local \
+  --identity "$P/zeros_driver_ed25519.pub" --host-key "ssh-ed25519 <key from scan>" --name "Controller Mac"
 ```
 
 The driver prints `code` and asks you to confirm. Type `yes` to send the confirmation.
 
 Then, on the host Mac:
 
-1. Run `node --import tsx apps/desktop/src/cli.ts host pairing review --profile ~/remote-proof/host`.
+1. Run `node --import tsx apps/desktop/src/cli.ts host pairing review --profile "$P/host"`.
 2. Type the same code.
 3. Grant `read create-workspace run-agent edit`.
 4. Answer `yes`.
 
-The controller prints `paired` with the host id. `$D hosts --profile …` lists it.
+The controller prints `paired` with the host id. `zr hosts --profile "$P/controller"` lists it.
 
-## 5. Controller Mac: one long connection
-
-Start the connection:
+## 7. Controller Mac: one long connection
 
 ```sh
-$D connect <host-id> --profile ~/remote-proof/controller
+zr connect <host-id> --profile "$P/controller"
 ```
 
-Wait for `connected`, then type one JSON command per line. Each reply is `{"type":"response","id":…}`. Events and syncs print as they arrive.
+Wait for `connected`, then type one JSON command per line. Each reply is `{"type":"response","id":…}`. Events and syncs print as they arrive. Ids are lower-case UUIDs: make a chat id with `uuidgen | tr A-F a-f`.
 
 ```json
 {"id":1,"op":"operate","operation":"workspace.create","destination":{"repository":"web"},"params":{}}
-{"id":2,"op":"operate","operation":"chats.upsert","destination":{"workspace":"<workspaceId>"},"params":{"chat":{"chatId":"<any new uuid>"}}}
+{"id":2,"op":"operate","operation":"chats.upsert","destination":{"workspace":"<workspaceId>"},"params":{"chat":{"chatId":"<chatId>"}}}
 {"id":3,"op":"operate","operation":"AGENT_PROMPT","destination":{"workspace":"<workspaceId>"},"params":{"chatId":"<chatId>","prompt":"fix it"}}
 {"id":4,"op":"answer","requestId":"<requestId of the permission event>","decision":"allow"}
+```
+
+Wait for the event of kind `done`, then:
+
+```json
 {"id":5,"op":"read","operation":"git.diff","destination":{"workspace":"<workspaceId>"}}
-{"id":6,"op":"disconnect"}
-{"id":7,"op":"reconnect"}
+{"id":6,"op":"read","operation":"messages.window","destination":{"workspace":"<workspaceId>"},"params":{"chatId":"<chatId>"}}
+{"id":7,"op":"disconnect"}
+{"id":8,"op":"reconnect"}
 {"op":"quit"}
 ```
 
-- The permission event's `requestId` goes in the `answer` command.
-- A question takes `"text":"…"` in place of `"decision"`.
-- An `AGENT_CANCEL` operation stops a turn.
-- Other commands:
-  - `{"op":"pending"}` lists waiting prompts.
-  - `{"op":"uncertain"}`, `{"op":"status","operationId":…}`, `{"op":"retry","operationId":…}` and `{"op":"dismiss","operationId":…}` handle sends whose result never arrived.
+- A question takes `"text":"…"` in place of `"decision"`. An `AGENT_CANCEL` operation stops a turn.
+- Every command is checked exactly: an unknown field, a missing `params` on `operate`, or a destination naming another host is refused and nothing is sent.
+- Other commands: `{"op":"pending"}` lists waiting prompts; `{"op":"uncertain"}`, `{"op":"status","operationId":…}`, `{"op":"retry","operationId":…}` and `{"op":"dismiss","operationId":…}` handle sends whose result never arrived.
+- Ctrl-C stops the driver at any point, mid-connection or mid-admission.
 
-The fixture provider edits `README.md` in the workspace's own worktree on the host, never in `~/remote-proof/repo`.
+The fixture provider edits `README.md` in the workspace's own worktree on the host, never in `$P/repo`.
+
+After a driver restart, read the transcript again with `messages.window` (same `chatId`): it comes from the host, since the driver keeps none.
 
 To prove refusal without Edit:
 
 1. Revoke the grant on the host (`host grants revoke <controller-id>`).
-2. Pair again, granting `read create-workspace run-agent`.
-3. Repeat the steps above. The edit must be refused.
+2. Quit the driver (`{"op":"quit"}`), then `zr forget <host-id> --profile "$P/controller"`.
+3. Pair afresh (section 6), granting `read create-workspace run-agent`.
+4. Repeat the steps above. The edit must be refused.
 
-## 6. Exit checks
+## 8. Exit checks
 
 Run each check as its own case:
 
@@ -135,35 +183,26 @@ Run each check as its own case:
 |---|---|---|
 | Controller disconnects | `disconnect` during a turn, then `reconnect` | The turn goes on; `connected` with `mode: replayed`; the missed events arrive |
 | Host restarts | Ctrl-C the host, start it again, `reconnect` | `mode: resynced`, a fresh snapshot, any interruption recorded, nothing run twice |
-| Acknowledgement lost | Turn Wi-Fi off right after an `operate`, back on, `reconnect` | `uncertain` lists it; `status` reconciles read-only |
-| SSH key changes | Before Forget, with a throwaway sshd on another port whose key you then replace | Connect reads the changed key; nothing runs while the original pin exists |
 | Grant revoked | `host grants revoke <controller-id>` on the host | Access ends; the next `reconnect` fails |
-| Controller forgets host | `$D forget <host-id> --profile …` | Its pin, key and record are gone from the driver profile |
+| Controller forgets host | `zr forget <host-id> --profile "$P/controller"` | Its pin, key and record are gone from the driver profile |
 
 After a driver restart, a send from before reads `may-have-run`. It can only be dismissed.
 
-## 7. Offline evidence (host Mac, SIP stays on)
+A lost acknowledgement and a changed SSH host key are proven deterministically, not with Wi-Fi timing or a Mac's real host keys. On the controller Mac, run:
 
-While a turn runs:
+```sh
+pnpm vitest run apps/desktop/electron/remote-hosts/__tests__/driver-relay.test.ts apps/desktop/electron/remote-hosts/__tests__/ssh-carrier.test.ts
+```
 
-1. Watch the host, attach helper and Git child processes with `sudo fs_usage -w -f network <pid>…`.
-2. List their listeners with `lsof -nP -a -p <pids> -i` and `lsof -nP -a -p <pids> -U`. Expect only the host's private Unix sockets.
+The driver journey there loses a result after the host ran the send (status settles it, one workspace), loses a request before the host saw it (status says unconfirmed, Retry keeps its id, runs once), and checks a moved destination opens no SSH run. The carrier suite covers changed and unpinned host keys.
 
-Positive controls, each from a child process under the same watch, must show up:
+## 9. Cleanup and evidence
 
-- an outbound TCP connect;
-- a DNS/UDP lookup;
-- a TCP listener.
-
-Write down anything `fs_usage` can't see.
-
-## 8. Cleanup and evidence
-
-1. On the controller, run `$D cleanup --profile ~/remote-proof/controller`. It also removes the Keychain item.
-2. Run `ssh-add -d ~/.ssh/zeros_driver_ed25519`.
-3. On the host:
-   - remove the added `authorized_keys` line;
+1. Controller: `zr cleanup --profile "$P/controller"` (it also removes the Keychain item), then `ssh-add -d "$P/zeros_driver_ed25519"`, then `rm -r "$P"`.
+2. Host:
+   - remove the added `authorized_keys` line (or restore `$P/authorized_keys.before`);
    - stop the host;
-   - delete `~/remote-proof`.
+   - put Remote Login back as it was;
+   - `rm -r "$P"`.
 
-Share summaries only: commit, macOS version, architecture, and each case's result and exit code. Raw logs can hold pairing codes, repository details and transcript text.
+Share summaries only: commit, macOS version, architecture, the offline evidence verdict, and each case's result and exit code. Raw logs can hold pairing codes, repository details and transcript text.

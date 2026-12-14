@@ -7,27 +7,32 @@
 // Every command needs ZEROS_REMOTE_DRIVER=1 and a driver profile made by
 // `init`. Anything that reaches a host over the network (scan, pair, recover,
 // connect and each reconnect) also needs ZEROS_REMOTE_LIVE_ADMISSION=1, read
-// right before it acts. A profile sealed with the Linux CI file key reaches
-// only a loopback host.
+// right before it acts, and checked again against the very address each SSH
+// run is opened to. A profile sealed with the Linux CI file key reaches only
+// a numeric loopback address.
 //
 // Output is JSON lines on stdout. `pair` reads the owner's "yes" from stdin;
 // `connect` stays connected and reads one JSON command per line, so a send's
 // parameters stay in memory for Check status and Retry exactly as in the app.
 // Nothing a host sends is written to the profile.
 
+import { z } from "zod";
 import { deviceKeyFingerprint } from "../../../src/engine/host/device-key-fingerprint";
 import { controllerProfile, sealedPairingKeys, type DeviceKeySealing } from "../controller-identity";
 import {
   RemoteAnswerResponseSchema, RemoteAnswerSchema, RemoteHostController,
-  type RemoteHostPrompt, type RemoteHostSession,
+  type CarrierConnection, type RemoteHostPrompt, type RemoteHostSession,
 } from "../controller";
 import { PairedHostStore, type PairedHost } from "../paired-hosts";
 import { openSshCarrier, sshHostKeyValid, SSH_PIN_ALGORITHMS, type SshHostPin, type SshPinAlgorithm } from "../ssh-carrier";
 import { readSshIdentity, sshKeyFingerprint, SSH_HOST_PATTERN, systemSshHostScanner, type SshHostScanner } from "../ssh-enrollment";
 import { UncertainSendStore } from "../uncertain-sends";
-import { DriverProfileError, initDriverProfile, lockDriverProfile, readDriverProfile, removeDriverProfile, type DriverMarker, type DriverProfileChecks, type DriverSealer } from "./profile";
 import {
-  createFileKey, createKeychainKey, deleteKeychainKey, fileSealing, keychainSealing, systemSecurity, type SecurityRunner,
+  DriverProfileError, initDriverProfile, ownDriverProfile, removeDriverProfile,
+  type DriverMarker, type DriverProfileChecks, type DriverSealer, type OwnedDriverProfile,
+} from "./profile";
+import {
+  createFileKey, createKeychainKey, deleteKeychainKey, fileSealing, keychainSealing, removeFileKey, systemSecurity, type SecurityRunner,
 } from "./sealing";
 
 export const DRIVER_EXIT = Object.freeze({ ok: 0, failed: 1, usage: 2, refused: 3 });
@@ -51,8 +56,10 @@ export interface DriverDeps {
   ssh?: { sshPath?: string; agentSocket?: string | null };
   scan?: SshHostScanner;
   timeoutMs?: number;
-  /** Ends a pairing or a connection early (SIGINT in the entry). */
+  /** Ends a pairing or a connection early (SIGINT or SIGTERM in the entry). */
   signal?: AbortSignal;
+  /** Tests only: wraps each SSH run once it passed the network checks, to lose a frame on purpose. */
+  connection?: (connection: CarrierConnection) => CarrierConnection;
 }
 
 const USAGE = `Usage (development only; ZEROS_REMOTE_DRIVER=1):
@@ -66,7 +73,7 @@ const USAGE = `Usage (development only; ZEROS_REMOTE_DRIVER=1):
   zeros remote abandon <alias> --profile <dir>
   zeros remote forget <host-id> --profile <dir>
   zeros remote uncertain --profile <dir>
-  zeros remote dismiss <operation-id> --profile <dir>
+  zeros remote dismiss <host-id>|unreadable <operation-id> --profile <dir>
   zeros remote connect <host-id> --profile <dir>
 Network commands (scan, pair, recover, connect) also need ZEROS_REMOTE_LIVE_ADMISSION=1.`;
 
@@ -88,7 +95,7 @@ const COMMANDS: Record<string, { positional: number; flags: readonly string[]; r
   abandon: { positional: 1, flags: ["profile"], required: ["profile"] },
   forget: { positional: 1, flags: ["profile"], required: ["profile"] },
   uncertain: { positional: 0, flags: ["profile"], required: ["profile"] },
-  dismiss: { positional: 1, flags: ["profile"], required: ["profile"] },
+  dismiss: { positional: 2, flags: ["profile"], required: ["profile"] },
   connect: { positional: 1, flags: ["profile"], required: ["profile"] },
 };
 
@@ -124,7 +131,8 @@ export function parseDriverArgs(argv: readonly string[]): DriverCommand | { name
   return { name: name!, args, flags };
 }
 
-const LOOPBACK = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
+/** Numeric only: a name such as localhost is resolved by the system, which a file-sealed profile must not rely on. */
+const LOOPBACK = new Set(["127.0.0.1", "::1"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function port(value: string | undefined): number {
@@ -208,10 +216,30 @@ function defaultSealer(platform: NodeJS.Platform): DriverSealer {
   return platform === "darwin" ? "keychain" : "file";
 }
 
+/** A Keychain profile is for macOS and a file-key profile for the Linux CI lane, whichever command opens it. */
+function assertSealerPlatform(marker: DriverMarker, platform: NodeJS.Platform): void {
+  if (marker.sealer === "keychain" && platform !== "darwin") throw new RefusedError("sealer-unavailable", "This profile is sealed with the macOS Keychain.");
+  if (marker.sealer === "file" && platform !== "linux") throw new RefusedError("sealer-unavailable", "This profile is sealed with the Linux CI file key.");
+}
+
 function sealingFor(root: string, marker: DriverMarker, deps: DriverDeps): DeviceKeySealing {
   return marker.sealer === "keychain"
     ? keychainSealing(marker.keychainAccount!, deps.security ?? systemSecurity)
     : fileSealing(root, deps.platform ?? process.platform, deps.checks?.uid);
+}
+
+/** The profile, owned by this process, on its own platform, with its sealing key there. */
+async function own(flags: Record<string, string>, deps: DriverDeps): Promise<OwnedDriverProfile & { sealing: DeviceKeySealing }> {
+  const owned = ownDriverProfile(flags.profile!, deps.checks);
+  try {
+    assertSealerPlatform(owned.marker, deps.platform ?? process.platform);
+    const sealing = sealingFor(owned.root, owned.marker, deps);
+    if (!(await sealing.available())) throw new RefusedError("sealer-unavailable", "The driver's sealing is not available.");
+    return { ...owned, sealing };
+  } catch (error) {
+    owned.release();
+    throw error;
+  }
 }
 
 interface Opened {
@@ -221,23 +249,25 @@ interface Opened {
   release(): void;
 }
 
-async function open(flags: Record<string, string>, deps: DriverDeps): Promise<Opened> {
-  const { root, marker } = readDriverProfile(flags.profile!, deps.checks);
-  const release = lockDriverProfile(root);
+async function open(flags: Record<string, string>, deps: DriverDeps, env: Record<string, string | undefined>): Promise<Opened> {
+  const { root, marker, sealing, release } = await own(flags, deps);
   try {
-    const sealing = sealingFor(root, marker, deps);
-    if (!(await sealing.available())) throw new RefusedError("sealer-unavailable", "The driver's sealing is not available.");
     const profile = controllerProfile(root);
     const controller = new RemoteHostController({
       profile,
       store: new PairedHostStore(profile.hosts),
       keys: sealedPairingKeys(profile, sealing),
       notices: new UncertainSendStore(profile.uncertain, sealing),
-      open: target => openSshCarrier(target, {
-        ...(deps.ssh?.sshPath === undefined ? {} : { sshPath: deps.ssh.sshPath }),
-        ...(deps.ssh?.agentSocket === undefined ? {} : { agentSocket: deps.ssh.agentSocket }),
-        sessionDirectory: profile.sshRuns,
-      }),
+      // The controller reads the destination from its store right before this: checked here, at the run itself, not on an earlier copy.
+      open: target => {
+        assertLive(env, marker, target.host, deps.signal);
+        const opened = openSshCarrier(target, {
+          ...(deps.ssh?.sshPath === undefined ? {} : { sshPath: deps.ssh.sshPath }),
+          ...(deps.ssh?.agentSocket === undefined ? {} : { agentSocket: deps.ssh.agentSocket }),
+          sessionDirectory: profile.sshRuns,
+        });
+        return opened.ok && deps.connection ? { ok: true, connection: deps.connection(opened.connection) } : opened;
+      },
       ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
     });
     await controller.restoreUncertain();
@@ -248,13 +278,18 @@ async function open(flags: Record<string, string>, deps: DriverDeps): Promise<Op
   }
 }
 
-/** Read right before each network action: the flag can't be set once and assumed later. */
-function assertLive(env: Record<string, string | undefined>, marker: DriverMarker, host: string): void {
+/** Read right before each network action: the flag can't be set once and assumed later, and a stopped driver acts no more. */
+function assertLive(env: Record<string, string | undefined>, marker: DriverMarker, host: string, signal?: AbortSignal): void {
+  if (signal?.aborted) throw new RefusedError("stopped", "The driver is stopping.");
   if (env.ZEROS_REMOTE_LIVE_ADMISSION !== "1")
     throw new RefusedError("live-admission-off", "Reaching a host needs ZEROS_REMOTE_LIVE_ADMISSION=1.");
   if (marker.sealer === "file" && !LOOPBACK.has(host.toLowerCase()))
-    throw new RefusedError("loopback-only", "A profile sealed with the CI file key reaches only a loopback host.");
+    throw new RefusedError("loopback-only", "A profile sealed with the CI file key reaches only 127.0.0.1 or ::1.");
 }
+
+/** Whether the driver may still act: the flag, re-read each time, and no stop requested. */
+const mayAct = (env: Record<string, string | undefined>, signal?: AbortSignal) => () =>
+  env.ZEROS_REMOTE_LIVE_ADMISSION === "1" && !signal?.aborted;
 
 async function run(command: DriverCommand, deps: DriverDeps, env: Record<string, string | undefined>): Promise<number> {
   const { io } = deps;
@@ -266,46 +301,48 @@ async function run(command: DriverCommand, deps: DriverDeps, env: Record<string,
       if (sealer !== "keychain" && sealer !== "file") throw new UsageError("--sealer is keychain or file.");
       if (sealer === "keychain" && platform !== "darwin") throw new RefusedError("sealer-unavailable", "The Keychain sealer is for macOS.");
       if (sealer === "file" && platform !== "linux") throw new RefusedError("sealer-unavailable", "The file sealer is only for the Linux CI lane.");
-      const { root, marker } = initDriverProfile(flags.profile!, sealer, deps.checks);
-      try {
-        if (sealer === "keychain") createKeychainKey(marker.keychainAccount!, deps.security ?? systemSecurity);
-        else createFileKey(root, platform);
-      } catch (error) {
-        removeDriverProfile(root);
-        throw error;
-      }
+      const security = deps.security ?? systemSecurity;
+      const { root } = initDriverProfile(flags.profile!, sealer, {
+        provision: (at, marker) => (sealer === "keychain" ? createKeychainKey(marker.keychainAccount!, security) : createFileKey(at, platform)),
+        unprovision: (at, marker) => (sealer === "keychain" ? deleteKeychainKey(marker.keychainAccount!, security) : removeFileKey(at)),
+      }, deps.checks);
       io.out({ type: "initialized", profile: root, sealer });
       return DRIVER_EXIT.ok;
     }
     case "cleanup": {
-      const { root, marker } = readDriverProfile(flags.profile!, deps.checks);
-      const release = lockDriverProfile(root);
+      // Also finishes an `init` that stopped before its marker: its record names the Keychain item it may have made.
+      const owned = ownDriverProfile(flags.profile!, deps.checks, { unfinished: true });
       try {
-        if (marker.sealer === "keychain") deleteKeychainKey(marker.keychainAccount!, deps.security ?? systemSecurity);
+        assertSealerPlatform(owned.marker, platform);
+        if (owned.marker.sealer === "keychain") deleteKeychainKey(owned.marker.keychainAccount!, deps.security ?? systemSecurity);
+        removeDriverProfile(owned, deps.checks);
       } finally {
-        release();
+        owned.release();
       }
-      removeDriverProfile(root);
-      io.out({ type: "removed", profile: root });
+      io.out({ type: "removed", profile: owned.root });
       return DRIVER_EXIT.ok;
     }
     case "scan": {
       const host = hostName(flags.host!);
       const target = { host, port: port(flags.port) };
-      const { marker } = readDriverProfile(flags.profile!, deps.checks);
-      assertLive(env, marker, host);
-      const scanned = await (deps.scan ?? systemSshHostScanner())(target);
-      if (!scanned.ok) {
-        io.out({ type: "scan-failed", reason: scanned.reason });
-        return DRIVER_EXIT.failed;
+      const owned = await own(flags, deps);
+      try {
+        assertLive(env, owned.marker, host, deps.signal);
+        const scanned = await (deps.scan ?? systemSshHostScanner())(target);
+        if (!scanned.ok) {
+          io.out({ type: "scan-failed", reason: scanned.reason });
+          return DRIVER_EXIT.failed;
+        }
+        io.out({ type: "scan", host, port: target.port, keys: scanned.keys.map(key => ({ algorithm: key.algorithm, key: key.key, fingerprint: key.fingerprint })) });
+        return DRIVER_EXIT.ok;
+      } finally {
+        owned.release();
       }
-      io.out({ type: "scan", host, port: target.port, keys: scanned.keys.map(key => ({ algorithm: key.algorithm, key: key.key, fingerprint: key.fingerprint })) });
-      return DRIVER_EXIT.ok;
     }
     default:
       break;
   }
-  const opened = await open(flags, deps);
+  const opened = await open(flags, deps, env);
   const { controller } = opened;
   try {
     switch (command.name) {
@@ -321,8 +358,8 @@ async function run(command: DriverCommand, deps: DriverDeps, env: Record<string,
         const [alias, controllerId] = args as [string, string];
         const pending = controller.pendingPairings().find(entry => entry.alias === alias);
         if (!pending) throw new RefusedError("not-pending", "No pending pairing has that alias.");
-        assertLive(env, opened.marker, pending.name);
-        const outcome = await controller.recoverPairing(alias, controllerId, { mayAct: () => env.ZEROS_REMOTE_LIVE_ADMISSION === "1" });
+        assertLive(env, opened.marker, pending.name, deps.signal);
+        const outcome = await controller.recoverPairing(alias, controllerId, { mayAct: mayAct(env, deps.signal) });
         if (!outcome.ok) {
           io.out({ type: "recover-failed", reason: outcome.reason, ...(outcome.pending === undefined ? {} : { pending: outcome.pending }) });
           return DRIVER_EXIT.failed;
@@ -347,9 +384,16 @@ async function run(command: DriverCommand, deps: DriverDeps, env: Record<string,
           unreadable: controller.unreadableNotices(),
         });
         return DRIVER_EXIT.ok;
-      case "dismiss":
-        io.out({ type: "dismissed", operationId: args[0], removed: controller.dismissUncertain(args[0]!) });
+      case "dismiss": {
+        const [scope, operationId] = args as [string, string];
+        // Only a send listed for that host's current pairing, or a notice this keychain can't read: never another host's by id alone.
+        const known = scope === "unreadable"
+          ? controller.unreadableNotices().includes(operationId)
+          : controller.uncertainSends(scope).some(send => send.operationId === operationId);
+        if (!known) throw new RefusedError("unknown-operation", "No such uncertain send is listed there.");
+        io.out({ type: "dismissed", operationId, removed: controller.dismissUncertain(operationId) });
         return DRIVER_EXIT.ok;
+      }
       case "connect":
         return await connect(opened, args[0]!, deps, env);
       default:
@@ -367,7 +411,7 @@ async function pair(opened: Opened, flags: Record<string, string>, deps: DriverD
   const sshPin = hostKey(flags["host-key"]!);
   const identity = readSshIdentity(flags.identity!);
   if (!identity.ok) throw new RefusedError(`identity-${identity.reason}`, "--identity must be the dedicated key's .pub file (its private half stays in the SSH agent).");
-  assertLive(env, opened.marker, host);
+  assertLive(env, opened.marker, host, deps.signal);
   const outcome = await opened.controller.pair({
     ssh: { user: flags.user!, host, port: port(flags.port), identityFile: flags.identity! },
     sshPin,
@@ -380,10 +424,10 @@ async function pair(opened: Opened, flags: Record<string, string>, deps: DriverD
       });
       io.out({ type: "confirm", prompt: "Type yes to send the confirmation, anything else cancels." });
       const answer = await io.line();
-      return answer?.trim() === "yes" && env.ZEROS_REMOTE_LIVE_ADMISSION === "1";
+      return answer?.trim() === "yes" && mayAct(env, deps.signal)();
     },
     onWaiting: view => io.out({ type: "waiting", hostId: view.hostId }),
-    mayAct: () => env.ZEROS_REMOTE_LIVE_ADMISSION === "1",
+    mayAct: mayAct(env, deps.signal),
     ...(deps.signal ? { signal: deps.signal } : {}),
   });
   if (!outcome.ok) {
@@ -396,14 +440,52 @@ async function pair(opened: Opened, flags: Record<string, string>, deps: DriverD
 
 type Destination = { kind: "repository"; hostId: string; repositoryId: string } | { kind: "workspace"; hostId: string; workspaceId: string };
 
-function destinationOf(hostId: string, given: unknown): Destination | undefined {
+const Name = z.string().min(1).max(256);
+const DestinationInput = z.union([
+  z.object({ repository: Name }).strict(),
+  z.object({ workspace: Name }).strict(),
+  z.object({ kind: z.literal("repository"), hostId: Name, repositoryId: Name }).strict(),
+  z.object({ kind: z.literal("workspace"), hostId: Name, workspaceId: Name }).strict(),
+]);
+const RequestId = z.union([z.string().max(128), z.number().int().safe()]).optional();
+const OperationId = z.string().regex(UUID);
+/** Every command `connect` takes, exactly: an unknown key, a missing field or a wrong type is refused before anything is sent. */
+const ConnectCommandSchema = z.discriminatedUnion("op", [
+  z.object({ id: RequestId, op: z.literal("read"), operation: Name, destination: DestinationInput.optional(), params: z.unknown().optional() }).strict(),
+  z.object({ id: RequestId, op: z.literal("operate"), operation: Name, destination: DestinationInput, params: z.unknown().optional() }).strict(),
+  z.object({
+    id: RequestId, op: z.literal("answer"),
+    requestId: Name.optional(), decision: z.unknown().optional(), text: z.unknown().optional(), answer: z.unknown().optional(), response: z.unknown().optional(),
+  }).strict(),
+  z.object({ id: RequestId, op: z.literal("pending") }).strict(),
+  z.object({ id: RequestId, op: z.literal("status"), operationId: OperationId }).strict(),
+  z.object({ id: RequestId, op: z.literal("retry"), operationId: OperationId }).strict(),
+  z.object({ id: RequestId, op: z.literal("uncertain") }).strict(),
+  z.object({ id: RequestId, op: z.literal("dismiss"), operationId: OperationId }).strict(),
+  z.object({ id: RequestId, op: z.literal("disconnect") }).strict(),
+  z.object({ id: RequestId, op: z.literal("reconnect") }).strict(),
+  z.object({ id: RequestId, op: z.literal("quit") }).strict(),
+]);
+type ConnectCommand = z.infer<typeof ConnectCommandSchema>;
+
+class ForeignDestinationError extends Error {}
+
+/** The connected host's destination; one that names another host is refused, never rewritten to this one. */
+function destinationOf(hostId: string, given: z.infer<typeof DestinationInput> | undefined): Destination | undefined {
   if (given === undefined) return undefined;
-  const value = given as { repository?: unknown; workspace?: unknown; kind?: unknown; repositoryId?: unknown; workspaceId?: unknown };
-  const repositoryId = value.repository ?? (value.kind === "repository" ? value.repositoryId : undefined);
-  const workspaceId = value.workspace ?? (value.kind === "workspace" ? value.workspaceId : undefined);
-  if (typeof repositoryId === "string" && workspaceId === undefined) return { kind: "repository", hostId, repositoryId };
-  if (typeof workspaceId === "string" && repositoryId === undefined) return { kind: "workspace", hostId, workspaceId };
-  throw new UsageError("destination is {\"repository\": id} or {\"workspace\": id}.");
+  if ("kind" in given) {
+    if (given.hostId !== hostId) throw new ForeignDestinationError("That destination names another host.");
+    return given.kind === "repository"
+      ? { kind: "repository", hostId, repositoryId: given.repositoryId }
+      : { kind: "workspace", hostId, workspaceId: given.workspaceId };
+  }
+  return "repository" in given ? { kind: "repository", hostId, repositoryId: given.repository } : { kind: "workspace", hostId, workspaceId: given.workspace };
+}
+
+/** Parameters exactly as typed: a `null` stays `null` for the host to refuse; only a read with none given gets `{}`. */
+function paramsOf(raw: Record<string, unknown>, required: boolean): { ok: true; params: unknown } | { ok: false } {
+  if (Object.hasOwn(raw, "params")) return { ok: true, params: raw.params };
+  return required ? { ok: false } : { ok: true, params: {} };
 }
 
 /**
@@ -419,18 +501,20 @@ async function connect(opened: Opened, hostId: string, deps: DriverDeps, env: Re
   const { io } = deps;
   const { controller } = opened;
   if (!UUID.test(hostId)) throw new UsageError("connect needs a host id.");
-  const paired = controller.paired().find(host => host.hostId === hostId);
-  if (!paired) throw new RefusedError("not-paired", "No paired host has that id.");
+  if (!controller.paired().some(host => host.hostId === hostId)) throw new RefusedError("not-paired", "No paired host has that id.");
   /** Every prompt this connection was shown, so an answer can name one by its request id. */
   const prompts = new Map<string, RemoteHostPrompt>();
   const learn = (list: readonly RemoteHostPrompt[]) => {
     for (const prompt of list) prompts.set(prompt.requestId, prompt);
   };
   let session: RemoteHostSession | null = null;
-  const live = () => env.ZEROS_REMOTE_LIVE_ADMISSION === "1";
+  const live = mayAct(env, deps.signal);
 
   const attach = async (): Promise<boolean> => {
-    assertLive(env, opened.marker, paired.ssh.host);
+    // The destination is checked again where the SSH run opens (see open()); this is the early refusal.
+    const host = controller.paired().find(entry => entry.hostId === hostId);
+    if (!host) throw new RefusedError("not-paired", "No paired host has that id.");
+    assertLive(env, opened.marker, host.ssh.host, deps.signal);
     const outcome = await controller.connect(hostId, {
       onEvent: (event, cursor) => {
         if (event.kind === "permission" || event.kind === "question") prompts.set(event.requestId, event);
@@ -448,6 +532,10 @@ async function connect(opened: Opened, hostId: string, deps: DriverDeps, env: Re
       return false;
     }
     const current = outcome.session;
+    if (deps.signal?.aborted) {
+      current.close();
+      return false;
+    }
     session = current;
     io.out({ type: "connected", hostId, mode: current.mode, grant: current.grant });
     void current.ended.then(reading => {
@@ -463,86 +551,119 @@ async function connect(opened: Opened, hostId: string, deps: DriverDeps, env: Re
     current?.close();
     return current?.ended;
   };
-  deps.signal?.addEventListener("abort", () => void stop(), { once: true });
-
-  if (!(await attach())) return DRIVER_EXIT.failed;
-  for (;;) {
-    const raw = await io.line();
-    if (raw === null || deps.signal?.aborted) break;
-    if (raw.trim() === "") continue;
-    let request: Record<string, unknown>;
-    try {
-      request = JSON.parse(raw) as Record<string, unknown>;
-      if (typeof request !== "object" || request === null || Array.isArray(request)) throw new Error("not an object");
-    } catch {
-      io.out({ type: "response", ok: false, reason: "bad-command" });
-      continue;
+  // A stop ends the connection and any admission still under way: nothing more is opened, signed or sent.
+  let stopping: Promise<unknown> | undefined;
+  const onAbort = () => {
+    stopping = stop();
+    controller.shutdown();
+  };
+  deps.signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    if (!(await attach())) return deps.signal?.aborted ? stopped(io) : DRIVER_EXIT.failed;
+    for (;;) {
+      const raw = await io.line();
+      if (raw === null || deps.signal?.aborted) break;
+      if (raw.trim() === "") continue;
+      let json: unknown;
+      try {
+        json = JSON.parse(raw);
+      } catch {
+        io.out({ type: "response", id: null, ok: false, reason: "bad-command" });
+        continue;
+      }
+      const parsed = ConnectCommandSchema.safeParse(json);
+      const echoed = typeof json === "object" && json !== null && !Array.isArray(json) ? (json as { id?: unknown }).id : undefined;
+      const id = typeof echoed === "string" || typeof echoed === "number" ? echoed : null;
+      const reply = (value: Record<string, unknown>) => io.out({ type: "response", id, ...value });
+      if (!parsed.success) {
+        reply({ ok: false, reason: "bad-command" });
+        continue;
+      }
+      const request = parsed.data;
+      if (request.op === "quit") break;
+      try {
+        reply(await handle(request, json as Record<string, unknown>));
+      } catch (error) {
+        if (error instanceof ForeignDestinationError) reply({ ok: false, reason: "foreign-destination" });
+        else if (error instanceof RefusedError) reply({ ok: false, reason: error.reason });
+        else reply({ ok: false, reason: "failed", message: (error as Error).message });
+      }
     }
-    const id = request.id ?? null;
-    const reply = (value: Record<string, unknown>) => io.out({ type: "response", id, ...value });
-    const op = request.op;
-    try {
-      if (op === "quit") break;
-      if (op === "disconnect") {
+    // The connection's end is reported before the driver exits, however it was stopped.
+    await (stop() ?? stopping);
+    return deps.signal?.aborted ? stopped(io) : DRIVER_EXIT.ok;
+  } finally {
+    deps.signal?.removeEventListener("abort", onAbort);
+  }
+
+  async function handle(request: Exclude<ConnectCommand, { op: "quit" }>, raw: Record<string, unknown>): Promise<Record<string, unknown>> {
+    switch (request.op) {
+      case "disconnect": {
         const ended = stop();
-        reply({ ok: true, reading: ended ? await ended : null });
-        continue;
+        return { ok: true, reading: ended ? await ended : null };
       }
-      if (op === "reconnect") {
+      case "reconnect":
         await stop();
-        reply({ ok: await attach() });
-        continue;
+        return { ok: await attach() };
+      case "uncertain":
+        return { ok: true, sends: controller.uncertainSends(hostId), unreadable: controller.unreadableNotices() };
+      case "dismiss":
+        // This host's current pairing only: an operation id alone never reaches another host's notice.
+        if (!controller.uncertainSends(hostId).some(send => send.operationId === request.operationId)) return { ok: false, reason: "unknown-operation" };
+        return { ok: true, removed: controller.dismissUncertain(request.operationId) };
+      default:
+        break;
+    }
+    const current = session as RemoteHostSession | null;
+    if (!current || current.closed) return { ok: false, reason: "not-connected" };
+    switch (request.op) {
+      case "read": {
+        const params = paramsOf(raw, false);
+        if (!params.ok) return { ok: false, reason: "bad-command" };
+        return current.read(request.operation, destinationOf(hostId, request.destination), params.params as Record<string, unknown>);
       }
-      if (op === "uncertain") {
-        reply({ ok: true, sends: controller.uncertainSends(hostId), unreadable: controller.unreadableNotices() });
-        continue;
+      case "operate": {
+        const params = paramsOf(raw, true);
+        if (!params.ok) return { ok: false, reason: "bad-command" };
+        return current.operate(request.operation, destinationOf(hostId, request.destination)!, params.params);
       }
-      if (op === "dismiss") {
-        reply({ ok: true, removed: controller.dismissUncertain(String(request.operationId)) });
-        continue;
-      }
-      const current = session as RemoteHostSession | null;
-      if (!current || current.closed) {
-        reply({ ok: false, reason: "not-connected" });
-        continue;
-      }
-      if (op === "read") {
-        reply(await current.read(String(request.operation), destinationOf(hostId, request.destination), (request.params ?? {}) as Record<string, unknown>));
-      } else if (op === "operate") {
-        const destination = destinationOf(hostId, request.destination);
-        if (!destination) throw new UsageError("operate needs a destination.");
-        reply(await current.operate(String(request.operation), destination, request.params ?? {}));
-      } else if (op === "pending") {
+      case "pending": {
         const result = await current.pending();
         if (result.ok) learn((result.result as { requests: RemoteHostPrompt[] }).requests);
-        reply(result);
-      } else if (op === "status") {
-        reply(await current.statusOf(String(request.operationId)));
-      } else if (op === "retry") {
-        reply(await current.retry(String(request.operationId)));
-      } else if (op === "answer") {
-        reply(await answer(current, hostId, prompts, request));
-      } else {
-        reply({ ok: false, reason: "unknown-op" });
+        return result;
       }
-    } catch (error) {
-      reply({ ok: false, reason: error instanceof UsageError ? "bad-command" : "failed", message: (error as Error).message });
+      case "status":
+        return current.statusOf(request.operationId);
+      case "retry":
+        return current.retry(request.operationId);
+      case "answer":
+        return answer(current, hostId, prompts, request);
     }
   }
-  await stop();
-  return DRIVER_EXIT.ok;
 }
 
-async function answer(session: RemoteHostSession, hostId: string, prompts: Map<string, RemoteHostPrompt>, request: Record<string, unknown>) {
+function stopped(io: DriverIo): number {
+  io.out({ type: "stopped" });
+  return DRIVER_EXIT.failed;
+}
+
+async function answer(
+  session: RemoteHostSession, hostId: string, prompts: Map<string, RemoteHostPrompt>,
+  request: { requestId?: string; decision?: unknown; text?: unknown; answer?: unknown; response?: unknown },
+): Promise<Record<string, unknown>> {
   if (request.answer !== undefined) {
+    if (request.requestId !== undefined || request.decision !== undefined || request.text !== undefined) return { ok: false, reason: "bad-command" };
     const raw = RemoteAnswerSchema.safeParse(request.answer);
     const response = RemoteAnswerResponseSchema.safeParse(request.response);
     if (!raw.success || !response.success) return { ok: false, reason: "bad-command" };
+    if (raw.data.destination.hostId !== hostId) return { ok: false, reason: "foreign-destination" };
     return session.answer(raw.data, response.data);
   }
-  const prompt = prompts.get(String(request.requestId));
+  if (request.response !== undefined || request.requestId === undefined) return { ok: false, reason: "bad-command" };
+  const prompt = prompts.get(request.requestId);
   if (!prompt) return { ok: false, reason: "unknown-request" };
   // Each answer is explicit: a permission takes "allow" or "deny", a question its text; nothing defaults.
+  if (prompt.kind === "permission" ? request.text !== undefined : request.decision !== undefined) return { ok: false, reason: "bad-command" };
   const response = RemoteAnswerResponseSchema.safeParse(prompt.kind === "permission" ? { decision: request.decision } : { text: request.text });
   if (!response.success) return { ok: false, reason: "bad-command" };
   return session.answer({

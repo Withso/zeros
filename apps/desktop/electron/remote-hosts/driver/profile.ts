@@ -3,10 +3,13 @@
 // never inside or around a desktop profile, state or workspace folder. A
 // marker records the folder's own identity, so a copied or moved marker does
 // not make another folder a driver profile. One driver process owns a profile
-// at a time.
+// at a time, and owns it from the moment `init` makes the folder until
+// `cleanup` has removed it: the marker that makes a profile usable is written
+// last, after its sealing key exists, and a profile is only removed under its
+// lock, by an atomic rename checked against the marker's identity.
 
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmdirSync, rmSync, unlinkSync, writeSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { acquireExclusiveLock, LockBusyError, pidAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
@@ -16,7 +19,12 @@ import {
 import { syncDirectory } from "../controller-identity";
 
 export const DRIVER_MARKER = "driver-profile";
+/** Written before the sealing key is made and removed once the marker is: it names the Keychain item an interrupted `init` may have left. */
+export const DRIVER_PROVISIONING = "driver-provisioning";
 export const DRIVER_LOCK = "driver.lock";
+/** Everything a driver profile may hold at its top level; anything else and `cleanup` refuses to remove it. */
+const PROFILE_ENTRIES = new Set([DRIVER_MARKER, DRIVER_PROVISIONING, DRIVER_LOCK, "driver-seal.key", "remote-hosts"]);
+const LOCK_LEFTOVERS = /^(driver-[0-9a-f-]{36}\.tmp|recovery-[0-9a-f-]{1,64}\.lock)$/;
 const LOCK_KIND = "zeros-remote-driver";
 const MARKER_LIMIT = 4096;
 
@@ -47,6 +55,8 @@ export interface DriverProfileChecks {
   desktop?: DesktopRootsInput;
   home?: string;
   platform?: NodeJS.Platform;
+  /** Tests only: called at each ownership step, to change the folder in between. */
+  onStep?: (step: "made" | "locked" | "provisioning" | "removing") => void;
 }
 
 function refuse(message: string): never {
@@ -72,10 +82,10 @@ function assertIsolated(root: string, checks: DriverProfileChecks): void {
   }
 }
 
-function readMarker(root: string, uid: number | undefined): DriverMarker {
+function readMarker(root: string, uid: number | undefined, name = DRIVER_MARKER): DriverMarker {
   let fd: number;
   try {
-    fd = openSync(path.join(root, DRIVER_MARKER), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    fd = openSync(path.join(root, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     refuse(`${root} is not a driver profile: run init first.`);
   }
@@ -127,12 +137,37 @@ function canonicalRoot(given: string): string {
   return resolved;
 }
 
+function writePrivateFile(file: string, value: unknown): void {
+  const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    const bytes = Buffer.from(`${JSON.stringify(value)}\n`);
+    for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset, bytes.length - offset);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function sameMarker(a: DriverMarker, b: DriverMarker): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.sealer === b.sealer && a.keychainAccount === b.keychainAccount;
+}
+
+/** How `init` makes a profile's sealing key, and takes it back if `init` can't finish. */
+export interface DriverProvisioning {
+  provision(root: string, marker: DriverMarker): void;
+  /** Removes whatever `provision` may have made; throws if it can't be sure it did. */
+  unprovision(root: string, marker: DriverMarker): void;
+}
+
 /**
  * Makes a new driver profile: the folder must not exist yet (its parent
- * must), is created 0700, and gets a marker naming its identity. Nothing is
- * reused: an existing folder, even an empty one, is refused.
+ * must), is created 0700 and locked at once, and is usable only once its
+ * marker is written, after the sealing key exists. Nothing is reused: an
+ * existing folder, even an empty one, is refused. If the key can't be made,
+ * whatever was made is taken back; if that can't be confirmed either, the
+ * provisioning record stays so `cleanup` can finish it.
  */
-export function initDriverProfile(given: string, sealer: DriverSealer, checks: DriverProfileChecks = {}): { root: string; marker: DriverMarker } {
+export function initDriverProfile(given: string, sealer: DriverSealer, provisioning: DriverProvisioning, checks: DriverProfileChecks = {}): { root: string; marker: DriverMarker } {
   const root = canonicalRoot(given);
   assertIsolated(root, checks);
   const uid = checks.uid ?? process.getuid?.();
@@ -144,31 +179,109 @@ export function initDriverProfile(given: string, sealer: DriverSealer, checks: D
   }
   syncDirectory(path.dirname(root));
   const identity = assertProfileFolder(root, null, uid);
-  const marker: DriverMarker = {
-    kind: "zeros-remote-driver-profile", version: 1, ...identity, sealer,
-    ...(sealer === "keychain" ? { keychainAccount: randomUUID() } : {}),
-  };
-  const fd = openSync(path.join(root, DRIVER_MARKER), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  checks.onStep?.("made");
+  const release = lockDriverProfile(root);
   try {
-    const bytes = Buffer.from(`${JSON.stringify(marker)}\n`);
-    for (let offset = 0; offset < bytes.length;) offset += writeSync(fd, bytes, offset, bytes.length - offset);
-    fsyncSync(fd);
+    checks.onStep?.("locked");
+    const marker: DriverMarker = {
+      kind: "zeros-remote-driver-profile", version: 1, ...identity, sealer,
+      ...(sealer === "keychain" ? { keychainAccount: randomUUID() } : {}),
+    };
+    // The folder this process made is still the one at this path, and holds only its lock.
+    assertProfileFolder(root, marker, uid);
+    assertOnlyOwnEntries(root, new Set([DRIVER_LOCK]));
+    writePrivateFile(path.join(root, DRIVER_PROVISIONING), marker);
+    syncDirectory(root);
+    checks.onStep?.("provisioning");
+    try {
+      provisioning.provision(root, marker);
+    } catch (error) {
+      if (undoProvisioning(root, marker, provisioning, uid)) {
+        release();
+        // Empty but for nothing: removed without recursion, so anything that appeared meanwhile keeps it in place.
+        try {
+          rmdirSync(root);
+          syncDirectory(path.dirname(root));
+        } catch {
+          // Left for `cleanup`.
+        }
+      }
+      throw error;
+    }
+    assertProfileFolder(root, marker, uid);
+    writePrivateFile(path.join(root, DRIVER_MARKER), marker);
+    unlinkSync(path.join(root, DRIVER_PROVISIONING));
+    syncDirectory(root);
+    return { root, marker };
   } finally {
-    closeSync(fd);
+    release();
   }
-  syncDirectory(root);
-  return { root, marker };
 }
 
-/** Checks an existing driver profile: isolation, the folder, and its marker. */
-export function readDriverProfile(given: string, checks: DriverProfileChecks = {}): { root: string; marker: DriverMarker } {
+/** Takes back a failed `init`: only once the key is surely gone, and only the files `init` itself wrote. False leaves the record for `cleanup`. */
+function undoProvisioning(root: string, marker: DriverMarker, provisioning: DriverProvisioning, uid: number | undefined): boolean {
+  try {
+    provisioning.unprovision(root, marker);
+    assertProfileFolder(root, marker, uid);
+    unlinkSync(path.join(root, DRIVER_PROVISIONING));
+    syncDirectory(root);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Checks an existing driver profile: isolation, the folder, and its marker (or, for `cleanup` only, an unfinished `init`'s record). */
+export function readDriverProfile(given: string, checks: DriverProfileChecks = {}, options: { unfinished?: boolean } = {}): { root: string; marker: DriverMarker; ready: boolean } {
   const root = canonicalRoot(given);
   assertIsolated(root, checks);
   const uid = checks.uid ?? process.getuid?.();
   assertProfileFolder(root, null, uid);
-  const marker = readMarker(root, uid);
+  let ready = true;
+  let marker: DriverMarker;
+  try {
+    marker = readMarker(root, uid);
+  } catch (error) {
+    if (!options.unfinished) throw error;
+    marker = readMarker(root, uid, DRIVER_PROVISIONING);
+    ready = false;
+  }
   assertProfileFolder(root, marker, uid);
-  return { root, marker };
+  return { root, marker, ready };
+}
+
+export interface OwnedDriverProfile {
+  root: string;
+  marker: DriverMarker;
+  ready: boolean;
+  release(): void;
+}
+
+/**
+ * Checks a profile and takes its lock, then checks it again: a folder
+ * replaced or a marker changed between the first check and the lock is
+ * refused, so what this process owns is the profile it checked.
+ */
+export function ownDriverProfile(given: string, checks: DriverProfileChecks = {}, options: { unfinished?: boolean } = {}): OwnedDriverProfile {
+  const first = readDriverProfile(given, checks, options);
+  const release = lockDriverProfile(first.root);
+  try {
+    checks.onStep?.("locked");
+    const again = readDriverProfile(given, checks, options);
+    if (again.ready !== first.ready || !sameMarker(again.marker, first.marker))
+      refuse(`The driver profile ${first.root} changed while it was being opened.`);
+    return { ...first, release };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+function assertOnlyOwnEntries(root: string, allowed: ReadonlySet<string> = PROFILE_ENTRIES): void {
+  for (const entry of readdirSync(root)) {
+    if (!allowed.has(entry) && !LOCK_LEFTOVERS.test(entry))
+      refuse(`${root} holds ${JSON.stringify(entry)}, which no driver writes; it is left as it is.`);
+  }
 }
 
 /** One driver process per profile. A recycled PID reads as live: a stale lock can refuse, never admit a second owner. */
@@ -190,8 +303,22 @@ export function lockDriverProfile(root: string): () => void {
   }
 }
 
-/** `cleanup` only: removes a checked driver profile folder. */
-export function removeDriverProfile(root: string): void {
-  rmSync(root, { recursive: true, force: true });
-  syncDirectory(path.dirname(root));
+/**
+ * `cleanup` only, with the profile owned: moves the folder aside in one
+ * rename, checks that what moved is the folder the marker names, and only
+ * then removes it. A folder that holds anything a driver never writes, or
+ * that turns out to be another folder, is left in place.
+ */
+export function removeDriverProfile(owned: OwnedDriverProfile, checks: DriverProfileChecks = {}): void {
+  const { root, marker } = owned;
+  assertOnlyOwnEntries(root);
+  checks.onStep?.("removing");
+  const parent = path.dirname(root);
+  const aside = path.join(parent, `.${path.basename(root)}.removing-${randomUUID()}`);
+  renameSync(root, aside);
+  const moved = lstatSync(aside, { bigint: true });
+  if (!moved.isDirectory() || moved.dev.toString() !== marker.dev || moved.ino.toString() !== marker.ino)
+    refuse(`The folder at ${root} was not the driver profile it was checked as; it was moved to ${aside} and not removed.`);
+  rmSync(aside, { recursive: true, force: true });
+  syncDirectory(parent);
 }

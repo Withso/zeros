@@ -9,8 +9,9 @@
 // only source builds serve one and only for this disposable proof. `enroll`
 // prints the line and writes nothing: the owner adds it to authorized_keys.
 // Not part of the shipped `zeros` launcher, and no build bundles it.
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from "node:fs";
+import { lstatSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import { readSshIdentity } from "../../../electron/remote-hosts/ssh-enrollment";
 import { isHostFixtureProfile, markHostFixtureProfile } from "./device-key-store";
 import { ensureHostIdentity } from "./host-db";
 import { hostProfileLayout } from "./profile";
@@ -18,7 +19,6 @@ import { openHostProfile } from "./start";
 
 const CHECKOUT = path.resolve(__dirname, "../../../../..");
 const ATTACH_ENTRY = path.join(CHECKOUT, "apps/desktop/src/engine/host/attach-entry.ts");
-const KEY_LINE = /^(ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521) ([A-Za-z0-9+/]+={0,3})(?: [^\n]*)?$/;
 
 export interface HostFixtureIo {
   out(value: Record<string, unknown>): void;
@@ -37,35 +37,25 @@ function flag(args: readonly string[], name: string): string | undefined {
   return at === -1 ? undefined : args[at + 1];
 }
 
-function readPublicKey(file: string): { algorithm: string; key: string } | null {
-  if (!path.isAbsolute(file) || !file.endsWith(".pub")) return null;
-  let fd: number;
-  try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch {
-    return null;
-  }
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > 16 * 1024) return null;
-    const bytes = Buffer.alloc(stat.size);
-    for (let offset = 0; offset < bytes.length;) {
-      const read = readSync(fd, bytes, offset, bytes.length - offset, offset);
-      if (read === 0) break;
-      offset += read;
-    }
-    const lines = bytes.toString("utf8").split("\n").map(line => line.trim()).filter(line => line !== "" && !line.startsWith("#"));
-    const match = lines.length === 1 ? KEY_LINE.exec(lines[0]!) : null;
-    return match ? { algorithm: match[1]!, key: match[2]! } : null;
-  } finally {
-    closeSync(fd);
-  }
-}
-
-/** The forced command for one controller key: this checkout's attach helper, this profile, whatever the controller asks to run. */
-export function restrictedKeyLine(profile: string, publicKey: { algorithm: string; key: string }, node = process.execPath): string {
-  const forced = `cd ${quote(CHECKOUT)} && exec ${quote(node)} --import tsx ${quote(ATTACH_ENTRY)} --profile ${quote(profile)}`;
-  return `restrict,command=${JSON.stringify(forced)} ${publicKey.algorithm} ${publicKey.key} zeros-remote-driver`;
+/**
+ * The forced command for one controller key: this checkout's attach helper,
+ * this profile, whatever the controller asks to run. OpenSSH reads the
+ * option's double-quoted value taking a backslash as an escape only before a
+ * double quote, so the value must hold no double quote (nor a control
+ * character); each path inside is one POSIX single-quoted word, whose own
+ * backslashes OpenSSH passes on unchanged.
+ */
+export function restrictedKeyLine(
+  profile: string, publicKey: { algorithm: string; key: string },
+  where: { node?: string; checkout?: string } = {},
+): string {
+  const node = where.node ?? process.execPath;
+  const checkout = where.checkout ?? CHECKOUT;
+  const attach = path.join(checkout, path.relative(CHECKOUT, ATTACH_ENTRY));
+  for (const value of [profile, node, checkout])
+    if ([...value].some(char => char === '"' || char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)) throw new Error(`${value} can't be written into an authorized_keys command (a double quote or a control character).`);
+  const forced = `cd ${quote(checkout)} && exec ${quote(node)} --import tsx ${quote(attach)} --profile ${quote(profile)}`;
+  return `restrict,command="${forced}" ${publicKey.algorithm} ${publicKey.key} zeros-remote-driver`;
 }
 
 export function runHostFixture(argv: readonly string[], io: HostFixtureIo, env: Record<string, string | undefined> = process.env): number {
@@ -82,12 +72,23 @@ export function runHostFixture(argv: readonly string[], io: HostFixtureIo, env: 
   const root = path.resolve(given);
   try {
     if (command === "init") {
-      if (existsSync(root)) {
-        io.err(`${root} already exists: a fixture host profile is only made in a new folder.`);
+      // Made here, exclusively: a folder (or a host profile) that exists or appears first is never taken over.
+      try {
+        mkdirSync(root, { mode: 0o700 });
+      } catch (error) {
+        io.err((error as NodeJS.ErrnoException).code === "EEXIST"
+          ? `${root} already exists: a fixture host profile is only made in a new folder.`
+          : `${root} could not be made.`);
         return 3;
       }
+      const made = lstatSync(root, { bigint: true });
       const opened = openHostProfile({ root });
       try {
+        const now = lstatSync(opened.layout.root, { bigint: true });
+        if (now.dev !== made.dev || now.ino !== made.ino || isHostFixtureProfile(opened.layout.stateRoot)) {
+          io.err(`${root} changed while it was being made; it is left as it is.`);
+          return 3;
+        }
         const identity = ensureHostIdentity(opened.hostDb);
         markHostFixtureProfile(opened.layout.stateRoot);
         io.out({ type: "host-fixture", profile: opened.layout.root, hostId: identity.hostId });
@@ -101,12 +102,13 @@ export function runHostFixture(argv: readonly string[], io: HostFixtureIo, env: 
       return 3;
     }
     const keyFile = flag(args, "key");
-    const publicKey = keyFile ? readPublicKey(keyFile) : null;
-    if (!publicKey) {
+    // The same check the driver's pair makes: one decoded SSH public key record of an accepted type.
+    const publicKey = keyFile ? readSshIdentity(keyFile) : null;
+    if (!publicKey?.ok) {
       io.err("--key must be the controller's dedicated .pub file.");
       return 2;
     }
-    io.out({ type: "authorized-key", line: restrictedKeyLine(root, publicKey) });
+    io.out({ type: "authorized-key", line: restrictedKeyLine(root, publicKey.identity) });
     return 0;
   } catch (error) {
     io.err((error as Error).message);

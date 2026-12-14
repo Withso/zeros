@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { cleanUpHostProcesses, provisioned, tempDir } from "../../../src/engine/host/__tests__/host-process-fixtures";
 import { Client } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { remoteHostStateOf } from "../connection-state";
 import { openSshCarrier, recordSshHostPin, sshCarrierArgs, sshConfigPath, type SshCarrierTarget } from "../ssh-carrier";
-import { loopbackSshdAvailability, startLoopbackSshd, tcpListeners, type LoopbackSshd } from "./loopback-sshd";
+import { holdLoopbackSshd, loopbackSshdAvailability, startLoopbackSshd, tcpListeners, type LoopbackSshd } from "./loopback-sshd";
 import { RemoteChallengeSchema } from "@zeros/protocol/remote-pairing";
 import { admitThrough, introduce, reviewOnHost, runCarrierJourney, startServedHost, waitConfirmed, type OpenCarrier } from "./journey";
 import type { RemoteHostSession } from "../controller";
@@ -35,6 +35,13 @@ afterEach(async () => {
   await cleanUpHostProcesses();
   if (saved === undefined) delete process.env[FLAG];
   else process.env[FLAG] = saved;
+});
+let held: (() => void) | null = null;
+beforeAll(async () => {
+  if (availability.available) held = await holdLoopbackSshd();
+}, 16 * 60_000);
+afterAll(() => {
+  held?.();
 });
 afterAll(() => {
   if (REQUIRED && ran !== REAL_SCENARIOS) throw new Error(`only ${ran} of ${REAL_SCENARIOS} real OpenSSH scenarios ran`);
@@ -201,7 +208,7 @@ describe.skipIf(!availability.available)("the SSH carrier through a real loopbac
     const served = await startServedHost(s.host.profile);
     cleanups.push(served.end);
     const added = tcpListeners().filter(listener => !before.includes(listener));
-    // The designated lane runs this file alone, so any other new listener came from the fixture.
+    // No other loopback sshd suite runs meanwhile (holdLoopbackSshd), so in the designated lane any other new listener came from the fixture.
     if (REQUIRED) expect(added).toEqual([`127.0.0.1:${s.sshd.port}`]);
     else expect(added).toContain(`127.0.0.1:${s.sshd.port}`);
 

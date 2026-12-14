@@ -82,11 +82,10 @@ same_or_fail "the active system SSH units after installing openssh-server" "$uni
 /usr/bin/ssh -V
 # The cleanup checks run even when the suite fails; the suite's status wins.
 suite=0
+# One run: the two suites take turns on the loopback sshd (holdLoopbackSshd), so the carrier suite's listener inventory stays exact.
 ZEROS_REQUIRE_LOOPBACK_SSHD=1 pnpm exec vitest run --config vitest.config.ts \
-  apps/desktop/electron/remote-hosts/__tests__/ssh-carrier-loopback.test.ts || suite=$?
-# Its own run: the carrier suite's listener inventory assumes no other sshd starts beside it.
-ZEROS_REQUIRE_LOOPBACK_SSHD=1 pnpm exec vitest run --config vitest.config.ts \
-  apps/desktop/electron/remote-hosts/__tests__/driver-loopback.test.ts || { code=$?; [ "$suite" -ne 0 ] || suite=$code; }
+  apps/desktop/electron/remote-hosts/__tests__/ssh-carrier-loopback.test.ts \
+  apps/desktop/electron/remote-hosts/__tests__/driver-loopback.test.ts || suite=$?
 
 cleanup=0
 (same_or_fail "the listening TCP sockets after the suite" "$listeners_before" "$(listeners)") || cleanup=1

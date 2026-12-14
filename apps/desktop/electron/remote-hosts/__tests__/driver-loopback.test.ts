@@ -2,15 +2,20 @@
 // (Linux fixture evidence, not native macOS proof): the system's ssh-keyscan
 // finds the host key, real OpenSSH carries the pairing and the long-lived
 // connection, and the forced command serves the host's attach helper. The
+// authorized_keys line is the one the host fixture helper's `enroll` prints,
+// with the checkout, node and host profile all at paths holding spaces and
+// apostrophes, so sshd itself proves the line's quoting. The
 // designated CI lane (scripts/ci/remote-ssh-loopback.sh) sets
 // ZEROS_REQUIRE_LOOPBACK_SSHD=1, so a run that can't reach real OpenSSH fails
 // there instead of skipping.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { restrictedKeyLine } from "../../../src/engine/host/fixture-entry";
 import { cleanUpHostProcesses, provisioned, tempDir } from "../../../src/engine/host/__tests__/host-process-fixtures";
-import { loopbackSshdAvailability, startLoopbackSshd } from "./loopback-sshd";
+import { REPO_ROOT } from "./fake-ssh";
+import { holdLoopbackSshd, loopbackSshdAvailability, startLoopbackSshd } from "./loopback-sshd";
 import { startServedHost } from "./journey";
 import { runDriverJourney } from "./driver-journey";
 
@@ -26,6 +31,13 @@ afterEach(async () => {
   if (saved === undefined) delete process.env[FLAG];
   else process.env[FLAG] = saved;
 });
+let held: (() => void) | null = null;
+beforeAll(async () => {
+  if (availability.available) held = await holdLoopbackSshd();
+}, 16 * 60_000);
+afterAll(() => {
+  held?.();
+});
 afterAll(() => {
   if (REQUIRED && ran !== 1) throw new Error("the driver's real OpenSSH journey did not run");
 });
@@ -40,8 +52,20 @@ describe("loopback sshd for the driver", () => {
 describe.skipIf(!availability.available)("the controller test driver through a real loopback sshd (Linux fixture)", () => {
   it("scans, pairs, works in one long connection, reconnects, resyncs in a new process, forgets and cleans up", async () => {
     process.env[FLAG] = "1";
-    const host = provisioned();
-    const sshd = await startLoopbackSshd(tempDir("zdl-"), host.profile);
+    const host = provisioned({ profileName: "the host's profile" });
+    const odd = path.join(tempDir("zdl-"), "it's a dir");
+    fs.mkdirSync(odd);
+    const checkout = path.join(odd, "the checkout's link");
+    fs.symlinkSync(REPO_ROOT, checkout);
+    const sshd = await startLoopbackSshd(tempDir("zdl-"), host.profile, {
+      // The fixture tracks its sessions by a marker in their environment: node is reached through a wrapper that adds it.
+      keyLine: ({ marker, publicKey }) => {
+        const node = path.join(odd, "node 'wrapped'");
+        const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+        fs.writeFileSync(node, `#!/bin/sh\nexec /usr/bin/env ${marker} ${quote(process.execPath)} "$@"\n`, { mode: 0o700, flag: "wx" });
+        return restrictedKeyLine(host.profile, publicKey, { node, checkout });
+      },
+    });
     cleanups.push(sshd.stop);
     const served = await startServedHost(host.profile);
     cleanups.push(served.end);

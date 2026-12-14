@@ -5,12 +5,12 @@
 // (a CI file-key profile only to loopback), and its sealing key is never
 // replaced, never passed in an argument, and never used on the wrong platform.
 
-import { copyFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync } from "node:fs";
+import { copyFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { DRIVER_EXIT, parseDriverArgs, runRemoteDriver, type DriverDeps } from "../driver/driver";
-import { DRIVER_MARKER, lockDriverProfile, readDriverProfile } from "../driver/profile";
+import { DRIVER_MARKER, DRIVER_PROVISIONING, lockDriverProfile, ownDriverProfile, readDriverProfile, type DriverProfileChecks } from "../driver/profile";
 import { aesSealing, createKeychainKey, DRIVER_KEYCHAIN_SERVICE, keychainSealing, type SecurityRunner } from "../driver/sealing";
 import { testHostKey } from "./ssh-keys";
 
@@ -47,7 +47,7 @@ async function initialized(sealer: "file" = "file") {
 }
 
 /** A fake `security` that keeps items in memory and records every argument it was given. */
-function fakeSecurity() {
+function fakeSecurity(fail: { readBack?: boolean; remove?: boolean } = {}) {
   const items = new Map<string, string>();
   const calls: Array<{ args: readonly string[]; input: string }> = [];
   const run: SecurityRunner = (args, input) => {
@@ -58,8 +58,14 @@ function fakeSecurity() {
       return { status: 0, stdout: "" };
     }
     const account = args[args.indexOf("-a") + 1]!;
-    if (args[0] === "find-generic-password") return items.has(account) ? { status: 0, stdout: `${items.get(account)}\n` } : { status: 44, stdout: "" };
-    if (args[0] === "delete-generic-password") return items.delete(account) ? { status: 0, stdout: "" } : { status: 44, stdout: "" };
+    if (args[0] === "find-generic-password") {
+      if (!items.has(account)) return { status: 44, stdout: "" };
+      return fail.readBack ? { status: 1, stdout: "" } : { status: 0, stdout: `${items.get(account)}\n` };
+    }
+    if (args[0] === "delete-generic-password") {
+      if (fail.remove) return { status: 1, stdout: "" };
+      return items.delete(account) ? { status: 0, stdout: "" } : { status: 44, stdout: "" };
+    }
     return { status: 1, stdout: "" };
   };
   return { run, items, calls };
@@ -158,6 +164,118 @@ describe("a driver profile", () => {
   });
 });
 
+describe("owning a driver profile from init to cleanup (review 27)", () => {
+  const checks = (onStep?: DriverProfileChecks["onStep"]) => ({ env: DRIVER, desktop, ...(onStep ? { onStep } : {}) });
+
+  it("init holds the new folder until its marker is written last: a cleanup, a reader or a second init meanwhile is refused", async () => {
+    const root = path.join(tempDir("zrd-"), "p");
+    const seen: string[] = [];
+    const { deps: d } = deps(DRIVER, {
+      checks: checks(step => {
+        if (step !== "provisioning") return;
+        seen.push(...readdirSync(root).sort());
+        expect(() => readDriverProfile(root, { env: DRIVER, desktop })).toThrow(/not a driver profile/);
+        expect(() => ownDriverProfile(root, { env: DRIVER, desktop }, { unfinished: true })).toThrow(expect.objectContaining({ code: "profile-busy" }));
+      }),
+    });
+    expect(await runRemoteDriver(["init", "--profile", root, "--sealer", "file"], d)).toBe(DRIVER_EXIT.ok);
+    expect(seen).toEqual([DRIVER_PROVISIONING, "driver.lock"]);
+    expect(readdirSync(root).sort()).toEqual(["driver-profile", "driver-seal.key"]);
+    const second = deps(DRIVER);
+    expect(await runRemoteDriver(["init", "--profile", root, "--sealer", "file"], second.deps)).toBe(DRIVER_EXIT.refused);
+  });
+
+  it("cleanup refuses a folder replaced between its check and its lock, and removes nothing", async () => {
+    const root = await initialized();
+    const moved = `${root} (moved)`;
+    const { deps: d, captured } = deps(DRIVER, {
+      checks: checks(step => {
+        if (step !== "locked") return;
+        renameSync(root, moved);
+        mkdirSync(root, { mode: 0o700 });
+        copyFileSync(path.join(moved, DRIVER_MARKER), path.join(root, DRIVER_MARKER));
+      }),
+    });
+    expect(await runRemoteDriver(["cleanup", "--profile", root], d)).toBe(DRIVER_EXIT.refused);
+    expect(captured.out).toEqual([{ type: "refused", reason: "profile-refused" }]);
+    expect(readdirSync(root)).toEqual([DRIVER_MARKER]);
+    // Untouched but for the lock this process took in it before the move, which it can no longer name to release.
+    expect(readdirSync(moved).sort()).toEqual(["driver-profile", "driver-seal.key", "driver.lock"]);
+  });
+
+  it("cleanup removes the folder only if what it moved aside is the folder its marker names", async () => {
+    const root = await initialized();
+    const parent = path.dirname(root);
+    const moved = `${root} (moved)`;
+    const { deps: d } = deps(DRIVER, {
+      checks: checks(step => {
+        if (step !== "removing") return;
+        renameSync(root, moved);
+        mkdirSync(root, { mode: 0o700 });
+        writeFileSync(path.join(root, "someone else's"), "kept");
+      }),
+    });
+    expect(await runRemoteDriver(["cleanup", "--profile", root], d)).toBe(DRIVER_EXIT.refused);
+    const aside = readdirSync(parent).find(name => name.includes(".removing-"))!;
+    expect(readdirSync(path.join(parent, aside))).toEqual(["someone else's"]);
+    // Untouched but for the lock this process took in it before the move, which it can no longer name to release.
+    expect(readdirSync(moved).sort()).toEqual(["driver-profile", "driver-seal.key", "driver.lock"]);
+  });
+
+  it("cleanup leaves a folder holding anything no driver writes", async () => {
+    const root = await initialized();
+    writeFileSync(path.join(root, "notes.txt"), "mine");
+    const { deps: d, captured } = deps(DRIVER);
+    expect(await runRemoteDriver(["cleanup", "--profile", root], d)).toBe(DRIVER_EXIT.refused);
+    expect(captured.out).toEqual([{ type: "refused", reason: "profile-refused" }]);
+    expect(readdirSync(root).sort()).toEqual(["driver-profile", "driver-seal.key", "notes.txt"]);
+  });
+
+  it("takes back a Keychain item it stored but could not read back, and leaves no folder", async () => {
+    const security = fakeSecurity({ readBack: true });
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    const made = io();
+    const mac = { env: DRIVER, platform: "darwin" as const, security: security.run, checks: { env: DRIVER, desktop, platform: "darwin" as const } };
+    expect(await runRemoteDriver(["init", "--profile", root], { io: made.io, ...mac })).toBe(DRIVER_EXIT.failed);
+    expect(security.items.size).toBe(0);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it("keeps an interrupted init's record when its Keychain item can't be removed, so cleanup can finish it", async () => {
+    const stuck = fakeSecurity({ readBack: true, remove: true });
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    const mac = (security: SecurityRunner) => ({ env: DRIVER, platform: "darwin" as const, security, checks: { env: DRIVER, desktop, platform: "darwin" as const } });
+    expect(await runRemoteDriver(["init", "--profile", root], { io: io().io, ...mac(stuck.run) })).toBe(DRIVER_EXIT.failed);
+    expect(stuck.items.size).toBe(1);
+    expect(readdirSync(root)).toEqual([DRIVER_PROVISIONING]);
+    // Not usable: only cleanup reads an unfinished profile.
+    const listed = io();
+    expect(await runRemoteDriver(["hosts", "--profile", root], { io: listed.io, ...mac(stuck.run) })).toBe(DRIVER_EXIT.refused);
+    // A cleanup that can reach the Keychain removes the item the record names, then the folder.
+    const working = fakeSecurity();
+    for (const [account, secret] of stuck.items) working.items.set(account, secret);
+    expect(await runRemoteDriver(["cleanup", "--profile", root], { io: io().io, ...mac(working.run) })).toBe(DRIVER_EXIT.ok);
+    expect(working.items.size).toBe(0);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it("opens a profile only on its own platform, for every command", async () => {
+    const security = fakeSecurity();
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    const on = (platform: NodeJS.Platform) => ({ env: LIVE, platform, security: security.run, checks: { env: LIVE, desktop, platform: "darwin" as const } });
+    expect(await runRemoteDriver(["init", "--profile", root], { io: io().io, ...on("darwin") })).toBe(DRIVER_EXIT.ok);
+    let scanned = 0;
+    for (const argv of [["hosts"], ["scan", "--host", "127.0.0.1"], ["cleanup"]]) {
+      const captured = io();
+      const code = await runRemoteDriver([...argv, "--profile", root], { io: captured.io, ...on("linux"), scan: async () => ((scanned += 1), { ok: true as const, keys: [] }) });
+      expect(code, argv[0]).toBe(DRIVER_EXIT.refused);
+      expect(captured.out, argv[0]).toEqual([{ type: "refused", reason: "sealer-unavailable" }]);
+    }
+    expect(scanned).toBe(0);
+    expect(existsSync(root)).toBe(true);
+  });
+});
+
 describe("network steps", () => {
   it("need ZEROS_REMOTE_LIVE_ADMISSION=1 for scan, pair and connect, and reach nothing without it", async () => {
     const root = await initialized();
@@ -191,12 +309,30 @@ describe("network steps", () => {
     expect(scanned).toBe(1);
   });
 
-  it("reach only a loopback host from a profile sealed with the CI file key", async () => {
+  it("reach only a numeric loopback address from a profile sealed with the CI file key", async () => {
     const root = await initialized();
     let scanned = 0;
-    const { deps: d, captured } = deps(LIVE, { scan: async () => ((scanned += 1), { ok: true as const, keys: [] }) });
-    expect(await runRemoteDriver(["scan", "--profile", root, "--host", "studio.local"], d)).toBe(DRIVER_EXIT.refused);
-    expect(captured.out).toEqual([{ type: "refused", reason: "loopback-only" }]);
+    for (const host of ["studio.local", "localhost"]) {
+      const { deps: d, captured } = deps(LIVE, { scan: async () => ((scanned += 1), { ok: true as const, keys: [] }) });
+      expect(await runRemoteDriver(["scan", "--profile", root, "--host", host], d), host).toBe(DRIVER_EXIT.refused);
+      expect(captured.out, host).toEqual([{ type: "refused", reason: "loopback-only" }]);
+    }
+    expect(scanned).toBe(0);
+  });
+
+  it("scan, too, owns the profile and needs its sealing key", async () => {
+    const root = await initialized();
+    let scanned = 0;
+    const scan = async () => ((scanned += 1), { ok: true as const, keys: [] });
+    releases.push(lockDriverProfile(root));
+    const busy = deps(LIVE, { scan });
+    expect(await runRemoteDriver(["scan", "--profile", root, "--host", "127.0.0.1"], busy.deps)).toBe(DRIVER_EXIT.failed);
+    expect(busy.captured.out).toEqual([{ type: "failed", reason: "profile-busy" }]);
+    releases.pop()!();
+    rmSync(path.join(root, "driver-seal.key"));
+    const keyless = deps(LIVE, { scan });
+    expect(await runRemoteDriver(["scan", "--profile", root, "--host", "127.0.0.1"], keyless.deps)).toBe(DRIVER_EXIT.failed);
+    expect(keyless.captured.out).toEqual([{ type: "failed", reason: "seal-key-missing" }]);
     expect(scanned).toBe(0);
   });
 });
