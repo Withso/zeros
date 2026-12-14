@@ -43,13 +43,13 @@ import { withoutRejectedGithubApp } from "./github-app-rejection";
 import {
   EngineAppliedSync,
   ProviderCredentialSync,
+  acceptEngineAuthority,
 } from "./provider-credential-sync";
 import { agentControlAvailability } from "./agent-control/rollout";
 import { readProviderCredentialsForEngine } from "./provider-credentials";
 import {
   MCP_VAULT_ACCOUNT,
   parseVaultBlob,
-  parseEngineLocalAuthorityControl,
   vaultSeedFromStore,
   vaultSeedLine,
 } from "../src/engine/agents/gateway/vault-persist";
@@ -1411,7 +1411,9 @@ async function doSpawnEngine(
     (child.stdio[3] as unknown as NodeJS.ReadableStream | null) ?? null,
     (line) => {
       if (state.child !== child) return;
-      const authority = parseEngineLocalAuthorityControl(line);
+      // The engine publishes its authority just before it reads host lines: what main already wrote it now has a
+      // deadline to confirm.
+      const authority = acceptEngineAuthority(line, child, [providerCredentialSync, agentControlAvailabilitySync]);
       if (authority) {
         // Bind the secret to the exact child generation whose pipe delivered
         // it. A stale child racing after replacement cannot overwrite state.
@@ -1548,6 +1550,8 @@ async function doSpawnEngine(
 
   child.once("exit", (code, signal) => {
     mcpControl.dispose();
+    providerCredentialSync.closed(child);
+    agentControlAvailabilitySync.closed(child);
     // Only clear the child reference if this is still the active one
     // (a newer spawn may have already replaced it). CRITICAL: do NOT
     // clear `state.port` OR `state.instance` here — the watchdog needs the

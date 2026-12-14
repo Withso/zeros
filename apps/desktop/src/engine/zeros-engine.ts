@@ -2669,7 +2669,9 @@ export class ZerosEngine {
 
     // Electron couriers the selected credential over private stdin. The engine
     // never auto-adopts gh on its own: that implicit writer made an explicit
-    // disconnect re-connect on the next refresh/restart.
+    // disconnect re-connect on the next refresh/restart. Main starts its
+    // confirmation deadlines on the launch authority published above, so no
+    // await may come between that and this.
     this.setupHostControlChannel();
     this.setupParentDeathWatchdog();
     bootPhases.mark("settings");
