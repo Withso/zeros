@@ -114,6 +114,13 @@ export class RemotePairingClient {
   private closed = false;
   /** Moved on whenever main reports the feature off or the client closes: replies to older calls are dropped. */
   private epoch = 0;
+  /** Moved on by every change this document saw to one pairing: a step from main, a start or a dismissal. */
+  private revision = 0;
+  /** The revision of each pairing's latest change, so a refresh read before it can't undo it. */
+  private touched = new Map<string, number>();
+  /** Refreshes in the order they were sent, and the newest one applied: an older reply never replaces a newer one. */
+  private refreshes = 0;
+  private appliedRefresh = 0;
 
   constructor(private readonly deps: { commands: RemotePairingCommands; active: () => boolean }) {}
 
@@ -130,8 +137,14 @@ export class RemotePairingClient {
     if (kind !== "pairing" || !this.enabled) return;
     const parsed = PairingMessageSchema.safeParse(message);
     if (!parsed.success) return;
+    this.touch(parsed.data.pairingId);
     this.pairings.set(parsed.data.pairingId, parsed.data.progress);
     this.changed();
+  }
+
+  private touch(pairingId: string): void {
+    this.revision += 1;
+    this.touched.set(pairingId, this.revision);
   }
 
   /** Main confirmed the feature on for this document. */
@@ -147,6 +160,7 @@ export class RemotePairingClient {
 
   private reset(): void {
     this.epoch += 1;
+    this.touched = new Map();
     if (this.pairings.size === 0 && this.pending.length === 0) return;
     this.pairings = new Map();
     this.pending = [];
@@ -204,6 +218,7 @@ export class RemotePairingClient {
     const pairingId = uuid.safeParse(result.pairingId);
     if (!pairingId.success) throw new RemotePairingError("invalid-response");
     if (!this.pairings.has(pairingId.data)) {
+      this.touch(pairingId.data);
       this.pairings.set(pairingId.data, { step: "connecting" });
       this.changed();
     }
@@ -218,12 +233,33 @@ export class RemotePairingClient {
     await this.call(() => this.deps.commands.cancel(pairingId));
   }
 
-  /** Reads main's pairings for this document again, and the pending ones. */
+  /**
+   * Reads main's pairings for this document again, and the pending ones. A
+   * reply older than one already applied is dropped, and a pairing that
+   * changed after this read was sent keeps that change: main's events are
+   * newer than a list read before them.
+   */
   async refresh(): Promise<void> {
+    const sent = this.revision;
+    const order = ++this.refreshes;
     const result = await this.call(() => this.deps.commands.pairings());
     const parsed = PairingStateSchema.safeParse(result.result);
     if (!parsed.success) throw new RemotePairingError("invalid-response");
-    this.pairings = new Map(parsed.data.active.map(entry => [entry.pairingId, entry.progress]));
+    if (order < this.appliedRefresh) return;
+    this.appliedRefresh = order;
+    const next = new Map<string, RemotePairingProgress>();
+    for (const entry of parsed.data.active) {
+      if ((this.touched.get(entry.pairingId) ?? 0) <= sent) next.set(entry.pairingId, entry.progress);
+    }
+    for (const [pairingId, at] of this.touched) {
+      if (at <= sent) {
+        this.touched.delete(pairingId);
+        continue;
+      }
+      const latest = this.pairings.get(pairingId);
+      if (latest) next.set(pairingId, latest);
+    }
+    this.pairings = next;
     this.pending = parsed.data.pending;
     this.changed();
   }
@@ -246,6 +282,7 @@ export class RemotePairingClient {
   dismiss(pairingId: string): void {
     const progress = this.pairings.get(pairingId);
     if (!progress || (progress.step !== "approved" && progress.step !== "failed")) return;
+    this.touch(pairingId);
     this.pairings.delete(pairingId);
     this.changed();
   }
