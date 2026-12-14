@@ -431,7 +431,10 @@ export class AccountStream {
     const { answer: result, proof, woken, done } = read;
     const session = "status" in result || !woken(result.user.id) ? proof : { at: -Infinity, wake: proof.wake };
     done();
-    if (this.deps.drain?.draining) return refuse(503);
+    if (this.deps.drain?.draining) {
+      if (!("status" in result)) this.deps.drain.reopened(`user:${result.user.id}`);
+      return refuse(503);
+    }
     if ("status" in result) return refuse(result.status);
     const user = result.user, now = this.now();
     const recent = (this.admissions.get(user.id) ?? []).filter(at => now - at < RATE_WINDOW_MS);
@@ -451,7 +454,7 @@ export class AccountStream {
       reading: false, scheduled: false, behind: false, alive: true, live: false, active: new Map(), requests: Promise.resolve(), requestTimes: [],
       watches: new Map(), awaiting: new Map(), resolved: new WeakMap(), deltaSent: [], topics: new Map() };
     person.streams.add(stream);
-    stream.drained = this.deps.drain?.enroll(() => { stream.closedFor = "deploy_drain"; ws.close(1012, "restarting"); });
+    stream.drained = this.deps.drain?.enroll(() => { stream.closedFor = "deploy_drain"; ws.close(1012, "restarting"); }, `user:${user.id}`);
     this.census.connections = Math.max(this.census.connections, this.connections());
     this.census.people = Math.max(this.census.people, this.streamingPeople());
     this.expiry(stream);

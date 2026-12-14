@@ -524,6 +524,28 @@ database("device presence under a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)
         await expect(stream.event("never")).rejects.toThrow("channel ended");
       }, 15_000);
 
+      it("refuses a Mac's reopen while it drains, and then ends the rest of its spread within 2 s (an in-place restart)", async () => {
+        // Slots in enrolment order reversed: the Mac's stream first, at once; the other connection half way, at 5 s.
+        const drain = new DeployDrain({ random: () => 0 }), later: number[] = [];
+        f = await localCommandsFixture(pool, { push: true, drain });
+        const leave = drain.enroll(() => { later.push(Date.now()); leave(); });
+        const mac = await register(), stream = await localDeviceStream(f, mac); streams.push(stream);
+        await stream.event("ready");
+        const ended = stream.event("never").then(() => "ended", () => "ended");
+        let settled = false;
+        const drained = drain.start(10_000).then(() => { settled = true; });
+        expect(await ended).toBe("ended");
+        // No other replica: the Mac comes straight back to this process, which takes nothing new.
+        const reopenedAt = Date.now();
+        const reopen = await f.app.request(`/v1/cloud-v2/devices/${mac.device.deviceId}/events`, { headers: mac.headers });
+        expect(reopen.status).toBe(503);
+        expect(await reopen.json()).toMatchObject({ error: { code: "server_restarting" } });
+        await drained;
+        expect(settled).toBe(true);
+        expect(later).toHaveLength(1);
+        expect(later[0]! - reopenedAt).toBeLessThan(3_000);
+      }, 15_000);
+
       it("closes a stream no lease holds, as before", async () => {
         const drain = new DeployDrain({ random: () => 0 });
         f = await localCommandsFixture(pool, { push: true, drain });

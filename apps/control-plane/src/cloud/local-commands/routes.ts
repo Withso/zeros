@@ -152,12 +152,15 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
     });
   }
   app.get(`${path}/events`, async c => {
-    const user = c.get("user"), identity = binding(c);
+    const user = c.get("user"), identity = binding(c), key = `device:${identity.deviceId.toLowerCase()}`;
+    // A draining process takes no new stream: the Mac retries, and reaches the next replica once one listens. Its
+    // reopen here after the drain ended it tells the drain no other replica is taking it.
+    if (deps.drain?.draining) { deps.drain.reopened(key); throw new HttpError(503, "server_restarting", "The server is restarting"); }
     const opened = await openDeviceStream(deps, user, identity);
     return streamSSE(c, async stream => {
       const controller = new AbortController(); stream.onAbort(() => controller.abort());
       let drained = false;
-      const leaveDrain = deps.drain?.enroll(() => { drained = true; controller.abort(); });
+      const leaveDrain = deps.drain?.enroll(() => { drained = true; controller.abort(); }, key);
       const signal = AbortSignal.any([controller.signal, c.req.raw.signal]);
       // An access token lives minutes and the session outlives it. The channel
       // ends cleanly just before its token does, so the Mac reconnects with a

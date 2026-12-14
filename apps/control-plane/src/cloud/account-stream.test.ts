@@ -158,6 +158,23 @@ describe("account stream", () => {
       expect(at.at(-1)! - at[0]!).toBeGreaterThanOrEqual(900);
       expect(at.at(-1)!).toBeLessThan(1_200 + 500);
     });
+
+    it("ends the rest within 2 s once a person it closed comes back to this replica (an in-place restart)", async () => {
+      await stop();
+      const drain = new DeployDrain();
+      await start(undefined, { drain });
+      const clients = await Promise.all(Array.from({ length: 6 }, (_, index) => open("mac-a", `person-${index}`)));
+      await Promise.all(clients.map(client => frame(client, "ready")));
+      const closes: number[] = [];
+      for (const client of clients) void client.closed.then(() => { closes.push(Date.now()); });
+      const drained = drain.start(20_000);
+      const first = await Promise.race(clients.map((client, index) => client.closed.then(() => index)));
+      const back = Date.now();
+      await expect(open("mac-a", `person-${first}`)).rejects.toThrow("status 503");
+      await drained;
+      expect(closes).toHaveLength(6);
+      expect(Math.max(...closes) - back).toBeLessThan(2_000 + 500);
+    }, 10_000);
   });
 
   describe("admission", () => {
