@@ -9,12 +9,12 @@
 // only source builds serve one and only for this disposable proof. `enroll`
 // prints the line and writes nothing: the owner adds it to authorized_keys.
 // Not part of the shipped `zeros` launcher, and no build bundles it.
-import { lstatSync, mkdirSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { readSshIdentity } from "../../../electron/remote-hosts/ssh-enrollment";
 import { isHostFixtureProfile, markHostFixtureProfile } from "./device-key-store";
 import { ensureHostIdentity } from "./host-db";
-import { hostProfileLayout } from "./profile";
+import { assertHostProfileIsolated, assertNoDesktopOverlap, canonicalHostPath, captureDesktopRoots, hostProfileLayout } from "./profile";
 import { HostProfileReplacedError, openHostProfile } from "./start";
 
 const CHECKOUT = path.resolve(__dirname, "../../../../..");
@@ -37,6 +37,12 @@ function flag(args: readonly string[], name: string): string | undefined {
   return at === -1 ? undefined : args[at + 1];
 }
 
+/** Paths the forced command can hold: no double quote and no control character (see restrictedKeyLine). */
+function assertForcedCommandPaths(values: readonly string[]): void {
+  for (const value of values)
+    if ([...value].some(char => char === '"' || char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)) throw new Error(`${value} can't be written into an authorized_keys command (a double quote or a control character).`);
+}
+
 /**
  * The forced command for one controller key: this checkout's attach helper,
  * this profile, whatever the controller asks to run. OpenSSH reads the
@@ -52,8 +58,7 @@ export function restrictedKeyLine(
   const node = where.node ?? process.execPath;
   const checkout = where.checkout ?? CHECKOUT;
   const attach = path.join(checkout, path.relative(CHECKOUT, ATTACH_ENTRY));
-  for (const value of [profile, node, checkout])
-    if ([...value].some(char => char === '"' || char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)) throw new Error(`${value} can't be written into an authorized_keys command (a double quote or a control character).`);
+  assertForcedCommandPaths([profile, node, checkout]);
   const forced = `cd ${quote(checkout)} && exec ${quote(node)} --import tsx ${quote(attach)} --profile ${quote(profile)}`;
   return `restrict,command="${forced}" ${publicKey.algorithm} ${publicKey.key} zeros-remote-driver`;
 }
@@ -76,6 +81,11 @@ export function runHostFixture(
   const root = path.resolve(given);
   try {
     if (command === "init") {
+      // Before anything is made: a profile `enroll` could not serve, or one in a desktop folder, is refused here.
+      assertForcedCommandPaths([root, process.execPath, CHECKOUT]);
+      const layout = hostProfileLayout(canonicalHostPath(root));
+      assertHostProfileIsolated(layout);
+      assertNoDesktopOverlap(layout, captureDesktopRoots(env));
       // Made here, exclusively: a folder (or a host profile) that exists or appears first is never taken over.
       try {
         mkdirSync(root, { mode: 0o700 });
@@ -86,6 +96,11 @@ export function runHostFixture(
         return 3;
       }
       const made = lstatSync(root, { bigint: true });
+      // Still empty: the folder sampled is the one just made, not one renamed onto this path in between.
+      if (!made.isDirectory() || readdirSync(root).length !== 0) {
+        io.err(`${root} changed while it was being made; it is left as it is.`);
+        return 3;
+      }
       afterMade?.();
       let opened;
       try {

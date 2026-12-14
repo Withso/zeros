@@ -188,7 +188,7 @@ After a driver restart, read the transcript again with `messages.window` (same `
 
 To prove refusal without Edit:
 
-1. Revoke the grant on the host (`host grants revoke <controller-id>`).
+1. Revoke the grant on the host: `node --import tsx apps/desktop/src/cli.ts host grants revoke <controller-id> --profile "$P/host"`.
 2. Quit the driver (`{"op":"quit"}`), then `zr forget <host-id> --profile "$P/controller"`.
 3. Pair again from the pairing command in section 6 (not `init`: the controller profile is still there, and `init` refuses it), granting `read create-workspace run-agent`.
 4. Repeat the steps above. The edit must be refused.
@@ -201,7 +201,7 @@ Run each check as its own case:
 |---|---|---|
 | Controller disconnects | `disconnect` during a turn, then `reconnect` | The turn goes on; `connected` with `mode: replayed`; the missed events arrive |
 | Host restarts | Ctrl-C the host, start it again, `reconnect` | `mode: resynced`, a fresh snapshot, any interruption recorded, nothing run twice |
-| Grant revoked | `host grants revoke <controller-id>` on the host | Access ends; the next `reconnect` fails |
+| Grant revoked | `node --import tsx apps/desktop/src/cli.ts host grants revoke <controller-id> --profile "$P/host"` on the host | Access ends; the next `reconnect` fails |
 | Controller forgets host | `zr forget <host-id> --profile "$P/controller"` | Its pin, key and record are gone from the driver profile |
 
 After a driver restart, a send from before reads `may-have-run`. It can only be dismissed.

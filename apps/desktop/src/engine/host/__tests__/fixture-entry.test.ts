@@ -4,14 +4,16 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { isHostFixtureProfile } from "../device-key-store";
 import { restrictedKeyLine, runHostFixture } from "../fixture-entry";
 import { ensureHostIdentity } from "../host-db";
 import { hostProfileLayout } from "../profile";
 import { openHostProfile } from "../start";
 import { testHostKey } from "../../../../electron/remote-hosts/__tests__/ssh-keys";
-import { tempDir } from "./host-process-fixtures";
+import { cleanUpHostProcesses, tempDir } from "./host-process-fixtures";
+
+afterEach(cleanUpHostProcesses);
 
 const DEV = { ZEROS_REMOTE_DRIVER: "1" };
 
@@ -85,6 +87,20 @@ describe("the host fixture helper", () => {
     const again = openHostProfile({ root: real });
     expect(ensureHostIdentity(again.hostDb).hostId).toBe(hostId);
     again.release();
+  });
+
+  it("refuses, before making anything, a path enroll could not serve or one inside a desktop folder", () => {
+    const parent = tempDir("zhf-");
+    const quoted = path.join(parent, 'host "one"');
+    expect(runHostFixture(["init", "--profile", quoted], io().io, DEV)).toBe(1);
+    expect(existsSync(quoted)).toBe(false);
+    const desktop = path.join(parent, "desktop home");
+    mkdirSync(desktop);
+    const inside = path.join(desktop, "host");
+    expect(runHostFixture(["init", "--profile", inside], io().io, { ...DEV, ZEROS_HOME: desktop })).toBe(1);
+    expect(existsSync(inside)).toBe(false);
+    // Spaces and apostrophes are fine.
+    expect(runHostFixture(["init", "--profile", path.join(parent, "it's a host")], io().io, DEV)).toBe(0);
   });
 
   it("refuses a path that can't be written into the forced command", () => {

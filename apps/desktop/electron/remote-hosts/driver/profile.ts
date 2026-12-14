@@ -210,12 +210,13 @@ export function initDriverProfile(given: string, sealer: DriverSealer, provision
     } catch (error) {
       if (undoProvisioning(root, marker, provisioning, uid)) {
         release();
-        // Empty but for nothing: removed without recursion, so anything that appeared meanwhile keeps it in place.
+        // Removed without recursion, so anything that appeared meanwhile keeps it in place. Such a folder is no
+        // profile (no marker, no record) that `cleanup` could open: the person is told where it is instead.
         try {
           rmdirSync(root);
           syncDirectory(path.dirname(root));
         } catch {
-          // Left for `cleanup`.
+          refuse(`init failed (${(error as Error).message}) and left ${root} in place: it holds something init did not write. Check what is in it, then remove the folder yourself.`);
         }
       }
       throw error;
