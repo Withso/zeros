@@ -16,6 +16,7 @@ import { HttpError } from "../authz.js";
 import { APP_ACCESS_SAFETY_MS } from "./app-access-cache.js";
 import { WorkerSessionCache } from "./worker-session-cache.js";
 import { WorkerDialBackoff } from "./worker-dial-backoff.js";
+import { DeployDrain } from "./deploy-drain.js";
 
 const workspaceId = "6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11";
 const ticket = newCloudV2Token("connect").token;
@@ -2544,6 +2545,73 @@ describe("cloud v2 relay", () => {
     }));
     expect(await relay.stopWorkspace(workspace(state), 1000)).toBe(true);
     expect(frames.some(frame => frame.t === "stop")).toBe(true);
+  });
+
+  it("closes each attached room 1013 relay_restarting at its own point of a deploy drain, and waits for a Stop to finish", async () => {
+    const ids = Array.from({ length: 8 }, (_, index) => `6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d2${index}`), stopId = "6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d30";
+    vi.mocked(deps.store.consumeConnectTicket).mockImplementation(async (value, id) =>
+      value === ticket && ids.includes(id) ? { userId: workspaceId, accessEpoch, wake: true, sessionId: ticketSession } : null);
+    vi.mocked(deps.workerRoute).mockImplementation(async id => ({ workspace: { ...workspace(id === stopId ? "stopping" : state), id }, accessEpoch,
+      url: workerUrl, token: "synthetic-port-token", bootId: workspaceId }));
+    vi.mocked(deps.store.get).mockImplementation(async id => ({ ...workspace(state), id }));
+    relay.close();
+    const drain = new DeployDrain();
+    relay = new CloudV2Relay({ ...deps, idleMs: 60_000, drain });
+    const closes: Array<{ id: string; code: number; reason: string; at: number }> = [];
+    await Promise.all(ids.map(async id => {
+      const ws = new WebSocket(`${url}/v2/cloud/workspaces/${id}/bridge`, [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`]);
+      sockets.push(ws);
+      ws.on("close", (code, reason) => closes.push({ id, code, reason: String(reason), at: Date.now() }));
+      await opened(ws);
+    }));
+    await vi.waitFor(() => expect(connectedWorkers).toHaveLength(8));
+    // A Stop's room without a Mac: the drain leaves it to finish.
+    let stopFrame!: (id: string) => void;
+    workerServer.once("connection", socket => socket.on("message", raw => { const frame = JSON.parse(String(raw)); if (frame.t === "stop") stopFrame(frame.id); }));
+    const stopping = relay.stopWorkspace({ ...workspace("stopping"), id: stopId }, 5_000);
+    const stopSent = new Promise<string>(resolve => { stopFrame = resolve; });
+    await stopSent;
+    const started = Date.now();
+    let drained = false;
+    const draining = drain.start(1_600).then(() => { drained = true; });
+    await vi.waitFor(() => expect(closes).toHaveLength(8), { timeout: 2_500 });
+    expect(closes.map(close => [close.code, close.reason])).toEqual(Array(8).fill([1013, "relay_restarting"]));
+    // Eight slots of 200 ms each, one room in each: never all in one batch.
+    const at = closes.map(close => close.at - started).sort((a, b) => a - b);
+    expect(at.at(-1)! - at[0]!).toBeGreaterThanOrEqual(1_000);
+    expect(at.at(-1)!).toBeLessThan(1_600 + 300);
+    for (let slot = 0; slot < 4; slot++) expect(at.filter(ms => ms >= slot * 400 && ms < (slot + 1) * 400).length, `${slot}`).toBeLessThanOrEqual(3);
+    // The Stop flushes its worker's final history before it acks: the drain, and the shutdown after it, wait for it.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(drained).toBe(false);
+    const ack = connectedWorkers.at(-1)!;
+    ack.send(JSON.stringify({ t: "stop-ack", id: await stopSent }));
+    expect(await stopping).toBe(true);
+    await draining;
+    expect(Date.now() - started).toBeLessThan(1_600 + 1_000);
+  }, 10_000);
+
+  it("closes a drained room's Mac but keeps its worker for a Stop in flight, and the drain waits for that Stop", async () => {
+    relay.close();
+    const drain = new DeployDrain();
+    relay = new CloudV2Relay({ ...deps, idleMs: 60_000, drain });
+    const w = await worker(), client = sockets.at(-1)!;
+    const closed = new Promise<[number, string]>(resolve => client.once("close", (code, reason) => resolve([code, String(reason)])));
+    const stopSent = new Promise<string>(resolve => w.on("message", raw => {
+      const frame = JSON.parse(String(raw)) as { t?: string; id?: string };
+      if (frame.t === "stop") resolve(frame.id!);
+    }));
+    const stopping = relay.stopWorkspace(workspace(state), 5_000);
+    const id = await stopSent;
+    let drained = false;
+    const draining = drain.start(200).then(() => { drained = true; });
+    expect(await closed).toEqual([1013, "relay_restarting"]);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(drained).toBe(false);
+    expect(w.readyState).toBe(WebSocket.OPEN);
+    w.send(JSON.stringify({ t: "stop-ack", id }));
+    expect(await stopping).toBe(true);
+    await draining;
   });
 
   it("releases an idle connection after Stop cancels its previous idle timer", async () => {

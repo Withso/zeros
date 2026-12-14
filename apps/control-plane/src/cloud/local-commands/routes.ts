@@ -154,10 +154,13 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
   app.get(`${path}/events`, async c => {
     const user = c.get("user"), identity = binding(c);
     const opened = await openDeviceStream(deps, user, identity);
+    // Keyed by the person and the device their registration was just checked for. A stream opened while the process
+    // drains is taken and ends with the window; the drain counts a Mac it already ended that comes back.
+    const key = `device:${user.id}:${identity.deviceId.toLowerCase()}`;
     return streamSSE(c, async stream => {
       const controller = new AbortController(); stream.onAbort(() => controller.abort());
       let drained = false;
-      const leaveDrain = deps.drain?.enroll(() => { drained = true; controller.abort(); });
+      const leaveDrain = deps.drain?.enroll(() => { drained = true; controller.abort(); }, key);
       const signal = AbortSignal.any([controller.signal, c.req.raw.signal]);
       // An access token lives minutes and the session outlives it. The channel
       // ends cleanly just before its token does, so the Mac reconnects with a

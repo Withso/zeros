@@ -524,6 +524,31 @@ database("device presence under a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)
         await expect(stream.event("never")).rejects.toThrow("channel ended");
       }, 15_000);
 
+      it("takes a Mac's reopen while it drains, keyed by its person and device, and ends it with the rest of the window", async () => {
+        // A refused reopen would back the Mac off (1, 2, 4, 8, 16 s); one it is taken on resets that, so after the
+        // process exits the Mac reaches the next one within a second or two.
+        const drain = new DeployDrain({ random: () => 0 }), enroll = vi.spyOn(drain, "enroll");
+        f = await localCommandsFixture(pool, { push: true, drain });
+        const mac = await register(), stream = await localDeviceStream(f, mac); streams.push(stream);
+        await stream.event("ready");
+        const key = `device:${f.owner.id}:${mac.device.deviceId}`;
+        expect(enroll).toHaveBeenLastCalledWith(expect.any(Function), key);
+        const ended = stream.event("never").then(() => "ended", () => "ended");
+        const started = Date.now();
+        const drained = drain.start(3_000);
+        expect(await ended).toBe("ended");
+        // Another person naming this Mac is refused before the drain hears of it.
+        const foreign = await f.app.request(`/v1/cloud-v2/devices/${mac.device.deviceId}/events`, { headers: { ...mac.headers, "x-test-actor": f.other.id } });
+        expect(foreign.status).not.toBe(200);
+        expect(enroll).toHaveBeenCalledTimes(1);
+        const reopened = await localDeviceStream(f, mac); streams.push(reopened);
+        await reopened.event("ready");
+        expect(enroll).toHaveBeenLastCalledWith(expect.any(Function), key);
+        expect(await reopened.event("ending")).toEqual({ reason: "deploy_drain" });
+        expect(Date.now() - started).toBeGreaterThanOrEqual(3_000 - 50);
+        await drained;
+      }, 15_000);
+
       it("closes a stream no lease holds, as before", async () => {
         const drain = new DeployDrain({ random: () => 0 });
         f = await localCommandsFixture(pool, { push: true, drain });

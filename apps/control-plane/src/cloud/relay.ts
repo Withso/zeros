@@ -29,6 +29,7 @@ import type { CloudSourceContinuation, CloudSourceProof } from "./source-authori
 import { CLOUD_CLIENT_ROLLOVER_PROTOCOL, CloudConnectionRenewSchema, clientAuthenticationSchedule } from "./client-auth-contract.js";
 import { CLOUD_PROMPT_RECEIPTS_PROTOCOL, type CloudPromptReceiptFrame, type CloudPromptReceiptStreamFrame } from "./prompt-contract.js";
 import type { PromptReceiptSink } from "./prompt-receipts.js";
+import type { DeployDrain } from "./deploy-drain.js";
 
 const ADMISSION_RETRY_MIN_MS = 250, ADMISSION_RETRY_MAX_MS = 2_000;
 const OUTPUT_AUTHORITY_ATTEMPTS = 3;
@@ -112,6 +113,9 @@ export type CloudV2RelayDeps = {
   retryBaseMs?: number; retryMaxMs?: number; idleMs?: number;
   /** Tests shorten a connect window and drive the dial backoff's clock. */
   connectWindowMs?: number; dialBackoff?: WorkerDialBackoff;
+  /** CLOUD_V2_DEPLOY_DRAIN: at SIGTERM each room with a Mac attached closes 1013 relay_restarting at its own point in the
+   * drain's window, as account-stream sockets and device streams do, instead of all at once when the drain ends. */
+  drain?: Pick<DeployDrain, "enroll">;
 };
 type ConfigFlight = { worker: WebSocket; requested: boolean; force: boolean; promise: Promise<boolean> };
 type DeliveredPrompt = { worker: WebSocket; agentId?: string };
@@ -160,6 +164,9 @@ type Room = {
   archiveStops?: Set<string>;
   stops: Map<string, (ok: boolean) => void>; abort: AbortController; wakeRequested: boolean; wakeAllowed: boolean;
   receiptQueue?: ReceiptOutput[]; receiptDraining?: boolean;
+  /** CLOUD_V2_DEPLOY_DRAIN: leaves the deploy drain once the room has gone, or, once the drain reached it
+   * (`drainReached`), once its last Stop has finished. */
+  drained?: (() => void) | undefined; drainReached?: boolean;
 };
 function reject(socket: Duplex): void {
   socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => socket.destroy());
@@ -386,7 +393,11 @@ export class CloudV2Relay implements PromptReceiptSink {
       // A Stop the connect window outlives ends at its own deadline, as an open does; the last one the window ends.
       const due = setTimeout(() => { if (!room.ready && room.dialing && (room.connectUntil ?? 0) > stopBy) finish(false); }, window);
       due.unref();
-      const finish = (ok: boolean) => { clearTimeout(timer); clearTimeout(due); room.stops.delete(id); room.stopBy?.delete(id); room.archiveStops?.delete(id); this.idle(room); resolve(ok); };
+      const finish = (ok: boolean) => {
+        clearTimeout(timer); clearTimeout(due); room.stops.delete(id); room.stopBy?.delete(id); room.archiveStops?.delete(id);
+        if (room.drainReached && !room.stops.size) room.drained?.();
+        this.idle(room); resolve(ok);
+      };
       room.stops.set(id, finish);
       (room.stopBy ??= new Map()).set(id, stopBy);
       // Only the first Stop to join a window extends it; later ones carry into the next window with their own deadlines.
@@ -406,9 +417,11 @@ export class CloudV2Relay implements PromptReceiptSink {
       this.revoke(room); room = undefined;
     }
     if (!room) {
-      room = { workspace, accessEpoch, revoked: false, worker: null, ready: false, loginRevision: null, configAt: 0, authorityCheckAt: 0,
+      const created: Room = { workspace, accessEpoch, revoked: false, worker: null, ready: false, loginRevision: null, configAt: 0, authorityCheckAt: 0,
         clients: new Map(), admitting: new Map(), queued: new Map(), delivered: new Map(), stops: new Map(), abort: new AbortController(), wakeRequested: false, wakeAllowed: false };
-      this.rooms.set(workspace.id, room);
+      this.rooms.set(workspace.id, created);
+      created.drained = this.deps.drain?.enroll(() => this.drainRoom(created));
+      room = created;
     }
     return room;
   }
@@ -421,6 +434,23 @@ export class CloudV2Relay implements PromptReceiptSink {
     for (const { ws } of room.clients.values()) ws.close(code, reason);
     for (const ws of room.admitting.values()) ws.close(code, reason);
     if (this.rooms.get(room.workspace.id) === room) this.rooms.delete(room.workspace.id);
+    room.drained?.();
+  }
+
+  /** A deploy's drain reached this room: a Mac attached or attaching reopens on the next replica, as at close(). A Stop
+   * in flight keeps the room's worker, since the worker flushes the turn's final rows before it acks: only the Macs are
+   * closed, and the room leaves the drain once its last Stop has finished, so the shutdown after the drain waits for it
+   * (up to the drain's grace). close() ends whatever is left once the drain is over. */
+  private drainRoom(room: Room): void {
+    if (this.rooms.get(room.workspace.id) !== room || room.revoked) { room.drained?.(); return; }
+    if (!room.stops.size) {
+      if (room.clients.size || room.admitting.size) this.revoke(room, 1013, "relay_restarting");
+      else room.drained?.();
+      return;
+    }
+    room.drainReached = true;
+    for (const { ws } of room.clients.values()) ws.close(1013, "relay_restarting");
+    for (const ws of room.admitting.values()) ws.close(1013, "relay_restarting");
   }
 
   private fresh(room: Room): boolean {
@@ -586,6 +616,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       this.flushPersonActivity(room);
       room.abort.abort(); room.revoked = true; room.worker?.close(1000); room.worker = null;
       if (this.rooms.get(room.workspace.id) === room) this.rooms.delete(room.workspace.id);
+      room.drained?.();
     }, this.deps.idleMs ?? 30_000);
     room.idleTimer.unref();
   }
