@@ -1,6 +1,7 @@
 // Wraps the driver's SSH runs (DriverDeps.connection) to lose one frame on
 // purpose, deterministically: a host's result after the host has executed the
-// send, or the controller's request before the host ever sees it. Either way
+// send, the controller's request before the host ever sees it, or the host's
+// pairing verdict after the owner approved. Either way
 // the run then ends, as a dropped connection would. Also counts runs and the
 // frames the controller sent, so a refused command can be shown to send none.
 
@@ -19,6 +20,8 @@ export interface LossyConnections {
   loseResultOf: ((frame: Frame) => boolean) | null;
   /** The next request this matches never reaches the host, and the run ends. */
   loseRequest: ((frame: Frame) => boolean) | null;
+  /** The next pairing verdict is lost, after the host decided it, and the run ends. */
+  loseVerdict: boolean;
   wrap(connection: CarrierConnection): CarrierConnection;
 }
 
@@ -28,6 +31,7 @@ export function lossyConnections(): LossyConnections {
     sent: 0,
     loseResultOf: null,
     loseRequest: null,
+    loseVerdict: false,
     wrap: connection => {
       state.launches += 1;
       const fromHost = new RemoteFrameDecoder();
@@ -70,7 +74,9 @@ export function lossyConnections(): LossyConnections {
         const out: Buffer[] = [];
         for (const frame of fromHost.push(chunk) as Frame[]) {
           // The host answered, so it has executed the send: its answer and everything after it are lost with the run.
-          if (frame.type === "result" && losing.has(frame.id)) {
+          const lostVerdict = frame.type === "pair-verdict" && state.loseVerdict;
+          if (lostVerdict) state.loseVerdict = false;
+          if (lostVerdict || (frame.type === "result" && losing.has(frame.id))) {
             ending = true;
             connection.close();
             break;

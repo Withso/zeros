@@ -8,10 +8,12 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanUpHostProcesses, provisioned, tempDir } from "../../../src/engine/host/__tests__/host-process-fixtures";
 import { REPO_ROOT, relayingSsh } from "./fake-ssh";
-import { startServedHost } from "./journey";
+import { reviewOnHost, startServedHost, waitConfirmed } from "./journey";
+import { callHostAdmin } from "../../../src/engine/host/admin-channel";
+import { hostProfileLayout } from "../../../src/engine/host/profile";
 import { controllerProfile } from "../controller-identity";
-import { DRIVER_EXIT, runRemoteDriver } from "../driver/driver";
-import { initAndPair, runDriverJourney } from "./driver-journey";
+import { DRIVER_EXIT, runRemoteDriver, type DriverDeps } from "../driver/driver";
+import { initAndPair, runDriverJourney, ScriptedTerminal } from "./driver-journey";
 import { lossyConnections } from "./lossy-connection";
 import { testHostKey } from "./ssh-keys";
 
@@ -218,5 +220,80 @@ describe("stopping the driver process (SIGTERM, stdin still open)", () => {
     expect(code).not.toBe(0);
     expect(driver.lines.some(line => line.type === "paired")).toBe(false);
     expect(fs.existsSync(path.join(profile, "driver.lock"))).toBe(false);
+  }, 120_000);
+
+  it("while a recovery waits on a held SSH challenge (review 33)", async () => {
+    process.env[FLAG] = "1";
+    const host = provisioned();
+    const served = await startServedHost(host.profile);
+    ends.push(served.end);
+    const dir = tempDir("zds-");
+    const relay = relayingSsh(dir, host.profile);
+    const identity = testHostKey();
+    const identityFile = path.join(dir, "driver ed25519.pub");
+    fs.writeFileSync(identityFile, `${identity.algorithm} ${identity.key} driver\n`);
+    const profile = path.join(tempDir("zds-"), "driver profile");
+    const env = { ZEROS_REMOTE_DRIVER: "1", ZEROS_REMOTE_LIVE_ADMISSION: "1" };
+    const deps = (io: DriverDeps["io"]): DriverDeps => ({
+      io, env, platform: "linux", ssh: { sshPath: relay.path, agentSocket: null },
+      checks: { env, desktop: { profileRoots: [], appData: "/nonexistent-app-data" } },
+    });
+    const inProcess = async (argv: string[]) => {
+      const out: Array<Record<string, unknown>> = [];
+      const exit = await runRemoteDriver([...argv, "--profile", profile], deps({ out: value => out.push(value), err: () => undefined, line: async () => null }));
+      return { exit, out };
+    };
+    const listGrants = async () => {
+      const listed = await callHostAdmin(hostProfileLayout(host.profile).root, { op: "grants.list" });
+      if (!listed.ok || !("grants" in listed)) throw new Error("the host listed no grants");
+      return listed.grants;
+    };
+    const before = new Set((await listGrants()).map(grant => grant.controllerId));
+    expect((await inProcess(["init", "--sealer", "file"])).exit).toBe(DRIVER_EXIT.ok);
+
+    // A recoverable pending pairing: the owner approved on the host, and the verdict was lost with the connection.
+    const lossy = lossyConnections();
+    lossy.loseVerdict = true;
+    const pinned = testHostKey();
+    const terminal = new ScriptedTerminal();
+    const pairing = runRemoteDriver([
+      "pair", "--user", "owner", "--host", "127.0.0.1", "--port", "22", "--identity", identityFile,
+      "--host-key", `${pinned.algorithm} ${pinned.key}`, "--name", "Driver Mac", "--profile", profile,
+    ], { ...deps(terminal.io), connection: lossy.wrap });
+    const code = String((await terminal.waitFor(value => value.type === "code", "the code")).code);
+    await terminal.waitFor(value => value.type === "confirm", "the confirm prompt");
+    terminal.type("yes");
+    await waitConfirmed(host.profile);
+    expect(await reviewOnHost(host.profile, [code, "read", "yes"])).toBe(0);
+    expect(await pairing).toBe(DRIVER_EXIT.failed);
+    expect(lossy.loseVerdict).toBe(false);
+    const alias = (terminal.out.find(value => value.type === "pair-failed") as { pending?: string } | undefined)?.pending;
+    if (!alias) throw new Error(`no recoverable pairing: ${JSON.stringify(terminal.out)}`);
+    // The owner reads the new controller's id on the host.
+    const [controllerId] = (await listGrants()).map(grant => grant.controllerId).filter(id => !before.has(id));
+    if (!controllerId) throw new Error("the host approved no new controller");
+
+    // Stopped while the recovery's SSH run is held before the challenge: nothing completes, and the pairing stays pending.
+    relay.slow(true);
+    const recovery = driverProcess(["recover", alias, controllerId, "--profile", profile], relay.path);
+    await recovery.until(() => relay.waiting(), "the held SSH run");
+    const sent = Date.now();
+    recovery.child.kill("SIGTERM");
+    const { code: exit, at } = await recovery.exited;
+    // Well inside the fake network's 5 s hold: the stop ended the run, the run did not end on its own.
+    expect(at - sent).toBeLessThan(2_500);
+    expect(exit).not.toBe(0);
+    expect(recovery.lines.some(line => line.type === "paired")).toBe(false);
+    expect(fs.existsSync(path.join(profile, "driver.lock"))).toBe(false);
+    expect(fs.readdirSync(controllerProfile(profile).sshRuns)).toEqual([]);
+    const listed = await inProcess(["pairings"]);
+    expect((listed.out[0] as { pending: Array<{ alias: string }> }).pending.map(entry => entry.alias)).toEqual([alias]);
+    expect((await inProcess(["hosts"])).out[0]).toMatchObject({ hosts: [] });
+
+    // Positive control: the same pending pairing still recovers once the network answers.
+    relay.slow(false);
+    const again = await inProcess(["recover", alias, controllerId]);
+    expect(again.exit).toBe(DRIVER_EXIT.ok);
+    expect(again.out.at(-1)).toMatchObject({ type: "paired" });
   }, 120_000);
 });
