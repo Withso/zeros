@@ -411,6 +411,7 @@ function ActiveDispatcherPage({
     createInFlight.current = true;
     setComputerCreateNotice(null);
     setBusy(true);
+    const submittedNavigation = useWorkspaceStore.getState().navigationVersion;
     try {
       const document = await createCloudWorkspaceWithPending({ ...request, idempotencyKey, onNotice: text => toast.info(text) }, createMode);
       if (creationGeneration !== getOrganizationStoreGeneration()) return;
@@ -424,16 +425,23 @@ function ActiveDispatcherPage({
       // A late confirmation must not pull Personal (or another organization)
       // into that cloud chat. The original prompt remains in this composer.
       const destination = getActiveOrganizationSnapshot();
-      if (cloudOrganizationFor(destination)?.id !== document.organizationId || !stillShowingCreate()) {
+      // Create can leave the screen without the person going anywhere (the
+      // first workspace ends the empty home's Create), so only their own
+      // navigation since submission keeps the new chat from opening.
+      const open = stillShowingCreate() || useWorkspaceStore.getState().navigationVersion === submittedNavigation;
+      if (cloudOrganizationFor(destination)?.id !== document.organizationId || (!open && !payload)) {
         watchCloudCreateOutcome({ target, repository, backgroundOrganization: currentOrganization.name });
         return;
       }
       const repoRoot = createdProject?.repoRoot ?? folder;
       const outcome = { target, repository, repoRoot, projectId: cloud.project?.id ?? initialProjectId };
       if (payload) {
-        const chatId = createDispatcherChat({ dispatch, repoRoot, folder, payload: cloudDispatcherPayload(payload, folder), validationPending: true });
+        // In this organization the prompt always moves into the workspace's
+        // chat, which sends it once the workspace is ready and the chat is open.
+        const chatId = createDispatcherChat({ dispatch, repoRoot, folder, payload: cloudDispatcherPayload(payload, folder), validationPending: true, open });
         watchCloudCreateOutcome({ ...outcome, chatId, payload });
         consumeDraft(payload);
+        if (!open) toast.success("Cloud workspace created", { description: "Your prompt is in its chat and sends when you open it." });
       } else {
         const chat = spawnPreparedDefaultChat({ folder, repoRoot, dispatch });
         watchCloudCreateOutcome({ ...outcome, chatId: chat.id, ...(draftKey ? { emptyDraftKey: draftKey } : {}) });
