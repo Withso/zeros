@@ -172,6 +172,22 @@ it("does not wake for hover, synthetic input, outside input, hidden children or 
   } finally { await page.close(); }
 });
 
+// Run 13: a stopped workspace woke as the app quit. A shortcut or a bare modifier is not work in the workspace; text it
+// edits (typing, paste, cut, undo) and send still are.
+it("does not wake for an app shortcut or a bare modifier key, and still wakes for a key that edits text", async () => {
+  const page = await fixture();
+  try {
+    await page.locator("#outside").click();
+    await page.keyboard.press("Tab");
+    await page.evaluate(() => { const f = (window as any).cloudWake; for (const call of f.opens) call.finish(); f.opens.length = 0; });
+    for (const key of ["Meta+q", "Meta+w", "Meta+Comma", "Meta+Shift+BracketRight", "Meta", "Shift", "Alt", "Control", "CapsLock", "Escape"])
+      await page.keyboard.press(key);
+    expect(await calls(page)).toEqual([]);
+    await page.keyboard.press("Meta+v");
+    expect(await calls(page)).toEqual([{ key: a, wake: true, reason: "interaction", aborted: false }]);
+  } finally { await page.close(); }
+});
+
 it.each(["stopping", "archiving", "archived", "deleting", "deleted", "failed", "error", "stop", "archive", "delete"])("ignores interaction and navigation while %s owns the lifecycle", async status => {
   const page = await fixture();
   try {
