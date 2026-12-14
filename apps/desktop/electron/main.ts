@@ -216,6 +216,12 @@ import {
   createSimulatorRuntime,
   type SimulatorRuntime,
 } from "./devices/simulator-runtime";
+import { takeDevSessionAssignmentPath } from "./dev-workos-desktop-session";
+import { importDevFixtureSession } from "./ipc/commands/workos-auth";
+
+// A Dev copy launched with `--fixture` names its private session assignment.
+// Take it before any child process starts, so none inherits the path.
+const devSessionAssignment = takeDevSessionAssignmentPath();
 
 let browserService: ZerosBrowserServiceHandle | null = null;
 let agentControlRuntime: AgentControlRuntime | null = null;
@@ -1972,6 +1978,8 @@ app.whenReady().then(async () => {
       void syncGithubAccountConnection();
     });
     startAuthSecurityMonitor = () => authSecurityMonitor.start();
+    // Dev channel and preview control plane only; inert without an assignment.
+    void importDevFixtureSession(devSessionAssignment);
     app.on("will-quit", () => {
       disposeGithubSessionSync();
       app.off("browser-window-focus", onAuthWindowFocus);

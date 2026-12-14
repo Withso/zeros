@@ -16,7 +16,9 @@ import { workOSDesktopClientForMain } from "../../workos-desktop-runtime";
 import { requestWorkOSDesktopRevocation } from "../../workos-desktop-revocation";
 import { emitEvent } from "../events";
 import type { CommandHandler } from "../router";
-import { persistWorkOSSession } from "./auth-session";
+import { getSessionUserForMain, persistWorkOSSession } from "./auth-session";
+import { importDevWorkOSDesktopSession } from "../../dev-workos-desktop-session";
+import { IS_LOCAL_DEVELOPMENT } from "../../runtime-mode";
 import { WorkOSDevCallbackRelay } from "../../workos-dev-callback-relay";
 import { localDevCallbackStore } from "../../local-dev-callback-store";
 
@@ -135,3 +137,51 @@ export const authCancelSignIn: CommandHandler = () => {
   flow?.cancel();
   return true;
 };
+
+/** A Dev copy launched with `pnpm electron:dev --env ... --fixture` opens
+ * signed in as its assigned preview fixture. Only the Dev channel against a
+ * validated preview contract qualifies; the session is verified, resolved
+ * and stored exactly as a completed hosted sign-in. Logs carry the outcome
+ * code only. */
+export async function importDevFixtureSession(assignmentPath: string | null): Promise<void> {
+  if (!assignmentPath || IS_LOCAL_DEVELOPMENT || channel() !== "dev") return;
+  try {
+    const config = desktopAuthConfig();
+    if (
+      config.provider !== "workos" ||
+      !previewControlPlane() ||
+      devWorkOSConfigurationIssue({
+        auth: config,
+        appOrigin: appBaseUrl(),
+        controlPlaneOrigin: controlPlaneBaseUrl(),
+      })
+    ) {
+      console.warn("[Zeros] Dev fixture session: not_applicable");
+      return;
+    }
+  } catch {
+    console.warn("[Zeros] Dev fixture session: not_applicable");
+    return;
+  }
+  const result = await importDevWorkOSDesktopSession({
+    channel: channel(),
+    controlPlane: controlPlaneBaseUrl,
+    assignmentPath,
+    // An unreadable store is ambiguous: never write over it.
+    isSignedIn: () => {
+      try {
+        return getSessionUserForMain() !== null;
+      } catch {
+        return true;
+      }
+    },
+    verifySession: (body) => workOSDesktopClientForMain().verifyIssuedSession(body),
+    resolveAccountId: (accessToken) => resolveWorkOSDesktopAccountId(accessToken, controlPlaneFetch),
+    persistSession: persistWorkOSSession,
+    revokeSession: async (accessToken) => {
+      await requestWorkOSDesktopRevocation("current", accessToken, controlPlaneFetch);
+    },
+  }).catch(() => "rejected" as const);
+  console.info(`[Zeros] Dev fixture session: ${result}`);
+  if (result === "completed") emitEvent("auth-signin-complete", {});
+}
