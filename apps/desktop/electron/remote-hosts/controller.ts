@@ -35,12 +35,14 @@ import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/hos
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostStateReading } from "./connection-state";
+import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import { ControllerIdentityError, type ControllerProfile, type PairingKeys } from "./controller-identity";
 import { PairedHostStoreError, type PairedHost, type PairedHostStore, type PendingPairing } from "./paired-hosts";
 import {
   forgetSshHostPin, recordSshHostPin,
   type SshCarrierEvidence, type SshCarrierTarget, type SshHostPin,
 } from "./ssh-carrier";
+import { sshKeyFingerprint } from "./ssh-enrollment";
 import type { UncertainNotice, UncertainSendStore } from "./uncertain-sends";
 
 /**
@@ -84,6 +86,9 @@ export interface RemoteControllerDeps {
 export interface PairCodeView {
   code: string;
   hostId: string;
+  /** The host's Zeros device key and this pairing's own, as the host's pairing review shows them: both are compared there. */
+  hostKey: string;
+  controllerKey: string;
   expiresAt: number;
   /** What the owner does with the code: types it on the host, where its owner then approves. */
   instruction: string;
@@ -103,6 +108,24 @@ export interface PairInput {
   onWaiting?(view: PairCodeView): void;
   /** Cancels the pairing at any step; the host is told whenever it can be. */
   signal?: AbortSignal;
+  /**
+   * Whether the owner may still act, checked before the carrier opens and
+   * before each signature. Refused before the confirmation leaves, the
+   * pairing ends with nothing kept; refused after, it stays pending.
+   */
+  mayAct?: () => boolean;
+}
+
+/** A pending pairing as the owner may see it. */
+export interface RemotePendingPairingView {
+  alias: string;
+  hostId: string;
+  /** The SSH host name the owner typed. */
+  name: string;
+  hostKeyFingerprint: string;
+  sshKeyFingerprint: string;
+  startedAt: number;
+  expiresAt: number;
 }
 
 export type PairOutcome =
@@ -508,6 +531,8 @@ export class RemoteHostController {
    * what was learned before it was asked.
    */
   private readonly workspaceRepositories = new Map<string, Map<string, { repositoryId: string; at: number }>>();
+  /** Per host, the names its repositories were last read under: labels only, never a path. */
+  private readonly repositoryNames = new Map<string, Map<string, string>>();
   private learned = 0;
   /** @internal */
   readonly uncertain = new Map<string, UncertainSend>();
@@ -531,11 +556,30 @@ export class RemoteHostController {
     return this.deps.store.list();
   }
 
-  /** Pairings whose verdict never arrived; each can be recovered or abandoned. */
-  pendingPairings(): Array<{ alias: string; hostId: string; startedAt: number; expiresAt: number }> {
+  /**
+   * Pairings whose verdict never arrived; each can be recovered or abandoned.
+   * Only what the owner needs to recognise one: the host name they typed and
+   * both fingerprints, never a key, the SSH user or the identity file's path.
+   */
+  pendingPairings(): RemotePendingPairingView[] {
     return this.deps.store.pending().map(entry => ({
-      alias: entry.ssh.hostKeyAlias, hostId: entry.hostId, startedAt: entry.startedAt, expiresAt: entry.expiresAt,
+      alias: entry.ssh.hostKeyAlias, hostId: entry.hostId, name: entry.ssh.host,
+      hostKeyFingerprint: deviceKeyFingerprint(entry.hostKey), sshKeyFingerprint: sshKeyFingerprint(entry.sshPin.key),
+      startedAt: entry.startedAt, expiresAt: entry.expiresAt,
     }));
+  }
+
+  /** The names this host's granted repositories were last read under; a repository never read has none. */
+  repositoryLabels(hostId: string): Record<string, string> {
+    const host = this.deps.store.get(hostId);
+    const names = this.repositoryNames.get(hostId);
+    if (!host || !names) return {};
+    const labels: Record<string, string> = {};
+    for (const repositoryId of Object.keys(host.grant.repositories)) {
+      const name = names.get(repositoryId);
+      if (name) labels[repositoryId] = name;
+    }
+    return labels;
   }
 
   /** The host's state as last read from evidence, or connected. */
@@ -591,6 +635,8 @@ export class RemoteHostController {
       }
       // Sealing a key is asynchronous: a cancel while it ran launches nothing.
       if (input.signal?.aborted) return { ok: false, reason: "cancelled" };
+      // So is an authorization change while it ran: nothing is launched for an owner who may not act.
+      if (input.mayAct && !input.mayAct()) return { ok: false, reason: "revalidating" };
       const opened = this.deps.open({ ...input.ssh, pinDirectory: pins, hostKeyAlias: alias, expectedPin: input.sshPin });
       if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }) };
       const link = new FrameLink(opened.connection);
@@ -671,6 +717,7 @@ export class RemoteHostController {
 
   private async pairOver(link: FrameLink, alias: string, signer: RemoteDeviceSigner, input: PairInput): Promise<{ outcome: PairOutcome; kept: boolean }> {
     const { signal } = input;
+    const mayAct = () => !input.mayAct || input.mayAct();
     const fail = (reason: string, reading?: RemoteHostStateReading) => ({ outcome: { ok: false as const, reason, ...(reading ? { reading } : {}) }, kept: false });
     const ended = async (reason: string) => {
       link.close();
@@ -681,6 +728,8 @@ export class RemoteHostController {
     const challenge = await link.next(frame => frame.type === "challenge", this.timeoutMs, signal);
     if (signal?.aborted) return fail("cancelled");
     if (!challenge) return ended("no-challenge");
+    // Nothing is signed for an owner who may no longer act.
+    if (!mayAct()) return fail("revalidating");
     const signed = signRemotePairRequest(crypto, signer, intro, challenge, null, input.controllerName);
     if (!signed.ok) return fail(signed.reason);
     const { hostId, profileId, hostKey } = signed.challenge;
@@ -693,8 +742,12 @@ export class RemoteHostController {
     const offer = verifyRemotePairOffer(crypto, hostKey, signed.transcript, offerFrame);
     if (!offer.ok) return fail(`offer-${offer.reason}`);
     const code = remoteComparisonCode(crypto, signed.transcript, offer.pairingId);
-    const view: PairCodeView = { code, hostId, expiresAt: offer.expiresAt, instruction: pairingInstruction(code) };
+    const view: PairCodeView = {
+      code, hostId, hostKey, controllerKey: signer.publicKey, expiresAt: offer.expiresAt, instruction: pairingInstruction(code),
+    };
     const cancel = async (reason: string) => {
+      // Not even a cancel is signed for an owner who may no longer act; the host's unconfirmed offer just expires.
+      if (!mayAct()) return fail("revalidating");
       link.send(signRemotePairCancel(crypto, signer, signed.transcript, offer.pairingId));
       await link.next(frame => frame.type === "pair-verdict", this.timeoutMs);
       return fail(reason);
@@ -706,6 +759,7 @@ export class RemoteHostController {
     // A late timer can let an answer win the race after the deadline: the deadline still decides.
     if (this.now() >= offer.expiresAt) return cancel("expired");
     if (generation !== this.generationOf(hostId)) return cancel("forgotten");
+    if (!mayAct()) return fail("revalidating");
 
     // Kept before the confirmation leaves: from then on the owner may approve,
     // and this pairing's key must survive to recover a verdict that is lost.
@@ -720,18 +774,31 @@ export class RemoteHostController {
     } catch {
       return cancel("store-unavailable");
     }
-    let verdictFrame: Frame | null;
+    let verdictFrame: Frame | null = null;
+    let unsigned = false;
     this.recoveries.set(alias, link);
     try {
       link.send(signRemotePairConfirm(crypto, signer, signed.transcript, offer.pairingId));
-      input.onWaiting?.(view);
+      try {
+        input.onWaiting?.(view);
+      } catch {
+        // Only a report to the window: a failure to deliver it never decides a pairing the host may approve.
+      }
       const wait = Math.min(Math.max(0, offer.expiresAt - this.now()), REMOTE_PAIRING_TTL_MS) + this.timeoutMs;
       verdictFrame = await link.next(frame => frame.type === "pair-verdict", wait, signal);
       if (!verdictFrame && signal?.aborted && !link.closed) {
-        // The owner may still have approved before the cancel arrives: the verdict decides.
-        link.send(signRemotePairCancel(crypto, signer, signed.transcript, offer.pairingId));
-        verdictFrame = await link.next(frame => frame.type === "pair-verdict", this.timeoutMs);
+        if (mayAct()) {
+          // The owner may still have approved before the cancel arrives: the verdict decides.
+          link.send(signRemotePairCancel(crypto, signer, signed.transcript, offer.pairingId));
+          verdictFrame = await link.next(frame => frame.type === "pair-verdict", this.timeoutMs);
+        } else {
+          // No cancel is signed for an owner who may no longer act: the pairing stays pending to recover or abandon.
+          unsigned = true;
+        }
       }
+    } catch {
+      // The confirmation may have left: anything failing after it keeps the pairing, to recover or abandon.
+      verdictFrame = null;
     } finally {
       if (this.recoveries.get(alias) === link) this.recoveries.delete(alias);
     }
@@ -742,7 +809,9 @@ export class RemoteHostController {
       // A record that can't be read is not proof it is gone: the pairing is kept, so it can still be recovered.
       return this.pendingGone(alias) ? fail("abandoned") : unknown("stopped");
     }
-    if (!verdictFrame) return unknown("approval-unknown");
+    if (!verdictFrame) return unknown(unsigned ? "revalidating" : "approval-unknown");
+    // The confirmation left, so the host may have approved: an owner who may no longer act keeps the pairing pending to recover.
+    if (!mayAct()) return unknown("revalidating");
     const verdict = verifyRemotePairVerdict(crypto, hostKey, signed.transcript, offer.pairingId, verdictFrame);
     if (!verdict.ok) return unknown(`verdict-${verdict.reason}`);
     if (verdict.verdict.kind !== "approved") return fail(verdict.verdict.kind);
@@ -783,7 +852,8 @@ export class RemoteHostController {
     }
   }
 
-  async recoverPairing(alias: string, controllerId: string): Promise<PairOutcome> {
+  async recoverPairing(alias: string, controllerId: string, options: { mayAct?: () => boolean } = {}): Promise<PairOutcome> {
+    const mayAct = () => !options.mayAct || options.mayAct();
     const pending = this.deps.store.getPending(alias);
     if (!pending) return { ok: false, reason: "not-pending" };
     if (!uuid.safeParse(controllerId).success) return { ok: false, reason: "invalid-controller-id", pending: alias };
@@ -805,14 +875,17 @@ export class RemoteHostController {
       this.pendingGone(alias) ? { ok: false, reason: "abandoned" } : { ok: false, reason: "stopped", pending: alias };
     if (!current()) return interrupted();
     if (this.recoveries.has(alias)) return { ok: false, reason: "recovery-in-progress", pending: alias };
+    // Loading the key is asynchronous: an owner who may no longer act launches nothing, and the pairing stays pending.
+    if (!mayAct()) return { ok: false, reason: "revalidating", pending: alias };
     const opened = this.deps.open({ ...pending.ssh, pinDirectory: this.deps.profile.pins, expectedPin: pending.sshPin });
     if (!opened.ok) return { ok: false, reason: "carrier", reading: remoteHostStateOf(opened.evidence, { paired: false }), pending: alias };
     const link = new FrameLink(opened.connection);
     this.recoveries.set(alias, link);
     try {
       const pinned = { hostId: pending.hostId, profileId: pending.profileId, hostKey: pending.hostKey };
-      const admitted = await this.handshake(link, pinned, signer, controllerId, current, { paired: false });
+      const admitted = await this.handshake(link, pinned, signer, controllerId, current, { paired: false }, mayAct);
       if (!current()) return interrupted();
+      if (!mayAct()) return { ok: false, reason: "revalidating", pending: alias };
       if (!admitted.ok) return { ok: false, reason: "not-admitted", reading: admitted.reading, pending: alias };
       const now = this.now();
       const host: PairedHost = {
@@ -881,6 +954,7 @@ export class RemoteHostController {
     this.cursors.delete(hostId);
     this.readings.delete(hostId);
     this.workspaceRepositories.delete(hostId);
+    this.repositoryNames.delete(hostId);
     for (const [operationId, send] of this.uncertain) if (send.hostId === hostId) this.settleSend(operationId);
   }
 
@@ -1094,8 +1168,12 @@ export class RemoteHostController {
    * created) is newer than that list and stays.
    */
   learnWorkspaces(
-    hostId: string, rows: ReadonlyArray<{ workspaceId: string; repository: { repositoryId: string } }>, replace: boolean, since = Infinity,
+    hostId: string, rows: ReadonlyArray<{ workspaceId: string; repository: { repositoryId: string; name?: string } }>, replace: boolean,
+    since = Infinity,
   ): void {
+    const names = this.repositoryNames.get(hostId) ?? new Map<string, string>();
+    for (const row of rows) if (row.repository.name) names.set(row.repository.repositoryId, row.repository.name);
+    this.repositoryNames.set(hostId, names);
     const previous = this.workspaceRepositories.get(hostId);
     const known = new Map(replace ? [] : previous ?? []);
     if (replace && previous) for (const [workspaceId, entry] of previous) if (entry.at > since) known.set(workspaceId, entry);

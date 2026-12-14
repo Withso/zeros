@@ -582,6 +582,72 @@ describe("pairing keys, cancellation and lost verdicts", () => {
     expect(h.controllers.list()).toEqual([]);
   });
 
+  it("signs no cancel for an owner who may no longer act: neither at the deadline nor on a stop after the confirmation left", async () => {
+    const h = await deviceHarness({ pairingTtlMs: 400 });
+    const c = await testController(socketCarrier(() => h.socketPath), { now: () => h.clock.now });
+    // The deadline passes while the owner's authorization is read again: no cancel is signed, nothing is kept.
+    let allowed = true;
+    let atCode = -1;
+    const expired = await c.controller.pair({
+      ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac", mayAct: () => allowed,
+      confirmCode: () => {
+        allowed = false;
+        atCode = c.keys.signatures;
+        return new Promise<boolean>(() => undefined);
+      },
+    });
+    expect(expired).toEqual({ ok: false, reason: "revalidating" });
+    expect(c.keys.signatures).toBe(atCode);
+    expect(c.store.pending()).toEqual([]);
+    expect(fs.readdirSync(c.profile.keys)).toEqual([]);
+
+    // Stopped after the confirmation left, by an owner who may no longer act: no cancel is signed and the pairing stays pending.
+    allowed = true;
+    let atConfirm = -1;
+    const abort = new AbortController();
+    const stopped = await c.controller.pair({
+      ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac", signal: abort.signal, mayAct: () => allowed,
+      confirmCode: async () => true,
+      onWaiting: () => {
+        allowed = false;
+        atConfirm = c.keys.signatures;
+        abort.abort();
+      },
+    });
+    expect(stopped).toEqual({ ok: false, reason: "revalidating", pending: expect.stringMatching(/^zeros-/) });
+    expect(c.keys.signatures).toBe(atConfirm);
+    expect(c.controller.pendingPairings().map(entry => entry.alias)).toEqual([(stopped as { pending: string }).pending]);
+    expect(fs.readdirSync(c.profile.keys)).toHaveLength(1);
+  });
+
+  it("keeps a pairing whose confirmation left when the waiting report throws, and it recovers", async () => {
+    const h = await deviceHarness();
+    let dropVerdicts = true;
+    const c = await testController(socketCarrier(() => h.socketPath, undefined, {
+      inbound: frame => (dropVerdicts && frame.type === "pair-verdict" ? [] : "pass"),
+    }), { timeoutMs: 300 });
+    const pairing = c.controller.pair({
+      ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac",
+      confirmCode: async () => true,
+      onWaiting: () => {
+        throw new Error("the window is gone");
+      },
+    });
+    await until(() => h.pairings!.pending()[0]?.state === "confirmed", "the confirmed pairing");
+    expect(h.pairings!.approve(h.pairings!.pending()[0]!.pairingId, { repositories: { web: FULL } }).ok).toBe(true);
+    const lost = await pairing;
+    expect(lost).toEqual({ ok: false, reason: "approval-unknown", pending: expect.stringMatching(/^zeros-/) });
+    const alias = (lost as { pending: string }).pending;
+    // The record, its pin and its key all survive.
+    expect(c.controller.pendingPairings().map(entry => entry.alias)).toEqual([alias]);
+    expect(fs.readdirSync(c.profile.keys)).toHaveLength(1);
+    expect(fs.readdirSync(c.profile.pins).length).toBeGreaterThan(0);
+    const grant = h.controllers.byDeviceKey(c.store.getPending(alias)!.controllerKey)!;
+    dropVerdicts = false;
+    expect(await c.controller.recoverPairing(alias, grant.controllerId)).toMatchObject({ ok: true, host: { hostId: HOST } });
+    expect(c.store.pending()).toEqual([]);
+  });
+
   it("recovers a pairing whose verdict was lost with the controller id the host shows, or abandons it", async () => {
     const h = await deviceHarness();
     let dropVerdicts = true;
@@ -591,7 +657,10 @@ describe("pairing keys, cancellation and lost verdicts", () => {
     const lost = await pairLost(h, c);
     expect(lost).toMatchObject({ ok: false, reason: "approval-unknown", pending: expect.stringMatching(/^zeros-/) });
     const alias = (lost as { pending: string }).pending;
-    expect(c.controller.pendingPairings()).toEqual([{ alias, hostId: HOST, startedAt: expect.any(Number), expiresAt: expect.any(Number) }]);
+    expect(c.controller.pendingPairings()).toEqual([{
+      alias, hostId: HOST, name: SSH.host, hostKeyFingerprint: expect.stringMatching(/^SHA256:/),
+      sshKeyFingerprint: expect.stringMatching(/^SHA256:/), startedAt: expect.any(Number), expiresAt: expect.any(Number),
+    }]);
     const pending = c.store.getPending(alias)!;
     // The host approved it: its owner reads the controller id there.
     const grant = h.controllers.byDeviceKey(pending.controllerKey)!;

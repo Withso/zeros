@@ -47,7 +47,10 @@ function hostRead(op: string, reads: number, params: Record<string, unknown> = {
 }
 
 const hostView = (change: Partial<RemoteHostView> = {}): RemoteHostView =>
-  ({ hostId: HOST_A, connected: true, state: null, grant: { repositories: { web: ["read"] } }, ...change });
+  ({
+    hostId: HOST_A, name: "studio.local", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: "SHA256:ssh", lastSeen: null,
+    repositoryLabels: {}, connected: true, state: null, grant: { repositories: { web: ["read"] } }, ...change,
+  });
 
 function commands(change: Partial<RemoteHostCommands> = {}) {
   let reads = 0;
@@ -459,8 +462,13 @@ describe("routing follows the effective gate", () => {
     const listeners: Array<(message: never) => void> = [];
     const unlisten = vi.fn();
     const report = vi.fn(async (_enabled: boolean) => ({}));
+    const refused = async () => ({ ok: false, reason: "not-available" });
     const value: RemoteWorkspacesRuntime = {
       commands: fake,
+      pairing: {
+        sshIdentity: refused, scanSshHost: refused, pair: refused, answer: refused, cancel: refused,
+        pairings: refused, recover: refused, abandon: refused, forget: refused,
+      },
       report,
       listen: async handler => {
         listeners.push(handler as never);

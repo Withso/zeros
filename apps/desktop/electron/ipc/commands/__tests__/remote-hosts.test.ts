@@ -28,10 +28,14 @@ vi.mock("../auth-session", () => ({
 import {
   installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsFeature,
   remoteHostsForTests, remoteHostsList, remoteHostsOperate, remoteHostsPending, remoteHostsRead, setRemoteHostsServiceForTests,
+  remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
+  remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan,
 } from "../remote-hosts";
+import { testHostKey } from "../../../remote-hosts/__tests__/ssh-keys";
 import { RemoteHostsService } from "../../../remote-hosts/service";
 import { RemoteHostsEntitlements } from "../../../remote-hosts/entitlement";
 import type { RemoteHostController } from "../../../remote-hosts/controller";
+import { fakePairedHost } from "../../../remote-hosts/__tests__/fake-host";
 
 const HOST = "00000000-0000-4000-8000-000000000001";
 const WORKSPACE = "00000000-0000-4000-8000-000000000002";
@@ -71,7 +75,8 @@ const reload = (sender: Contents) => {
 function fixtureController() {
   const state = { connects: 0, built: 0 };
   const controller = {
-    paired: () => [{ hostId: HOST, grant: { repositories: { web: ["read"] } } }],
+    paired: () => [fakePairedHost(HOST, { web: ["read"] })],
+    repositoryLabels: () => ({}),
     status: () => ({ paired: true, connected: true, reading: null }),
     connect: async () => {
       state.connects += 1;
@@ -620,5 +625,117 @@ describe("remote_hosts_* entitlement", () => {
     expect(() => installRemoteHostsLocalFixture({
       identity: { account: "local", session: "local" }, authorizer: { entitled: () => true }, controller: () => null,
     })).toThrow("Remote host fixtures run only in the Local development launch.");
+  });
+});
+
+describe("remote_hosts_* Add a Mac", () => {
+  const PIN = testHostKey();
+  const SSH = { user: "owner", host: "studio.local", port: 22, identityFile: "/Users/owner/.ssh/zeros_controller_ed25519.pub" };
+  const PAIR = { ssh: SSH, sshPin: PIN, controllerName: "Studio Mac" };
+  const ALIAS = "zeros-00000000-0000-4000-8000-000000000009";
+
+  /** A fixture controller whose pairing waits until the test answers it. */
+  function pairingService() {
+    const calls = { pairs: [] as unknown[], forgot: [] as string[], abandoned: [] as string[], recovered: [] as string[] };
+    const controller = {
+      paired: () => [fakePairedHost(HOST, { web: ["read"] })],
+      repositoryLabels: () => ({}),
+      status: () => ({ paired: true, connected: false, reading: null }),
+      pendingPairings: () => [],
+      pair: (input: unknown) => {
+        calls.pairs.push(input);
+        return new Promise(() => {});
+      },
+      recoverPairing: async (alias: string) => {
+        calls.recovered.push(alias);
+        return { ok: false, reason: "not-pending" };
+      },
+      abandonPairing: (alias: string) => {
+        calls.abandoned.push(alias);
+        return false;
+      },
+      forget: (hostId: string) => void calls.forgot.push(hostId),
+      shutdown: () => {},
+    } as unknown as RemoteHostController;
+    setRemoteHostsServiceForTests(new RemoteHostsService({
+      controller: () => controller,
+      authorizer: { entitled: identity => identity.account === "account-a" },
+      identity: remoteHostsForTests.identity,
+      emit: remoteHostsForTests.sendToOwner,
+    }));
+    return calls;
+  }
+
+  it("refuses malformed pairing requests before admission: SSH values that could read as options, keys that are not keys", async () => {
+    const calls = pairingService();
+    await remoteHostsFeature({ enabled: true }, from(app));
+    const invalid: Array<[typeof remoteHostsPair, unknown]> = [
+      [remoteHostsPair, { ...PAIR, ssh: { ...SSH, host: "-oProxyCommand=sh" } }],
+      [remoteHostsPair, { ...PAIR, ssh: { ...SSH, host: "studio.local studio2" } }],
+      [remoteHostsPair, { ...PAIR, ssh: { ...SSH, user: "-l" } }],
+      [remoteHostsPair, { ...PAIR, ssh: { ...SSH, port: 0 } }],
+      [remoteHostsPair, { ...PAIR, ssh: { ...SSH, port: "22" } }],
+      [remoteHostsPair, { ...PAIR, ssh: { ...SSH, identityFile: "/Users/owner/.ssh/id_ed25519" } }],
+      [remoteHostsPair, { ...PAIR, ssh: { ...SSH, identityFile: "relative.pub" } }],
+      [remoteHostsPair, { ...PAIR, ssh: { ...SSH, proxyCommand: "sh" } }],
+      [remoteHostsPair, { ...PAIR, sshPin: { algorithm: "ssh-rsa", key: PIN.key } }],
+      [remoteHostsPair, { ...PAIR, sshPin: { algorithm: PIN.algorithm, key: PIN.key.slice(0, 40) } }],
+      [remoteHostsPair, { ...PAIR, controllerName: "" }],
+      [remoteHostsPair, { ...PAIR, controllerName: "Studio\nMac" }],
+      [remoteHostsPair, { ...PAIR, extra: 1 }],
+      [remoteHostsPairAnswer, { pairingId: CHAT, go: "yes" }],
+      [remoteHostsPairAnswer, { pairingId: "not-an-id", go: true }],
+      [remoteHostsPairCancel, {}],
+      [remoteHostsPairings, { all: true }],
+      [remoteHostsPairRecover, { alias: "studio", controllerId: CHAT }],
+      [remoteHostsPairRecover, { alias: ALIAS, controllerId: "x" }],
+      [remoteHostsPairAbandon, { alias: "../keys" }],
+      [remoteHostsForget, { hostId: "studio.local" }],
+      [remoteHostsSshScan, { host: "--", port: 22 }],
+      [remoteHostsSshScan, { host: "studio.local" }],
+      [remoteHostsSshIdentity, { identityFile: "/Users/owner/.ssh/id_ed25519" }],
+    ];
+    for (const [handler, args] of invalid)
+      await expect(async () => handler(args as Record<string, unknown>, from(app)), JSON.stringify(args)).rejects.toThrow("Invalid remote host request");
+    expect(calls).toEqual({ pairs: [], forgot: [], abandoned: [], recovered: [] });
+  });
+
+  it("accepts well-formed requests from the owner only, and the starting document alone may answer", async () => {
+    const calls = pairingService();
+    const second = contents();
+    expect(await remoteHostsPair(PAIR, from(app))).toEqual({ ok: false, reason: "feature-off" });
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    expect(await remoteHostsPair(PAIR, from(second))).toEqual({ ok: false, reason: "not-authorized" });
+    const started = await remoteHostsPair(PAIR, from(app)) as { ok: boolean; pairingId: string };
+    expect(started).toEqual({ ok: true, pairingId: expect.any(String) });
+    expect(calls.pairs).toHaveLength(1);
+    expect(await remoteHostsPairAnswer({ pairingId: started.pairingId, go: true }, from(second))).toEqual({ ok: false, reason: "not-authorized" });
+    expect(await remoteHostsPairAnswer({ pairingId: started.pairingId, go: true }, from(app))).toEqual({ ok: false, reason: "not-asked" });
+    expect(await remoteHostsPairings({}, from(app))).toEqual({
+      ok: true, result: { active: [{ pairingId: started.pairingId, progress: { step: "connecting" } }], pending: [] },
+    });
+    expect(await remoteHostsPairCancel({ pairingId: started.pairingId }, from(app))).toEqual({ ok: true });
+    expect(await remoteHostsPairRecover({ alias: ALIAS, controllerId: CHAT }, from(app))).toEqual({ ok: false, reason: "not-pending" });
+    expect(await remoteHostsPairAbandon({ alias: ALIAS }, from(app))).toEqual({ ok: false, reason: "not-pending" });
+    expect(await remoteHostsForget({ hostId: HOST }, from(second))).toEqual({ ok: false, reason: "not-authorized" });
+    expect(await remoteHostsForget({ hostId: HOST }, from(app))).toEqual({ ok: true });
+    expect(calls.forgot).toEqual([HOST]);
+    // A reload ends the admission: the new document answers nothing of the old one's pairing.
+    reload(app);
+    expect(await remoteHostsPairAnswer({ pairingId: started.pairingId, go: true }, from(app))).toEqual({ ok: false, reason: "feature-off" });
+  });
+
+  it("production has no controller: pairing, scanning and the SSH identity are not available even to an entitled owner", async () => {
+    setRemoteHostsServiceForTests(new RemoteHostsService({
+      controller: () => null, authorizer: { entitled: () => true }, identity: remoteHostsForTests.identity, emit: remoteHostsForTests.sendToOwner,
+      scanSshHost: async () => {
+        throw new Error("no scan may run");
+      },
+    }));
+    expect(await remoteHostsFeature({ enabled: true }, from(app))).toEqual({ enabled: true });
+    expect(await remoteHostsPair(PAIR, from(app))).toEqual({ ok: false, reason: "not-available" });
+    expect(await remoteHostsSshScan({ host: "studio.local", port: 22 }, from(app))).toEqual({ ok: false, reason: "not-available" });
+    expect(await remoteHostsSshIdentity({ identityFile: SSH.identityFile }, from(app))).toEqual({ ok: false, reason: "not-available" });
+    expect(await remoteHostsPairings({}, from(app))).toEqual({ ok: false, reason: "not-available" });
   });
 });

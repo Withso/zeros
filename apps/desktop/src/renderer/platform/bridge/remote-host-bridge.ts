@@ -29,6 +29,11 @@ import { remoteRouter, type RemoteRouter, type RemoteWireRecord } from "./remote
 /** A paired host as main reports it (see electron/remote-hosts/service.ts). */
 export interface RemoteHostView {
   hostId: string;
+  name: string;
+  hostKeyFingerprint: string;
+  sshKeyFingerprint: string;
+  lastSeen: number | null;
+  repositoryLabels: Record<string, string>;
   connected: boolean;
   state: string | null;
   grant: { repositories: Record<string, string[]>; expiresAt?: number };
@@ -37,7 +42,9 @@ export interface RemoteHostView {
 export type RemoteHostsMessage =
   | { kind: "hosts"; enabled: boolean; hosts: RemoteHostView[] }
   | { kind: "event"; hostId: string; event: unknown }
-  | { kind: "sync"; hostId: string; mode: "replayed" | "resynced"; requests: readonly unknown[] };
+  | { kind: "sync"; hostId: string; mode: "replayed" | "resynced"; requests: readonly unknown[] }
+  /** An Add a Mac step, for the pairing client (remote-host-pairing.ts); this bridge ignores it. */
+  | { kind: "pairing"; pairingId: string; progress: unknown };
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string };
 

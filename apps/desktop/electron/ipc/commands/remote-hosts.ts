@@ -16,6 +16,10 @@ import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
   RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
 } from "../../remote-hosts/service";
+import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "../../remote-hosts/ssh-carrier";
+import {
+  readSshIdentity, SSH_HOST_PATTERN, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
+} from "../../remote-hosts/ssh-enrollment";
 
 /**
  * `remote_hosts_*`: a window's only way to a remote host. Main identifies
@@ -68,7 +72,10 @@ let entitlements = new RemoteHostsEntitlements({ lookup: lookupAccount, api: () 
 /** How the service learns the signed-in identity; the Local development fixture replaces it. */
 let identity: () => RemoteHostsIdentity | null = signedInIdentity;
 
-service = new RemoteHostsService({ controller: () => null, authorizer: entitlements, identity: () => identity(), emit: sendToOwner });
+/** The system's SSH steps: `ssh-keyscan` and the owner's `.pub` file. Only the signed-in service gets them, never a fixture. */
+const systemSsh = { scanSshHost: systemSshHostScanner(), readSshIdentity };
+
+service = new RemoteHostsService({ controller: () => null, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, ...systemSsh });
 
 let authWired = false;
 /**
@@ -164,17 +171,23 @@ export function remoteHostsAuthorizationSignal(name: string, payload: unknown): 
 /**
  * The account-free Local development proof: a fixture identity, authorizer
  * and controller stand in for sign-in, entitlement and live admission. Only
- * the unpackaged Local development launch accepts it.
+ * the unpackaged Local development launch accepts it. Its SSH steps are the
+ * fixture's own: the system scanner and the owner's real identity files are
+ * never handed to it, and a step the fixture does not provide is refused.
  */
 export function installRemoteHostsLocalFixture(fixture: {
   identity: RemoteHostsIdentity;
   authorizer: RemoteHostsAuthorizer;
   controller: (account: string) => RemoteHostController | null;
+  scanSshHost?: SshHostScanner;
+  readSshIdentity?: (file: string) => SshIdentityResult;
 }): void {
   if (!IS_LOCAL_DEVELOPMENT || IS_PACKAGED) throw new Error("Remote host fixtures run only in the Local development launch.");
   identity = () => fixture.identity;
   service = new RemoteHostsService({
     controller: fixture.controller, authorizer: fixture.authorizer, identity: () => fixture.identity, emit: sendToOwner,
+    ...(fixture.scanSshHost ? { scanSshHost: fixture.scanSshHost } : {}),
+    ...(fixture.readSshIdentity ? { readSshIdentity: fixture.readSshIdentity } : {}),
   });
 }
 
@@ -192,7 +205,7 @@ export const remoteHostsForTests = {
   },
   setEntitlements(next: RemoteHostsEntitlements, controller: (account: string) => RemoteHostController | null = () => null) {
     entitlements = next;
-    service = new RemoteHostsService({ controller, authorizer: next, identity: () => identity(), emit: sendToOwner });
+    service = new RemoteHostsService({ controller, authorizer: next, identity: () => identity(), emit: sendToOwner, ...systemSsh });
   },
 };
 
@@ -264,6 +277,27 @@ const ReadArgs = z.object({
 });
 const AnswerArgs = z.object({ hostId: uuid, answer: RemoteAnswerSchema, response: RemoteAnswerResponseSchema }).strict();
 
+// Add a Mac. Every SSH value reaches OpenSSH as one argument or one config value: nothing that could read as an option or a second value.
+const sshHost = z.string().min(1).max(255).regex(SSH_HOST_PATTERN);
+const sshPort = z.number().int().min(1).max(65_535);
+const sshUser = z.string().min(1).max(64).regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/);
+const publicKeyFile = z.string().min(5).max(1024).refine(value => value.startsWith("/") && value.endsWith(".pub") && !/[\0\n\r]/.test(value));
+const SshPinArgs = z.object({ algorithm: z.enum(SSH_PIN_ALGORITHMS), key: z.string().max(256) }).strict()
+  .refine(pin => sshHostKeyValid(pin.algorithm, pin.key));
+const PairArgs = z.object({
+  ssh: z.object({ user: sshUser, host: sshHost, port: sshPort, identityFile: publicKeyFile }).strict(),
+  sshPin: SshPinArgs,
+  // Printable text only: it is shown on the host's pairing review.
+  controllerName: z.string().trim().min(1).max(64).refine(value => [...value].every(char => char >= " " && char !== "\u007f")),
+}).strict();
+const PairingArgs = z.object({ pairingId: uuid }).strict();
+const PairingAnswerArgs = z.object({ pairingId: uuid, go: z.boolean() }).strict();
+const pairingAlias = z.string().regex(/^zeros-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+const RecoverArgs = z.object({ alias: pairingAlias, controllerId: uuid }).strict();
+const AbandonArgs = z.object({ alias: pairingAlias }).strict();
+const ScanArgs = z.object({ host: sshHost, port: sshPort }).strict();
+const IdentityArgs = z.object({ identityFile: publicKeyFile }).strict();
+
 function parsed<T>(schema: z.ZodType<T>, args: unknown): T {
   const result = schema.safeParse(args);
   if (!result.success) throw new Error("Invalid remote host request");
@@ -309,4 +343,41 @@ export const remoteHostsAnswer: CommandHandler = (args, event) => {
 export const remoteHostsPending: CommandHandler = (args, event) => {
   const { hostId } = parsed(HostArgs, args);
   return service.pending(callerOf(event), hostId);
+};
+
+export const remoteHostsSshIdentity: CommandHandler = (args, event) => {
+  const { identityFile } = parsed(IdentityArgs, args);
+  return service.sshIdentity(callerOf(event), identityFile);
+};
+export const remoteHostsSshScan: CommandHandler = (args, event) => {
+  const target = parsed(ScanArgs, args);
+  return service.scanSshHost(callerOf(event), target);
+};
+export const remoteHostsPair: CommandHandler = (args, event) => {
+  const request = parsed(PairArgs, args);
+  return service.startPairing(callerOf(event), request);
+};
+export const remoteHostsPairAnswer: CommandHandler = (args, event) => {
+  const { pairingId, go } = parsed(PairingAnswerArgs, args);
+  return service.answerPairing(callerOf(event), pairingId, go);
+};
+export const remoteHostsPairCancel: CommandHandler = (args, event) => {
+  const { pairingId } = parsed(PairingArgs, args);
+  return service.cancelPairing(callerOf(event), pairingId);
+};
+export const remoteHostsPairings: CommandHandler = (args, event) => {
+  parsed(NoArgs, args);
+  return service.pairingState(callerOf(event));
+};
+export const remoteHostsPairRecover: CommandHandler = (args, event) => {
+  const { alias, controllerId } = parsed(RecoverArgs, args);
+  return service.recoverPairing(callerOf(event), alias, controllerId);
+};
+export const remoteHostsPairAbandon: CommandHandler = (args, event) => {
+  const { alias } = parsed(AbandonArgs, args);
+  return service.abandonPairing(callerOf(event), alias);
+};
+export const remoteHostsForget: CommandHandler = (args, event) => {
+  const { hostId } = parsed(HostArgs, args);
+  return service.forget(callerOf(event), hostId);
 };

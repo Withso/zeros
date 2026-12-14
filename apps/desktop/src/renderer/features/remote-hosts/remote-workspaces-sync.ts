@@ -13,6 +13,7 @@ import {
   type RemoteHostsMessage,
   type RemoteHostView,
 } from "../../platform/bridge/remote-host-bridge";
+import { RemotePairingClient, type RemotePairingCommands } from "../../platform/bridge/remote-host-pairing";
 import { isInternalFeatureActive, useInternalFeatureActive } from "../settings/internal-features";
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown };
@@ -29,12 +30,26 @@ export const nativeRemoteHostCommands: RemoteHostCommands = {
   pending: hostId => nativeInvoke<CallResult>("remote_hosts_pending", { hostId }),
 };
 
+/** Add a Mac, each command by its literal name. */
+export const nativeRemotePairingCommands: RemotePairingCommands = {
+  sshIdentity: identityFile => nativeInvoke<CallResult>("remote_hosts_ssh_identity", { identityFile }),
+  scanSshHost: (host, port) => nativeInvoke<CallResult>("remote_hosts_ssh_scan", { host, port }),
+  pair: request => nativeInvoke<CallResult & { pairingId?: string }>("remote_hosts_pair", { ...request }),
+  answer: (pairingId, go) => nativeInvoke<CallResult>("remote_hosts_pair_answer", { pairingId, go }),
+  cancel: pairingId => nativeInvoke<CallResult>("remote_hosts_pair_cancel", { pairingId }),
+  pairings: () => nativeInvoke<CallResult>("remote_hosts_pairings"),
+  recover: (alias, controllerId) => nativeInvoke<CallResult>("remote_hosts_pair_recover", { alias, controllerId }),
+  abandon: alias => nativeInvoke<CallResult>("remote_hosts_pair_abandon", { alias }),
+  forget: hostId => nativeInvoke<CallResult>("remote_hosts_forget", { hostId }),
+};
+
 export function reportRemoteWorkspacesGate(enabled: boolean): Promise<{ enabled: boolean }> {
   return nativeInvoke<{ enabled: boolean }>("remote_hosts_feature", { enabled });
 }
 
 export interface RemoteWorkspacesRuntime {
   commands: RemoteHostCommands;
+  pairing: RemotePairingCommands;
   report: (enabled: boolean) => Promise<unknown>;
   listen: (handler: (message: RemoteHostsMessage) => void) => Promise<() => void>;
   active: () => boolean;
@@ -46,6 +61,7 @@ const ENABLE_RETRY_DELAYS_MS: readonly number[] = [2_000, 10_000, 30_000];
 
 const nativeRuntime: RemoteWorkspacesRuntime = {
   commands: nativeRemoteHostCommands,
+  pairing: nativeRemotePairingCommands,
   report: reportRemoteWorkspacesGate,
   listen: handler => nativeListen<RemoteHostsMessage>("remote-hosts", handler),
   active: () => isInternalFeatureActive("remoteWorkspaces"),
@@ -59,10 +75,14 @@ const nativeRuntime: RemoteWorkspacesRuntime = {
 export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeRuntime): () => void {
   let live = true;
   const bridge = new RemoteHostBridge({ commands: runtime.commands, active: () => live && runtime.active() });
+  const pairing = new RemotePairingClient({ commands: runtime.pairing, active: () => live && runtime.active() });
   setRemoteRouter(bridge);
+  setActivePairing(pairing);
   let unlisten: (() => void) | null = null;
   void runtime.listen(message => {
-    if (live) bridge.apply(message);
+    if (!live) return;
+    bridge.apply(message);
+    pairing.apply(message);
   }).then(stop => {
     if (live) unlisten = stop;
     else stop();
@@ -77,7 +97,10 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
         if (!live) return;
         const reason = (result as { enabled?: unknown; reason?: unknown } | undefined)?.reason;
         if ((result as { enabled?: unknown } | undefined)?.enabled === false && reason === "entitlement-unknown") retry(attempt);
-        else void bridge.refresh().catch(() => {});
+        else {
+          if ((result as { enabled?: unknown } | undefined)?.enabled === true) pairing.enable();
+          void bridge.refresh().catch(() => {});
+        }
       },
       () => {
         if (live) retry(attempt);
@@ -97,10 +120,31 @@ export function startRemoteWorkspaces(runtime: RemoteWorkspacesRuntime = nativeR
     if (timer !== null) clearTimeout(timer);
     live = false;
     bridge.close();
+    pairing.close();
     setRemoteRouter(null);
+    setActivePairing(null);
     unlisten?.();
     void runtime.report(false).catch(() => {});
   };
+}
+
+let activePairing: RemotePairingClient | null = null;
+const pairingListeners = new Set<() => void>();
+
+function setActivePairing(next: RemotePairingClient | null): void {
+  activePairing = next;
+  for (const listener of [...pairingListeners]) listener();
+}
+
+/** The Add a Mac client while remote workspaces are on for this window; null otherwise. */
+export function activeRemotePairing(): RemotePairingClient | null {
+  return activePairing;
+}
+
+/** Calls `listener` whenever the active Add a Mac client is installed or removed. */
+export function subscribeActiveRemotePairing(listener: () => void): () => void {
+  pairingListeners.add(listener);
+  return () => pairingListeners.delete(listener);
 }
 
 /** Renders nothing; mounted once in the app shell. */
