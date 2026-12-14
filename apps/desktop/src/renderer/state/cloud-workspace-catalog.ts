@@ -112,12 +112,13 @@ export const subscribeCloudWorkspaces = (listener: () => void) => {
     listeners.delete(listener);
   };
 };
-/** A wake request this Mac starts or settles (cloudWorkspaceLifecycleTask "wake"): a row reads it as waking, not
- * asleep, before the catalog reports the machine waking. Kept apart from catalog observers, which reconcile work. */
-const wakeListeners = new Set<() => void>();
-export const subscribeCloudWorkspaceWakes = (listener: () => void) => {
-  wakeListeners.add(listener);
-  return () => { wakeListeners.delete(listener); };
+/** A lifecycle request this Mac starts or settles (cloudWorkspaceLifecycleTask): a row reads a wake as waking, not
+ * asleep, before the catalog reports the machine waking, and holds Restart while a stop or restart is in flight. Kept
+ * apart from catalog observers, which reconcile work. */
+const lifecycleRequestListeners = new Set<() => void>();
+export const subscribeCloudWorkspaceLifecycleRequests = (listener: () => void) => {
+  lifecycleRequestListeners.add(listener);
+  return () => { lifecycleRequestListeners.delete(listener); };
 };
 export const subscribeCloudWorkspaceRows = (listener: (change: CloudWorkspaceRowsChange) => void) => {
   rowListeners.add(listener);
@@ -652,11 +653,14 @@ export function isCloudWorkspaceArchiveUndone(error: unknown): boolean {
   return error instanceof Error && error.name === ARCHIVE_UNDONE;
 }
 
+/** Why a lifecycle action waits: this Mac's earlier request for the workspace has not settled. */
+export const CLOUD_LIFECYCLE_STILL_RUNNING = "The cloud workspace operation is still running. Its status will update when it finishes.";
+
 type LifecycleIntent = { id: string; task?: Promise<CloudWorkspaceDocument>; owner?: number; generation?: number; version?: number; reason?: "interaction" };
 const lifecycleIntents = new Map<string, LifecycleIntent>();
 export function cloudWorkspaceLifecycleTask(
   target: CloudWorkspaceTarget,
-  operation: "wake" | "stop" | "archive" | "delete",
+  operation: "wake" | "stop" | "restart" | "recover" | "archive" | "delete",
 ): Promise<CloudWorkspaceDocument> | undefined {
   return lifecycleIntents.get(`${epoch}:${cloudWorkspaceKey(target)}:${operation}`)?.task;
 }
@@ -686,9 +690,7 @@ export async function waitForCloudWorkspaceLifecycle(
     let settled = false;
     let reading = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const safety = setTimeout(() => fail(new Error(
-      "The cloud workspace operation is still running. Its status will update when it finishes.",
-    )), 60_000);
+    const safety = setTimeout(() => fail(new Error(CLOUD_LIFECYCLE_STILL_RUNNING)), 60_000);
     const cleanup = () => {
       settled = true;
       clearTimeout(timer);
@@ -865,11 +867,11 @@ export async function manageCloudWorkspace(
     throw error;
   }).finally(() => {
     if (intent.task === task) delete intent.task;
-    if (operation === "wake") for (const listener of wakeListeners) listener();
+    for (const listener of lifecycleRequestListeners) listener();
   });
   intent.task = task;
   lifecycleIntents.set(key, intent);
-  if (operation === "wake") for (const listener of wakeListeners) listener();
+  for (const listener of lifecycleRequestListeners) listener();
   const doc = await task;
   return wait ? waitForCloudWorkspaceLifecycle(target, operation, doc) : doc;
 }

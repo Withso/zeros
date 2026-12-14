@@ -47,7 +47,7 @@ import {
   cloudWorkspaceDetails,
   subscribeCloudWorkspaces,
   subscribeCloudWorkspaceRows,
-  subscribeCloudWorkspaceWakes,
+  subscribeCloudWorkspaceLifecycleRequests,
 } from "../cloud-workspace-catalog";
 import { cloudWorkspaceAsleep } from "../../shell/sidebar-cloud-mark";
 const target = {
@@ -651,7 +651,7 @@ describe("cloud workspace catalog ownership", () => {
     expect(cloudWorkspaceAsleep(folder)).toBe(true);
     let resolve!: (document: CloudWorkspaceDocument) => void;
     api.lifecycle.mockImplementationOnce(() => new Promise<CloudWorkspaceDocument>(done => { resolve = done; }));
-    const woke = vi.fn(), off = subscribeCloudWorkspaceWakes(woke);
+    const woke = vi.fn(), off = subscribeCloudWorkspaceLifecycleRequests(woke);
     const pending = manageCloudWorkspace(target, "wake");
     expect(woke).toHaveBeenCalledTimes(1);
     expect(cloudWorkspaceDocument(target)?.status).toBe("stopped");

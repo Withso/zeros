@@ -11,7 +11,8 @@ import type { CloudWorkspaceDocument } from "../../platform/cloud-workspaces";
 const mocks = vi.hoisted(() => ({
   manage: vi.fn(),
   toastError: vi.fn(),
-  selected: [] as Array<{ label: string; onSelect?: () => void }>,
+  selected: [] as Array<{ label: string; onSelect?: () => void; disabled?: boolean }>,
+  task: vi.fn(),
   access: [] as Array<string | undefined>,
   allowed: true,
 }));
@@ -25,6 +26,7 @@ vi.mock("../../features/team/cloud-workspace-account-access", async (importOrigi
 vi.mock("../../state/cloud-workspace-catalog", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../state/cloud-workspace-catalog")>(),
   manageCloudWorkspace: mocks.manage,
+  cloudWorkspaceLifecycleTask: (...args: unknown[]) => mocks.task(...args),
 }));
 vi.mock("../../shared/ui/primitives/elements", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../shared/ui/primitives/elements")>(),
@@ -40,10 +42,10 @@ vi.mock("../../shared/ui/primitives/context-menu", () => {
     ContextMenu: pass, ContextMenuContent: pass, ContextMenuTrigger: pass, ContextMenuSub: pass,
     ContextMenuSubContent: () => null, ContextMenuSubTrigger: pass,
     ContextMenuSeparator: () => createElement("hr"),
-    ContextMenuItem: ({ children, onSelect }: { children: ReactNode; onSelect?: () => void }) => {
+    ContextMenuItem: ({ children, onSelect, disabled }: { children: ReactNode; onSelect?: () => void; disabled?: boolean }) => {
       let label = renderToStaticMarkup(createElement("span", null, children)), previous;
       do { previous = label; label = label.replace(/<[^>]*>/g, ""); } while (label !== previous);
-      mocks.selected.push({ label, onSelect });
+      mocks.selected.push({ label, onSelect, disabled });
       return createElement("div", { role: "menuitem" }, children);
     },
   };
@@ -51,7 +53,7 @@ vi.mock("../../shared/ui/primitives/context-menu", () => {
 
 import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog } from "../../state/cloud-workspace-catalog";
 import { WorkspaceContextMenu } from "../../shared/ui/workspace-context-menu";
-import { cloudWorkspaceCanStop, useCloudWorkspaceStop } from "../cloud-workspace-stop";
+import { cloudWorkspaceCanRestart, cloudWorkspaceCanStop, useCloudWorkspaceRestart, useCloudWorkspaceStop } from "../cloud-workspace-stop";
 
 const organizationId = "11111111-1111-4111-8111-111111111111";
 const workspaceId = "22222222-2222-4222-8222-222222222222";
@@ -83,6 +85,97 @@ describe("who may stop a cloud workspace from its row", () => {
     ["a reader", cloudDoc("ready", sharing({ readOnly: true, teamWriting: true }), false), false],
   ])("%s → %s", (_case, workspace, expected) => {
     expect(cloudWorkspaceCanStop(workspace)).toBe(expected);
+  });
+});
+
+describe("who may restart a cloud workspace from its row", () => {
+  // The details card's rule: whoever it runs as, while it runs. An admin may stop a teammate's workspace, never restart it.
+  it.each([
+    ["its running Creator", cloudDoc("ready"), true],
+    ["its busy Creator", cloudDoc("busy"), true],
+    ["a stopped workspace", cloudDoc("stopped"), false],
+    ["a stopping workspace", cloudDoc("stopping"), false],
+    ["a starting workspace", cloudDoc("starting"), false],
+    // The control plane makes a non-Creator read-only unless team writing executes for them; an admin keeps canManage.
+    ["an admin on a teammate's workspace", cloudDoc("ready", sharing({ readOnly: true }), true), false],
+    ["a team-writing member", cloudDoc("ready", sharing({ teamWriting: true }), false), true],
+    ["a teammate without team writing", cloudDoc("ready", sharing({}), false), false],
+    ["a reader", cloudDoc("ready", sharing({ readOnly: true, teamWriting: true }), false), false],
+  ])("%s → %s", (_case, workspace, expected) => {
+    expect(cloudWorkspaceCanRestart(workspace)).toBe(expected);
+  });
+});
+
+describe("the row's Restart action", () => {
+  let host: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+  let restart: ReturnType<typeof useCloudWorkspaceRestart>;
+  function Probe({ folder }: { folder: string | null }) {
+    restart = useCloudWorkspaceRestart(folder);
+    return null;
+  }
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    clearCloudWorkspaceCatalog();
+    mocks.manage.mockReset().mockResolvedValue(undefined);
+    mocks.task.mockReset().mockReturnValue(undefined);
+    mocks.toastError.mockReset();
+    mocks.allowed = true;
+    host = document.createElement("div");
+    root = createRoot(host);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    clearCloudWorkspaceCatalog();
+    vi.unstubAllGlobals();
+  });
+
+  it("is offered for a running workspace that runs as the viewer and runs the details card's restart", async () => {
+    acceptCloudWorkspaceDocument(cloudDoc("ready"));
+    await act(async () => root.render(createElement(Probe, { folder: cloudPath })));
+    expect(restart).toEqual({ onRestart: expect.any(Function), disabledReason: undefined });
+    restart!.onRestart();
+    expect(mocks.manage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ organizationId, workspaceId }), "restart");
+  });
+
+  it("shows the details card's failure toast when the restart fails", async () => {
+    mocks.manage.mockRejectedValue(new Error("Machine is busy"));
+    acceptCloudWorkspaceDocument(cloudDoc("busy"));
+    await act(async () => root.render(createElement(Probe, { folder: cloudPath })));
+    await act(async () => { restart!.onRestart(); });
+    expect(mocks.toastError).toHaveBeenCalledWith("Couldn't restart cloud workspace", { description: "Machine is busy" });
+  });
+
+  it("is disabled, with its reason, while this Mac's stop or restart of the workspace is in flight", async () => {
+    acceptCloudWorkspaceDocument(cloudDoc("ready"));
+    for (const operation of ["restart", "stop"]) {
+      mocks.task.mockImplementation((_target: unknown, asked: string) => asked === operation ? Promise.resolve() : undefined);
+      await act(async () => root.render(createElement(Probe, { folder: cloudPath })));
+      expect(restart?.disabledReason).toBe("The cloud workspace operation is still running. Its status will update when it finishes.");
+      mocks.task.mockReturnValue(undefined);
+    }
+  });
+
+  // An admin on a teammate's workspace is the pure rule's case above (the catalog keeps only complete sharing).
+  it("is never offered while stopped, to a reader, a Local row or without account access", async () => {
+    acceptCloudWorkspaceDocument(cloudDoc("ready"));
+    await act(async () => root.render(createElement(Probe, { folder: cloudPath })));
+    expect(restart).toBeDefined();
+    await act(async () => acceptCloudWorkspaceDocument(cloudDoc("stopped", { version: 2, updatedAt: "2026-09-26T00:01:00Z" })));
+    expect(restart).toBeUndefined();
+    await act(async () => acceptCloudWorkspaceDocument(cloudDoc("ready", { version: 3, updatedAt: "2026-09-26T00:02:00Z",
+      ...sharing({ readOnly: true, teamWriting: true }) }, false)));
+    expect(restart).toBeUndefined();
+    await act(async () => acceptCloudWorkspaceDocument(cloudDoc("ready", { version: 4, updatedAt: "2026-09-26T00:03:00Z" })));
+    mocks.allowed = false;
+    await act(async () => root.render(createElement(Probe, { folder: cloudPath })));
+    expect(restart).toBeUndefined();
+    mocks.allowed = true;
+    await act(async () => root.render(createElement(Probe, { folder: "/fixture/local" })));
+    expect(restart).toBeUndefined();
+    await act(async () => root.render(createElement(Probe, { folder: null })));
+    expect(restart).toBeUndefined();
+    expect(mocks.manage).not.toHaveBeenCalled();
   });
 });
 
@@ -158,7 +251,7 @@ describe("the shared workspace menu", () => {
   const cloud = { id: cloudPath, path: cloudPath, repoSlug: "cloud-one", status: "in-progress", placement: "cloud" } as Workspace;
   const local = { id: "ws-local", path: "/fixture/local", repoRoot: "/fixture", repoSlug: "fixture", status: "in-progress",
     placement: "local", organizationId: null } as Workspace;
-  const labels = (workspace: Workspace, props: { onStop?: () => void } = {}) => {
+  const labels = (workspace: Workspace, props: { onStop?: () => void; onRestart?: () => void; restartDisabledReason?: string } = {}) => {
     mocks.selected = [];
     renderToStaticMarkup(createElement(WorkspaceContextMenu, { workspace, onArchive: () => {}, ...props,
       children: createElement("span", null, "Row") }));
@@ -175,6 +268,26 @@ describe("the shared workspace menu", () => {
     expect(onStop).toHaveBeenCalledOnce();
   });
 
+  it("places Restart workspace directly above Stop workspace, disabled with its reason while one is in flight", () => {
+    acceptCloudWorkspaceDocument(cloudDoc("ready"));
+    const onStop = vi.fn(), onRestart = vi.fn();
+    expect(labels(cloud, { onStop, onRestart }).slice(-3)).toEqual(["Restart workspace", "Stop workspace", "Archive"]);
+    const item = mocks.selected.find(entry => entry.label === "Restart workspace")!;
+    expect(item.disabled).toBe(false);
+    item.onSelect!();
+    expect(onRestart).toHaveBeenCalledOnce();
+    expect(onStop).not.toHaveBeenCalled();
+    labels(cloud, { onStop, onRestart, restartDisabledReason: "Busy" });
+    expect(mocks.selected.find(entry => entry.label === "Restart workspace")!.disabled).toBe(true);
+  });
+
+  it("wires the sidebar row's Restart from the row hook, never while archiving", () => {
+    const source = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/shell/sidebar-workspace-row.tsx"), "utf8");
+    expect(source).toMatch(/useCloudWorkspaceRestart\(cloudRow \? workspace\.path : null\)/);
+    expect(source).toMatch(/onRestart=\{archiving \? undefined : restartCloud\?\.onRestart\}/);
+    expect(source).toMatch(/restartDisabledReason=\{restartCloud\?\.disabledReason\}/);
+  });
+
   it("adds nothing for callers that pass no Stop: Local rows, Dashboard cards and the repository page", () => {
     acceptCloudWorkspaceDocument(cloudDoc("ready"));
     expect(labels(cloud)).not.toContain("Stop workspace");
@@ -183,6 +296,7 @@ describe("the shared workspace menu", () => {
       const source = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer", caller), "utf8");
       expect(source).toContain("<WorkspaceContextMenu");
       expect(source).not.toMatch(/\bonStop=/);
+      expect(source).not.toMatch(/\bonRestart=/);
     }
   });
 });

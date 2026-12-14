@@ -5,7 +5,7 @@ import {
   cloudWorkspaceDocument,
   cloudWorkspaceLifecycleTask,
   subscribeCloudWorkspaces,
-  subscribeCloudWorkspaceWakes,
+  subscribeCloudWorkspaceLifecycleRequests,
 } from "../state/cloud-workspace-catalog";
 import { ZerosSpinner } from "../shared/ui/loading/zeros-spinner";
 
@@ -82,7 +82,7 @@ export function cloudWorkspaceAsleep(folder: string | null): boolean {
 }
 
 function subscribeCloudWorkspaceSleep(listener: () => void): () => void {
-  const offCatalog = subscribeCloudWorkspaces(listener), offWakes = subscribeCloudWorkspaceWakes(listener);
+  const offCatalog = subscribeCloudWorkspaces(listener), offWakes = subscribeCloudWorkspaceLifecycleRequests(listener);
   return () => { offCatalog(); offWakes(); };
 }
 
