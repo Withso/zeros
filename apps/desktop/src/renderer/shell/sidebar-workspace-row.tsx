@@ -48,7 +48,7 @@ import { ArchiveIcon } from "../shared/ui/archive-icon";
 import { type Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
-import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
+import { cloudStatusAsleep, useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
 import { useCloudWorkspaceStop } from "./cloud-workspace-stop";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import {
@@ -304,8 +304,11 @@ export function SidebarWorkspaceRow({
   // keeps moving only while some chat's agent actually works.
   // Another Mac's turn reaches this one only through the account stream: its chats may be unknown here.
   const liveTurn = useCloudLiveTurn(workspace.path);
+  const cloudRow = isCloudWorkspace(workspace.path);
+  const cloudStatus = useCloudWorkspaceStatus(cloudRow ? workspace.path : null);
   const activity = useAnyChatWorkingActivity(activityChatIds) ?? (liveTurn === "working" ? "running" : null);
-  const working = activity !== null;
+  // A stopping or stopped machine runs nothing: the row follows the lifecycle, not a chat still saying working.
+  const working = activity !== null && !cloudStatusAsleep(cloudStatus);
   const awaitingKind = useAnyChatAwaitingKind(activityChatIds) ?? (liveTurn === "waiting" ? "input" : null);
   const islandKind = usePrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const runActionRunning = useAnyRunActionRunning(workspace.path);
@@ -325,8 +328,6 @@ export function SidebarWorkspaceRow({
   // An agent finished while its chat wasn't on screen (chat-unread.ts).
   const unread = useAnyChatUnread(chatIds);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace.id);
-  const cloudRow = isCloudWorkspace(workspace.path);
-  const cloudStatus = useCloudWorkspaceStatus(cloudRow ? workspace.path : null);
   const stopCloud = useCloudWorkspaceStop(cloudRow ? workspace.path : null);
   const rowStatus = sidebarRowStatus({
     archiving,

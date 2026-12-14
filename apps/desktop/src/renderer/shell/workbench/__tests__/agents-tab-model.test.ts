@@ -13,6 +13,13 @@ describe("Agents tab groups", () => {
     expect(agentsGroupOf({ status: "input", unread: true, archived: true })).toBe("archived");
   });
 
+  it("does not group a child whose cloud workspace stopped under Working", () => {
+    expect(agentsGroupOf({ status: "running", unread: false, cloudStatus: "stopped" })).toBe("idle");
+    expect(agentsGroupOf({ status: "running", unread: true, cloudStatus: "stopping" })).toBe("needs-you");
+    expect(agentsRowStatus({ status: "running", unread: false, cloudStatus: "stopped" })).toEqual({ label: "Asleep", tone: "muted" });
+    expect(agentsGroupOf({ status: "running", unread: false, cloudStatus: "ready" })).toBe("working");
+  });
+
   it("keeps the sidebar's status words and tones", () => {
     expect(agentsRowStatus({ status: "input", unread: false })).toEqual({ label: "Needs input", tone: "attention" });
     expect(agentsRowStatus({ status: "plan", unread: false })).toEqual({ label: "Plan ready", tone: "attention" });

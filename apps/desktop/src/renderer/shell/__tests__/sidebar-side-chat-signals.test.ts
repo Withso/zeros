@@ -6,6 +6,7 @@ import { BLANK, useSessionsStore } from "../../features/agent/sessions-store";
 import type { Workspace } from "../../platform/git";
 import { agentSignalOfChats, readSidebarWorkspaceSignals, sidebarChatIdsByWorkspace } from "../use-sidebar-workspace-signals";
 import { sidebarRowStatus } from "../sidebar-workspace-row-meta";
+import { cloudStatusAsleep } from "../sidebar-cloud-mark";
 
 const parse = (name: string) => {
   const file = new URL(`../${name}.tsx`, import.meta.url);
@@ -34,7 +35,7 @@ const statements = rowFunction.body!.statements.filter((statement) =>
 const code = ts.transpileModule(`
   globalThis.read = (${rowFunction.parameters[0]!.getText(row)}) => {
     ${statements.map((statement) => statement.getText(row)).join("\n")}
-    return { rowStatus, unread };
+    return { rowStatus, unread, working };
   };
   globalThis.props = { ${inputs.join(",")} };
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -77,7 +78,7 @@ it.each([
     useAnyChatWorkingActivity: (ids: readonly string[]) => signal(ids).working ? "running" : null,
     useAnyChatAwaitingKind: (ids: readonly string[]) => signal(ids).awaiting,
     useAnyChatUnread: unread, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => null,
-    setupAcknowledged: false, setupFailureShown: () => false, cloudStatus: null,
+    setupAcknowledged: false, setupFailureShown: () => false, cloudStatus: null, cloudStatusAsleep,
   };
   const harness = runInNewContext(code + "; ({ read, props });", context) as {
     read: (props: object) => { rowStatus: { label: string } | null; unread: boolean };
@@ -94,7 +95,7 @@ it.each([
   });
   expect(read()).toMatchObject({ rowStatus: { label: "Needs input" }, unread: false });
   useSessionsStore.getState().setSession("closed-side", { ...BLANK, status: "ready" });
-  expect(read()).toEqual({ rowStatus: null, unread: false });
+  expect(read()).toEqual({ rowStatus: null, unread: false, working: false });
   expect(harness.read({ workspace, chatIds: ["closed-side"] }).unread).toBe(true);
 });
 
@@ -105,7 +106,7 @@ it("shows another Mac's cloud turn on the row when this Mac knows none of its ch
     chatIdsByWorkspace: new Map([[workspace.id, []]]), activityIdsByWorkspace: new Map([[workspace.id, []]]), item: { workspace },
     EMPTY_WORKSPACE_CHAT_IDS: [], useAnyChatWorkingActivity: () => null, useAnyChatAwaitingKind: () => null,
     useAnyChatUnread: () => false, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => liveTurn,
-    setupAcknowledged: false, setupFailureShown: () => false, cloudStatus: null,
+    setupAcknowledged: false, setupFailureShown: () => false, cloudStatus: null, cloudStatusAsleep,
   };
   const harness = runInNewContext(code + "; ({ read, props });", context) as {
     read: (props: object) => { rowStatus: { label: string } | null }; props: object;
@@ -116,4 +117,26 @@ it("shows another Mac's cloud turn on the row when this Mac knows none of its ch
   expect(read()).toMatchObject({ label: "Needs input" });
   liveTurn = null;
   expect(read()).toBeNull();
+});
+
+// R13-10: after a silent-worker stop the chat and the live state can still say working; the machine is stopping or
+// stopped, so the row shows the lifecycle (and no loader) until a wake.
+it("shows a stopping or stopped cloud row asleep, with no loader, while a chat or live state still says working", () => {
+  const workspace = { id: "work", path: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" } as Workspace;
+  let cloudStatus: string | null = "ready";
+  const context = {
+    chatIdsByWorkspace: new Map([[workspace.id, ["chat"]]]), activityIdsByWorkspace: new Map([[workspace.id, ["chat"]]]), item: { workspace },
+    EMPTY_WORKSPACE_CHAT_IDS: [], useAnyChatWorkingActivity: () => "running", useAnyChatAwaitingKind: () => null,
+    useAnyChatUnread: () => false, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => "working",
+    setupAcknowledged: false, setupFailureShown: () => false, cloudStatusAsleep,
+    get cloudStatus() { return cloudStatus; },
+  };
+  const harness = runInNewContext(code + "; ({ read, props });", context) as {
+    read: (props: object) => { rowStatus: { label: string } | null; working: boolean }; props: object;
+  };
+  const read = () => harness.read({ workspace, ...harness.props });
+  expect(read()).toMatchObject({ rowStatus: { label: "Working" }, working: true });
+  for (cloudStatus of ["stopping", "stopped"]) expect(read()).toMatchObject({ rowStatus: { label: "Asleep" }, working: false });
+  cloudStatus = "waking";
+  expect(read()).toMatchObject({ rowStatus: { label: "Working" }, working: true });
 });

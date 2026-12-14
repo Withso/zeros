@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cloudMarkState, showsCloudMark } from "../sidebar-cloud-mark";
+import { cloudMarkState, cloudStatusAsleep, showsCloudMark } from "../sidebar-cloud-mark";
 
 describe("sidebar cloud mark", () => {
   it.each([
@@ -14,6 +14,12 @@ describe("sidebar cloud mark", () => {
     ["failed", "stopped"],
   ] as const)("shows %s as %s", (status, state) => {
     expect(cloudMarkState(status)).toBe(state);
+  });
+
+  it("says a stopping or stopped machine is asleep; an error, a start or an unconfirmed status is not", () => {
+    for (const status of ["stopping", "stopped", "archived"]) expect(cloudStatusAsleep(status)).toBe(true);
+    for (const status of ["ready", "busy", "waking", "provisioning", "failed", "error", "unhealthy", null, undefined])
+      expect(cloudStatusAsleep(status)).toBe(false);
   });
 
   it("never claims a workspace with no confirmed status is running", () => {

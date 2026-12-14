@@ -10,6 +10,7 @@ import { ZerosSpinner } from "../shared/ui/loading/zeros-spinner";
 export type CloudMarkState = "running" | "stopped" | "starting" | "unknown";
 
 const RUNNING = new Set(["ready", "busy"]);
+const CLOUD_ERROR_STATUSES = new Set(["error", "failed", "setup_failed", "unhealthy"]);
 const STARTING = new Set(["provisioning", "waking", "setting_up", "creating", "starting"]);
 
 /** Before the catalog confirms a status the mark only says "cloud"; it never
@@ -19,6 +20,12 @@ export function cloudMarkState(status: string | null | undefined): CloudMarkStat
   if (RUNNING.has(status)) return "running";
   if (STARTING.has(status)) return "starting";
   return "stopped";
+}
+
+/** The machine is stopping or stopped (not an error), so no turn runs there: a chat or live state still saying
+ * working (a silent-worker stop, say) is stale, and a row follows the lifecycle. */
+export function cloudStatusAsleep(status: string | null | undefined): boolean {
+  return !!status && cloudMarkState(status) === "stopped" && !CLOUD_ERROR_STATUSES.has(status);
 }
 
 /** A row has one trailing mark slot, so its name truncates where a Local row's
@@ -44,7 +51,6 @@ export function useCloudWorkspaceStatus(folder: string | null): string | null {
   return useSyncExternalStore(subscribeCloudWorkspaces, read, read);
 }
 
-const CLOUD_ERROR_STATUSES = new Set(["error", "failed", "setup_failed", "unhealthy"]);
 const NO_IDS: ReadonlySet<string> = new Set();
 
 /** Whether a cloud workspace's machine reports an error (Local rows never do). */
@@ -60,6 +66,20 @@ export function useCloudErrorWorkspaceIds(workspaces: readonly { id: string; pat
   const read = useCallback(() => {
     let out = "";
     for (const workspace of workspaces) if (cloudWorkspaceIsError(workspace.path)) out += `${workspace.id}\u0001`;
+    return out;
+  }, [workspaces]);
+  const key = useSyncExternalStore(subscribeCloudWorkspaces, read, read);
+  return useMemo(() => (key ? new Set(key.split("\u0001").filter(Boolean)) : NO_IDS), [key]);
+}
+
+/** Ids of the listed cloud workspaces whose machine is stopping or stopped (cloudStatusAsleep), read as one string. */
+export function useCloudAsleepWorkspaceIds(workspaces: readonly { id: string; path: string }[]): ReadonlySet<string> {
+  const read = useCallback(() => {
+    let out = "";
+    for (const workspace of workspaces) {
+      const target = parseCloudWorkspaceKey(workspace.path);
+      if (target && cloudStatusAsleep(cloudWorkspaceDocument(target)?.status)) out += `${workspace.id}\u0001`;
+    }
     return out;
   }, [workspaces]);
   const key = useSyncExternalStore(subscribeCloudWorkspaces, read, read);

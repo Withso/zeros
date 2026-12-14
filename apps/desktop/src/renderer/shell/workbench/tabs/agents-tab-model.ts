@@ -5,6 +5,7 @@
 // agentStatusOf): Needs you holds a question, a plan, a setup failure, a cloud
 // error and an unread finish; then Working, Idle and Archived, in that order.
 
+import { cloudStatusAsleep } from "../../sidebar-cloud-mark";
 import { sidebarRowStatus, type SidebarRowStatus } from "../../sidebar-workspace-row-meta";
 import type { ChatThread } from "../../../state/store";
 import type { ChatAwaitingKind } from "../../../features/agent/sessions-store";
@@ -46,7 +47,11 @@ export function agentsRowStatus(signal: AgentsRowSignal): SidebarRowStatus | nul
 export function agentsGroupOf(signal: AgentsRowSignal): AgentsGroupId {
   if (signal.archived) return "archived";
   if (signal.setupFailed || signal.cloudError) return "needs-you";
-  if (signal.status === "running") return "working";
+  if (signal.status === "running") {
+    // A stopping or stopped machine runs nothing; its stale running chat groups as the row reads (sidebarRowStatus).
+    if (!cloudStatusAsleep(signal.cloudStatus)) return "working";
+    return signal.unread ? "needs-you" : "idle";
+  }
   if (signal.status !== "idle" || signal.unread) return "needs-you";
   return "idle";
 }
