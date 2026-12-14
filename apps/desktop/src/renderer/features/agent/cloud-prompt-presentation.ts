@@ -65,7 +65,10 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
     if (pending && entry.cancelRequested) stopping = true;
     const queued = unavailable && pending && !active && presentation?.endedAt === undefined;
     const failure = state === "interrupted" ? { kind: "transport-closed", message: "The worker restarted before this turn finished" }
-      : state === "failed" ? { kind: "protocol-error", message: "This message could not be delivered. Retry to send it again." }
+      // A failed receipt names no reason. One whose turn began ran on an agent, whose own notice, when present in the
+      // turn, names the real reason; one refused before any agent ran (or not said) was never delivered.
+      : state === "failed" ? { kind: "protocol-error", message: entry.begun ? "The agent could not complete this request."
+        : "This message could not be delivered. Retry to send it again." }
       : startFailed ? { kind: WORKSPACE_START_FAILED, message: "The workspace failed to start before this message ran. Retry to send it again." }
       : entry.refusal?.code === "workspace_creator_required" && entry.failure ? { kind: "creator-required", message: entry.failure }
       : entry.refusal?.code === "agent_login_required" && entry.failure ? { kind: "auth-required", message: entry.failure,

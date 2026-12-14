@@ -33,6 +33,8 @@ export interface PromptJournalEntry {
   startFailed?: true;
   /** What asked to cancel it, when the control plane recorded a cause. */
   cancelCause?: CloudV2PromptCancelCause;
+  /** Failed after its turn began, so an agent ran it (prompt-begun-v1). Absent: refused before any agent ran, or not said. */
+  begun?: true;
   /** Client-only feedback; never used to admit, retry or retire delivery. */
   presentation?: CloudTurnPresentation;
   updatedAt: number;
@@ -76,11 +78,15 @@ const refusalCopy = (value: NonNullable<PromptJournalEntry["refusal"]>): string 
     : value.loginRequiredFrom === "creator" ? `The workspace's Creator needs to connect ${AGENT_NAMES[value.agent]} before messages can run here.`
       : `Connect your ${AGENT_NAMES[value.agent]} account to send messages in this workspace.`;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const causeOf = (row: CloudV2PromptStatus): Pick<PromptJournalEntry, "startFailed" | "cancelCause"> =>
-  ({ ...(row.startFailed ? { startFailed: true as const } : {}), ...(row.cancelCause ? { cancelCause: row.cancelCause } : {}) });
-/** A read names the cause of a cancellation this Mac settled without one (a pushed receipt carries none). */
+const causeOf = (row: CloudV2PromptStatus): Pick<PromptJournalEntry, "startFailed" | "cancelCause" | "begun"> =>
+  ({ ...(row.startFailed ? { startFailed: true as const } : {}), ...(row.cancelCause ? { cancelCause: row.cancelCause } : {}),
+    ...(row.begun && row.state === "failed" ? { begun: true as const } : {}) });
+/** Ended without a stated cause: a cancellation without its cause, or a failure without whether its turn began. */
+const causeless = (entry: Pick<PromptJournalEntry, "state" | "startFailed" | "cancelCause" | "begun">) =>
+  entry.state === "cancelled" ? !entry.startFailed && !entry.cancelCause : entry.state === "failed" && !entry.begun;
+/** A read names the cause of an ending this Mac settled without one (a pushed receipt carries none). */
 const lateCause = (entry: PromptJournalEntry, row: CloudV2PromptStatus) =>
-  !!(row.startFailed || row.cancelCause) && entry.state === "cancelled" && !entry.startFailed && !entry.cancelCause;
+  row.state === entry.state && causeless(entry) && !causeless({ ...row, ...causeOf(row) });
 
 /** One exact account/workspace/conversation. HTTPS receipt ownership is
  * independent of the live execution. A failed request never invents another
@@ -272,14 +278,15 @@ export class CloudPromptChannel {
    * for another device's message a pushed receipt named. */
   /** A status read is under way; refresh() joins it instead of starting one. */
   get reading(): boolean { return !!this.refreshing; }
-  /** A cancellation whose cause no read has looked for yet (pushed receipts carry none; this Mac's own Stop proves none).
+  /** A cancellation whose cause, or a failure whether its turn began, no read has looked for yet (pushed receipts carry
+   * neither; this Mac's own Stop proves none).
    * A channel opened on the journal owes a read for it, as the pushed receipt that settled it did, and so does a read
    * that left it unread. */
   get causeUnread(): boolean { return this.unreadCauses > 0; }
   /** How many such cancellations; a read that lowers it made progress. */
   get unreadCauses(): number { return this.snapshot.entries.filter(entry => this.uncaused(entry)).length; }
   private uncaused(entry: PromptJournalEntry): boolean {
-    return !!entry.receipt && entry.state === "cancelled" && !entry.startFailed && !entry.cancelCause && !this.causeReread.has(entry.payload.userMessageId);
+    return !!entry.receipt && causeless(entry) && !this.causeReread.has(entry.payload.userMessageId);
   }
   refresh(includePayload: boolean | "cursor" = false, cause: CloudPromptReadCause = "explicit"): Promise<void> {
     if (this.refreshing) return this.refreshing;
@@ -309,8 +316,8 @@ export class CloudPromptChannel {
         const entries = record.entries.map(entry => {
           if (!moves(entry) || !("state" in frame)) return entry;
           applied = true;
-          // A frame names no cause, so a cancellation without one owes one read, even after this Mac's own Stop.
-          uncaused ||= frame.state === "cancelled" && !entry.startFailed && !entry.cancelCause;
+          // A frame names no cause, so a cancellation or failure without one owes one read, even after this Mac's own Stop.
+          uncaused ||= causeless({ ...entry, state: frame.state });
           return { ...entry, state: frame.state, cancelRequested: frame.cancelRequested, updatedAt: Date.now() };
         });
         return { ...record, epoch: frame.epoch, entries };
@@ -333,7 +340,7 @@ export class CloudPromptChannel {
     // looked: cancelled rows a page returned, with whatever cause the control plane holds. A payload read (a recovery
     // read, or another device's bytes) that saw one has looked for its cause; a routine read still reaches back once.
     let stale = false, partial = false; const looked = new Set<string>();
-    const saw = (row: CloudV2PromptStatus) => { this.ownsReceipt(row.receipt); if (row.state === "cancelled") looked.add(row.receipt.userMessageId); };
+    const saw = (row: CloudV2PromptStatus) => { this.ownsReceipt(row.receipt); if (row.state === "cancelled" || row.state === "failed") looked.add(row.receipt.userMessageId); };
     // A cause never changes once recorded, so any page, even a stale one, may name it.
     const nameCauses = (page: { epoch: string; items: CloudV2PromptStatus[] }) => this.edit(record => {
       if (BigInt(page.epoch) < BigInt(record.epoch)) stale = true;
