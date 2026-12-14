@@ -17,7 +17,9 @@ import {
   RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
 } from "../../remote-hosts/service";
 import { SSH_PIN_ALGORITHMS, sshHostKeyValid } from "../../remote-hosts/ssh-carrier";
-import { SSH_HOST_PATTERN, systemSshHostScanner } from "../../remote-hosts/ssh-enrollment";
+import {
+  readSshIdentity, SSH_HOST_PATTERN, systemSshHostScanner, type SshHostScanner, type SshIdentityResult,
+} from "../../remote-hosts/ssh-enrollment";
 
 /**
  * `remote_hosts_*`: a window's only way to a remote host. Main identifies
@@ -70,9 +72,10 @@ let entitlements = new RemoteHostsEntitlements({ lookup: lookupAccount, api: () 
 /** How the service learns the signed-in identity; the Local development fixture replaces it. */
 let identity: () => RemoteHostsIdentity | null = signedInIdentity;
 
-const scanSshHost = systemSshHostScanner();
+/** The system's SSH steps: `ssh-keyscan` and the owner's `.pub` file. Only the signed-in service gets them, never a fixture. */
+const systemSsh = { scanSshHost: systemSshHostScanner(), readSshIdentity };
 
-service = new RemoteHostsService({ controller: () => null, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, scanSshHost });
+service = new RemoteHostsService({ controller: () => null, authorizer: entitlements, identity: () => identity(), emit: sendToOwner, ...systemSsh });
 
 let authWired = false;
 /**
@@ -168,17 +171,23 @@ export function remoteHostsAuthorizationSignal(name: string, payload: unknown): 
 /**
  * The account-free Local development proof: a fixture identity, authorizer
  * and controller stand in for sign-in, entitlement and live admission. Only
- * the unpackaged Local development launch accepts it.
+ * the unpackaged Local development launch accepts it. Its SSH steps are the
+ * fixture's own: the system scanner and the owner's real identity files are
+ * never handed to it, and a step the fixture does not provide is refused.
  */
 export function installRemoteHostsLocalFixture(fixture: {
   identity: RemoteHostsIdentity;
   authorizer: RemoteHostsAuthorizer;
   controller: (account: string) => RemoteHostController | null;
+  scanSshHost?: SshHostScanner;
+  readSshIdentity?: (file: string) => SshIdentityResult;
 }): void {
   if (!IS_LOCAL_DEVELOPMENT || IS_PACKAGED) throw new Error("Remote host fixtures run only in the Local development launch.");
   identity = () => fixture.identity;
   service = new RemoteHostsService({
-    controller: fixture.controller, authorizer: fixture.authorizer, identity: () => fixture.identity, emit: sendToOwner, scanSshHost,
+    controller: fixture.controller, authorizer: fixture.authorizer, identity: () => fixture.identity, emit: sendToOwner,
+    ...(fixture.scanSshHost ? { scanSshHost: fixture.scanSshHost } : {}),
+    ...(fixture.readSshIdentity ? { readSshIdentity: fixture.readSshIdentity } : {}),
   });
 }
 
@@ -196,7 +205,7 @@ export const remoteHostsForTests = {
   },
   setEntitlements(next: RemoteHostsEntitlements, controller: (account: string) => RemoteHostController | null = () => null) {
     entitlements = next;
-    service = new RemoteHostsService({ controller, authorizer: next, identity: () => identity(), emit: sendToOwner, scanSshHost });
+    service = new RemoteHostsService({ controller, authorizer: next, identity: () => identity(), emit: sendToOwner, ...systemSsh });
   },
 };
 

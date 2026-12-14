@@ -15,7 +15,7 @@ import {
 } from "../service";
 import { SSH, SSH_PIN, socketCarrier, testController, type CarrierScript, type DropGate, type TestController } from "./controller-fixtures";
 import { testHostKey } from "./ssh-keys";
-import { sshKeyFingerprint } from "../ssh-enrollment";
+import { readSshIdentity, sshKeyFingerprint } from "../ssh-enrollment";
 
 const A = { account: "account-a", session: "session-1" };
 const B = { account: "account-b", session: "session-1" };
@@ -56,6 +56,7 @@ async function setup(options: { gate?: DropGate; script?: CarrierScript; timeout
     identity: () => account.key,
     emit: (owner, event) => emitted.push({ owner, event }),
     now: () => h.clock.now,
+    readSshIdentity,
   });
   const steps = (pairingId: string): RemotePairingProgress[] => emitted.flatMap(({ event }) =>
     event.kind === "pairing" && event.pairingId === pairingId ? [event.progress] : []);

@@ -6,7 +6,7 @@ import type {
   PairCodeView, PairOutcome, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
 } from "./controller";
 import type { SshHostPin } from "./ssh-carrier";
-import { readSshIdentity, sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
+import { sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
 
 /**
  * The Electron-main side of remote workspaces: the only place a window
@@ -147,9 +147,13 @@ export interface RemoteHostsServiceDeps {
   /** Main → the owner's window document only. */
   emit: (owner: RemoteHostsOwner, event: RemoteHostsEvent) => void;
   now?: () => number;
-  /** Fetches a host's SSH keys for the owner to confirm; absent where no controller can be built. */
+  /**
+   * Fetches a host's SSH keys for the owner to confirm. Never defaulted:
+   * whoever builds the service passes it explicitly (the system scanner, or a
+   * fixture's), and without one the step is refused.
+   */
   scanSshHost?: SshHostScanner;
-  /** Reads the public half of the owner's SSH identity; the default reads the `.pub` file. */
+  /** Reads the public half of the owner's SSH identity. Never defaulted either: without one the step is refused. */
   readSshIdentity?: (file: string) => SshIdentityResult;
 }
 
@@ -660,8 +664,8 @@ export class RemoteHostsService {
   sshIdentity(caller: RemoteHostsCaller, identityFile: string): RemoteCallResult {
     const refused = this.refusal(caller);
     if (refused) return refused;
-    if (!this.current()) return refuse("not-available");
-    const read = (this.deps.readSshIdentity ?? readSshIdentity)(identityFile);
+    if (!this.current() || !this.deps.readSshIdentity) return refuse("not-available");
+    const read = this.deps.readSshIdentity(identityFile);
     return read.ok ? { ok: true, result: read.identity } : refuse(read.reason);
   }
 
