@@ -21,6 +21,30 @@ export function canApplyTranscriptRead(
     current.executionId === before.executionId && current.sessionId === before.sessionId);
 }
 
+/** Work in a slot that keeps its transcript payload in memory (the eviction pass also checks local send state). */
+function turnWorkActive(slot: AgentSessionState, background: (slot: AgentSessionState) => boolean): boolean {
+  return slot.status === "streaming" || slot.activeTurnStartedAt != null || !!slot.pendingPermission ||
+    slot.pendingPermissions.length > 0 || slot.pendingQuestions.length > 0 || !!slot.cloudPromptPending || !!slot.cloudStop ||
+    (slot.cloudOutbox?.pendingCount ?? 0) > 0 || background(slot);
+}
+
+/** A resident transcript outside the committed deck just finished the work that kept it in memory. A cloud turn ends by
+ *  push, with no local send left to run the eviction pass, so the store change itself must trigger it. */
+export function turnEndedOutsideDeck(
+  sessions: Readonly<Record<string, AgentSessionState>>,
+  previous: Readonly<Record<string, AgentSessionState>>,
+  retained: ReadonlySet<string>,
+  background: (slot: AgentSessionState) => boolean,
+): boolean {
+  if (sessions === previous) return false;
+  for (const [chatId, slot] of Object.entries(sessions)) {
+    const before = previous[chatId];
+    if (!before || before === slot || retained.has(chatId) || slot.transcriptState !== "resident") continue;
+    if (turnWorkActive(before, background) && !turnWorkActive(slot, background)) return true;
+  }
+  return false;
+}
+
 export interface TranscriptRetentionPins {
   /** The chat still owns one of the bounded retained transcript views. */
   retained: boolean;

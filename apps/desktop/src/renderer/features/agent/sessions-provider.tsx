@@ -246,6 +246,7 @@ import {
   isCurrentTranscriptRequest,
   releaseTranscriptRequest,
   shouldEvictTranscriptPayload,
+  turnEndedOutsideDeck,
 } from "./transcript-retention";
 import {
   closeActivityForSession,
@@ -1691,6 +1692,13 @@ export function AgentSessionsProvider({
       store.evictTranscript(chatId);
     }
   }, [getStore]);
+
+  // Each local send's finally runs the eviction pass; a cloud turn ends by push instead. A transcript that left the
+  // deck while its turn ran is released once that turn ends, not at the next deck change.
+  useEffect(() => useSessionsStore.subscribe((state, previous) => {
+    if (turnEndedOutsideDeck(state.sessions, previous.sessions, retainedChatIdsRef.current, hasBackgroundAgentWork))
+      queueMicrotask(evictUnretainedTranscripts);
+  }), [evictUnretainedTranscripts]);
 
   const setRetainedChatIds = useCallback<SessionsActions["setRetainedChatIds"]>(
     (chatIds) => {

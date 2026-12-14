@@ -215,10 +215,13 @@ import {
  *  thousands of deltas. SQLite stays the source of truth; older history loads
  *  through the windowed view. */
 export const MAX_MESSAGES_PER_CHAT = 1000;
+/** A reader who paged in older history keeps it while the turn streams, up to this ceiling: a scrolled-up chat left
+ *  hidden in the deck must not grow for as long as its agent works. The oldest rows page back in on scroll. */
+export const MAX_EXPANDED_MESSAGES_PER_CHAT = 5 * MAX_MESSAGES_PER_CHAT;
 
-function capMessages(messages: AgentMessage[]): AgentMessage[] {
-  if (messages.length <= MAX_MESSAGES_PER_CHAT) return messages;
-  return messages.slice(-MAX_MESSAGES_PER_CHAT);
+function capMessages(messages: AgentMessage[], limit = MAX_MESSAGES_PER_CHAT): AgentMessage[] {
+  if (messages.length <= limit) return messages;
+  return messages.slice(-limit);
 }
 
 /** Keep a slot's leading prompt consistent with the front of its window
