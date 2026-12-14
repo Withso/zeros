@@ -243,6 +243,8 @@ export function buildPtyEnv(opts?: {
   delete env.ZEROS_DEV_AUTH_PROFILE;
   delete env.ZEROS_DEV_NODE_EXECUTABLE;
   delete env.ZEROS_ISOLATE;
+  // A Dev copy's private fixture-session assignment path.
+  delete env.ZEROS_DEV_SESSION_ASSIGNMENT;
   delete env.ZEROS_VITE_PORT;
   delete env.ZEROS_ENGINE_BASE_PORT;
   delete env.ELECTRON_RENDERER_URL;

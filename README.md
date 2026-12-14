@@ -81,7 +81,11 @@ next generation uses a fresh worktree. Zeros Dev is headless on macOS and Linux;
 measure Alpha, and `pnpm electron:local` for an account-free app without a
 backend. `pnpm electron:dev --env <slot>/<lease> [--instances N]` instead opens
 1–4 isolated Dev desktops against one hosted Zeros Dev preview, using only the
-public sign-in values that preview publishes; no local stack starts. `pnpm storage:inventory` lists, read-only, the folders left by retired
+public sign-in values that preview publishes; no local stack starts. Add
+`--fixture a[,b...]` (one fixture per copy, on-demand `zd-<id>` previews only) to
+open each copy already signed in: the launcher prints SHA-256 challenges to
+register with the Zeros Internal `workos_dev_desktop_session_prepare` tool, and
+each copy then exchanges its private proof once for that fixture's session. `pnpm storage:inventory` lists, read-only, the folders left by retired
 and development identities and what each holds.
 
 Useful checks:
