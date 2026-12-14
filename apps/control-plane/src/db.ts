@@ -18,7 +18,7 @@ import {migrationDriverConnectionString, parseDatabaseTarget, validateMigrationR
 import { assertWorkOSProviderLockHeld } from "./workos-provider-lock-context.js";
 import { backgroundDatabaseOrigin, observeDatabaseTransaction, recordPoolWait, recordTransactionTiming } from "./request-timing.js";
 import { SqlFragment } from "./sql-fragment.js";
-import { attributeDatabaseWireQuery, countDatabaseWireQuery, countDatabaseWireSession, forgetDatabaseWireClient } from "./database-wire-census.js";
+import { countDatabaseWireQuery, databaseWireOrigin, dispatchDatabaseWireQuery, countDatabaseWireSession, forgetDatabaseWireClient } from "./database-wire-census.js";
 import { CANONICAL_UUID, SYSTEM_DATABASE_CONTEXT, USER_DATABASE_CONTEXT, configuredDatabaseContext, iosPushRegistrationContext, userContextWithLiteral } from "./db-context.js";
 
 export type Db = pg.Pool;
@@ -224,10 +224,22 @@ export function createPool(
   pool.on("error", () => {
     console.error("[database] idle connection lost; pool will replace it");
   });
-  // An autocommit `pool.query` is a transaction no helper owns: the wire census names its caller.
-  const query = pool.query;
+  // An autocommit `pool.query` is a transaction no helper owns: the wire census names its caller. pg-pool checks out a
+  // connection synchronously inside query() and sends the query from its checkout callback, possibly much later (a
+  // waiting queue, a new connection), so the caller is captured at the call and handed over only in that callback.
+  const query = pool.query, connect = pool.connect;
+  let calling: string | undefined;
+  pool.connect = function (this: pg.Pool, ...args: unknown[]) {
+    const at = calling, callback = args[0];
+    calling = undefined;
+    if (at !== undefined && typeof callback === "function")
+      args[0] = (error: unknown, client: pg.PoolClient | undefined, release: unknown) =>
+        dispatchDatabaseWireQuery(client, at, () => Reflect.apply(callback, undefined, [error, client, release]));
+    return Reflect.apply(connect, this, args);
+  } as typeof pool.connect;
   pool.query = function (this: pg.Pool, ...args: unknown[]) {
-    return attributeDatabaseWireQuery(() => Reflect.apply(query, this, args));
+    calling = typeof args[0] === "function" ? undefined : databaseWireOrigin();
+    try { return Reflect.apply(query, this, args); } finally { calling = undefined; }
   } as typeof pool.query;
   return pool;
 }

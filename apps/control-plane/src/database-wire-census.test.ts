@@ -52,6 +52,28 @@ describe("database wire census", () => {
     expect(census.droppedOrigins).toBe(2);
   });
 
+  it("keeps the largest origins when a window has more than it can name, so a late burst source is named", () => {
+    const named = (name: string, times: number) => {
+      const run = { [name]: () => countDatabaseWireQuery({}, "zeros-workers", "SELECT 1", false) }[name]!;
+      for (let index = 0; index < times; index++) run();
+    };
+    for (let index = 0; index < DATABASE_WIRE_MAX_ORIGINS; index++) named(`steady${index}`, 2);
+    named("lateBurst", 50);
+    const census = takeDatabaseWireCensus()!, pool = census.pools["zeros-workers"]!;
+    expect(Object.keys(pool.other)).toHaveLength(DATABASE_WIRE_MAX_ORIGINS);
+    expect(pool.other["database-wire-census.test:lateBurst"]).toBe(50);
+    expect(pool.transactions).toBe(DATABASE_WIRE_MAX_ORIGINS * 2 + 50);
+    // Exact totals: what an evicted origin had counted moves to droppedOrigins.
+    expect(Object.values(pool.other).reduce((sum, count) => sum + count, 0) + census.droppedOrigins).toBe(pool.transactions);
+  });
+
+  it("counts pools past its bound under other rather than losing them", () => {
+    for (let index = 0; index < 20; index++) countDatabaseWireQuery({}, `pool-${index}`, "SELECT 1", true);
+    const census = takeDatabaseWireCensus()!;
+    expect(Object.values(census.pools).reduce((sum, pool) => sum + pool.transactions, 0)).toBe(20);
+    expect(census.pools.other!.transactions).toBeGreaterThan(0);
+  });
+
   it("starts the reporter's window on the first count and carries the census on the first timing line", () => {
     vi.useFakeTimers();
     const log = vi.fn(), reporter = createDatabaseTimingReporter({ log, intervalMs: 1000, maxLineBytes: 1_000, wire: takeDatabaseWireCensus });
@@ -90,6 +112,22 @@ suite("database wire census on a real pool", () => {
     try { await client.query("BEGIN; LISTEN census_probe; COMMIT"); await client.query("UNLISTEN census_probe"); }
     finally { client.release(true); }
   }
+
+  it("names each pool.query caller even when calls queue for a saturated pool", async () => {
+    const single = createPool(process.env.TEST_DATABASE_URL!, { workload: "worker", applicationName: "zeros-workers", maxConnections: 1 });
+    try {
+      async function loopA() { await single.query("SELECT pg_sleep(0.05)"); }
+      async function loopB() { await Promise.all([single.query("SELECT 1"), single.query("SELECT 1"), single.query("SELECT 1")]); }
+      takeDatabaseWireCensus();
+      await Promise.all([loopA(), loopB()]);
+      expect(takeDatabaseWireCensus()!.pools["zeros-workers"]!.other).toEqual({
+        "database-wire-census.test:loopA": 1, "database-wire-census.test:loopB": 3 });
+      // A later caller on the warm connection opened by loopA is still named by itself.
+      async function loopC() { await single.query("SELECT 1"); }
+      await loopC();
+      expect(takeDatabaseWireCensus()!.pools["zeros-workers"]!.other).toEqual({ "database-wire-census.test:loopC": 1 });
+    } finally { await single.end(); }
+  });
 
   it("counts helper transactions by number and every other transaction by its calling code", async () => {
     takeDatabaseWireCensus();
