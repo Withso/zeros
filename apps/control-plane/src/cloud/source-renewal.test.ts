@@ -2,7 +2,7 @@ import type pg from "pg";
 import { afterEach, expect, it, vi } from "vitest";
 import { HttpError } from "../authz.js";
 import { GithubTemporaryError } from "../github-availability.js";
-import { CLOUD_SOURCE_ADMISSION_MS, CLOUD_SOURCE_RENEWAL_MS, CLOUD_SOURCE_GRACE_MS, CloudV2SourceAuthority } from "./source-authority.js";
+import { CLOUD_SOURCE_ADMISSION_MS, CLOUD_SOURCE_RENEWAL_MS, CLOUD_SOURCE_GRACE_MS, CloudV2SourceAuthority, GITHUB_PENDING_BACKOFF_MS } from "./source-authority.js";
 import type { GithubVerification, GithubVerificationStore } from "./github-verification-store.js";
 import type { CloudV2Workspace } from "./store.js";
 
@@ -104,6 +104,82 @@ it("withdraws the positive as soon as a renewal confirms the creator lost access
   expect(f.store.release).not.toHaveBeenCalled();
   await expect(f.source.workspace(f.workspace("creating"), true)).rejects.toBe(denied);
   expect(f.github.check).toHaveBeenCalledTimes(1);
+});
+
+// Run 13: a held GitHub credential's early renewal raced a source verification that had read the old pair. Its recheck
+// refused with github_refresh_pending ("asking again waits for it"), which was recorded as the person's verification
+// failure for that repository with a 60 s backoff. Every workspace of that person on that repository then failed its
+// github-token requests (75 × 409 in ~70 s) although the renewal had finished within a second.
+const pending = () => new HttpError(503, "github_refresh_pending", "GitHub is refreshing this connection. Try again shortly.");
+it("verifies again once when a credential renewal raced it, recording only the outcome", async () => {
+  const f = fixture(AGING);
+  f.github.check.mockRejectedValueOnce(pending());
+  await f.source.workspace(f.workspace("creating"), true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.github.check).toHaveBeenCalledTimes(2);
+  expect(f.store.claim).toHaveBeenCalledTimes(1);
+  expect(f.store.finish).toHaveBeenCalledTimes(1);
+  expect(f.store.finish).toHaveBeenCalledWith(expect.anything(), "renewal", { allowed: true });
+  expect(f.store.release).not.toHaveBeenCalled();
+  expect(f.record()).toMatchObject({ verifiedAt: 100_000, failure: null, retryAt: 0, claimId: null });
+});
+
+it("verifies an expired positive inline across a credential renewal, without a backoff for the next request", async () => {
+  const f = fixture(CLOUD_SOURCE_ADMISSION_MS + 1000);
+  f.github.check.mockRejectedValueOnce(pending());
+  await expect(f.source.workspace(f.workspace("running"))).resolves.toBeUndefined();
+  expect(f.github.check).toHaveBeenCalledTimes(2);
+  expect(f.store.finish).toHaveBeenCalledWith(expect.anything(), "renewal", { allowed: true });
+  expect(f.record()).toMatchObject({ failure: null, retryAt: 0 });
+});
+
+it("releases its claim without recording a failure when the renewal is still pending, so the next request verifies", async () => {
+  const f = fixture(CLOUD_SOURCE_ADMISSION_MS + 1000);
+  f.github.check.mockRejectedValueOnce(pending()).mockRejectedValueOnce(pending());
+  // Its positive is inside the grace, so the workspace keeps working while the check runs in the background.
+  await f.source.workspace(f.workspace("running")).catch(() => {});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.github.check).toHaveBeenCalledTimes(2);
+  expect(f.store.finish).not.toHaveBeenCalled();
+  expect(f.store.release).toHaveBeenCalledTimes(1);
+  expect(f.record()).toMatchObject({ failure: null, retryAt: 0, claimId: null });
+  // A sibling workspace of the same person and repository, after this process's short pending backoff: no stored
+  // backoff refuses it, and it verifies.
+  await vi.advanceTimersByTimeAsync(GITHUB_PENDING_BACKOFF_MS);
+  await f.source.workspace({ ...f.workspace("running"), id: "sibling" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.github.check).toHaveBeenCalledTimes(3);
+  expect(f.store.claim).toHaveBeenCalledTimes(2);
+  expect(f.store.finish).toHaveBeenCalledTimes(1);
+  expect(f.store.finish).toHaveBeenCalledWith(expect.anything(), "renewal", { allowed: true });
+});
+
+// Review of the fix above: with nothing stored while a renewal stays pending (a lease of up to 45 s, a cooldown of up to
+// 60 s), every sibling request claimed and verified again, polling at several transactions each. A short in-process
+// backoff keeps each sibling in that window to the one stored-verification read.
+it("refuses siblings with one read each while a credential renewal stays pending, then verifies again", async () => {
+  const f = fixture(CLOUD_SOURCE_GRACE_MS + 1000);
+  f.github.check.mockRejectedValue(pending());
+  await expect(f.source.workspace(f.workspace("running"))).rejects.toMatchObject({ code: "github_refresh_pending" });
+  expect(f.github.check).toHaveBeenCalledTimes(2);
+  expect(f.store.release).toHaveBeenCalledTimes(1);
+  for (const store of Object.values(f.store)) store.mockClear();
+  f.github.check.mockClear();
+  for (const id of ["b", "c", "d"]) {
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(f.source.workspace({ ...f.workspace("running"), id })).rejects.toMatchObject({ code: "github_refresh_pending" });
+  }
+  // One durable read per sibling; no claim, backoff read, release or GitHub call.
+  expect(f.store.read).toHaveBeenCalledTimes(3);
+  for (const method of ["backoff", "claim", "finish", "release"] as const) expect(f.store[method]).not.toHaveBeenCalled();
+  expect(f.github.check).not.toHaveBeenCalled();
+  expect(f.record()).toMatchObject({ failure: null, retryAt: 0, claimId: null });
+  // Once the backoff passes, the next request verifies again (here the renewal has finished).
+  f.github.check.mockResolvedValue("fingerprint");
+  await vi.advanceTimersByTimeAsync(GITHUB_PENDING_BACKOFF_MS);
+  await expect(f.source.workspace({ ...f.workspace("running"), id: "e" })).resolves.toBeUndefined();
+  expect(f.github.check).toHaveBeenCalledTimes(1);
+  expect(f.store.finish).toHaveBeenCalledWith(expect.anything(), "renewal", { allowed: true });
 });
 
 it("leaves a renewal another replica already claimed to that replica", async () => {

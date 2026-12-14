@@ -20,7 +20,13 @@ export const CLOUD_SOURCE_RENEWAL_MS = 2 * 60_000;
 const VERIFICATION_WAIT_MS = 5_000;
 export const CLOUD_SOURCE_REFRESH_MS = 10 * 60_000;
 export const CLOUD_SOURCE_GRACE_MS = 60 * 60_000;
+/** A source verification found the person's GitHub credential still renewing (a lease of up to 45 s, a cooldown of up
+ * to 60 s). Nothing is stored, as that says nothing about the repository; for this long, this process refuses the
+ * person's other verifications on that connection after their one stored read, instead of each claiming and polling. */
+export const GITHUB_PENDING_BACKOFF_MS = 5_000;
 const MAX_LEASES = 1024;
+/** The person's GitHub credential is being renewed (github-connections-store): not an answer about any repository. */
+const refreshPending = (error: unknown): boolean => error instanceof HttpError && error.code === "github_refresh_pending";
 export class SourceLifetimeUnavailable extends HttpError {
   constructor() { super(503, "github_verification_expired", "Repository verification took too long. Try again."); }
 }
@@ -266,13 +272,24 @@ export class CloudV2SourceAuthority {
       let canonicalRepository: string | undefined;
       let current = false;
       try {
-        if (this.github.verify) {
+        const verify = async () => {
+          if (!this.github.verify) return { fingerprint: await this.github.check(scope) };
           const result = await this.github.verify(scope);
-          verified = result.fingerprint;
-          current = result.current === true;
           const identity = result.repositories.find(value => value.repositoryId === scope.repositoryIds?.[0]);
-          if (identity) canonicalRepository = identity.repository;
-        } else verified = await this.github.check(scope);
+          return { fingerprint: result.fingerprint, current: result.current === true, canonicalRepository: identity?.repository };
+        };
+        // A renewal of the person's GitHub credential was claimed or saved after this check read it: asking again
+        // waits for that renewal and reads the renewed pair (credential()). Once, within the request's own deadline.
+        let result: Awaited<ReturnType<typeof verify>>;
+        try { result = await verify(); }
+        catch (error) {
+          if (!refreshPending(error) || this.now() >= deadline) throw error;
+          this.assertRevision(scope, revision);
+          result = await verify();
+        }
+        verified = result.fingerprint;
+        current = result.current === true;
+        canonicalRepository = result.canonicalRepository;
         if (verified !== fingerprint || (!current && await this.fingerprint(scope) !== fingerprint))
           throw new HttpError(409, "github_authorization_changed", "GitHub authorization changed. Try again.");
         this.assertRevision(scope, revision);
@@ -281,6 +298,14 @@ export class CloudV2SourceAuthority {
         const currentError = await this.fingerprint(scope) !== fingerprint
           ? new HttpError(409, "github_authorization_changed", "GitHub authorization changed. Try again.") : error;
         const failure = currentError instanceof HttpError ? currentError : new HttpError(503, "github_verification_failed", "Repository verification could not complete. Try again.");
+        // A credential renewal still in progress says nothing about this repository: recorded, its backoff would refuse
+        // every workspace of this person on this repository for a minute or more after the renewal finished.
+        if (refreshPending(failure)) {
+          if (persistent && claim?.claimId) await this.verificationStore!.release(persistent, claim.claimId).catch(() => {});
+          this.assertRevision(scope, revision);
+          this.rememberBackoff(actor, { until: this.now() + GITHUB_PENDING_BACKOFF_MS, error: failure });
+          throw failure;
+        }
         const temporary = isGithubTemporary(failure);
         const prior = claim ?? previous;
         const backoff = Math.min(15 * 60_000, 60_000 * 2 ** Math.min(prior?.failures ?? 0, 4));

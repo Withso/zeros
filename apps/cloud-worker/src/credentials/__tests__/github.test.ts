@@ -229,22 +229,26 @@ it("retries a transient credential refusal, coalesces the second caller and neve
   expect(frames).toHaveLength(2);
 });
 
-it("keeps asking through a control-plane drain with backoff, inside the caller's deadline", async () => {
+it.each([[0, 4000, [250, 500, 1000, 2000, 2000]], [0.999, 4000, [374, 749, 1499, 2999]],
+  // The whole old window: seven waits are never shorter than the unjittered 250 ms doubling to 2 s (9.75 s in all).
+  [0, 9700, [250, 500, 1000, 2000, 2000, 2000, 2000]]] as const)(
+  "keeps asking through a control-plane drain with jittered backoff, inside the caller's deadline (random %s, drain %i ms)", async (random, drain, waits) => {
   vi.useFakeTimers();
   const started = Date.now(), sent: number[] = [];
-  // A deploy: the old server answers 503 (the transport's "unavailable") for four seconds, then the new one answers.
+  // A deploy: the old server answers 503 (the transport's "unavailable") while it drains, then the new one answers.
   const tokens = new GithubTokens(async frame => {
     if (frame.t !== "request") return false;
     sent.push(Date.now() - started);
-    queueMicrotask(() => tokens.receive(Date.now() - started < 4000 ? { t: "refusal", id: frame.id, code: "unavailable" }
+    queueMicrotask(() => tokens.receive(Date.now() - started < drain ? { t: "refusal", id: frame.id, code: "unavailable" }
       : { t: "reply", id: frame.id, token: "fixture-after-drain", expiresAt: Date.now() + 120_000 }));
     return true;
-  });
+  }, { random: () => random });
   cleanup.push(async () => tokens.disconnect()); tokens.connect();
   const result = tokens.get().then(value => ({ value }), error => ({ error }));
   await vi.advanceTimersByTimeAsync(20_000);
   expect(await result).toMatchObject({ value: { token: "fixture-after-drain" } });
-  expect(sent.slice(1).map((at, index) => at - sent[index]!)).toEqual([250, 500, 1000, 2000, 2000]);
+  // Each wait is at least its step (250 ms doubling to 2 s) and less than one and a half steps.
+  expect(sent.slice(1).map((at, index) => at - sent[index]!)).toEqual(waits);
 });
 
 it("passes a permanent typed refusal through the Unix broker and askpass without retrying or provider prose", async () => {
@@ -293,7 +297,7 @@ it("keeps a two-minute lease usable through a 45-second renewal at the observed 
 it("bounds recovery and both attempts by the caller's original twenty-second deadline", async () => {
   vi.useFakeTimers();
   const sends: Array<{ frame: CloudV2WorkerFrame; timeout: number }> = [];
-  const tokens = new GithubTokens(async (frame, timeout) => { sends.push({ frame, timeout }); return true; });
+  const tokens = new GithubTokens(async (frame, timeout) => { sends.push({ frame, timeout }); return true; }, { random: () => 0 });
   cleanup.push(async () => tokens.dispose());
   const result = tokens.get().catch(error => error);
   await vi.advanceTimersByTimeAsync(18_000);
