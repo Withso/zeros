@@ -1,3 +1,5 @@
+import type { DatabaseWireCensus } from "./database-wire-census.js";
+
 /** Static SQLCommenter dimensions only. Never use an owner, lock key, SQL
  * argument, provider name supplied by a caller, or raw URL as a dimension. */
 export const ADVISORY_LOCK_PURPOSES = [
@@ -84,6 +86,8 @@ function packLines<T>(all: T[], maxLineBytes: number,
  * bounds, not exact latency samples. */
 export function createDatabaseTimingReporter(options: {
   log?: (line: string) => void; intervalMs?: number; maxSeries?: number; maxRequestSeries?: number;
+  /** The window's wire census (database-wire-census.ts), taken at each flush and carried on the first timing line. */
+  wire?: () => DatabaseWireCensus | undefined;
   /** Railway truncates a log line at 8,000 bytes, which cut busy-minute reports; each line stays under this. */
   maxLineBytes?: number;
 } = {}) {
@@ -98,14 +102,16 @@ export function createDatabaseTimingReporter(options: {
   let timer: ReturnType<typeof setTimeout> | undefined, started = 0, droppedSpans = 0, droppedRequests = 0;
   const flush = () => {
     clearTimeout(timer); timer = undefined;
-    if (!series.size && !droppedSpans && !requests.size && !droppedRequests) return;
+    let wire: DatabaseWireCensus | undefined;
+    try { wire = options.wire?.(); } catch { wire = undefined; }
+    if (!series.size && !droppedSpans && !requests.size && !droppedRequests && !wire) return;
     const windowMs = Math.max(0, performance.now() - started), all = [...series.values()], dropped = droppedSpans;
     const counted = [...requests.values()], uncounted = droppedRequests;
     series.clear(); droppedSpans = 0; requests.clear(); droppedRequests = 0;
     const lines = [
-      ...all.length || dropped ? packLines(all, maxLineBytes, (part, parts, chunk, first) => `[database] timing ${JSON.stringify({ version: 1,
+      ...all.length || dropped || wire ? packLines(all, maxLineBytes, (part, parts, chunk, first) => `[database] timing ${JSON.stringify({ version: 1,
         scope: "transaction-helpers-and-provider-locks", windowMs, part, parts, bucketUpperBoundsMs: DATABASE_TIMING_BUCKETS_MS,
-        series: chunk, droppedSpans: first ? dropped : 0 })}`) : [],
+        series: chunk, droppedSpans: first ? dropped : 0, ...first && wire ? { wire } : {} })}`) : [],
       ...counted.length || uncounted ? packLines(counted, maxLineBytes, (part, parts, chunk, first) => `[http] requests ${JSON.stringify({ version: 1,
         windowMs, part, parts, series: chunk, droppedRequests: first ? uncounted : 0 })}`) : [],
     ];
@@ -126,8 +132,10 @@ export function createDatabaseTimingReporter(options: {
     value.count++;
     value.transactions += request.transactions ?? request.spans.filter(span => span.kind === "transaction").length;
   };
+  /** Starts the window: a request, background work or the wire census's first count since the last flush. */
+  const arm = () => { if (!timer) { started = performance.now(); timer = setTimeout(flush, intervalMs); timer.unref(); } };
   const observe = (request: RequestDatabaseTiming) => {
-    if (!timer) { started = performance.now(); timer = setTimeout(flush, intervalMs); timer.unref(); }
+    arm();
     count(request);
     droppedSpans += request.droppedSpans;
     for (const span of request.spans) {
@@ -146,5 +154,5 @@ export function createDatabaseTimingReporter(options: {
       value.buckets[bucket] = value.buckets[bucket]! + 1;
     }
   };
-  return { observe, flush };
+  return { observe, flush, arm };
 }
