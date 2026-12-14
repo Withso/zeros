@@ -118,6 +118,21 @@ database("account stream reauthentication through PostgreSQL", () => {
     try { await run(); await new Promise(resolve => setTimeout(resolve, 100)); } finally { spy.mockRestore(); }
     return seen;
   };
+  /**
+   * Returns once the stream has heard every sign-in hint committed so far and finished the session reads they queued,
+   * so none is counted with what a test measures next. A hint naming nobody, notified last, arrives last: one LISTEN
+   * session delivers in commit order.
+   */
+  const quiet = async () => {
+    const heard = vi.spyOn(stream, "notice"), barrier = `u:${randomUUID()}`;
+    try {
+      await pool.query("SELECT pg_notify('zeros_sign_in', $1)", [barrier]);
+      await vi.waitFor(() => expect(heard.mock.calls.some(([, payload]) => payload === barrier)).toBe(true), { timeout: 5_000 });
+      const reads = stream as unknown as { sessionDraining: boolean; sessionQueue: Set<unknown>; sessionRetry?: unknown };
+      await vi.waitFor(() => expect({ draining: reads.sessionDraining, queued: reads.sessionQueue.size, retry: !!reads.sessionRetry })
+        .toEqual({ draining: false, queued: 0, retry: false }), { timeout: 5_000 });
+    } finally { heard.mockRestore(); }
+  };
   const revoke = (sid: string) => withSystemTx(pool, tx => tx.query(`UPDATE auth_sessions SET status='revoked', revoked_at=now(),
     revocation_reason='test' WHERE provider='workos' AND provider_session_id=$1`, [sid]));
 
@@ -183,14 +198,17 @@ database("account stream reauthentication through PostgreSQL", () => {
 
   it("reads many sockets' sessions in one statement, each as the single read answers it", async () => {
     await replica({ reauth: true, verdicts: false });
-    const people = Array.from({ length: 5 }, person);
-    for (const who of people) await open(await token(who));
+    const people = Array.from({ length: 5 }, person), clients: Client[] = [];
+    for (const who of people) clients.push(await open(await token(who)));
     const users = held();
     expect(users).toHaveLength(5);
     const store = new AccountStreamStore(pool, { snapshots: async () => new Map() } as never, { receipts: false });
     const bySession = (sid: string) => users.find(value => value.authentication.sessionId === sid)!;
     await revoke(people[1]!.sid);
     await withSystemTx(pool, tx => tx.query("UPDATE users SET auth_status='suspended' WHERE id=$1", [bySession(people[2]!.sid).id]));
+    for (const index of [1, 2]) expect(await clients[index]!.closed).toEqual({ code: 4001, reason: "access_revoked" });
+    // The stream reads hinted people's sessions on this pool too (each sign-in, the revocation, the suspension).
+    await quiet();
     const other = bySession(people[3]!.sid), cases: AuthedUser[] = [...users,
       { ...other, authentication: { ...other.authentication, clientKind: "web" } },
       { ...other, authentication: { ...other.authentication, sessionId: null } },
