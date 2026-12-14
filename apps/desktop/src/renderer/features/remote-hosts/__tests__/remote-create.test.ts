@@ -95,15 +95,24 @@ describe("remote create sequence", () => {
     expect(host.operations()).toEqual(["workspace.create", "chats.upsert", "AGENT_PROMPT"]);
   });
 
-  it("retries only an unconfirmed step, with its original id; an accepted or ambiguous one is never resent", async () => {
+  // Separate cases: the controller never turns a held (accepted) receipt back into unconfirmed.
+  it("never resends an accepted step", async () => {
     const host = fakeHost({ "chats.upsert": s => ({ ok: false, reason: "uncertain", operationId: s.operationId }) });
     const flow = new RemoteCreateFlow(host.ops, input);
     await flow.run();
     const chatId = host.sent[1]!.operationId;
     host.statuses.set(chatId, { ok: true, result: { state: "accepted" } });
     expect(await flow.recover()).toMatchObject({ phase: "waiting", steps: { chat: { evidence: "accepted" } } });
-    await flow.retryStep("chat");
+    expect(await flow.retryStep("chat")).toMatchObject({ phase: "waiting", steps: { chat: { evidence: "accepted" } } });
     expect(host.retried).toEqual([]);
+    expect(host.operations()).toEqual(["workspace.create", "chats.upsert"]);
+  });
+
+  it("retries an unconfirmed step once, with its original id", async () => {
+    const host = fakeHost({ "chats.upsert": s => ({ ok: false, reason: "uncertain", operationId: s.operationId }) });
+    const flow = new RemoteCreateFlow(host.ops, input);
+    await flow.run();
+    const chatId = host.sent[1]!.operationId;
     host.statuses.set(chatId, { ok: true, result: { state: "unconfirmed", operationId: chatId } });
     await flow.recover();
     expect(await flow.retryStep("chat")).toMatchObject({ phase: "done" });
