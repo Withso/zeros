@@ -58,14 +58,23 @@ export async function computerName(options: { platform?: NodeJS.Platform; run?: 
 
 /** Compatibility contract: the last name this install registered that a person chose (not a network host name). */
 const DEVICE_NAME_KEY = "localCommandsDeviceName";
-/** A DNS host name (dotted labels, no spaces) or a cloud machine's IP-style name: what a network or a VM reboot sets. */
-const hostLike = (name: string) => /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\.?$/.test(name) || /^ip-\d{1,3}(-\d{1,3}){3}$/i.test(name);
+const hostKey = (name: string) => name.trim().toLowerCase().replace(/\.$/, "");
 
-/** The name this Mac registers. A name a person chose (computerName) is kept; a network host name never replaces it,
- * so a reboot that renames the machine to its host name leaves the device's name alone. */
+/** This machine's network host names: its host name and any HostName set for it. Bonjour's `.local` name is left out:
+ * macOS derives it from the ComputerName, so it never tells a person's rename from a network's. */
+async function networkHostNames(options: NonNullable<Parameters<typeof computerName>[0]>): Promise<Set<string>> {
+  const names = [(options.host ?? hostname)()];
+  if ((options.platform ?? process.platform) === "darwin")
+    names.push(await (options.run ?? execText)("/usr/sbin/scutil", ["--get", "HostName"]).catch(() => ""));
+  return new Set(names.map(hostKey).filter(name => name && !name.endsWith(".local")));
+}
+
+/** The name this Mac registers. A name a person chose (computerName) is kept; this machine's own network host name
+ * never replaces it, so a reboot that renames the machine to its host name leaves the device's name alone. Any other
+ * name, dotted or not, is a person's rename. */
 export async function deviceNameFor(store: SettingStore, options: Parameters<typeof computerName>[0] = {}): Promise<string> {
   const current = await computerName(options);
-  if (!hostLike(current)) {
+  if (!(await networkHostNames(options)).has(hostKey(current))) {
     if (store.get(DEVICE_NAME_KEY) !== current) store.set(DEVICE_NAME_KEY, current);
     return current;
   }
