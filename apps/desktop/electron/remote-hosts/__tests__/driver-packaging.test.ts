@@ -1,7 +1,7 @@
 // The controller test driver, its sealers and the host fixture helper are development tools: no shipped
-// entry reaches them. Checked on every entry the builds bundle: the Electron
-// main and preloads (apps/desktop/electron/tsup.config.ts) and the `zeros`
-// launcher (tsup.config.ts and scripts/build-sidecar.mjs, both from cli.ts).
+// entry reaches them. Checked on the entries named below: the Electron main and
+// preloads (apps/desktop/electron/tsup.config.ts) and the `zeros` launcher
+// (tsup.config.ts and scripts/build-sidecar.mjs, both from cli.ts).
 
 import { readFileSync } from "node:fs";
 import path from "node:path";

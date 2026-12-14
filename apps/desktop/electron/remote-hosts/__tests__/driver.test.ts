@@ -94,6 +94,11 @@ describe("the driver's command line", () => {
     expect(() => parseDriverArgs(["serve"])).toThrow(/Unknown/);
   });
 
+  it("knows only its own command names, not inherited ones", () => {
+    for (const name of ["toString", "constructor", "__proto__", "hasOwnProperty"])
+      expect(() => parseDriverArgs([name, "--profile", "/tmp/x"])).toThrow(`Unknown command ${name}.`);
+  });
+
   it("does nothing at all without ZEROS_REMOTE_DRIVER=1", async () => {
     const root = path.join(tempDir("zrd-"), "p");
     const { deps: d, captured } = deps({});
@@ -427,11 +432,14 @@ describe("cleanup and a failed init take back only their own key (review 29)", (
   it("a failed init leaves a key file it did not write", async () => {
     const root = path.join(tempDir("zrd-"), "linux profile");
     const sentinel = path.join(root, "driver-seal.key");
-    const { deps: d } = deps(DRIVER, {
+    const { deps: d, captured } = deps(DRIVER, {
       checks: { env: DRIVER, desktop, onStep: step => step === "provisioning" && writeFileSync(sentinel, "not the driver's", { mode: 0o600 }) },
     });
-    expect(await runRemoteDriver(["init", "--profile", root, "--sealer", "file"], d)).not.toBe(DRIVER_EXIT.ok);
+    expect(await runRemoteDriver(["init", "--profile", root, "--sealer", "file"], d)).toBe(DRIVER_EXIT.refused);
     expect(readFileSync(sentinel, "utf8")).toBe("not the driver's");
+    // Not a profile cleanup could open: the person is told where the folder is and what to do.
+    expect(readdirSync(root)).toEqual(["driver-seal.key"]);
+    expect(captured.err.join("\n")).toContain(`left ${root} in place`);
   });
 });
 

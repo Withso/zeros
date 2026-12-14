@@ -111,7 +111,8 @@ export interface DriverCommand {
 export function parseDriverArgs(argv: readonly string[]): DriverCommand | { name: "help" } {
   if (argv.length === 0 || argv[0] === "help" || argv[0] === "--help") return { name: "help" };
   const [name, ...rest] = argv;
-  const spec = COMMANDS[name!];
+  // Own entries only: a name such as toString is no command.
+  const spec = Object.hasOwn(COMMANDS, name!) ? COMMANDS[name!] : undefined;
   if (!spec) throw new UsageError(`Unknown command ${name}.`);
   const args: string[] = [];
   const flags: Record<string, string> = {};
@@ -376,6 +377,9 @@ async function run(command: DriverCommand, deps: DriverDeps, env: Record<string,
   }
   const opened = await open(flags, deps, env);
   const { controller } = opened;
+  // A stop closes whatever the controller has open, so a pairing or recovery waiting on the host wakes at once.
+  const onAbort = () => controller.shutdown();
+  deps.signal?.addEventListener("abort", onAbort, { once: true });
   try {
     switch (command.name) {
       case "pair":
@@ -432,6 +436,7 @@ async function run(command: DriverCommand, deps: DriverDeps, env: Record<string,
         throw new UsageError(`Unknown command ${command.name}.`);
     }
   } finally {
+    deps.signal?.removeEventListener("abort", onAbort);
     controller.shutdown();
     // The profile stays owned until its SSH runs are gone.
     await opened.drain();
