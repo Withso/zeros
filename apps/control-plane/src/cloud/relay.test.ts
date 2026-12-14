@@ -196,6 +196,125 @@ describe("cloud v2 relay", () => {
     expect(deps.workerRoute).toHaveBeenCalledTimes(2);
   });
 
+  describe("a boot that has been replaced, or a workspace that is stopping", () => {
+    const oldBoot = "11111111-1111-4111-8111-111111111111", newBoot = "22222222-2222-4222-8222-222222222222";
+    /** A server that answers every upgrade with `status` after `delayMs`, counting what it was asked. */
+    const answering = async (status: number, delayMs: number) => {
+      const server = createServer();
+      let dials = 0;
+      server.on("upgrade", (_request, socket) => {
+        dials++;
+        const timer = setTimeout(() => socket.end(`HTTP/1.1 ${status} Refused\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`), delayMs);
+        socket.on("close", () => clearTimeout(timer)); socket.on("error", () => {});
+      });
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, dials: () => dials,
+        close: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }) };
+    };
+
+    it("stops dialing a boot whose worker refused its grant, and dials the new boot once its hello lands", async () => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}) });
+      // The VM's worker restarted: it refuses the old boot's grant until the control plane learns the new boot.
+      let current = oldBoot;
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: workerUrl,
+        token: "synthetic-port-token", bootId: current }));
+      deps.mintWorkerToken = (_id, boot) => boot === newBoot ? "synthetic-grant" : "synthetic-old-boot";
+      let stale = 0;
+      workerServer.options.verifyClient = ({ req }) => {
+        if (req.headers["x-zeros-worker-auth"] === "synthetic-grant") return true;
+        stale++; return false;
+      };
+      deps.logger = { warn: vi.fn() };
+      await app();
+      await expect.poll(() => stale).toBe(1);
+      // The route is read again at once and still names the old boot: no further dial to it, never the worker's 429.
+      await new Promise(resolve => setTimeout(resolve, 400));
+      expect(stale).toBe(1);
+      expect(connectedWorkers).toHaveLength(0);
+      current = newBoot;
+      relay.hintBoot(workspaceId);
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 500 });
+      expect(stale).toBe(1);
+      expect(deps.logger.warn).toHaveBeenCalledExactlyOnceWith("[cloud-v2] carrier dial", expect.objectContaining({ reason: "refused", status: 401, bootId: oldBoot }));
+    });
+
+    it("stops dialing for an app once a failed dial finds the workspace stopping", async () => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}) });
+      const gateway = await answering(502, 2_100);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      try {
+        const client = await app();
+        const closed = new Promise<number>(resolve => client.once("close", code => resolve(code)));
+        await expect.poll(() => gateway.dials()).toBe(1);
+        state = "stopping";
+        expect(await closed).toBe(1013);
+        expect(gateway.dials()).toBe(1);
+        expect(deps.workerRoute).toHaveBeenCalledTimes(2);
+      } finally { await gateway.close(); }
+    }, 10_000);
+
+    it("keeps a stopping workspace's Stop through a brief gateway 502, so its worker can still flush and ack it", async () => {
+      // A worker restarting inside its VM answers 502 for a few seconds; its Stop flushes the turn's final rows.
+      state = "stopping";
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: workerUrl,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      let dials = 0;
+      workerServer.options.verifyClient = (_info, done) => { if (++dials === 1) done(false, 502); else done(true); };
+      workerServer.on("connection", socket => socket.on("message", raw => {
+        const frame = JSON.parse(String(raw)) as { t?: string; id?: string };
+        if (frame.t === "stop") socket.send(JSON.stringify({ t: "stop-ack", id: frame.id }));
+      }));
+      expect(await relay.stopWorkspace(workspace("stopping"), 5_000)).toBe(true);
+      expect(dials).toBe(2);
+    });
+
+    it("ends a stopping workspace's Stop once its machine has refused it for the bounded time", async () => {
+      state = "stopping"; deps.stopUnreachableMs = 300;
+      relay.close(); relay = new CloudV2Relay(deps);
+      const gateway = await answering(502, 20);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      try {
+        const started = Date.now();
+        expect(await relay.stopWorkspace(workspace("stopping"), 5_000)).toBe(false);
+        expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+        expect(Date.now() - started).toBeLessThan(2_000);
+        expect(gateway.dials()).toBeGreaterThan(2);
+      } finally { await gateway.close(); }
+    });
+
+    it("ends a stopping workspace's Stop after one dial that alone took the bounded time", async () => {
+      state = "stopping"; deps.stopUnreachableMs = 300;
+      relay.close(); relay = new CloudV2Relay(deps);
+      const gateway = await answering(502, 400);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      try {
+        const started = Date.now();
+        expect(await relay.stopWorkspace(workspace("stopping"), 5_000)).toBe(false);
+        expect(Date.now() - started).toBeLessThan(2_000);
+        expect(gateway.dials()).toBe(1);
+      } finally { await gateway.close(); }
+    });
+
+    it("reads the route a few times, backing off, while its worker fails fast for a whole window", async () => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), routeRefreshMs: 100, connectWindowMs: 2_000 });
+      relay.close(); relay = new CloudV2Relay(deps);
+      const gateway = await answering(502, 0);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      try {
+        const client = await app();
+        const closed = new Promise<number>(resolve => client.once("close", code => resolve(code)));
+        expect(await closed).toBe(1013);
+        // Refreshed after 100, 200, 400 and 800 ms of failures (then capped), not every 100 ms.
+        expect(gateway.dials()).toBeGreaterThan(20);
+        expect(vi.mocked(deps.workerRoute).mock.calls.length).toBeLessThanOrEqual(7);
+      } finally { await gateway.close(); }
+    }, 10_000);
+  });
+
   it("reports a closed gateway failure to recovery, then clears it on a successful carrier", async () => {
     const refused = createServer();
     refused.on("upgrade", (_request, socket) => socket.end("HTTP/1.1 502 Bad Gateway\r\nX-Private: synthetic-private-canary\r\nContent-Length: 0\r\n\r\n"));
@@ -1111,7 +1230,8 @@ describe("cloud v2 relay", () => {
     it("retries a running worker still initializing at sub-second intervals", async () => {
       delete deps.retryBaseMs; delete deps.retryMaxMs;
       let dials = 0;
-      workerServer.options.verifyClient = () => ++dials >= 5;
+      // Not yet serving: a 503, retried. (A refused grant is another boot answering; see the stale boot tests.)
+      workerServer.options.verifyClient = (_info, done) => { if (++dials >= 5) done(true); else done(false, 503); };
       const waits: number[] = [], target = relay as unknown as { retryWait(room: unknown, ms: number): Promise<boolean> };
       vi.spyOn(target, "retryWait").mockImplementation(async (_room, ms) => { waits.push(ms); return false; });
       await app();

@@ -69,3 +69,12 @@ it("ignores an older applied report while an N-1 boot is waiting for readiness",
   ready.ready("workspace"); await wait;
   expect(done).toBe(true);
 });
+
+it("names the workspace of a valid hello, so a relay waiting out a replaced boot reads its route again", () => {
+  const ready = new WorkerReadySignals(), id = "00000000-0000-0000-0000-000000000001", bootId = "00000000-0000-0000-0000-000000000002";
+  expect(ready.notification(JSON.stringify({ workspaceId: id, bootId, phase: "hello" }))).toBe(id);
+  expect(ready.notification(JSON.stringify({ workspaceId: id, bootId, phase: "legacy" }))).toBe(id);
+  expect(ready.notification(JSON.stringify({ workspaceId: id, bootId, phase: "applied" }))).toBeUndefined();
+  expect(ready.notification(JSON.stringify({ workspaceId: id, bootId, phase: "other" }))).toBeUndefined();
+  expect(ready.notification("not json")).toBeUndefined();
+});

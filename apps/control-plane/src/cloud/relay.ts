@@ -57,6 +57,20 @@ const CONNECT_WINDOW_MS = 60_000;
 const BACKOFF_REASONS = new Set<WorkerConnectionFailure["reason"]>(["gateway", "server_unavailable", "refused", "transport", "timeout"]);
 /** Gateway refusals in one connect before its route is asked for again. */
 const REROUTE_AFTER_GATEWAY_FAILURES = 3;
+/** A connect that keeps a route between dials reads it again after a failed dial once this has passed since its last
+ * read, so a workspace that began stopping, or a boot that was replaced, is not dialed for the rest of the window. The
+ * interval doubles with each such read, up to `ROUTE_REFRESH_MAX_MS`: a worker failing fast for a whole window costs a
+ * handful of reads (2, 6, 14, 30, 46 s), not one every 2 s. */
+const ROUTE_REFRESH_MS = 2_000, ROUTE_REFRESH_MAX_MS = 16_000;
+/** A stopping workspace's Stop ends early only once its route has failed it, by gateway refusals or a timeout, for this
+ * long since the first such dial began. A worker restarting inside its VM answers 502 for several seconds (systemd
+ * restarts it in about 5 s), and its Stop is what flushes the native turn's final rows before the machine stops. */
+const STOP_UNREACHABLE_MS = 10_000;
+/** A route whose worker refused this window's grant is not dialed again for this long: the route is read again at once,
+ * then at this interval or when a worker says hello, so a replaced boot's worker never reaches its failed-attempt limit. */
+const REFUSED_BOOT_REREAD_MS = 5_000;
+/** The worker's answers to a grant it does not accept: one for another boot, then its failed-attempt limit. */
+const GRANT_REFUSED = new Set([401, 403, 429]);
 
 export type CloudV2RelayDeps = {
   execution?: CloudExecutionContexts;
@@ -116,6 +130,8 @@ export type CloudV2RelayDeps = {
   /** CLOUD_V2_DEPLOY_DRAIN: at SIGTERM each room with a Mac attached closes 1013 relay_restarting at its own point in the
    * drain's window, as account-stream sockets and device streams do, instead of all at once when the drain ends. */
   drain?: Pick<DeployDrain, "enroll">;
+  /** Tests shorten the route refresh after failed dials, and how long a stopping workspace's route may fail its Stop. */
+  routeRefreshMs?: number; stopUnreachableMs?: number;
 };
 type ConfigFlight = { worker: WebSocket; requested: boolean; force: boolean; promise: Promise<boolean> };
 type DeliveredPrompt = { worker: WebSocket; agentId?: string };
@@ -149,6 +165,12 @@ type Room = {
   dialBypass?: Set<string>;
   /** Waiting out a dial hold; proof of life, an explicit open, Stop or the last open leaving ends the wait early. */
   holding?: boolean;
+  /** This connect window's routes not to dial until the time given: their worker refused the grant (another boot than
+   * the one the route names answered), or, for a stopping workspace, failed its Stop for `STOP_UNREACHABLE_MS` (never
+   * again). */
+  spentRoutes?: Map<string, number>;
+  /** Waiting, with every boot the route names spent, for a new boot; `bootHinted` when a hello came first. */
+  awaitingBoot?: boolean; bootHinted?: boolean;
   /** Counts proof of life seen by this room; a failed dial started before a later proof is not recorded. */
   proofs?: number;
   /** End of the current connect window: fixed when it starts from the deadlines of the opens and Stops it serves,
@@ -364,6 +386,14 @@ export class CloudV2Relay implements PromptReceiptSink {
     const room = this.proved(workspaceId);
     if (this.closed || !room?.dialing || room.ready || room.revoked) return;
     room.readyHinted = true; room.retryNow?.();
+  }
+
+  /** A worker said hello for a boot: a connect whose route's boots all refused its grant reads the route again now. */
+  hintBoot(workspaceId: string): void {
+    const room = this.rooms.get(workspaceId);
+    if (this.closed || !room?.dialing || room.ready || room.revoked || !room.spentRoutes) return;
+    room.bootHinted = true;
+    if (room.awaitingBoot) room.retryNow?.();
   }
 
   /** An authenticated outbound request from the worker: the next open dials instead of waiting out a backoff. */
@@ -644,7 +674,12 @@ export class CloudV2Relay implements PromptReceiptSink {
     const deadline = () => room.connectUntil ?? 0;
     const boundedRoute = Boolean(this.deps.waitReady) && room.stops.size === 0;
     let snapshot: WorkerRoute | undefined;
-    let routeReads = 0, gatewayFailures = 0, gatewayStarted: number | undefined, reroutes = 0, reread = false;
+    let routeReads = 0, gatewayFailures = 0, gatewayStarted: number | undefined, reroutes = 0, reread = false, routeReadAt = Date.now();
+    let refreshMs = this.deps.routeRefreshMs ?? ROUTE_REFRESH_MS;
+    const refreshMaxMs = refreshMs * (ROUTE_REFRESH_MAX_MS / ROUTE_REFRESH_MS);
+    /** When each stopping route first failed its Stop in this window. */
+    const stopFailingSince = new Map<string, number>();
+    delete room.spentRoutes; delete room.bootHinted;
     const waiting = this.deps.now?.() ?? Date.now();
     if (boundedRoute) {
       if (room.wakeAllowed) this.wake(room);
@@ -661,8 +696,10 @@ export class CloudV2Relay implements PromptReceiptSink {
       if (reread) { snapshot = undefined; reread = false; }
       let ws: WebSocket | undefined;
       try {
-        if (!snapshot) routeReads++;
+        const reading = !snapshot;
+        if (reading) routeReads++;
         const route = snapshot ?? await this.deps.workerRoute(room.workspace.id);
+        if (reading) routeReadAt = Date.now();
         if (!route || route.accessEpoch !== room.accessEpoch) { this.revoke(room); return; }
         room.workspace = route.workspace; room.acting = route.executionMode === "active";
         if (!acceptsWork(route.workspace)) this.closeExplicitClients(room);
@@ -676,7 +713,30 @@ export class CloudV2Relay implements PromptReceiptSink {
         else room.wakeRequested = false;
         // A stopped Boat route hangs instead of refusing; never dial it.
         // Running can precede the worker applying its initial configuration.
-        const bootId = room.stops.size && route.stopBootIds?.length ? route.stopBootIds[attempts % route.stopBootIds.length] : route.bootId;
+        const rotation = room.stops.size && route.stopBootIds?.length ? route.stopBootIds : [route.bootId];
+        let bootId: string | null | undefined, spent = false;
+        for (let offset = 0; offset < rotation.length && bootId === undefined; offset++) {
+          const candidate = rotation[(attempts + offset) % rotation.length];
+          if (candidate && this.spent(room, route, candidate)) spent = true;
+          else bootId = candidate;
+        }
+        if (spent && bootId === undefined) {
+          // Nothing left to dial on this route. A Stop of a stopping workspace ends now: the lifecycle stops the machine
+          // either way. Otherwise the worker answering is another boot than the route names (a restart whose hello has
+          // not landed): its hello, or the next read, brings the new boot; quick redials would only reach its limit.
+          if (route.workspace.state === "stopping" && !room.clients.size) {
+            for (const finish of [...room.stops.values()]) finish(false);
+            return;
+          }
+          reread = true;
+          if (room.bootHinted) delete room.bootHinted;
+          else {
+            room.awaitingBoot = true;
+            try { if (await this.retryWait(room, Math.min(REFUSED_BOOT_REREAD_MS, Math.max(0, deadline() - Date.now())))) attempt = -1; }
+            finally { delete room.awaitingBoot; delete room.bootHinted; }
+          }
+          continue;
+        }
         if (boundedRoute) {
           if (!route.url || !route.token || !bootId || !(route.workspace.state === "running" || route.workspace.state === "stopping" && room.stops.size)) break;
           snapshot = route;
@@ -730,6 +790,17 @@ export class CloudV2Relay implements PromptReceiptSink {
                 reroutes++;
                 reread = await this.deps.reroute(route).catch(() => false);
               }
+              // A refused grant spends the route for this window; so does a stopping workspace whose route has failed
+              // its Stop for a bounded time. One brief 502 is a worker restarting in its VM, and is retried.
+              const refused = error.status !== undefined && GRANT_REFUSED.has(error.status), key = this.spentKey(route, bootId);
+              if (route.workspace.state === "stopping" && (error.reason === "gateway" || error.reason === "timeout")) {
+                const since = stopFailingSince.get(key) ?? dialStarted;
+                stopFailingSince.set(key, since);
+                if ((this.deps.now?.() ?? Date.now()) - since >= (this.deps.stopUnreachableMs ?? STOP_UNREACHABLE_MS))
+                  (room.spentRoutes ??= new Map()).set(key, Infinity);
+              } else if (refused) (room.spentRoutes ??= new Map()).set(key, Date.now() + REFUSED_BOOT_REREAD_MS);
+              if (refused) reread = true;
+              else if (Date.now() - routeReadAt >= refreshMs) { reread = true; refreshMs = Math.min(refreshMs * 2, refreshMaxMs); }
             }
             throw error;
           }
@@ -811,6 +882,9 @@ export class CloudV2Relay implements PromptReceiptSink {
       return carry && !this.closed;
     }
   }
+  /** A route and boot as dialed: a refreshed route with another URL or port token is a different one. */
+  private spent(room: Room, route: WorkerRoute, bootId: string): boolean { return (room.spentRoutes?.get(this.spentKey(route, bootId)) ?? 0) > Date.now(); }
+  private spentKey(route: WorkerRoute, bootId: string): string { return `${bootId}\n${route.url ?? ""}\n${route.token ?? ""}`; }
   /** Resolves true when a ready hint, not the delay, ended the wait. */
   private retryWait(room: Room, ms: number): Promise<boolean> {
     if (room.readyHinted || room.abort.signal.aborted) {
