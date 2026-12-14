@@ -1,11 +1,18 @@
 import { randomUUID } from "node:crypto";
 
+import { parseEngineLocalAuthorityControl } from "../src/engine/agents/gateway/vault-persist";
+
+/** How long an update may wait for its engine to start reading host lines. A cold launch's startup recovery took about
+ * 17 s in Run 12; an engine still not reading after this is hung (or its authority line went unrecognized), and the
+ * person's change must not wait for the 10 minute startup timeout. Stdin still holds the update for a late reader. */
+export const ENGINE_READ_START_CAP_MS = 2 * 60_000;
+
 /** A host→engine update is complete only after the current engine has
  * installed it. The acknowledgment carries an opaque request ID, never the
  * update itself. The engine reads host lines only after its startup recovery,
  * which a cold launch can take longer than the deadline to finish; stdin
  * buffers the update until then, so the deadline starts once that engine
- * reads them (`listening`). Its exit fails what it never confirmed. */
+ * reads them (`listening`), within ENGINE_READ_START_CAP_MS of the write. Its exit fails what it never confirmed. */
 export class EngineAppliedSync {
   private pending = new Map<
     string,
@@ -22,14 +29,17 @@ export class EngineAppliedSync {
     return new Promise((resolve, reject) => {
       const id = randomUUID();
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let waiting: ReturnType<typeof setTimeout> | undefined;
       const finish = (error?: Error) => {
         clearTimeout(timer);
+        clearTimeout(waiting);
         this.pending.delete(id);
         if (error) reject(error);
         else resolve();
       };
       const arm = () => {
         if (timer || !this.pending.has(id)) return;
+        clearTimeout(waiting);
         timer = setTimeout(
           () => finish(new Error(this.timeoutMessage)),
           10_000,
@@ -44,6 +54,10 @@ export class EngineAppliedSync {
         return;
       }
       if (this.reading.has(owner)) arm();
+      else {
+        waiting = setTimeout(() => finish(new Error(this.timeoutMessage)), ENGINE_READ_START_CAP_MS);
+        waiting.unref?.();
+      }
     });
   }
 
@@ -73,6 +87,14 @@ export class EngineAppliedSync {
     if (pending?.owner === owner) pending.finish();
     return true;
   }
+}
+
+/** Main's engine control-pipe reader: the launch authority line, which the engine publishes just before it reads host
+ * lines, starts every sync's deadline for that engine. Returns the token, or null for any other line. */
+export function acceptEngineAuthority(line: string, owner: object, syncs: readonly EngineAppliedSync[]): string | null {
+  const authority = parseEngineLocalAuthorityControl(line);
+  if (authority) for (const sync of syncs) sync.listening(owner);
+  return authority;
 }
 
 /** A connection switch is complete only after the current engine has
