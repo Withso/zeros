@@ -691,6 +691,31 @@ export type CloudV2HealCandidate = { id: string; stopGeneration: string; fence: 
 /** `recover`: only a recoverable failed workspace (failure-retry.ts) may start (store.recoverFailedWorkspace). */
 type LifecycleOptions = { recover?: boolean };
 
+/** A replacement frame (`messages.replace`) makes the chat's rows exactly `rows`, in order, with later frames of the same
+ * replacement appending. A worker replaces a whole chat on every reconnect after any change since its last digest stamp,
+ * so most replacements resend rows the mirror already holds. The stored rows that match the replacement's leading rows
+ * (same position, id, kind, payload and time) stay as they are; the first differing stored row and every row after it
+ * are deleted, and the rows from that position are returned to be inserted. The result equals deleting the chat and
+ * inserting `rows`: the kept rows are its prefix in order, and an insert orders after them. An unchanged chat writes no
+ * message row, so its history cache revision and its readers' snapshots stay put. The caller holds the workspace lock. */
+async function replaceStoredMessages(tx: Tx, workspaceId: string, chatId: string, rows: readonly CloudV2MessageRow[]): Promise<readonly CloudV2MessageRow[]> {
+  // One row past the replacement shows whether stored rows remain after it.
+  const { rows: stored } = await tx.query<{ msg_id: string; kind: string; created_at_ms: string; payload_sha256: string; ord: string }>(
+    `SELECT msg_id,kind,created_at_ms::text,encode(sha256(convert_to(payload,'UTF8')),'hex') AS payload_sha256,ord::text
+     FROM cloud_v2_messages m WHERE workspace_id=$1 AND chat_id=$2 ORDER BY m.ord LIMIT $3`,
+    [workspaceId, chatId, rows.length + 1]);
+  let kept = 0;
+  while (kept < rows.length && kept < stored.length) {
+    const row = rows[kept]!, existing = stored[kept]!;
+    if (existing.msg_id !== row.msgId || existing.kind !== row.kind || existing.created_at_ms !== String(row.createdAt)
+      || existing.payload_sha256 !== createHash("sha256").update(row.payload, "utf8").digest("hex")) break;
+    kept++;
+  }
+  const cut = stored[kept];
+  if (cut) await tx.query(`DELETE FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2 AND ord>=$3::bigint`, [workspaceId, chatId, cut.ord]);
+  return rows.slice(kept);
+}
+
 /** Creator-only paths remain closed to members even after shared execution
  * activates; those callers use the separate per-person admission. */
 function markActiveIn(tx: Tx, id: string) {
@@ -2889,20 +2914,20 @@ export class CloudV2Store {
         );
       }
       const batch = input.messages;
-      if (batch?.replace) await tx.query(`DELETE FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2`, [workspaceId, batch.chatId]);
+      const rows = batch?.replace ? await replaceStoredMessages(tx, workspaceId, batch.chatId, batch.rows) : batch?.rows;
       if (batch?.historyState) await tx.query(
         `INSERT INTO cloud_v2_chats (workspace_id, chat_id, row) VALUES ($1, $2, jsonb_build_object('id', $2::text, 'historyState', $3::jsonb))
          ON CONFLICT (workspace_id, chat_id) DO UPDATE SET row = jsonb_set(cloud_v2_chats.row, '{historyState}', $3::jsonb), updated_at = clock_timestamp()`,
         [workspaceId, batch.chatId, JSON.stringify(batch.historyState)],
       );
-      if (batch?.rows.length) {
+      if (batch && rows?.length) {
         await tx.query(
           `INSERT INTO cloud_v2_messages (workspace_id, chat_id, msg_id, kind, payload, created_at_ms)
            SELECT $1, $2, r.msg_id, r.kind, r.payload, r.created_at_ms
            FROM jsonb_to_recordset($3::jsonb) AS r(msg_id text, kind text, payload text, created_at_ms bigint)
            ON CONFLICT (workspace_id, chat_id, msg_id) DO UPDATE
              SET kind = EXCLUDED.kind, payload = EXCLUDED.payload, created_at_ms = EXCLUDED.created_at_ms`,
-          [workspaceId, batch.chatId, JSON.stringify(batch.rows.map(row => ({
+          [workspaceId, batch.chatId, JSON.stringify(rows.map(row => ({
             msg_id: row.msgId, kind: row.kind, payload: row.payload, created_at_ms: row.createdAt,
           })))],
         );
