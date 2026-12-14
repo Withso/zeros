@@ -1,8 +1,8 @@
-import { BoatBootPendingError } from "./boat-client.js";
+import { BoatApiClient, BoatBootPendingError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 import { describe, expect, it, vi } from "vitest";
 import { GithubTemporaryError } from "../github-availability.js";
-import type { CloudV2Compute } from "./boat.js";
+import { BoatCloudV2Compute, type CloudV2Compute } from "./boat.js";
 import { cloudV2SandboxName } from "./resource-names.js";
 import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle, checkoutWarmupCommand, deliverWorkerTokenCommand, type CloudV2LifecycleDeps } from "./lifecycle.js";
 import type { CloudV2CheckpointFork, CloudV2CheckpointRetry, CloudV2Workspace, CloudV2LifecycleWorkspace } from "./store.js";
@@ -275,6 +275,38 @@ it("ends a clone failure with its typed cause before worker hello instead of ret
   expect(f.store.rotateWorkerToken).not.toHaveBeenCalled();
   expect(f.store.defer).not.toHaveBeenCalledWith(w.id, "creating", expect.any(Number), expect.objectContaining({ failure: true }));
   expect(f.compute.delete).not.toHaveBeenCalled();
+});
+
+describe("a first create Boat answers with an error", () => {
+  /** The real Boat boundary over the Dev Boat gateway, answering POST /sandboxes with `status`. */
+  const boatAnswering = (status: number, code: string) => new BoatCloudV2Compute(new BoatApiClient({
+    preview: { id: "abcd1234", proof: "a".repeat(64) }, timeoutMs: 1000,
+    fetch: vi.fn<typeof fetch>(async () => Response.json({ ok: false, code, error: { code, message: "synthetic-vendor-text" } }, { status })),
+  }));
+
+  it.each([[400, "request_body_invalid"], [422, "validation_failed"]])("fails at once on a %i refusal, with no retry and no VM", async (status, code) => {
+    const w = workspace("creating");
+    const f = setup([w], { logs: true, wakeBreaker: true });
+    const boat = boatAnswering(status, code);
+    vi.mocked(f.compute.create).mockImplementation(input => boat.create(input));
+    await f.lifecycle.tick();
+    expect(f.compute.create).toHaveBeenCalledOnce();
+    expect(f.store.transition).toHaveBeenCalledExactlyOnceWith(w.id, ["creating"], "failed", { errorCode: "cloud_create_refused" });
+    expect(f.store.defer).not.toHaveBeenCalledWith(w.id, "creating", expect.any(Number), expect.objectContaining({ failure: true }));
+    expect(f.store.recordInitialSandbox).not.toHaveBeenCalled();
+    expect(f.logs.warn).toEqual([`[cloud-v2] creating step failed (provider_request_failed status=${status})`]);
+    expect(JSON.stringify(f.logs)).not.toContain("synthetic-vendor-text");
+  });
+
+  it.each([[503, "unavailable"], [429, "rate_limited"]])("keeps retrying a %i with backoff", async (status, code) => {
+    const w = workspace("creating");
+    const f = setup([w]);
+    const boat = boatAnswering(status, code);
+    vi.mocked(f.compute.create).mockImplementation(input => boat.create(input));
+    await f.lifecycle.tick();
+    expect(f.store.transition).not.toHaveBeenCalled();
+    expect(f.store.defer).toHaveBeenCalledWith(w.id, "creating", expect.any(Number), expect.objectContaining({ failure: true }));
+  });
 });
 
 describe("ready copies at create", () => {
