@@ -28,6 +28,7 @@
 // Main includes it in trusted navigation/favicon events so several mounted
 // browsers cannot update one another's address/title/artwork state.
 
+import { onWindowClosed } from "../window-closed";
 import { screen, webFrameMain, type BrowserWindow, type WebFrameMain } from "electron";
 import { setCommand } from "./router";
 import { emitEvent } from "./events";
@@ -747,7 +748,7 @@ export function registerIframePickerCommands(opts: {
     };
   });
 
-  opts.mainWindow.on("closed", () => {
+  onWindowClosed(opts.mainWindow, () => {
     if (mainWindowRef === opts.mainWindow) {
       mainWindowRef = null;
       browserFrameNames.clear();

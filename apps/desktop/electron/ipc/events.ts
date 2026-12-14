@@ -47,6 +47,7 @@
 //   browser-session-notice { browserSessionId, workspaceId, conversationId, notice } (download, popup, dialog, sign-in, approval timeout)
 // ──────────────────────────────────────────────────────────
 
+import { onWindowClosed } from "../window-closed";
 import type { BrowserWindow } from "electron";
 
 export const IPC_EVENT_CHANNEL = "zeros:event";
@@ -131,7 +132,7 @@ export function setMainWindow(win: BrowserWindow): void {
       localNavigationReady = false;
     }
   });
-  win.on("closed", () => {
+  onWindowClosed(win, () => {
     if (mainWindow === win) {
       mainWindow = null;
       localNavigationReady = false;
@@ -170,15 +171,16 @@ export async function whenRendererReady(): Promise<void> {
     await new Promise<void>((resolve) => {
       // Settle on any terminal outcome, and detach all three so repeated calls
       // cannot accumulate listeners on a long-lived window.
+      const contents = win.webContents;
       const done = () => {
-        win.webContents.off("did-finish-load", done);
-        win.webContents.off("did-fail-load", done);
-        win.off("closed", done);
+        contents.off("did-finish-load", done);
+        contents.off("did-fail-load", done);
+        stopClosed();
         resolve();
       };
-      win.webContents.once("did-finish-load", done);
-      win.webContents.once("did-fail-load", done);
-      win.once("closed", done);
+      contents.once("did-finish-load", done);
+      contents.once("did-fail-load", done);
+      const stopClosed = onWindowClosed(win, done);
     });
     if (win.isDestroyed()) return;
     await new Promise<void>((resolve) =>

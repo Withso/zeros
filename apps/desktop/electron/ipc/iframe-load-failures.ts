@@ -1,6 +1,7 @@
 // Reports the network error behind a Browser tab iframe's failed load, so the
 // renderer can show its own state in place of Chromium's error page.
 
+import { onWindowClosed } from "../window-closed";
 import { webFrameMain, type BrowserWindow, type WebFrameMain } from "electron";
 import { emitEvent } from "./events";
 import { isBrowserFrameName } from "../iframe-picker-policy";
@@ -112,5 +113,5 @@ export function attachIframeLoadFailureReporter(win: BrowserWindow): void {
   };
   win.webContents.on("did-fail-provisional-load", report);
   win.webContents.on("did-fail-load", report);
-  win.on("closed", () => pins.clear());
+  onWindowClosed(win, () => pins.clear());
 }
