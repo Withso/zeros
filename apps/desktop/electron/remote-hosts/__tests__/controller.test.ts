@@ -225,7 +225,7 @@ describe("the controller client: uncertain sends", () => {
     expect(c.controller.uncertainSends(HOST)).toEqual([]);
   });
 
-  it("retries a send the host never received under its original id, once", async () => {
+  it("retries an unconfirmed send under its original id, once", async () => {
     const h = await deviceHarness();
     const gate: DropGate = { dropNext: false };
     const c = await testController(socketCarrier(() => h.socketPath, gate), { timeoutMs: 400 });

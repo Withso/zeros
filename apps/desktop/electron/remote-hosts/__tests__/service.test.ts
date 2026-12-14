@@ -352,6 +352,7 @@ describe("main owns admission", () => {
         hostId: HOST, name: expect.any(String), hostKeyFingerprint: expect.stringMatching(/^SHA256:/),
         sshKeyFingerprint: expect.stringMatching(/^SHA256:/), lastSeen: expect.any(Number), repositoryLabels: {},
         connected: false, state: null, grant: { repositories: { web: [...FULL] } },
+        pairing: expect.stringMatching(/^[0-9a-f]{32}$/),
       }],
     });
     const text = JSON.stringify(listed);

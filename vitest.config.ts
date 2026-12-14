@@ -35,6 +35,7 @@ export default defineConfig({
       // Simulator tabs: hub mirror, idle toasts, live-view geometry and input.
       "apps/desktop/src/renderer/features/simulators/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/update/__tests__/**/*.test.ts",
+      "apps/desktop/src/renderer/features/remote-hosts/__tests__/**/*.test.ts",
       // Feature-owned renderer helpers and interaction contracts.
       "apps/desktop/src/renderer/features/agent-extensions/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/design-workspace/__tests__/**/*.test.ts",

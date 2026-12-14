@@ -1,0 +1,318 @@
+// Gate 2.6b, main's side: a host's content reaches the window as one stream
+// per connection, numbered by what main delivered (the sync is 0, each event
+// the next number), with the host's own boot and sequence as ordering only.
+// The window can ask for a resync from a snapshot, and can follow up, retry
+// or dismiss an uncertain send by id; it never sees a send's parameters.
+
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  FULL, HOST, repoDestination, settle, startHarness, tempDir, uuid, workspaceDestination, type Harness,
+} from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
+import type { RemoteHostSession } from "../controller";
+import { pairWithHarness, socketCarrier, testController, type CarrierScript, type DropGate } from "./controller-fixtures";
+
+type Frame = Record<string, unknown>;
+const sessionOf = (service: RemoteHostsService) => (service as unknown as { sessions: Map<string, RemoteHostSession> }).sessions.get(HOST)!;
+type Delivered = Extract<RemoteHostsEvent, { kind: "event" | "sync" }>;
+
+const A: RemoteHostsIdentity = { account: "account-a", session: "session-1" };
+const OWNER: RemoteHostsCaller = { contents: 1, document: 0, appWindow: true };
+const SECOND: RemoteHostsCaller = { contents: 2, document: 0, appWindow: false };
+
+const harnesses: Harness[] = [];
+afterEach(async () => {
+  for (const h of harnesses.splice(0)) {
+    await h.transport.stop();
+    h.pairings?.close();
+    h.db.close();
+  }
+});
+
+async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await settle(5);
+  }
+}
+
+async function connected(options: { timeoutMs?: number; expiresIn?: number } = {}) {
+  const h = await startHarness(tempDir(), { device: {} });
+  harnesses.push(h);
+  const sent: Frame[] = [];
+  const hold = { type: null as string | null, ids: new Set<string>(), held: false };
+  const script: CarrierScript = {
+    outbound: frame => {
+      sent.push(frame);
+      if (hold.type !== null && frame.type === hold.type) hold.ids.add(String(frame.id));
+    },
+    inbound: frame => {
+      if (frame.type === "result" && hold.ids.has(String(frame.id))) {
+        hold.held = true;
+        return "hold";
+      }
+      return "pass";
+    },
+  };
+  const gate: DropGate = { dropNext: false };
+  const carrier = socketCarrier(() => h.socketPath, gate, script);
+  const c = await testController(carrier, { now: () => h.clock.now, account: A.account, ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
+  await pairWithHarness(h, c, { web: FULL }, options.expiresIn === undefined ? undefined : h.clock.now + options.expiresIn);
+  const emitted: RemoteHostsEvent[] = [];
+  const service = new RemoteHostsService({
+    controller: account => (account === A.account ? c.controller : null),
+    authorizer: { entitled: () => true },
+    identity: () => A,
+    emit: (_owner, event) => emitted.push(event),
+    now: () => h.clock.now,
+  });
+  expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+  expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+  const delivered = () => emitted.filter((event): event is Delivered => event.kind === "event" || event.kind === "sync");
+  return { h, c, service, emitted, delivered, sent, hold, gate, carrier };
+}
+
+async function startTurn(service: RemoteHostsService) {
+  const created = await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+  const workspaceId = (created.result as { workspaceId: string }).workspaceId;
+  const chatId = uuid(91);
+  expect((await service.operate(OWNER, HOST, "chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } })).ok).toBe(true);
+  const started = await service.operate(OWNER, HOST, "AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "fix it" });
+  return { workspaceId, chatId, turnId: (started.result as { turnId: string }).turnId };
+}
+
+describe("the window's stream of a host's content", () => {
+  it("numbers what main delivered on each connection, the sync first, with the host's order but none of its cursor ids", async () => {
+    const { h, c, service, delivered } = await connected();
+    const [sync] = delivered();
+    expect(sync).toMatchObject({ kind: "sync", hostId: HOST, seq: 0, mode: "resynced", stream: expect.any(String) });
+    const view = (sync as Extract<Delivered, { kind: "sync" }>).snapshot!;
+    expect(view).toEqual({
+      order: { bootId: expect.any(String), sequence: expect.any(Number) },
+      workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
+    });
+    const { turnId } = await startTurn(service);
+    h.port.text(turnId, "first");
+    h.port.text(turnId, "second");
+    await until(() => delivered().filter(event => event.kind === "event").length >= 2, "the events");
+    const events = delivered().filter((event): event is Extract<Delivered, { kind: "event" }> => event.kind === "event");
+    expect(events.map(event => event.seq)).toEqual(events.map((_, index) => index + 1));
+    expect(new Set(events.map(event => event.stream))).toEqual(new Set([sync!.stream]));
+    const sequences = events.map(event => event.order.sequence);
+    expect([...sequences].sort((a, b) => a - b)).toEqual(sequences);
+    // Ordering only: the cursor's controller, profile and grant ids never reach the window.
+    const principal = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
+    const wire = JSON.stringify(delivered());
+    expect(wire).not.toContain(principal.session.principal.controllerId);
+    expect(wire).not.toContain(principal.session.principal.profileId);
+  });
+
+  it("starts a new stream on each connection: a replay continues from the cursor with no snapshot, numbered from 0 again", async () => {
+    const { h, c, service, delivered } = await connected();
+    const { turnId } = await startTurn(service);
+    h.port.text(turnId, "first");
+    await until(() => delivered().some(event => event.kind === "event"), "an event");
+    const first = delivered()[0]!.stream;
+    const live = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
+    live.session.close();
+    await until(() => !c.controller.status(HOST).connected, "the connection to end");
+    const before = delivered().length;
+    h.port.text(turnId, "while away");
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    await until(() => JSON.stringify(delivered().slice(before)).includes('"while away"'), "the replayed event");
+    const next = delivered().slice(before);
+    expect(next[0]).toMatchObject({ kind: "sync", seq: 0, mode: "replayed", snapshot: null });
+    expect(next[0]!.stream).not.toBe(first);
+    expect(next.slice(1).map(event => [event.stream, event.seq])).toEqual(next.slice(1).map((_, index) => [next[0]!.stream, index + 1]));
+  });
+
+  it("resyncs from a fresh snapshot when the window asks, only for a host it connected, and only for the owner", async () => {
+    const { c, service, delivered } = await connected();
+    expect(await service.resync(SECOND, HOST)).toEqual({ ok: false, reason: "not-authorized" });
+    const before = delivered().length;
+    expect(await service.resync(OWNER, HOST)).toEqual({ ok: true });
+    const next = delivered().slice(before);
+    expect(next).toEqual([expect.objectContaining({ kind: "sync", seq: 0, mode: "resynced", snapshot: expect.objectContaining({ order: expect.any(Object) }) })]);
+    expect(next[0]!.stream).not.toBe(delivered()[0]!.stream);
+    expect(c.controller.status(HOST).connected).toBe(true);
+    // Never an admission of its own: a host not connected is refused.
+    const live = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
+    live.session.close();
+    await until(() => !c.controller.status(HOST).connected, "the connection to end");
+    await settle(10);
+    expect(await service.resync(OWNER, HOST)).toEqual({ ok: false, reason: "not-connected" });
+  });
+});
+
+describe("a resync only under the admission it began with", () => {
+  it("never reconnects after the gate went off and on again while the old connection ended", async () => {
+    const { service, carrier, delivered } = await connected();
+    const opened = carrier.opened;
+    const before = delivered().length;
+    const asked = service.resync(OWNER, HOST);
+    service.setEnabled(OWNER, false);
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+    expect(await asked).toEqual({ ok: false, reason: "feature-off" });
+    await settle(20);
+    expect(carrier.opened).toBe(opened);
+    expect(delivered().slice(before)).toEqual([]);
+    // A fresh explicit Connect still works.
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+  });
+
+  it("never reconnects to a pairing that replaced the one it began with", async () => {
+    const { c, service, carrier } = await connected();
+    const opened = carrier.opened;
+    const record = c.store.get(HOST)!;
+    const asked = service.resync(OWNER, HOST);
+    c.store.forget(HOST);
+    c.store.add({ ...record, ssh: { ...record.ssh, hostKeyAlias: `zeros-${uuid(77)}` } });
+    expect(await asked).toEqual({ ok: false, reason: "not-paired" });
+    await settle(20);
+    expect(carrier.opened).toBe(opened);
+  });
+
+  it("never reconnects under a grant that lapsed while the old connection ended: an explicit Connect decides", async () => {
+    const { h, service, carrier } = await connected({ expiresIn: 60_000 });
+    const opened = carrier.opened;
+    const asked = service.resync(OWNER, HOST);
+    h.clock.now += 120_000;
+    expect(await asked).toEqual({ ok: false, reason: "expired" });
+    await settle(20);
+    expect(carrier.opened).toBe(opened);
+  });
+
+  it("refuses for an account main no longer holds", async () => {
+    let identity: RemoteHostsIdentity = A;
+    const { c, service } = await connected();
+    // Rebuilt with a switchable identity on the same controller.
+    const switching = new RemoteHostsService({
+      controller: account => (account === A.account ? c.controller : null),
+      authorizer: { entitled: () => true },
+      identity: () => identity,
+      emit: () => undefined,
+    });
+    switching.setEnabled(OWNER, true);
+    service.setEnabled(OWNER, false);
+    expect(await switching.connect(OWNER, HOST)).toEqual({ ok: true });
+    const asked = switching.resync(OWNER, HOST);
+    identity = { account: "account-b", session: "session-9" };
+    expect(await asked).toEqual({ ok: false, reason: "not-authorized" });
+  });
+
+  it("waits for the Connect its sync came from, so a window with no baseline is not left empty", async () => {
+    const h = await startHarness(tempDir(), { device: {} });
+    harnesses.push(h);
+    const carrier = socketCarrier(() => h.socketPath);
+    const c = await testController(carrier, { now: () => h.clock.now, account: A.account });
+    await pairWithHarness(h, c, { web: FULL });
+    const emitted: RemoteHostsEvent[] = [];
+    let asked: Promise<unknown> | null = null;
+    const service: RemoteHostsService = new RemoteHostsService({
+      controller: account => (account === A.account ? c.controller : null),
+      authorizer: { entitled: () => true },
+      identity: () => A,
+      // The window asks the moment the sync arrives, before main has published the connection.
+      emit: (_owner, event) => {
+        emitted.push(event);
+        if (event.kind === "sync" && asked === null) asked = service.resync(OWNER, HOST);
+      },
+      now: () => h.clock.now,
+    });
+    service.setEnabled(OWNER, true);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(await asked).toEqual({ ok: true });
+    const syncs = emitted.filter(event => event.kind === "sync");
+    expect(syncs).toHaveLength(2);
+    expect(syncs[1]).toMatchObject({ mode: "resynced", snapshot: expect.any(Object) });
+    expect(c.controller.status(HOST).connected).toBe(true);
+  });
+});
+
+describe("following up an uncertain send from the window", () => {
+  it("lists what and where, never the parameters, and dismisses only this host's send", async () => {
+    const { c, service, hold, carrier } = await connected();
+    hold.type = "operate";
+    const created = service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), { prompt: "secret prompt" });
+    await until(() => hold.held, "the result to be held");
+    const live = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
+    live.session.close();
+    const outcome = await created;
+    hold.type = null;
+    hold.ids.clear();
+    carrier.release();
+    expect(outcome).toMatchObject({ ok: false, reason: "uncertain" });
+    const listed = service.uncertain(OWNER, HOST);
+    expect(listed).toEqual({
+      ok: true,
+      result: {
+        sends: [{ operationId: outcome.operationId, operation: "workspace.create", status: "sent", sentAt: expect.any(Number), destination: repoDestination("web") }],
+        unreadable: 0,
+        pairing: expect.stringMatching(/^[0-9a-f]{32}$/),
+      },
+    });
+    expect(JSON.stringify(listed)).not.toContain("secret prompt");
+    expect(service.uncertain(SECOND, HOST)).toEqual({ ok: false, reason: "not-authorized" });
+    expect(service.dismiss(OWNER, uuid(404), outcome.operationId!)).toEqual({ ok: false, reason: "unknown-operation" });
+    expect(service.dismiss(OWNER, HOST, uuid(405))).toEqual({ ok: false, reason: "unknown-operation" });
+    expect(service.dismiss(OWNER, HOST, outcome.operationId!)).toEqual({ ok: true });
+    expect(service.uncertain(OWNER, HOST)).toMatchObject({ ok: true, result: { sends: [] } });
+  });
+
+  it("checks the status of a send that ran, which settles it; a retry of anything but an unconfirmed send is refused", async () => {
+    const { c, service, hold, carrier } = await connected();
+    hold.type = "operate";
+    const created = service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+    await until(() => hold.held, "the result to be held");
+    const live = (await c.controller.connect(HOST)) as { ok: true; session: RemoteHostSession };
+    live.session.close();
+    const { operationId } = await created;
+    hold.type = null;
+    hold.ids.clear();
+    carrier.release();
+    expect(await service.checkStatus(OWNER, HOST, operationId!)).toEqual({ ok: false, reason: "not-connected" });
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(await service.retry(OWNER, HOST, operationId!)).toMatchObject({ ok: false, reason: "not-unconfirmed" });
+    expect(await service.checkStatus(OWNER, HOST, operationId!)).toMatchObject({ ok: true, result: { state: "succeeded" } });
+    expect(service.uncertain(OWNER, HOST)).toMatchObject({ ok: true, result: { sends: [] } });
+    expect(await service.checkStatus(OWNER, HOST, operationId!)).toEqual({ ok: false, reason: "unknown-operation" });
+  });
+
+  it("keeps a status lookup's operation id and receipt state, and only that, when the connection ended while it was out", async () => {
+    for (const result of [
+      { state: "succeeded", result: { workspaceId: uuid(30) } },
+      { state: "failed", error: { code: "x", message: "host text" } },
+      { state: "accepted" },
+      { state: "unknown" },
+    ]) {
+      const { service, gate } = await connected({ timeoutMs: 400 });
+      gate.dropNext = true;
+      const lost = await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+      expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
+      const session = sessionOf(service);
+      let release!: () => void;
+      session.statusOf = () => new Promise(resolve => (release = () => resolve({ ok: true, result })));
+      const checking = service.checkStatus(OWNER, HOST, lost.operationId!);
+      await until(() => release !== undefined, "the lookup");
+      session.close();
+      await session.ended;
+      release();
+      expect(await checking, result.state).toEqual({ ok: true, operationId: lost.operationId, result: { state: result.state } });
+    }
+  });
+
+  it("retries an unconfirmed send under its original id and request, once the host reports it unconfirmed", async () => {
+    const { service, gate, sent } = await connected({ timeoutMs: 400 });
+    gate.dropNext = true;
+    const lost = await service.operate(OWNER, HOST, "workspace.create", repoDestination("web"), {});
+    expect(lost).toMatchObject({ ok: false, reason: "uncertain" });
+    expect(await service.checkStatus(OWNER, HOST, lost.operationId!)).toMatchObject({ ok: true, result: { state: "unconfirmed" } });
+    expect(service.uncertain(OWNER, HOST)).toMatchObject({ ok: true, result: { sends: [{ operationId: lost.operationId, status: "unconfirmed" }] } });
+    const retried = await service.retry(OWNER, HOST, lost.operationId!);
+    expect(retried).toMatchObject({ ok: true, operationId: lost.operationId, result: { workspaceId: expect.any(String) } });
+    const operations = sent.filter(frame => frame.type === "operate").map(frame => (frame.request as Frame).operationId);
+    expect(operations).toEqual([lost.operationId, lost.operationId]);
+    expect(service.uncertain(OWNER, HOST)).toMatchObject({ ok: true, result: { sends: [] } });
+  });
+});

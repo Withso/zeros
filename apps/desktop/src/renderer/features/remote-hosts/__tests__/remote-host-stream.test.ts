@@ -1,0 +1,95 @@
+// Gate 2.6b: a host's content in the window is built only from main's stream:
+// snapshot first, events in delivery order. Only a gap in main's delivery
+// number, an unknown stream or a replay with no baseline asks for a resync; a
+// jump in the host's own sequence never does.
+import { describe, expect, it } from "vitest";
+import { applyRemoteStream, type RemoteHostContent } from "../remote-host-stream";
+
+const id = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
+const HOST = id(1), BOOT = id(2), S1 = id(10), S2 = id(11), W = id(20), CHAT = id(21), TURN = id(22), REQ = id(23);
+const base = { workspaceId: W, chatId: CHAT, turnId: TURN };
+const permission = { ...base, kind: "permission", requestId: REQ, resolverEpoch: 1, expiresAt: 5_000, title: "Run tests" } as const;
+const snapshot = {
+  order: { bootId: BOOT, sequence: 7 },
+  workspaces: [{ workspaceId: W, branch: "main", title: null, status: "idle", repository: { repositoryId: "web", name: "web" }, chats: [] }],
+  requests: [permission],
+  transcripts: [{ workspaceId: W, chatId: CHAT, entries: [], hasOlder: true }],
+  transcriptsTruncated: true,
+  workspacesTruncated: false,
+};
+const resync = (stream = S1) => ({ kind: "sync", hostId: HOST, stream, seq: 0, mode: "resynced", snapshot, requests: [permission] });
+const replay = (stream: string, requests: unknown[] = []) => ({ kind: "sync", hostId: HOST, stream, seq: 0, mode: "replayed", snapshot: null, requests });
+const event = (stream: string, seq: number, sequence: number, body: Record<string, unknown>) =>
+  ({ kind: "event", hostId: HOST, stream, seq, order: { bootId: BOOT, sequence }, event: { ...base, ...body } });
+
+function run(messages: unknown[], start: RemoteHostContent | null = null) {
+  let content = start;
+  const outcomes: string[] = [];
+  for (const message of messages) {
+    const next = applyRemoteStream(content, message);
+    content = next.content;
+    outcomes.push(next.outcome.kind === "resync" ? `resync:${next.outcome.reason}` : next.outcome.kind);
+  }
+  return { content, outcomes };
+}
+
+describe("a host's stream in the window", () => {
+  it("starts from the snapshot, with its truncation flags, and applies events in delivery order", () => {
+    const { content, outcomes } = run([
+      resync(),
+      event(S1, 1, 8, { kind: "text", text: "Hel" }),
+      event(S1, 2, 9, { kind: "text", text: "lo" }),
+      event(S1, 3, 10, { kind: "done", stopReason: "end_turn" }),
+    ]);
+    expect(outcomes).toEqual(["applied", "applied", "applied", "applied"]);
+    expect(content).toMatchObject({
+      stream: S1, nextSeq: 4, order: { bootId: BOOT, sequence: 10 }, workspacesTruncated: false, transcriptsTruncated: true,
+      workspaces: { [W]: { branch: "main" } }, transcripts: { [CHAT]: { workspaceId: W, hasOlder: true } },
+      live: { [TURN]: { text: "Hello", done: "end_turn" } },
+    });
+    // A finished turn waits for nothing more.
+    expect(content!.prompts).toEqual({});
+  });
+
+  it("does not treat a jump in the host's sequence as lost: the host replays only what this Mac may still see", () => {
+    const { outcomes } = run([resync(), event(S1, 1, 8, { kind: "text", text: "a" }), event(S1, 2, 40, { kind: "text", text: "b" })]);
+    expect(outcomes).toEqual(["applied", "applied", "applied"]);
+  });
+
+  it("asks for a resync on a gap in main's delivery number, and leaves the content as it was", () => {
+    const first = run([resync(), event(S1, 1, 8, { kind: "text", text: "a" })]).content;
+    const { content, outcomes } = run([event(S1, 3, 9, { kind: "text", text: "c" })], first);
+    expect(outcomes).toEqual(["resync:gap"]);
+    expect(content).toBe(first);
+    // A number already applied changes nothing.
+    expect(run([event(S1, 1, 8, { kind: "text", text: "a" })], first)).toEqual({ content: first, outcomes: ["duplicate"] });
+  });
+
+  it("continues a replay from the content it already has, and refreshes the waiting prompts from it", () => {
+    const first = run([resync(), event(S1, 1, 8, { kind: "text", text: "a" })]).content;
+    const { content, outcomes } = run([replay(S2), event(S2, 1, 12, { kind: "text", text: "b" })], first);
+    expect(outcomes).toEqual(["applied", "applied"]);
+    expect(content).toMatchObject({ stream: S2, nextSeq: 2, live: { [TURN]: { text: "ab" } } });
+    // The prompt the replay's pending list no longer has was answered while away.
+    expect(content!.prompts).toEqual({});
+  });
+
+  it("asks for a resync when a replay has nothing to continue, or an event names a stream never synced", () => {
+    expect(run([replay(S2, [permission])]).outcomes).toEqual(["resync:no-baseline"]);
+    const first = run([resync()]).content;
+    expect(run([event(S2, 1, 8, { kind: "text", text: "x" })], first).outcomes).toEqual(["resync:unknown-stream"]);
+    expect(run([event(S1, 1, 8, { kind: "text", text: "x" })]).outcomes).toEqual(["resync:unknown-stream"]);
+  });
+
+  it("refuses anything malformed by asking for a resync, never by applying part of it", () => {
+    const first = run([resync()]).content;
+    const malformed = [
+      { ...resync(), snapshot: null },
+      { ...replay(S2), snapshot },
+      { ...resync(), extra: true },
+      { ...event(S1, 1, 8, { kind: "text", text: "x" }), order: { bootId: BOOT, sequence: 8, controllerId: id(9) } },
+      event(S1, 1, 8, { kind: "shell", text: "x" }),
+    ];
+    for (const message of malformed) expect(run([message], first)).toEqual({ content: first, outcomes: ["resync:invalid"] });
+  });
+});

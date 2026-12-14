@@ -1,9 +1,10 @@
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { remoteHostStateBlocksExecution, type RemoteHostConnectionState } from "./connection-state";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { deviceKeyFingerprint } from "../../src/engine/host/device-key-fingerprint";
 import type {
   PairCodeView, PairOutcome, RemoteCallResult, RemoteHostController, RemoteHostEventView, RemoteHostPrompt, RemoteHostSession,
+  RemoteHostSnapshot, UncertainStatus,
 } from "./controller";
 import type { SshHostPin } from "./ssh-carrier";
 import { sshKeyFingerprint, type SshHostScanner, type SshIdentityResult, type SshScanResult } from "./ssh-enrollment";
@@ -44,6 +45,8 @@ export interface RemoteHostView {
   state: RemoteHostConnectionState | null;
   /** The grant the host last confirmed: repositories and their capabilities, and its expiry. */
   grant: { repositories: Record<string, string[]>; expiresAt?: number };
+  /** This pairing of the host, opaque: replies about a pairing that was forgotten are told apart by it. */
+  pairing: string;
 }
 
 /** What the owner is asked to compare: the code typed on the host and both Zeros device keys, as the host's review shows them. */
@@ -74,11 +77,57 @@ export interface RemotePairRequest {
   controllerName: string;
 }
 
+/** Where a host event or snapshot stands in the host's own line: its boot and sequence. Never the cursor's controller ids. */
+export interface RemoteHostOrder {
+  bootId: string;
+  sequence: number;
+}
+
+/**
+ * The host's state at a resync, as the window receives it: bounded by the
+ * host (each list may say it was cut short), ordered by the boot and
+ * sequence it was taken at.
+ */
+export interface RemoteHostSnapshotView {
+  order: RemoteHostOrder;
+  workspaces: RemoteHostSnapshot["workspaces"];
+  requests: RemoteHostSnapshot["requests"];
+  transcripts: RemoteHostSnapshot["transcripts"];
+  transcriptsTruncated: boolean;
+  workspacesTruncated: boolean;
+}
+
+/**
+ * A host's content reaches the window as one stream per connection: `stream`
+ * names the connection main handed out, and `seq` counts what main delivered
+ * on it, the sync first (0), then each event (1, 2, ...). Only a gap in `seq`
+ * or a new stream with no baseline means the window missed something; a jump
+ * in the host's own sequence does not, because the host replays only what
+ * this controller may still see.
+ */
 export type RemoteHostsEvent =
   | { kind: "hosts"; enabled: boolean; hosts: RemoteHostView[] }
   | { kind: "pairing"; pairingId: string; progress: RemotePairingProgress }
-  | { kind: "event"; hostId: string; event: RemoteHostEventView }
-  | { kind: "sync"; hostId: string; mode: "replayed" | "resynced"; requests: readonly RemoteHostPrompt[] };
+  | { kind: "event"; hostId: string; stream: string; seq: number; order: RemoteHostOrder; event: RemoteHostEventView }
+  | {
+    kind: "sync"; hostId: string; stream: string; seq: 0; mode: "replayed" | "resynced";
+    /** Present only for a resync: a replay continues what the window was last given on an earlier stream. */
+    snapshot: RemoteHostSnapshotView | null;
+    requests: readonly RemoteHostPrompt[];
+  };
+
+/**
+ * A send whose result never arrived, as the window may know it: what it was
+ * and where, never its parameters. `destination` is null for a notice
+ * restored after a restart, which kept neither.
+ */
+export interface RemoteUncertainSendView {
+  operationId: string;
+  operation: string;
+  status: UncertainStatus;
+  sentAt: number;
+  destination: RemoteDestination | null;
+}
 
 /** A command's sender, as main identifies it; nothing here comes from the renderer's own claims. */
 export interface RemoteHostsCaller {
@@ -183,13 +232,43 @@ const codeOf = (view: PairCodeView): RemotePairingCode => ({
 
 const refuse = (reason: string): RemoteCallResult => ({ ok: false, reason });
 
-/** Whether an operation or answer happened, and its id to follow an uncertain one up; nothing the host returned with it. */
+function snapshotView(snapshot: RemoteHostSnapshot): RemoteHostSnapshotView {
+  return {
+    order: { bootId: snapshot.cursor.bootId, sequence: snapshot.cursor.sequence },
+    workspaces: snapshot.workspaces,
+    requests: snapshot.requests,
+    transcripts: snapshot.transcripts,
+    transcriptsTruncated: snapshot.transcriptsTruncated,
+    workspacesTruncated: snapshot.workspacesTruncated === true,
+  };
+}
+
+/** A status lookup's receipt states: whether the host claimed, finished or failed the send, never what it returned. */
+const RECEIPT_STATES = new Set(["unconfirmed", "accepted", "unknown", "outcome-unknown", "succeeded", "failed"]);
+
+function receiptState(result: unknown): string | undefined {
+  const state = typeof result === "object" && result !== null ? (result as { state?: unknown }).state : undefined;
+  return typeof state === "string" && RECEIPT_STATES.has(state) ? state : undefined;
+}
+
+/**
+ * Whether it happened, its id and (for a status lookup) its receipt state, so
+ * a send whose notice was settled can still be told apart as succeeded or
+ * failed; nothing the host returned with it.
+ */
 function minimalOutcome(result: RemoteCallResult & { operationId?: string }): RemoteCallResult & { operationId?: string } {
+  const state = receiptState(result.result);
   return {
     ok: result.ok,
     ...(result.reason === undefined ? {} : { reason: result.reason }),
     ...(result.operationId === undefined ? {} : { operationId: result.operationId }),
+    ...(state === undefined ? {} : { result: { state } }),
   };
+}
+
+/** An opaque name for one pairing of a host: a Forget and a new pairing of the same host give another one. */
+function pairingRevision(host: { hostId: string; controllerId: string; ssh: { hostKeyAlias: string } }): string {
+  return createHash("sha256").update(`zeros-remote-pairing:${host.hostId}:${host.ssh.hostKeyAlias}:${host.controllerId}`).digest("hex").slice(0, 32);
 }
 
 export class RemoteHostsService {
@@ -431,7 +510,7 @@ export class RemoteHostsService {
    * Emits to the owner only while the generation the work started under is
    * current and the owner's account session is still the one main holds. An
    * account change main has not announced yet drops the event and ends the
-   * admission itself.
+   * admission itself. True when it was emitted.
    */
   private emitFrom(generation: number, event: RemoteHostsEvent): boolean {
     if (this.generation !== generation || !this.owner || this.suspension) return false;
@@ -478,6 +557,7 @@ export class RemoteHostsService {
           repositories: Object.fromEntries(Object.entries(host.grant.repositories).map(([id, caps]) => [id, [...caps]])),
           ...(host.grant.expiresAt === undefined ? {} : { expiresAt: host.grant.expiresAt }),
         },
+        pairing: pairingRevision(host),
       };
     });
   }
@@ -537,19 +617,28 @@ export class RemoteHostsService {
     const done = new Promise<void>(resolve => (finish = resolve));
     const entry = { generation, suspensions, done };
     this.connecting.set(hostId, entry);
+    // This connection's stream: its sync is delivery 0 and each event delivered after it the next number.
+    const stream = randomUUID();
+    let delivered = 0;
     let outcome: Awaited<ReturnType<RemoteHostController["connect"]>>;
     try {
       outcome = await controller.connect(hostId, {
-        onEvent: event => {
+        onEvent: (event, cursor) => {
           // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
-          this.emitFrom(generation, { kind: "event", hostId, event });
+          const seq = delivered + 1;
+          const order = { bootId: cursor.bootId, sequence: cursor.sequence };
+          // Numbered only once emitted: nothing dropped here leaves a gap the window would read as lost.
+          if (this.emitFrom(generation, { kind: "event", hostId, stream, seq, order, event })) delivered = seq;
         },
         onSync: sync => {
           // Refused the same way: the controller installs nothing and keeps its cursor, so the next Connect syncs again.
           // A revalidation that started and already ended while the snapshot was held still invalidates it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
-          this.emitFrom(generation, { kind: "sync", hostId, mode: sync.mode, requests: sync.requests });
+          delivered = 0;
+          this.emitFrom(generation, {
+            kind: "sync", hostId, stream, seq: 0, mode: sync.mode, snapshot: sync.snapshot ? snapshotView(sync.snapshot) : null, requests: sync.requests,
+          });
         },
         // Checked by the controller at the moment of sending, after any wait the send made (such as sealing its notice),
         // and before each step of the admission itself: the challenge's answer and the catch-up requests.
@@ -650,6 +739,100 @@ export class RemoteHostsService {
 
   async pending(caller: RemoteHostsCaller, hostId: string): Promise<RemoteCallResult> {
     return this.on(caller, hostId, undefined, "read", session => session.pending());
+  }
+
+  /**
+   * The window missed part of a host's stream (a gap in what main delivered,
+   * or a replay it has no baseline for): the host's connection is made again
+   * from a fresh snapshot. Only for a host the owner explicitly connected and
+   * that is still connected: it never starts admission by itself.
+   */
+  async resync(caller: RemoteHostsCaller, hostId: string): Promise<RemoteCallResult> {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const controller = this.current();
+    if (!controller) return refuse("not-available");
+    const generation = this.generation;
+    const suspensions = this.suspensions;
+    const owner = this.owner;
+    // A sync is emitted while its Connect is still running, before main publishes that connection: a window with no
+    // baseline asks right away. The request waits for that Connect, so it resyncs the connection the sync came from.
+    const inFlight = this.connecting.get(hostId);
+    if (inFlight && inFlight.generation === generation) {
+      await inFlight.done;
+      if (this.generation !== generation || this.owner !== owner) return refuse("feature-off");
+      const changed = this.refusal(caller);
+      if (changed) return changed;
+      if (this.suspensions !== suspensions) return refuse("revalidating");
+    }
+    const session = this.sessions.get(hostId);
+    if (!session || session.closed) return refuse("not-connected");
+    const pairing = controller.paired().find(entry => entry.hostId === hostId)?.ssh.hostKeyAlias;
+    this.sessions.delete(hostId);
+    controller.requireSnapshot(hostId);
+    await session.ended;
+    // The connection is made again only under the admission this request began with: a gate turned off and on,
+    // another account, a revalidation or a replacement pairing meanwhile needs a new explicit Connect.
+    if (this.generation !== generation || this.owner !== owner || this.current() !== controller) return refuse("feature-off");
+    const changed = this.refusal(caller);
+    if (changed) return changed;
+    if (this.suspensions !== suspensions) return refuse("revalidating");
+    const now = controller.paired().find(entry => entry.hostId === hostId);
+    if (pairing === undefined || now?.ssh.hostKeyAlias !== pairing) return refuse("not-paired");
+    // A grant that lapsed while the old connection ended needs the owner's explicit Connect, which can find a renewed one.
+    if (now.grant.expiresAt !== undefined && now.grant.expiresAt <= this.now()) return refuse("expired");
+    return this.connect(caller, hostId);
+  }
+
+  // ── Sends that may have run ────────────────────────────
+
+  /** The host's uncertain sends for its current pairing: what and where, never their parameters. */
+  uncertain(caller: RemoteHostsCaller, hostId: string): RemoteCallResult {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const controller = this.current();
+    if (!controller) return refuse("not-available");
+    const host = controller.paired().find(entry => entry.hostId === hostId);
+    if (!host) return refuse("not-paired");
+    const sends: RemoteUncertainSendView[] = controller.uncertainSendViews(hostId);
+    // Named with the pairing it was read under: a window that has since seen a Forget and a new pairing drops it.
+    return { ok: true, result: { sends, unreadable: controller.unreadableNotices().length, pairing: pairingRevision(host) } };
+  }
+
+  private uncertainOf(hostId: string, operationId: string) {
+    return this.current()?.uncertainSendViews(hostId).find(send => send.operationId === operationId);
+  }
+
+  /**
+   * Asks the host what it recorded for an uncertain send of this session's
+   * pairing. Read-only on the host; a send restored after a restart kept no
+   * parameters, so it can't be asked about. The answer is an outcome: once
+   * access changed or lapsed, only whether it settled is handed back.
+   */
+  async checkStatus(caller: RemoteHostsCaller, hostId: string, operationId: string): Promise<RemoteCallResult> {
+    if (!this.refusal(caller) && !this.uncertainOf(hostId, operationId)) return refuse("unknown-operation");
+    return this.on(caller, hostId, undefined, "change", async session => ({ ...(await session.statusOf(operationId)), operationId }));
+  }
+
+  /** Sends an `unconfirmed` send again, under its original id and exactly its original request; nothing else is ever resent. */
+  async retry(caller: RemoteHostsCaller, hostId: string, operationId: string): Promise<RemoteCallResult & { operationId?: string }> {
+    if (!this.refusal(caller) && !this.uncertainOf(hostId, operationId)) return refuse("unknown-operation");
+    return this.on(caller, hostId, undefined, "change", session => session.retry(operationId));
+  }
+
+  /** The owner has seen an uncertain send of this host and dismisses it; nothing is sent. */
+  dismiss(caller: RemoteHostsCaller, hostId: string, operationId: string): RemoteCallResult {
+    const refused = this.refusal(caller);
+    if (refused) return refused;
+    const controller = this.current();
+    if (!controller) return refuse("not-available");
+    if (!this.uncertainOf(hostId, operationId)) return refuse("unknown-operation");
+    try {
+      return controller.dismissUncertain(operationId) ? { ok: true } : refuse("unknown-operation");
+    } catch {
+      // The notice could not be removed: the send stays listed, so dismissing it can be tried again.
+      return refuse("notice-unavailable");
+    }
   }
 
   // ── Add a Mac ──────────────────────────────────────────

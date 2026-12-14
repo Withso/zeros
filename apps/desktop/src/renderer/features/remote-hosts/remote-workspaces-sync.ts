@@ -28,6 +28,11 @@ export const nativeRemoteHostCommands: RemoteHostCommands = {
     nativeInvoke<CallResult>("remote_hosts_operate", { hostId, operation, destination, params }),
   answer: (hostId, answer, response) => nativeInvoke<CallResult>("remote_hosts_answer", { hostId, answer, response }),
   pending: hostId => nativeInvoke<CallResult>("remote_hosts_pending", { hostId }),
+  resync: hostId => nativeInvoke<CallResult>("remote_hosts_resync", { hostId }),
+  uncertain: hostId => nativeInvoke<CallResult>("remote_hosts_uncertain", { hostId }),
+  checkStatus: (hostId, operationId) => nativeInvoke<CallResult>("remote_hosts_uncertain_status", { hostId, operationId }),
+  retry: (hostId, operationId) => nativeInvoke<CallResult>("remote_hosts_uncertain_retry", { hostId, operationId }),
+  dismiss: (hostId, operationId) => nativeInvoke<CallResult>("remote_hosts_uncertain_dismiss", { hostId, operationId }),
 };
 
 /** Add a Mac, each command by its literal name. */
