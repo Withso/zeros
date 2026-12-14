@@ -169,6 +169,8 @@ describe("stopping the driver process (SIGTERM, stdin still open)", () => {
     await driver.until(() => relay.waiting(), "the slow ssh run");
     await stopsPromptly(driver);
     expect(driver.lines.some(line => line.type === "connected")).toBe(false);
+    // The SSH run had started: the driver waited for it to end, so its run folder is gone before the process exited.
+    expect(fs.readdirSync(controllerProfile(profile).sshRuns)).toEqual([]);
   }, 120_000);
 
   it("while a reconnect is on its way", async () => {

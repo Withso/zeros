@@ -5,14 +5,17 @@
 // (a CI file-key profile only to loopback), and its sealing key is never
 // replaced, never passed in an argument, and never used on the wrong platform.
 
-import { copyFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, chmodSync, existsSync, realpathSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { tempDir as madeTempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { DRIVER_EXIT, parseDriverArgs, runRemoteDriver, type DriverDeps } from "../driver/driver";
 import { DRIVER_MARKER, DRIVER_PROVISIONING, lockDriverProfile, ownDriverProfile, readDriverProfile, type DriverProfileChecks } from "../driver/profile";
 import { aesSealing, createKeychainKey, DRIVER_KEYCHAIN_SERVICE, keychainKeyDigest, keychainSealing, newKeychainKey, type KeychainOwnership, type SecurityRunner } from "../driver/sealing";
 import { testHostKey } from "./ssh-keys";
+
+/** The real path: on macOS the temp folder is reached through /var, a link a driver profile path may not cross. */
+const tempDir = (prefix: string) => realpathSync(madeTempDir(prefix));
 
 const releases: Array<() => void> = [];
 afterEach(() => {

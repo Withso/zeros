@@ -249,11 +249,15 @@ interface Opened {
   root: string;
   marker: DriverMarker;
   controller: RemoteHostController;
+  /** Closes every SSH run still open, admitted or not, and waits for each to end (its run folder removed). */
+  drain(): Promise<void>;
   release(): void;
 }
 
 async function open(flags: Record<string, string>, deps: DriverDeps, env: Record<string, string | undefined>): Promise<Opened> {
   const { root, marker, sealing, release } = await own(flags, deps);
+  // Every run this process opened, until it ends: one stopped mid-admission has no session that would wait for it.
+  const runs = new Set<CarrierConnection>();
   try {
     const profile = controllerProfile(root);
     const controller = new RemoteHostController({
@@ -269,12 +273,21 @@ async function open(flags: Record<string, string>, deps: DriverDeps, env: Record
           ...(deps.ssh?.agentSocket === undefined ? {} : { agentSocket: deps.ssh.agentSocket }),
           sessionDirectory: profile.sshRuns,
         });
-        return opened.ok && deps.connection ? { ok: true, connection: deps.connection(opened.connection) } : opened;
+        if (!opened.ok) return opened;
+        const run = opened.connection;
+        runs.add(run);
+        void run.ended.finally(() => runs.delete(run));
+        return deps.connection ? { ok: true, connection: deps.connection(run) } : opened;
       },
       ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
     });
     await controller.restoreUncertain();
-    return { root, marker, controller, release };
+    const drain = async () => {
+      const open = [...runs];
+      for (const run of open) run.close();
+      await Promise.allSettled(open.map(run => run.ended));
+    };
+    return { root, marker, controller, drain, release };
   } catch (error) {
     release();
     throw error;
@@ -420,6 +433,8 @@ async function run(command: DriverCommand, deps: DriverDeps, env: Record<string,
     }
   } finally {
     controller.shutdown();
+    // The profile stays owned until its SSH runs are gone.
+    await opened.drain();
     opened.release();
   }
 }
