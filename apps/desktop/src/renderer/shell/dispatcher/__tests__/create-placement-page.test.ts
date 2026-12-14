@@ -23,6 +23,15 @@ const s = vi.hoisted(() => ({
   localSource: null as null | { openRequestId?: number | null },
   cloudSource: null as null | { openRequestId?: number | null },
   goBack: vi.fn(() => true),
+  createCloud: vi.fn(),
+  watchOutcome: vi.fn(),
+}));
+vi.mock("../../../state/cloud-workspace-create", () => ({
+  createCloudWorkspaceWithPending: (...args: unknown[]) => s.createCloud(...args),
+}));
+vi.mock("../cloud-create-outcome", async (original) => ({
+  ...(await original<typeof import("../cloud-create-outcome")>()),
+  watchCloudCreateOutcome: (...args: unknown[]) => s.watchOutcome(...args),
 }));
 vi.mock("../../../shared/ui/primitives/elements", async (original) => {
   const actual = await original<typeof import("../../../shared/ui/primitives/elements")>();
@@ -106,7 +115,7 @@ vi.mock("../cloud-create", () => ({
       reason: computerMode ? s.cloudReason : null,
       checking: false,
       organization: s.organization,
-      repository: null,
+      repository: computerMode && !s.organization.isPersonal ? { owner: "withso", repo: "zeros" } : null,
       baseBranch: null,
       computerMode,
       computerOwner: s.organization.isPersonal ? null : JSON.stringify(["member", s.organization.id]),
@@ -140,6 +149,8 @@ import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { createComposerDrafts, createComposerDraftKey, createComposerDraftOwner } from "../../../state/create-composer-drafts";
 import { CONTROL_PLANE_URL } from "../../../features/team/control-plane";
 import { peekCreateLinkRequest, requestCreateLink, resetCreateLinkRequestForTests } from "../create-link-request";
+import { useWorkspaceStore } from "../../../state/store";
+import type { DispatcherCreatePayload } from "../dispatcher-composer";
 import { peekCreateFromSourceRequest, requestCreateFromSource, resetCreateFromSourceRequestForTests } from "../create-source-request";
 
 let container: HTMLDivElement;
@@ -185,6 +196,8 @@ beforeEach(() => {
   s.cloudReason = null;
   s.dispatch.mockClear();
   s.goBack.mockClear();
+  s.createCloud.mockReset();
+  s.watchOutcome.mockReset();
   s.composerKeys = [];
   s.composerProps = null;
   s.selectedCloud = null;
@@ -442,5 +455,67 @@ describe("Escape on the Create page", () => {
     });
     escape();
     expect(s.goBack).not.toHaveBeenCalled();
+  });
+});
+
+describe("Create in the cloud hands the prompt to the new workspace's chat", () => {
+  const WORKSPACE = "33333333-3333-4333-8333-333333333333";
+  const folder = `cloud://${ORG}/${WORKSPACE}`;
+  const submit = () => {
+    s.settings.set("create:placement:v1", "cloud");
+    render();
+    const saved = createComposerDrafts.set(cloudDraft(), { text: "Reply with exactly: pong", json: null, attachments: [] })!;
+    const payload: DispatcherCreatePayload = {
+      serialized: { isEmpty: false, segments: [{ type: "text", text: "Reply with exactly: pong" }], displayText: "Reply with exactly: pong", attachments: [], json: null },
+      selection: { agentId: "claude", agentName: "Claude Code", model: null },
+      effort: "high", fast: false, permissionMode: "auto", lastModeId: null, additionalDirectories: [],
+      draft: { key: cloudDraft(), revision: saved.revision },
+    } as unknown as DispatcherCreatePayload;
+    let resolve!: (document: unknown) => void;
+    s.createCloud.mockReturnValue(new Promise(done => { resolve = done; }));
+    let created!: Promise<void>;
+    act(() => { created = (s.composerProps as unknown as { onCreate: (payload: DispatcherCreatePayload) => Promise<void> }).onCreate(payload); });
+    expect(s.createCloud).toHaveBeenCalledTimes(1);
+    return async () => {
+      await act(async () => {
+        resolve({ id: WORKSPACE, organizationId: ORG });
+        await created;
+      });
+    };
+  };
+  const actions = () => s.dispatch.mock.calls.map(([action]) => action as { type: string; chat?: { folder: string }; openWorkspace?: unknown; chats?: { folder: string }[] });
+
+  it("opens the chat when the first workspace replaces the empty-home Create before the create confirms", async () => {
+    const confirm = submit();
+    // The shell shows Create in place of an empty Dashboard; the new workspace's
+    // project ends that, so Create unmounts although the person navigated nowhere.
+    act(() => root?.render(null));
+    await confirm();
+    const added = actions().find(action => action.type === "ADD_CHAT");
+    expect(added?.chat?.folder).toBe(folder);
+    expect(added?.openWorkspace).toBeTruthy();
+    expect(actions().map(action => action.type)).toContain("REQUEST_AUTO_SEND");
+    expect(createComposerDrafts.get(cloudDraft())).toBeUndefined();
+  });
+
+  it("keeps the prompt in a chat of the workspace without opening it once the person has moved on", async () => {
+    const confirm = submit();
+    act(() => root?.render(null));
+    act(() => useWorkspaceStore.setState(state => ({ navigationVersion: (state.navigationVersion ?? 0) + 1 })));
+    await confirm();
+    expect(actions().some(action => action.type === "ADD_CHAT" || action.type === "OPEN_WORKSPACE")).toBe(false);
+    const merged = actions().find(action => action.type === "MERGE_CHATS");
+    expect(merged?.chats?.[0]?.folder).toBe(folder);
+    expect(actions().map(action => action.type)).toEqual(expect.arrayContaining(["SET_CHAT_DRAFT", "REQUEST_AUTO_SEND"]));
+    expect(createComposerDrafts.get(cloudDraft())).toBeUndefined();
+  });
+
+  it("never pulls another organization into the chat and keeps the prompt in Create", async () => {
+    const confirm = submit();
+    s.organization = { id: "44444444-4444-4444-8444-444444444444", name: "Other", isPersonal: false, workspaceCapabilities: { local: false, cloud: true } };
+    await confirm();
+    expect(actions().some(action => ["ADD_CHAT", "MERGE_CHATS", "SET_CHAT_DRAFT", "REQUEST_AUTO_SEND"].includes(action.type))).toBe(false);
+    expect(s.watchOutcome).toHaveBeenCalledWith(expect.objectContaining({ backgroundOrganization: "Withso" }));
+    expect(createComposerDrafts.get(cloudDraft())?.draft.text).toBe("Reply with exactly: pong");
   });
 });
