@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEPLOY_DRAIN_GRACE_MS, DEPLOY_DRAIN_REOPENED_MS, DeployDrain, deployDrainWindowMs } from "./deploy-drain.js";
+import { DEPLOY_DRAIN_GRACE_MS, DEPLOY_DRAIN_REOPEN_QUORUM, DEPLOY_DRAIN_REOPENED_MS, DeployDrain, deployDrainWindowMs } from "./deploy-drain.js";
 
 /** A seeded generator, so a spread is the same on every run. */
 function seeded(seed: number): () => number {
@@ -52,15 +52,17 @@ describe("deploy drain (CLOUD_V2_DEPLOY_DRAIN)", () => {
     expect(done).toBe(true);
   });
 
-  it("ends a connection that enrolls once the drain has begun at once, and never one that left first", async () => {
+  it("ends a connection that enrolls once the drain has begun with the end of its window, and never one that left first", async () => {
+    // A Mac it ended that comes back here is taken, not refused: its next try is then prompt, not backed off.
     const drain = new DeployDrain({ now, random: () => 1 }), gone = vi.fn(), late = vi.fn();
     drain.enroll(gone)();
     void drain.start(10_000);
     expect(drain.draining).toBe(true);
     await vi.advanceTimersByTimeAsync(1_000);
-    drain.enroll(late);
+    drain.enroll(late, "device:user-a:mac-a");
+    await vi.advanceTimersByTimeAsync(8_999);
     expect(late).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1);
     expect([late.mock.calls.length, gone.mock.calls.length]).toEqual([1, 0]);
   });
 
@@ -78,13 +80,13 @@ describe("deploy drain (CLOUD_V2_DEPLOY_DRAIN)", () => {
   });
 
   it("settles in bounded time when the clients it ends keep reopening here (an in-place restart)", async () => {
-    // No other replica: every Mac it ends comes straight back, and is refused while the drain lasts.
-    const drain = new DeployDrain({ now, random: seeded(3) }), ends: number[] = [];
+    // No other replica: every Mac it ends comes straight back, and is taken until the rest of the drain ends it.
+    const drain = new DeployDrain({ now, random: seeded(3) }), ends: number[] = [], back: number[] = [];
     for (let index = 0; index < 40; index++) {
-      const key = `device:${index}`;
+      const key = `device:user-${index}:mac`;
       const leave = drain.enroll(() => {
         ends.push(now());
-        setTimeout(() => { leave(); setTimeout(() => drain.reopened(key), 40); }, 10);
+        setTimeout(() => { leave(); setTimeout(() => { back.push(now()); const again = drain.enroll(() => again(), key); }, 40); }, 10);
       }, key);
     }
     let done: number | undefined;
@@ -92,24 +94,32 @@ describe("deploy drain (CLOUD_V2_DEPLOY_DRAIN)", () => {
     void drain.start(20_000).then(() => { done = now() - started; });
     await vi.advanceTimersByTimeAsync(20_000 + DEPLOY_DRAIN_GRACE_MS);
     expect(ends).toHaveLength(40);
-    // The first close came back within the first second; the rest ended within DEPLOY_DRAIN_REOPENED_MS of it.
-    const first = Math.min(...ends) - started;
-    expect(first).toBeLessThan(1_000);
-    expect(Math.max(...ends) - started).toBeLessThanOrEqual(first + 50 + DEPLOY_DRAIN_REOPENED_MS);
+    // The quorum came back within the first few seconds; the rest ended within DEPLOY_DRAIN_REOPENED_MS of it.
+    const quorum = back[DEPLOY_DRAIN_REOPEN_QUORUM - 1]! - started;
+    expect(quorum).toBeLessThan(4_000);
+    expect(Math.max(...ends) - started).toBeLessThanOrEqual(quorum + DEPLOY_DRAIN_REOPENED_MS);
     expect(done).toBeDefined();
-    expect(done!).toBeLessThanOrEqual(first + 50 + DEPLOY_DRAIN_REOPENED_MS + 20);
+    expect(done!).toBeLessThanOrEqual(quorum + DEPLOY_DRAIN_REOPENED_MS + 100);
   });
 
-  it("keeps its spread for a refused open from a client it has not ended", async () => {
-    const drain = new DeployDrain({ now, random: () => 0.5 }), end = vi.fn();
-    drain.enroll(end, "device:a");
-    void drain.start(10_000);
-    drain.reopened("device:b");
-    drain.reopened("device:a");
-    await vi.advanceTimersByTimeAsync(4_999);
-    expect(end).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(end).toHaveBeenCalledOnce();
+  it("keeps its spread until several distinct clients it ended come back, the same one again counting once", async () => {
+    // Another replica may be serving while the edge still routes a few clients here: one or two back is no signal.
+    const drain = new DeployDrain({ now, random: seeded(5) }), ended: string[] = [];
+    for (let index = 0; index < 30; index++) {
+      const key = `device:user-${index}:mac`;
+      const leave = drain.enroll(() => { ended.push(key); leave(); }, key);
+    }
+    void drain.start(20_000);
+    const back = (key: string) => { const again = drain.enroll(() => again(), key); };
+    while (ended.length < DEPLOY_DRAIN_REOPEN_QUORUM) await vi.advanceTimersByTimeAsync(100);
+    back(ended[0]!); back(ended[0]!); back(ended[1]!);
+    back("device:user-elsewhere:mac");
+    const kept = ended.length;
+    await vi.advanceTimersByTimeAsync(DEPLOY_DRAIN_REOPENED_MS + 100);
+    expect(ended.length - kept).toBeLessThan(6);
+    back(ended[2]!);
+    await vi.advanceTimersByTimeAsync(DEPLOY_DRAIN_REOPENED_MS);
+    expect(ended).toHaveLength(30);
   });
 
   it("resolves at once with nothing enrolled, and ends everything at once for an empty window", async () => {

@@ -164,8 +164,9 @@ type Room = {
   archiveStops?: Set<string>;
   stops: Map<string, (ok: boolean) => void>; abort: AbortController; wakeRequested: boolean; wakeAllowed: boolean;
   receiptQueue?: ReceiptOutput[]; receiptDraining?: boolean;
-  /** CLOUD_V2_DEPLOY_DRAIN: leaves the deploy drain once the room has gone. */
-  drained?: (() => void) | undefined;
+  /** CLOUD_V2_DEPLOY_DRAIN: leaves the deploy drain once the room has gone, or, once the drain reached it
+   * (`drainReached`), once its last Stop has finished. */
+  drained?: (() => void) | undefined; drainReached?: boolean;
 };
 function reject(socket: Duplex): void {
   socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => socket.destroy());
@@ -392,7 +393,11 @@ export class CloudV2Relay implements PromptReceiptSink {
       // A Stop the connect window outlives ends at its own deadline, as an open does; the last one the window ends.
       const due = setTimeout(() => { if (!room.ready && room.dialing && (room.connectUntil ?? 0) > stopBy) finish(false); }, window);
       due.unref();
-      const finish = (ok: boolean) => { clearTimeout(timer); clearTimeout(due); room.stops.delete(id); room.stopBy?.delete(id); room.archiveStops?.delete(id); this.idle(room); resolve(ok); };
+      const finish = (ok: boolean) => {
+        clearTimeout(timer); clearTimeout(due); room.stops.delete(id); room.stopBy?.delete(id); room.archiveStops?.delete(id);
+        if (room.drainReached && !room.stops.size) room.drained?.();
+        this.idle(room); resolve(ok);
+      };
       room.stops.set(id, finish);
       (room.stopBy ??= new Map()).set(id, stopBy);
       // Only the first Stop to join a window extends it; later ones carry into the next window with their own deadlines.
@@ -432,11 +437,20 @@ export class CloudV2Relay implements PromptReceiptSink {
     room.drained?.();
   }
 
-  /** A deploy's drain reached this room: a Mac attached or attaching reopens on the next replica, as at close(). A room
-   * that only carries a Stop is left to finish it; close() ends whatever is left once the drain is over. */
+  /** A deploy's drain reached this room: a Mac attached or attaching reopens on the next replica, as at close(). A Stop
+   * in flight keeps the room's worker, since the worker flushes the turn's final rows before it acks: only the Macs are
+   * closed, and the room leaves the drain once its last Stop has finished, so the shutdown after the drain waits for it
+   * (up to the drain's grace). close() ends whatever is left once the drain is over. */
   private drainRoom(room: Room): void {
-    if (this.rooms.get(room.workspace.id) === room && !room.revoked && (room.clients.size || room.admitting.size)) this.revoke(room, 1013, "relay_restarting");
-    else room.drained?.();
+    if (this.rooms.get(room.workspace.id) !== room || room.revoked) { room.drained?.(); return; }
+    if (!room.stops.size) {
+      if (room.clients.size || room.admitting.size) this.revoke(room, 1013, "relay_restarting");
+      else room.drained?.();
+      return;
+    }
+    room.drainReached = true;
+    for (const { ws } of room.clients.values()) ws.close(1013, "relay_restarting");
+    for (const ws of room.admitting.values()) ws.close(1013, "relay_restarting");
   }
 
   private fresh(room: Room): boolean {

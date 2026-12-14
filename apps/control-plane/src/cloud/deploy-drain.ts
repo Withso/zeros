@@ -4,8 +4,11 @@ export const DEPLOY_DRAIN_MARGIN_MS = 5_000;
 export const DEPLOY_DRAIN_MAX_WINDOW_MS = 20_000;
 /** How long past its window a drain waits for a connection that has not finished ending. */
 export const DEPLOY_DRAIN_GRACE_MS = 2_000;
-/** Once a client this drain ended comes back to this process, what is left of the spread ends within this. */
+/** Once enough clients this drain ended have come back to this process, what is left of the spread ends within this. */
 export const DEPLOY_DRAIN_REOPENED_MS = 2_000;
+/** Distinct clients this drain ended that must come back before it shortens: while another replica serves, the edge may
+ * still route a few here, and one unlucky client must not end everyone else at once. */
+export const DEPLOY_DRAIN_REOPEN_QUORUM = 3;
 
 /** The spread a SIGTERM drain may use within CONTROL_PLANE_DRAIN_SECONDS; 0 closes everything at once, as before. */
 export function deployDrainWindowMs(shutdownDrainMs: number | undefined): number {
@@ -21,16 +24,20 @@ type Entry = { end: () => void; key: string | undefined; ran?: boolean; timer?: 
  * it ends more than its even share (plus one), and resolves once every one has left (or the window and a grace have
  * passed).
  *
- * A draining process takes nothing new: its routes refuse opens, and a connection that still enrolls once the drain
- * has begun ends at once. A refused open from a client this drain already ended (`reopened`) means no other replica is
- * taking its clients, as in an in-place restart, where the platform may kill the process before a full window: what is
- * left of the spread then ends within DEPLOY_DRAIN_REOPENED_MS, so shutdown still closes what remains cleanly.
+ * A connection that enrolls once the drain has begun is taken, and ends with the end of the window: a client turned
+ * away would back off, and reach the next process late. When DEPLOY_DRAIN_REOPEN_QUORUM distinct clients this drain
+ * ended come back (by `key`, the authenticated client), no other replica is taking them, as in an in-place restart,
+ * where the platform may kill the process before a full window: what is left then ends within DEPLOY_DRAIN_REOPENED_MS,
+ * so shutdown still closes what remains cleanly.
  */
 export class DeployDrain {
   private readonly entries = new Set<Entry>();
-  /** Keys of the connections this drain has ended. */
+  /** Keys of the connections this drain has ended, and of those that came back. */
   private readonly ended = new Set<string>();
+  private readonly back = new Set<string>();
   private started: { at: number; windowMs: number } | undefined;
+  /** When the window, or what is left of it once shortened, ends. */
+  private endsAt = 0;
   private shortened = false;
   private settle: (() => void) | undefined;
   private deadline: ReturnType<typeof setTimeout> | undefined;
@@ -40,11 +47,15 @@ export class DeployDrain {
   get draining(): boolean { return this.started !== undefined; }
 
   /** `end` runs once, at this connection's point in the drain; call the result once the connection has ended. `key`
-   * names its client (a device, a person) so that client's refused reopen here can be recognised. */
+   * names its authenticated client (a person's device), so that client's return here can be recognised. */
   enroll(end: () => void, key?: string): () => void {
     const entry: Entry = { end, key };
     this.entries.add(entry);
-    if (this.started) { entry.timer = setTimeout(() => this.run(entry), 0); entry.timer.unref?.(); }
+    if (this.started) {
+      entry.timer = setTimeout(() => this.run(entry), Math.max(0, this.endsAt - this.now()));
+      entry.timer.unref?.();
+      if (key && this.ended.has(key)) this.returned(key);
+    }
     return () => {
       if (!this.entries.delete(entry)) return;
       clearTimeout(entry.timer);
@@ -55,6 +66,7 @@ export class DeployDrain {
   start(windowMs: number): Promise<void> {
     if (this.started) return Promise.resolve();
     this.started = { at: this.now(), windowMs: Math.max(0, windowMs) };
+    this.endsAt = this.started.at + this.started.windowMs;
     return new Promise<void>(resolve => {
       this.settle = () => { clearTimeout(this.deadline); this.settle = undefined; resolve(); };
       this.limit(this.started!.windowMs);
@@ -63,14 +75,17 @@ export class DeployDrain {
     });
   }
 
-  /** A route refused an open because this process is draining. When it comes from a client this drain already ended,
-   * the clients have nowhere else to go: what is left ends within DEPLOY_DRAIN_REOPENED_MS. */
-  reopened(key: string): void {
-    if (!this.started || this.shortened || !this.ended.has(key)) return;
+  /** A client this drain ended came back here. Once enough distinct ones have, what is left ends within
+   * DEPLOY_DRAIN_REOPENED_MS. */
+  private returned(key: string): void {
+    if (this.shortened) return;
+    this.back.add(key);
+    if (this.back.size < DEPLOY_DRAIN_REOPEN_QUORUM) return;
     this.shortened = true;
-    const left = Math.max(0, this.started.at + this.started.windowMs - this.now()), tail = Math.min(left, DEPLOY_DRAIN_REOPENED_MS);
+    const now = this.now(), tail = Math.min(Math.max(0, this.endsAt - now), DEPLOY_DRAIN_REOPENED_MS);
+    this.endsAt = now + tail;
     const pending = [...this.entries].filter(entry => !entry.ran);
-    this.options.log?.(`[control-plane] drain: a client reopened on this process; ending the other ${pending.length} within ${Math.round(tail)} ms`);
+    this.options.log?.(`[control-plane] drain: ${this.back.size} clients came back to this process; ending the other ${pending.length} within ${Math.round(tail)} ms`);
     for (const entry of pending) clearTimeout(entry.timer);
     if (this.settle) this.limit(tail);
     this.spread(pending, tail);

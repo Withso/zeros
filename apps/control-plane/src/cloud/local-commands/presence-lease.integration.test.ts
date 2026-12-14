@@ -524,26 +524,29 @@ database("device presence under a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)
         await expect(stream.event("never")).rejects.toThrow("channel ended");
       }, 15_000);
 
-      it("refuses a Mac's reopen while it drains, and then ends the rest of its spread within 2 s (an in-place restart)", async () => {
-        // Slots in enrolment order reversed: the Mac's stream first, at once; the other connection half way, at 5 s.
-        const drain = new DeployDrain({ random: () => 0 }), later: number[] = [];
+      it("takes a Mac's reopen while it drains, keyed by its person and device, and ends it with the rest of the window", async () => {
+        // A refused reopen would back the Mac off (1, 2, 4, 8, 16 s); one it is taken on resets that, so after the
+        // process exits the Mac reaches the next one within a second or two.
+        const drain = new DeployDrain({ random: () => 0 }), enroll = vi.spyOn(drain, "enroll");
         f = await localCommandsFixture(pool, { push: true, drain });
-        const leave = drain.enroll(() => { later.push(Date.now()); leave(); });
         const mac = await register(), stream = await localDeviceStream(f, mac); streams.push(stream);
         await stream.event("ready");
+        const key = `device:${f.owner.id}:${mac.device.deviceId}`;
+        expect(enroll).toHaveBeenLastCalledWith(expect.any(Function), key);
         const ended = stream.event("never").then(() => "ended", () => "ended");
-        let settled = false;
-        const drained = drain.start(10_000).then(() => { settled = true; });
+        const started = Date.now();
+        const drained = drain.start(3_000);
         expect(await ended).toBe("ended");
-        // No other replica: the Mac comes straight back to this process, which takes nothing new.
-        const reopenedAt = Date.now();
-        const reopen = await f.app.request(`/v1/cloud-v2/devices/${mac.device.deviceId}/events`, { headers: mac.headers });
-        expect(reopen.status).toBe(503);
-        expect(await reopen.json()).toMatchObject({ error: { code: "server_restarting" } });
+        // Another person naming this Mac is refused before the drain hears of it.
+        const foreign = await f.app.request(`/v1/cloud-v2/devices/${mac.device.deviceId}/events`, { headers: { ...mac.headers, "x-test-actor": f.other.id } });
+        expect(foreign.status).not.toBe(200);
+        expect(enroll).toHaveBeenCalledTimes(1);
+        const reopened = await localDeviceStream(f, mac); streams.push(reopened);
+        await reopened.event("ready");
+        expect(enroll).toHaveBeenLastCalledWith(expect.any(Function), key);
+        expect(await reopened.event("ending")).toEqual({ reason: "deploy_drain" });
+        expect(Date.now() - started).toBeGreaterThanOrEqual(3_000 - 50);
         await drained;
-        expect(settled).toBe(true);
-        expect(later).toHaveLength(1);
-        expect(later[0]! - reopenedAt).toBeLessThan(3_000);
       }, 15_000);
 
       it("closes a stream no lease holds, as before", async () => {

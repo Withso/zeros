@@ -159,10 +159,10 @@ function shutdown(signal: string): void {
   deadline.unref();
   const drainMs = cloudV2?.deployDrain ? deployDrainWindowMs(config.shutdownDrainMs) : 0;
   if (!drainMs) { stop(deadline); return; }
-  // CLOUD_V2_DEPLOY_DRAIN: upgrades and device stream opens are refused from here, while account-stream sockets, device
-  // streams and relay rooms with a Mac attached end one by one across the window with everything they rely on still
-  // running. The lease outlives them, so a Mac stays reachable until it reopens on another replica; only then does the
-  // rest stop.
+  // CLOUD_V2_DEPLOY_DRAIN: upgrades are refused from here, while account-stream sockets, device streams and relay rooms
+  // with a Mac attached end one by one across the window with everything they rely on still running (a device stream
+  // opened meanwhile ends with the window; a room's Stop in flight is waited for). The lease outlives them, so a Mac stays
+  // reachable until it reopens on another replica; only then does the rest stop.
   console.log(`[control-plane] spreading closes over ${drainMs} ms`);
   cloudV2!.processLease?.drain();
   void cloudV2!.deployDrain!.start(drainMs).then(() => stop(deadline));

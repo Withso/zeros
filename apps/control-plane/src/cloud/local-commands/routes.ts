@@ -152,11 +152,11 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
     });
   }
   app.get(`${path}/events`, async c => {
-    const user = c.get("user"), identity = binding(c), key = `device:${identity.deviceId.toLowerCase()}`;
-    // A draining process takes no new stream: the Mac retries, and reaches the next replica once one listens. Its
-    // reopen here after the drain ended it tells the drain no other replica is taking it.
-    if (deps.drain?.draining) { deps.drain.reopened(key); throw new HttpError(503, "server_restarting", "The server is restarting"); }
+    const user = c.get("user"), identity = binding(c);
     const opened = await openDeviceStream(deps, user, identity);
+    // Keyed by the person and the device their registration was just checked for. A stream opened while the process
+    // drains is taken and ends with the window; the drain counts a Mac it already ended that comes back.
+    const key = `device:${user.id}:${identity.deviceId.toLowerCase()}`;
     return streamSSE(c, async stream => {
       const controller = new AbortController(); stream.onAbort(() => controller.abort());
       let drained = false;
