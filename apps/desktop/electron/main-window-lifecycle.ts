@@ -1,6 +1,8 @@
 /** Main-window and helper-process cause lines for main.log. Only Electron's own event names, reasons and codes are
  * written: never a URL, title or path, since a failed load may name a workspace file. */
 
+import { onWindowClosed } from "./window-closed";
+
 type Listener = (...args: never[]) => void;
 interface WindowContents {
   isCrashed(): boolean;
@@ -28,7 +30,7 @@ export function logMainWindowLifecycle(win: LifecycleWindow, origin: MainWindowO
   const line = (text: string) => `[main-window] #${id} ${text}`;
   log.info(line(`created (${origin})`));
   win.on("close", () => log.info(line("close")));
-  win.on("closed", () => log.info(line("closed")));
+  onWindowClosed(win, () => log.info(line("closed")));
   win.on("unresponsive", () => log.warn(line("unresponsive")));
   win.on("responsive", () => log.info(line("responsive")));
   const contents = win.webContents;

@@ -18,7 +18,8 @@ if (LOCAL_DEVELOPMENT_BUILD_ERROR) {
 
 import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
-import { appDocumentPolicy } from "./app-document-security";
+import { appDocumentPolicy, installAppDocumentPermissions } from "./app-document-security";
+import { onWindowClosed } from "./window-closed";
 import { rendererProcessOwners } from "./renderer-process-owners";
 import { logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
@@ -912,34 +913,8 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   else if (windowState?.maximized) win.maximize();
   attachWindowStatePersistence(win, app.getPath("userData"));
 
-  // Native ownership and frame identity are required even for an app URL.
-  // Browser preview frames may also ask for the camera or microphone through
-  // the tab's card (ipc/iframe-frame-asks.ts); everything else is denied.
-  const SAFE_PREVIEW_PERMISSIONS = new Set(["fullscreen", "pointerLock"]);
   const frameAsks = attachIframeFrameAsks(win, isAppDocumentUrl);
-  win.webContents.session.setPermissionRequestHandler(
-    (wc, permission, callback, details) => {
-      const owned = wc === win.webContents && !wc.isDestroyed();
-      if (appDocument.request({ owned, currentUrl: owned ? wc.mainFrame.url : undefined,
-        requestingUrl: details?.requestingUrl, isMainFrame: details?.isMainFrame }) ||
-        (owned && SAFE_PREVIEW_PERMISSIONS.has(permission))) {
-        callback(true);
-        return;
-      }
-      if (owned && details && frameAsks.request(permission, details, callback)) return;
-      callback(false);
-    },
-  );
-  win.webContents.session.setPermissionCheckHandler(
-    (wc, permission, requestingOrigin, details) => {
-      const owned = wc === win.webContents && !wc.isDestroyed();
-      return appDocument.request({ owned, currentUrl: owned ? wc.mainFrame.url : undefined,
-        requestingOrigin, requestingUrl: details?.requestingUrl,
-        isMainFrame: details?.isMainFrame, securityOrigin: details?.securityOrigin }) ||
-        (owned && SAFE_PREVIEW_PERMISSIONS.has(permission)) ||
-        (owned && Boolean(details) && frameAsks.check(permission, requestingOrigin, details));
-    },
-  );
+  installAppDocumentPermissions(win, appDocument, frameAsks);
 
   // Defense-in-depth: the renderer must never navigate away from the app or
   // spawn new windows. A vetted external http(s) link from the app's own UI
@@ -2018,7 +1993,7 @@ app.whenReady().then(async () => {
   browserRendererEpoch += 1;
   setMainWindow(win);
   startAuthSecurityMonitor();
-  win.on("closed", () => {
+  onWindowClosed(win, () => {
     browserRendererEpoch += 1;
     revokeConfirmationSurfaces();
   });
@@ -2088,7 +2063,7 @@ app.whenReady().then(async () => {
     keepAwake.attachWindow(next);
     browserRendererEpoch += 1;
     setMainWindow(next);
-    next.on("closed", () => {
+    onWindowClosed(next, () => {
       browserRendererEpoch += 1;
       revokeConfirmationSurfaces();
     });

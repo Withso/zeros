@@ -6,6 +6,7 @@
 //   browser:frame-continue-certificate { url }  → boolean
 // The renderer reloads the frame after a true answer.
 
+import { onWindowClosed } from "../window-closed";
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
 import { emitEvent } from "./events";
 import { setCommand } from "./router";
@@ -70,7 +71,7 @@ export function attachIframePageAsks(
     return certificates.allow(args.url);
   });
 
-  win.on("closed", () => {
+  onWindowClosed(win, () => {
     signIn.clear();
     certificates.clear();
   });
