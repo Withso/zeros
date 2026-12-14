@@ -1,0 +1,312 @@
+import { z } from "zod";
+import type { IpcMainInvokeEvent, WebContents } from "electron";
+import { RemoteDestinationSchema } from "@zeros/protocol/remote-host";
+import type { CommandHandler } from "../router";
+import { getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
+import {
+  getSessionUserForMain, getValidAccessTokenForMain, onBeforeMainSignOut, onMainAuthSessionChanged, onMainAuthSessionRetired, onMainSignOutFailed,
+} from "./auth-session";
+import { IS_LOCAL_DEVELOPMENT, IS_PACKAGED } from "../../runtime-mode";
+import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-desktop-account";
+import { controlPlaneFetch } from "../../control-plane-fetch";
+import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
+import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS } from "../../../src/engine/host/operation-params";
+import { RemoteAnswerResponseSchema, RemoteAnswerSchema } from "../../remote-hosts/controller";
+import type { RemoteHostController } from "../../remote-hosts/controller";
+import {
+  RemoteHostsService, type RemoteHostsAuthorizer, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity, type RemoteHostsOwner,
+} from "../../remote-hosts/service";
+
+/**
+ * `remote_hosts_*`: a window's only way to a remote host. Main identifies
+ * each command's sender itself (its web contents, the document it has loaded
+ * and whether it is the app window's top frame) and the service admits only
+ * the owner it entitled. Arguments are checked strictly, against the same
+ * operation and read schemas the host admits, before anything else happens.
+ * Entitlement comes from the account's `/v1/me` staff role, read once per
+ * account session in main. Live device admission is not enabled in any
+ * build: the production service has no controller, so an entitled account
+ * sees no hosts and reaches none.
+ */
+export const REMOTE_HOSTS_EVENT = "remote-hosts";
+
+/** Main's count of documents each web contents committed; moved on when a main-frame navigation commits, or the contents end. */
+const documents = new Map<number, number>();
+/**
+ * Contents with a main-frame navigation started and not yet committed or
+ * stopped. The outgoing document still runs then and can still send: it is
+ * never the app window, so it cannot admit itself again for its replacement.
+ */
+const navigating = new Set<number>();
+/** Cross-document main-frame navigations each web contents started, committed or not. */
+const navigations = new Map<number, number>();
+const tracked = new WeakSet<WebContents>();
+let service: RemoteHostsService;
+
+/** Events go to the owner's document and nowhere else: not broadcast, not buffered for a later window. */
+function sendToOwner(owner: RemoteHostsOwner, event: RemoteHostsEvent): void {
+  const contents = getMainWindow()?.webContents;
+  if (!contents || contents.isDestroyed() || contents.id !== owner.contents || (documents.get(owner.contents) ?? 0) !== owner.document) return;
+  const envelope: ZerosEventEnvelope = { name: REMOTE_HOSTS_EVENT, payload: event };
+  contents.send(IPC_EVENT_CHANNEL, envelope);
+}
+
+/** The account and session main holds; null when signed out (and always in the account-free Local development launch). */
+function signedInIdentity(): RemoteHostsIdentity | null {
+  const user = getSessionUserForMain();
+  return user ? { account: user.accountId, session: user.sessionId } : null;
+}
+
+/** The `/v1/me` staff role for main's active session, read once per account session. */
+async function lookupAccount(): Promise<{ accountId: string; staffRole: string | null }> {
+  const token = await getValidAccessTokenForMain();
+  if (!token) throw new Error("signed out");
+  return resolveWorkOSDesktopAccount(token, controlPlaneFetch);
+}
+
+let entitlements = new RemoteHostsEntitlements({ lookup: lookupAccount, api: () => controlPlaneBaseUrl() });
+/** How the service learns the signed-in identity; the Local development fixture replaces it. */
+let identity: () => RemoteHostsIdentity | null = signedInIdentity;
+
+service = new RemoteHostsService({ controller: () => null, authorizer: entitlements, identity: () => identity(), emit: sendToOwner });
+
+let authWired = false;
+/**
+ * An account or session change ends an admission that is no longer main's;
+ * retiring the owner's own session ends it, a parked account's does not; a
+ * sign-out ends it before it starts and keeps it off until it finished.
+ * Each forgets the entitlement. Registered once, on first use.
+ */
+function wireAuth(): void {
+  if (authWired) return;
+  authWired = true;
+  onMainAuthSessionChanged(() => {
+    entitlements.invalidate();
+    service.accountChanged();
+  });
+  onMainAuthSessionRetired(retired => {
+    const identity = { account: retired.accountId, session: retired.sessionId };
+    // Only that session's role is forgotten: a parked account retiring leaves the active one's role, and any read of it, alone.
+    entitlements.invalidateFor(identity);
+    service.sessionRetired(identity);
+  });
+  let signingOut: RemoteHostsIdentity | null = null;
+  onBeforeMainSignOut(async () => {
+    signingOut = identity();
+    entitlements.invalidate();
+    service.signingOut();
+  });
+  onMainSignOutFailed(() => {
+    // That same session is still held: the block ends, and the next enable reads its role afresh.
+    const attempt = signingOut;
+    signingOut = null;
+    if (attempt) service.signOutFailed(attempt);
+  });
+}
+
+/** Moved on by every authorization change: only the newest one's read decides. */
+let authorizationChanges = 0;
+/**
+ * Waits before each new read after a read that failed (a network error is
+ * not a removed role). Commands stay held throughout; the admission ends only
+ * once the role is read and no longer entitles it, or every retry failed.
+ */
+let authorizationRetryDelaysMs: readonly number[] = [2_000, 10_000, 30_000];
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/**
+ * The account's authorization may have changed (`account.authorization_changed`,
+ * or the security monitor's reconciliation found the account's revision
+ * moved): the entitlement is forgotten. With the feature off nothing more
+ * happens; the next turn-on reads it afresh. With it on, the owner's commands
+ * and host events stop at once and resume only after the newest read says
+ * the same account session is still entitled; otherwise the admission ends.
+ */
+export async function remoteHostsAuthorizationChanged(): Promise<void> {
+  const change = ++authorizationChanges;
+  entitlements.invalidate();
+  const suspension = service.suspend();
+  if (suspension === null) return;
+  const current = identity();
+  try {
+    if (current && service.authorizer === entitlements) {
+      await entitlements.ensure(current);
+      for (const delay of authorizationRetryDelaysMs) {
+        if (entitlements.decided(current) || change !== authorizationChanges || !service.suspendedBy(suspension)) break;
+        await wait(delay);
+        // A gate-off, an owner change or a newer change ended this wait: nothing more is read for it.
+        if (change !== authorizationChanges || !service.suspendedBy(suspension) || !sameIdentityOf(identity(), current)) break;
+        await entitlements.ensure(current);
+      }
+    }
+  } finally {
+    // A newer change took over the suspension with its own token; this read no longer decides.
+    if (change === authorizationChanges) service.resume(suspension);
+  }
+}
+
+/**
+ * The security monitor's signals that the account's authorization may have
+ * changed: the event itself, or a reconciliation snapshot whose account
+ * revision moved, which recovers an event the stream missed. A snapshot that
+ * changed only in organization or workspace data is not one.
+ */
+function sameIdentityOf(a: RemoteHostsIdentity | null, b: RemoteHostsIdentity): boolean {
+  return !!a && a.account === b.account && a.session === b.session;
+}
+
+export function remoteHostsAuthorizationSignal(name: string, payload: unknown): boolean {
+  if (name !== "auth-security-event" || typeof payload !== "object" || payload === null) return false;
+  const { kind, accountRevisionChanged } = payload as { kind?: unknown; accountRevisionChanged?: unknown };
+  return kind === "account.authorization_changed" || (kind === "snapshot.changed" && accountRevisionChanged === true);
+}
+
+/**
+ * The account-free Local development proof: a fixture identity, authorizer
+ * and controller stand in for sign-in, entitlement and live admission. Only
+ * the unpackaged Local development launch accepts it.
+ */
+export function installRemoteHostsLocalFixture(fixture: {
+  identity: RemoteHostsIdentity;
+  authorizer: RemoteHostsAuthorizer;
+  controller: (account: string) => RemoteHostController | null;
+}): void {
+  if (!IS_LOCAL_DEVELOPMENT || IS_PACKAGED) throw new Error("Remote host fixtures run only in the Local development launch.");
+  identity = () => fixture.identity;
+  service = new RemoteHostsService({
+    controller: fixture.controller, authorizer: fixture.authorizer, identity: () => fixture.identity, emit: sendToOwner,
+  });
+}
+
+/** Tests swap in a service built over fixtures. */
+export function setRemoteHostsServiceForTests(next: RemoteHostsService): void {
+  service = next;
+}
+
+/** Tests swap the entitlement lookup, and build the production service's event delivery and identity. */
+export const remoteHostsForTests = {
+  sendToOwner,
+  identity: signedInIdentity,
+  setAuthorizationRetryDelays(next: readonly number[]) {
+    authorizationRetryDelaysMs = next;
+  },
+  setEntitlements(next: RemoteHostsEntitlements, controller: (account: string) => RemoteHostController | null = () => null) {
+    entitlements = next;
+    service = new RemoteHostsService({ controller, authorizer: next, identity: () => identity(), emit: sendToOwner });
+  },
+};
+
+function track(contents: WebContents): void {
+  if (tracked.has(contents)) return;
+  tracked.add(contents);
+  const id = contents.id;
+  documents.set(id, documents.get(id) ?? 0);
+  const ended = () => {
+    // Moved on first: a command arriving from the next document is never the old owner.
+    documents.set(id, (documents.get(id) ?? 0) + 1);
+    service.contentsEnded(id);
+  };
+  contents.on("did-start-navigation", details => {
+    if (!details.isMainFrame || details.isSameDocument) return;
+    // Moved on as a cross-document navigation starts, even one that never commits: an enable sent before it needs sending again.
+    navigations.set(id, (navigations.get(id) ?? 0) + 1);
+    // The admission ends as the navigation starts; the document number moves only when the next one commits.
+    navigating.add(id);
+    service.contentsEnded(id);
+  });
+  contents.on("did-navigate", () => {
+    navigating.delete(id);
+    ended();
+  });
+  // A navigation that never committed (stopped, failed, a download): the outgoing document stays, and must enable again.
+  contents.on("did-stop-loading", () => navigating.delete(id));
+  contents.on("render-process-gone", ended);
+  contents.once("destroyed", () => {
+    ended();
+    navigating.delete(id);
+    documents.delete(id);
+    navigations.delete(id);
+  });
+}
+
+/** The sender as main sees it. */
+function callerOf(event: IpcMainInvokeEvent): RemoteHostsCaller {
+  wireAuth();
+  const sender = event.sender;
+  track(sender);
+  const window = getMainWindow();
+  const appWindow = !!window && window.webContents === sender && !!event.senderFrame && event.senderFrame === sender.mainFrame &&
+    !navigating.has(sender.id);
+  return { contents: sender.id, document: documents.get(sender.id) ?? 0, appWindow };
+}
+
+const uuid = z.uuid().refine(value => value === value.toLowerCase());
+const operationNames = Object.keys(HOST_OPERATION_PARAMS) as [keyof typeof HOST_OPERATION_PARAMS, ...Array<keyof typeof HOST_OPERATION_PARAMS>];
+const readNames = Object.keys(HOST_READ_PARAMS) as [keyof typeof HOST_READ_PARAMS, ...Array<keyof typeof HOST_READ_PARAMS>];
+
+const FeatureArgs = z.object({ enabled: z.boolean() }).strict();
+const NoArgs = z.union([z.undefined(), z.object({}).strict()]);
+const HostArgs = z.object({ hostId: uuid }).strict();
+// Parameters are required and checked with the host's own schema: nothing is defaulted, so null never becomes {}.
+const OperateArgs = z.object({
+  hostId: uuid, operation: z.enum(operationNames), destination: RemoteDestinationSchema, params: z.unknown(),
+}).strict().superRefine((args, context) => {
+  const kind = args.operation === "workspace.create" ? "repository" : "workspace";
+  if (args.destination.kind !== kind) context.addIssue({ code: "custom", message: "destination" });
+  if (!HOST_OPERATION_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
+});
+const ReadArgs = z.object({
+  hostId: uuid, operation: z.enum(readNames), destination: RemoteDestinationSchema.optional(), params: z.record(z.string(), z.unknown()),
+}).strict().superRefine((args, context) => {
+  const listed = args.operation === "workspace.list";
+  if (listed ? args.destination !== undefined : args.destination?.kind !== "workspace") context.addIssue({ code: "custom", message: "destination" });
+  if (!HOST_READ_PARAMS[args.operation].safeParse(args.params).success) context.addIssue({ code: "custom", message: "params" });
+});
+const AnswerArgs = z.object({ hostId: uuid, answer: RemoteAnswerSchema, response: RemoteAnswerResponseSchema }).strict();
+
+function parsed<T>(schema: z.ZodType<T>, args: unknown): T {
+  const result = schema.safeParse(args);
+  if (!result.success) throw new Error("Invalid remote host request");
+  return result.data;
+}
+
+export const remoteHostsFeature: CommandHandler = async (args, event) => {
+  const { enabled } = parsed(FeatureArgs, args);
+  const caller = callerOf(event);
+  // Numbered on arrival: a gate-off or another request from the app window while this one waits supersedes it.
+  const request = service.request(caller);
+  if (!enabled) return service.setEnabled(caller, false, request);
+  const current = identity();
+  const navigation = navigations.get(caller.contents) ?? 0;
+  // Turning on may need the account session's one entitlement read (shared with every caller); the sender is checked again after it.
+  if (caller.appWindow && current && service.authorizer === entitlements) await entitlements.ensure(current);
+  const after = callerOf(event);
+  if (after.document !== caller.document || after.appWindow !== caller.appWindow || (navigations.get(caller.contents) ?? 0) !== navigation) {
+    return { enabled: false, reason: "not-authorized" };
+  }
+  return service.setEnabled(after, true, request);
+};
+export const remoteHostsList: CommandHandler = (args, event) => {
+  parsed(NoArgs, args);
+  return service.hosts(callerOf(event));
+};
+export const remoteHostsConnect: CommandHandler = (args, event) => {
+  const { hostId } = parsed(HostArgs, args);
+  return service.connect(callerOf(event), hostId);
+};
+export const remoteHostsOperate: CommandHandler = (args, event) => {
+  const { hostId, operation, destination, params } = parsed(OperateArgs, args);
+  return service.operate(callerOf(event), hostId, operation, destination, params);
+};
+export const remoteHostsRead: CommandHandler = (args, event) => {
+  const { hostId, operation, destination, params } = parsed(ReadArgs, args);
+  return service.read(callerOf(event), hostId, operation, destination, params);
+};
+export const remoteHostsAnswer: CommandHandler = (args, event) => {
+  const { hostId, answer, response } = parsed(AnswerArgs, args);
+  return service.answer(callerOf(event), hostId, answer, response);
+};
+export const remoteHostsPending: CommandHandler = (args, event) => {
+  const { hostId } = parsed(HostArgs, args);
+  return service.pending(callerOf(event), hostId);
+};

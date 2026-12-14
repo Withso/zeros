@@ -1,4 +1,4 @@
-import { createPrivateKey, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, createPrivateKey, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync,
   unlinkSync, writeSync,
@@ -62,7 +62,22 @@ export function ensurePrivateDirectory(dir: string): string {
 
 /** The remote-host folders inside a controller profile's userData, created private. */
 export function controllerProfile(userData: string): ControllerProfile {
-  const root = ensurePrivateDirectory(path.join(userData, "remote-hosts"));
+  return profileAt(ensurePrivateDirectory(path.join(userData, "remote-hosts")));
+}
+
+/**
+ * One signed-in account's remote-host folders inside the Electron profile:
+ * its pairings, keys, pins and notices, apart from every other account's.
+ * The folder is named by a digest, so the account id is not written in a path.
+ */
+export function accountControllerProfile(userData: string, account: string): ControllerProfile {
+  if (account.length === 0) throw new ControllerIdentityError("unsafe-profile", "A controller profile needs an account.");
+  const accounts = ensurePrivateDirectory(path.join(ensurePrivateDirectory(path.join(userData, "remote-hosts")), "accounts"));
+  const name = createHash("sha256").update(`zeros-remote-hosts-account:${account}`).digest("hex").slice(0, 32);
+  return profileAt(ensurePrivateDirectory(path.join(accounts, name)));
+}
+
+function profileAt(root: string): ControllerProfile {
   const profile = {
     root,
     keys: path.join(root, "keys"),

@@ -31,6 +31,7 @@ import {
   type WireRecord,
 } from "./cloud-runtime-wire";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { remoteRouter } from "./remote-router";
 
 type Message = Partial<BridgeMessage> & { type: string };
 const MAX_CLOUD_CONNECTIONS = 16;
@@ -1044,6 +1045,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     message: Message,
     options: number | RequestOptions = 5000,
   ): Promise<T> {
+    const routed = remoteRouter();
+    if (routed?.claims(message as unknown as WireRecord)) return await routed.request(message as unknown as WireRecord) as unknown as T;
     assertNoRemoteIdentity(message as unknown as WireRecord);
     const target = cloudRequestTarget(message as unknown as WireRecord);
     if (!target) return super.requestConnected<T>(message, options);
@@ -1825,6 +1828,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     options: number | RequestOptions = 5000,
   ): Promise<T> {
     const wire = message as unknown as WireRecord;
+    // A request naming a remote host anywhere goes to the host or fails there:
+    // it never reaches Local credential preparation or a Cloud peer.
+    const routed = remoteRouter();
+    if (routed?.claims(wire)) return await routed.request(wire) as unknown as T;
     // The whole envelope, every batch row included, is checked before any
     // grouping, so a remote row cannot ride along with a valid Local or Cloud batch.
     assertNoRemoteIdentity(wire);
@@ -1937,6 +1944,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   override send(message: Message): void {
+    // Fire-and-forget has no remote form yet: a remote message is refused, never sent Local or Cloud.
+    if (remoteRouter()?.claims(message as unknown as WireRecord)) throw remoteUnavailableError();
     assertNoRemoteIdentity(message as unknown as WireRecord);
     const target = cloudRequestTarget(message as unknown as WireRecord);
     if (!target) {

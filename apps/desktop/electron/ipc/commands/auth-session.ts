@@ -501,7 +501,7 @@ function clearCapturedSession(
   rawAtStart: string | null,
   snapshot: StoredTokenSnapshot | null,
   scope: "current" | "all",
-): void {
+): boolean {
   let removed =
     rawAtStart !== null &&
     replaceSecretIfUnchanged(TOKENS_KEY, rawAtStart, null);
@@ -520,6 +520,7 @@ function clearCapturedSession(
     }
   }
   if (removed) { if (retired) notifySessionRetired(retired); notifySessionChanged(); }
+  return removed;
 }
 
 const beforeSignOutListeners = new Set<() => Promise<void>>();
@@ -530,9 +531,27 @@ export function onBeforeMainSignOut(listener: () => Promise<void>): () => void {
   return () => { beforeSignOutListeners.delete(listener); };
 }
 
+const signOutFailedListeners = new Set<() => void>();
+/** A sign-out whose before-sign-out work ran but whose stored session was not cleared (the session is still the one held). */
+export function onMainSignOutFailed(listener: () => void): () => void {
+  signOutFailedListeners.add(listener);
+  return () => { signOutFailedListeners.delete(listener); };
+}
+
 async function signOutWorkOS(scope: "current" | "all"): Promise<boolean> {
   await Promise.race([Promise.allSettled([...beforeSignOutListeners].map(listener => listener())),
     new Promise(resolve => setTimeout(resolve, 5_000))]);
+  let outcome: { cleared: boolean; revoked: boolean } | null = null;
+  try {
+    outcome = await clearWorkOSSession(scope);
+  } finally {
+    if (!outcome?.cleared) for (const listener of signOutFailedListeners) listener();
+  }
+  if (scope === "all" && !outcome.revoked) throw new Error("Signed out on this device. Could not sign out other devices. Sign in again to retry.");
+  return true;
+}
+
+async function clearWorkOSSession(scope: "current" | "all"): Promise<{ cleared: boolean; revoked: boolean }> {
   const rawAtStart = getSecret(TOKENS_KEY);
   const snapshot = parseStoredTokenSnapshot(rawAtStart);
   const session = await getValidSessionForMain().catch(() => null);
@@ -543,9 +562,7 @@ async function signOutWorkOS(scope: "current" | "all"): Promise<boolean> {
       console.warn("[auth] WorkOS revoke unavailable");
     }
   }
-  clearCapturedSession(rawAtStart, snapshot, scope);
-  if (scope === "all" && !revoked) throw new Error("Signed out on this device. Could not sign out other devices. Sign in again to retry.");
-  return true;
+  return { cleared: clearCapturedSession(rawAtStart, snapshot, scope), revoked };
 }
 
 export const authClearSession: CommandHandler = async (args) => {

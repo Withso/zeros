@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { nodeRemoteCrypto as crypto } from "../../../src/engine/host/device-keys";
 import { tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import {
-  controllerProfile, createPairingKey, forgetPairingKey, loadPairingKey, pairingKeyAliases, readPrivateFile, safeStorageSealing,
+  accountControllerProfile, controllerProfile, createPairingKey, forgetPairingKey, loadPairingKey, pairingKeyAliases, readPrivateFile, safeStorageSealing,
   writeNewPrivateFile, ControllerIdentityError,
 } from "../controller-identity";
 import { PAIRED_HOSTS_LIMIT, PairedHostStore, PairedHostStoreError, type PairedHost, type PendingPairing } from "../paired-hosts";
@@ -47,6 +47,21 @@ const asOwner = process.getuid?.() !== 0;
 
 const ALIAS = "zeros-00000000-0000-4000-8000-0000000000a1";
 const keyFile = (profile: ReturnType<typeof controllerProfile>, alias = ALIAS) => path.join(profile.keys, `${alias}.json`);
+
+describe("each account's controller folders", () => {
+  it("keeps every account's keys, records, pins and notices apart, under a name that does not carry the account id", () => {
+    const userData = fresh();
+    const a = accountControllerProfile(userData, "account-a");
+    const b = accountControllerProfile(userData, "account-b");
+    expect(accountControllerProfile(userData, "account-a")).toEqual(a);
+    for (const key of ["root", "keys", "hosts", "pins", "sshRuns", "uncertain"] as const) expect(a[key]).not.toBe(b[key]);
+    expect(path.dirname(a.root)).toBe(path.join(userData, "remote-hosts", "accounts"));
+    expect(path.basename(a.root)).toMatch(/^[0-9a-f]{32}$/);
+    expect(a.root).not.toContain("account-a");
+    for (const dir of [a.root, a.keys, a.pins, a.uncertain, path.dirname(a.root)]) expect(fs.statSync(dir).mode & 0o077).toBe(0);
+    expect(() => accountControllerProfile(userData, "")).toThrow(ControllerIdentityError);
+  });
+});
 
 describe("the controller's sealed pairing keys", () => {
   it("makes one sealed, private key per pairing, the same key on every load", async () => {
