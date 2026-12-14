@@ -406,10 +406,10 @@ export class CloudGithubPrStore {
     // A project's current name, so a workspace is shown under its project after a rename (its folder keeps the old one).
     const projectIds = [...new Set(workspaces.flatMap(workspace => workspace.projectId ? [workspace.projectId] : []))];
     const readProjects = (tx: Tx) => tx.query<{ id: string; name: string }>("SELECT id, name FROM cloud_projects WHERE id=ANY($1::uuid[])", [projectIds]);
-    const [rows, others, projects] = await (transaction
-      ? Promise.all([read(transaction), several.length ? readOthers(transaction) : null, projectIds.length ? readProjects(transaction) : null])
-      : withSystemTx(this.pool, async tx => [await read(tx), several.length ? await readOthers(tx) : null,
-        projectIds.length ? await readProjects(tx) : null] as const));
+    // One statement at a time: a connection runs them in turn anyway, and pg deprecates queueing one behind another.
+    const readAll = async (tx: Tx) => [await read(tx), several.length ? await readOthers(tx) : null,
+      projectIds.length ? await readProjects(tx) : null] as const;
+    const [rows, others, projects] = await (transaction ? readAll(transaction) : withSystemTx(this.pool, readAll));
     const projectNames = new Map((projects?.rows ?? []).map(row => [row.id, row.name]));
     const metadata = new Map(rows.rows.map((row) => [row.workspace_id, row]));
     const repositoriesOf = new Map<string, Other[]>();
