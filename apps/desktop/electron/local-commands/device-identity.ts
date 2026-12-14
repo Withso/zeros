@@ -56,6 +56,22 @@ export async function computerName(options: { platform?: NodeJS.Platform; run?: 
   return cleanDeviceName((options.host ?? hostname)().replace(/\.local$/, "")) ?? "Mac";
 }
 
+/** Compatibility contract: the last name this install registered that a person chose (not a network host name). */
+const DEVICE_NAME_KEY = "localCommandsDeviceName";
+/** A DNS host name (dotted labels, no spaces) or a cloud machine's IP-style name: what a network or a VM reboot sets. */
+const hostLike = (name: string) => /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\.?$/.test(name) || /^ip-\d{1,3}(-\d{1,3}){3}$/i.test(name);
+
+/** The name this Mac registers. A name a person chose (computerName) is kept; a network host name never replaces it,
+ * so a reboot that renames the machine to its host name leaves the device's name alone. */
+export async function deviceNameFor(store: SettingStore, options: Parameters<typeof computerName>[0] = {}): Promise<string> {
+  const current = await computerName(options);
+  if (!hostLike(current)) {
+    if (store.get(DEVICE_NAME_KEY) !== current) store.set(DEVICE_NAME_KEY, current);
+    return current;
+  }
+  return cleanDeviceName(store.get(DEVICE_NAME_KEY)) ?? current;
+}
+
 let platformUuid: Promise<string | null> | undefined;
 
 /** Every install and channel on one Mac share this, so the Macs list can show

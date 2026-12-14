@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alwaysAllowFor, cleanDeviceName, computerName, deviceIdFor, machineIdFor, setAlwaysAllowFor } from "../local-commands/device-identity";
+import { alwaysAllowFor, cleanDeviceName, computerName, deviceIdFor, deviceNameFor, machineIdFor, setAlwaysAllowFor } from "../local-commands/device-identity";
 
 describe("local command device identity", () => {
   it("keeps one id per account and install, and never shares it between accounts", () => {
@@ -29,6 +29,21 @@ describe("local command device identity", () => {
     expect(cleanDeviceName(" a\u0007b ")).toBe("ab");
     expect(cleanDeviceName("x".repeat(200))!.length).toBe(128);
     expect(cleanDeviceName("\u0001")).toBeUndefined();
+  });
+
+  // Run 13: a VM's ComputerName became its EC2 host name after a reboot, and the Mac was renamed to it everywhere.
+  it("keeps the registered name when the Mac's name becomes a network host name, and follows a person's rename", async () => {
+    const values = new Map<string, string>(), store = { get: (key: string) => values.get(key) ?? "", set: (key: string, value: string) => { values.set(key, value); } };
+    const named = (name: string) => deviceNameFor(store, { platform: "darwin", run: async () => `${name}\n`, host: () => "ignored" });
+    expect(await named("Apple Virtual Machine 1")).toBe("Apple Virtual Machine 1");
+    expect(await named("ip-172-16-255-2.us-west-2.compute.internal")).toBe("Apple Virtual Machine 1");
+    expect(await named("ip-172-16-255-2")).toBe("Apple Virtual Machine 1");
+    expect(await deviceNameFor(store, { platform: "darwin", run: async () => { throw new Error("no scutil"); }, host: () => "builder.example.internal" })).toBe("Apple Virtual Machine 1");
+    expect(await named("Alex's MacBook Pro")).toBe("Alex's MacBook Pro");
+    expect(await named("ip-10-0-0-1.ec2.internal")).toBe("Alex's MacBook Pro");
+    // With no name registered before, a host name is still better than none.
+    const fresh = new Map<string, string>(), empty = { get: (key: string) => fresh.get(key) ?? "", set: (key: string, value: string) => { fresh.set(key, value); } };
+    expect(await deviceNameFor(empty, { platform: "darwin", run: async () => "ip-172-16-255-2.us-west-2.compute.internal" })).toBe("ip-172-16-255-2.us-west-2.compute.internal");
   });
 
   it("hashes the hardware UUID per account, so every install on one Mac shares it and accounts cannot be linked", async () => {
