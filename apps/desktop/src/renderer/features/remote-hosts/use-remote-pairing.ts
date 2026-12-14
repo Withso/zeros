@@ -8,7 +8,7 @@ import {
 } from "../../platform/bridge/remote-host-pairing";
 import { activeRemotePairing, subscribeActiveRemotePairing } from "./remote-workspaces-sync";
 
-/** The active client and its snapshot; both change only when main reports something or the gate changes. */
+/** The active client and its snapshot; both change only when main reports something, the gate changes, or this window starts or dismisses a pairing. */
 export function useRemotePairing(): { client: RemotePairingClient | null; snapshot: RemotePairingSnapshot } {
   const client = useSyncExternalStore(subscribeActiveRemotePairing, activeRemotePairing, () => null);
   const subscribe = useCallback((listener: () => void) => (client ? client.subscribe(listener) : () => {}), [client]);

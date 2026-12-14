@@ -63,4 +63,23 @@ describe("refreshing the window's pairings", () => {
     await older;
     expect(steps()).toEqual({ [P1]: "waiting" });
   });
+
+  it("keeps an ended pairing's outcome through later refreshes until the owner dismisses it", async () => {
+    const { window, answer, steps } = client();
+    window.apply({ kind: "pairing", pairingId: P1, progress: failed });
+    // Main retired the ended run, so a later read no longer lists it: the outcome stays on the screens.
+    const first = window.refresh();
+    answer(0, []);
+    await first;
+    expect(steps()).toEqual({ [P1]: "failed" });
+    const second = window.refresh();
+    answer(1, [{ pairingId: P2, progress: confirm }]);
+    await second;
+    expect(steps()).toEqual({ [P1]: "failed", [P2]: "confirm-code" });
+    window.dismiss(P1);
+    const third = window.refresh();
+    answer(2, [{ pairingId: P2, progress: confirm }]);
+    await third;
+    expect(steps()).toEqual({ [P2]: "confirm-code" });
+  });
 });

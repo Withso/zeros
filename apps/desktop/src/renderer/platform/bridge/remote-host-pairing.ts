@@ -237,7 +237,8 @@ export class RemotePairingClient {
    * Reads main's pairings for this document again, and the pending ones. A
    * reply older than one already applied is dropped, and a pairing that
    * changed after this read was sent keeps that change: main's events are
-   * newer than a list read before them.
+   * newer than a list read before them. An ended pairing's outcome stays
+   * until {@link dismiss}.
    */
   async refresh(): Promise<void> {
     const sent = this.revision;
@@ -258,6 +259,10 @@ export class RemotePairingClient {
       }
       const latest = this.pairings.get(pairingId);
       if (latest) next.set(pairingId, latest);
+    }
+    // An ended pairing's outcome stays until the owner dismisses it, though main no longer lists the run.
+    for (const [pairingId, progress] of this.pairings) {
+      if ((progress.step === "approved" || progress.step === "failed") && !next.has(pairingId)) next.set(pairingId, progress);
     }
     this.pairings = next;
     this.pending = parsed.data.pending;
