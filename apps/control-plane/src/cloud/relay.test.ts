@@ -254,18 +254,65 @@ describe("cloud v2 relay", () => {
       } finally { await gateway.close(); }
     }, 10_000);
 
-    it("ends a stopping workspace's Stop after one dial its machine could not take", async () => {
+    it("keeps a stopping workspace's Stop through a brief gateway 502, so its worker can still flush and ack it", async () => {
+      // A worker restarting inside its VM answers 502 for a few seconds; its Stop flushes the turn's final rows.
       state = "stopping";
-      const gateway = await answering(502, 100);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: workerUrl,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      let dials = 0;
+      workerServer.options.verifyClient = (_info, done) => { if (++dials === 1) done(false, 502); else done(true); };
+      workerServer.on("connection", socket => socket.on("message", raw => {
+        const frame = JSON.parse(String(raw)) as { t?: string; id?: string };
+        if (frame.t === "stop") socket.send(JSON.stringify({ t: "stop-ack", id: frame.id }));
+      }));
+      expect(await relay.stopWorkspace(workspace("stopping"), 5_000)).toBe(true);
+      expect(dials).toBe(2);
+    });
+
+    it("ends a stopping workspace's Stop once its machine has refused it for the bounded time", async () => {
+      state = "stopping"; deps.stopUnreachableMs = 300;
+      relay.close(); relay = new CloudV2Relay(deps);
+      const gateway = await answering(502, 20);
       vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
         token: "synthetic-port-token", bootId: oldBoot }));
       try {
         const started = Date.now();
         expect(await relay.stopWorkspace(workspace("stopping"), 5_000)).toBe(false);
-        expect(Date.now() - started).toBeLessThan(1_000);
+        expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+        expect(Date.now() - started).toBeLessThan(2_000);
+        expect(gateway.dials()).toBeGreaterThan(2);
+      } finally { await gateway.close(); }
+    });
+
+    it("ends a stopping workspace's Stop after one dial that alone took the bounded time", async () => {
+      state = "stopping"; deps.stopUnreachableMs = 300;
+      relay.close(); relay = new CloudV2Relay(deps);
+      const gateway = await answering(502, 400);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      try {
+        const started = Date.now();
+        expect(await relay.stopWorkspace(workspace("stopping"), 5_000)).toBe(false);
+        expect(Date.now() - started).toBeLessThan(2_000);
         expect(gateway.dials()).toBe(1);
       } finally { await gateway.close(); }
     });
+
+    it("reads the route a few times, backing off, while its worker fails fast for a whole window", async () => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), routeRefreshMs: 100, connectWindowMs: 2_000 });
+      relay.close(); relay = new CloudV2Relay(deps);
+      const gateway = await answering(502, 0);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      try {
+        const client = await app();
+        const closed = new Promise<number>(resolve => client.once("close", code => resolve(code)));
+        expect(await closed).toBe(1013);
+        // Refreshed after 100, 200, 400 and 800 ms of failures (then capped), not every 100 ms.
+        expect(gateway.dials()).toBeGreaterThan(20);
+        expect(vi.mocked(deps.workerRoute).mock.calls.length).toBeLessThanOrEqual(7);
+      } finally { await gateway.close(); }
+    }, 10_000);
   });
 
   it("reports a closed gateway failure to recovery, then clears it on a successful carrier", async () => {
