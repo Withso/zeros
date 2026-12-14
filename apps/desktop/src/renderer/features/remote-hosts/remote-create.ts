@@ -4,7 +4,10 @@
 // or recovers on its own. A step whose outcome is unknown is followed up only
 // by its own id (Check status, or a same-id retry once the host reports it
 // unconfirmed): an earlier step that completed is never sent again, so a lost
-// prompt acknowledgement can't create a second workspace. A Mac that becomes
+// prompt acknowledgement can't create a second workspace. A step the host
+// confirmed but whose result this window can't read is settled on the
+// controller, so nothing can read it later: the create ends there, truthfully,
+// and holds its scope until the person lets it go. A Mac that becomes
 // unavailable stops the sequence where it is; nothing falls back to This Mac.
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { remoteDraftKey, type RemoteCreateDrafts, type RemoteDraftScope } from "./remote-create-drafts";
@@ -29,9 +32,10 @@ export type RemoteCreateStep =
   | { status: "done"; operationId: string | null }
   /**
    * The host confirmed it, but this window can't read what it made (access
-   * changed while it was out). It stays confirmed, never sent again, and the
-   * steps that need its result wait until Check status, under access that may
-   * see it, reads that result.
+   * changed while it was out). It stays confirmed and is never sent again.
+   * The controller keeps nothing about a settled send, so there is no Check
+   * status for it: the steps that need its result never go (phase
+   * `unreadable`).
    */
   | { status: "confirmed"; operationId: string | null }
   | { status: "uncertain"; operationId: string; evidence: RemoteStepEvidence }
@@ -49,17 +53,23 @@ export interface RemoteCreateInput {
   title?: string;
 }
 
-export type RemoteCreatePhase = "running" | "done" | "waiting" | "interrupted" | "failed" | "stopped";
+/**
+ * `unreadable`: a step the host confirmed can't be read here and a later step
+ * needs its result. Final: nothing more is sent. The host did make it (a
+ * workspace, a chat), so another create for the same scope waits until the
+ * person lets this one go, rather than making a second one unasked.
+ */
+export type RemoteCreatePhase = "running" | "done" | "waiting" | "interrupted" | "unreadable" | "failed" | "stopped";
 
 /** A create in these phases still holds its scope: another create there waits for it to settle or be abandoned. */
-const HOLDING: ReadonlySet<RemoteCreatePhase> = new Set(["running", "waiting", "interrupted"]);
+const HOLDING: ReadonlySet<RemoteCreatePhase> = new Set(["running", "waiting", "interrupted", "unreadable"]);
 
 export interface RemoteCreateState {
-  input: RemoteCreateInput;
-  workspaceId: string | null;
-  turnId: string | null;
-  steps: Record<RemoteCreateStepName, RemoteCreateStep>;
-  phase: RemoteCreatePhase;
+  readonly input: Readonly<RemoteCreateInput>;
+  readonly workspaceId: string | null;
+  readonly turnId: string | null;
+  readonly steps: Readonly<Record<RemoteCreateStepName, Readonly<RemoteCreateStep>>>;
+  readonly phase: RemoteCreatePhase;
 }
 
 /** Refusals given before the host claimed any receipt: nothing ran. */
@@ -68,6 +78,8 @@ const NOT_STARTED = new Set(["invalid-request", "unknown-operation", "not-availa
 const STEP_OPERATION: Record<RemoteCreateStepName, string> = { workspace: "workspace.create", chat: "chats.upsert", prompt: "AGENT_PROMPT" };
 /** The most a host takes in one AGENT_PROMPT, in UTF-8 bytes. */
 export const REMOTE_PROMPT_MAX_BYTES = 100_000;
+/** The longest chat title a host takes in chats.upsert, in UTF-16 code units (its schema's string length). */
+export const REMOTE_TITLE_MAX_LENGTH = 512;
 
 /** Whether a prompt fits in one AGENT_PROMPT, by its UTF-8 size. */
 export function remotePromptFits(prompt: string): boolean {
@@ -102,22 +114,23 @@ export class RemoteCreateFlow {
   private readonly listeners = new Set<(state: RemoteCreateState) => void>();
 
   constructor(private readonly ops: RemoteCreateOps, input: RemoteCreateInput) {
-    this.state = {
-      input: { ...input },
+    // Frozen copies throughout: what a caller passed in or was handed back can't change what is sent.
+    this.state = Object.freeze({
+      input: Object.freeze({ ...input }),
       workspaceId: null,
       turnId: null,
-      steps: {
-        workspace: { status: "todo" },
-        chat: { status: "todo" },
+      steps: Object.freeze({
+        workspace: Object.freeze({ status: "todo" as const }),
+        chat: Object.freeze({ status: "todo" as const }),
         // Without text there is nothing to send: the agent waits in the new chat.
-        prompt: input.prompt.trim() ? { status: "todo" } : { status: "done", operationId: null },
-      },
+        prompt: Object.freeze(input.prompt.trim() ? { status: "todo" as const } : { status: "done" as const, operationId: null }),
+      }),
       phase: "running",
-    };
+    });
   }
 
   snapshot(): RemoteCreateState {
-    return { ...this.state, steps: { ...this.state.steps } };
+    return this.state;
   }
 
   subscribe(listener: (state: RemoteCreateState) => void): () => void {
@@ -131,16 +144,16 @@ export class RemoteCreateFlow {
   }
 
   /**
-   * Follows up every uncertain or confirmed-but-unread step by its own id,
-   * then continues with the steps after it once its result is read. Never
-   * sends a step again under a new id.
+   * Follows up every uncertain step by its own id, then continues with the
+   * steps after it once its result is read. Never sends a step again under a
+   * new id. A confirmed step is not asked about: the controller settled it.
    */
   recover(): Promise<RemoteCreateState> {
     return this.exclusive(async () => {
       for (const name of REMOTE_CREATE_STEPS) {
         const step = this.state.steps[name];
-        const operationId = step.status === "uncertain" || step.status === "confirmed" ? step.operationId : null;
-        if (operationId === null) continue;
+        if (step.status !== "uncertain") continue;
+        const { operationId } = step;
         if (!this.live()) break;
         const reply = await this.call(() => this.ops.checkStatus(this.state.input.hostId, operationId));
         // Not answered: the step stays as it was, followed up by its id next time.
@@ -159,8 +172,7 @@ export class RemoteCreateFlow {
    */
   stepActions(name: RemoteCreateStepName): RemoteUncertainAction[] {
     const step = this.state.steps[name];
-    // Confirmed: only its result is missing, so the only follow-up is reading it by its id.
-    if (step.status === "confirmed") return step.operationId === null ? [] : ["check-status"];
+    // A confirmed step has nothing to follow up: the controller keeps nothing about a settled send.
     if (step.status !== "uncertain") return [];
     const { hostId, repositoryId } = this.state.input;
     const destination: RemoteDestination = name === "workspace" || this.state.workspaceId === null
@@ -176,7 +188,8 @@ export class RemoteCreateFlow {
       const step = this.state.steps[name];
       if (step.status !== "uncertain" || !this.stepActions(name).includes("retry") || !this.live()) return this.snapshot();
       const reply = await this.call(() => this.ops.retry(this.state.input.hostId, step.operationId));
-      if (reply !== null) this.applySend(name, reply);
+      // A retry refused here (no id: revalidating, not connected, expired) never left: the step keeps its id and evidence.
+      if (reply !== null && (reply.ok || reply.operationId !== undefined)) this.applySend(name, reply);
       return this.advance();
     });
   }
@@ -184,12 +197,16 @@ export class RemoteCreateFlow {
   /**
    * The prompt only, under a new id, once the host reports its earlier send's
    * outcome unknown (it holds a receipt but can't say whether it ran). The
-   * caller has shown the duplicate warning. A prompt that merely may have run
-   * is followed up by Check status, never sent again; the workspace and chat
-   * are never sent again at all.
+   * caller has shown the duplicate warning for the send `acknowledged` names;
+   * if that send is no longer the prompt's (a new send since, even one whose
+   * outcome is unknown too), nothing is sent and the person decides again. A
+   * prompt that merely may have run is followed up by Check status, never sent
+   * again; the workspace and chat are never sent again at all.
    */
-  sendPromptAsNew(): Promise<RemoteCreateState> {
+  sendPromptAsNew(acknowledged: string): Promise<RemoteCreateState> {
     return this.exclusive(async () => {
+      const step = this.state.steps.prompt;
+      if (step.status !== "uncertain" || step.operationId !== acknowledged) return this.snapshot();
       if (!this.stepActions("prompt").includes("send-as-new") || this.state.workspaceId === null || !this.live()) return this.snapshot();
       this.set("prompt", { status: "todo" });
       return this.advance();
@@ -199,7 +216,7 @@ export class RemoteCreateFlow {
   /** Stops the sequence for good (remote workspaces turned off, account changed, Mac forgotten). */
   stop(): void {
     if (this.state.phase === "done" || this.state.phase === "failed") return;
-    this.state = { ...this.state, phase: "stopped" };
+    this.state = Object.freeze({ ...this.state, phase: "stopped" });
     this.emit();
   }
 
@@ -218,10 +235,18 @@ export class RemoteCreateFlow {
 
   private exclusive(work: () => Promise<RemoteCreateState>): Promise<RemoteCreateState> {
     const next = (this.running ?? Promise.resolve(this.state)).then(work, work);
-    this.running = next.finally(() => {
-      if (this.running === next) this.running = null;
+    const tracked: Promise<RemoteCreateState> = next.finally(() => {
+      if (this.running === tracked) this.running = null;
     });
+    // The caller gets `next` and its rejection; this copy only tracks the queue.
+    tracked.catch(() => undefined);
+    this.running = tracked;
     return next;
+  }
+
+  /** Whether a call is still queued or running (tests). */
+  get busy(): boolean {
+    return this.running !== null;
   }
 
   private async advance(): Promise<RemoteCreateState> {
@@ -230,7 +255,7 @@ export class RemoteCreateFlow {
       const step = this.state.steps[name];
       if (step.status === "done") continue;
       if (step.status === "confirmed") {
-        if (this.waitsOn(index)) return this.finish("waiting");
+        if (this.waitsOn(index)) return this.finish("unreadable");
         continue;
       }
       if (step.status === "uncertain") return this.finish("waiting");
@@ -244,7 +269,7 @@ export class RemoteCreateFlow {
       this.applySend(name, result);
       const after = this.state.steps[name];
       if (after.status === "confirmed") {
-        if (this.waitsOn(index)) return this.finish("waiting");
+        if (this.waitsOn(index)) return this.finish("unreadable");
         continue;
       }
       if (after.status !== "done") return this.finish(after.status === "failed" ? "failed" : "waiting");
@@ -291,8 +316,6 @@ export class RemoteCreateFlow {
   private applyStatus(name: RemoteCreateStepName, operationId: string, reply: RemoteCallResult): void {
     if (!this.live() || !reply.ok) return;
     const status = reply.result as { state?: unknown; result?: unknown } | undefined;
-    // A confirmed step is never taken back: only reading its result changes it.
-    if (this.state.steps[name].status === "confirmed" && status?.state !== "succeeded") return;
     switch (status?.state) {
       case "succeeded":
         if (this.learn(name, status.result)) this.set(name, { status: "done", operationId });
@@ -319,27 +342,29 @@ export class RemoteCreateFlow {
     if (name === "workspace") {
       const workspaceId = isUuidRecord(result, "workspaceId");
       if (workspaceId === null) return false;
-      this.state = { ...this.state, workspaceId };
+      this.state = Object.freeze({ ...this.state, workspaceId });
       return true;
     }
     if (name === "prompt") {
       const turnId = isUuidRecord(result, "turnId");
       if (turnId === null) return false;
-      this.state = { ...this.state, turnId };
+      this.state = Object.freeze({ ...this.state, turnId });
       return true;
     }
-    // The chat id was chosen here; a confirmed upsert is all that is needed.
-    return true;
+    // The chat must come back as the one this create named: a success with no chat in it (access changed
+    // while it was out) leaves the prompt unsent, as the chat may not be this window's to prompt.
+    const chat = typeof result === "object" && result !== null ? (result as { chat?: unknown }).chat : undefined;
+    return isUuidRecord(chat, "chatId") === this.state.input.chatId;
   }
 
   private set(name: RemoteCreateStepName, step: RemoteCreateStep): void {
-    this.state = { ...this.state, steps: { ...this.state.steps, [name]: step } };
+    this.state = Object.freeze({ ...this.state, steps: Object.freeze({ ...this.state.steps, [name]: Object.freeze({ ...step }) }) });
     this.emit();
   }
 
   private finish(phase: RemoteCreatePhase): RemoteCreateState {
     if (this.live()) {
-      this.state = { ...this.state, phase };
+      this.state = Object.freeze({ ...this.state, phase });
       this.emit();
     }
     return this.snapshot();
@@ -351,88 +376,81 @@ export class RemoteCreateFlow {
   }
 }
 
-/** The remote creates of this window, in memory, stopped together when remote workspaces turn off. */
+/**
+ * The remote creates of this window, in memory, stopped together when remote
+ * workspaces turn off. Every create belongs to the scope (account, Mac,
+ * repository) it was started for: an account change drops every create of
+ * the other accounts, finished or not, so none of their prompts stays
+ * readable, and a scope keeps at most its latest create.
+ */
 export class RemoteCreates {
-  private readonly flows = new Map<string, RemoteCreateFlow>();
-  /** The one create each account, Mac and repository holds, by flow id. */
-  private readonly intents = new Map<string, { id: string; scope: RemoteDraftScope }>();
-
-  start(id: string, ops: RemoteCreateOps, input: RemoteCreateInput): RemoteCreateFlow {
-    const existing = this.flows.get(id);
-    if (existing) return existing;
-    const flow = new RemoteCreateFlow(ops, input);
-    this.flows.set(id, flow);
-    return flow;
-  }
+  private readonly flows = new Map<string, { flow: RemoteCreateFlow; scope: Readonly<RemoteDraftScope> }>();
 
   /**
    * Starts the one create for this scope. Null while an earlier create there
-   * still runs, waits on an outcome or was interrupted: it holds the scope
-   * until it settles (done, failed) or is abandoned.
+   * still runs, waits on an outcome, was interrupted or can't be read: it
+   * holds the scope until it settles (done, failed) or is abandoned. A settled
+   * create there is dropped.
    */
   begin(scope: RemoteDraftScope, id: string, ops: RemoteCreateOps, input: RemoteCreateInput): RemoteCreateFlow | null {
-    if (this.holding(scope)) return null;
-    const flow = this.start(id, ops, input);
-    this.intents.set(remoteDraftKey(scope), { id, scope: { ...scope } });
+    if (this.holding(scope) || this.flows.has(id)) return null;
+    const owner = Object.freeze({ account: scope.account, hostId: scope.hostId, repositoryId: scope.repositoryId });
+    this.dropWhere(entry => remoteDraftKey(entry.scope) === remoteDraftKey(owner));
+    const flow = new RemoteCreateFlow(ops, input);
+    this.flows.set(id, { flow, scope: owner });
     return flow;
   }
 
   /** The create holding this scope, if any. */
   holding(scope: RemoteDraftScope): RemoteCreateFlow | undefined {
     const key = remoteDraftKey(scope);
-    const intent = this.intents.get(key);
-    if (!intent) return undefined;
-    const flow = this.flows.get(intent.id);
-    if (flow && HOLDING.has(flow.snapshot().phase)) return flow;
-    this.intents.delete(key);
+    for (const { flow, scope: owner } of this.flows.values())
+      if (remoteDraftKey(owner) === key && HOLDING.has(flow.snapshot().phase)) return flow;
     return undefined;
   }
 
   /** The person gave up on this scope's create: it sends nothing more and the scope is free. */
   abandon(scope: RemoteDraftScope): void {
     const key = remoteDraftKey(scope);
-    const intent = this.intents.get(key);
-    if (!intent) return;
-    this.intents.delete(key);
-    this.remove(intent.id);
+    this.dropWhere(entry => remoteDraftKey(entry.scope) === key);
   }
 
-  /** Only this account's creates stay; the others stop and free their scopes. */
+  /** Only this account's creates stay; every other account's, finished or not, stops and is dropped. */
   retainAccount(account: string): void {
-    for (const intent of [...this.intents.values()]) if (intent.scope.account !== account) this.abandon(intent.scope);
+    this.dropWhere(entry => entry.scope.account !== account);
   }
 
   /** Creates on a Mac no longer paired stop: Forget, or main no longer lists it. */
   retainHosts(hostIds: ReadonlySet<string>): void {
-    for (const flow of this.list()) if (!hostIds.has(flow.input.hostId)) this.stopHost(flow.input.hostId);
+    this.dropWhere(entry => !hostIds.has(entry.scope.hostId));
   }
 
   get(id: string): RemoteCreateFlow | undefined {
-    return this.flows.get(id);
+    return this.flows.get(id)?.flow;
   }
 
   list(): RemoteCreateState[] {
-    return [...this.flows.values()].map(flow => flow.snapshot());
+    return [...this.flows.values()].map(entry => entry.flow.snapshot());
   }
 
   remove(id: string): void {
-    this.flows.get(id)?.stop();
-    this.flows.delete(id);
+    this.dropWhere((_entry, key) => key === id);
   }
 
   stopHost(hostId: string): void {
-    for (const [id, flow] of [...this.flows]) {
-      if (flow.snapshot().input.hostId !== hostId) continue;
-      flow.stop();
-      this.flows.delete(id);
-    }
-    for (const [key, intent] of [...this.intents]) if (intent.scope.hostId === hostId) this.intents.delete(key);
+    this.dropWhere(entry => entry.scope.hostId === hostId);
   }
 
   stopAll(): void {
-    for (const flow of this.flows.values()) flow.stop();
-    this.flows.clear();
-    this.intents.clear();
+    this.dropWhere(() => true);
+  }
+
+  private dropWhere(match: (entry: { flow: RemoteCreateFlow; scope: Readonly<RemoteDraftScope> }, id: string) => boolean): void {
+    for (const [id, entry] of [...this.flows]) {
+      if (!match(entry, id)) continue;
+      entry.flow.stop();
+      this.flows.delete(id);
+    }
   }
 }
 
@@ -441,7 +459,9 @@ export type RemoteCreateRefusal =
   /** An earlier create for this account, Mac and repository hasn't settled or been abandoned. */
   | "create-in-progress"
   /** The draft is over the host's prompt limit (REMOTE_PROMPT_MAX_BYTES); it is kept whole for the person to shorten. */
-  | "prompt-too-long";
+  | "prompt-too-long"
+  /** The chat title is over the host's limit (REMOTE_TITLE_MAX_LENGTH): refused before a workspace is made for it. */
+  | "title-too-long";
 
 export type RemoteCreateStart = { ok: true; flow: RemoteCreateFlow } | { ok: false; reason: RemoteCreateRefusal };
 
@@ -462,10 +482,13 @@ export interface RemoteCreateStartDeps {
  * repository to use, and whether they can take a create now, is the caller's
  * to decide before this; nothing here falls back to This Mac or Cloud.
  */
-export function startRemoteCreate(scope: RemoteDraftScope & { repositoryId: string }, deps: RemoteCreateStartDeps, title?: string): RemoteCreateStart {
+export function startRemoteCreate(given: RemoteDraftScope & { repositoryId: string }, deps: RemoteCreateStartDeps, title?: string): RemoteCreateStart {
+  // A copy: the draft this create takes, and later clears, is the one named now, whatever happens to `given`.
+  const scope = Object.freeze({ account: given.account, hostId: given.hostId, repositoryId: given.repositoryId });
   const prompt = deps.drafts.get(scope)?.text ?? "";
-  // Checked before anything is sent: a workspace is never made for a prompt the host would refuse.
+  // Checked before anything is sent: a workspace is never made for a prompt or title the host would refuse.
   if (!remotePromptFits(prompt)) return { ok: false, reason: "prompt-too-long" };
+  if (title !== undefined && title.length > REMOTE_TITLE_MAX_LENGTH) return { ok: false, reason: "title-too-long" };
   const flow = deps.creates.begin(scope, deps.id(), deps.ops, {
     hostId: scope.hostId,
     repositoryId: scope.repositoryId,

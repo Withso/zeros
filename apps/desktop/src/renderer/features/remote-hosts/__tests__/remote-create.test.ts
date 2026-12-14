@@ -12,35 +12,50 @@ const input = { hostId: HOST, repositoryId: "web", chatId: CHAT, prompt: "Fix th
 
 type Sent = { operation: string; destination: unknown; params: Record<string, unknown>; operationId: string };
 
-/** A host that answers each operation from a script; every send gets a fresh id, as the controller gives it. */
+/**
+ * A host behind the real controller's rules: every send gets a fresh id; a
+ * send whose fate is known (a success, or a status that settled it) is
+ * forgotten, so Check status and retry on it answer `unknown-operation`, as
+ * the service does once the controller settled it.
+ */
 function fakeHost(script: Partial<Record<string, (sent: Sent) => RemoteCallResult>> = {}) {
   const sent: Sent[] = [];
   const statuses = new Map<string, RemoteCallResult>();
   const retried: string[] = [];
   const checked: string[] = [];
+  const settled = new Set<string>();
+  const settle = (reply: RemoteCallResult, operationId: string) => {
+    if (reply.ok) settled.add(operationId);
+    return reply;
+  };
   let next = 100;
   const ok: Record<string, (s: Sent) => RemoteCallResult> = {
     "workspace.create": s => ({ ok: true, operationId: s.operationId, result: { workspaceId: WS } }),
-    "chats.upsert": s => ({ ok: true, operationId: s.operationId, result: { chat: { chatId: CHAT } } }),
+    "chats.upsert": s => ({ ok: true, operationId: s.operationId, result: { chat: { chatId: (s.params.chat as { chatId: string }).chatId } } }),
     AGENT_PROMPT: s => ({ ok: true, operationId: s.operationId, result: { turnId: TURN } }),
   };
   const ops: RemoteCreateOps = {
     operate: async (destination, operation, params) => {
       const s = { operation, destination, params, operationId: id(next++) };
       sent.push(s);
-      return (script[operation] ?? ok[operation])!(s);
+      return settle((script[operation] ?? ok[operation])!(s), s.operationId);
     },
     checkStatus: async (_hostId, operationId) => {
       checked.push(operationId);
-      return statuses.get(operationId) ?? { ok: false, reason: "uncertain" };
+      if (settled.has(operationId)) return { ok: false, reason: "unknown-operation" };
+      const reply = statuses.get(operationId) ?? { ok: false, reason: "uncertain" };
+      const state = (reply.result as { state?: string } | undefined)?.state;
+      if (reply.ok && (state === "succeeded" || state === "failed")) settled.add(operationId);
+      return reply;
     },
     retry: async (_hostId, operationId) => {
       retried.push(operationId);
+      if (settled.has(operationId)) return { ok: false, reason: "unknown-operation" };
       const original = sent.find(s => s.operationId === operationId)!;
-      return ok[original.operation]!(original);
+      return settle(ok[original.operation]!(original), operationId);
     },
   };
-  return { ops, sent, statuses, retried, checked, operations: () => sent.map(s => s.operation) };
+  return { ops, sent, statuses, retried, checked, settled, operations: () => sent.map(s => s.operation) };
 }
 
 describe("remote create sequence", () => {
@@ -102,7 +117,7 @@ describe("remote create sequence", () => {
       : { ok: true, operationId: s.operationId, result: { turnId: TURN } } });
     const flow = new RemoteCreateFlow(host.ops, input);
     expect(await flow.run()).toMatchObject({ steps: { prompt: { status: "uncertain", evidence: "unknown" } } });
-    expect(await flow.sendPromptAsNew()).toMatchObject({ phase: "done", turnId: TURN });
+    expect(await flow.sendPromptAsNew(host.sent[2]!.operationId)).toMatchObject({ phase: "done", turnId: TURN });
     expect(host.operations()).toEqual(["workspace.create", "chats.upsert", "AGENT_PROMPT", "AGENT_PROMPT"]);
   });
 
@@ -111,7 +126,7 @@ describe("remote create sequence", () => {
     const flow = new RemoteCreateFlow(host.ops, input);
     expect(await flow.run()).toMatchObject({ phase: "waiting", steps: { prompt: { status: "uncertain", evidence: "may-have-run" } } });
     expect(flow.stepActions("prompt")).toEqual(["check-status", "dismiss"]);
-    expect(await flow.sendPromptAsNew()).toMatchObject({ phase: "waiting", steps: { prompt: { evidence: "may-have-run" } } });
+    expect(await flow.sendPromptAsNew(host.sent[2]!.operationId)).toMatchObject({ phase: "waiting", steps: { prompt: { evidence: "may-have-run" } } });
     expect(host.operations()).toEqual(["workspace.create", "chats.upsert", "AGENT_PROMPT"]);
   });
 
@@ -122,7 +137,7 @@ describe("remote create sequence", () => {
       await flow.run();
       const name = step === "workspace.create" ? "workspace" : "chat";
       expect(flow.stepActions(name)).toEqual(["dismiss"]);
-      expect(await flow.sendPromptAsNew()).toMatchObject({ phase: "waiting" });
+      expect(await flow.sendPromptAsNew(host.sent[0]!.operationId)).toMatchObject({ phase: "waiting" });
       expect(host.sent.filter(s => s.operation === step)).toHaveLength(1);
     }
     const host = fakeHost({ AGENT_PROMPT: s => ({ ok: false, reason: "uncertain", operationId: s.operationId }) });
@@ -154,7 +169,7 @@ describe("remote create sequence", () => {
     const base = fakeHost();
     const ops: RemoteCreateOps = { ...base.ops, operate: async (...args) => { entered(); await held; return base.ops.operate(...args); } };
     const flows = new RemoteCreates();
-    const flow = flows.start("one", ops, input);
+    const flow = flows.begin({ account: "account-a", hostId: HOST, repositoryId: "web" }, "one", ops, input)!;
     const running = flow.run();
     // The create is out when remote workspaces turn off.
     await reached;
@@ -165,35 +180,109 @@ describe("remote create sequence", () => {
   });
 });
 
-describe("a confirmed step whose result this window can't read", () => {
+describe("a confirmed step whose result this window can't read (review 30)", () => {
   // What the bridge hands back for a change once access changed while it was out: the outcome, no content.
   const redacted = (s: Sent): RemoteCallResult => ({ ok: true, operationId: s.operationId });
 
-  it("stays confirmed, is never sent again, and holds the chat and prompt until its result is read", async () => {
+  it("ends the create as unreadable: never sent again, no Check status (the controller settled it), no chat or prompt", async () => {
     const host = fakeHost({ "workspace.create": redacted });
     const flow = new RemoteCreateFlow(host.ops, input);
-    expect(await flow.run()).toMatchObject({ phase: "waiting", workspaceId: null, steps: { workspace: { status: "confirmed" }, chat: { status: "todo" } } });
-    expect(flow.stepActions("workspace")).toEqual(["check-status"]);
-    expect(await flow.run()).toMatchObject({ phase: "waiting" });
-    const createId = host.sent[0]!.operationId;
-    // Still unreadable, or a status that would downgrade it: it stays confirmed.
-    for (const reply of [{ state: "succeeded" }, { state: "unknown" }, { state: "failed" }, { state: "accepted" }]) {
-      host.statuses.set(createId, { ok: true, result: reply });
-      expect(await flow.recover()).toMatchObject({ phase: "waiting", steps: { workspace: { status: "confirmed", operationId: createId } } });
-    }
+    expect(await flow.run()).toMatchObject({ phase: "unreadable", workspaceId: null, steps: { workspace: { status: "confirmed" }, chat: { status: "todo" } } });
+    expect(flow.stepActions("workspace")).toEqual([]);
+    expect(await flow.run()).toMatchObject({ phase: "unreadable" });
+    expect(await flow.recover()).toMatchObject({ phase: "unreadable" });
+    // Nothing asks the host about a send the controller no longer knows.
+    expect(host.checked).toEqual([]);
     expect(host.operations()).toEqual(["workspace.create"]);
-    host.statuses.set(createId, { ok: true, result: { state: "succeeded", result: { workspaceId: WS } } });
-    expect(await flow.recover()).toMatchObject({ phase: "done", workspaceId: WS, turnId: TURN });
-    expect(host.operations()).toEqual(["workspace.create", "chats.upsert", "AGENT_PROMPT"]);
+  });
+
+  it("an uncertain create whose status comes back without its result ends unreadable; the settled id is never asked again", async () => {
+    const host = fakeHost({ "workspace.create": s => ({ ok: false, reason: "uncertain", operationId: s.operationId }) });
+    const flow = new RemoteCreateFlow(host.ops, input);
+    await flow.run();
+    const createId = host.sent[0]!.operationId;
+    // What the bridge hands back once access changed: the receipt state only.
+    host.statuses.set(createId, { ok: true, result: { state: "succeeded" } });
+    expect(await flow.recover()).toMatchObject({ phase: "unreadable", steps: { workspace: { status: "confirmed", operationId: createId } } });
+    expect(host.settled.has(createId)).toBe(true);
+    expect(await flow.recover()).toMatchObject({ phase: "unreadable" });
+    expect(host.checked).toEqual([createId]);
+    expect(host.operations()).toEqual(["workspace.create"]);
+  });
+
+  it("a chat upsert that succeeds without its chat (access changed) holds the prompt", async () => {
+    for (const reply of [redacted, (s: Sent) => ({ ok: true, operationId: s.operationId, result: { chat: { chatId: id(77) } } })]) {
+      const host = fakeHost({ "chats.upsert": reply });
+      const flow = new RemoteCreateFlow(host.ops, input);
+      expect(await flow.run()).toMatchObject({ phase: "unreadable", workspaceId: WS, steps: { chat: { status: "confirmed" }, prompt: { status: "todo" } } });
+      expect(host.operations()).toEqual(["workspace.create", "chats.upsert"]);
+    }
   });
 
   it("a confirmed prompt with an unreadable turn ends the create: nothing depends on it", async () => {
     const host = fakeHost({ AGENT_PROMPT: redacted });
     const flow = new RemoteCreateFlow(host.ops, input);
     expect(await flow.run()).toMatchObject({ phase: "done", turnId: null, steps: { prompt: { status: "confirmed" } } });
-    expect(flow.stepActions("prompt")).toEqual(["check-status"]);
-    expect(await flow.sendPromptAsNew()).toMatchObject({ phase: "done" });
+    expect(flow.stepActions("prompt")).toEqual([]);
+    expect(await flow.sendPromptAsNew(host.sent[2]!.operationId)).toMatchObject({ phase: "done" });
     expect(host.operations()).toEqual(["workspace.create", "chats.upsert", "AGENT_PROMPT"]);
+  });
+});
+
+describe("follow-ups that never send twice (review 30)", () => {
+  it("a retry refused here keeps the step's id and evidence", async () => {
+    for (const reason of ["revalidating", "not-connected", "expired"]) {
+      const host = fakeHost({ "chats.upsert": s => ({ ok: false, reason: "uncertain", operationId: s.operationId }) });
+      const chatOp = () => host.sent[1]!.operationId;
+      const flow = new RemoteCreateFlow({ ...host.ops, retry: async () => ({ ok: false, reason }) }, input);
+      await flow.run();
+      host.statuses.set(chatOp(), { ok: true, result: { state: "unconfirmed", operationId: chatOp() } });
+      await flow.recover();
+      expect(await flow.retryStep("chat")).toMatchObject({ phase: "waiting", steps: { chat: { status: "uncertain", operationId: chatOp(), evidence: "unconfirmed" } } });
+      expect(flow.stepActions("chat")).toEqual(["retry", "dismiss"]);
+    }
+  });
+
+  it("Send as new is bound to the send whose warning was acknowledged: a second unknown outcome needs a new decision", async () => {
+    const host = fakeHost({ AGENT_PROMPT: s => ({ ok: false, reason: "outcome-unknown", operationId: s.operationId }) });
+    const flow = new RemoteCreateFlow(host.ops, input);
+    await flow.run();
+    const first = host.sent[2]!.operationId;
+    // Two queued presses for the same warning.
+    const [one, two] = await Promise.all([flow.sendPromptAsNew(first), flow.sendPromptAsNew(first)]);
+    expect(one).toMatchObject({ steps: { prompt: { status: "uncertain", evidence: "unknown" } } });
+    const second = host.sent[3]!.operationId;
+    expect(two).toMatchObject({ steps: { prompt: { operationId: second } } });
+    expect(host.operations()).toEqual(["workspace.create", "chats.upsert", "AGENT_PROMPT", "AGENT_PROMPT"]);
+    // A new decision, for the new send, sends once more.
+    await flow.sendPromptAsNew(second);
+    expect(host.operations().filter(name => name === "AGENT_PROMPT")).toHaveLength(3);
+  });
+
+  it("frees its queue once the last call settles", async () => {
+    const flow = new RemoteCreateFlow(fakeHost().ops, input);
+    const running = flow.run();
+    expect(flow.busy).toBe(true);
+    await running;
+    await Promise.resolve();
+    expect(flow.busy).toBe(false);
+  });
+
+  it("hands out frozen state: changing a snapshot changes nothing that is sent", async () => {
+    const host = fakeHost({ "workspace.create": s => ({ ok: false, reason: "uncertain", operationId: s.operationId }) });
+    const given = { ...input };
+    const flow = new RemoteCreateFlow(host.ops, given);
+    given.prompt = "something else";
+    given.repositoryId = "other";
+    const state = await flow.run();
+    expect(Object.isFrozen(state) && Object.isFrozen(state.input) && Object.isFrozen(state.steps) && Object.isFrozen(state.steps.workspace)).toBe(true);
+    expect(() => {
+      (state.steps as Record<string, unknown>).workspace = { status: "todo" };
+    }).toThrow();
+    host.statuses.set(host.sent[0]!.operationId, { ok: true, result: { state: "succeeded", result: { workspaceId: WS } } });
+    await flow.recover();
+    expect(host.sent.map(s => s.params.prompt).filter(Boolean)).toEqual(["Fix the build"]);
+    expect(host.sent[0]).toMatchObject({ destination: { repositoryId: "web" } });
   });
 });
 
@@ -310,6 +399,84 @@ describe("starting a create in one scope (account, Mac, repository)", () => {
     expect(busy()).toBe(false);
     drafts.set(scope, { text: "é".repeat(50_000) });
     expect(start().ok).toBe(true);
+  });
+
+  it("refuses a chat title over the host's 512 before a workspace is made", () => {
+    const host = fakeHost();
+    const drafts = new RemoteCreateDrafts();
+    const creates = new RemoteCreates();
+    let n = 50;
+    const deps = { ops: host.ops, drafts, creates, id: () => id(n++) };
+    drafts.set(scope, { text: "Fix the build" });
+    expect(startRemoteCreate(scope, deps, "t".repeat(513))).toEqual({ ok: false, reason: "title-too-long" });
+    expect(host.sent).toEqual([]);
+    expect(drafts.get(scope)).toEqual({ text: "Fix the build" });
+    expect(startRemoteCreate(scope, deps, "t".repeat(512)).ok).toBe(true);
+  });
+
+  it("a scope changed by its caller during a suspended create can't clear another repository's draft", async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const base = fakeHost();
+    const drafts = new RemoteCreateDrafts();
+    const creates = new RemoteCreates();
+    let n = 50;
+    const deps = { ops: { ...base.ops, operate: async (...args: Parameters<RemoteCreateOps["operate"]>) => { await held; return base.ops.operate(...args); } }, drafts, creates, id: () => id(n++) };
+    const given = { ...scope };
+    drafts.set(scope, { text: "Same text" });
+    drafts.set({ ...scope, repositoryId: "docs" }, { text: "Same text" });
+    const flow = flowOf(startRemoteCreate(given, deps));
+    given.repositoryId = "docs";
+    release();
+    await flow.run();
+    expect(drafts.get(scope)).toBeUndefined();
+    expect(drafts.get({ ...scope, repositoryId: "docs" })).toEqual({ text: "Same text" });
+    expect(base.sent[0]).toMatchObject({ destination: { repositoryId: "web" } });
+  });
+
+  it("an account switch drops the other account's creates, finished or failed, and their prompts with them", async () => {
+    const host = fakeHost();
+    const { drafts, creates, start } = setup(host.ops);
+    drafts.set(scope, { text: "Account A's secret plan" });
+    const done = flowOf(start());
+    expect(await done.run()).toMatchObject({ phase: "done" });
+    // Settled, it no longer holds the scope, but it is still listed for its own account.
+    expect(creates.holding(scope)).toBeUndefined();
+    expect(creates.list().map(state => state.input.prompt)).toEqual(["Account A's secret plan"]);
+    creates.retainAccount("account-b");
+    expect(creates.list()).toEqual([]);
+    expect(creates.get(id(50))).toBeUndefined();
+
+    const refused = fakeHost({ "workspace.create": () => ({ ok: false, reason: "not-available" }) });
+    const second = setup(refused.ops);
+    second.drafts.set(scope, { text: "Another plan" });
+    expect(await flowOf(second.start()).run()).toMatchObject({ phase: "failed" });
+    second.creates.retainAccount("account-b");
+    expect(second.creates.list()).toEqual([]);
+  });
+
+  it("a new create in a scope drops that scope's settled one; other scopes keep theirs", async () => {
+    const host = fakeHost();
+    const { drafts, creates, start } = setup(host.ops);
+    const docs = { ...scope, repositoryId: "docs" };
+    let n = 90;
+    drafts.set(docs, { text: "Docs plan" });
+    await flowOf(startRemoteCreate(docs, { ops: host.ops, drafts, creates, id: () => id(n++) })).run();
+    drafts.set(scope, { text: "First" });
+    await flowOf(start()).run();
+    drafts.set(scope, { text: "Second" });
+    await flowOf(start()).run();
+    expect(creates.list().map(state => state.input.prompt).sort()).toEqual(["Docs plan", "Second"]);
+  });
+
+  it("an unreadable create holds its scope until the person lets it go", async () => {
+    const host = fakeHost({ "workspace.create": s => ({ ok: true, operationId: s.operationId }) });
+    const { drafts, creates, busy, start } = setup(host.ops);
+    drafts.set(scope, { text: "Fix the build" });
+    expect(await flowOf(start()).run()).toMatchObject({ phase: "unreadable" });
+    expect(start()).toEqual({ ok: false, reason: "create-in-progress" });
+    creates.abandon(scope);
+    expect(busy()).toBe(false);
   });
 
   it("an account change or a forgotten Mac stops its creates and frees their scopes", async () => {
