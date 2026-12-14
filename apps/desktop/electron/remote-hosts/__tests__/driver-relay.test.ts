@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 
 describe("the controller test driver through the SSH carrier (fake-ssh relay to a served host)", () => {
-  it("inits, pairs with the owner's approval on the host, works in one long connection, reconnects, resyncs in a new process, forgets and cleans up", async () => {
+  it("inits, pairs with the owner's approval on the host, works in one long connection, reconnects, resyncs in a new process, ends on a revoke, forgets and cleans up", async () => {
     process.env[FLAG] = "1";
     const host = provisioned();
     const served = await startServedHost(host.profile);
@@ -122,7 +122,9 @@ function driverProcess(argv: string[], ssh: string) {
   const exited = new Promise<{ code: number | null; at: number }>(resolve => child.once("close", code => resolve({ code, at: Date.now() })));
   const until = async (match: () => boolean, what: string) => {
     for (const deadline = Date.now() + 30_000; !match();) {
-      if (Date.now() > deadline || child.exitCode !== null) throw new Error(`timed out waiting for ${what}: ${JSON.stringify(lines)}`);
+      // Only the line types: a full line can hold the pairing comparison code.
+      if (Date.now() > deadline || child.exitCode !== null)
+        throw new Error(`timed out waiting for ${what}; lines: ${lines.map(line => String(line.type)).join(", ")}`);
       await new Promise(resolve => setTimeout(resolve, 20));
     }
   };
@@ -268,7 +270,7 @@ describe("stopping the driver process (SIGTERM, stdin still open)", () => {
     expect(await pairing).toBe(DRIVER_EXIT.failed);
     expect(lossy.loseVerdict).toBe(false);
     const alias = (terminal.out.find(value => value.type === "pair-failed") as { pending?: string } | undefined)?.pending;
-    if (!alias) throw new Error(`no recoverable pairing: ${JSON.stringify(terminal.out)}`);
+    if (!alias) throw new Error(`no recoverable pairing; lines: ${terminal.out.map(value => String(value.type)).join(", ")}`);
     // The owner reads the new controller's id on the host.
     const [controllerId] = (await listGrants()).map(grant => grant.controllerId).filter(id => !before.has(id));
     if (!controllerId) throw new Error("the host approved no new controller");
@@ -280,7 +282,7 @@ describe("stopping the driver process (SIGTERM, stdin still open)", () => {
     const sent = Date.now();
     recovery.child.kill("SIGTERM");
     const { code: exit, at } = await recovery.exited;
-    // Well inside the fake network's 5 s hold: the stop ended the run, the run did not end on its own.
+    // The run is held until released or for 20 s: only the stop can have ended it this soon.
     expect(at - sent).toBeLessThan(2_500);
     expect(exit).not.toBe(0);
     expect(recovery.lines.some(line => line.type === "paired")).toBe(false);

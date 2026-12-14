@@ -15,7 +15,10 @@ import * as path from "node:path";
 import { acquireExclusiveLock, LockBusyError, pidAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { ATTACH_ENTRY, REPO_ROOT } from "./fake-ssh";
 
-const BINARIES = { sshd: "/usr/sbin/sshd", ssh: "/usr/bin/ssh", sshKeygen: "/usr/bin/ssh-keygen", sshAgent: "/usr/bin/ssh-agent", sshAdd: "/usr/bin/ssh-add" } as const;
+const BINARIES = {
+  sshd: "/usr/sbin/sshd", ssh: "/usr/bin/ssh", sshKeygen: "/usr/bin/ssh-keygen", sshKeyscan: "/usr/bin/ssh-keyscan",
+  sshAgent: "/usr/bin/ssh-agent", sshAdd: "/usr/bin/ssh-add",
+} as const;
 
 export type LoopbackAvailability = { available: true } | { available: false; reason: string };
 
@@ -51,6 +54,11 @@ export interface LoopbackSshd {
   ssh: string;
   /** The processes of this server's sessions that are still running (the forced command and anything it started). */
   sessionProcesses(): number[];
+  /**
+   * Gives the server a new host key, as a reinstalled Mac would, and resolves
+   * once it serves it. The returned function puts the original key back.
+   */
+  changeHostKey(): Promise<() => Promise<void>>;
   /** Ends sshd, every session process it started and the agent, awaited and bounded. */
   stop(): Promise<void>;
 }
@@ -331,11 +339,37 @@ async function startUnder(
     if (i > 200 || sshd.exitCode !== null) throw new Error(`sshd did not start: ${stderr}`);
     await new Promise(resolve => setTimeout(resolve, 25));
   }
-  const [, key] = fs.readFileSync(`${hostKeyFile}.pub`, "utf8").trim().split(/\s+/);
+  const publicKey = () => fs.readFileSync(`${hostKeyFile}.pub`, "utf8").trim().split(/\s+/)[1]!;
+  const key = publicKey();
+  // sshd reads its host keys when it starts; SIGHUP makes it start again (same process with -D) with the files as they are now.
+  const serve = async (expected: string) => {
+    sshd.kill("SIGHUP");
+    for (let i = 0; ; i += 1) {
+      let served = "";
+      try {
+        served = execFileSync(BINARIES.sshKeyscan, ["-t", "ed25519", "-p", String(port), "127.0.0.1"], { stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).toString();
+      } catch { /* restarting */ }
+      if (served.split("\n").some(line => line.trim().split(/\s+/)[2] === expected)) return;
+      if (i > 200 || sshd.exitCode !== null) throw new Error(`sshd did not serve the new host key: ${stderr}`);
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  };
   return {
     port, user: os.userInfo().username, hostKey: { algorithm: "ssh-ed25519", key: key! },
     identityFile: `${clientKey}.pub`, strangerIdentityFile: `${strangerKey}.pub`, agentSocket, ssh: BINARIES.ssh,
     sessionProcesses: () => processesMarked(marker),
+    changeHostKey: async () => {
+      const original = path.join(dir, "host_ed25519.original");
+      fs.renameSync(hostKeyFile, original);
+      fs.renameSync(`${hostKeyFile}.pub`, `${original}.pub`);
+      keygen(hostKeyFile);
+      await serve(publicKey());
+      return async () => {
+        fs.renameSync(original, hostKeyFile);
+        fs.renameSync(`${original}.pub`, `${hostKeyFile}.pub`);
+        await serve(key);
+      };
+    },
     // Resolves once sshd and the agent have exited and the port accepts nothing.
     stop: async () => {
       await stopAll();

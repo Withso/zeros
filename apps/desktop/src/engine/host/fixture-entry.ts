@@ -95,9 +95,12 @@ export function runHostFixture(
           : `${root} could not be made.`);
         return 3;
       }
+      // Empty, and the same directory before and after the read (Node can't list through a held descriptor). This
+      // samples whatever is at the path now; expectRoot then requires that same directory under the profile lock.
       const made = lstatSync(root, { bigint: true });
-      // Still empty: the folder sampled is the one just made, not one renamed onto this path in between.
-      if (!made.isDirectory() || readdirSync(root).length !== 0) {
+      const empty = made.isDirectory() && readdirSync(root).length === 0;
+      const after = lstatSync(root, { bigint: true });
+      if (!empty || !after.isDirectory() || after.dev !== made.dev || after.ino !== made.ino) {
         io.err(`${root} changed while it was being made; it is left as it is.`);
         return 3;
       }

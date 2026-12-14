@@ -50,7 +50,7 @@ describe("loopback sshd for the driver", () => {
 });
 
 describe.skipIf(!availability.available)("the controller test driver through a real loopback sshd (Linux fixture)", () => {
-  it("scans, pairs, works in one long connection, reconnects, resyncs in a new process, forgets and cleans up", async () => {
+  it("scans, pairs, works in one long connection, reconnects, resyncs in a new process, is refused on a changed host key and after a revoke, forgets and cleans up", async () => {
     process.env[FLAG] = "1";
     const host = provisioned({ profileName: "the host's profile" });
     const odd = path.join(tempDir("zdl-"), "it's a dir");
@@ -79,6 +79,7 @@ describe.skipIf(!availability.available)("the controller test driver through a r
       identityFile,
       hostKey: sshd.hostKey,
       scan: true,
+      changeHostKey: sshd.changeHostKey,
     });
     ran += 1;
   }, 240_000);

@@ -19,6 +19,8 @@ import { UncertainSendStore } from "../uncertain-sends";
 import type { SshHostPin } from "../ssh-carrier";
 import { profileText } from "./controller-fixtures";
 import { reviewOnHost, waitConfirmed } from "./journey";
+import { callHostAdmin } from "../../../src/engine/host/admin-channel";
+import { hostProfileLayout } from "../../../src/engine/host/profile";
 import { lossyConnections } from "./lossy-connection";
 
 const SLOW = 20_000;
@@ -54,7 +56,8 @@ export class ScriptedTerminal {
     for (;;) {
       const found = this.out.slice(from).find(match);
       if (found) return found;
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; output: ${JSON.stringify(this.out).slice(-2000)}; ${this.err.join("\n")}`);
+      // Only the output's types: a full line can hold the pairing comparison code.
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; output: ${this.out.map(value => String(value.type)).join(", ")}; ${this.err.join("\n")}`);
       await new Promise(resolve => setTimeout(resolve, 20));
     }
   }
@@ -81,6 +84,8 @@ export interface DriverJourneyInput {
   hostKey: SshHostPin;
   /** Real OpenSSH only: `scan` must find exactly this key through the system's ssh-keyscan first. */
   scan?: true;
+  /** Real OpenSSH only: gives the server a new host key; the returned function puts the original back. */
+  changeHostKey?: () => Promise<() => Promise<void>>;
 }
 
 const isCreate = (frame: Record<string, unknown>) => frame.type === "operate" && (frame.request as { operation?: unknown } | undefined)?.operation === "workspace.create";
@@ -268,6 +273,33 @@ export async function runDriverJourney(input: DriverJourneyInput) {
   const dismissed = run(["dismiss", hostId, second]);
   expect(await dismissed.exit).toBe(DRIVER_EXIT.ok);
   expect(dismissed.terminal.out[0]).toMatchObject({ type: "dismissed", operationId: second, removed: true });
+
+  if (input.changeHostKey) {
+    // The host's SSH key changed while the pin stays the original: OpenSSH refuses the run before the host is
+    // reached, and the pin is not replaced. With the original key back, the same pairing connects again.
+    const restore = await input.changeHostKey();
+    const changed = run(["connect", hostId]);
+    expect(await changed.exit).toBe(DRIVER_EXIT.failed);
+    expect(changed.terminal.out).toEqual([{ type: "connect-failed", reading: { state: "ssh-key-changed" } }]);
+    expect(new PairedHostStore(kept.hosts).get(hostId)!.sshPin).toEqual(record.sshPin);
+    await restore();
+    const back = run(["connect", hostId]);
+    await back.terminal.waitFor(value => value.type === "connected", "the connection with the original key");
+    back.terminal.type(null);
+    expect(await back.exit).toBe(DRIVER_EXIT.ok);
+  }
+
+  // The owner revokes the grant on the host: the open connection ends with access revoked, and a new one is refused.
+  const live = run(["connect", hostId]);
+  await live.terminal.waitFor(value => value.type === "connected", "the connection before the revoke");
+  const revoked = await callHostAdmin(hostProfileLayout(input.host.profile).root, { op: "grants.revoke", controllerId: record.controllerId });
+  expect(revoked).toMatchObject({ ok: true });
+  expect(await live.terminal.waitFor(value => value.type === "ended", "the revoked connection to end")).toMatchObject({ reading: { state: "access-revoked" } });
+  live.terminal.type(null);
+  expect(await live.exit).toBe(DRIVER_EXIT.ok);
+  const refused = run(["connect", hostId]);
+  expect(await refused.exit).toBe(DRIVER_EXIT.failed);
+  expect(refused.terminal.out).toEqual([{ type: "connect-failed", reading: { state: "access-revoked" } }]);
 
   // Forget removes the pairing; cleanup removes the profile.
   const forgotten = run(["forget", hostId]);
