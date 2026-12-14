@@ -730,11 +730,32 @@ export class RemoteHostsService {
     if (refused) return refused;
     const controller = this.current();
     if (!controller) return refuse("not-available");
+    const generation = this.generation;
+    const suspensions = this.suspensions;
+    const owner = this.owner;
+    // A sync is emitted while its Connect is still running, before main publishes that connection: a window with no
+    // baseline asks right away. The request waits for that Connect, so it resyncs the connection the sync came from.
+    const inFlight = this.connecting.get(hostId);
+    if (inFlight && inFlight.generation === generation) {
+      await inFlight.done;
+      if (this.generation !== generation || this.owner !== owner) return refuse("feature-off");
+      const changed = this.refusal(caller);
+      if (changed) return changed;
+      if (this.suspensions !== suspensions) return refuse("revalidating");
+    }
     const session = this.sessions.get(hostId);
     if (!session || session.closed) return refuse("not-connected");
+    const pairing = controller.paired().find(entry => entry.hostId === hostId)?.ssh.hostKeyAlias;
     this.sessions.delete(hostId);
     controller.requireSnapshot(hostId);
     await session.ended;
+    // The connection is made again only under the admission this request began with: a gate turned off and on,
+    // another account, a revalidation or a replacement pairing meanwhile needs a new explicit Connect.
+    if (this.generation !== generation || this.owner !== owner || this.current() !== controller) return refuse("feature-off");
+    const changed = this.refusal(caller);
+    if (changed) return changed;
+    if (this.suspensions !== suspensions) return refuse("revalidating");
+    if (pairing === undefined || controller.paired().find(entry => entry.hostId === hostId)?.ssh.hostKeyAlias !== pairing) return refuse("not-paired");
     return this.connect(caller, hostId);
   }
 

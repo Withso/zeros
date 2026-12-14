@@ -144,6 +144,81 @@ describe("the window's stream of a host's content", () => {
   });
 });
 
+describe("a resync only under the admission it began with", () => {
+  it("never reconnects after the gate went off and on again while the old connection ended", async () => {
+    const { service, carrier, delivered } = await connected();
+    const opened = carrier.opened;
+    const before = delivered().length;
+    const asked = service.resync(OWNER, HOST);
+    service.setEnabled(OWNER, false);
+    expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+    expect(await asked).toEqual({ ok: false, reason: "feature-off" });
+    await settle(20);
+    expect(carrier.opened).toBe(opened);
+    expect(delivered().slice(before)).toEqual([]);
+    // A fresh explicit Connect still works.
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+  });
+
+  it("never reconnects to a pairing that replaced the one it began with", async () => {
+    const { c, service, carrier } = await connected();
+    const opened = carrier.opened;
+    const record = c.store.get(HOST)!;
+    const asked = service.resync(OWNER, HOST);
+    c.store.forget(HOST);
+    c.store.add({ ...record, ssh: { ...record.ssh, hostKeyAlias: `zeros-${uuid(77)}` } });
+    expect(await asked).toEqual({ ok: false, reason: "not-paired" });
+    await settle(20);
+    expect(carrier.opened).toBe(opened);
+  });
+
+  it("refuses for an account main no longer holds", async () => {
+    let identity: RemoteHostsIdentity = A;
+    const { c, service } = await connected();
+    // Rebuilt with a switchable identity on the same controller.
+    const switching = new RemoteHostsService({
+      controller: account => (account === A.account ? c.controller : null),
+      authorizer: { entitled: () => true },
+      identity: () => identity,
+      emit: () => undefined,
+    });
+    switching.setEnabled(OWNER, true);
+    service.setEnabled(OWNER, false);
+    expect(await switching.connect(OWNER, HOST)).toEqual({ ok: true });
+    const asked = switching.resync(OWNER, HOST);
+    identity = { account: "account-b", session: "session-9" };
+    expect(await asked).toEqual({ ok: false, reason: "not-authorized" });
+  });
+
+  it("waits for the Connect its sync came from, so a window with no baseline is not left empty", async () => {
+    const h = await startHarness(tempDir(), { device: {} });
+    harnesses.push(h);
+    const carrier = socketCarrier(() => h.socketPath);
+    const c = await testController(carrier, { now: () => h.clock.now, account: A.account });
+    await pairWithHarness(h, c, { web: FULL });
+    const emitted: RemoteHostsEvent[] = [];
+    let asked: Promise<unknown> | null = null;
+    const service: RemoteHostsService = new RemoteHostsService({
+      controller: account => (account === A.account ? c.controller : null),
+      authorizer: { entitled: () => true },
+      identity: () => A,
+      // The window asks the moment the sync arrives, before main has published the connection.
+      emit: (_owner, event) => {
+        emitted.push(event);
+        if (event.kind === "sync" && asked === null) asked = service.resync(OWNER, HOST);
+      },
+      now: () => h.clock.now,
+    });
+    service.setEnabled(OWNER, true);
+    expect(await service.connect(OWNER, HOST)).toEqual({ ok: true });
+    expect(await asked).toEqual({ ok: true });
+    const syncs = emitted.filter(event => event.kind === "sync");
+    expect(syncs).toHaveLength(2);
+    expect(syncs[1]).toMatchObject({ mode: "resynced", snapshot: expect.any(Object) });
+    expect(c.controller.status(HOST).connected).toBe(true);
+  });
+});
+
 describe("following up an uncertain send from the window", () => {
   it("lists what and where, never the parameters, and dismisses only this host's send", async () => {
     const { c, service, hold, carrier } = await connected();
