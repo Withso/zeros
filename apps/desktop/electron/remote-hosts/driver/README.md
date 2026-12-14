@@ -56,7 +56,7 @@ This shows that the host, the attach helper and every Git child they start make 
 
    ```sh
    node -e 'require("net").connect(443, "example.com").on("connect", s => process.exit(0)).on("error", () => process.exit(0))'   # outbound TCP connect
-   node -e 'require("dns").lookup("example.com", () => process.exit(0))'                                                          # DNS lookup
+   node -e 'require("dns").resolve4("example.com", () => process.exit(0))'                                                        # DNS query (lookup() may answer from a cache)
    node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => s.close())'                                     # TCP listener
    node -e 'const s = require("dgram").createSocket("udp4"); s.send("x", 9, "127.0.0.1", () => s.close())'                        # UDP send
    git ls-remote https://example.com/none.git 2>/dev/null; true                                                                     # a Git child's connect
@@ -107,13 +107,17 @@ The passphrase is not stored anywhere: the agent forgets the key after 4 hours o
 ## 5. Host Mac: enroll the key
 
 ```sh
-node --import tsx apps/desktop/src/engine/host/fixture-entry.ts enroll --profile "$P/host" --key "$P/zeros_driver_ed25519.pub"
+node --import tsx apps/desktop/src/engine/host/fixture-entry.ts enroll --profile "$P/host" --key "$P/zeros_driver_ed25519.pub" > "$P/enroll.json" && cat "$P/enroll.json"
 ```
 
-This prints `{"type":"authorized-key","line":"restrict,command=…"}`.
+This saves and prints `{"type":"authorized-key","line":"restrict,command=…"}`.
 
 1. Back up `~/.ssh/authorized_keys` to `$P/authorized_keys.before` (or note that it didn't exist).
-2. Append the `line` value to it, as one line, without the JSON quotes around it.
+2. Append the JSON-decoded `line` value to it, as one line. Decode it rather than copy it by hand: the forced command holds quotes that must stay exactly as written:
+
+   ```sh
+   node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).line + "\n")' "$P/enroll.json" >> ~/.ssh/authorized_keys
+   ```
 
 The forced command runs only this checkout's attach helper for this profile. It ignores whatever the controller asks to run. `enroll` refuses a path holding a double quote or a control character.
 
@@ -186,7 +190,7 @@ To prove refusal without Edit:
 
 1. Revoke the grant on the host (`host grants revoke <controller-id>`).
 2. Quit the driver (`{"op":"quit"}`), then `zr forget <host-id> --profile "$P/controller"`.
-3. Pair afresh (section 6), granting `read create-workspace run-agent`.
+3. Pair again from the pairing command in section 6 (not `init`: the controller profile is still there, and `init` refuses it), granting `read create-workspace run-agent`.
 4. Repeat the steps above. The edit must be refused.
 
 ## 8. Exit checks

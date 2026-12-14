@@ -39,6 +39,12 @@ const MarkerSchema = z.object({
   sealer: z.enum(["keychain", "file"]),
   /** The Keychain item's account name (keychain profiles only). */
   keychainAccount: z.string().uuid().optional(),
+  /**
+   * A digest of the key this profile stored in that item (keychain profiles
+   * only; see keychainKeyDigest in sealing.ts): an item under the account that
+   * doesn't match is not this profile's, and is never used or deleted.
+   */
+  keychainKeyDigest: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 }).strict();
 export type DriverMarker = z.infer<typeof MarkerSchema>;
 
@@ -109,7 +115,9 @@ function readMarker(root: string, uid: number | undefined, name = DRIVER_MARKER)
     }
     const marker = MarkerSchema.safeParse(parsed);
     if (!marker.success) refuse(`The driver marker in ${root} is damaged.`);
-    if ((marker.data.sealer === "keychain") !== (marker.data.keychainAccount !== undefined)) refuse(`The driver marker in ${root} is damaged.`);
+    const keychain = marker.data.sealer === "keychain";
+    if (keychain !== (marker.data.keychainAccount !== undefined) || keychain !== (marker.data.keychainKeyDigest !== undefined))
+      refuse(`The driver marker in ${root} is damaged.`);
     return marker.data;
   } finally {
     closeSync(fd);
@@ -151,11 +159,13 @@ function writePrivateFile(file: string, value: unknown): void {
 }
 
 function sameMarker(a: DriverMarker, b: DriverMarker): boolean {
-  return a.dev === b.dev && a.ino === b.ino && a.sealer === b.sealer && a.keychainAccount === b.keychainAccount;
+  return a.dev === b.dev && a.ino === b.ino && a.sealer === b.sealer && a.keychainAccount === b.keychainAccount && a.keychainKeyDigest === b.keychainKeyDigest;
 }
 
 /** How `init` makes a profile's sealing key, and takes it back if `init` can't finish. */
 export interface DriverProvisioning {
+  /** Keychain profiles: the digest of the key `provision` will store, recorded before it does. */
+  keychainKeyDigest?: string;
   provision(root: string, marker: DriverMarker): void;
   /** Removes only what `provision` itself made, nothing that was there before it; throws if it can't be sure it did. */
   unprovision(root: string, marker: DriverMarker): void;
@@ -187,7 +197,7 @@ export function initDriverProfile(given: string, sealer: DriverSealer, provision
     checks.onStep?.("locked");
     const marker: DriverMarker = {
       kind: "zeros-remote-driver-profile", version: 1, ...identity, sealer,
-      ...(sealer === "keychain" ? { keychainAccount: randomUUID() } : {}),
+      ...(sealer === "keychain" ? { keychainAccount: randomUUID(), keychainKeyDigest: provisioning.keychainKeyDigest ?? refuse("A Keychain profile needs its key's digest.") } : {}),
     };
     // The folder this process made is still the one at this path, and holds only its lock.
     assertProfileFolder(root, marker, uid);

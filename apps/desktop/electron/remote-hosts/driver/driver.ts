@@ -32,7 +32,8 @@ import {
   type DriverMarker, type DriverProfileChecks, type DriverSealer, type OwnedDriverProfile,
 } from "./profile";
 import {
-  createFileKey, createKeychainKey, deleteKeychainKey, fileSealing, keychainSealing, removeFileKey, systemSecurity, type SecurityRunner,
+  createFileKey, createKeychainKey, deleteKeychainKey, DriverSealingError, fileSealing, keychainKeyDigest, keychainSealing, newKeychainKey, removeFileKey, systemSecurity,
+  type KeychainOwnership, type SecurityRunner,
 } from "./sealing";
 
 export const DRIVER_EXIT = Object.freeze({ ok: 0, failed: 1, usage: 2, refused: 3 });
@@ -226,7 +227,7 @@ function assertSealerPlatform(marker: DriverMarker, platform: NodeJS.Platform): 
 
 function sealingFor(root: string, marker: DriverMarker, deps: DriverDeps): DeviceKeySealing {
   return marker.sealer === "keychain"
-    ? keychainSealing(marker.keychainAccount!, deps.security ?? systemSecurity)
+    ? keychainSealing(marker.keychainAccount!, marker.keychainKeyDigest!, deps.security ?? systemSecurity)
     : fileSealing(root, deps.platform ?? process.platform, deps.checks?.uid);
 }
 
@@ -304,16 +305,20 @@ async function run(command: DriverCommand, deps: DriverDeps, env: Record<string,
       if (sealer === "keychain" && platform !== "darwin") throw new RefusedError("sealer-unavailable", "The Keychain sealer is for macOS.");
       if (sealer === "file" && platform !== "linux") throw new RefusedError("sealer-unavailable", "The file sealer is only for the Linux CI lane.");
       const security = deps.security ?? systemSecurity;
-      // Set only once this init has made (or may have made) the key: a key that was there before it is never taken back.
-      let made = false;
-      const making = () => {
-        made = true;
-      };
+      const key = sealer === "keychain" ? newKeychainKey() : null;
+      // Whether this init made the key: one that was there before it, or another that appeared, is never taken back.
+      let ownership: KeychainOwnership = "not-owned";
       const { root } = initDriverProfile(flags.profile!, sealer, {
-        provision: (at, marker) => (sealer === "keychain" ? createKeychainKey(marker.keychainAccount!, security, making) : createFileKey(at, platform, making)),
+        ...(key === null ? {} : { keychainKeyDigest: keychainKeyDigest(key) }),
+        provision: (at, marker) => {
+          if (key !== null) createKeychainKey(marker.keychainAccount!, key, security, outcome => (ownership = outcome));
+          else createFileKey(at, platform, () => (ownership = "owned"));
+        },
         unprovision: (at, marker) => {
-          if (!made) return;
-          if (sealer === "keychain") deleteKeychainKey(marker.keychainAccount!, security);
+          // Not known to be ours or not: the record stays, and cleanup removes the item only if it holds this key.
+          if (ownership === "uncertain") throw new DriverSealingError("seal-key-uncertain", "Whether init stored the Keychain item is unknown; run cleanup.");
+          if (ownership !== "owned") return;
+          if (sealer === "keychain") deleteKeychainKey(marker.keychainAccount!, marker.keychainKeyDigest!, security, { madeNow: true });
           else removeFileKey(at);
         },
       }, deps.checks);
@@ -328,7 +333,7 @@ async function run(command: DriverCommand, deps: DriverDeps, env: Record<string,
         const { marker } = owned;
         // The Keychain item goes only once the folder is checked and moved aside: a refused cleanup leaves the pairings readable.
         removeDriverProfile(owned, deps.checks, () => {
-          if (marker.sealer === "keychain") deleteKeychainKey(marker.keychainAccount!, deps.security ?? systemSecurity);
+          if (marker.sealer === "keychain") deleteKeychainKey(marker.keychainAccount!, marker.keychainKeyDigest!, deps.security ?? systemSecurity);
         });
       } finally {
         owned.release();

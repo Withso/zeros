@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { DRIVER_EXIT, parseDriverArgs, runRemoteDriver, type DriverDeps } from "../driver/driver";
 import { DRIVER_MARKER, DRIVER_PROVISIONING, lockDriverProfile, ownDriverProfile, readDriverProfile, type DriverProfileChecks } from "../driver/profile";
-import { aesSealing, createKeychainKey, DRIVER_KEYCHAIN_SERVICE, keychainSealing, type SecurityRunner } from "../driver/sealing";
+import { aesSealing, createKeychainKey, DRIVER_KEYCHAIN_SERVICE, keychainKeyDigest, keychainSealing, newKeychainKey, type KeychainOwnership, type SecurityRunner } from "../driver/sealing";
 import { testHostKey } from "./ssh-keys";
 
 const releases: Array<() => void> = [];
@@ -46,16 +46,25 @@ async function initialized(sealer: "file" = "file") {
   return root;
 }
 
-/** A fake `security` that keeps items in memory and records every argument it was given. */
-function fakeSecurity(fail: { readBack?: boolean; remove?: boolean; lookup?: boolean; foreign?: boolean } = {}) {
+/**
+ * A fake `security` that keeps items in memory and records every argument it
+ * was given. Like the real one, an add never replaces an item: it fails
+ * (status 45, duplicate) when one is there. `competing` puts another item in
+ * place just before the add; `indeterminate` does too and then gives the add
+ * no exit status (killed, timed out).
+ */
+function fakeSecurity(fail: { readBack?: boolean; remove?: boolean; lookup?: boolean; foreign?: boolean; competing?: boolean; indeterminate?: boolean } = {}) {
   const items = new Map<string, string>();
   const calls: Array<{ args: readonly string[]; input: string }> = [];
   const run: SecurityRunner = (args, input) => {
     calls.push({ args, input });
     if (args[0] === "-i") {
       const match = /^add-generic-password -a (\S+) -s (\S+) -l \S+ -w ([0-9a-f]{64})\n$/.exec(input);
-      if (match && match[2] === DRIVER_KEYCHAIN_SERVICE && !items.has(match[1]!)) items.set(match[1]!, match[3]!);
-      return { status: 0, stdout: "" };
+      if (!match || match[2] !== DRIVER_KEYCHAIN_SERVICE) return { status: 1, stdout: "" };
+      if (fail.competing || fail.indeterminate) items.set(match[1]!, "cd".repeat(32));
+      const status = items.has(match[1]!) ? 45 : 0;
+      if (status === 0) items.set(match[1]!, match[3]!);
+      return { status: fail.indeterminate ? null : status, stdout: "" };
     }
     const account = args[args.indexOf("-a") + 1]!;
     if (args[0] === "find-generic-password") {
@@ -366,6 +375,52 @@ describe("cleanup and a failed init take back only their own key (review 29)", (
     }
   });
 
+  it("a failed init never deletes an item that appeared between its lookup and its add", async () => {
+    const security = fakeSecurity({ competing: true });
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    expect(await runRemoteDriver(["init", "--profile", root], { io: io().io, ...mac(security.run) })).toBe(DRIVER_EXIT.failed);
+    expect(deletes(security)).toBe(0);
+    expect([...security.items.values()]).toEqual(["cd".repeat(32)]);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it("an add with no exit status and another key read back: nothing deleted, now or by a later cleanup", async () => {
+    const security = fakeSecurity({ indeterminate: true });
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    expect(await runRemoteDriver(["init", "--profile", root], { io: io().io, ...mac(security.run) })).toBe(DRIVER_EXIT.failed);
+    expect(deletes(security)).toBe(0);
+    expect(security.items.size).toBe(1);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it("an add with no exit status and nothing readable keeps the record; cleanup deletes only an item holding this profile's key", async () => {
+    const security = fakeSecurity({ indeterminate: true, readBack: true });
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    expect(await runRemoteDriver(["init", "--profile", root], { io: io().io, ...mac(security.run) })).toBe(DRIVER_EXIT.failed);
+    expect(deletes(security)).toBe(0);
+    expect(readdirSync(root)).toEqual([DRIVER_PROVISIONING]);
+    // The item turns out readable, and it is not this profile's key: cleanup refuses and keeps it.
+    const reader = fakeSecurity();
+    for (const [account, secret] of security.items) reader.items.set(account, secret);
+    expect(await runRemoteDriver(["cleanup", "--profile", root], { io: io().io, ...mac(reader.run) })).not.toBe(DRIVER_EXIT.ok);
+    expect(deletes(reader)).toBe(0);
+    expect(reader.items.size).toBe(1);
+    expect(readdirSync(root)).toEqual([DRIVER_PROVISIONING]);
+    // Once that item is gone (its owner removed it), cleanup finishes.
+    reader.items.clear();
+    expect(await runRemoteDriver(["cleanup", "--profile", root], { io: io().io, ...mac(reader.run) })).toBe(DRIVER_EXIT.ok);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it("cleanup of a finished profile leaves an item that holds another key", async () => {
+    const { security, root, account } = await macProfile();
+    security.items.set(account, "cd".repeat(32));
+    expect(await runRemoteDriver(["cleanup", "--profile", root], { io: io().io, ...mac(security.run) })).not.toBe(DRIVER_EXIT.ok);
+    expect(deletes(security)).toBe(0);
+    expect(security.items.get(account)).toBe("cd".repeat(32));
+    expect(readdirSync(root).sort()).toEqual(["driver-profile"]);
+  });
+
   it("a failed init leaves a key file it did not write", async () => {
     const root = path.join(tempDir("zrd-"), "linux profile");
     const sentinel = path.join(root, "driver-seal.key");
@@ -451,16 +506,23 @@ describe("sealing", () => {
   it("keeps the Keychain secret out of every argument, refuses to replace an item, and blocks when it is missing", () => {
     const security = fakeSecurity();
     const account = "11111111-2222-4333-8444-555555555555";
-    createKeychainKey(account, security.run);
+    const outcomes: KeychainOwnership[] = [];
+    const key = newKeychainKey();
+    createKeychainKey(account, key, security.run, outcome => outcomes.push(outcome));
+    expect(outcomes).toEqual(["owned"]);
     const secret = security.items.get(account)!;
+    expect(secret).toBe(key);
     expect(secret).toMatch(/^[0-9a-f]{64}$/);
     for (const call of security.calls) expect(call.args.join(" ")).not.toContain(secret);
     expect(security.calls.some(call => call.args[0] === "-i" && call.input.includes(secret))).toBe(true);
-    expect(() => createKeychainKey(account, security.run)).toThrow(/already exists/);
+    expect(() => createKeychainKey(account, newKeychainKey(), security.run, outcome => outcomes.push(outcome))).toThrow(/already exists/);
+    expect(outcomes).toEqual(["owned", "not-owned"]);
     expect(security.items.get(account)).toBe(secret);
-    expect(() => keychainSealing(account, security.run)).not.toThrow();
+    expect(() => keychainSealing(account, keychainKeyDigest(key), security.run)).not.toThrow();
+    // An item holding another key is not this profile's: never used.
+    expect(() => keychainSealing(account, keychainKeyDigest(newKeychainKey()), security.run)).toThrow(expect.objectContaining({ code: "seal-key-mismatch" }));
     security.items.delete(account);
-    expect(() => keychainSealing(account, security.run)).toThrow(expect.objectContaining({ code: "seal-key-missing" }));
+    expect(() => keychainSealing(account, keychainKeyDigest(key), security.run)).toThrow(expect.objectContaining({ code: "seal-key-missing" }));
     expect(security.items.has(account)).toBe(false);
   });
 
