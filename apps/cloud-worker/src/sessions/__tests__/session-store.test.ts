@@ -354,6 +354,35 @@ describe("durable per-chat sessions", () => {
     expect(reopened.snapshot("chat")!.messages[0]).toMatchObject({ turnSummary: { status: "failed", endedAt: turn.endedAt } });
   });
 
+  // A silent or idle stop reopens the store at the next wake, maybe hours later: the turn ends at its last saved write.
+  it("ends an interrupted turn at its last saved write, not when the worker reopens", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(1_000_000);
+      const { store, directory } = await setup();
+      await store.enqueue("chat", prompt("one"));
+      await store.claim("chat");
+      await store.saveTurn(runningTurn());
+      vi.setSystemTime(1_060_000);
+      await store.fold("chat", { sessionId: "exec", update: { sessionUpdate: "agent_message_chunk", messageId: "reply", content: { type: "text", text: "partial" } } });
+      await store.flush();
+      const lastWrite = Math.max(...store.snapshot("chat")!.messages.map(message =>
+        Math.max(message.createdAt, "updatedAt" in message && typeof message.updatedAt === "number" ? message.updatedAt : 0)));
+      vi.setSystemTime(1_060_000 + 9 * 60 * 60 * 1000);
+      const reopened = await SessionStore.open(directory, workspace);
+      stores.push(reopened);
+      const turn = reopened.turnRecord("chat", "user-one")!;
+      expect(turn.status).toBe("failed");
+      expect(turn.endedAt).toBe(lastWrite);
+      expect(turn.endedAt!).toBeGreaterThanOrEqual(1_060_000);
+      const mirrored = JSON.parse(reopened.history("chat")[0].payload) as AgentTextMessage;
+      expect(mirrored.turnSummary).toMatchObject({ endedAt: lastWrite });
+      expect(mirrored.updatedAt).toBe(Date.now());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("persists deletion tombstones and refuses stale upserts or late stream writes", async () => {
     const { store, directory } = await setup();
     await store.delete("chat");
