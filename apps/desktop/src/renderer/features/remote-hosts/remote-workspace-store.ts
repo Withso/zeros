@@ -1,5 +1,5 @@
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
-import type { RemoteHostBridge, RemoteHostsMessage, RemoteUncertainSend } from "../../platform/bridge/remote-host-bridge";
+import type { RemoteHostBridge, RemoteHostsMessage, RemoteHostView, RemoteUncertainSend } from "../../platform/bridge/remote-host-bridge";
 import { applyRemoteStream, type RemoteHostContent } from "./remote-host-stream";
 import { remoteUncertainCard, uncertainSendConcerns, type RemoteUncertainCard } from "./remote-uncertain-sends";
 
@@ -12,6 +12,13 @@ import { remoteUncertainCard, uncertainSendConcerns, type RemoteUncertainCard } 
  * that lands afterwards is applied. A host main no longer lists loses its
  * content; one that only disconnected keeps it, so the next connection's
  * replay can continue it.
+ *
+ * Access that ended is not a disconnection: a host whose access was revoked,
+ * expired (also with no further report, when its expiry passes), whose SSH or
+ * device key changed, or whose permissions narrowed loses its content and the
+ * requests kept for it at once. Stream messages of a connection made before
+ * that, and answers to calls started before it, are never applied; only a new
+ * connection, after main reports the host usable again, brings content back.
  *
  * The original request of each operation sent through this store is kept in
  * memory, keyed by its operation id, only so "Send as new" can send the same
@@ -44,6 +51,32 @@ interface Original {
 /** Results whose outcome is not known: the send stays listed in main and is followed up from there. */
 const UNSETTLED = new Set(["uncertain", "outcome-unknown", "unknown", "may-have-run"]);
 
+/** States in which the host's content may no longer be shown: access ended or can't be verified. */
+const ACCESS_ENDED = new Set([
+  "not-set-up", "verify-ssh-key", "ssh-key-changed", "device-key-changed", "access-revoked", "access-expired", "permissions-changed",
+]);
+
+export interface RemoteWorkspaceStoreOptions {
+  now?: () => number;
+  /** Schedules the check that ends access when a grant's expiry passes; returns a cancel. */
+  schedule?: (at: number, run: () => void) => () => void;
+}
+
+const defaultSchedule = (at: number, run: () => void): (() => void) => {
+  // setTimeout's limit is about 24.8 days; a later expiry is checked again at the limit.
+  const handle = setTimeout(run, Math.min(Math.max(0, at - Date.now()), 2_147_483_647));
+  return () => clearTimeout(handle);
+};
+
+/** Whether every capability of `before` is still in `after`: anything taken away narrows access. */
+function narrowed(before: RemoteHostView["grant"], after: RemoteHostView["grant"]): boolean {
+  for (const [repository, capabilities] of Object.entries(before.repositories)) {
+    const now = new Set(after.repositories[repository] ?? []);
+    if (capabilities.some(capability => !now.has(capability))) return true;
+  }
+  return false;
+}
+
 export class RemoteWorkspaceStore {
   private snapshot: RemoteWorkspaceSnapshot = EMPTY_REMOTE_WORKSPACE_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
@@ -51,8 +84,20 @@ export class RemoteWorkspaceStore {
   /** Moved on whenever everything is dropped: work started before that hands nothing back. */
   private epoch = 0;
   private closed = false;
+  /** The hosts main lists now, with the access their content was received under. */
+  private readonly listed = new Map<string, RemoteHostView>();
+  /** Per host, moved on whenever its access ended: calls started before that hand nothing back. */
+  private readonly access = new Map<string, number>();
+  /** Per host, the streams of connections made before its access ended: never applied again. */
+  private readonly retired = new Map<string, Set<string>>();
+  private readonly now: () => number;
+  private readonly schedule: (at: number, run: () => void) => () => void;
+  private cancelExpiry: (() => void) | null = null;
 
-  constructor(private readonly bridge: RemoteWorkspaceBridge) {}
+  constructor(private readonly bridge: RemoteWorkspaceBridge, options: RemoteWorkspaceStoreOptions = {}) {
+    this.now = options.now ?? Date.now;
+    this.schedule = options.schedule ?? defaultSchedule;
+  }
 
   getSnapshot = (): RemoteWorkspaceSnapshot => this.snapshot;
 
@@ -70,6 +115,10 @@ export class RemoteWorkspaceStore {
   private drop(): void {
     this.epoch += 1;
     this.originals.clear();
+    this.listed.clear();
+    this.retired.clear();
+    this.cancelExpiry?.();
+    this.cancelExpiry = null;
     this.set(EMPTY_REMOTE_WORKSPACE_SNAPSHOT);
   }
 
@@ -79,22 +128,74 @@ export class RemoteWorkspaceStore {
     this.drop();
   }
 
+  private accessOf(hostId: string): number {
+    return this.access.get(hostId) ?? 0;
+  }
+
+  /** The host's access ended: its content and kept requests go now, and nothing of before is applied later. */
+  private endAccess(hostId: string): void {
+    this.access.set(hostId, this.accessOf(hostId) + 1);
+    const stream = this.snapshot.content[hostId]?.stream;
+    if (stream) this.retired.set(hostId, new Set([...(this.retired.get(hostId) ?? []), stream]));
+    for (const [operationId, original] of this.originals) if (original.hostId === hostId) this.originals.delete(operationId);
+    if (!this.snapshot.content[hostId] && !this.snapshot.resyncing.includes(hostId)) return;
+    const { [hostId]: _gone, ...content } = this.snapshot.content;
+    this.set({ ...this.snapshot, content, resyncing: this.snapshot.resyncing.filter(id => id !== hostId) });
+  }
+
+  private expired(host: RemoteHostView): boolean {
+    return host.grant.expiresAt !== undefined && host.grant.expiresAt <= this.now();
+  }
+
+  /** Ends access for every listed host whose grant has expired, and waits for the next expiry. */
+  private checkExpiry(): void {
+    this.cancelExpiry?.();
+    this.cancelExpiry = null;
+    if (this.closed) return;
+    let next = Infinity;
+    for (const host of this.listed.values()) {
+      if (this.expired(host)) {
+        if (this.snapshot.content[host.hostId] || [...this.originals.values()].some(original => original.hostId === host.hostId)) this.endAccess(host.hostId);
+      } else if (host.grant.expiresAt !== undefined) next = Math.min(next, host.grant.expiresAt);
+    }
+    if (next !== Infinity) this.cancelExpiry = this.schedule(next, () => this.checkExpiry());
+  }
+
   apply(message: RemoteHostsMessage): void {
     if (this.closed) return;
     if (message.kind === "hosts") {
       if (!message.enabled) return this.drop();
       const listed = new Set(message.hosts.map(host => host.hostId));
+      for (const hostId of [...this.listed.keys()]) {
+        if (listed.has(hostId)) continue;
+        // Forgotten: like ended access, nothing that comes back for it later is applied.
+        this.endAccess(hostId);
+        this.listed.delete(hostId);
+      }
+      for (const host of message.hosts) {
+        const before = this.listed.get(host.hostId);
+        const ended = (host.state !== null && ACCESS_ENDED.has(host.state)) || this.expired(host) || (before !== undefined && (
+          before.hostKeyFingerprint !== host.hostKeyFingerprint || before.sshKeyFingerprint !== host.sshKeyFingerprint || narrowed(before.grant, host.grant)
+        ));
+        if (ended) this.endAccess(host.hostId);
+        this.listed.set(host.hostId, host);
+      }
       const keep = <T>(record: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(record).filter(([hostId]) => listed.has(hostId)));
       for (const [operationId, original] of this.originals) if (!listed.has(original.hostId)) this.originals.delete(operationId);
       const { content, uncertain, unreadable, resyncing } = this.snapshot;
       if (Object.keys(content).some(id => !listed.has(id)) || Object.keys(uncertain).some(id => !listed.has(id))) {
         this.set({ content: keep(content), uncertain: keep(uncertain), unreadable: keep(unreadable), resyncing: resyncing.filter(id => listed.has(id)) });
       }
+      this.checkExpiry();
       for (const hostId of listed) void this.refreshUncertain(hostId);
       return;
     }
     if (message.kind !== "event" && message.kind !== "sync") return;
     const { hostId } = message;
+    const host = this.listed.get(hostId);
+    // Only for a host main lists with access that has not ended, and never on a connection made before it ended.
+    if (!host || (host.state !== null && ACCESS_ENDED.has(host.state)) || this.expired(host)) return;
+    if (this.retired.get(hostId)?.has(message.stream)) return;
     const current = this.snapshot.content[hostId] ?? null;
     const { content, outcome } = applyRemoteStream(current, message);
     if (content !== current && content) this.set({ ...this.snapshot, content: { ...this.snapshot.content, [hostId]: content } });
@@ -104,6 +205,7 @@ export class RemoteWorkspaceStore {
   private async resync(hostId: string): Promise<void> {
     if (this.snapshot.resyncing.includes(hostId)) return;
     const epoch = this.epoch;
+    const access = this.accessOf(hostId);
     this.set({ ...this.snapshot, resyncing: [...this.snapshot.resyncing, hostId] });
     let result: CallResult;
     try {
@@ -111,7 +213,7 @@ export class RemoteWorkspaceStore {
     } catch {
       result = { ok: false, reason: "unavailable" };
     }
-    if (epoch !== this.epoch || this.closed) return;
+    if (epoch !== this.epoch || this.closed || access !== this.accessOf(hostId)) return;
     const resyncing = this.snapshot.resyncing.filter(id => id !== hostId);
     if (result.ok) return this.set({ ...this.snapshot, resyncing });
     // Not resynced (the host is no longer connected): nothing stale is kept, so the next connection starts from a snapshot.
@@ -122,13 +224,15 @@ export class RemoteWorkspaceStore {
   /** Reads the host's uncertain sends from main again. */
   async refreshUncertain(hostId: string): Promise<void> {
     const epoch = this.epoch;
+    const access = this.accessOf(hostId);
     let listed: Awaited<ReturnType<RemoteWorkspaceBridge["uncertain"]>>;
     try {
       listed = await this.bridge.uncertain(hostId);
     } catch {
       return;
     }
-    if (epoch !== this.epoch || this.closed) return;
+    // An answer asked for before the host was forgotten or its access ended is never applied.
+    if (epoch !== this.epoch || this.closed || access !== this.accessOf(hostId) || !this.listed.has(hostId)) return;
     const still = new Set(listed.sends.map(send => send.operationId));
     for (const [operationId, original] of this.originals) if (original.hostId === hostId && !still.has(operationId)) this.originals.delete(operationId);
     this.set({
@@ -149,9 +253,10 @@ export class RemoteWorkspaceStore {
   /** One operation; an outcome that is not known keeps its request here for "Send as new". */
   async operate(destination: RemoteDestination, operation: string, params: Record<string, unknown> = {}): Promise<CallResult> {
     const epoch = this.epoch;
+    const access = this.accessOf(destination.hostId);
     const original: Original = { hostId: destination.hostId, destination: structuredClone(destination), operation, params: structuredClone(params) };
     const result = await this.bridge.operate(destination, operation, params);
-    if (epoch !== this.epoch || this.closed) return result;
+    if (epoch !== this.epoch || this.closed || access !== this.accessOf(destination.hostId)) return result;
     if (!result.ok && result.operationId && UNSETTLED.has(result.reason ?? "")) {
       this.originals.set(result.operationId, original);
       await this.refreshUncertain(destination.hostId);

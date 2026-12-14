@@ -99,6 +99,138 @@ describe("the remote workspace store's stream", () => {
   });
 });
 
+describe("the remote workspace store when access ends", () => {
+  const PROMPT = { turnId: TURN, prompt: [{ type: "text", text: "Refactor the parser" }] };
+  const unknownPrompt = (n = 60): RemoteUncertainSend => ({ ...send("outcome-unknown", inW1, n), operation: "AGENT_PROMPT" });
+
+  /** A host with streamed content and one outcome-unknown prompt whose original text is kept. */
+  async function streaming(options?: ConstructorParameters<typeof RemoteWorkspaceStore>[1]) {
+    const operate = vi.fn(async () => ({ ok: false, reason: "outcome-unknown", operationId: id(60) }));
+    const made = fake({ operate });
+    const store = options ? new RemoteWorkspaceStore(made.bridge as unknown as RemoteWorkspaceBridge, options) : made.store;
+    made.listed.sends = [unknownPrompt()];
+    return { ...made, store, operate };
+  }
+  async function begin(store: RemoteWorkspaceStore, host: RemoteHostView = view()) {
+    store.apply(hosts(host));
+    store.apply(sync());
+    store.apply(text(1));
+    await store.operate(inW1, "AGENT_PROMPT", PROMPT);
+    expect(store.getSnapshot().content[HOST]).toBeDefined();
+    expect(store.cards(HOST, inW1)[0]!.actions).toContain("send-as-new");
+  }
+
+  const ended: Array<[string, RemoteHostView]> = [
+    ["access was revoked", { ...view(), connected: false, state: "access-revoked" }],
+    ["access expired, as reported", { ...view(), connected: false, state: "access-expired" }],
+    ["access expired, by its grant", { ...view(), grant: { ...view().grant, expiresAt: 1 } }],
+    ["the SSH key changed", { ...view(), sshKeyFingerprint: "SHA256:other" }],
+    ["the SSH key needs verifying", { ...view(), connected: false, state: "verify-ssh-key" }],
+    ["the device key changed", { ...view(), hostKeyFingerprint: "SHA256:other" }],
+    ["permissions narrowed", { ...view(), grant: { repositories: { web: ["read"] } } }],
+    ["permissions changed, as reported", { ...view(), connected: false, state: "permissions-changed" }],
+  ];
+  it.each(ended)("wipes content and kept prompts at once when %s, and never applies the old connection", async (_why, after) => {
+    const { store, operate } = await streaming();
+    await begin(store);
+    store.apply(hosts(after));
+    expect(store.getSnapshot().content[HOST]).toBeUndefined();
+    expect(await store.sendAsNew(HOST, id(60))).toEqual({ ok: false, reason: "original-not-kept" });
+    expect(operate).toHaveBeenCalledTimes(1);
+    // Late messages of the connection made before access ended are not applied.
+    store.apply(text(2));
+    store.apply(sync());
+    expect(store.getSnapshot().content[HOST]).toBeUndefined();
+    // Usable again: only a new connection brings content back, and never the old one.
+    store.apply(hosts({ ...after, state: null, connected: true, grant: view().grant }));
+    store.apply(sync());
+    expect(store.getSnapshot().content[HOST]).toBeUndefined();
+    store.apply(sync(id(11)));
+    expect(store.getSnapshot().content[HOST]).toMatchObject({ stream: id(11) });
+  });
+
+  it("keeps content and kept prompts over a plain disconnect, or a widened grant", async () => {
+    const { store, operate } = await streaming();
+    await begin(store);
+    for (const state of ["unreachable", "host-not-running", "ssh-access-denied"] as const) store.apply(hosts({ ...view(), connected: false, state }));
+    store.apply(hosts({ ...view(), grant: { repositories: { web: ["read", "create-workspace", "run-agent"], api: ["read"] } } }));
+    expect(store.getSnapshot().content[HOST]).toMatchObject({ stream: S1 });
+    store.apply(text(2));
+    expect(store.getSnapshot().content[HOST]).toMatchObject({ nextSeq: 3 });
+    operate.mockResolvedValueOnce({ ok: true, operationId: id(61) } as never);
+    expect(await store.sendAsNew(HOST, id(60))).toEqual({ ok: true, operationId: id(61) });
+  });
+
+  it("ends access when the grant's expiry passes with no further report from main", async () => {
+    let clock = 1_000;
+    const timers: Array<{ at: number; run: () => void }> = [];
+    const { store, operate } = await streaming({ now: () => clock, schedule: (at, run) => {
+      const timer = { at, run };
+      timers.push(timer);
+      return () => timers.splice(timers.indexOf(timer), 1);
+    } });
+    await begin(store, { ...view(), grant: { ...view().grant, expiresAt: 5_000 } });
+    expect(timers.map(timer => timer.at)).toEqual([5_000]);
+    clock = 5_000;
+    timers[0]!.run();
+    expect(store.getSnapshot().content[HOST]).toBeUndefined();
+    expect(await store.sendAsNew(HOST, id(60))).toEqual({ ok: false, reason: "original-not-kept" });
+    store.apply(text(2));
+    store.apply(sync(id(11)));
+    expect(store.getSnapshot().content[HOST]).toBeUndefined();
+    expect(operate).toHaveBeenCalledTimes(1);
+  });
+
+  it("never applies an uncertain-send list asked for before the host was forgotten, even once it is listed again", async () => {
+    const answers: Array<(value: { sends: RemoteUncertainSend[]; unreadable: number }) => void> = [];
+    const { store } = fake({ uncertain: vi.fn(() => new Promise<{ sends: RemoteUncertainSend[]; unreadable: number }>(resolve => answers.push(resolve))) });
+    store.apply(hosts(view()));
+    store.apply(hosts());
+    answers[0]!({ sends: [send("unconfirmed", inW1)], unreadable: 1 });
+    await flush();
+    expect(store.getSnapshot().uncertain).toEqual({});
+    expect(store.getSnapshot().unreadable).toEqual({});
+    store.apply(hosts(view()));
+    store.apply(hosts(view()));
+    // The answer to the call made before the host was forgotten again is not applied; a later one is.
+    const before = answers.length;
+    store.apply(hosts());
+    store.apply(hosts(view()));
+    answers[before - 1]!({ sends: [send("unconfirmed", inW1, 70)], unreadable: 0 });
+    await flush();
+    expect(store.getSnapshot().uncertain[HOST]).toBeUndefined();
+    answers[answers.length - 1]!({ sends: [send("sent", inW1, 71)], unreadable: 0 });
+    await flush();
+    expect(store.getSnapshot().uncertain[HOST]!.map(entry => entry.operationId)).toEqual([id(71)]);
+  });
+
+  it("keeps nothing from a send or resync that answers after access ended", async () => {
+    let answer!: (value: { ok: boolean; reason?: string; operationId?: string }) => void;
+    let resynced!: (value: { ok: boolean }) => void;
+    const { store, listed } = fake({
+      operate: vi.fn(() => new Promise<{ ok: boolean }>(resolve => (answer = resolve))),
+      resync: vi.fn(() => new Promise<{ ok: boolean }>(resolve => (resynced = resolve))),
+    });
+    store.apply(hosts(view()));
+    store.apply(sync());
+    store.apply(text(2));
+    expect(store.getSnapshot().resyncing).toEqual([HOST]);
+    const sent = store.operate(inW1, "AGENT_PROMPT", PROMPT);
+    store.apply(hosts({ ...view(), connected: false, state: "access-revoked" }));
+    expect(store.getSnapshot().resyncing).toEqual([]);
+    listed.sends = [unknownPrompt()];
+    answer({ ok: false, reason: "outcome-unknown", operationId: id(60) });
+    await sent;
+    resynced({ ok: true });
+    await flush();
+    store.apply(hosts(view()));
+    await flush();
+    expect(store.getSnapshot().resyncing).toEqual([]);
+    expect(store.cards(HOST, inW1)[0]!.actions).toEqual(["dismiss"]);
+    expect(await store.sendAsNew(HOST, id(60))).toEqual({ ok: false, reason: "original-not-kept" });
+  });
+});
+
 describe("uncertain sends in the window", () => {
   it("offers exactly what each piece of evidence allows", () => {
     const actions = (entry: RemoteUncertainSend, original = true) => remoteUncertainCard(entry, original);
