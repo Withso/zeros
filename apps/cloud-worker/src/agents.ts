@@ -92,6 +92,8 @@ interface Runtime {
   contextRetirement?: Promise<void>;
   /** Non-activated Codex: when the route last needed its driver (idleCodexDriver), and whether an idle close parked it. */
   usedAt?: number; idleClosed?: boolean;
+  /** The idle close still under way: the next open waits for that app-server to exit before resuming its thread. */
+  idleClosing?: Promise<unknown>;
 }
 
 /** An activated begin: the person the control plane chose for this dispatch and its context. */
@@ -942,6 +944,8 @@ export class Agents {
       route.unsubscribe?.();
       route.mcpExecutionId = undefined;
       await route.driver?.dispose();
+      // An idle close detached its driver at once; its app-server must exit before another resumes the same thread.
+      await route.idleClosing;
       this.assertCurrent(route);
       const driver = factory();
       route.driver = driver; route.login = key; route.pendingNative = undefined;
@@ -1386,7 +1390,9 @@ export class Agents {
       route.driver = undefined; route.login = undefined; route.mcpExecutionId = undefined; route.interactions = undefined;
       route.idleClosed = true;
       const closing = Promise.all([interactions?.dismiss(INPUT_CANCELLED), driver.dispose(), tools]).catch(() => {});
-      this.idleClosings.add(closing); void closing.finally(() => this.idleClosings.delete(closing));
+      route.idleClosing = closing;
+      this.idleClosings.add(closing);
+      void closing.finally(() => { this.idleClosings.delete(closing); if (route.idleClosing === closing) route.idleClosing = undefined; });
     }
     if (![...this.chats.values()].some(open)) { clearInterval(this.idleSweep); this.idleSweep = undefined; }
   }

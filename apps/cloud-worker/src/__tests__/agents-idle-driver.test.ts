@@ -76,3 +76,34 @@ it("reopens a closed idle app-server for a settings change that needs one", asyn
   await expect.poll(() => f.drivers[2]?.prompts.length).toBe(1);
   expect(f.drivers[2].opened).toMatchObject({ model: "gpt-later", effort: "high" });
 });
+
+// A send that arrives while an idle app-server is closing must not resume the same native thread on a second
+// app-server before the first has exited (Codex holds the thread and its home until then).
+it("opens the next app-server only after the idle one has exited", async () => {
+  const timeline: string[] = [];
+  class SlowClose extends FakeDriver {
+    constructor(readonly n: number) { super(); }
+    override async open(input: Parameters<FakeDriver["open"]>[0]) { timeline.push(`open ${this.n}`); return super.open(input); }
+    override async dispose() {
+      if (this.disposed) return;
+      timeline.push(`dispose-start ${this.n}`); await pause(300); timeline.push(`dispose-end ${this.n}`); return super.dispose();
+    }
+  }
+  const f = await repositoryFixture(), store = await SessionStore.open(f.state, f.scope.key), drivers: SlowClose[] = [];
+  const replies: BridgeMessage[] = [];
+  const client = { id: "app", send: async (frame: BridgeMessage) => { replies.push(frame); } };
+  const agents = new Agents(store, f.scope, { codex: () => { const driver = new SlowClose(drivers.length); drivers.push(driver); return driver; } },
+    { ...config, workspace: f.scope.workspace }, async () => {}, () => {});
+  cleanup.push(async () => { await agents.dispose(); await store.flush(); });
+  await agents.handle(client, browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "chat", cwd: f.root }) as BridgeMessage);
+  const created = replies.find(frame => frame.type === "AGENT_SESSION_CREATED");
+  if (created?.type !== "AGENT_SESSION_CREATED") throw new Error("Missing session");
+  const route = { agentId: "codex", sessionId: created.session.sessionId, executionId: created.session.sessionId };
+  await expect.poll(() => timeline).toContain("dispose-start 0");
+  await agents.handle(client, browserFrame("AGENT_PROMPT", { ...route, userMessageId: "during-close", prompt: [{ type: "text", text: "x" }] }) as BridgeMessage);
+  await expect.poll(() => drivers[1]?.prompts.length).toBe(1);
+  expect(timeline.slice(0, 4)).toEqual(["open 0", "dispose-start 0", "dispose-end 0", "open 1"]);
+  drivers[1]!.complete();
+  await expect.poll(() => replies.filter(frame => frame.type === "AGENT_PROMPT_COMPLETE").length).toBe(1);
+});
+
