@@ -6,7 +6,6 @@ import { BLANK, useSessionsStore } from "../../features/agent/sessions-store";
 import type { Workspace } from "../../platform/git";
 import { agentSignalOfChats, readSidebarWorkspaceSignals, sidebarChatIdsByWorkspace } from "../use-sidebar-workspace-signals";
 import { sidebarRowStatus } from "../sidebar-workspace-row-meta";
-import { cloudStatusAsleep } from "../sidebar-cloud-mark";
 
 const parse = (name: string) => {
   const file = new URL(`../${name}.tsx`, import.meta.url);
@@ -78,7 +77,7 @@ it.each([
     useAnyChatWorkingActivity: (ids: readonly string[]) => signal(ids).working ? "running" : null,
     useAnyChatAwaitingKind: (ids: readonly string[]) => signal(ids).awaiting,
     useAnyChatUnread: unread, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => null,
-    setupAcknowledged: false, setupFailureShown: () => false, cloudStatus: null, cloudStatusAsleep,
+    setupAcknowledged: false, setupFailureShown: () => false, cloudStatus: null, cloudAsleep: false, cloudSending: false,
   };
   const harness = runInNewContext(code + "; ({ read, props });", context) as {
     read: (props: object) => { rowStatus: { label: string } | null; unread: boolean };
@@ -106,7 +105,7 @@ it("shows another Mac's cloud turn on the row when this Mac knows none of its ch
     chatIdsByWorkspace: new Map([[workspace.id, []]]), activityIdsByWorkspace: new Map([[workspace.id, []]]), item: { workspace },
     EMPTY_WORKSPACE_CHAT_IDS: [], useAnyChatWorkingActivity: () => null, useAnyChatAwaitingKind: () => null,
     useAnyChatUnread: () => false, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => liveTurn,
-    setupAcknowledged: false, setupFailureShown: () => false, cloudStatus: null, cloudStatusAsleep,
+    setupAcknowledged: false, setupFailureShown: () => false, cloudStatus: null, cloudAsleep: false, cloudSending: false,
   };
   const harness = runInNewContext(code + "; ({ read, props });", context) as {
     read: (props: object) => { rowStatus: { label: string } | null }; props: object;
@@ -120,23 +119,33 @@ it("shows another Mac's cloud turn on the row when this Mac knows none of its ch
 });
 
 // R13-10: after a silent-worker stop the chat and the live state can still say working; the machine is stopping or
-// stopped, so the row shows the lifecycle (and no loader) until a wake.
-it("shows a stopping or stopped cloud row asleep, with no loader, while a chat or live state still says working", () => {
+// stopped, so the row shows the lifecycle (and no loader) until a wake. A wake this Mac started, or a send it still
+// holds (cloudSendInFlight), is work starting: the row says so at once.
+it("shows a stopped cloud row asleep while a stale chat says working, and working for this Mac's wake or send", () => {
   const workspace = { id: "work", path: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" } as Workspace;
-  let cloudStatus: string | null = "ready";
+  let cloudStatus: string | null = "ready", cloudAsleep = false, cloudSending = false;
   const context = {
     chatIdsByWorkspace: new Map([[workspace.id, ["chat"]]]), activityIdsByWorkspace: new Map([[workspace.id, ["chat"]]]), item: { workspace },
     EMPTY_WORKSPACE_CHAT_IDS: [], useAnyChatWorkingActivity: () => "running", useAnyChatAwaitingKind: () => null,
     useAnyChatUnread: () => false, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => "working",
-    setupAcknowledged: false, setupFailureShown: () => false, cloudStatusAsleep,
-    get cloudStatus() { return cloudStatus; },
+    setupAcknowledged: false, setupFailureShown: () => false,
+    get cloudStatus() { return cloudStatus; }, get cloudAsleep() { return cloudAsleep; }, get cloudSending() { return cloudSending; },
   };
   const harness = runInNewContext(code + "; ({ read, props });", context) as {
     read: (props: object) => { rowStatus: { label: string } | null; working: boolean }; props: object;
   };
   const read = () => harness.read({ workspace, ...harness.props });
   expect(read()).toMatchObject({ rowStatus: { label: "Working" }, working: true });
-  for (cloudStatus of ["stopping", "stopped"]) expect(read()).toMatchObject({ rowStatus: { label: "Asleep" }, working: false });
+  for (cloudStatus of ["stopping", "stopped"]) {
+    cloudAsleep = true;
+    expect(read()).toMatchObject({ rowStatus: { label: "Asleep" }, working: false });
+    cloudSending = true;
+    expect(read()).toMatchObject({ rowStatus: { label: "Working" }, working: true });
+    cloudSending = false;
+    // cloudWorkspaceAsleep is false while this Mac's wake request is in flight.
+    cloudAsleep = false;
+    expect(read()).toMatchObject({ rowStatus: { label: "Working" }, working: true });
+  }
   cloudStatus = "waking";
   expect(read()).toMatchObject({ rowStatus: { label: "Working" }, working: true });
 });

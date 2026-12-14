@@ -26,6 +26,8 @@ export interface SidebarWorkspaceSignal {
   setupFailed?: boolean;
   /** The cloud workspace's machine reports an error. */
   cloudError?: boolean;
+  /** A chat has a cloud send this Mac still holds (cloudSendInFlight): a stopped machine stays working for it. */
+  sending?: boolean;
 }
 
 export const NO_SIGNAL: SidebarWorkspaceSignal = Object.freeze({ awaiting: null, working: false, unread: false, draft: false });

@@ -3,7 +3,9 @@ import { Cloud, CloudOff } from "lucide-react";
 import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import {
   cloudWorkspaceDocument,
+  cloudWorkspaceLifecycleTask,
   subscribeCloudWorkspaces,
+  subscribeCloudWorkspaceWakes,
 } from "../state/cloud-workspace-catalog";
 import { ZerosSpinner } from "../shared/ui/loading/zeros-spinner";
 
@@ -72,17 +74,32 @@ export function useCloudErrorWorkspaceIds(workspaces: readonly { id: string; pat
   return useMemo(() => (key ? new Set(key.split("\u0001").filter(Boolean)) : NO_IDS), [key]);
 }
 
-/** Ids of the listed cloud workspaces whose machine is stopping or stopped (cloudStatusAsleep), read as one string. */
+/** A cloud workspace a row shows asleep: its machine is stopping or stopped (cloudStatusAsleep) and this Mac is not
+ * waking it. A wake in flight reads as work starting until the catalog reports the machine waking. */
+export function cloudWorkspaceAsleep(folder: string | null): boolean {
+  const target = folder ? parseCloudWorkspaceKey(folder) : null;
+  return !!target && cloudStatusAsleep(cloudWorkspaceDocument(target)?.status) && !cloudWorkspaceLifecycleTask(target, "wake");
+}
+
+function subscribeCloudWorkspaceSleep(listener: () => void): () => void {
+  const offCatalog = subscribeCloudWorkspaces(listener), offWakes = subscribeCloudWorkspaceWakes(listener);
+  return () => { offCatalog(); offWakes(); };
+}
+
+/** cloudWorkspaceAsleep for one row; false for Local rows. */
+export function useCloudWorkspaceAsleep(folder: string | null): boolean {
+  const read = useCallback(() => cloudWorkspaceAsleep(folder), [folder]);
+  return useSyncExternalStore(subscribeCloudWorkspaceSleep, read, read);
+}
+
+/** Ids of the listed cloud workspaces a row shows asleep (cloudWorkspaceAsleep), read as one string. */
 export function useCloudAsleepWorkspaceIds(workspaces: readonly { id: string; path: string }[]): ReadonlySet<string> {
   const read = useCallback(() => {
     let out = "";
-    for (const workspace of workspaces) {
-      const target = parseCloudWorkspaceKey(workspace.path);
-      if (target && cloudStatusAsleep(cloudWorkspaceDocument(target)?.status)) out += `${workspace.id}\u0001`;
-    }
+    for (const workspace of workspaces) if (cloudWorkspaceAsleep(workspace.path)) out += `${workspace.id}\u0001`;
     return out;
   }, [workspaces]);
-  const key = useSyncExternalStore(subscribeCloudWorkspaces, read, read);
+  const key = useSyncExternalStore(subscribeCloudWorkspaceSleep, read, read);
   return useMemo(() => (key ? new Set(key.split("\u0001").filter(Boolean)) : NO_IDS), [key]);
 }
 

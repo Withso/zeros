@@ -164,14 +164,15 @@ describe("sidebar row status", () => {
     expect(sidebarRowStatus({ ...base, setupFailed: true, cloudStatus: "setup_failed" })).toEqual({ label: "Setup failed", tone: "failed" });
     expect(sidebarRowStatus({ ...base, setupFailed: true, cloudStatus: "ready" })).toEqual({ label: "Setup failed", tone: "failed" });
   });
-  // A stopping or stopped machine runs no turn: a chat or live state still saying working (a silent-worker stop) is
-  // stale, and the row follows the lifecycle. An unread finish still reads Done.
-  it("shows a stopping or stopped cloud workspace asleep, never Working", () => {
+  // Callers pass `working` already following the lifecycle (cloudWorkspaceAsleep): a stopped machine whose stale chat
+  // was overridden reads Asleep, and an unread finish still reads Done.
+  it("shows a stopping or stopped cloud workspace asleep once its stale work is set aside", () => {
     for (const cloudStatus of ["stopping", "stopped"]) {
-      expect(sidebarRowStatus({ ...base, working: true, cloudStatus })).toEqual({ label: "Asleep", tone: "muted" });
-      expect(sidebarRowStatus({ ...base, working: true, unread: true, cloudStatus })).toEqual({ label: "Done", tone: "done" });
+      expect(sidebarRowStatus({ ...base, working: false, cloudStatus })).toEqual({ label: "Asleep", tone: "muted" });
+      expect(sidebarRowStatus({ ...base, working: false, unread: true, cloudStatus })).toEqual({ label: "Done", tone: "done" });
+      // A wake or a send this Mac holds keeps the row working.
+      expect(sidebarRowStatus({ ...base, working: true, cloudStatus })).toEqual({ label: "Working", tone: "working" });
     }
-    expect(sidebarRowStatus({ ...base, working: true, cloudStatus: "ready" })).toEqual({ label: "Working", tone: "working" });
     expect(sidebarRowStatus({ ...base, working: true, cloudStatus: "waking" })).toEqual({ label: "Working", tone: "working" });
   });
 });

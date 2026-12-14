@@ -20,7 +20,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "../shared/ui/primitives/dropdown-menu";
-import { cloudMarkState, cloudStatusAsleep } from "./sidebar-cloud-mark";
+import { cloudMarkState } from "./sidebar-cloud-mark";
 import {
   prMarkGroups,
   prMarkLayout,
@@ -146,8 +146,8 @@ export function sidebarRowStatus(args: {
   if (args.awaiting === "input") return { label: "Needs input", tone: "attention" };
   if (args.awaiting === "approval") return { label: "Needs approval", tone: "attention" };
   if (args.awaiting === "plan") return { label: "Plan ready", tone: "attention" };
-  // A stopping or stopped machine runs nothing: a stale working chat (a silent-worker stop) reads as asleep.
-  if (args.working && !cloudStatusAsleep(args.cloudStatus)) return { label: "Working", tone: "working" };
+  // Callers pass `working` already following the cloud lifecycle (cloudWorkspaceAsleep, cloudSendInFlight).
+  if (args.working) return { label: "Working", tone: "working" };
   const cloud = args.cloudStatus ? cloudMarkState(args.cloudStatus) : null;
   if (cloud === "starting") return { label: "Waking", tone: "muted" };
   if (args.unread) return { label: "Done", tone: "done" };

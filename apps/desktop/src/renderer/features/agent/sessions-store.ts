@@ -10,6 +10,7 @@ import {
   agentExecutionActivity,
   chatAgentActivity,
   chatWorkingActivity,
+  cloudSendInFlight,
   combinedAgentActivity,
   workingActivity,
   type AgentActivity,
@@ -1956,6 +1957,11 @@ export function useChatWorkingActivity(chatId: string | null | undefined): Agent
  *  on the user counts as resting. */
 export function useAnyChatWorkingActivity(chatIds: readonly string[]): AgentActivity {
   return useSessionsStore((state) => combinedAgentActivity(chatIds.map((id) => workingActivity(state.sessions[id], state.pendingLocalTurns[id]))));
+}
+
+/** Whether any of these chats has a cloud send this Mac still holds (cloudSendInFlight). */
+export function useAnyChatCloudSendInFlight(chatIds: readonly string[]): boolean {
+  return useSessionsStore((state) => chatIds.some((id) => cloudSendInFlight(state.sessions[id], state.pendingLocalTurns[id])));
 }
 
 /** The user-message id of the turn this renderer has in flight, or null. A

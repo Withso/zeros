@@ -47,7 +47,9 @@ import {
   cloudWorkspaceDetails,
   subscribeCloudWorkspaces,
   subscribeCloudWorkspaceRows,
+  subscribeCloudWorkspaceWakes,
 } from "../cloud-workspace-catalog";
+import { cloudWorkspaceAsleep } from "../../shell/sidebar-cloud-mark";
 const target = {
   organizationId: "11111111-1111-4111-8111-111111111111",
   workspaceId: "22222222-2222-4222-8222-222222222222",
@@ -641,6 +643,25 @@ describe("cloud workspace catalog ownership", () => {
       expect(await waiting).toEqual({ status: "ready", generation: 2 });
       expect(api.lifecycle).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
+  });
+  // R13-10: a row shows a stopped machine asleep, but not while this Mac's wake request is in flight.
+  it("tells rows when a wake request starts and settles, and a row is not asleep meanwhile", async () => {
+    const folder = `cloud://${target.organizationId}/${target.workspaceId}`;
+    acceptCloudWorkspaceDocument(doc(1, "stopped"));
+    expect(cloudWorkspaceAsleep(folder)).toBe(true);
+    let resolve!: (document: CloudWorkspaceDocument) => void;
+    api.lifecycle.mockImplementationOnce(() => new Promise<CloudWorkspaceDocument>(done => { resolve = done; }));
+    const woke = vi.fn(), off = subscribeCloudWorkspaceWakes(woke);
+    const pending = manageCloudWorkspace(target, "wake");
+    expect(woke).toHaveBeenCalledTimes(1);
+    expect(cloudWorkspaceDocument(target)?.status).toBe("stopped");
+    expect(cloudWorkspaceAsleep(folder)).toBe(false);
+    resolve(doc(2, "waking")); await pending; off();
+    expect(woke).toHaveBeenCalledTimes(2);
+    expect(cloudWorkspaceAsleep(folder)).toBe(false);
+    acceptCloudWorkspaceDocument(doc(3, "stopped"));
+    expect(cloudWorkspaceAsleep(folder)).toBe(true);
+    expect(cloudWorkspaceAsleep("/local/repo")).toBe(false);
   });
   it("publishes a bounded local Stop fence before HTTP settles and clears it with the account", async () => {
     acceptCloudWorkspaceDocument(doc(1));

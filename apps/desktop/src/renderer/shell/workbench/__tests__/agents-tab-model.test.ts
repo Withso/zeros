@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentsChildCloudError, agentsGroupOf, agentsParentRoots, agentsRowPlace, agentsRowStatus, groupAgentsRows } from "../tabs/agents-tab-model";
+import { agentsChildCloudAsleep, agentsChildCloudError, agentsGroupOf, agentsParentRoots, agentsRowPlace, agentsRowSignal, agentsRowStatus, groupAgentsRows } from "../tabs/agents-tab-model";
 
 describe("Agents tab groups", () => {
   it("follows the sidebar's Needs you, Working, Idle and Archived", () => {
@@ -14,10 +14,28 @@ describe("Agents tab groups", () => {
   });
 
   it("does not group a child whose cloud workspace stopped under Working", () => {
-    expect(agentsGroupOf({ status: "running", unread: false, cloudStatus: "stopped" })).toBe("idle");
-    expect(agentsGroupOf({ status: "running", unread: true, cloudStatus: "stopping" })).toBe("needs-you");
-    expect(agentsRowStatus({ status: "running", unread: false, cloudStatus: "stopped" })).toEqual({ label: "Asleep", tone: "muted" });
-    expect(agentsGroupOf({ status: "running", unread: false, cloudStatus: "ready" })).toBe("working");
+    expect(agentsGroupOf({ status: "running", unread: false, cloudAsleep: true })).toBe("idle");
+    expect(agentsGroupOf({ status: "running", unread: true, cloudAsleep: true })).toBe("needs-you");
+    expect(agentsRowStatus({ status: "running", unread: false, cloudStatus: "stopped", cloudAsleep: true }))
+      .toEqual({ label: "Asleep", tone: "muted" });
+    // A wake or a send this Mac holds is work starting (agentsChildCloudAsleep is false then).
+    expect(agentsGroupOf({ status: "running", unread: false, cloudStatus: "stopped" })).toBe("working");
+    expect(agentsRowStatus({ status: "running", unread: false, cloudStatus: "stopped" })).toEqual({ label: "Working", tone: "working" });
+  });
+
+  // The signal the tab groups by (signalOf) carries the child's own machine state, not only its row label.
+  it("groups a running child in its own stopped cloud workspace as its row reads, unless this Mac is sending", () => {
+    const place = { separate: true, cloud: true, project: null };
+    const chat = { id: "child", folder: "cloud://o/w2" };
+    const input = { place, status: "running" as const, unread: false, setupFailed: false, errorFolders: new Set<string>(),
+      asleepFolders: new Set(["cloud://o/w2"]), sending: false };
+    const asleep = agentsRowSignal(chat, input);
+    expect(asleep).toMatchObject({ cloudAsleep: true, cloudError: false });
+    expect(agentsGroupOf(asleep)).toBe("idle");
+    expect(agentsGroupOf(agentsRowSignal(chat, { ...input, sending: true }))).toBe("working");
+    expect(agentsGroupOf(agentsRowSignal(chat, { ...input, asleepFolders: new Set() }))).toBe("working");
+    expect(agentsChildCloudAsleep({ separate: false, cloud: false, project: null }, "cloud://o/w2", input.asleepFolders, false)).toBe(false);
+    expect(agentsChildCloudAsleep({ separate: true, cloud: false, project: null }, "cloud://o/w2", input.asleepFolders, false)).toBe(false);
   });
 
   it("keeps the sidebar's status words and tones", () => {

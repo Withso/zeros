@@ -518,8 +518,8 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     return {
       ...signal,
       awaiting: signal.awaiting ?? (liveTurn === "waiting" ? "input" : null),
-      // A stopping or stopped machine runs nothing, as the row shows (sidebarRowStatus).
-      working: (signal.working || liveTurn === "working") && !cloudAsleepIds.has(workspace.id),
+      // A stopping or stopped machine runs nothing unless this Mac is waking it or holds a send, as the row shows.
+      working: (signal.working || liveTurn === "working") && (!cloudAsleepIds.has(workspace.id) || !!signal.sending),
       setupFailed: setupFailureShown(workspace, setupAcknowledgements.has(workspace.id)),
       cloudError: cloudErrorIds.has(workspace.id),
     };

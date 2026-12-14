@@ -48,7 +48,7 @@ import { ArchiveIcon } from "../shared/ui/archive-icon";
 import { type Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
-import { cloudStatusAsleep, useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
+import { useCloudWorkspaceAsleep, useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
 import { useCloudWorkspaceStop } from "./cloud-workspace-stop";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import {
@@ -74,6 +74,7 @@ import { useAnyChatUnread } from "../features/agent/chat-unread";
 import { ComposerDraftIndicator } from "../features/agent/composer-draft-indicator";
 import {
   useAnyChatWorkingActivity,
+  useAnyChatCloudSendInFlight,
   useAnyChatAwaitingKind,
 } from "../features/agent/sessions-store";
 import { DEFAULT_REPO_SETTINGS_VIEW } from "../features/repositories/repo-page";
@@ -306,9 +307,12 @@ export function SidebarWorkspaceRow({
   const liveTurn = useCloudLiveTurn(workspace.path);
   const cloudRow = isCloudWorkspace(workspace.path);
   const cloudStatus = useCloudWorkspaceStatus(cloudRow ? workspace.path : null);
+  const cloudAsleep = useCloudWorkspaceAsleep(cloudRow ? workspace.path : null);
+  const cloudSending = useAnyChatCloudSendInFlight(activityChatIds);
   const activity = useAnyChatWorkingActivity(activityChatIds) ?? (liveTurn === "working" ? "running" : null);
-  // A stopping or stopped machine runs nothing: the row follows the lifecycle, not a chat still saying working.
-  const working = activity !== null && !cloudStatusAsleep(cloudStatus);
+  // A stopping or stopped machine runs nothing: the row follows the lifecycle, not a chat still saying working
+  // (a silent-worker stop). A wake this Mac started, or a send it still holds, is work starting.
+  const working = activity !== null && (!cloudAsleep || cloudSending);
   const awaitingKind = useAnyChatAwaitingKind(activityChatIds) ?? (liveTurn === "waiting" ? "input" : null);
   const islandKind = usePrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const runActionRunning = useAnyRunActionRunning(workspace.path);
