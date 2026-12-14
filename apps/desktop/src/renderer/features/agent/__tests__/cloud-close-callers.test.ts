@@ -7,9 +7,12 @@ import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "../pristine-chat";
 import { publishReplacementChat } from "../side-chat";
 import {
-  buildHarnessSwitchMessage, commitHarnessSwitch, handoffAppliesTo, handoffContextPrefix,
-  harnessSwitchTranscriptMode, isHarnessChange, pickLabel, stagedPickOnSend,
+  appendComposerContent, buildHarnessSwitchMessage, commitHarnessSwitch, handoffAppliesTo, handoffContextPrefix,
+  harnessSwitchTranscriptMode, isHarnessChange, notSentComposerContents, pickLabel, stagedPickOnSend,
 } from "../harness-switch";
+import { messageToEditorContent } from "../composer-editor/reconstruct";
+import { textToDoc } from "../composer-editor/serialize";
+import { withoutAutomaticDesignFrames } from "../design-frame-attachment";
 
 // Exercise the renderer callbacks and hold their runtime boundary.
 const file = new URL("../agent-chat.tsx", import.meta.url);
@@ -20,14 +23,14 @@ function visit(node: ts.Node) {
     const name = node.name.getText(ast);
     if (["switchAgentModel", "switchHarness", "runInlineSlashCommand"].includes(name) && ts.isCallExpression(node.initializer)) {
       callbacks.set(name, node.initializer.arguments[0].getText(ast));
-    } else if (name === "submitComposer") {
+    } else if (name === "submitComposer" || name === "returnNotSentToComposer") {
       callbacks.set(name, node.initializer.getText(ast));
     }
   }
   ts.forEachChild(node, visit);
 }
 visit(ast);
-expect(callbacks.size).toBe(4);
+expect(callbacks.size).toBe(5);
 const code = ts.transpileModule([...callbacks].map(([name, body]) => `globalThis.${name} = ${body};`).join("\n"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
@@ -44,7 +47,14 @@ function harness(local = false, title = "Untitled", kind = "chat") {
   title, agentId: "codex", kind, sourceChatId: kind === "side" ? "source" : undefined, updatedAt: 1 };
   const state = { chats: [chat], activeChatId: chat.id, navigationVersion: 0, chatComposerDrafts: {}, pendingAutoSend: {} as Record<string, number> };
   const slot = { ...BLANK };
-  const getCloseActivity = vi.fn(() => ({ running: false, queuedCount: 0 }));
+  const queuedMessages: { id: string; kind: "text"; role: "user"; text: string; createdAt: number; queued: true }[] = [];
+  const getCloseActivity = vi.fn(() => ({ running: false, queuedCount: queuedMessages.length }));
+  const session = {
+    queuePaused: false, queuePauseReason: undefined as string | undefined, cloudSendWait: undefined as { state: string } | undefined,
+    getQueuedDraft: vi.fn(() => undefined),
+    removeQueued: vi.fn((id: string) => { queuedMessages.splice(queuedMessages.findIndex(message => message.id === id), 1); }),
+  };
+  const setComposerContent = vi.fn(), updateLiveDraft = vi.fn();
   let confirm!: (closed: boolean) => void;
   const pending = new Promise<boolean>(resolve => { confirm = resolve; });
   const closeSession = vi.fn((_id: string, options?: { reason: string }) => local || (options?.reason === "agent-switch" || options?.reason === "idle-tab") ? undefined : pending);
@@ -58,7 +68,8 @@ function harness(local = false, title = "Untitled", kind = "chat") {
   });
   const hydrateChat = vi.fn(async () => { slot.transcriptState = "resident"; });
   const cancel = vi.fn(), clearComposer = vi.fn();
-  const editor = { displayText: "New agent prompt", attachments: [], json: { type: "doc" } };
+  const editor: { displayText: string; attachments: never[]; json: object; isEmpty?: boolean } =
+    { displayText: "New agent prompt", attachments: [], json: { type: "doc" } };
   const snapshot = { count: 1, text: "Previous conversation", complete: true };
   const loadTranscriptSnapshot = vi.fn(async () => snapshot);
   const recordSwitchRow = vi.fn(async () => {});
@@ -71,7 +82,7 @@ function harness(local = false, title = "Untitled", kind = "chat") {
     // chatEdits workspace) sends it to the control plane in the background.
     editChat: (send: (action: { type: string; id: string; title?: string }) => void, id: string, change: { title: string } | { archived: boolean }) =>
       send("title" in change ? { type: "UPDATE_CHAT_TITLE", id, title: change.title } : { type: change.archived ? "ARCHIVE_CHAT" : "UNARCHIVE_CHAT", id }),
-    chatId: chat.id, chatThread: chat, session: {}, agentSessions: { closeSession, hydrateChat, getCloseActivity, cancel, getSendGeneration: () => 1 },
+    chatId: chat.id, chatThread: chat, session, agentSessions: { closeSession, hydrateChat, getCloseActivity, cancel, getSendGeneration: () => 1 },
     useSessionsStore: { getState: () => ({ sessions: { [chat.id]: slot } }) },
     useWorkspaceStore: { getState: () => state }, dispatch, updateChatSettings: update,
     newChatBornDefaults: () => ({ permissionMode: "auto", lastModeId: "acceptEdits" }),
@@ -84,7 +95,10 @@ function harness(local = false, title = "Untitled", kind = "chat") {
     handleSend: () => false,
     cloudChat: !local, setStagedPickState, heldSwitchSendRef, setSendPreparing: vi.fn(),
     stagePick: setStagedPickState, capabilitiesBridge: {}, switchCloudChatAgent, commitHarnessSwitch,
-    clearComposer, getFollowUpBehavior: () => "steer", queuedMessages: [],
+    clearComposer, getFollowUpBehavior: () => "steer", queuedMessages,
+    returnNotSentRef: { current: () => (context.returnNotSentToComposer as () => boolean)() },
+    editingQueuedRef: { current: null }, updateLiveDraftRef: { current: updateLiveDraft }, setComposerContent, cloudComputerV2: true,
+    messageToEditorContent, withoutAutomaticDesignFrames, notSentComposerContents, appendComposerContent,
     crypto: globalThis.crypto, buildHarnessSwitchMessage, transcriptPillLabel: () => title,
     loadTranscriptSnapshot, harnessSwitchTranscriptMode, recordSwitchRow,
     handoffContextPrefix, pickLabel, stagedPickOnSend, setSwitchSendTick: vi.fn(),
@@ -92,7 +106,7 @@ function harness(local = false, title = "Untitled", kind = "chat") {
   });
   vm.runInContext(code, context);
   return { state, chat, slot, editor, confirm, closeSession, dispatch, update, hydrateChat, getCloseActivity,
-    cancel, clearComposer, loadTranscriptSnapshot, recordSwitchRow, snapshot, switchCloudChatAgent, heldSwitchSendRef, setStagedPickState, toast,
+    cancel, clearComposer, queuedMessages, session, setComposerContent, updateLiveDraft, loadTranscriptSnapshot, recordSwitchRow, snapshot, switchCloudChatAgent, heldSwitchSendRef, setStagedPickState, toast,
     switchedSendRef: context.switchedSendRef as { current: { handoff: string } | null },
     submit: () => (context.submitComposer as () => Promise<boolean>)(),
     clear: () => (context.runInlineSlashCommand as (name: string) => boolean)("clear"),
@@ -249,6 +263,51 @@ describe("cloud session close callers", () => {
     expect(h.closeSession).not.toHaveBeenCalled();
     expect(h.slot.executionId).toBe("child-execution");
     expect(h.clearComposer).not.toHaveBeenCalled();
+  });
+
+  // A failed send is not a live queue: switching returns its text to the composer and sends nothing.
+  const notSent = (h: ReturnType<typeof harness>, local: boolean) => {
+    h.queuedMessages.push({ id: "queued-1", kind: "text", role: "user", text: "Fix the login bug", createdAt: 1, queued: true });
+    Object.assign(h.session, { queuePaused: true, queuePauseReason: "send-failed" }, local ? {} : { cloudSendWait: { state: "failed" } });
+  };
+  const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+
+  it.each([true, false])("switches an unused chat and returns its not-sent message to the composer (Local: %s)", local => {
+    const h = harness(local);
+    notSent(h, local);
+    h.editor.isEmpty = true;
+    h.switch();
+    expect(h.session.removeQueued).toHaveBeenCalledExactlyOnceWith("queued-1");
+    expect(h.setComposerContent).toHaveBeenCalledExactlyOnceWith({ json: { type: "doc", content: [paragraph("Fix the login bug")] }, attachments: [] });
+    expect(h.updateLiveDraft).toHaveBeenCalledOnce();
+    expect(h.state.chats).toMatchObject([{ id: h.chat.id, agentId: "claude" }]);
+    expect(h.setStagedPickState).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("appends a not-sent message after the draft and sends nothing (Local: %s)", async local => {
+    const h = harness(local, "Started conversation");
+    notSent(h, local);
+    h.editor.json = textToDoc("New agent prompt");
+    await expect(h.submit()).resolves.toBe(false);
+    expect(h.setComposerContent).toHaveBeenCalledExactlyOnceWith({ json: { type: "doc", content: [
+      paragraph("New agent prompt"), { type: "paragraph" }, paragraph("Fix the login bug")] }, attachments: [] });
+    expect(h.queuedMessages).toEqual([]);
+    expect(h.toast.warning).not.toHaveBeenCalled();
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.switchCloudChatAgent).not.toHaveBeenCalled();
+    // The next send switches with the combined draft.
+    await expect(h.submit()).resolves.toBe(true);
+    expect(h.state.chats[0].agentId).toBe("claude");
+  });
+
+  it.each([true, false])("keeps blocking a switch while messages are queued for a live turn (Local: %s)", async local => {
+    const h = harness(local, "Started conversation");
+    notSent(h, local);
+    Object.assign(h.session, { queuePaused: false, queuePauseReason: undefined, cloudSendWait: undefined });
+    await expect(h.submit()).resolves.toBe(false);
+    expect(h.toast.warning).toHaveBeenCalledExactlyOnceWith("Send or remove queued messages before switching agent.");
+    expect(h.session.removeQueued).not.toHaveBeenCalled();
+    expect(h.setComposerContent).not.toHaveBeenCalled();
   });
 
   it("applies an idle Cloud handoff on the same chat and consumes any old auto-send", async () => {
