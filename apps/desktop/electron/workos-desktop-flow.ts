@@ -10,6 +10,8 @@ import type {
 
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_OPEN_EXTERNAL_TIMEOUT_MS = 5_000;
+/** How long after its expiry a finished browser page may still open a fresh request (once). */
+const STALE_RESTART_MS = 24 * 60 * 60_000;
 const MAX_CALLBACK_VALUE_LENGTH = 8_192;
 const MAX_STATE_LENGTH = 256;
 const DESKTOP_SCHEME = /^zeros(?:-(?:alpha|dev))?$/;
@@ -240,6 +242,8 @@ export interface WorkOSDesktopAuthorizationFlowDeps {
 interface PendingFlow {
   callback: HostedCallback;
   verifier: string;
+  state: string;
+  fresh: boolean;
   disposeRouting?: () => void;
 }
 
@@ -285,6 +289,8 @@ function authorizationPageUrl(
 
 export class WorkOSDesktopAuthorizationFlow {
   private pending: PendingFlow | null = null;
+  /** The last attempt that expired unanswered, until the next start. */
+  private expired: { state: string; fresh: boolean; at: number } | null = null;
 
   constructor(private readonly deps: WorkOSDesktopAuthorizationFlowDeps) {}
 
@@ -293,6 +299,7 @@ export class WorkOSDesktopAuthorizationFlow {
    * `fresh` asks AuthKit for an active sign-in, for adding another account. */
   async start(options: { fresh?: boolean } = {}): Promise<{ expiresAt: number }> {
     this.cancel();
+    this.expired = null;
     if (!DESKTOP_SCHEME.test(this.deps.deepLinkScheme)) {
       throw new Error("Desktop sign-in scheme is invalid");
     }
@@ -310,7 +317,7 @@ export class WorkOSDesktopAuthorizationFlow {
     const timeoutMs = this.deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const expiresAt = Date.now() + timeoutMs;
     const callback = createHostedCallback(state, timeoutMs);
-    const pending: PendingFlow = { callback, verifier };
+    const pending: PendingFlow = { callback, verifier, state, fresh: options.fresh === true };
     this.pending = pending;
     void this.complete(pending);
     try {
@@ -363,7 +370,18 @@ export class WorkOSDesktopAuthorizationFlow {
   }
 
   acceptCallback(input: WorkOSDesktopAuthorizationCallback): boolean {
-    return this.pending?.callback.accept(input) ?? false;
+    if (this.pending) return this.pending.callback.accept(input);
+    // A browser page left open past the expiry can still finish (AuthKit's Resend keeps the old request). Its code was
+    // never exchanged and is not now; the browser gets one fresh request instead, once.
+    const stale = this.expired;
+    if (!stale || !input.code || input.error || !input.state || input.state.length > MAX_STATE_LENGTH ||
+        Date.now() - stale.at > STALE_RESTART_MS || !sameState(input.state, stale.state)) return false;
+    this.expired = null;
+    void this.start({ fresh: stale.fresh }).catch((error: unknown) => {
+      logSignInFailure("browser open", error);
+      this.deps.onError("browser_open_failed");
+    });
+    return true;
   }
 
   /** Cancel the active callback and routing registration without clearing any
@@ -427,6 +445,7 @@ export class WorkOSDesktopAuthorizationFlow {
       let reason: WorkOSDesktopFlowErrorReason;
       if (error instanceof WorkOSDesktopFlowError) {
         reason = error.reason;
+        if (reason === "expired") this.expired = { state: pending.state, fresh: pending.fresh, at: Date.now() };
       } else {
         // Anything reaching here is unexpected — the staged catches above name
         // everything we anticipate. Log it rather than silently reporting the
