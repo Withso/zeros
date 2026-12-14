@@ -566,7 +566,9 @@ describe("routing follows the effective gate", () => {
     const store = activeRemoteWorkspaceStore();
     expect(store).not.toBeNull();
     const snapshot = { order: { bootId: WS, sequence: 1 }, workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false };
+    // Main may stream the first sync before the window has its host list: it waits for the list that names the host.
     rt.emit({ kind: "sync", hostId: HOST_A, stream: WS, seq: 0, mode: "resynced", snapshot, requests: [] });
+    rt.emit({ kind: "hosts", enabled: true, hosts: [hostView()] });
     expect(store!.getSnapshot().content[HOST_A]).toMatchObject({ stream: WS, nextSeq: 1 });
     stop();
     expect(activeRemoteWorkspaceStore()).toBeNull();

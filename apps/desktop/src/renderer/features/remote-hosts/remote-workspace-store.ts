@@ -20,6 +20,10 @@ import { RESENDABLE_OPERATION, remoteUncertainCard, uncertainSendConcerns, type 
  * that, and answers to calls started before it, are never applied; only a new
  * connection, after main reports the host usable again, brings content back.
  *
+ * Main may stream a host's first sync before this window has its host list:
+ * those messages wait, a bounded few, for the next list, and are applied only
+ * if it lists the host. A host forgotten since gets nothing until listed again.
+ *
  * The original request of each prompt sent through this store is kept in
  * memory, keyed by its operation id, only so "Send prompt as new" can send the
  * same text again under a new id after an outcome-unknown result. Nothing else
@@ -27,6 +31,11 @@ import { RESENDABLE_OPERATION, remoteUncertainCard, uncertainSendConcerns, type 
  * It is never persisted, and it goes when the send settles, is dismissed,
  * access to its host ends or the store closes.
  */
+
+type StreamMessage = Extract<RemoteHostsMessage, { kind: "event" | "sync" }>;
+
+/** Messages held per host while main has not listed it yet; past this, they are dropped and the gap is resynced. */
+const EARLY_LIMIT = 1_024;
 
 type CallResult = { ok: boolean; reason?: string; result?: unknown; operationId?: string };
 
@@ -95,6 +104,10 @@ export class RemoteWorkspaceStore {
   private readonly now: () => number;
   private readonly schedule: (at: number, run: () => void) => () => void;
   private cancelExpiry: (() => void) | null = null;
+  /** Stream messages for hosts not listed yet, held for the next host list. */
+  private readonly early = new Map<string, StreamMessage[]>();
+  /** Hosts forgotten since they were listed: nothing of theirs is held until they are listed again. */
+  private readonly forgotten = new Set<string>();
 
   constructor(private readonly bridge: RemoteWorkspaceBridge, options: RemoteWorkspaceStoreOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -119,6 +132,8 @@ export class RemoteWorkspaceStore {
     this.originals.clear();
     this.listed.clear();
     this.retired.clear();
+    this.early.clear();
+    this.forgotten.clear();
     this.cancelExpiry?.();
     this.cancelExpiry = null;
     this.set(EMPTY_REMOTE_WORKSPACE_SNAPSHOT);
@@ -173,6 +188,7 @@ export class RemoteWorkspaceStore {
         // Forgotten: like ended access, nothing that comes back for it later is applied.
         this.endAccess(hostId);
         this.listed.delete(hostId);
+        this.forgotten.add(hostId);
       }
       for (const host of message.hosts) {
         const before = this.listed.get(host.hostId);
@@ -181,6 +197,7 @@ export class RemoteWorkspaceStore {
         ));
         if (ended) this.endAccess(host.hostId);
         this.listed.set(host.hostId, host);
+        this.forgotten.delete(host.hostId);
       }
       const keep = <T>(record: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(record).filter(([hostId]) => listed.has(hostId)));
       for (const [operationId, original] of this.originals) if (!listed.has(original.hostId)) this.originals.delete(operationId);
@@ -189,12 +206,30 @@ export class RemoteWorkspaceStore {
         this.set({ content: keep(content), uncertain: keep(uncertain), unreadable: keep(unreadable), resyncing: resyncing.filter(id => listed.has(id)) });
       }
       this.checkExpiry();
+      // Held messages go through the same checks as any other, now that the host's access is known.
+      const held = [...this.early];
+      this.early.clear();
+      for (const [hostId, messages] of held) if (listed.has(hostId)) for (const early of messages) this.stream(early);
       for (const hostId of listed) void this.refreshUncertain(hostId);
       return;
     }
-    if (message.kind !== "event" && message.kind !== "sync") return;
+    if (message.kind === "event" || message.kind === "sync") this.stream(message);
+  }
+
+  private stream(message: StreamMessage): void {
+    if (this.closed) return;
     const { hostId } = message;
     const host = this.listed.get(hostId);
+    if (!host && !this.forgotten.has(hostId)) {
+      // Not listed yet: held for the next host list. A sync starts the held messages afresh.
+      const held = message.kind === "sync" ? [] : this.early.get(hostId) ?? [];
+      if (held.length >= EARLY_LIMIT) this.early.delete(hostId);
+      else {
+        held.push(message);
+        this.early.set(hostId, held);
+      }
+      return;
+    }
     // Only for a host main lists with access that has not ended, and never on a connection made before it ended.
     if (!host || (host.state !== null && ACCESS_ENDED.has(host.state)) || this.expired(host)) return;
     if (this.retired.get(hostId)?.has(message.stream)) return;

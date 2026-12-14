@@ -89,6 +89,28 @@ describe("the remote workspace store's stream", () => {
     expect(store.getSnapshot().content).toEqual({});
   });
 
+  it("holds a host's first stream messages until main lists the host, and applies them only if it does", async () => {
+    const { store, bridge } = fake();
+    store.apply(sync());
+    store.apply(text(1));
+    expect(store.getSnapshot().content[HOST]).toBeUndefined();
+    store.apply(hosts(view()));
+    expect(store.getSnapshot().content[HOST]).toMatchObject({ stream: S1, nextSeq: 2 });
+    expect(bridge.resync).not.toHaveBeenCalled();
+    // Held for a host the next list leaves out: discarded; and a forgotten host gets nothing until listed again.
+    store.apply({ ...sync(id(11)), hostId: OTHER });
+    store.apply(hosts());
+    store.apply(sync(id(12)));
+    store.apply(hosts(view()));
+    expect(store.getSnapshot().content).toEqual({});
+    store.apply(sync(id(13)));
+    expect(store.getSnapshot().content[HOST]).toMatchObject({ stream: id(13) });
+    // Held for a host whose access already ended: never applied.
+    store.apply({ ...sync(id(14)), hostId: OTHER });
+    store.apply(hosts(view(), { ...view(OTHER), connected: false, state: "access-revoked" }));
+    expect(store.getSnapshot().content[OTHER]).toBeUndefined();
+  });
+
   it("keeps a disconnected host's content for the replay, and drops a host main no longer lists", async () => {
     const { store } = fake();
     store.apply(hosts(view(), view(OTHER)));
