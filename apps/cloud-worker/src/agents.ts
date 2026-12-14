@@ -90,6 +90,10 @@ interface Runtime {
   /** Team sharing (activated): the person this turn runs as, from its lease. The driver lives only as long as it. */
   context?: { id: string; lease: CloudV2TurnLease; env?: { directory: string; variables: Record<string, string>; unexported?: Unexported }; ended?: CloudV2ContextReason; backgroundHeld?: true };
   contextRetirement?: Promise<void>;
+  /** Non-activated Codex: when the route last needed its driver (idleCodexDriver), and whether an idle close parked it. */
+  usedAt?: number; idleClosed?: boolean;
+  /** The idle close still under way: the next open waits for that app-server to exit before resuming its thread. */
+  idleClosing?: Promise<unknown>;
 }
 
 /** An activated begin: the person the control plane chose for this dispatch and its context. */
@@ -111,6 +115,12 @@ const initialized = (agentId: CloudV2Agent): InitializeResponse => ({
 /** §14.5: waits before re-requesting a turn lease refused with 503 agent_credentials_unavailable (each jittered down
  * to half); about 15 s in total before the turn fails. Mutable for tests only. */
 export const turnLeaseRetry = { delaysMs: [1_000, 2_000, 4_000, 8_000] };
+
+/** Non-activated Codex: a driver stays open between turns for as long as the worker runs, and an idle app-server can call
+ * the proxy by itself (about every 4.5 min in Run 13), which a login that needs reconnecting answers 401 each time. A
+ * driver idle this long closes; the next turn, load or setting that needs it reopens it with the current login. The
+ * sweep checks every sweepMs, so a driver closes within closeAfterMs + sweepMs. Mutable for tests only. */
+export const idleCodexDriver = { closeAfterMs: 3 * 60_000, sweepMs: 30_000 };
 
 export const WORKSPACE_STARTING_MESSAGE = "The workspace is getting ready. Try again shortly.";
 
@@ -140,6 +150,8 @@ export class Agents {
   private readonly provisionalPlanModes = new WeakSet<Runtime>();
   private readonly waitingOpens = new Map<string, Set<{ cancelled: boolean }>>();
   private readonly lifetime = new AbortController();
+  private idleSweep?: ReturnType<typeof setInterval>;
+  private readonly idleClosings = new Set<Promise<unknown>>();
   private disposed = false;
   private disposal?: Promise<void>;
 
@@ -747,11 +759,12 @@ export class Agents {
   dispose(): Promise<void> {
     if (this.disposal) return this.disposal;
     this.disposed = true; this.lifetime.abort(); this.models.dispose();
+    clearInterval(this.idleSweep); this.idleSweep = undefined;
     const tools = [...this.chats.values()].map(route => this.retireWorkspaceTools(route));
     return this.disposal = (async () => {
       await Promise.all([...this.chats.keys()].map(id => this.closeChat(id, true)));
       await Promise.all(tools);
-      await Promise.allSettled([...this.chatMutations.values(), ...this.outboxOpenings.values()]);
+      await Promise.allSettled([...this.chatMutations.values(), ...this.outboxOpenings.values(), ...this.idleClosings]);
     })();
   }
 
@@ -763,6 +776,8 @@ export class Agents {
   async toolsInventory(query: SessionToolQuery): Promise<SessionToolsInventorySnapshot> {
     this.scope.assertId(query.workspaceId);
     const route = this.route(query);
+    // An idle close (idleCodexDriver) keeps the inventory a live driver gave before it.
+    if (route.idleClosed && !route.driver && !this.acting) { await this.ensureDriver(route); this.assertCurrent(route); }
     const driver = route.driver;
     if (!driver?.toolsInventory) return { state: "unsupported", entries: [] };
     const result = await driver.toolsInventory();
@@ -898,6 +913,7 @@ export class Agents {
 
   private async ensureDriver(route: Runtime, openingTiming?: TimingSpan): Promise<void> {
     this.assertCurrent(route);
+    this.markUsed(route);
     if (route.permissionMode === "plan" && this.config.agentInteractions !== 1)
       throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This cloud worker does not support Plan mode yet. Update it before sending this Plan request.");
     if (route.driver && (route.nativeRunning || route.compacting || this.hasBackground(route) || route.context && route.driver.backgroundWorkPending)) return;
@@ -928,6 +944,8 @@ export class Agents {
       route.unsubscribe?.();
       route.mcpExecutionId = undefined;
       await route.driver?.dispose();
+      // An idle close detached its driver at once; its app-server must exit before another resumes the same thread.
+      await route.idleClosing;
       this.assertCurrent(route);
       const driver = factory();
       route.driver = driver; route.login = key; route.pendingNative = undefined;
@@ -1110,6 +1128,8 @@ export class Agents {
             ? { apiKey: login.apiKey } : { proxy: { baseUrl: login.baseUrl, token: login.token } }) });
         if (route.closed) { await driver.dispose(); throw new WorkspaceError("session-expired", "This execution has ended."); }
         if (native.resumedFresh) route.resumedFresh = true;
+        route.idleClosed = false;
+        this.markUsed(route);
         // Codex and Cursor can reserve a native session during open. Until a
         // user turn exists it must not pin an otherwise empty chat to an agent.
         if (!native.provisional) {
@@ -1348,6 +1368,44 @@ export class Agents {
     if (hadBackground) await this.update(route, { sessionId: route.id, update: { sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null } }).catch(() => {});
   }
 
+  /** idleCodexDriver: restarts the route's idle time and keeps one sweep running while any such driver is open. */
+  private markUsed(route: Runtime): void {
+    if (this.acting || route.agentId !== "codex" || route.closed) return;
+    route.usedAt = Date.now();
+    if (this.idleSweep || this.disposed) return;
+    this.idleSweep = setInterval(() => this.closeIdleDrivers(), idleCodexDriver.sweepMs);
+    this.idleSweep.unref?.();
+  }
+
+  private closeIdleDrivers(): void {
+    const open = (route: Runtime) => !this.acting && route.agentId === "codex" && !route.closed && !!route.driver && !route.driver.closed;
+    for (const route of this.chats.values()) {
+      const driver = route.driver;
+      if (!open(route) || !driver) continue;
+      if (!this.driverIdle(route)) { route.usedAt = Date.now(); continue; }
+      if (Date.now() - (route.usedAt ?? Date.now()) < idleCodexDriver.closeAfterMs) continue;
+      // Detached synchronously, so a turn admitted now opens a new driver instead of using this one.
+      route.unsubscribe?.(); route.unsubscribe = undefined;
+      const tools = this.retireWorkspaceTools(route), interactions = route.interactions;
+      route.driver = undefined; route.login = undefined; route.mcpExecutionId = undefined; route.interactions = undefined;
+      route.idleClosed = true;
+      const closing = Promise.all([interactions?.dismiss(INPUT_CANCELLED), driver.dispose(), tools]).catch(() => {});
+      route.idleClosing = closing;
+      this.idleClosings.add(closing);
+      void closing.finally(() => { this.idleClosings.delete(closing); if (route.idleClosing === closing) route.idleClosing = undefined; });
+    }
+    if (![...this.chats.values()].some(open)) { clearInterval(this.idleSweep); this.idleSweep = undefined; }
+  }
+
+  /** Nothing runs, waits, opens or changes in the route, so closing its driver loses nothing the next open cannot restore. */
+  private driverIdle(route: Runtime): boolean {
+    return !(route.admitting || route.active || route.pumping || route.settling || route.nativeRunning || route.compacting || route.opening ||
+      route.preparing || route.retiring || route.cancelling || route.stopInFlight || route.outboxSteering || route.steers.size ||
+      route.workflowRunning || route.interactions?.runtimeBusy || this.hasBackgroundOrPending(route) ||
+      this.chatMutations.has(route.chatId) || this.outboxOpenings.has(route.chatId) || this.waitingOpens.has(route.chatId) ||
+      this.store.hasQueued(route.chatId));
+  }
+
   private pump(route: Runtime): void {
     if (route.pumping || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering || route.contextRetirement || route.compacting || this.backgroundBlocksPrompt(route)) return;
     const canClaim = (entry: InboxEntry) => !this.backgroundBlocksPrompt(route, entry);
@@ -1361,7 +1419,7 @@ export class Agents {
         if (!entry) break;
         route.turnTiming = agentTiming(route.agentId, route.chatId, "turn", this.onTiming, route.waiters.get(entry.requestId)?.[0]?.receivedAt);
         route.idleInputStop = false; route.blockedInputTools = undefined;
-        route.active = entry; route.turnFailureNotice = undefined; this.activity();
+        route.active = entry; route.turnFailureNotice = undefined; this.activity(); this.markUsed(route);
         if (!entry.outbox) {
           await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(entry) } });
           await this.turnState(route, entry, "running");
@@ -1604,7 +1662,7 @@ export class Agents {
       route.waiters.clear();
       route.active = undefined; route.closed = true; this.activity();
     }).finally(() => {
-      route.pumping = undefined;
+      route.pumping = undefined; this.markUsed(route);
       if (route.context && !route.active && (!this.hasBackgroundOrPending(route) || route.context.ended) && !route.cancelling && !route.stopInFlight)
         void this.retireContext(route).finally(() => { if (this.store.hasQueued(route.chatId, canClaim)) this.pump(route); });
       else if (this.store.hasQueued(route.chatId, canClaim)) this.pump(route);
