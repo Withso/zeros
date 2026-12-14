@@ -12,6 +12,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import { acquireExclusiveLock, LockBusyError, pidAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { ATTACH_ENTRY, REPO_ROOT } from "./fake-ssh";
 
 const BINARIES = { sshd: "/usr/sbin/sshd", ssh: "/usr/bin/ssh", sshKeygen: "/usr/bin/ssh-keygen", sshAgent: "/usr/bin/ssh-agent", sshAdd: "/usr/bin/ssh-add" } as const;
@@ -52,6 +53,30 @@ export interface LoopbackSshd {
   sessionProcesses(): number[];
   /** Ends sshd, every session process it started and the agent, awaited and bounded. */
   stop(): Promise<void>;
+}
+
+/**
+ * Holds this machine's loopback sshd suites one at a time, across Vitest's
+ * workers: the carrier suite's listener inventory counts every listener that
+ * appears while it runs, so no other suite may start an sshd meanwhile. Taken
+ * in a suite's beforeAll, released in its afterAll.
+ */
+export async function holdLoopbackSshd(waitMs = 15 * 60_000): Promise<() => void> {
+  // In this checkout, not the shared temp folder, where anyone could put a folder or file at a known name first.
+  const file = path.join(REPO_ROOT, "node_modules", ".cache", "zeros-loopback-sshd", "sshd.lock");
+  for (const deadline = Date.now() + waitMs; ;) {
+    try {
+      return acquireExclusiveLock({
+        file,
+        record: { kind: "zeros-loopback-sshd" },
+        classify: ({ owner }: { owner: Record<string, unknown> | null }) =>
+          owner && Number.isSafeInteger(owner.pid) && pidAlive(owner.pid as number) ? "live" : "stale",
+      });
+    } catch (error) {
+      if (!(error instanceof LockBusyError) || Date.now() > deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
 }
 
 /**
@@ -222,7 +247,16 @@ function accepting(port: number): Promise<boolean> {
  * controller key's forced command. A failure at any point ends whatever was
  * already started before it throws.
  */
-export async function startLoopbackSshd(dir: string, profile: string): Promise<LoopbackSshd> {
+export interface LoopbackSshdOptions {
+  /**
+   * The authorized_keys line for the controller's key, in place of the
+   * fixture's own. Its forced command must run under `/usr/bin/env <marker>`
+   * so the fixture can find and end every session process it starts.
+   */
+  keyLine?: (input: { marker: string; publicKey: { algorithm: string; key: string } }) => string;
+}
+
+export async function startLoopbackSshd(dir: string, profile: string, options: LoopbackSshdOptions = {}): Promise<LoopbackSshd> {
   const started: ChildProcess[] = [];
   // Every session's forced command runs with this in its environment, and so does anything it starts.
   const marker = `ZEROS_LOOPBACK_SESSION=${randomUUID()}`;
@@ -234,14 +268,16 @@ export async function startLoopbackSshd(dir: string, profile: string): Promise<L
     if (failed) throw (failed as PromiseRejectedResult).reason;
   };
   try {
-    return await startUnder(dir, profile, marker, started, stopAll);
+    return await startUnder(dir, profile, marker, started, stopAll, options);
   } catch (error) {
     await stopAll().catch(() => undefined);
     throw error;
   }
 }
 
-async function startUnder(dir: string, profile: string, marker: string, started: ChildProcess[], stopAll: () => Promise<void>): Promise<LoopbackSshd> {
+async function startUnder(
+  dir: string, profile: string, marker: string, started: ChildProcess[], stopAll: () => Promise<void>, options: LoopbackSshdOptions,
+): Promise<LoopbackSshd> {
   const home = path.join(dir, "home");
   fs.mkdirSync(home, { mode: 0o700 });
   const keygen = (file: string) => execFileSync(BINARIES.sshKeygen, ["-q", "-t", "ed25519", "-N", "", "-C", "zeros-fixture", "-f", file]);
@@ -251,7 +287,10 @@ async function startUnder(dir: string, profile: string, marker: string, started:
   for (const file of [hostKeyFile, clientKey, strangerKey]) keygen(file);
   const forced = `cd ${quote(REPO_ROOT)} && exec /usr/bin/env ${marker} ${quote(process.execPath)} --import tsx ${quote(ATTACH_ENTRY)} --profile ${quote(profile)}`;
   const authorizedKeys = path.join(dir, "authorized_keys");
-  fs.writeFileSync(authorizedKeys, `restrict,command=${JSON.stringify(forced)} ${fs.readFileSync(`${clientKey}.pub`, "utf8").trim()}\n`, { mode: 0o600, flag: "wx" });
+  const clientPub = fs.readFileSync(`${clientKey}.pub`, "utf8").trim();
+  const [clientAlgorithm, clientKeyText] = clientPub.split(/\s+/) as [string, string];
+  const line = options.keyLine ? options.keyLine({ marker, publicKey: { algorithm: clientAlgorithm, key: clientKeyText } }) : `restrict,command=${JSON.stringify(forced)} ${clientPub}`;
+  fs.writeFileSync(authorizedKeys, `${line}\n`, { mode: 0o600, flag: "wx" });
   const port = await freePort();
   const config = path.join(dir, "sshd_config");
   fs.writeFileSync(config, [

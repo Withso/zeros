@@ -82,7 +82,7 @@ export interface ProvisionedHost {
  * repository automation a create must ignore: a setup script and a
  * files-to-copy rule for an ignored file.
  */
-export function provisioned(options: { origin?: string; automation?: boolean } = {}): ProvisionedHost {
+export function provisioned(options: { origin?: string; automation?: boolean; profileName?: string } = {}): ProvisionedHost {
   const t = tempDir("zh-proc-");
   const seed = path.join(t, "seed");
   fs.mkdirSync(seed);
@@ -102,7 +102,7 @@ export function provisioned(options: { origin?: string; automation?: boolean } =
   git(t, "clone", "-q", remote, repo);
   if (options.automation) fs.writeFileSync(path.join(repo, ".env"), "SECRET=1\n");
   if (options.origin) git(repo, "remote", "set-url", "origin", options.origin);
-  const profile = path.join(t, "p");
+  const profile = path.join(t, options.profileName ?? "p");
   const opened = openHostProfile({ root: profile });
   try {
     const identity = ensureHostIdentity(opened.hostDb);

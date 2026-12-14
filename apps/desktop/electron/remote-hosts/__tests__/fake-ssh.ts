@@ -50,12 +50,25 @@ export function replayingSsh(dir: string, stderr: string, exitCode: number): Fak
  * `restrict,command="…"` does, and offers the controller's request as
  * SSH_ORIGINAL_COMMAND, which the helper must ignore.
  */
-export function relayingSsh(dir: string, profile: string, options: { askedProfile?: string } = {}): FakeSsh {
+export function relayingSsh(dir: string, profile: string, options: { askedProfile?: string } = {}): FakeSsh & { slow(on: boolean): void; waiting(): boolean } {
+  // While "slow" exists, each run first says so and waits, as a slow network would: a stop can then land mid-admission.
+  const slow = path.join(dir, "slow");
+  const waiting = path.join(dir, "waiting");
   const file = writeScript(path.join(dir, "ssh"), [
     `printf '%s\\n' "$@" > ${quote(path.join(dir, "argv.txt"))}`,
     `env > ${quote(path.join(dir, "env.txt"))}`,
+    // In the background and waited for, so SIGTERM ends this run at once, as it ends a real ssh.
+    `if [ -e ${quote(slow)} ]; then : > ${quote(waiting)}; sleep 5 </dev/null >/dev/null 2>&1 & wait $!; fi`,
     `cd ${quote(REPO_ROOT)} || exit 255`,
     `SSH_ORIGINAL_COMMAND=${quote(`--profile ${options.askedProfile ?? "/elsewhere"}`)} exec ${quote(process.execPath)} --import tsx ${quote(ATTACH_ENTRY)} --profile ${quote(profile)}`,
   ].join("\n"));
-  return { path: file, argv: () => recorded(dir, "argv.txt"), env: () => recorded(dir, "env.txt") };
+  return {
+    path: file, argv: () => recorded(dir, "argv.txt"), env: () => recorded(dir, "env.txt"),
+    slow: on => {
+      fs.rmSync(waiting, { force: true });
+      if (on) fs.writeFileSync(slow, "");
+      else fs.rmSync(slow, { force: true });
+    },
+    waiting: () => fs.existsSync(waiting),
+  };
 }
