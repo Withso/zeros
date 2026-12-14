@@ -92,7 +92,8 @@ async function setup(options: { expiresAt?: number } = {}) {
   const opened = carrier.opened;
   sent.length = 0;
   const emitted: Array<{ owner: RemoteHostsOwner; event: RemoteHostsEvent }> = [];
-  const account = { key: A as RemoteHostsIdentity | null };
+  /** `probe` sees every identity read, which is how main checks the owner before it hands a result back. */
+  const account = { key: A as RemoteHostsIdentity | null, probe: null as (() => void) | null };
   let built = 0;
   const builtFor: string[] = [];
   /** The accounts the authorizer entitles: a test takes one away to model a lost role. */
@@ -104,7 +105,10 @@ async function setup(options: { expiresAt?: number } = {}) {
       return id === A.account ? c.controller : id === B.account ? other.controller : null;
     },
     authorizer: { entitled: identity => entitled.has(identity.account) },
-    identity: () => account.key,
+    identity: () => {
+      account.probe?.();
+      return account.key;
+    },
     emit: (owner, event) => emitted.push({ owner, event }),
     now,
   });
@@ -524,6 +528,52 @@ describe("an authorization change being revalidated", () => {
         expect(service.active).toBe(false);
         expect(events().at(-1)).toEqual({ kind: "hosts", enabled: false, hosts: [] });
       }
+    }
+  });
+
+  it("a second revalidation that starts while a held read result is handed off: no owner check runs under it, and a downgrade drops the result", async () => {
+    // Depth 0 starts the second revalidation before the held read resumes; each further depth starts it one microtask later.
+    for (const depth of [0, 1, 2, 3, 4]) {
+      const { service, hold, carrier, entitled, account } = await connectedService();
+      const workspaceId = await workspace(service);
+      hold.type = "read";
+      const session = sessionOf(service);
+      const read0 = session.read.bind(session);
+      let returned = false;
+      session.read = async (...args: Parameters<RemoteHostSession["read"]>) => {
+        const result = await read0(...args);
+        returned = true;
+        return result;
+      };
+      let landed: unknown = null;
+      const read = service.read(OWNER, HOST, "workspace.get", workspaceDestination(workspaceId), {}).then(result => (landed = result));
+      await until(() => hold.held, "the read result to be held");
+      const first = service.suspend()!;
+      hold.type = null;
+      hold.ids.clear();
+      carrier.release();
+      await until(() => returned, "the session to hand the result to the service");
+      await settle(5);
+      expect(landed, `depth ${depth}`).toBeNull();
+      const checkedWhileSuspended: boolean[] = [];
+      account.probe = () => checkedWhileSuspended.push(service.suspended);
+      let second: number | null = null;
+      const startSecond = (left: number): void => {
+        if (left === 0) second = service.suspend();
+        else queueMicrotask(() => startSecond(left - 1));
+      };
+      service.resume(first);
+      startSecond(depth);
+      await settle(5);
+      expect(second, `depth ${depth}`).not.toBeNull();
+      account.probe = null;
+      expect(checkedWhileSuspended, `depth ${depth}`).not.toContain(true);
+      entitled.delete(A.account);
+      service.resume(second!);
+      await read;
+      // Handed back only if main decided before the second revalidation began; otherwise the downgrade drops it.
+      if (depth === 0) expect(landed, `depth ${depth}`).toEqual({ ok: false, reason: "feature-off" });
+      else expect((landed as { ok: boolean }).ok || (landed as { reason?: string }).reason === "feature-off", `depth ${depth}`).toBe(true);
     }
   });
 

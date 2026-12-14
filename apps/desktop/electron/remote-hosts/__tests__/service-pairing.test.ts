@@ -49,11 +49,15 @@ async function setup(options: { gate?: DropGate; script?: CarrierScript; timeout
   });
   const other: TestController = await testController(carrier, { dir: c.dir, account: B.account, sealing: c.sealing, now: () => h.clock.now });
   const emitted: Array<{ owner: { contents: number; document: number; account: string }; event: RemoteHostsEvent }> = [];
-  const account = { key: A as RemoteHostsIdentity | null, entitled: true };
+  /** `probe` sees every identity read, which is how main checks the owner before it hands a result back. */
+  const account = { key: A as RemoteHostsIdentity | null, entitled: true, probe: null as (() => void) | null };
   const service = new RemoteHostsService({
     controller: id => (id === A.account ? c.controller : id === B.account ? other.controller : null),
     authorizer: { entitled: () => account.entitled },
-    identity: () => account.key,
+    identity: () => {
+      account.probe?.();
+      return account.key;
+    },
     emit: (owner, event) => emitted.push({ owner, event }),
     now: () => h.clock.now,
     readSshIdentity,
@@ -622,6 +626,91 @@ describe("Connect's checks before each step of a pairing or a recovery (review 2
       s.service.resume(token);
       await scanning;
       expect(result, ending).toEqual(ending === "yes" ? { ok: true, result: { keys: [] } } : { ok: false, reason: "feature-off" });
+    }
+  });
+
+  it("a second revalidation that starts while a held scan result is handed off: no owner check runs under it, and a downgrade drops the result", async () => {
+    // Depth 0 starts the second revalidation before the held work resumes; each further depth starts it one microtask later.
+    for (const depth of [0, 1, 2, 3, 4]) {
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => (release = resolve));
+      let reached = false;
+      const s = await setup({
+        scanSshHost: async () => {
+          reached = true;
+          await gate;
+          return { ok: true, keys: [] };
+        },
+      });
+      expect(s.service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+      let result: unknown = null;
+      const scanning = s.service.scanSshHost(OWNER, { host: "studio.local", port: 22 }).then(outcome => (result = outcome));
+      await until(() => reached, "the scan");
+      const first = s.service.suspend()!;
+      release();
+      await settle(30);
+      expect(result, `depth ${depth}`).toBeNull();
+      const checkedWhileSuspended: boolean[] = [];
+      s.account.probe = () => checkedWhileSuspended.push(s.service.suspended);
+      let second: number | null = null;
+      const startSecond = (left: number): void => {
+        if (left === 0) second = s.service.suspend();
+        else queueMicrotask(() => startSecond(left - 1));
+      };
+      s.service.resume(first);
+      startSecond(depth);
+      await settle(30);
+      expect(second, `depth ${depth}`).not.toBeNull();
+      s.account.probe = null;
+      expect(checkedWhileSuspended, `depth ${depth}`).not.toContain(true);
+      s.account.entitled = false;
+      s.service.resume(second!);
+      await scanning;
+      // Handed back only if main decided before the second revalidation began; otherwise the downgrade drops it.
+      if (depth === 0) expect(result, `depth ${depth}`).toEqual({ ok: false, reason: "feature-off" });
+      else expect([{ ok: true, result: { keys: [] } }, { ok: false, reason: "feature-off" }], `depth ${depth}`).toContainEqual(result);
+    }
+  });
+
+  it("a second revalidation that starts while a held recovery result is handed off: no owner check runs under it, and the completed host stays paired", async () => {
+    for (const depth of [0, 1, 2, 3, 4]) {
+      const { s, next, alias, controllerId } = await pendingApproved();
+      const recover = s.c.controller.recoverPairing.bind(s.c.controller);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => (release = resolve));
+      let completed = false;
+      s.c.controller.recoverPairing = async (...args) => {
+        const outcome = await recover(...args);
+        completed = true;
+        await gate;
+        return outcome;
+      };
+      let result: unknown = null;
+      const recovering = s.service.recoverPairing(next, alias, controllerId).then(outcome => (result = outcome));
+      await until(() => completed, "the recovery");
+      const first = s.service.suspend()!;
+      release();
+      await settle(30);
+      expect(result, `depth ${depth}`).toBeNull();
+      const checkedWhileSuspended: boolean[] = [];
+      s.account.probe = () => checkedWhileSuspended.push(s.service.suspended);
+      let second: number | null = null;
+      const startSecond = (left: number): void => {
+        if (left === 0) second = s.service.suspend();
+        else queueMicrotask(() => startSecond(left - 1));
+      };
+      s.service.resume(first);
+      startSecond(depth);
+      await settle(30);
+      expect(second, `depth ${depth}`).not.toBeNull();
+      s.account.probe = null;
+      expect(checkedWhileSuspended, `depth ${depth}`).not.toContain(true);
+      s.account.entitled = false;
+      s.service.resume(second!);
+      await recovering;
+      if (depth === 0) expect(result, `depth ${depth}`).toEqual({ ok: false, reason: "feature-off" });
+      else expect((result as { ok: boolean }).ok || (result as { reason?: string }).reason === "feature-off", `depth ${depth}`).toBe(true);
+      expect(s.c.store.list(), `depth ${depth}`).toHaveLength(1);
     }
   });
 

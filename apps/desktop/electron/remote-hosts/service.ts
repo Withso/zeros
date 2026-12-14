@@ -454,11 +454,6 @@ export class RemoteHostsService {
     throw new Error("revalidating");
   }
 
-  /** Settles once no revalidation holds work begun under `generation`: it resumed, or the admission ended. */
-  private async held(generation: number): Promise<void> {
-    while (this.suspension && this.generation === generation) await this.suspension.settled;
-  }
-
   private publish(): void {
     if (this.suspension) return;
     this.emitFrom(this.generation, { kind: "hosts", enabled: true, hosts: this.views() });
@@ -620,7 +615,9 @@ export class RemoteHostsService {
     const generation = this.generation;
     const result = await work(session);
     // A revalidation that started meanwhile decides first: nothing is handed back before a matching yes.
-    await this.held(generation);
+    // The loop's last check and the delivery check below run in one synchronous step, so a second
+    // revalidation can't start between them; a helper awaited here would add that gap.
+    while (this.suspension && this.generation === generation) await this.suspension.settled;
     if (this.generation !== generation || !this.owns(caller)) return refuse("feature-off");
     const changed = this.sessions.get(hostId) !== session || session.closed;
     // The grant can lapse while the call is out, with nothing else changing: checked again at delivery.
@@ -725,7 +722,7 @@ export class RemoteHostsService {
       scanned = { ok: false, reason: "scan-failed" };
     }
     // A revalidation that started meanwhile decides first: nothing is handed back before a matching yes.
-    await this.held(generation);
+    while (this.suspension && this.generation === generation) await this.suspension.settled;
     if (this.generation !== generation || !this.owns(caller)) return refuse("feature-off");
     return scanned.ok ? { ok: true, result: { keys: scanned.keys } } : refuse(scanned.reason);
   }
@@ -837,7 +834,7 @@ export class RemoteHostsService {
     const generation = this.generation;
     const outcome = await controller.recoverPairing(alias, controllerId, { mayAct: this.mayActFor(caller, generation) });
     // Held like any other result until a revalidation that started meanwhile says yes; a host already completed stays paired either way.
-    await this.held(generation);
+    while (this.suspension && this.generation === generation) await this.suspension.settled;
     if (this.generation !== generation || !this.owns(caller)) return refuse("feature-off");
     if (!outcome.ok) {
       return { ok: false, reason: outcome.reason, ...(outcome.pending === undefined ? {} : { result: { pending: outcome.pending } }) };
