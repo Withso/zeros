@@ -56,18 +56,14 @@ export interface LoopbackSshd {
 }
 
 /**
- * Every listening TCP socket on this machine, as `127.0.0.1:2222` for IPv4
- * and `[hex]:2222` for IPv6, from /proc/net (Linux). Used to prove the fixture
- * adds exactly its own loopback listener and leaves none behind.
- */
-/**
  * Holds this machine's loopback sshd suites one at a time, across Vitest's
  * workers: the carrier suite's listener inventory counts every listener that
  * appears while it runs, so no other suite may start an sshd meanwhile. Taken
  * in a suite's beforeAll, released in its afterAll.
  */
 export async function holdLoopbackSshd(waitMs = 15 * 60_000): Promise<() => void> {
-  const file = path.join(os.tmpdir(), "zeros-loopback-sshd", "sshd.lock");
+  // In this checkout, not the shared temp folder, where anyone could put a folder or file at a known name first.
+  const file = path.join(REPO_ROOT, "node_modules", ".cache", "zeros-loopback-sshd", "sshd.lock");
   for (const deadline = Date.now() + waitMs; ;) {
     try {
       return acquireExclusiveLock({
@@ -83,6 +79,11 @@ export async function holdLoopbackSshd(waitMs = 15 * 60_000): Promise<() => void
   }
 }
 
+/**
+ * Every listening TCP socket on this machine, as `127.0.0.1:2222` for IPv4
+ * and `[hex]:2222` for IPv6, from /proc/net (Linux). Used to prove the fixture
+ * adds exactly its own loopback listener and leaves none behind.
+ */
 export function tcpListeners(): string[] {
   const found = new Set<string>();
   for (const [file, v6] of [["/proc/net/tcp", false], ["/proc/net/tcp6", true]] as const) {
