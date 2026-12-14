@@ -40,7 +40,7 @@ describe("main private MCP control courier", () => {
 
   it("asks for both run on resolve and authorization only in the channels that ship it", async () => {
     expect(mcpResolveFeatures("dev")).toEqual(["both-run-v1"]);
-    expect(mcpResolveFeatures("alpha")).toEqual([]);
+    expect(mcpResolveFeatures("alpha")).toEqual(["both-run-v1"]);
     expect(mcpResolveFeatures("stable")).toEqual([]);
     const released = fixture();
     await released.client.receive(request());

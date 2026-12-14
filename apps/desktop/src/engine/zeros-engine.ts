@@ -2447,7 +2447,7 @@ export class ZerosEngine {
     return () => { this.vaultTransactionCount--; this.scheduleVaultPersist(); };
   }
 
-  /** With the dev-only local store on, move This computer MCP servers from
+  /** With the local store on (dev and Alpha), move This computer MCP servers from
    *  TOML into zeros.db once, then re-resolve so sessions and gateways read
    *  the store. Off, or after a refused vault write, TOML stays the source. */
   private async importMcpServersOnce(): Promise<void> {

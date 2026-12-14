@@ -449,6 +449,7 @@ describe("one-time MCP TOML import", () => {
 
   it("changes nothing with the flag off", async () => {
     openZerosDb().prepare("DELETE FROM settings WHERE key = ?").run(MCP_LOCAL_STORE_FLAG);
+    setFlag(MCP_LOCAL_STORE_FLAG, "0");
     const vault = seededVault();
     const snapshot = vault.snapshot();
     const run = deps(vault);
@@ -461,10 +462,19 @@ describe("one-time MCP TOML import", () => {
     expect(devOff).toEqual(await resolveMcpServersForRepo(worktree));
   });
 
-  it("is off outside the dev channel even when the setting is on", async () => {
-    vi.stubEnv("ZEROS_CHANNEL", "alpha");
+  it("is off in Production even when the setting is on", async () => {
+    vi.stubEnv("ZEROS_CHANNEL", "stable");
     expect((await importMcpServersFromToml(deps(seededVault()))).status).toBe("disabled");
     setFlag(MCP_TOML_IMPORT_FLAG, "1");
+    expect(mcpLocalStoreActive()).toBe(false);
+  });
+
+  it("is on in Alpha with no setting at all, and off there only with the setting at 0", async () => {
+    vi.stubEnv("ZEROS_CHANNEL", "alpha");
+    openZerosDb().prepare("DELETE FROM settings WHERE key = ?").run(MCP_LOCAL_STORE_FLAG);
+    expect((await importMcpServersFromToml(deps(seededVault()))).status).not.toBe("disabled");
+    expect(mcpLocalStoreActive()).toBe(true);
+    setFlag(MCP_LOCAL_STORE_FLAG, "0");
     expect(mcpLocalStoreActive()).toBe(false);
   });
 
@@ -472,6 +482,7 @@ describe("one-time MCP TOML import", () => {
     await importMcpServersFromToml(deps(seededVault()));
     const fromStore = await resolveMcpServersForRepo(app);
     openZerosDb().prepare("DELETE FROM settings WHERE key = ?").run(MCP_LOCAL_STORE_FLAG);
+    setFlag(MCP_LOCAL_STORE_FLAG, "0");
     const fromToml = await resolveMcpServersForRepo(app);
     expect(fromToml.sources).not.toContain("workspace-local");
     expect(fromStore.sources).toContain("workspace-local");
@@ -539,6 +550,7 @@ describe("one-time MCP TOML import", () => {
 
     it("leaves saves alone with the flag off", async () => {
       openZerosDb().prepare("DELETE FROM settings WHERE key = ?").run(MCP_LOCAL_STORE_FLAG);
+      setFlag(MCP_LOCAL_STORE_FLAG, "0");
       setFlag(MCP_TOML_IMPORT_FLAG, "1");
       const vault = seededVault();
       const locked = vi.spyOn(vault, "exclusive");
