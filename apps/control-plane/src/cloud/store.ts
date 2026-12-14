@@ -689,7 +689,8 @@ export type CloudV2HealCandidate = { id: string; stopGeneration: string; fence: 
   interruptedStop: boolean };
 
 /** `recover`: only a recoverable failed workspace (failure-retry.ts) may start (store.recoverFailedWorkspace). */
-type LifecycleOptions = { recover?: boolean };
+/** cause: who asked, recorded on the sends a stop cancels. Only a person's or an admin's request names one. */
+type LifecycleOptions = { recover?: boolean; cause?: "user" };
 
 /** A replacement frame (`messages.replace`) makes the chat's rows exactly `rows`, in order, with later frames of the same
  * replacement appending. A worker replaces a whole chat on every reconnect after any change since its last digest stamp,
@@ -1112,7 +1113,7 @@ export class CloudV2Store {
     return withSystemTx(this.pool, async tx => {
       const current = await ownedRow(tx, id, userId, true);
       await ownedRow(tx, id, userId);
-      const result = await this.lifecycleIntent(tx,id,current,action,undefined,undefined,options);
+      const result = await this.lifecycleIntent(tx,id,current,action,undefined,undefined,{ ...options, cause: "user" });
       if (action === "stop" || action === "archive") await clearStoppedExecutionTransition(tx, id);
       return result;
     });
@@ -1133,7 +1134,7 @@ export class CloudV2Store {
       if (!ownership && row.creator_user_id === null) throw teamOwnershipRequired();
       if (action === "archive") requireArchiveManager(before.role, row.creator_user_id, userId);
       if (unarchived && row.archived_at) throw new HttpError(409, "cloud_workspace_not_running", "This cloud workspace is not ready for a connection");
-      const result = await this.lifecycleIntent(tx, id, row, action, userId, admission ? executionIntentAuthority(admission) : undefined, options);
+      const result = await this.lifecycleIntent(tx, id, row, action, userId, admission ? executionIntentAuthority(admission) : undefined, { ...options, cause: "user" });
       if (admission) await authority.assert(admission, tx, true);
       else if ((await authority.snapshot(tx, id, userId)).permissionSignature !== before.permissionSignature) throw new HttpError(409, "actor_changed", "Execution authority changed");
       if (user) await authority.session(tx, user, userId);
@@ -1153,7 +1154,7 @@ export class CloudV2Store {
       if (!row) throw notFound();
       await authorize(tx);
       if (action === "stop" || action === "archive") {
-        const result = await this.lifecycleIntent(tx,id,row,action);
+        const result = await this.lifecycleIntent(tx,id,row,action,undefined,undefined,{ cause: "user" });
         await authorize(tx);
         await clearStoppedExecutionTransition(tx, id);
         return result;
@@ -1226,6 +1227,10 @@ export class CloudV2Store {
         : state === "stopping" && action === "restart" ? (BigInt(intent.stop_generation) + (moved ? 1n : 0n)).toString()
         : state === "stopping" && action === "start" && priorRestart === intent.stop_generation ? priorRestart : null;
       if (!moved && archived === (current.archived_at !== null) && restart === priorRestart) return { workspace: workspace(current), moved };
+      // A person's Stop, Restart or Archive (or an admin's, through manage): the sends the stopping fence cancels name it,
+      // as a conversation Stop does. A system archive (archiveForSystem) names none. Recovery finishing an interrupted
+      // stop cancels nothing (the fence skips a failed row).
+      if (options.cause && moved && state === "stopping" && !interruptedStop) await tx.query(PROMPT_CANCEL_CAUSE, [options.cause]);
       const { rows } = await tx.query<Row>(
         `UPDATE cloud_v2_workspaces SET
            archived_at = CASE WHEN $3::boolean THEN coalesce(archived_at, clock_timestamp()) ELSE NULL END,

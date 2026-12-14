@@ -117,7 +117,7 @@ database("a running workspace whose worker went silent with work pending", () =>
     expect(await shown()).toEqual(automatic);
   });
 
-  it("names itself as the cause of what it cancels, through the next boot, where a workspace Stop names none", async () => {
+  it("names itself as the cause of what it cancels, through the next boot, where a workspace Stop names the person", async () => {
     const causes = async () => (await system("SELECT state,cancel_cause FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY sequence",
       [f.workspace.id])).rows;
     await pend("accepted");
@@ -134,7 +134,7 @@ database("a running workspace whose worker went silent with work pending", () =>
     await pend("accepted");
     await silentFor();
     await personStop();
-    expect(await causes()).toEqual([{ state: "accepted", cancel_cause: null }, { state: "cancelled", cancel_cause: null }]);
+    expect(await causes()).toEqual([{ state: "accepted", cancel_cause: "user" }, { state: "cancelled", cancel_cause: "user" }]);
   });
 
   it("ends a stopped turn as cancelled on the next boot, as after a person's Stop", async () => {

@@ -370,6 +370,38 @@ suite("durable cloud prompt delivery", () => {
     expect((await store.get(workspace.id, creator)).state).toBe("stopped");
   });
 
+  // Run 13: a person's workspace Stop cancelled queued sends with no cause, while their conversation Stop names "user".
+  it.each([
+    ["a person's workspace Stop", (id: string) => store.requestLifecycle(id, creator, "stop")],
+    ["a person's Restart", (id: string) => store.requestLifecycle(id, creator, "restart")],
+    ["a person's Archive", (id: string) => store.requestLifecycle(id, creator, "archive")],
+    ["an admin's Stop", (id: string) => store.manage(id, "stop", async () => {})],
+  ] as const)("names %s as the cause of the sends it cancels", async (_name, stopWorkspace) => {
+    await pool.query("UPDATE cloud_v2_workspaces SET state='running',boat_sandbox_id='bx_fixture1234' WHERE id=$1", [workspace.id]);
+    expect((await submit()).status).toBe(201);
+    const item = (await pull()).prompts[0]!;
+    expect((await worker("ack", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId })).status).toBe(200);
+    expect((await worker("begin", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() })).status).toBe(200);
+    expect((await submit()).status).toBe(201);
+    expect((await stopWorkspace(workspace.id)).moved).toBe(true);
+    expect((await pool.query("SELECT state,cancel_requested,cancel_cause FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY sequence", [workspace.id])).rows)
+      .toEqual([{ state: "dispatching", cancel_requested: true, cancel_cause: "user" }, { state: "cancelled", cancel_requested: true, cancel_cause: "user" }]);
+  });
+
+  // The system's archive of a departed member's workspace is no person's Stop: what it cancels names no cause.
+  it("names no cause for the sends a system archive cancels", async () => {
+    await pool.query("UPDATE cloud_v2_workspaces SET state='running',boat_sandbox_id='bx_fixture1234' WHERE id=$1", [workspace.id]);
+    expect((await submit()).status).toBe(201);
+    const item = (await pull()).prompts[0]!;
+    expect((await worker("ack", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId })).status).toBe(200);
+    expect((await worker("begin", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() })).status).toBe(200);
+    expect((await submit()).status).toBe(201);
+    await pool.query("UPDATE cloud_v2_workspaces SET archived_at=clock_timestamp() WHERE id=$1", [workspace.id]);
+    expect(await store.archiveForSystem(workspace.id)).toBe(true);
+    expect((await pool.query("SELECT state,cancel_requested,cancel_cause FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY sequence", [workspace.id])).rows)
+      .toEqual([{ state: "dispatching", cancel_requested: true, cancel_cause: null }, { state: "cancelled", cancel_requested: true, cancel_cause: null }]);
+  });
+
   it("requires a durable inbox ACK before provider dispatch and preserves the dispatch outcome", async () => {
     expect((await submit()).status).toBe(201);
     const item = (await pull()).prompts[0]!, dispatchId = randomUUID();
