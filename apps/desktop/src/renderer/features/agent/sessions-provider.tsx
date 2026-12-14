@@ -77,6 +77,7 @@ import { ControlPlaneError } from "../team/control-plane";
 import { chatChangeTargets } from "../../state/chat-change-targets";
 import { TranscriptRereads, transcriptNoticeReader } from "./transcript-rereads";
 import { CloudCatchUp, isCloudCatchUp } from "./cloud-catch-up";
+import { mergeStreamingWindow } from "./cloud-stream-gap";
 import { subscribeChatsInView } from "./chat-unread";
 import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
@@ -5787,7 +5788,28 @@ export function AgentSessionsProvider({
           }
           return;
         }
-        if (slot.status === "streaming") return; // live turn here is canonical
+        if (slot.status === "streaming") {
+          // The live turn here is canonical. Only a cloud relay reconnect leaves a gap in it: repair that once.
+          if (!cloud || !transcriptRereadsRef.current.streamGapOwed(chatId)) return;
+          try {
+            const page = await persistMessageWindow(chatId, HYDRATE_WINDOW);
+            if (cache?.epoch !== cacheEpoch || !isCurrentTranscriptRequest(reconcileInFlightRef.current, chatId, request)) return;
+            const fresh = getStore().sessions[chatId];
+            if (!fresh || fresh.transcriptState !== "resident" || fresh.executionId !== slot.executionId || fresh.sessionId !== slot.sessionId) return;
+            // The turn ended during the read: the normal read replaces the transcript.
+            if (fresh.status !== "streaming") { retryAfterChange = true; return; }
+            transcriptRereadsRef.current.streamGapRepaired(chatId);
+            // A cut during the turn is replaced when the turn ends.
+            if ((page.historyState?.revision ?? 0) !== (fresh.transcriptHistoryState?.revision ?? 0)) return;
+            const merged = mergeStreamingWindow(fresh.messages, reconcileHistoryMessages(page.messages));
+            if (merged !== fresh.messages) getStore().setSession(chatId, { ...fresh, messages: merged, transcriptPresentation: null });
+          } catch (err) {
+            readFailed = true;
+            retryDelay = cloudRetryAfterMs(err);
+            if (!retryableCloudRequest(err)) console.warn("[Zeros agent-history] stream repair failed:", err);
+          }
+          return;
+        }
         try {
           const page = await persistMessageWindow(chatId, HYDRATE_WINDOW);
           if (cache?.epoch !== cacheEpoch) return;
@@ -5817,6 +5839,8 @@ export function AgentSessionsProvider({
             return;
           }
           if (cloud && !canReplaceCloudTranscript(fresh, page)) return;
+          // An idle chat's read covers any gap its live stream had.
+          if (cloud) transcriptRereadsRef.current.streamGapRepaired(chatId);
           const cur = fresh.messages;
           const historyReplaced = cloud && (fresh.transcriptReplacementPending || (page.historyState?.revision ?? 0) > (fresh.transcriptHistoryState?.revision ?? 0));
           // Merge the engine's authoritative window into the local slot: keep
@@ -6205,7 +6229,12 @@ export function AgentSessionsProvider({
           continue;
         }
         if (parseCloudScopedId(id)) pendingHydratesRef.current.nudge(id);
-        if (cloud && catchUp && cloudCatchUpRef.current) { cloudCatchUpRef.current.changed(id); continue; }
+        if (cloud && catchUp && cloudCatchUpRef.current) {
+          // A reconnect may have lost live updates: a streaming chat on screen repairs from the worker's window.
+          transcriptRereadsRef.current.streamGap(id);
+          cloudCatchUpRef.current.changed(id);
+          continue;
+        }
         // Counted first: a read in flight may predate this change (or belong to a dropped connection).
         transcriptNoticeReader(transcriptRereadsRef.current, reconcileInFlightRef.current, chat => { void reconcileChatMessages(chat); })(id);
       }

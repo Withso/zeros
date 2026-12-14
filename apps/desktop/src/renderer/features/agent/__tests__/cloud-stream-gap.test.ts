@@ -1,0 +1,165 @@
+// A cloud turn streams for many minutes. When the relay drops and reconnects mid-turn, the updates sent while away
+// never arrive. Run the production DB_CHANGED subscription and transcript reread against the real stores: the
+// reconnect's catch-up must repair the streaming transcript from the worker's window, without reading on every notice.
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
+import { BLANK, mergeWindowedTail, useSessionsStore } from "../sessions-store";
+import { reconcileHistoryMessages } from "../history-message-identity";
+import { messageSnapshotsEqual, retainMessageReferences } from "../message-persistence-tracker";
+import { canApplyTranscriptRead, invalidateTranscriptRequest, isCurrentTranscriptRequest, releaseTranscriptRequest } from "../transcript-retention";
+import type { AgentMessage, AgentTextMessage, AgentToolMessage } from "../use-agent-session";
+import * as caches from "../../../state/local-transcript-cache";
+import * as presentation from "../local-transcript-presentation";
+import { chatChangeTargets } from "../../../state/chat-change-targets";
+import { TranscriptRereads, transcriptNoticeReader } from "../transcript-rereads";
+import { cloudRetryAfterMs, retryableCloudRequest } from "../../../platform/cloud-request-retry";
+import { CloudCatchUp, isCloudCatchUp } from "../cloud-catch-up";
+import { mergeStreamingWindow } from "../cloud-stream-gap";
+
+const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
+const folder = cloudWorkspaceKey(target);
+const chat = cloudScopedId(target, "d4");
+const owner = JSON.stringify(["https://api.example.test", "account-a"]);
+const prompt: AgentTextMessage = { id: "user", kind: "text", role: "user", text: "Run three long commands", createdAt: 1_000 };
+const tool = (id: string, status: AgentToolMessage["status"], createdAt: number, command = "timeout 590 sha256sum /dev/zero"): AgentToolMessage => ({
+  id: `tool-${id}`, kind: "tool", toolCallId: id, title: "Bash", toolKind: "execute", status, rawInput: { command }, createdAt, updatedAt: createdAt,
+  ...(status === "completed" ? { rawOutput: { exitCode: 124 }, settledAt: createdAt + 590_000 } : {}),
+});
+const ids = (messages: AgentMessage[]) => messages.map(message => message.kind === "tool" ? `${message.toolCallId}:${message.status}` : message.id);
+
+const ast = ts.createSourceFile("sessions-provider.tsx", readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+let reconcileSource = "", changedSubscription = "";
+(function collect(node: ts.Node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(ast) === "reconcileChatMessages" && node.initializer && ts.isCallExpression(node.initializer))
+    reconcileSource = node.initializer.arguments[0]!.getText(ast);
+  if (ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect" &&
+      node.arguments[0]?.getText(ast).includes('bridge.on("DB_CHANGED"')) changedSubscription = node.arguments[0].getText(ast);
+  ts.forEachChild(node, collect);
+})(ast);
+const code = ts.transpileModule(`globalThis.reconcileChatMessages = ${reconcileSource};\nglobalThis.subscribeChanges = ${changedSubscription};`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+
+function harness(window: () => AgentMessage[]) {
+  let reads = 0;
+  const persistMessageWindow = vi.fn(async () => { reads++; return { messages: window(), source: "worker", complete: false }; });
+  let changed: (message: unknown) => void = () => {};
+  const rereads = new TranscriptRereads(), warn = vi.fn();
+  const context: Record<string, unknown> = {
+    console: { warn }, parseCloudScopedId, isCloudWorkspace, HYDRATE_WINDOW: 200, cloudRetryAfterMs, retryableCloudRequest,
+    reconcileHistoryMessages, messageSnapshotsEqual, retainMessageReferences, isCurrentTranscriptRequest, releaseTranscriptRequest,
+    canApplyTranscriptRead, invalidateTranscriptRequest, mergeWindowedTail, mergeStreamingWindow, canBackgroundSyncCloudWorkspace: () => true,
+    transcriptNoticeReader, chatChangeTargets, isCloudCatchUp, transcriptRereadsRef: { current: rereads },
+    reconcileInFlightRef: { current: new Map() }, pendingHydratesRef: { current: { nudge: vi.fn() } }, sendQueueRef: { current: new Map() },
+    getStore: useSessionsStore.getState, persistMessageWindow, ...caches, ...presentation, resetConversationContext: vi.fn(),
+    bridge: { on: (_type: string, fn: (message: unknown) => void) => { changed = fn; return () => {}; } },
+  };
+  vm.runInNewContext(code, context);
+  const reconcile = context.reconcileChatMessages as (chatId: string) => Promise<void>;
+  context.reconcileChatMessagesRef = { current: reconcile };
+  const catchUp = new CloudCatchUp({
+    noticed: chatId => rereads.noticed(chatId), owes: chatId => rereads.take(chatId),
+    resident: chatId => useSessionsStore.getState().sessions[chatId]?.transcriptState === "resident",
+    visible: () => true, read: chatId => reconcile(chatId), readEnded: chatId => rereads.readEnded(chatId),
+  });
+  catchUp.shown(new Set([chat]));
+  context.cloudCatchUpRef = { current: catchUp };
+  const unsubscribe = (context.subscribeChanges as () => () => void)();
+  const settle = async () => { for (let round = 0; round < 20; round++) await new Promise(resolve => setTimeout(resolve, 0)); };
+  return { reads: () => reads, rereads, settle, changed: (message: unknown) => changed(message), stop: () => { unsubscribe(); expect(warn).not.toHaveBeenCalled(); } };
+}
+
+/** What the workspace client publishes when its relay reconnects: a change naming no chat. */
+const reconnect = { type: "DB_CHANGED", kinds: ["chats", "messages", "workspaces", "git", "files"], workspaceId: folder, workspaceIds: [folder], cloudWorkspace: folder };
+const live = (update: Record<string, unknown>) => useSessionsStore.getState().applyBridgeUpdate({ sessionId: "exec", chatId: chat, update } as never);
+const messages = () => useSessionsStore.getState().sessions[chat]!.messages;
+
+beforeEach(() => {
+  useSessionsStore.getState().clearAll();
+  caches.cloudTranscriptCache.bindOwner(owner, true);
+  caches.cloudTranscriptCache.resetForTesting();
+  // Run 13 D4: the first long command was shown running before the network dropped.
+  useSessionsStore.getState().setSession(chat, { ...BLANK, cwd: folder, transcriptState: "resident", status: "streaming", executionId: "exec", sessionId: "exec",
+    transcriptSource: "worker", messages: [prompt, tool("bash-1", "pending", 2_000)] });
+});
+afterEach(() => { caches.cloudTranscriptCache.resetForTesting(); vi.restoreAllMocks(); });
+
+it("repairs a streaming cloud transcript from the worker after a reconnect, then keeps applying live updates", async () => {
+  // While away, the first command finished and the second started, finished, and the third and a parallel `date -u`
+  // began (both issued in one model message; `date -u` runs after the third command).
+  const worker = [prompt, tool("bash-1", "completed", 2_000), tool("bash-2", "completed", 592_000),
+    tool("bash-3", "pending", 1_182_000), tool("date", "pending", 1_182_400, "date -u")];
+  const h = harness(() => worker);
+  // Before the reconnect the live stream delivers only what it can: an update for a row it never saw is dropped.
+  live({ sessionUpdate: "tool_call_update", toolCallId: "bash-2", status: "completed" });
+  expect(ids(messages())).toEqual(["user", "bash-1:pending"]);
+
+  h.changed(reconnect);
+  await h.settle();
+  // Before: the streaming chat skipped its catch-up read and stayed stale until the turn ended.
+  expect(h.reads()).toBe(1);
+  expect(ids(messages())).toEqual(["user", "bash-1:completed", "bash-2:completed", "bash-3:pending", "date:pending"]);
+  const date = messages().find(message => message.id === "tool-date")!;
+  // A row keeps the worker's creation time (when the call was issued), not the time this Mac repaired it.
+  expect(date.createdAt).toBe(1_182_400);
+  expect(useSessionsStore.getState().sessions[chat]!.status).toBe("streaming");
+  expect(h.rereads.streamGapOwed(chat)).toBe(false);
+
+  // Live updates resume on the repaired rows.
+  live({ sessionUpdate: "tool_call_update", toolCallId: "bash-3", status: "completed", rawOutput: { exitCode: 124 } });
+  expect(ids(messages())).toEqual(["user", "bash-1:completed", "bash-2:completed", "bash-3:completed", "date:pending"]);
+  h.stop();
+});
+
+it("reads nothing for named notices while the turn streams with no gap", async () => {
+  const h = harness(() => [prompt, tool("bash-1", "pending", 2_000)]);
+  for (let index = 0; index < 5; index++) h.changed({ type: "DB_CHANGED", kinds: ["messages"], chatIds: [chat], workspaceId: folder, cloudWorkspace: folder });
+  await h.settle();
+  expect(h.reads()).toBe(0);
+  // One reconnect reads once; later named notices during the same turn still read nothing.
+  h.changed(reconnect);
+  await h.settle();
+  h.changed({ type: "DB_CHANGED", kinds: ["messages"], chatIds: [chat], workspaceId: folder, cloudWorkspace: folder });
+  await h.settle();
+  expect(h.reads()).toBe(1);
+  h.stop();
+});
+
+it("keeps rows that streamed in after the worker answered, after the repaired ones", async () => {
+  let worker: AgentMessage[] = [];
+  const h = harness(() => worker);
+  // The worker's answer predates a row the live stream already delivered.
+  worker = [prompt, tool("bash-1", "completed", 2_000), tool("bash-2", "pending", 592_000)];
+  live({ sessionUpdate: "tool_call", toolCallId: "bash-3", title: "Bash", kind: "execute", status: "pending" });
+  h.changed(reconnect);
+  await h.settle();
+  expect(ids(messages())).toEqual(["user", "bash-1:completed", "bash-2:pending", "bash-3:pending"]);
+  h.stop();
+});
+
+it("merges only what the worker proves newer", () => {
+  const text = (id: string, value: string, extra: Partial<AgentTextMessage> = {}): AgentTextMessage => ({ id, kind: "text", role: "agent", text: value, createdAt: 1, ...extra });
+  const running = tool("a", "pending", 1), done = tool("a", "completed", 1);
+  // A settled tool replaces a pending one; never the reverse.
+  expect(mergeStreamingWindow([prompt, running], [prompt, done])[1]).toBe(done);
+  expect(mergeStreamingWindow([prompt, done], [prompt, running])[1]).toBe(done);
+  // A Background Task can reopen after it settles: the live copy stays.
+  const task = { ...tool("t", "in_progress", 1), toolKind: "background_task" }, settledTask = { ...tool("t", "completed", 1), toolKind: "background_task" };
+  expect(mergeStreamingWindow([task], [settledTask])[0]).toBe(task);
+  // Text the worker extends replaces the live copy; text that diverges does not.
+  const partial = text("m", "Hello"), longer = text("m", "Hello there"), other = text("m", "Goodbye, all");
+  expect(mergeStreamingWindow([partial], [longer])[0]).toBe(longer);
+  expect(mergeStreamingWindow([partial], [other])[0]).toBe(partial);
+  const retracted = text("m", "", { retracted: true });
+  expect(mergeStreamingWindow([partial], [retracted])[0]).toBe(retracted);
+  // Nothing in common: the live copy stays until the turn's end replaces it.
+  const live = [prompt, running];
+  expect(mergeStreamingWindow(live, [tool("z", "completed", 9)])).toBe(live);
+  // Equal content keeps the same array, so nothing re-renders.
+  expect(mergeStreamingWindow(live, [prompt, tool("a", "pending", 1)])).toBe(live);
+  // Older history above the window stays.
+  const older = text("old", "earlier turn");
+  expect(ids(mergeStreamingWindow([older, prompt, running], [prompt, done, tool("b", "pending", 2)]))).toEqual(["old", "user", "a:completed", "b:pending"]);
+});
