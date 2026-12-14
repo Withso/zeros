@@ -102,6 +102,7 @@ const ERRORS: Record<string, string> = {
   cloud_environment_seed_uncertain: "The saved environment could not be prepared safely. Existing files were retained. Check your environment defaults, then create a new workspace.",
   cloud_environment_pin_changed: "This workspace's saved environment could not be verified. Check your environment defaults, then create a new workspace.",
   cloud_environment_runtime_required: "This workspace needs a newer cloud runtime to prepare its environment. Update the runtime, then create a new workspace.",
+  cloud_create_refused: "The workspace computer could not be created. Delete this workspace and create a new one.",
   worker_boot_timeout: "The workspace computer did not start in time. Delete it and create a new one.",
   sandbox_missing: "This workspace's computer no longer exists. Delete it and create a new one.",
   checkpoint_restore_failed: "This workspace could not be restored from its last checkpoint. Start it to try again.",
