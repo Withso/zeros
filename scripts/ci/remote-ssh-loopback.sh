@@ -84,6 +84,9 @@ same_or_fail "the active system SSH units after installing openssh-server" "$uni
 suite=0
 ZEROS_REQUIRE_LOOPBACK_SSHD=1 pnpm exec vitest run --config vitest.config.ts \
   apps/desktop/electron/remote-hosts/__tests__/ssh-carrier-loopback.test.ts || suite=$?
+# Its own run: the carrier suite's listener inventory assumes no other sshd starts beside it.
+ZEROS_REQUIRE_LOOPBACK_SSHD=1 pnpm exec vitest run --config vitest.config.ts \
+  apps/desktop/electron/remote-hosts/__tests__/driver-loopback.test.ts || { code=$?; [ "$suite" -ne 0 ] || suite=$code; }
 
 cleanup=0
 (same_or_fail "the listening TCP sockets after the suite" "$listeners_before" "$(listeners)") || cleanup=1
