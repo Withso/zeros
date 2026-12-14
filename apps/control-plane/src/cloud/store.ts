@@ -1201,6 +1201,9 @@ export class CloudV2Store {
         : state === "stopping" && action === "restart" ? (BigInt(intent.stop_generation) + (moved ? 1n : 0n)).toString()
         : state === "stopping" && action === "start" && priorRestart === intent.stop_generation ? priorRestart : null;
       if (!moved && archived === (current.archived_at !== null) && restart === priorRestart) return { workspace: workspace(current), moved };
+      // A person's Stop, Restart or Archive (or an admin's, through manage): the sends the stopping fence cancels name it,
+      // as a conversation Stop does. Recovery finishing an interrupted stop cancels nothing (the fence skips a failed row).
+      if (moved && state === "stopping" && !interruptedStop) await tx.query(PROMPT_CANCEL_CAUSE, ["user"]);
       const { rows } = await tx.query<Row>(
         `UPDATE cloud_v2_workspaces SET
            archived_at = CASE WHEN $3::boolean THEN coalesce(archived_at, clock_timestamp()) ELSE NULL END,
