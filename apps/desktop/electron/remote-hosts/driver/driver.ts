@@ -60,6 +60,8 @@ export interface DriverDeps {
   signal?: AbortSignal;
   /** Tests only: wraps each SSH run once it passed the network checks, to lose a frame on purpose. */
   connection?: (connection: CarrierConnection) => CarrierConnection;
+  /** Tests only: runs after connect's early destination check, before the controller reads the destination again. */
+  beforeConnect?: () => void;
 }
 
 const USAGE = `Usage (development only; ZEROS_REMOTE_DRIVER=1):
@@ -302,9 +304,18 @@ async function run(command: DriverCommand, deps: DriverDeps, env: Record<string,
       if (sealer === "keychain" && platform !== "darwin") throw new RefusedError("sealer-unavailable", "The Keychain sealer is for macOS.");
       if (sealer === "file" && platform !== "linux") throw new RefusedError("sealer-unavailable", "The file sealer is only for the Linux CI lane.");
       const security = deps.security ?? systemSecurity;
+      // Set only once this init has made (or may have made) the key: a key that was there before it is never taken back.
+      let made = false;
+      const making = () => {
+        made = true;
+      };
       const { root } = initDriverProfile(flags.profile!, sealer, {
-        provision: (at, marker) => (sealer === "keychain" ? createKeychainKey(marker.keychainAccount!, security) : createFileKey(at, platform)),
-        unprovision: (at, marker) => (sealer === "keychain" ? deleteKeychainKey(marker.keychainAccount!, security) : removeFileKey(at)),
+        provision: (at, marker) => (sealer === "keychain" ? createKeychainKey(marker.keychainAccount!, security, making) : createFileKey(at, platform, making)),
+        unprovision: (at, marker) => {
+          if (!made) return;
+          if (sealer === "keychain") deleteKeychainKey(marker.keychainAccount!, security);
+          else removeFileKey(at);
+        },
       }, deps.checks);
       io.out({ type: "initialized", profile: root, sealer });
       return DRIVER_EXIT.ok;
@@ -314,8 +325,11 @@ async function run(command: DriverCommand, deps: DriverDeps, env: Record<string,
       const owned = ownDriverProfile(flags.profile!, deps.checks, { unfinished: true });
       try {
         assertSealerPlatform(owned.marker, platform);
-        if (owned.marker.sealer === "keychain") deleteKeychainKey(owned.marker.keychainAccount!, deps.security ?? systemSecurity);
-        removeDriverProfile(owned, deps.checks);
+        const { marker } = owned;
+        // The Keychain item goes only once the folder is checked and moved aside: a refused cleanup leaves the pairings readable.
+        removeDriverProfile(owned, deps.checks, () => {
+          if (marker.sealer === "keychain") deleteKeychainKey(marker.keychainAccount!, deps.security ?? systemSecurity);
+        });
       } finally {
         owned.release();
       }
@@ -515,6 +529,7 @@ async function connect(opened: Opened, hostId: string, deps: DriverDeps, env: Re
     const host = controller.paired().find(entry => entry.hostId === hostId);
     if (!host) throw new RefusedError("not-paired", "No paired host has that id.");
     assertLive(env, opened.marker, host.ssh.host, deps.signal);
+    deps.beforeConnect?.();
     const outcome = await controller.connect(hostId, {
       onEvent: (event, cursor) => {
         if (event.kind === "permission" || event.kind === "question") prompts.set(event.requestId, event);

@@ -15,7 +15,7 @@ import { readSshIdentity } from "../../../electron/remote-hosts/ssh-enrollment";
 import { isHostFixtureProfile, markHostFixtureProfile } from "./device-key-store";
 import { ensureHostIdentity } from "./host-db";
 import { hostProfileLayout } from "./profile";
-import { openHostProfile } from "./start";
+import { HostProfileReplacedError, openHostProfile } from "./start";
 
 const CHECKOUT = path.resolve(__dirname, "../../../../..");
 const ATTACH_ENTRY = path.join(CHECKOUT, "apps/desktop/src/engine/host/attach-entry.ts");
@@ -58,7 +58,11 @@ export function restrictedKeyLine(
   return `restrict,command="${forced}" ${publicKey.algorithm} ${publicKey.key} zeros-remote-driver`;
 }
 
-export function runHostFixture(argv: readonly string[], io: HostFixtureIo, env: Record<string, string | undefined> = process.env): number {
+export function runHostFixture(
+  argv: readonly string[], io: HostFixtureIo, env: Record<string, string | undefined> = process.env,
+  /** Tests only: runs after `init` made the folder, before the profile is opened. */
+  afterMade?: () => void,
+): number {
   const [command, ...args] = argv;
   if (env.ZEROS_REMOTE_DRIVER !== "1") {
     io.err("The host fixture helper is for development only: set ZEROS_REMOTE_DRIVER=1.");
@@ -82,13 +86,17 @@ export function runHostFixture(argv: readonly string[], io: HostFixtureIo, env: 
         return 3;
       }
       const made = lstatSync(root, { bigint: true });
-      const opened = openHostProfile({ root });
+      afterMade?.();
+      let opened;
       try {
-        const now = lstatSync(opened.layout.root, { bigint: true });
-        if (now.dev !== made.dev || now.ino !== made.ino || isHostFixtureProfile(opened.layout.stateRoot)) {
-          io.err(`${root} changed while it was being made; it is left as it is.`);
-          return 3;
-        }
+        // Checked under the profile lock before anything in the folder is created or opened.
+        opened = openHostProfile({ root }, { expectRoot: { dev: made.dev, ino: made.ino } });
+      } catch (error) {
+        if (!(error instanceof HostProfileReplacedError)) throw error;
+        io.err(`${root} changed while it was being made; it is left as it is.`);
+        return 3;
+      }
+      try {
         const identity = ensureHostIdentity(opened.hostDb);
         markHostFixtureProfile(opened.layout.stateRoot);
         io.out({ type: "host-fixture", profile: opened.layout.root, hostId: identity.hostId });

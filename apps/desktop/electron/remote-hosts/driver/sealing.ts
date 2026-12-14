@@ -7,8 +7,8 @@
 // of starting over with a new one, so sealed records are never orphaned
 // silently. Records are sealed in process with AES-256-GCM.
 //
-// - macOS (the live two-Mac proof): the key is a generic password in the login
-//   Keychain, written through `security -i` so the secret goes over stdin and
+// - macOS (the live two-Mac proof): the key is a generic password in the
+//   user's default Keychain (normally the login Keychain), written through `security -i` so the secret goes over stdin and
 //   never into an argument, the environment or a log.
 // - Linux CI only: the key is a private file in the profile. Refused on macOS.
 
@@ -94,11 +94,13 @@ function readKeychainKey(account: string, security: SecurityRunner): Buffer | nu
  * command (and the secret in it) goes to `security -i` on stdin; the key is
  * read back and compared before it is used.
  */
-export function createKeychainKey(account: string, security: SecurityRunner = systemSecurity): void {
+export function createKeychainKey(account: string, security: SecurityRunner = systemSecurity, onAdding?: () => void): void {
   assertAccount(account);
   if (readKeychainKey(account, security) !== null)
     throw new DriverSealingError("seal-key-exists", "A Keychain item for this driver profile already exists.");
   const key = randomBytes(KEY_BYTES).toString("hex");
+  // From here an item under this account is this call's: none existed a moment ago, and the account is a fresh UUID.
+  onAdding?.();
   security(["-i"], `add-generic-password -a ${account} -s ${DRIVER_KEYCHAIN_SERVICE} -l ${DRIVER_KEYCHAIN_SERVICE} -w ${key}\n`);
   const stored = readKeychainKey(account, security);
   if (stored === null || stored.toString("hex") !== key)
@@ -128,10 +130,11 @@ function assertFileSealerPlatform(platform: NodeJS.Platform): void {
     throw new DriverSealingError("sealer-unavailable", "The file sealer is only for the Linux CI lane; on macOS the driver uses the Keychain.");
 }
 
-/** `init` only: writes the key file, exclusively, 0600. */
-export function createFileKey(profileRoot: string, platform: NodeJS.Platform = process.platform): void {
+/** `init` only: writes the key file, exclusively, 0600. `onCreated` runs once the file is this call's own. */
+export function createFileKey(profileRoot: string, platform: NodeJS.Platform = process.platform, onCreated?: () => void): void {
   assertFileSealerPlatform(platform);
   const fd = openSync(path.join(profileRoot, DRIVER_SEAL_KEY_FILE), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  onCreated?.();
   try {
     const key = Buffer.from(randomBytes(KEY_BYTES).toString("hex"));
     for (let offset = 0; offset < key.length;) offset += writeSync(fd, key, offset, key.length - offset);

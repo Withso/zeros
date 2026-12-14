@@ -2,7 +2,7 @@
 // only a new, marked fixture profile, and prints (never writes) the restricted
 // key line whose forced command serves that profile through this checkout.
 
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { isHostFixtureProfile } from "../device-key-store";
@@ -14,6 +14,13 @@ import { testHostKey } from "../../../../electron/remote-hosts/__tests__/ssh-key
 import { tempDir } from "./host-process-fixtures";
 
 const DEV = { ZEROS_REMOTE_DRIVER: "1" };
+
+function listTree(root: string, at = ""): string[] {
+  return readdirSync(path.join(root, at), { withFileTypes: true }).flatMap(entry => {
+    const relative = path.join(at, entry.name);
+    return entry.isDirectory() ? [relative + "/", ...listTree(root, relative)] : [relative];
+  }).sort();
+}
 
 function io() {
   const out: Array<Record<string, unknown>> = [];
@@ -51,6 +58,31 @@ describe("the host fixture helper", () => {
     expect(isHostFixtureProfile(hostProfileLayout(root).stateRoot)).toBe(false);
     expect(readdirSync(root).sort()).toEqual(before);
     const again = openHostProfile({ root });
+    expect(ensureHostIdentity(again.hostDb).hostId).toBe(hostId);
+    again.release();
+  });
+
+  it("leaves a real host profile put in place of the new folder untouched", () => {
+    const parent = tempDir("zhf-");
+    const root = path.join(parent, "swapped");
+    const real = path.join(parent, "real host");
+    const opened = openHostProfile({ root: real });
+    const { hostId } = ensureHostIdentity(opened.hostDb);
+    opened.release();
+    const snapshot = () => listTree(real).map(file => [file, statSync(path.join(real, file)).mtimeMs, file.endsWith("/") ? "" : readFileSync(path.join(real, file)).toString("base64")]);
+    const before = snapshot();
+    const refused = io();
+    const code = runHostFixture(["init", "--profile", root], refused.io, DEV, () => {
+      rmdirSync(root);
+      renameSync(real, root);
+    });
+    expect(code).toBe(3);
+    expect(refused.out).toEqual([]);
+    expect(refused.err.join("\n")).toContain("changed while it was being made");
+    renameSync(root, real);
+    expect(snapshot()).toEqual(before);
+    expect(isHostFixtureProfile(hostProfileLayout(real).stateRoot)).toBe(false);
+    const again = openHostProfile({ root: real });
     expect(ensureHostIdentity(again.hostDb).hostId).toBe(hostId);
     again.release();
   });

@@ -47,7 +47,7 @@ async function initialized(sealer: "file" = "file") {
 }
 
 /** A fake `security` that keeps items in memory and records every argument it was given. */
-function fakeSecurity(fail: { readBack?: boolean; remove?: boolean } = {}) {
+function fakeSecurity(fail: { readBack?: boolean; remove?: boolean; lookup?: boolean; foreign?: boolean } = {}) {
   const items = new Map<string, string>();
   const calls: Array<{ args: readonly string[]; input: string }> = [];
   const run: SecurityRunner = (args, input) => {
@@ -59,6 +59,8 @@ function fakeSecurity(fail: { readBack?: boolean; remove?: boolean } = {}) {
     }
     const account = args[args.indexOf("-a") + 1]!;
     if (args[0] === "find-generic-password") {
+      if (fail.lookup) return { status: 1, stdout: "" };
+      if (fail.foreign && !items.has(account)) return { status: 0, stdout: `${"ab".repeat(32)}\n` };
       if (!items.has(account)) return { status: 44, stdout: "" };
       return fail.readBack ? { status: 1, stdout: "" } : { status: 0, stdout: `${items.get(account)}\n` };
     }
@@ -273,6 +275,105 @@ describe("owning a driver profile from init to cleanup (review 27)", () => {
     }
     expect(scanned).toBe(0);
     expect(existsSync(root)).toBe(true);
+  });
+});
+
+describe("cleanup and a failed init take back only their own key (review 29)", () => {
+  const mac = (security: SecurityRunner, checks: Partial<DriverProfileChecks> = {}) => ({
+    env: DRIVER, platform: "darwin" as const, security, checks: { env: DRIVER, desktop, platform: "darwin" as const, ...checks },
+  });
+  const deletes = (security: ReturnType<typeof fakeSecurity>) => security.calls.filter(call => call.args[0] === "delete-generic-password").length;
+
+  async function macProfile() {
+    const security = fakeSecurity();
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    expect(await runRemoteDriver(["init", "--profile", root], { io: io().io, ...mac(security.run) })).toBe(DRIVER_EXIT.ok);
+    const { keychainAccount } = JSON.parse(readFileSync(path.join(root, DRIVER_MARKER), "utf8")) as { keychainAccount: string };
+    return { security, root, account: keychainAccount };
+  }
+
+  async function stillUsable(root: string, security: ReturnType<typeof fakeSecurity>) {
+    expect(await runRemoteDriver(["hosts", "--profile", root], { io: io().io, ...mac(security.run) })).toBe(DRIVER_EXIT.ok);
+  }
+
+  it("cleanup of a folder holding anything no driver writes keeps the Keychain item", async () => {
+    const { security, root, account } = await macProfile();
+    writeFileSync(path.join(root, "notes.txt"), "mine");
+    expect(await runRemoteDriver(["cleanup", "--profile", root], { io: io().io, ...mac(security.run) })).toBe(DRIVER_EXIT.refused);
+    expect(security.items.has(account)).toBe(true);
+    expect(deletes(security)).toBe(0);
+    rmSync(path.join(root, "notes.txt"));
+    await stillUsable(root, security);
+  });
+
+  it("cleanup that finds a file added after its first check puts the folder back and keeps the item", async () => {
+    const { security, root, account } = await macProfile();
+    const d = mac(security.run, { onStep: step => step === "removing" && writeFileSync(path.join(root, "late.txt"), "mine") });
+    expect(await runRemoteDriver(["cleanup", "--profile", root], { io: io().io, ...d })).toBe(DRIVER_EXIT.refused);
+    expect(security.items.has(account)).toBe(true);
+    expect(deletes(security)).toBe(0);
+    expect(readdirSync(root).sort()).toEqual(["driver-profile", "late.txt"]);
+  });
+
+  it("cleanup of a folder replaced before its move keeps the Keychain item", async () => {
+    const { security, root, account } = await macProfile();
+    const moved = `${root} (moved)`;
+    const d = mac(security.run, {
+      onStep: step => {
+        if (step !== "removing") return;
+        renameSync(root, moved);
+        mkdirSync(root, { mode: 0o700 });
+      },
+    });
+    expect(await runRemoteDriver(["cleanup", "--profile", root], { io: io().io, ...d })).toBe(DRIVER_EXIT.refused);
+    expect(security.items.has(account)).toBe(true);
+    expect(deletes(security)).toBe(0);
+  });
+
+  it("cleanup whose move fails keeps the folder and the Keychain item", async () => {
+    const { security, root, account } = await macProfile();
+    const d = mac(security.run, {
+      rename: () => {
+        throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+      },
+    });
+    expect(await runRemoteDriver(["cleanup", "--profile", root], { io: io().io, ...d })).not.toBe(DRIVER_EXIT.ok);
+    expect(security.items.has(account)).toBe(true);
+    expect(deletes(security)).toBe(0);
+    await stillUsable(root, security);
+  });
+
+  it("cleanup whose Keychain delete fails puts the profile back, still usable, for another cleanup", async () => {
+    const { security, root, account } = await macProfile();
+    const stuck = fakeSecurity({ remove: true });
+    stuck.items.set(account, security.items.get(account)!);
+    expect(await runRemoteDriver(["cleanup", "--profile", root], { io: io().io, ...mac(stuck.run) })).not.toBe(DRIVER_EXIT.ok);
+    expect(stuck.items.has(account)).toBe(true);
+    expect(readdirSync(path.dirname(root)).filter(name => name.includes(".removing-"))).toEqual([]);
+    await stillUsable(root, stuck);
+    expect(await runRemoteDriver(["cleanup", "--profile", root], { io: io().io, ...mac(security.run) })).toBe(DRIVER_EXIT.ok);
+    expect(security.items.has(account)).toBe(false);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it("a failed init deletes no Keychain item it did not store: one already there, or a lookup that failed", async () => {
+    for (const security of [fakeSecurity({ foreign: true }), fakeSecurity({ lookup: true })]) {
+      const root = path.join(tempDir("zrd-"), "mac profile");
+      expect(await runRemoteDriver(["init", "--profile", root], { io: io().io, ...mac(security.run) })).toBe(DRIVER_EXIT.failed);
+      expect(deletes(security)).toBe(0);
+      expect(security.calls.filter(call => call.args[0] === "-i")).toEqual([]);
+      expect(existsSync(root)).toBe(false);
+    }
+  });
+
+  it("a failed init leaves a key file it did not write", async () => {
+    const root = path.join(tempDir("zrd-"), "linux profile");
+    const sentinel = path.join(root, "driver-seal.key");
+    const { deps: d } = deps(DRIVER, {
+      checks: { env: DRIVER, desktop, onStep: step => step === "provisioning" && writeFileSync(sentinel, "not the driver's", { mode: 0o600 }) },
+    });
+    expect(await runRemoteDriver(["init", "--profile", root, "--sealer", "file"], d)).not.toBe(DRIVER_EXIT.ok);
+    expect(readFileSync(sentinel, "utf8")).toBe("not the driver's");
   });
 });
 

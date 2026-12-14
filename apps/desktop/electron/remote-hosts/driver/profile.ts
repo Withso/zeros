@@ -57,6 +57,8 @@ export interface DriverProfileChecks {
   platform?: NodeJS.Platform;
   /** Tests only: called at each ownership step, to change the folder in between. */
   onStep?: (step: "made" | "locked" | "provisioning" | "removing") => void;
+  /** Tests only: the rename `cleanup` moves the folder aside with. */
+  rename?: (from: string, to: string) => void;
 }
 
 function refuse(message: string): never {
@@ -155,7 +157,7 @@ function sameMarker(a: DriverMarker, b: DriverMarker): boolean {
 /** How `init` makes a profile's sealing key, and takes it back if `init` can't finish. */
 export interface DriverProvisioning {
   provision(root: string, marker: DriverMarker): void;
-  /** Removes whatever `provision` may have made; throws if it can't be sure it did. */
+  /** Removes only what `provision` itself made, nothing that was there before it; throws if it can't be sure it did. */
   unprovision(root: string, marker: DriverMarker): void;
 }
 
@@ -221,8 +223,9 @@ export function initDriverProfile(given: string, sealer: DriverSealer, provision
 /** Takes back a failed `init`: only once the key is surely gone, and only the files `init` itself wrote. False leaves the record for `cleanup`. */
 function undoProvisioning(root: string, marker: DriverMarker, provisioning: DriverProvisioning, uid: number | undefined): boolean {
   try {
-    provisioning.unprovision(root, marker);
+    // Still the folder this `init` made: nothing is taken back in a folder put in its place.
     assertProfileFolder(root, marker, uid);
+    provisioning.unprovision(root, marker);
     unlinkSync(path.join(root, DRIVER_PROVISIONING));
     syncDirectory(root);
     return true;
@@ -305,20 +308,34 @@ export function lockDriverProfile(root: string): () => void {
 
 /**
  * `cleanup` only, with the profile owned: moves the folder aside in one
- * rename, checks that what moved is the folder the marker names, and only
- * then removes it. A folder that holds anything a driver never writes, or
- * that turns out to be another folder, is left in place.
+ * rename, checks that what moved is the folder the marker names and holds
+ * only what a driver writes, and only then retires the sealing key
+ * (`retireKey`) and removes the folder. Anything refused before that leaves
+ * the key as it was; once the folder is known to be the profile, a refusal
+ * or a key that can't be retired puts it back, so the profile stays usable
+ * and `cleanup` can be run again.
  */
-export function removeDriverProfile(owned: OwnedDriverProfile, checks: DriverProfileChecks = {}): void {
+export function removeDriverProfile(owned: OwnedDriverProfile, checks: DriverProfileChecks = {}, retireKey: () => void = () => undefined): void {
   const { root, marker } = owned;
   assertOnlyOwnEntries(root);
   checks.onStep?.("removing");
   const parent = path.dirname(root);
   const aside = path.join(parent, `.${path.basename(root)}.removing-${randomUUID()}`);
-  renameSync(root, aside);
+  (checks.rename ?? renameSync)(root, aside);
   const moved = lstatSync(aside, { bigint: true });
   if (!moved.isDirectory() || moved.dev.toString() !== marker.dev || moved.ino.toString() !== marker.ino)
     refuse(`The folder at ${root} was not the driver profile it was checked as; it was moved to ${aside} and not removed.`);
+  try {
+    assertOnlyOwnEntries(aside);
+    retireKey();
+  } catch (error) {
+    try {
+      renameSync(aside, root);
+    } catch {
+      throw new Error(`The driver profile could not be removed, nor put back: it is at ${aside}.`);
+    }
+    throw error;
+  }
   rmSync(aside, { recursive: true, force: true });
   syncDirectory(parent);
 }

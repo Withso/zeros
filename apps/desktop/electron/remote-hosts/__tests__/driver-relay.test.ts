@@ -9,7 +9,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cleanUpHostProcesses, provisioned, tempDir } from "../../../src/engine/host/__tests__/host-process-fixtures";
 import { REPO_ROOT, relayingSsh } from "./fake-ssh";
 import { startServedHost } from "./journey";
+import { controllerProfile } from "../controller-identity";
+import { DRIVER_EXIT } from "../driver/driver";
 import { initAndPair, runDriverJourney } from "./driver-journey";
+import { lossyConnections } from "./lossy-connection";
 import { testHostKey } from "./ssh-keys";
 
 const FLAG = "ZEROS_HOST_DEVICE_ADMISSION";
@@ -43,6 +46,54 @@ describe("the controller test driver through the SSH carrier (fake-ssh relay to 
       identityFile,
       hostKey: testHostKey(),
     });
+  }, 120_000);
+});
+
+describe("a destination changed after connect's early check (review 29)", () => {
+  it("is refused where the SSH run opens: nothing is launched or sent", async () => {
+    process.env[FLAG] = "1";
+    const host = provisioned();
+    const served = await startServedHost(host.profile);
+    ends.push(served.end);
+    const dir = tempDir("zdr-");
+    const relay = relayingSsh(dir, host.profile);
+    const identity = testHostKey();
+    const identityFile = path.join(dir, "driver ed25519.pub");
+    fs.writeFileSync(identityFile, `${identity.algorithm} ${identity.key} driver\n`);
+    const lossy = lossyConnections();
+    let move: (() => void) | null = null;
+    const { profile, hostId, run } = await initAndPair({
+      host,
+      env: { ZEROS_REMOTE_DRIVER: "1", ZEROS_REMOTE_LIVE_ADMISSION: "1" },
+      ssh: { sshPath: relay.path, agentSocket: null },
+      target: { user: "owner", host: "127.0.0.1", port: 22 },
+      identityFile,
+      hostKey: testHostKey(),
+    }, { connection: lossy.wrap, beforeConnect: () => move?.() });
+    const hostsFile = controllerProfile(profile).hosts;
+    const stored = fs.readFileSync(hostsFile, "utf8");
+    move = () => {
+      const moved = JSON.parse(stored) as { hosts: Array<{ ssh: { host: string } }> };
+      moved.hosts[0]!.ssh.host = "192.0.2.10";
+      fs.writeFileSync(hostsFile, JSON.stringify(moved));
+    };
+    const launches = lossy.launches;
+    const sent = lossy.sent;
+    const refused = run(["connect", hostId]);
+    refused.terminal.type(JSON.stringify({ op: "quit" }));
+    expect(await refused.exit).not.toBe(DRIVER_EXIT.ok);
+    expect(refused.terminal.out).toContainEqual(expect.objectContaining({ reason: "loopback-only" }));
+    expect(refused.terminal.out.some(value => value.type === "connected")).toBe(false);
+    expect(lossy.launches).toBe(launches);
+    expect(lossy.sent).toBe(sent);
+    // The same profile, its destination put back, connects.
+    move = null;
+    fs.writeFileSync(hostsFile, stored);
+    const session = run(["connect", hostId]);
+    await session.terminal.waitFor(value => value.type === "connected", "the connection");
+    session.terminal.type(JSON.stringify({ op: "quit" }));
+    expect(await session.exit).toBe(DRIVER_EXIT.ok);
+    expect(lossy.launches).toBe(launches + 1);
   }, 120_000);
 });
 

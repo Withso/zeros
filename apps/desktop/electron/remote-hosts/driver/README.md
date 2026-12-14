@@ -4,7 +4,7 @@ This guide drives the real SSH path from Terminal on two Macs. It needs no app U
 Everything here runs from a source checkout. None of it is in a shipped build.
 
 - The **host Mac** serves a disposable fixture profile with a fixture provider.
-- The **controller Mac** runs the test driver (`driver/entry.ts`) against its own driver profile. The driver's sealing key lives in the login Keychain.
+- The **controller Mac** runs the test driver (`driver/entry.ts`) against its own driver profile. The driver's sealing key lives in your default Keychain (normally the login Keychain).
 
 Your own Zeros app, its profiles and its Keychain items are not touched.
 
@@ -14,13 +14,13 @@ The steps run in order. Native evidence (sections 1 and 2) comes before any SSH 
 
 - Use the same commit of this repository, with Node `>=22.18.0` and pnpm `10.28.0`. Run `pnpm install` in the checkout.
 - Run every command from the checkout root, in zsh or bash.
-- Make one fresh proof folder per Mac. `mktemp` makes a new, empty folder each time, so nothing already on the Mac is reused or overwritten:
+- Make one fresh proof folder per Mac. `mktemp` makes a new, empty folder each time, so nothing already on the Mac is reused or overwritten. Don't start the folder's name with `zeros`: the profile checks refuse a folder in your home whose name starts with `zeros`, since it could be a Zeros desktop folder.
 
 ```sh
-P=$(mktemp -d "$HOME/zeros-remote-proof.XXXXXX") && echo "$P"
+P=$(mktemp -d "$HOME/remote-proof.XXXXXX") && echo "proof folder: $P" || echo "STOP: no proof folder was made"
 ```
 
-Every path below is inside `$P`. Keep the printed path. If you open a new Terminal tab, set `P` again to that same path.
+If it prints `STOP`, or any command below fails, stop there: don't go on to the next step. Every path below is inside `$P`. Keep the printed path. If you open a new Terminal tab, set `P` again to that same path.
 
 ## 1. Host Mac: native suites
 
@@ -34,7 +34,13 @@ All must pass. Note the commit (`git rev-parse HEAD`), `sw_vers -productVersion`
 
 This shows that the host, the attach helper and every Git child they start make no network connection and open no listener. It runs before Remote Login is turned on.
 
-1. In one tab, start a watch on network calls by command name, so short-lived Git children are covered from their first call:
+1. Save the Mac's listening sockets before the run:
+
+   ```sh
+   sudo lsof -nP -iTCP -sTCP:LISTEN -iUDP > "$P/listeners-before.txt"
+   ```
+
+   In one tab, start a watch on network calls by command name, so short-lived Git children are covered from their first call:
 
    ```sh
    sudo fs_usage -w -f network node git git-remote-https ssh > "$P/fs_usage.txt"
@@ -43,19 +49,27 @@ This shows that the host, the attach helper and every Git child they start make 
 2. In a second tab, run the host process proof suite while the watch runs:
 
    ```sh
-   pnpm vitest run apps/desktop/src/engine/host/__tests__/host-network.test.ts apps/desktop/src/engine/host/__tests__/host-serve.test.ts
+   pnpm vitest run apps/desktop/src/engine/host/__tests__/host-network.test.ts apps/desktop/src/engine/host/__tests__/host-serve.test.ts apps/desktop/src/engine/host/__tests__/host-attach.test.ts
    ```
 
-3. Run the three positive controls in the same second tab. Each must show up in `fs_usage.txt`; if any does not, the watch can't see that kind of call and the evidence is **inconclusive**:
+3. Run the five positive controls in the same second tab. Each must show up in `fs_usage.txt`; if any does not, the watch can't see that kind of call and the evidence is **inconclusive**:
 
    ```sh
    node -e 'require("net").connect(443, "example.com").on("connect", s => process.exit(0)).on("error", () => process.exit(0))'   # outbound TCP connect
    node -e 'require("dns").lookup("example.com", () => process.exit(0))'                                                          # DNS lookup
    node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => s.close())'                                     # TCP listener
+   node -e 'const s = require("dgram").createSocket("udp4"); s.send("x", 9, "127.0.0.1", () => s.close())'                        # UDP send
    git ls-remote https://example.com/none.git 2>/dev/null; true                                                                     # a Git child's connect
    ```
 
-4. Stop the watch (Ctrl-C). In `fs_usage.txt`, the controls appear and the suite's host, helper and Git processes show no `connect`, `bind`/`listen` on a TCP or UDP socket, or `sendto`. Their only sockets are the host's private Unix sockets.
+4. Stop the watch (Ctrl-C), then save the listening sockets again and compare:
+
+   ```sh
+   sudo lsof -nP -iTCP -sTCP:LISTEN -iUDP > "$P/listeners-after.txt"
+   diff "$P/listeners-before.txt" "$P/listeners-after.txt"
+   ```
+
+   In `fs_usage.txt`, the controls appear and the suite's host, helper and Git processes show no `connect`, `bind`/`listen` on a TCP or UDP socket, or `sendto`. Their only sockets are the host's private Unix sockets. The `diff` shows no new listener left by the suites (a line that differs only by an unrelated app's process is fine; name it in the notes).
 
 ## 3. Host Mac: profile, host and repository
 
@@ -112,7 +126,7 @@ zr init --profile "$P/controller"
 zr scan --profile "$P/controller" --host <host>.local
 ```
 
-`init` stores a new key in the login Keychain and may ask for permission. The profile is usable only once `init` printed `initialized`. A missing Keychain item blocks the profile; it is never silently replaced.
+`init` stores a new key in your default Keychain (normally the login Keychain) and may ask for permission. The profile is usable only once `init` printed `initialized`. A missing Keychain item blocks the profile; it is never silently replaced.
 
 Compare the scanned `ssh-ed25519` fingerprint with the host's own key. On the host Mac, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Stop if the two differ.
 

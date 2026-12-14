@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import path from "node:path";
 import { closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, openZerosDb, zerosDbFile } from "../db/database";
 import { zerosDataDir, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../db/paths";
@@ -37,6 +37,19 @@ export interface OpenHostProfile {
   release(): void;
 }
 
+/** The folder at a profile's path is not the one its caller made (see `expectRoot`). */
+export class HostProfileReplacedError extends Error {
+  constructor(root: string) {
+    super(`${root} is not the folder made for this profile; nothing in it was opened.`);
+  }
+}
+
+function assertExpectedRoot(root: string, expected: { dev: bigint; ino: bigint } | undefined): void {
+  if (!expected) return;
+  const found = lstatSync(root, { bigint: true });
+  if (!found.isDirectory() || found.dev !== expected.dev || found.ino !== expected.ino) throw new HostProfileReplacedError(root);
+}
+
 type OpenHostProfileDeps = {
   env?: NodeJS.ProcessEnv;
   isolation?: Parameters<typeof assertHostProfileIsolated>[1];
@@ -46,6 +59,12 @@ type OpenHostProfileDeps = {
   closeHostDb?: (db: Database.Database) => void;
   openHostDb?: typeof openHostStateDb;
   writeMarker?: typeof writeLedgerMarker;
+  /**
+   * The folder the caller made for this profile (its device and inode): a
+   * folder found at the path instead is refused once the lock is held, before
+   * any file, folder or database in it is created or opened.
+   */
+  expectRoot?: { dev: bigint; ino: bigint };
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -119,6 +138,8 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
   const desktopRoots = Object.freeze(captureDesktopRoots(env, deps.desktop));
   assertNoDesktopOverlap(layout, desktopRoots);
   assertHostProfilePathsSafe(layout);
+  // Before the lock too: a folder put in place of the caller's never gets a lock file written into it.
+  assertExpectedRoot(layout.root, deps.expectRoot);
   const ownership = acquireHostProfileLock(layout);
   const hostDbFile = hostStateDbFile(layout);
   const previous = Object.keys(hostProfileEnv(layout)).map(name => [name, env[name]] as const);
@@ -132,6 +153,7 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
   };
   let ownedUntilExit = false;
   try {
+    assertExpectedRoot(layout.root, deps.expectRoot);
     // Before data/ is created or zeros.db opens: a profile that lost its
     // ledger must not be partly recreated on the way to refusing.
     const marker = hostLedgerMarkerFile(layout);
