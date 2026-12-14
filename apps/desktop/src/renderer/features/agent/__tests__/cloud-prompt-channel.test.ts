@@ -169,6 +169,28 @@ describe("durable cloud prompt channel", () => {
     f.api.list.mockClear(); await f.channel.refresh();
     expect(f.api.list.mock.calls).toEqual([["1", false]]);
   });
+  it("learns that a failed message's turn began for a failure a pushed receipt already settled, and asks once", async () => {
+    const f = fixture(); await f.api.enqueue(prompt("one"));
+    await f.channel.refresh(true);
+    await expect(f.channel.applyReceipt({ type: "CLOUD_PROMPT_RECEIPT", chatId: owner.chatId, revision: 1, epoch: "0", userMessageId: "one",
+      sequence: "1", state: "failed", cancelRequested: false })).resolves.toMatchObject({ outcome: "applied", repair: expect.any(String) });
+    Object.assign(f.rows.get("one")!, { state: "failed", cancelRequested: false, begun: true });
+    await f.channel.refresh();
+    expect(f.channel.snapshot.entries[0]).toMatchObject({ state: "failed", begun: true });
+    f.api.list.mockClear(); await f.channel.refresh();
+    expect(f.api.list.mock.calls).toEqual([["1", false]]);
+  });
+  it("looks once for whether a failed message began, and keeps it undelivered when none did", async () => {
+    const f = fixture(); await f.api.enqueue(prompt("one"));
+    await f.channel.refresh(true);
+    await f.channel.applyReceipt({ type: "CLOUD_PROMPT_RECEIPT", chatId: owner.chatId, revision: 1, epoch: "0", userMessageId: "one",
+      sequence: "1", state: "failed", cancelRequested: false });
+    Object.assign(f.rows.get("one")!, { state: "failed", cancelRequested: false });
+    expect(f.channel.causeUnread).toBe(true);
+    await f.channel.refresh();
+    expect(f.channel.causeUnread).toBe(false);
+    expect(f.channel.snapshot.entries[0]).not.toHaveProperty("begun");
+  });
   it("keeps the cause a held read names when a later Stop crosses it", async () => {
     const f = fixture(); await f.channel.enqueue(async () => prompt("one")); await f.channel.enqueue(async () => prompt("two"));
     await f.channel.flush(); await f.channel.refresh(true);

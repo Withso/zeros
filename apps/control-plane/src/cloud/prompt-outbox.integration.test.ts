@@ -304,6 +304,23 @@ suite("durable cloud prompt delivery", () => {
       .toEqual([["cancelled", undefined], ["cancelled", true]]);
   });
 
+  // A failed receipt names no reason: a reader opted in learns whether a turn began, so it never calls a message that
+  // ran undelivered, nor one refused before any agent ran, completed.
+  it("names a failed message that began only to a reader that opted in, and never one refused before it began", async () => {
+    expect((await submit()).status).toBe(201);
+    const ran = (await pull()).prompts[0]!, dispatchId = randomUUID();
+    expect((await worker("ack", { userMessageId: ran.receipt.userMessageId, deliveryId: ran.deliveryId })).status).toBe(200);
+    expect((await worker("begin", { userMessageId: ran.receipt.userMessageId, deliveryId: ran.deliveryId, dispatchId })).status).toBe(200);
+    expect((await worker("outcome", { userMessageId: ran.receipt.userMessageId, dispatchId, state: "failed" })).status).toBe(200);
+    expect((await submit()).status).toBe(201);
+    const refused = (await pull()).prompts[0]!;
+    expect((await worker("outcome", { userMessageId: refused.receipt.userMessageId, deliveryId: refused.deliveryId, state: "failed" })).status).toBe(200);
+    const read = async (features?: string) => (await (await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts?chatId=native-chat`,
+      features ? { headers: { "X-Zeros-Client-Features": features } } : {})).json()).items as Record<string, unknown>[];
+    expect((await read("prompt-start-failed-v1, prompt-cancel-cause-v1")).map(item => [item.state, item.begun])).toEqual([["failed", undefined], ["failed", undefined]]);
+    expect((await read("prompt-cancel-cause-v1, prompt-begun-v1")).map(item => [item.state, item.begun])).toEqual([["failed", true], ["failed", undefined]]);
+  });
+
   it("names a stop's cause only to a reader that opted in: a person's Stop, and the idle stop's", async () => {
     expect((await submit()).status).toBe(201);
     await stop();

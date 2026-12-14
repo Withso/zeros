@@ -176,9 +176,13 @@ it("labels a message cancelled because its workspace failed to start as a start 
   expect(failedStart.card?.message).toBe("The workspace failed to start before this message ran. Retry to send it again.");
   expect(ending("two")).toEqual({ card: null, label: "STOPPED BY USER" });
 });
-it("does not call a failed message undelivered, and lets the worker's own notice name the reason", () => {
+it("calls a failed message undelivered only when no turn began, and lets the worker's own notice name the reason", () => {
   const record = journal();
+  // Refused before any agent ran (or a control plane that does not say): it was never delivered.
   record.entries[0] = { ...record.entries[0]!, state: "failed" };
+  expect(cloudPromptView(record, "ready").rows.find(value => value.id === "one")!.recoveryFailure)
+    .toEqual({ kind: "protocol-error", message: "This message could not be delivered. Retry to send it again." });
+  record.entries[0] = { ...record.entries[0]!, state: "failed", begun: true };
   const row = cloudPromptView(record, "ready").rows.find(value => value.id === "one")!;
   expect(row.recoveryFailure).toEqual({ kind: "protocol-error", message: "The agent could not complete this request." });
   const rateLimited = { id: "notice-failure:one", kind: "error_notice" as const, severity: "error" as const, recoverable: false, createdAt: 3,
