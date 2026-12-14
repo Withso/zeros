@@ -1,4 +1,6 @@
+import { agentProviderHas } from "@zeros/protocol/agent-providers";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { newChatBornDefaults } from "../../features/agent/new-chat-defaults";
 import { isAgentEnabled } from "../../features/agent/enabled-agents";
 import {
@@ -87,7 +89,9 @@ export function resolveAutoBindChatSettings(
   // record onto a different provider than it ran on is a bigger surprise than
   // ignoring the default for this one chat.
   const priorFamily = agentFamily(prior.agentName ?? null);
-  const preferred = priorFamily || (preferredAgentId === undefined ? getDefaultAgentId() : preferredAgentId);
+  const wanted = priorFamily || (preferredAgentId === undefined ? getDefaultAgentId() : preferredAgentId);
+  // A cloud workspace runs only cloud agents, and a provisioning one has no registry to correct a This Mac default.
+  const preferred = isCloudWorkspace(prior.folder) && !agentProviderHas(wanted, "cloud") ? null : wanted;
   const agent: BridgeRegistryAgent | null = pickAgentForNewChat(
     agents ?? [],
     preferred,
