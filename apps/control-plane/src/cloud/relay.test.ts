@@ -317,6 +317,19 @@ describe("cloud v2 relay", () => {
       expect(closed).toBeUndefined();
     });
 
+    it("still closes the app 1013 after one read when the connect's first route read throws", async () => {
+      // With no route read yet there is nothing to keep: the room is revoked, as before.
+      Object.assign(deps, { waitReady: vi.fn(async () => {}) });
+      relay.close(); relay = new CloudV2Relay(deps);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => { throw new Error("synthetic database outage"); });
+      const client = await app();
+      const closed = new Promise<[number, string]>(resolve => client.once("close", (code, reason) => resolve([code, String(reason)])));
+      expect(await closed).toEqual([1013, "workspace_verification_unavailable"]);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(deps.workerRoute).toHaveBeenCalledTimes(1);
+      expect(connectedWorkers).toHaveLength(0);
+    });
+
     it("ends a stopping workspace's Stop within its bound plus two retry delays, at the production retry delays", async () => {
       // The bound is when a failure may first spend the route; the Stop ends at the next attempt after that failure.
       delete deps.retryBaseMs; delete deps.retryMaxMs;
