@@ -175,19 +175,41 @@ describe("a Review diff too large for GitHub's whole-diff reply", () => {
       .toBe("application/vnd.github+json");
   });
 
-  it("lists per file again for that revision without asking GitHub for the whole diff once more", async () => {
-    const { reader, githubFetch } = harness(Array.from({ length: 6 }, () => ({})), tooLarge, () => listing(rows));
-    await reader.diff(request);
-    await expect(reader.diff(request)).resolves.toMatchObject({ headSha: head, baseSha: base });
+  it("keeps the listed diff for that revision, without listing or asking for the whole diff again until Retry", async () => {
+    const { reader, githubFetch } = harness(Array.from({ length: 8 }, () => ({})), tooLarge, () => listing(rows));
+    const first = await reader.diff(request);
+    await expect(reader.diff(request)).resolves.toEqual(first);
+    await expect(reader.diff(request)).resolves.toEqual(first);
     expect(githubFetch.mock.calls.filter(([input]) => String(input).endsWith("/pulls/56")).length).toBe(1);
+    expect(fileReads(githubFetch)).toHaveLength(1);
+    await expect(reader.diff({ ...request, retry: true })).resolves.toEqual(first);
+    expect(githubFetch.mock.calls.filter(([input]) => String(input).endsWith("/pulls/56")).length).toBe(2);
     expect(fileReads(githubFetch)).toHaveLength(2);
+    // A new head is another revision: read again.
+    const moved = harness([{}, {}, {}, ...Array.from({ length: 3 }, () => ({ headRefOid: "c".repeat(40) }))], tooLarge, () => listing(rows));
+    await moved.reader.diff(request);
+    await expect(moved.reader.diff(request)).resolves.toMatchObject({ headSha: "c".repeat(40) });
+    expect(fileReads(moved.githubFetch)).toHaveLength(2);
+  });
+
+  it("keeps a transient listing failure retryable, never a cached too_large", async () => {
+    let healthy = false;
+    const { reader, githubFetch } = harness(Array.from({ length: 8 }, () => ({})), tooLarge,
+      () => healthy ? listing(rows) : new Response("", { status: 502 }));
+    await expect(reader.diff(request)).rejects.toMatchObject({ code: "GITHUB_API_ERROR", failure: { cause: "status", status: 502 } });
+    healthy = true;
+    await expect(reader.diff(request)).resolves.toMatchObject({ headSha: head, patch: expect.stringContaining("src/moved.ts") });
+    expect(fileReads(githubFetch)).toHaveLength(2);
+    // A credential GitHub refuses hands the read to Zeros, as any other read does.
+    await expect(harness([{}, {}], tooLarge, () => new Response("", { status: 401 })).reader.diff(request))
+      .rejects.toMatchObject({ code: "MAC_READ_UNAVAILABLE", reason: "unauthorized" });
   });
 
   it("keeps too_large when the files cannot be listed either, or GitHub's listing cap may hide some", async () => {
     await expect(harness([{}, {}], tooLarge).reader.diff(request))
       .resolves.toEqual({ unavailable: "too_large", headSha: head, baseSha: base });
-    await expect(harness([{}, {}], tooLarge, () => new Response("", { status: 502 })).reader.diff(request))
-      .resolves.toEqual({ unavailable: "too_large", headSha: head, baseSha: base });
+    const oversized = harness([{}, {}], tooLarge, () => new Response("x".repeat(8 * 1024 * 1024 + 1)));
+    await expect(oversized.reader.diff(request)).resolves.toEqual({ unavailable: "too_large", headSha: head, baseSha: base });
     const full = Array.from({ length: 100 }, (_, index) => ({ filename: `f${index}`, status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }));
     const capped = harness([{}, {}], tooLarge, () => listing(full));
     await expect(capped.reader.diff(request)).resolves.toEqual({ unavailable: "too_large", headSha: head, baseSha: base });

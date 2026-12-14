@@ -636,6 +636,8 @@ async function unproducibleDiff(response: Response): Promise<CloudPrDiffUnavaila
  * patch, 100 per page, for at most 3,000 files. A full last page may hide more, so the listing is complete only below
  * that cap. Review parses the listing as the whole diff, within the limit its status read already allows. */
 const FILES_PAGE = 100, MAX_FILES_PAGES = 30, MAX_FILES_DIFF_BYTES = 8 * 1024 * 1024;
+/** Listed diffs kept per revision (head and base fix their content), bounded by count and total size. */
+const MAX_LISTED_PATCHES = 16, MAX_LISTED_PATCH_CHARS = 4 * MAX_FILES_DIFF_BYTES;
 const listedPath = (value: unknown): string | null =>
   typeof value === "string" && value.length > 0 && value.length <= 4096 && !/[\0\r\n]/.test(value) ? value : null;
 /** One page of the listing as Git's sections, which Review splits by `diff --git`; null for a row it cannot show
@@ -768,6 +770,19 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   const unproducible = new Map<string, CloudPrDiffUnavailable>();
   /** Revisions whose whole diff GitHub refused as too large but whose files it listed: read from the listing again. */
   const listedOnly = new Set<string>();
+  /** The diff assembled from the files listing, per revision: a refresh does not list every page again. */
+  const listedPatches = new Map<string, string>();
+  const keepListedPatch = (revision: string, patch: string): void => {
+    listedPatches.delete(revision);
+    if (patch.length > MAX_LISTED_PATCH_CHARS) return;
+    listedPatches.set(revision, patch);
+    let total = 0;
+    for (const kept of listedPatches.values()) total += kept.length;
+    for (const [key, kept] of listedPatches) {
+      if (listedPatches.size <= MAX_LISTED_PATCHES && total <= MAX_LISTED_PATCH_CHARS) break;
+      listedPatches.delete(key); total -= kept.length;
+    }
+  };
   /** GitHub's backoff per GitHub account: one account's exhausted quota never blocks another's reads. */
   const blocked = new Map<string, number>();
   /** The GitHub account a credential proves, or the token itself when the credential names none. */
@@ -1070,13 +1085,19 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     name: "diff", query: "", variables: {}, restPath: `/pulls/${prNumber}/files?per_page=${FILES_PAGE}&page=${page}`,
     maxBytes: MAX_FILES_DIFF_BYTES, project: projectCloudPrFilesPage,
   });
-  /** The PR's diff assembled from its files listing, or null when the listing cannot show every file exactly. A rate
-   * limit, or a change of account or connection meanwhile, keeps its own error. */
+  /** The PR's diff assembled from its files listing, or null when the listing definitively cannot show every file
+   * exactly: GitHub refuses it (406), a page passes the size limit, a row cannot be shown, or the 3,000-file cap may
+   * hide some. Any other error (a 5xx, a timeout, a rate limit, a refused credential, a change meanwhile) keeps its own
+   * meaning, so it stays retryable and is never kept as that revision's too_large. */
   const listedDiff = async (request: ReadTarget, prNumber: number, started: number): Promise<string | null> => {
     let text = "";
     for (let page = 1; page <= MAX_FILES_PAGES; page++) {
       const sections = await run(request, filesLookup(prNumber, page), started).catch((error: unknown) => {
-        if (!(error instanceof CloudPrReadError) || error.code === "GITHUB_RATE_LIMITED" || error.reason === "changed") throw error;
+        const definitive = error instanceof CloudPrReadError && (
+          (error.code === "GITHUB_API_ERROR" && error.failure?.cause === "status" && error.failure.status === 406) ||
+          // `run` declines a REST body past the lookup's byte limit as inexact.
+          (error.code === "MAC_READ_UNAVAILABLE" && error.reason === "inexact"));
+        if (!definitive) throw error;
         return null;
       });
       if (!sections) return null;
@@ -1185,7 +1206,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       const before = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);
       const revision = JSON.stringify([resolved.read.githubUserId, resolved.read.repositoryId, resolved.read.branch, prNumber,
         before.headSha, before.baseSha]);
-      if (parsed.data.retry) { unproducible.delete(revision); listedOnly.delete(revision); }
+      if (parsed.data.retry) { unproducible.delete(revision); listedOnly.delete(revision); listedPatches.delete(revision); }
       const unavailable = async (why: CloudPrDiffUnavailable): Promise<CloudPrReviewDiffUnavailable> => {
         if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
         unproducible.delete(revision); unproducible.set(revision, why);
@@ -1196,10 +1217,19 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       const listed = async (): Promise<string | CloudPrReviewDiffUnavailable> => {
         listedOnly.delete(revision); listedOnly.add(revision);
         while (listedOnly.size > 64) listedOnly.delete(listedOnly.values().next().value!);
-        return await listedDiff(resolved.read, prNumber, started) ?? unavailable("too_large");
+        const text = await listedDiff(resolved.read, prNumber, started);
+        if (text === null) return unavailable("too_large");
+        fromListing = true;
+        return text;
       };
       const known = unproducible.get(revision);
       if (known) return unavailable(known);
+      const kept = listedPatches.get(revision);
+      if (kept !== undefined) {
+        if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
+        return { ...before, patch: kept };
+      }
+      let fromListing = false;
       const patch = await (listedOnly.has(revision) ? listed() : run(resolved.read, diffLookup(prNumber), started).catch(async (error: unknown) => {
         if (!(error instanceof CloudPrReadError) || !error.unproducible) throw error;
         // The diff is read by PR number: a head or base that moved meanwhile may be the revision GitHub refused, so the
@@ -1212,6 +1242,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       const after = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);
       if (after.headSha !== before.headSha || after.baseSha !== before.baseSha) throw failure.fallback();
       if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
+      if (fromListing) keepListedPatch(revision, patch);
       return { ...before, patch };
     },
     /** A failed check run's annotations, as the control plane's `gh.prCheckAnnotations` reads them: only while the PR is
@@ -1253,7 +1284,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     /** Account change or sign-out: replies to earlier reads are not delivered. */
     clear(): void {
       epoch++; flights.clear(); discoveries.clear(); accounts.clear(); documents.clear(); blocked.clear(); unproducible.clear();
-      listedOnly.clear();
+      listedOnly.clear(); listedPatches.clear();
     },
     /** The GitHub App credential changed: reads in flight start once more with the current one. */
     credentialChanged(): void { credentialEpoch++; },
