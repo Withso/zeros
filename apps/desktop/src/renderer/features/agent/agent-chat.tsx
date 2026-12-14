@@ -365,6 +365,8 @@ import {
   harnessSwitchTranscriptMode,
   stagedPickOnSend,
   heldSwitchSend,
+  notSentComposerContents,
+  appendComposerContent,
   handoffAppliesTo,
   type PendingHandoff,
   isHarnessChange,
@@ -1394,6 +1396,7 @@ function AgentChatBody({
     [chatId],
   );
 
+  const returnNotSentRef = useRef<() => boolean>(() => false);
   const switchAgentModel = useCallback(
     function selectAgentModel(sel: AgentModelPick): boolean | Promise<boolean> {
       if (!chatThread || !chatId) return false;
@@ -1434,6 +1437,7 @@ function AgentChatBody({
       const cloud = isCloudWorkspace(chatThread.folder);
       const select = () => {
         if (!isCurrent()) return false;
+        if (agentSessions.getCloseActivity(chatId).queuedCount > 0) returnNotSentRef.current();
         const slot = useSessionsStore.getState().sessions[chatId];
         const activity = agentSessions.getCloseActivity(chatId);
         if (!canSwitchPristineChat(chatThread, slot) || activity.running || activity.queuedCount > 0) {
@@ -4355,6 +4359,12 @@ function AgentChatBody({
       });
       if (action === "model") applyModelPick(pick);
       if (action === "blocked") {
+        if (returnNotSentRef.current()) {
+          toast.info("Your message that wasn't sent is back in the composer", {
+            description: `Review it, then send it to ${pickLabel(pick)}.`,
+          });
+          return false;
+        }
         toast.warning("Send or remove queued messages before switching agent.");
         return false;
       }
@@ -4568,6 +4578,29 @@ function AgentChatBody({
       setQueueSelectedId(next === id ? null : next);
     }
   };
+
+  /** Messages whose send failed never reached an agent, so they don't hold the agent where it is: an agent switch
+   *  moves them, with their attachments, back into the composer and removes them from the queue. Sends nothing. */
+  const returnNotSentToComposer = (): boolean => {
+    const removeQueued = session.removeQueued;
+    if (readOnly || !chatId || !removeQueued || editingQueuedRef.current) return false;
+    const cloud = isCloudWorkspace(chatThread?.folder ?? session.cwd);
+    const restored = notSentComposerContents({
+      notSent: session.queuePaused === true && session.queuePauseReason === "send-failed" || cloud && session.cloudSendWait?.state === "failed",
+      queuedCount: agentSessions.getCloseActivity(chatId).queuedCount,
+      messages: queuedMessages,
+      content: (message) => (cloudComputerV2 && cloud ? session.getQueuedDraft?.(message.id) : undefined) ??
+        messageToEditorContent(withoutAutomaticDesignFrames(message)),
+    });
+    if (!restored) return false;
+    const current = serializeComposerState();
+    setComposerContent(appendComposerContent(current && !current.isEmpty ? current : null, restored));
+    for (const message of [...queuedMessages]) removeQueued(message.id);
+    // setContent emits no editor change, so persist the combined draft explicitly.
+    updateLiveDraftRef.current();
+    return true;
+  };
+  returnNotSentRef.current = returnNotSentToComposer;
 
   /** "Send now": steer the running turn, or flush when idle. An edited row is
    *  saved first, so what is sent is what the composer shows. */
