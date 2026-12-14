@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 
 describe("the controller test driver through the SSH carrier (fake-ssh relay to a served host)", () => {
-  it("inits, pairs with the owner's approval on the host, works in one long connection, reconnects, resyncs in a new process, forgets and cleans up", async () => {
+  it("inits, pairs with the owner's approval on the host, works in one long connection, reconnects, resyncs in a new process, ends on a revoke, forgets and cleans up", async () => {
     process.env[FLAG] = "1";
     const host = provisioned();
     const served = await startServedHost(host.profile);
