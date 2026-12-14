@@ -298,6 +298,41 @@ describe("cloud v2 relay", () => {
       } finally { await gateway.close(); }
     });
 
+    it("keeps its route and dials on when a reread fails, and connects once the worker answers", async () => {
+      // A transient database error is no evidence the workspace stopped or its boot was replaced.
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), routeRefreshMs: 50 });
+      relay.close(); relay = new CloudV2Relay(deps);
+      let reads = 0;
+      vi.mocked(deps.workerRoute).mockImplementation(async () => {
+        if (++reads === 2) throw new Error("synthetic database outage");
+        return { workspace: workspace(state), accessEpoch, url: workerUrl, token: "synthetic-port-token", bootId: workspaceId };
+      });
+      const until = Date.now() + 400;
+      workerServer.options.verifyClient = (_info, done) => { if (Date.now() < until) done(false, 502); else done(true); };
+      const client = await app();
+      let closed: number | undefined;
+      client.once("close", code => { closed = code; });
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 3_000 });
+      expect(reads).toBeGreaterThanOrEqual(3);
+      expect(closed).toBeUndefined();
+    });
+
+    it("ends a stopping workspace's Stop within its bound plus two retry delays, at the production retry delays", async () => {
+      // The bound is when a failure may first spend the route; the Stop ends at the next attempt after that failure.
+      delete deps.retryBaseMs; delete deps.retryMaxMs;
+      state = "stopping"; deps.stopUnreachableMs = 1_000;
+      relay.close(); relay = new CloudV2Relay(deps);
+      const gateway = await answering(502, 0);
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: gateway.url,
+        token: "synthetic-port-token", bootId: oldBoot }));
+      try {
+        const started = Date.now();
+        expect(await relay.stopWorkspace(workspace("stopping"), 10_000)).toBe(false);
+        expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
+        expect(Date.now() - started).toBeLessThan(1_000 + 2 * 2_000 + 500);
+      } finally { await gateway.close(); }
+    }, 10_000);
+
     it("reads the route a few times, backing off, while its worker fails fast for a whole window", async () => {
       Object.assign(deps, { waitReady: vi.fn(async () => {}), routeRefreshMs: 100, connectWindowMs: 2_000 });
       relay.close(); relay = new CloudV2Relay(deps);
