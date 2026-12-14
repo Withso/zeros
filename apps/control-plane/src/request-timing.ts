@@ -536,7 +536,7 @@ export function observeBackgroundDatabaseTiming(observer: (timing: RequestDataba
   return () => { if (backgroundObserver === observer) backgroundObserver = undefined; };
 }
 
-const HELPER_FILE = /(?:^|\/)(?:db|db-retry|request-timing)$/;
+const HELPER_FILE = /(?:^|\/)(?:db|db-retry|request-timing|database-wire-census)$/;
 const ORIGIN_PART = /^[A-Za-z0-9_$.<>-]{1,96}$/;
 /** Reduce a stack to the first frame outside the database helpers, as `<module path>:<function>`. Only static code
  * locations from this package's source or build tree are kept; never arguments, data or other packages' paths. */

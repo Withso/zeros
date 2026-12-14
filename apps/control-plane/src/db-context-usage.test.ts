@@ -15,6 +15,7 @@ const ALLOWED: Record<string, string> = {
   "src/db.ts#withUserTx": "The helper itself: sets the user RLS context on the acquired client.",
   "src/db.ts#withSystemStatement": "The helper itself: sets the system RLS context on the acquired client.",
   "src/db.ts#withSystemTx": "The helper itself: sets the system RLS context on the acquired client.",
+  "src/db.ts#createPool": "Wraps pool.query only to name its caller in the wire census; the caller's own query is the reviewed site.",
   "src/app.ts#createApp": "Health and readiness probes run SELECT 1 only.",
   "src/cloud/rehearsal/live.ts#liveDatabase":
     "The rehearsal (operator tooling, never the server): its own read client sets app.system as its own statement in each read transaction (SET_APP_SYSTEM).",
