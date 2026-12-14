@@ -95,6 +95,38 @@ describe("Add a Mac from the window", () => {
     expect(s.window.snapshot()).toEqual({ pairings: [], pending: [] });
   });
 
+  it("a verdict that lands during a revalidation reaches the window after a yes, and the window recovers the pairing", async () => {
+    const s = await setup();
+    // Only to know when main's run settled; what the window learns comes from main's reports alone.
+    let ended = false;
+    const pair = s.c.controller.pair.bind(s.c.controller);
+    s.c.controller.pair = input => pair(input).finally(() => (ended = true));
+    const pairingId = await s.window.pair({ ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac" });
+    const progress = () => s.window.snapshot().pairings.find(entry => entry.pairingId === pairingId)?.progress;
+    await until(() => progress()?.step === "confirm-code", "the code");
+    await s.window.answer(pairingId, true);
+    await until(() => progress()?.step === "waiting", "waiting");
+    const token = s.service.suspend()!;
+    await until(() => s.h.pairings!.pending()[0]?.state === "confirmed", "the host's confirmed pairing");
+    expect(s.h.pairings!.approve(s.h.pairings!.pending()[0]!.pairingId, { repositories: { web: FULL } }).ok).toBe(true);
+    await until(() => ended, "main's pairing run to settle");
+    expect(progress()?.step).toBe("waiting");
+    s.service.resume(token);
+    // The window hears the recoverable outcome, and main's list names the same pending pairing.
+    await until(() => progress()?.step === "failed", "the held outcome");
+    const outcome = progress();
+    if (outcome?.step !== "failed" || !outcome.pending) throw new Error("no recoverable outcome");
+    expect(outcome.reason).toBe("revalidating");
+    await s.window.refresh();
+    expect(s.window.snapshot().pending.map(entry => entry.alias)).toEqual([outcome.pending]);
+    expect(progress()).toEqual(outcome);
+    // The host owner reads the controller id on the host and the window completes the pairing with it.
+    const [grant] = s.h.controllers.list();
+    await s.window.recover(outcome.pending, grant!.controllerId);
+    expect(s.window.snapshot().pending).toEqual([]);
+    expect(s.service.hosts(OWNER).hosts).toHaveLength(1);
+  });
+
   it("gate-off on main's side drops the window's pairings, and the window sends nothing more", async () => {
     const s = await setup();
     const pairingId = await s.window.pair({ ssh: SSH, sshPin: SSH_PIN, controllerName: "Studio Mac" });
