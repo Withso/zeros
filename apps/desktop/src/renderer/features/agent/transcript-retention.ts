@@ -28,21 +28,25 @@ function turnWorkActive(slot: AgentSessionState, background: (slot: AgentSession
     (slot.cloudOutbox?.pendingCount ?? 0) > 0 || background(slot);
 }
 
-/** A resident transcript outside the committed deck just finished the work that kept it in memory. A cloud turn ends by
- *  push, with no local send left to run the eviction pass, so the store change itself must trigger it. */
-export function turnEndedOutsideDeck(
+/** Resident transcripts outside the committed deck that a store change affects: one whose turn just finished the work
+ *  that kept it in memory (`ended`), or a scrolled-up copy past `limit` rows (`overgrown`). A cloud turn ends by push,
+ *  with no local send left to run the eviction pass, so the store change itself must report it. Null when neither. */
+export function hiddenTranscriptChanges(
   sessions: Readonly<Record<string, AgentSessionState>>,
   previous: Readonly<Record<string, AgentSessionState>>,
   retained: ReadonlySet<string>,
   background: (slot: AgentSessionState) => boolean,
-): boolean {
-  if (sessions === previous) return false;
+  limit: number,
+): { ended: string[]; overgrown: string[] } | null {
+  if (sessions === previous) return null;
+  let ended: string[] | undefined, overgrown: string[] | undefined;
   for (const [chatId, slot] of Object.entries(sessions)) {
     const before = previous[chatId];
     if (!before || before === slot || retained.has(chatId) || slot.transcriptState !== "resident") continue;
-    if (turnWorkActive(before, background) && !turnWorkActive(slot, background)) return true;
+    if (turnWorkActive(before, background) && !turnWorkActive(slot, background)) (ended ??= []).push(chatId);
+    if (slot.historyExpanded && slot.messages.length > limit) (overgrown ??= []).push(chatId);
   }
-  return false;
+  return ended || overgrown ? { ended: ended ?? [], overgrown: overgrown ?? [] } : null;
 }
 
 export interface TranscriptRetentionPins {

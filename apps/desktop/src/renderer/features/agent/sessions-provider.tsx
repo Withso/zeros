@@ -97,6 +97,7 @@ import {
   BLANK,
   buildQuestionStamp,
   MAX_MESSAGES_PER_CHAT,
+  MAX_EXPANDED_MESSAGES_PER_CHAT,
   mergeWindowedTail,
   useSessionsStore,
   canBatchLocalTranscriptUpdate,
@@ -246,7 +247,7 @@ import {
   isCurrentTranscriptRequest,
   releaseTranscriptRequest,
   shouldEvictTranscriptPayload,
-  turnEndedOutsideDeck,
+  hiddenTranscriptChanges,
 } from "./transcript-retention";
 import {
   closeActivityForSession,
@@ -1635,12 +1636,17 @@ export function AgentSessionsProvider({
   /** Release payloads that are outside the committed deck and no longer owned
    *  by a local operation. The slot itself stays: session routing, active-turn
    *  status, gates, questions, task wake-ups and config updates remain live. */
-  const evictUnretainedTranscripts = useCallback((): void => {
+  const evictUnretainedTranscripts = useCallback((only?: readonly string[]): void => {
     const store = getStore();
     const chats = new Map(useWorkspaceStore.getState().chats.map((chat) => [chat.id, chat]));
-    for (const [chatId, slot] of Object.entries(store.sessions)) {
+    // `only`: just these chats (a turn that ended outside the deck), so a chat opened before the deck publishes it stays.
+    const candidates = only
+      ? only.flatMap((chatId) => store.sessions[chatId] ? [[chatId, store.sessions[chatId]!] as const] : [])
+      : Object.entries(store.sessions);
+    for (const [chatId, slot] of candidates) {
       const chat = chats.get(chatId);
       if (!chat) {
+        if (only) continue;
         pendingHydratesRef.current.delete(chatId);
         invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
         invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
@@ -1694,10 +1700,17 @@ export function AgentSessionsProvider({
   }, [getStore]);
 
   // Each local send's finally runs the eviction pass; a cloud turn ends by push instead. A transcript that left the
-  // deck while its turn ran is released once that turn ends, not at the next deck change.
+  // deck while its turn ran is released once that turn ends, and a scrolled-up one keeps a ceiling while it streams.
+  // Only those chats are touched, so one opened before the deck publishes it is left alone.
   useEffect(() => useSessionsStore.subscribe((state, previous) => {
-    if (turnEndedOutsideDeck(state.sessions, previous.sessions, retainedChatIdsRef.current, hasBackgroundAgentWork))
-      queueMicrotask(evictUnretainedTranscripts);
+    const hidden = hiddenTranscriptChanges(state.sessions, previous.sessions, retainedChatIdsRef.current, hasBackgroundAgentWork,
+      MAX_EXPANDED_MESSAGES_PER_CHAT);
+    if (!hidden) return;
+    queueMicrotask(() => {
+      for (const chatId of hidden.overgrown)
+        if (!retainedChatIdsRef.current.has(chatId)) useSessionsStore.getState().capTranscript(chatId, MAX_EXPANDED_MESSAGES_PER_CHAT);
+      if (hidden.ended.length) evictUnretainedTranscripts(hidden.ended);
+    });
   }), [evictUnretainedTranscripts]);
 
   const setRetainedChatIds = useCallback<SessionsActions["setRetainedChatIds"]>(
