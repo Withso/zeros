@@ -214,8 +214,10 @@ export function initDriverProfile(given: string, sealer: DriverSealer, provision
         // profile (no marker, no record) that `cleanup` could open: the person is told where it is instead.
         try {
           rmdirSync(root);
-        } catch {
-          refuse(`init failed (${(error as Error).message}) and left ${root} in place: it holds something init did not write. Check what is in it, then remove the folder yourself.`);
+        } catch (removal) {
+          const code = (removal as NodeJS.ErrnoException).code ?? "unknown";
+          const why = code === "ENOTEMPTY" || code === "EEXIST" ? "it holds something init did not write" : `it could not be removed (${code})`;
+          refuse(`init failed (${(error as Error).message}) and left ${root} in place: ${why}. Check what is in it, then remove the folder yourself.`);
         }
         try {
           syncDirectory(path.dirname(root));

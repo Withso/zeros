@@ -51,14 +51,22 @@ export function replayingSsh(dir: string, stderr: string, exitCode: number): Fak
  * SSH_ORIGINAL_COMMAND, which the helper must ignore.
  */
 export function relayingSsh(dir: string, profile: string, options: { askedProfile?: string } = {}): FakeSsh & { slow(on: boolean): void; waiting(): boolean } {
-  // While "slow" exists, each run first says so and waits, as a slow network would: a stop can then land mid-admission.
+  // While "slow" exists, each run first says so and is held, as a slow network would, until the test releases it
+  // (slow(false)) or a signal ends it: a stop can then land mid-admission. Held past 20 s, the run fails instead.
   const slow = path.join(dir, "slow");
   const waiting = path.join(dir, "waiting");
   const file = writeScript(path.join(dir, "ssh"), [
     `printf '%s\\n' "$@" > ${quote(path.join(dir, "argv.txt"))}`,
     `env > ${quote(path.join(dir, "env.txt"))}`,
-    // In the background and waited for, so SIGTERM ends this run at once, as it ends a real ssh.
-    `if [ -e ${quote(slow)} ]; then : > ${quote(waiting)}; sleep 5 </dev/null >/dev/null 2>&1 & wait $!; fi`,
+    // Each nap runs in the background and is waited for, so SIGTERM ends this run at once, as it ends a real ssh.
+    `if [ -e ${quote(slow)} ]; then`,
+    `  : > ${quote(waiting)}; i=0`,
+    `  while [ -e ${quote(slow)} ]; do`,
+    `    if [ "$i" -ge 400 ]; then rm -f ${quote(waiting)}; exit 255; fi`,
+    `    sleep 0.05 </dev/null >/dev/null 2>&1 & wait $!; i=$((i + 1))`,
+    `  done`,
+    `  rm -f ${quote(waiting)}`,
+    `fi`,
     `cd ${quote(REPO_ROOT)} || exit 255`,
     `SSH_ORIGINAL_COMMAND=${quote(`--profile ${options.askedProfile ?? "/elsewhere"}`)} exec ${quote(process.execPath)} --import tsx ${quote(ATTACH_ENTRY)} --profile ${quote(profile)}`,
   ].join("\n"));

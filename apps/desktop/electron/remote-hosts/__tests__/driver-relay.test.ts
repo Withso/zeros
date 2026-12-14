@@ -280,7 +280,7 @@ describe("stopping the driver process (SIGTERM, stdin still open)", () => {
     const sent = Date.now();
     recovery.child.kill("SIGTERM");
     const { code: exit, at } = await recovery.exited;
-    // Well inside the fake network's 5 s hold: the stop ended the run, the run did not end on its own.
+    // The run is held until released or for 20 s: only the stop can have ended it this soon.
     expect(at - sent).toBeLessThan(2_500);
     expect(exit).not.toBe(0);
     expect(recovery.lines.some(line => line.type === "paired")).toBe(false);
