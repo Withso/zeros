@@ -1416,6 +1416,10 @@ async function doSpawnEngine(
         // Bind the secret to the exact child generation whose pipe delivered
         // it. A stale child racing after replacement cannot overwrite state.
         if (state.child === child) state.localToken = authority;
+        // The engine publishes this just before it reads host lines: what
+        // main already wrote it now has a deadline to confirm.
+        providerCredentialSync.listening(child);
+        agentControlAvailabilitySync.listening(child);
         return;
       }
       let controlValue: unknown;
@@ -1548,6 +1552,8 @@ async function doSpawnEngine(
 
   child.once("exit", (code, signal) => {
     mcpControl.dispose();
+    providerCredentialSync.closed(child);
+    agentControlAvailabilitySync.closed(child);
     // Only clear the child reference if this is still the active one
     // (a newer spawn may have already replaced it). CRITICAL: do NOT
     // clear `state.port` OR `state.instance` here — the watchdog needs the

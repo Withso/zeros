@@ -2,12 +2,16 @@ import { randomUUID } from "node:crypto";
 
 /** A host→engine update is complete only after the current engine has
  * installed it. The acknowledgment carries an opaque request ID, never the
- * update itself. */
+ * update itself. The engine reads host lines only after its startup recovery,
+ * which a cold launch can take longer than the deadline to finish; stdin
+ * buffers the update until then, so the deadline starts once that engine
+ * reads them (`listening`). Its exit fails what it never confirmed. */
 export class EngineAppliedSync {
   private pending = new Map<
     string,
-    { owner: object; finish: (error?: Error) => void }
+    { owner: object; arm: () => void; finish: (error?: Error) => void }
   >();
+  private readonly reading = new WeakSet<object>();
 
   constructor(
     private readonly acknowledgmentType: string,
@@ -17,24 +21,44 @@ export class EngineAppliedSync {
   send(owner: object, write: (requestId: string) => void): Promise<void> {
     return new Promise((resolve, reject) => {
       const id = randomUUID();
-      const timer = setTimeout(
-        () => finish(new Error(this.timeoutMessage)),
-        10_000,
-      );
-      timer.unref?.();
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const finish = (error?: Error) => {
         clearTimeout(timer);
         this.pending.delete(id);
         if (error) reject(error);
         else resolve();
       };
-      this.pending.set(id, { owner, finish });
+      const arm = () => {
+        if (timer || !this.pending.has(id)) return;
+        timer = setTimeout(
+          () => finish(new Error(this.timeoutMessage)),
+          10_000,
+        );
+        timer.unref?.();
+      };
+      this.pending.set(id, { owner, arm, finish });
       try {
         write(id);
       } catch {
         finish(new Error("The engine connection changed. Try again."));
+        return;
       }
+      if (this.reading.has(owner)) arm();
     });
+  }
+
+  /** That engine now reads host lines: its updates' deadlines start. */
+  listening(owner: object): void {
+    this.reading.add(owner);
+    for (const pending of [...this.pending.values()])
+      if (pending.owner === owner) pending.arm();
+  }
+
+  /** That engine exited: nothing it did not confirm will be. */
+  closed(owner: object): void {
+    for (const pending of [...this.pending.values()])
+      if (pending.owner === owner)
+        pending.finish(new Error("The engine connection changed. Try again."));
   }
 
   acknowledge(owner: object, value: unknown): boolean {
