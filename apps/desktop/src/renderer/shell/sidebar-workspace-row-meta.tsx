@@ -146,6 +146,7 @@ export function sidebarRowStatus(args: {
   if (args.awaiting === "input") return { label: "Needs input", tone: "attention" };
   if (args.awaiting === "approval") return { label: "Needs approval", tone: "attention" };
   if (args.awaiting === "plan") return { label: "Plan ready", tone: "attention" };
+  // Callers pass `working` already following the cloud lifecycle (cloudWorkspaceAsleep, cloudSendInFlight).
   if (args.working) return { label: "Working", tone: "working" };
   const cloud = args.cloudStatus ? cloudMarkState(args.cloudStatus) : null;
   if (cloud === "starting") return { label: "Waking", tone: "muted" };

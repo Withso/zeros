@@ -3,7 +3,7 @@
 // Each store is selected as a single string, so the sidebar re-renders only
 // when some workspace's state actually flips.
 import { useMemo, useSyncExternalStore } from "react";
-import { combinedAgentActivity, workingActivity } from "../features/agent/agent-activity";
+import { cloudSendInFlight, combinedAgentActivity, workingActivity } from "../features/agent/agent-activity";
 import { chatUnread, subscribeChatUnread } from "../features/agent/chat-unread";
 import { isSideChat } from "../features/agent/side-chat-seeds";
 import { awaitingKindOfSlot, useSessionsStore, type ChatAwaitingKind } from "../features/agent/sessions-store";
@@ -25,8 +25,8 @@ export function useSidebarWorkspaceSignals(
     if (!enabled) return "";
     let out = "";
     for (const [id, chats] of activityIdsByWorkspace) {
-      const { awaiting, working } = agentSignalOfChats(chats, state);
-      if (awaiting || working) out += `${id}\u0000${awaiting ?? ""}\u0000${working ? 1 : 0}\u0001`;
+      const { awaiting, working, sending } = agentSignalOfChats(chats, state);
+      if (awaiting || working || sending) out += `${id}\u0000${awaiting ?? ""}\u0000${working ? 1 : 0}\u0000${sending ? 1 : 0}\u0001`;
     }
     return out;
   });
@@ -47,8 +47,9 @@ export function useSidebarWorkspaceSignals(
     const get = (id: string) => signals.get(id) ?? { ...NO_SIGNAL };
     for (const entry of agents.split("\u0001")) {
       if (!entry) continue;
-      const [id, awaiting, working] = entry.split("\u0000");
-      signals.set(id!, { ...get(id!), awaiting: awaiting === "plan" || awaiting === "input" || awaiting === "approval" ? awaiting : null, working: working === "1" });
+      const [id, awaiting, working, sending] = entry.split("\u0000");
+      signals.set(id!, { ...get(id!), awaiting: awaiting === "plan" || awaiting === "input" || awaiting === "approval" ? awaiting : null,
+        working: working === "1", ...(sending === "1" ? { sending: true } : {}) });
     }
     for (const id of unread.split("\u0001")) if (id) signals.set(id, { ...get(id), unread: true });
     for (const id of drafts.split("\u0001")) if (id) signals.set(id, { ...get(id), draft: true });
@@ -65,7 +66,7 @@ type SessionsState = ReturnType<typeof useSessionsStore.getState>;
 export function agentSignalOfChats(
   chats: readonly string[],
   state: Pick<SessionsState, "sessions" | "pendingLocalTurns">,
-): { awaiting: ChatAwaitingKind; working: boolean } {
+): { awaiting: ChatAwaitingKind; working: boolean; sending: boolean } {
   let awaiting: ChatAwaitingKind = null;
   for (const chat of chats) {
     const slot = state.sessions[chat];
@@ -74,7 +75,8 @@ export function agentSignalOfChats(
     if (kind === "approval" || awaiting === null) awaiting = kind;
   }
   const working = combinedAgentActivity(chats.map((chat) => workingActivity(state.sessions[chat], state.pendingLocalTurns[chat]))) !== null;
-  return { awaiting, working };
+  const sending = chats.some((chat) => cloudSendInFlight(state.sessions[chat], state.pendingLocalTurns[chat]));
+  return { awaiting, working, sending };
 }
 
 /** The same signals as useSidebarWorkspaceSignals, read once from the stores,

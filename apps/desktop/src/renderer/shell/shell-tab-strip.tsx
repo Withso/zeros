@@ -26,7 +26,7 @@ import { Blocks, FolderGit2, House, Plus, Settings, X, type LucideIcon } from "l
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
 import { useAnyChatUnread } from "../features/agent/chat-unread";
-import { useAnyChatAwaitingKind, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
+import { useAnyChatAwaitingKind, useAnyChatCloudSendInFlight, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { setupFailureShown, useSetupFailureAcknowledged } from "../state/setup-failure-acknowledgements";
@@ -44,7 +44,7 @@ import {
 import { IconButton } from "../shared/ui/primitives/icon-button";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
-import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
+import { useCloudWorkspaceAsleep, useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
 import { SidebarPlacementIcon, sidebarRowStatus, sidebarStatusDot } from "./sidebar-workspace-row-meta";
 import { useShellTabHotkeys } from "./shell-tab-hotkeys";
 import type { ShellTab } from "./shell-tabs-model";
@@ -362,12 +362,15 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
   const unread = useAnyChatUnread(chatIds);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace?.id ?? "");
   const cloudStatus = useCloudWorkspaceStatus(cloud ? folder : null);
+  const cloudAsleep = useCloudWorkspaceAsleep(cloud ? folder : null);
+  const cloudSending = useAnyChatCloudSendInFlight(chatIds);
   const status = sidebarRowStatus({
     archiving: false,
     setupFailed: workspace ? setupFailureShown(workspace, setupAcknowledged) : false,
     cloudStatus,
     awaiting,
-    working: activity !== null,
+    // As the sidebar row: a stopped machine runs nothing unless this Mac is waking it or holds a send.
+    working: activity !== null && (!cloudAsleep || cloudSending),
     unread,
   });
   const dot = sidebarStatusDot(status);

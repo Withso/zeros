@@ -26,6 +26,9 @@ export interface AgentsRowSignal {
   setupFailed?: boolean;
   cloudStatus?: string | null;
   cloudError?: boolean;
+  /** Its own cloud machine is stopping or stopped, not being woken, and this Mac holds no send for the chat: a
+   *  running status is stale (agentsChildCloudAsleep). */
+  cloudAsleep?: boolean;
   archived?: boolean;
 }
 
@@ -38,7 +41,7 @@ export function agentsRowStatus(signal: AgentsRowSignal): SidebarRowStatus | nul
     setupFailed: !!signal.setupFailed,
     cloudStatus: signal.cloudStatus ?? null,
     awaiting: signal.status === "running" || signal.status === "idle" ? null : signal.status,
-    working: signal.status === "running",
+    working: signal.status === "running" && !signal.cloudAsleep,
     unread: signal.unread,
   });
 }
@@ -46,7 +49,11 @@ export function agentsRowStatus(signal: AgentsRowSignal): SidebarRowStatus | nul
 export function agentsGroupOf(signal: AgentsRowSignal): AgentsGroupId {
   if (signal.archived) return "archived";
   if (signal.setupFailed || signal.cloudError) return "needs-you";
-  if (signal.status === "running") return "working";
+  if (signal.status === "running") {
+    // A stopping or stopped machine runs nothing; its stale running chat groups as the row reads (agentsRowStatus).
+    if (!signal.cloudAsleep) return "working";
+    return signal.unread ? "needs-you" : "idle";
+  }
   if (signal.status !== "idle" || signal.unread) return "needs-you";
   return "idle";
 }
@@ -90,6 +97,42 @@ export function agentsChildCloudError(
   errorFolders: ReadonlySet<string>,
 ): boolean {
   return place.separate && place.cloud && errorFolders.has(folder);
+}
+
+/** Whether a child in its own cloud workspace shows that machine asleep rather than its chat's running status:
+ *  the machine is stopping or stopped and not being woken (asleepFolders, by folder as agentsChildCloudError), and
+ *  this Mac holds no send for the chat. */
+export function agentsChildCloudAsleep(
+  place: AgentsRowPlace,
+  folder: string,
+  asleepFolders: ReadonlySet<string>,
+  sending: boolean,
+): boolean {
+  return place.separate && place.cloud && asleepFolders.has(folder) && !sending;
+}
+
+/** One child's row signal, as the tab groups and labels it. A child in its own cloud workspace reads that machine
+ *  by its folder: an error (agentsChildCloudError), or asleep (agentsChildCloudAsleep). */
+export function agentsRowSignal(
+  chat: { id: string; folder: string; archived?: boolean },
+  input: {
+    place: AgentsRowPlace;
+    status: AgentsSessionStatus;
+    unread: boolean;
+    setupFailed: boolean;
+    errorFolders: ReadonlySet<string>;
+    asleepFolders: ReadonlySet<string>;
+    sending: boolean;
+  },
+): AgentsRowSignal {
+  return {
+    status: input.status,
+    unread: input.unread,
+    archived: !!chat.archived,
+    setupFailed: input.setupFailed,
+    cloudError: agentsChildCloudError(input.place, chat.folder, input.errorFolders),
+    cloudAsleep: agentsChildCloudAsleep(input.place, chat.folder, input.asleepFolders, input.sending),
+  };
 }
 
 /** The parents the tab lists: those with a child session or a native subagent

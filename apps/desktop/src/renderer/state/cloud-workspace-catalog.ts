@@ -112,6 +112,13 @@ export const subscribeCloudWorkspaces = (listener: () => void) => {
     listeners.delete(listener);
   };
 };
+/** A wake request this Mac starts or settles (cloudWorkspaceLifecycleTask "wake"): a row reads it as waking, not
+ * asleep, before the catalog reports the machine waking. Kept apart from catalog observers, which reconcile work. */
+const wakeListeners = new Set<() => void>();
+export const subscribeCloudWorkspaceWakes = (listener: () => void) => {
+  wakeListeners.add(listener);
+  return () => { wakeListeners.delete(listener); };
+};
 export const subscribeCloudWorkspaceRows = (listener: (change: CloudWorkspaceRowsChange) => void) => {
   rowListeners.add(listener);
   return () => { rowListeners.delete(listener); };
@@ -858,9 +865,11 @@ export async function manageCloudWorkspace(
     throw error;
   }).finally(() => {
     if (intent.task === task) delete intent.task;
+    if (operation === "wake") for (const listener of wakeListeners) listener();
   });
   intent.task = task;
   lifecycleIntents.set(key, intent);
+  if (operation === "wake") for (const listener of wakeListeners) listener();
   const doc = await task;
   return wait ? waitForCloudWorkspaceLifecycle(target, operation, doc) : doc;
 }

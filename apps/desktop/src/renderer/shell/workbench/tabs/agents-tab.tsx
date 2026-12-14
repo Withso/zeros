@@ -9,7 +9,7 @@
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Bot, Terminal } from "lucide-react";
 import { AgentActivityIndicator } from "../../../features/agent/agent-activity-indicator";
-import { chatAgentActivity } from "../../../features/agent/agent-activity";
+import { chatAgentActivity, cloudSendInFlight } from "../../../features/agent/agent-activity";
 import { AgentIcon } from "../../../features/agent/agent-icon";
 import { chatUnread, subscribeChatUnread } from "../../../features/agent/chat-unread";
 import { formatCompactAge } from "../../../features/agent/format-age";
@@ -30,14 +30,14 @@ import { findWorkspaceForFolder } from "../../../state/workspace-resolution";
 import { useActiveChatId, useChats } from "../../../state/workspace-store";
 import { sessionName } from "../../conversation/session-switcher";
 import { SidebarGroupHeader } from "../../sidebar-group-header";
-import { useCloudErrorWorkspaceIds, useCloudWorkspaceStatus } from "../../sidebar-cloud-mark";
+import { useCloudAsleepWorkspaceIds, useCloudErrorWorkspaceIds, useCloudWorkspaceStatus } from "../../sidebar-cloud-mark";
 import { prMarkGroups, workspacePullRequests, type SidebarPullRequest } from "../../sidebar-view-model";
 import { SidebarPlacementIcon, SidebarPrMarks, STATUS_TONE_CLS, sidebarStatusDot } from "../../sidebar-workspace-row-meta";
 import { horizontalOverflow } from "../../workspace-tabs";
 import type { WorkbenchTab } from "../tab-model";
 import { useWorkbenchStatusSource } from "../tab-status";
 import {
-  agentsChildCloudError,
+  agentsRowSignal,
   agentsGroupOf,
   agentsParentRoots,
   agentsRowPlace,
@@ -70,6 +70,13 @@ function useUnreadIds(ids: readonly string[]): ReadonlySet<string> {
     () => ids.filter((id) => chatUnread(id)).join("\u0001"),
     () => "",
   );
+  return useMemo(() => new Set(key ? key.split("\u0001") : []), [key]);
+}
+
+/** Which of these chats have a cloud send this Mac still holds (cloudSendInFlight), as one primitive. */
+function useCloudSendingIds(ids: readonly string[]): ReadonlySet<string> {
+  const key = useSessionsStore((state) =>
+    ids.filter((id) => cloudSendInFlight(state.sessions[id], state.pendingLocalTurns[id])).join("\u0001"));
   return useMemo(() => new Set(key ? key.split("\u0001") : []), [key]);
 }
 
@@ -139,6 +146,7 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
   const watchIds = active ? allChildIds : NO_IDS;
   const statuses = useSessionStatuses(watchIds);
   const unread = useUnreadIds(watchIds);
+  const sending = useCloudSendingIds(watchIds);
   const statusOf = useMemo(() => new Map(watchIds.map((id, index) => [id, statuses[index] ?? "idle"])), [watchIds, statuses]);
   const ownerIds = useMemo(() => (parentId ? [parentId, ...children.map((chat) => chat.id)] : NO_IDS), [parentId, children]);
   const natives = useNativeSubagents(active ? ownerIds : NO_IDS);
@@ -167,16 +175,19 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
     return seen.size ? [...seen].map((path) => ({ id: path, path })) : NO_CLOUD_FOLDERS;
   }, [places, tree]);
   const cloudErrors = useCloudErrorWorkspaceIds(childCloudFolders);
+  const cloudAsleep = useCloudAsleepWorkspaceIds(childCloudFolders);
   const signalOf = useCallback((chat: ChatThread): AgentsRowSignal => {
     const { place, own } = places.get(chat.id) ?? { place: NO_PLACE, own: null };
-    return {
+    return agentsRowSignal(chat, {
+      place,
       status: statusOf.get(chat.id) ?? "idle",
       unread: unread.has(chat.id),
-      archived: !!chat.archived,
       setupFailed: !!own && setupFailureShown(own, acknowledged.has(own.id)),
-      cloudError: agentsChildCloudError(place, chat.folder, cloudErrors),
-    };
-  }, [places, statusOf, unread, acknowledged, cloudErrors]);
+      errorFolders: cloudErrors,
+      asleepFolders: cloudAsleep,
+      sending: sending.has(chat.id),
+    });
+  }, [places, statusOf, unread, acknowledged, cloudErrors, cloudAsleep, sending]);
   // Hidden retained tabs read nothing; closed rows use the last message time.
   const { summaries } = useChatTranscriptSummaries(active && folder ? folder : null, null, active);
   // Stored chats stay browsable while a cloud runtime sleeps.
@@ -338,7 +349,7 @@ function AgentsRow({ row, onOpen }: { row: AgentsRowItem; onOpen: (id: string) =
   const cloudStatus = useCloudWorkspaceStatus(row.placeFolder);
   const status = agentsRowStatus({ ...row.signal, cloudStatus: row.place.separate ? cloudStatus : null });
   const dot = sidebarStatusDot(status);
-  const working = row.signal.status === "running" && !row.signal.archived;
+  const working = row.signal.status === "running" && !row.signal.archived && !row.signal.cloudAsleep;
   const groups = prMarkGroups(row.pulls);
   const time = formatCompactAge(row.updatedAt);
   return (

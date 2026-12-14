@@ -4,6 +4,7 @@ import {
   agentExecutionActivity,
   chatAgentActivity,
   chatWorkingActivity,
+  cloudSendInFlight,
   combinedAgentActivity,
   parkedOnUser,
   workingActivity,
@@ -213,5 +214,21 @@ describe("a chat tab the moment its message is sent", () => {
         }),
       ).toBeNull();
     }
+  });
+});
+
+// R13-10: a stopped cloud row stays working while this Mac still holds a send for one of its chats.
+describe("cloudSendInFlight", () => {
+  const cloud = { ...BLANK, cwd: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" };
+  it("holds a cloud send in flight, waiting for acceptance or for the workspace to start", () => {
+    expect(cloudSendInFlight(cloud)).toBe(false);
+    expect(cloudSendInFlight(cloud, "turn")).toBe(true);
+    expect(cloudSendInFlight({ ...cloud, cloudPromptPending: true })).toBe(true);
+    expect(cloudSendInFlight({ ...cloud, cloudSendWait: { state: "waiting", phase: "starting-workspace" } })).toBe(true);
+    expect(cloudSendInFlight({ ...cloud, cloudSendWait: { state: "failed" } })).toBe(false);
+  });
+  it("is never true for a Local chat or a missing session", () => {
+    expect(cloudSendInFlight(undefined, "turn")).toBe(false);
+    expect(cloudSendInFlight({ ...BLANK, cwd: "/repo", cloudPromptPending: true }, "turn")).toBe(false);
   });
 });

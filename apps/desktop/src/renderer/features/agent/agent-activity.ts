@@ -111,6 +111,16 @@ export function parkedOnUser(slot: AgentSessionState | undefined): boolean {
   return !slot.workflows.some((workflow) => workflow.status === "running");
 }
 
+/** A send this Mac still holds for a cloud chat: in flight from this renderer, waiting to be accepted, or waiting
+ * for its workspace to start. A stopping or stopped machine stays working on the row while it waits. */
+export function cloudSendInFlight(
+  slot: AgentSessionState | undefined,
+  pendingLocalTurnId?: string | null,
+): boolean {
+  if (!slot || !isCloudWorkspace(slot.cwd)) return false;
+  return !!pendingLocalTurnId || !!slot.cloudPromptPending || slot.cloudSendWait?.state === "waiting";
+}
+
 /** The activity a workspace's square shows: the chat's agent activity, at
  * rest while its turn is parked on the user. */
 export function workingActivity(
