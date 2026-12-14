@@ -7,10 +7,25 @@ export const APP_BASE_URL =
   (import.meta.env.VITE_APP_BASE_URL as string | undefined) ||
   DEFAULT_APP_BASE_URL;
 
+/** A Zeros Dev preview is addressed at `/p/<slot>/<lease>`; its web app router
+ * selects that preview from the same path prefix, then redirects without it. */
+const PREVIEW_ROUTER_PATH = /^\/p\/zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[0-9a-f]{12}$/;
+
+export function previewRouterPath(controlPlaneUrl: string | null | undefined): string {
+  try {
+    const path = new URL(controlPlaneUrl ?? "").pathname.replace(/\/+$/, "");
+    return PREVIEW_ROUTER_PATH.test(path) ? path : "";
+  } catch {
+    return "";
+  }
+}
+
+const ROUTER_PATH = previewRouterPath(import.meta.env.VITE_CONTROL_PLANE_URL as string | undefined);
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 /** The configured web origin, never a non-web scheme from build configuration. */
-function appOrigin(appBaseUrl: string | null | undefined): URL {
+function appOrigin(appBaseUrl: string | null | undefined, routerPath: string): URL {
   let base: URL;
   try {
     base = new URL(appBaseUrl?.trim() || DEFAULT_APP_BASE_URL);
@@ -20,7 +35,7 @@ function appOrigin(appBaseUrl: string | null | undefined): URL {
   } catch {
     base = new URL(DEFAULT_APP_BASE_URL);
   }
-  base.pathname = "/";
+  base.pathname = routerPath + "/";
   base.search = "";
   base.hash = "";
   return base;
@@ -33,8 +48,9 @@ export function organizationDashboardUrl(
     section?: "general" | "members" | "teams" | "billing" | "profile";
     action?: "create-organization";
   } = {},
+  routerPath = ROUTER_PATH,
 ): string {
-  const base = appOrigin(appBaseUrl);
+  const base = appOrigin(appBaseUrl, routerPath);
   if (options.organizationId) {
     base.searchParams.set("organization", options.organizationId);
   }
@@ -50,9 +66,10 @@ export function numberedCloudWorkspacePageUrl(
   appBaseUrl: string | null | undefined,
   address: WorkspaceAddress,
   session?: string | null,
+  routerPath = ROUTER_PATH,
 ): string {
-  const base = appOrigin(appBaseUrl);
-  base.pathname = formatCloudWorkspacePagePath(address);
+  const base = appOrigin(appBaseUrl, routerPath);
+  base.pathname = routerPath + formatCloudWorkspacePagePath(address);
   if (session != null) {
     if (!isWorkspaceLinkSession(session)) throw new Error("Invalid chat id for a link.");
     base.search = `?session=${encodeURIComponent(session)}`;
@@ -64,9 +81,10 @@ export function numberedCloudWorkspacePageUrl(
 export function cloudWorkspacePageUrl(
   appBaseUrl: string | null | undefined,
   workspaceId: string,
+  routerPath = ROUTER_PATH,
 ): string {
   if (!UUID.test(workspaceId)) throw new Error("Invalid cloud workspace id");
-  const base = appOrigin(appBaseUrl);
-  base.pathname = `/workspace/${workspaceId.toLowerCase()}`;
+  const base = appOrigin(appBaseUrl, routerPath);
+  base.pathname = `${routerPath}/workspace/${workspaceId.toLowerCase()}`;
   return base.toString();
 }
