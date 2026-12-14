@@ -164,10 +164,13 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
       // fresh one; "revoked" is kept for a session that is really gone.
       const expiresAt = user.authentication.tokenExpiresAt, tokenEnd = expiresAt ? expiresAt*1000 : Number.POSITIVE_INFINITY;
       try {
-        await runDeviceStream(deps, opened, { user: () => user, identity, tokenEnd, signal, aborted: () => stream.aborted || signal.aborted,
+        const ended = await runDeviceStream(deps, opened, { user: () => user, identity, tokenEnd, signal, aborted: () => stream.aborted || signal.aborted,
           abortedAs: () => drained ? "deploy_drain" : undefined, write: (event, data) => stream.writeSSE({ event, data }),
           options: { notifyTurnKey: c.req.header(NOTIFY_USER_TURN_KEY_HEADER) === "1", syncWanted: c.req.header(SYNC_WANTED_HEADER) === "1",
             syncHints: c.req.header(DEVICE_SYNC_HINTS_HEADER) === "1", heldHeartbeat: c.req.header(DEVICE_HELD_HEARTBEAT_HEADER) === "1" } });
+        // A clean end names its reason, so the Mac's log says why; the Mac reopens as for any clean end.
+        if ((ended === "deploy_drain" || ended === "token_end") && !stream.aborted && !c.req.raw.signal.aborted)
+          await stream.writeSSE({ event: "ending", data: JSON.stringify({ reason: ended }) }).catch(() => {});
       } finally { controller.abort(); leaveDrain?.(); }
     });
   });

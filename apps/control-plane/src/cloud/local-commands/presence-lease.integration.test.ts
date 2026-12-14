@@ -513,6 +513,17 @@ database("device presence under a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)
         expect(Date.now() - killed).toBeLessThanOrEqual(1_500 + 500);
       }, 15_000);
 
+      it("tells the Mac its stream ends for a deploy's drain before ending it", async () => {
+        const drain = new DeployDrain({ random: () => 0 });
+        f = await localCommandsFixture(pool, { push: true, drain });
+        const mac = await register(), stream = await localDeviceStream(f, mac); streams.push(stream);
+        await stream.event("ready");
+        const ending = stream.event("ending");
+        await drain.start(100);
+        expect(await ending).toEqual({ reason: "deploy_drain" });
+        await expect(stream.event("never")).rejects.toThrow("channel ended");
+      }, 15_000);
+
       it("closes a stream no lease holds, as before", async () => {
         const drain = new DeployDrain({ random: () => 0 });
         f = await localCommandsFixture(pool, { push: true, drain });
