@@ -122,6 +122,25 @@ describe("deploy drain (CLOUD_V2_DEPLOY_DRAIN)", () => {
     expect(ended).toHaveLength(30);
   });
 
+  it("needs a tenth of the Macs it closed back, not just three, before a big fleet's window shortens", async () => {
+    // Three lagged reopens out of hundreds are routing noise while another replica serves, not a missing replica.
+    const log = vi.fn(), drain = new DeployDrain({ now, random: seeded(9), log }), ended: string[] = [];
+    for (let index = 0; index < 200; index++) {
+      const key = `device:user-${index}:mac`;
+      const leave = drain.enroll(() => { ended.push(key); leave(); }, key);
+    }
+    void drain.start(20_000);
+    while (ended.length < 40) await vi.advanceTimersByTimeAsync(5);
+    expect(ended).toHaveLength(40);
+    const back = (key: string) => { const again = drain.enroll(() => again(), key); };
+    back(ended[0]!); back(ended[1]!); back(ended[2]!);
+    expect(log).not.toHaveBeenCalled();
+    back(ended[3]!);
+    expect(log).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(DEPLOY_DRAIN_REOPENED_MS);
+    expect(ended).toHaveLength(200);
+  });
+
   it("resolves at once with nothing enrolled, and ends everything at once for an empty window", async () => {
     await new DeployDrain({ now }).start(15_000);
     const drain = new DeployDrain({ now }), end = vi.fn();

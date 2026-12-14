@@ -6,9 +6,11 @@ export const DEPLOY_DRAIN_MAX_WINDOW_MS = 20_000;
 export const DEPLOY_DRAIN_GRACE_MS = 2_000;
 /** Once enough clients this drain ended have come back to this process, what is left of the spread ends within this. */
 export const DEPLOY_DRAIN_REOPENED_MS = 2_000;
-/** Distinct clients this drain ended that must come back before it shortens: while another replica serves, the edge may
- * still route a few here, and one unlucky client must not end everyone else at once. */
+/** Distinct clients this drain ended that must come back before it shortens, at least: while another replica serves,
+ * the edge may still route a few here, and one unlucky client must not end everyone else at once. A big fleet needs
+ * DEPLOY_DRAIN_REOPEN_SHARE of the clients ended so far instead, so a few lagged reopens out of hundreds are not enough. */
 export const DEPLOY_DRAIN_REOPEN_QUORUM = 3;
+export const DEPLOY_DRAIN_REOPEN_SHARE = 0.1;
 
 /** The spread a SIGTERM drain may use within CONTROL_PLANE_DRAIN_SECONDS; 0 closes everything at once, as before. */
 export function deployDrainWindowMs(shutdownDrainMs: number | undefined): number {
@@ -25,8 +27,8 @@ type Entry = { end: () => void; key: string | undefined; ran?: boolean; timer?: 
  * passed).
  *
  * A connection that enrolls once the drain has begun is taken, and ends with the end of the window: a client turned
- * away would back off, and reach the next process late. When DEPLOY_DRAIN_REOPEN_QUORUM distinct clients this drain
- * ended come back (by `key`, the authenticated client), no other replica is taking them, as in an in-place restart,
+ * away would back off, and reach the next process late. When enough distinct clients this drain ended come back (by
+ * `key`, the authenticated client; see `reopenQuorum`), no other replica is taking them, as in an in-place restart,
  * where the platform may kill the process before a full window: what is left then ends within DEPLOY_DRAIN_REOPENED_MS,
  * so shutdown still closes what remains cleanly.
  */
@@ -75,12 +77,18 @@ export class DeployDrain {
     });
   }
 
+  /** How many distinct clients it ended must come back: DEPLOY_DRAIN_REOPEN_SHARE of those ended so far, at least
+   * DEPLOY_DRAIN_REOPEN_QUORUM. */
+  private reopenQuorum(): number {
+    return Math.max(DEPLOY_DRAIN_REOPEN_QUORUM, Math.ceil(this.ended.size * DEPLOY_DRAIN_REOPEN_SHARE));
+  }
+
   /** A client this drain ended came back here. Once enough distinct ones have, what is left ends within
    * DEPLOY_DRAIN_REOPENED_MS. */
   private returned(key: string): void {
     if (this.shortened) return;
     this.back.add(key);
-    if (this.back.size < DEPLOY_DRAIN_REOPEN_QUORUM) return;
+    if (this.back.size < this.reopenQuorum()) return;
     this.shortened = true;
     const now = this.now(), tail = Math.min(Math.max(0, this.endsAt - now), DEPLOY_DRAIN_REOPENED_MS);
     this.endsAt = now + tail;

@@ -64,7 +64,11 @@ const REROUTE_AFTER_GATEWAY_FAILURES = 3;
 const ROUTE_REFRESH_MS = 2_000, ROUTE_REFRESH_MAX_MS = 16_000;
 /** A stopping workspace's Stop ends early only once its route has failed it, by gateway refusals or a timeout, for this
  * long since the first such dial began. A worker restarting inside its VM answers 502 for several seconds (systemd
- * restarts it in about 5 s), and its Stop is what flushes the native turn's final rows before the machine stops. */
+ * restarts it in about 5 s), and its Stop is what flushes the native turn's final rows before the machine stops.
+ * This is when a failure may first spend the route, not when the Stop ends: the first failure at or past it spends the
+ * route, and the Stop ends at the next attempt. At the production retry delays (250 ms doubling to 2 s), a route that
+ * fails fast throughout ends its Stop about 14 s after the first failed dial (dials at 0 ... 9.75 and 11.75 s, then 2 s
+ * more); a single slow failure that alone reaches it ends the Stop at the next attempt. */
 const STOP_UNREACHABLE_MS = 10_000;
 /** A route whose worker refused this window's grant is not dialed again for this long: the route is read again at once,
  * then at this interval or when a worker says hello, so a replaced boot's worker never reaches its failed-attempt limit. */
@@ -693,12 +697,20 @@ export class CloudV2Relay implements PromptReceiptSink {
     let lastFailure: { route: WorkerRoute; error: WorkerConnectionFailure; mark: number } | undefined, windowDialed = false, heldBack = false;
     for (let attempt = 0, attempts = 0; this.wanted(room) && Date.now() < deadline(); attempt++, attempts++) {
       if (await this.current(room) !== "allowed") return;
-      if (reread) { snapshot = undefined; reread = false; }
+      // A reread keeps the route it replaces until it succeeds: a read that throws (a transient database error) is no
+      // evidence the workspace stopped or its boot was replaced, so the connect retries that route on its backoff.
+      let replaced: WorkerRoute | undefined;
+      if (reread) { replaced = snapshot; snapshot = undefined; reread = false; }
       let ws: WebSocket | undefined;
       try {
         const reading = !snapshot;
         if (reading) routeReads++;
-        const route = snapshot ?? await this.deps.workerRoute(room.workspace.id);
+        let route: WorkerRoute | null;
+        try { route = snapshot ?? await this.deps.workerRoute(room.workspace.id); }
+        catch (error) {
+          if (replaced) { snapshot = replaced; routeReadAt = Date.now(); }
+          throw error;
+        }
         if (reading) routeReadAt = Date.now();
         if (!route || route.accessEpoch !== room.accessEpoch) { this.revoke(room); return; }
         room.workspace = route.workspace; room.acting = route.executionMode === "active";
