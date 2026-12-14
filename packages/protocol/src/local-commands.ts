@@ -154,6 +154,9 @@ export const LocalCommandEventSchemas = {
   revoked: z.object({ code: z.enum(["session_revoked", "device_registration_changed"]) }).strict(),
   /** Notification delivery shares the account-level device stream. */
   notify: NotifyUserEventSchema,
+  /** Sent just before the server ends the stream cleanly, naming why: a deploy's drain or the token's end. The Mac
+   * reopens as for any clean end; older Macs skip the unknown event. */
+  ending: z.object({ reason: z.enum(["deploy_drain", "token_end"]) }).strict(),
 } as const;
 
 export const LocalCommandOrganizationSettingSchema = z.object({ localCommandsEnabled: z.boolean() }).strict();
