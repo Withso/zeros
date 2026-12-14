@@ -15,7 +15,7 @@ import {
 } from "../service";
 import { SSH, SSH_PIN, socketCarrier, testController, type CarrierScript, type DropGate, type TestController } from "./controller-fixtures";
 import { testHostKey } from "./ssh-keys";
-import { readSshIdentity, sshKeyFingerprint } from "../ssh-enrollment";
+import { readSshIdentity, sshKeyFingerprint, type SshHostScanner } from "../ssh-enrollment";
 
 const A = { account: "account-a", session: "session-1" };
 const B = { account: "account-b", session: "session-1" };
@@ -40,7 +40,7 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
   }
 }
 
-async function setup(options: { gate?: DropGate; script?: CarrierScript; timeoutMs?: number } = {}) {
+async function setup(options: { gate?: DropGate; script?: CarrierScript; timeoutMs?: number; scanSshHost?: SshHostScanner } = {}) {
   const h = await startHarness(tempDir(), { device: {} });
   harnesses.push(h);
   const carrier = socketCarrier(() => h.socketPath, options.gate, options.script);
@@ -49,14 +49,15 @@ async function setup(options: { gate?: DropGate; script?: CarrierScript; timeout
   });
   const other: TestController = await testController(carrier, { dir: c.dir, account: B.account, sealing: c.sealing, now: () => h.clock.now });
   const emitted: Array<{ owner: { contents: number; document: number; account: string }; event: RemoteHostsEvent }> = [];
-  const account = { key: A as RemoteHostsIdentity | null };
+  const account = { key: A as RemoteHostsIdentity | null, entitled: true };
   const service = new RemoteHostsService({
     controller: id => (id === A.account ? c.controller : id === B.account ? other.controller : null),
-    authorizer: { entitled: () => true },
+    authorizer: { entitled: () => account.entitled },
     identity: () => account.key,
     emit: (owner, event) => emitted.push({ owner, event }),
     now: () => h.clock.now,
     readSshIdentity,
+    ...(options.scanSshHost ? { scanSshHost: options.scanSshHost } : {}),
   });
   const steps = (pairingId: string): RemotePairingProgress[] => emitted.flatMap(({ event }) =>
     event.kind === "pairing" && event.pairingId === pairingId ? [event.progress] : []);
@@ -531,8 +532,11 @@ describe("Connect's checks before each step of a pairing or a recovery (review 2
       const recovering = s.service.recoverPairing(next, alias, controllerId);
       await until(() => reached, "the key load");
       const at = { opened: s.carrier.opened, signatures: s.c.keys.signatures };
-      change(s, kind);
+      const token = change(s, kind);
       release();
+      // The service holds the result until the revalidation ends.
+      await until(() => settled.length === 1, `the recovery's end (${kind})`);
+      if (token !== null) s.service.resume(token);
       await recovering;
       expect(settled[0], kind).toEqual({ ok: false, reason: "revalidating", pending: alias });
       expect({ opened: s.carrier.opened, signatures: s.c.keys.signatures }, kind).toEqual(at);
@@ -550,14 +554,100 @@ describe("Connect's checks before each step of a pairing or a recovery (review 2
       const recovering = s.service.recoverPairing(next, alias, controllerId);
       await until(() => state.held > 0, "the held challenge");
       const signatures = s.c.keys.signatures;
-      change(s, kind);
+      const token = change(s, kind);
       state.armed = false;
       s.carrier.release();
+      await until(() => settled.length === 1, `the recovery's end (${kind})`);
+      if (token !== null) s.service.resume(token);
       await recovering;
       expect(settled[0], kind).toMatchObject({ ok: false, pending: alias });
       expect(s.c.keys.signatures, kind).toBe(signatures);
       expect(s.c.store.list(), kind).toEqual([]);
       expect(s.c.controller.pendingPairings().map(entry => entry.alias), kind).toEqual([alias]);
     }
+  });
+  it("the offer's deadline passing during a change: no cancel is signed, nothing is kept, and a yes delivers the outcome", async () => {
+    for (const kind of CHANGES) {
+      const { state, script } = holdFrom(frame => frame.type === "pair-offer");
+      const s = await setup({ script });
+      const settled = outcomes(s);
+      expect(s.service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+      state.armed = true;
+      const started = s.service.startPairing(OWNER, REQUEST);
+      await until(() => state.held > 0, "the held offer");
+      const signatures = s.c.keys.signatures;
+      const token = change(s, kind);
+      // The deadline passes while the offer is held: the controller finds it expired as soon as it reads it.
+      s.h.clock.now += 60 * 60_000;
+      state.armed = false;
+      s.carrier.release();
+      await until(() => settled.length === 1, `the pairing's end (${kind})`);
+      expect(s.c.keys.signatures, kind).toBe(signatures);
+      expect(s.h.pairings!.pending().filter(entry => entry.state === "confirmed"), kind).toEqual([]);
+      await until(() => s.files().pins.length === 0 && s.files().keys.length === 0, "the pairing's files to go");
+      expect(s.c.controller.pendingPairings(), kind).toEqual([]);
+      if (token !== null) {
+        expect(settled[0]).toEqual({ ok: false, reason: "revalidating" });
+        // Held, not lost: a matching yes hands the outcome to the window that started the pairing.
+        expect(s.step(started.pairingId!)).not.toBe("failed");
+        s.service.resume(token);
+        expect(s.steps(started.pairingId!).at(-1)).toEqual({ step: "failed", reason: "revalidating" });
+        expect(s.service.pairingState(OWNER)).toMatchObject({ ok: true, result: { active: [] } });
+      }
+    }
+  });
+
+  it("a scan result that lands during a revalidation is held until it ends: a yes hands it back, a downgrade or an account change drops it", async () => {
+    for (const ending of ["yes", "downgrade", "account"] as const) {
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => (release = resolve));
+      let reached = false;
+      const s = await setup({
+        scanSshHost: async () => {
+          reached = true;
+          await gate;
+          return { ok: true, keys: [] };
+        },
+      });
+      expect(s.service.setEnabled(OWNER, true)).toEqual({ enabled: true });
+      let result: unknown = null;
+      const scanning = s.service.scanSshHost(OWNER, { host: "studio.local", port: 22 }).then(outcome => (result = outcome));
+      await until(() => reached, "the scan");
+      const token = s.service.suspend()!;
+      release();
+      await settle(30);
+      expect(result, ending).toBeNull();
+      if (ending === "downgrade") s.account.entitled = false;
+      if (ending === "account") s.account.key = B;
+      s.service.resume(token);
+      await scanning;
+      expect(result, ending).toEqual(ending === "yes" ? { ok: true, result: { keys: [] } } : { ok: false, reason: "feature-off" });
+    }
+  });
+
+  it("a recovery result that lands during a revalidation is held: a downgrade drops it, and the host it completed stays paired", async () => {
+    const { s, next, alias, controllerId } = await pendingApproved();
+    const recover = s.c.controller.recoverPairing.bind(s.c.controller);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    let completed = false;
+    s.c.controller.recoverPairing = async (...args) => {
+      const outcome = await recover(...args);
+      completed = true;
+      await gate;
+      return outcome;
+    };
+    let result: unknown = null;
+    const recovering = s.service.recoverPairing(next, alias, controllerId).then(outcome => (result = outcome));
+    await until(() => completed, "the recovery");
+    const token = s.service.suspend()!;
+    release();
+    await settle(30);
+    expect(result).toBeNull();
+    s.account.entitled = false;
+    s.service.resume(token);
+    await recovering;
+    expect(result).toEqual({ ok: false, reason: "feature-off" });
+    expect(s.c.store.list()).toHaveLength(1);
   });
 });

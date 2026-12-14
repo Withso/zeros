@@ -166,6 +166,10 @@ interface PairingRun {
   progress: RemotePairingProgress;
   /** Set while the owner is asked to compare the code: the window's answer resolves it. */
   answer: ((go: boolean) => void) | null;
+  /** The latest step has not reached the window yet: a revalidation held it, and a matching yes delivers it. */
+  unsent: boolean;
+  /** The run settled; it is kept only until its outcome reaches the window. */
+  ended: boolean;
 }
 
 const codeOf = (view: PairCodeView): RemotePairingCode => ({
@@ -332,7 +336,10 @@ export class RemoteHostsService {
     this.suspension = null;
     try {
       if (this.owner && !this.deps.authorizer.entitled(this.owner)) this.invalidate(true);
-      else this.publish();
+      else {
+        this.publish();
+        this.deliverHeldPairings();
+      }
     } finally {
       // Released even when the host list can't be published: each waiter checks the generation and owner itself.
       suspension.release();
@@ -426,14 +433,15 @@ export class RemoteHostsService {
    * account change main has not announced yet drops the event and ends the
    * admission itself.
    */
-  private emitFrom(generation: number, event: RemoteHostsEvent): void {
-    if (this.generation !== generation || !this.owner || this.suspension) return;
+  private emitFrom(generation: number, event: RemoteHostsEvent): boolean {
+    if (this.generation !== generation || !this.owner || this.suspension) return false;
     if (!this.ownerCurrent()) {
       // Not from inside the host's callback: the shutdown it causes closes that same session.
       queueMicrotask(() => this.accountChanged());
-      return;
+      return false;
     }
     this.deps.emit(this.owner, event);
+    return true;
   }
 
   /**
@@ -444,6 +452,11 @@ export class RemoteHostsService {
   private undeliverable(): never {
     if (this.owner && !this.ownerCurrent()) queueMicrotask(() => this.accountChanged());
     throw new Error("revalidating");
+  }
+
+  /** Settles once no revalidation holds work begun under `generation`: it resumed, or the admission ended. */
+  private async held(generation: number): Promise<void> {
+    while (this.suspension && this.generation === generation) await this.suspension.settled;
   }
 
   private publish(): void {
@@ -607,7 +620,7 @@ export class RemoteHostsService {
     const generation = this.generation;
     const result = await work(session);
     // A revalidation that started meanwhile decides first: nothing is handed back before a matching yes.
-    while (this.suspension && this.generation === generation) await this.suspension.settled;
+    await this.held(generation);
     if (this.generation !== generation || !this.owns(caller)) return refuse("feature-off");
     const changed = this.sessions.get(hostId) !== session || session.closed;
     // The grant can lapse while the call is out, with nothing else changing: checked again at delivery.
@@ -647,7 +660,7 @@ export class RemoteHostsService {
   /** The pairing `pairingId` if the caller is the owner's document that started it under the current generation. */
   private pairingOf(caller: RemoteHostsCaller, pairingId: string): PairingRun | null {
     const run = this.pairings.get(pairingId);
-    if (!run || run.generation !== this.generation || run.contents !== caller.contents || run.document !== caller.document) return null;
+    if (!run || run.ended || run.generation !== this.generation || run.contents !== caller.contents || run.document !== caller.document) return null;
     return run;
   }
 
@@ -664,7 +677,23 @@ export class RemoteHostsService {
   private progress(pairingId: string, run: PairingRun, progress: RemotePairingProgress): void {
     if (this.pairings.get(pairingId) !== run || run.generation !== this.generation) return;
     run.progress = progress;
-    this.emitFrom(run.generation, { kind: "pairing", pairingId, progress });
+    run.unsent = !this.emitFrom(run.generation, { kind: "pairing", pairingId, progress });
+  }
+
+  /**
+   * After a revalidation said yes: each pairing's latest step that it held
+   * reaches the document that started it, under the same generation and
+   * owner, and a settled run is retired only once its outcome was delivered.
+   */
+  private deliverHeldPairings(): void {
+    for (const [pairingId, run] of [...this.pairings]) {
+      if (!run.unsent || run.generation !== this.generation) continue;
+      const owner = this.owner;
+      if (!owner || owner.contents !== run.contents || owner.document !== run.document) continue;
+      if (!this.emitFrom(run.generation, { kind: "pairing", pairingId, progress: run.progress })) return;
+      run.unsent = false;
+      if (run.ended) this.pairings.delete(pairingId);
+    }
   }
 
   /**
@@ -695,6 +724,8 @@ export class RemoteHostsService {
     } catch {
       scanned = { ok: false, reason: "scan-failed" };
     }
+    // A revalidation that started meanwhile decides first: nothing is handed back before a matching yes.
+    await this.held(generation);
     if (this.generation !== generation || !this.owns(caller)) return refuse("feature-off");
     return scanned.ok ? { ok: true, result: { keys: scanned.keys } } : refuse(scanned.reason);
   }
@@ -714,7 +745,7 @@ export class RemoteHostsService {
     const pairingId = randomUUID();
     const run: PairingRun = {
       contents: caller.contents, document: caller.document, generation: this.generation,
-      stop: new AbortController(), progress: { step: "connecting" }, answer: null,
+      stop: new AbortController(), progress: { step: "connecting" }, answer: null, unsent: false, ended: false,
     };
     this.pairings.set(pairingId, run);
     void controller.pair({
@@ -749,7 +780,10 @@ export class RemoteHostsService {
         ...(outcome.pending === undefined ? {} : { pending: outcome.pending }),
       });
     }
-    this.pairings.delete(pairingId);
+    run.answer = null;
+    // An outcome a revalidation held stays until a matching yes delivers it; the window can also read it meanwhile.
+    if (run.unsent) run.ended = true;
+    else this.pairings.delete(pairingId);
   }
 
   /**
@@ -783,7 +817,7 @@ export class RemoteHostsService {
     return { ok: true };
   }
 
-  /** This document's pairings in progress, with their last step, and the pairings whose verdict was lost. */
+  /** This document's pairings in progress with their last step (and any settled one whose outcome has not reached it yet), and the pairings whose verdict was lost. */
   pairingState(caller: RemoteHostsCaller): RemoteCallResult {
     const refused = this.refusal(caller);
     if (refused) return refused;
@@ -802,6 +836,8 @@ export class RemoteHostsService {
     if (!controller) return refuse("not-available");
     const generation = this.generation;
     const outcome = await controller.recoverPairing(alias, controllerId, { mayAct: this.mayActFor(caller, generation) });
+    // Held like any other result until a revalidation that started meanwhile says yes; a host already completed stays paired either way.
+    await this.held(generation);
     if (this.generation !== generation || !this.owns(caller)) return refuse("feature-off");
     if (!outcome.ok) {
       return { ok: false, reason: outcome.reason, ...(outcome.pending === undefined ? {} : { result: { pending: outcome.pending } }) };
