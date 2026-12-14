@@ -3,6 +3,7 @@ import {
   cloudWorkspacePageUrl,
   numberedCloudWorkspacePageUrl,
   organizationDashboardUrl,
+  previewRouterPath,
 } from "../organization-links";
 
 describe("organization dashboard links", () => {
@@ -73,5 +74,25 @@ describe("numbered cloud workspace pages", () => {
     );
     for (const session of ["", "a/b", "a b", "a".repeat(201)])
       expect(() => numberedCloudWorkspacePageUrl(undefined, address, session)).toThrow();
+  });
+});
+
+describe("Zeros Dev preview links", () => {
+  const router = previewRouterPath("https://dev-api.zeros.build/p/zd-f1tl45ui/8d1f98a36f53");
+
+  it("keeps the preview's router path so the web app selects that preview", () => {
+    expect(router).toBe("/p/zd-f1tl45ui/8d1f98a36f53");
+    expect(organizationDashboardUrl("https://dev-app.zeros.build", { action: "create-organization" }, router))
+      .toBe("https://dev-app.zeros.build/p/zd-f1tl45ui/8d1f98a36f53/?action=create-organization");
+    expect(numberedCloudWorkspacePageUrl("https://dev-app.zeros.build", { owner: "acme-labs", number: 3 }, null, router))
+      .toBe("https://dev-app.zeros.build/p/zd-f1tl45ui/8d1f98a36f53/acme-labs/w/3");
+    expect(cloudWorkspacePageUrl("https://dev-app.zeros.build", "6e3a9d2b-4c8f-4a01-b7e5-0d2f3c8a9b46", router))
+      .toBe("https://dev-app.zeros.build/p/zd-f1tl45ui/8d1f98a36f53/workspace/6e3a9d2b-4c8f-4a01-b7e5-0d2f3c8a9b46");
+  });
+
+  it("adds no path for a control plane outside a preview", () => {
+    for (const url of ["https://api.zeros.build", "https://api.zeros.build/p/zd-0/8d1f98a36f53",
+      "https://dev-api.zeros.build/p/zd-1/short", "https://dev-api.zeros.build/x/p/zd-1/8d1f98a36f53", undefined, "not a url"])
+      expect(previewRouterPath(url)).toBe("");
   });
 });
