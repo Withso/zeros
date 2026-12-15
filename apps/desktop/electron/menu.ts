@@ -254,6 +254,29 @@ export function installAppMenu(): void {
         label: "Window",
         submenu: [{ role: "minimize" }, { role: "zoom" }],
       },
+
+      // The renderer owns these dialogs and their chords. No accelerators:
+      // macOS registers one even with registerAccelerator false, and ⌥⌘/ and
+      // ⌥⌘F must keep reaching the composer and terminal. About Zeros (app
+      // menu) carries the version.
+      {
+        label: "Help",
+        role: "help",
+        submenu: [
+          {
+            label: "Keyboard Shortcuts",
+            click: () => emitEvent("menu-help", { item: "shortcuts" }),
+          },
+          {
+            label: "Send Feedback…",
+            click: () => emitEvent("menu-help", { item: "feedback" }),
+          },
+          {
+            label: "What's New",
+            click: () => emitEvent("menu-help", { item: "whats-new" }),
+          },
+        ],
+      },
     ];
 
     const menu = Menu.buildFromTemplate(template);

@@ -142,6 +142,8 @@ export function sidebarRowStatus(args: {
   cloudStatus: string | null;
   awaiting: "plan" | "input" | "approval" | null;
   working: boolean;
+  /** A chat's context compaction is running: Working says Compacting. */
+  compacting?: boolean;
   unread: boolean;
 }): SidebarRowStatus | null {
   if (args.archiving) return { label: "Archiving", tone: "muted" };
@@ -156,7 +158,7 @@ export function sidebarRowStatus(args: {
   if (args.awaiting === "plan") return { label: "Plan ready", tone: "attention" };
   if (args.runFailed) return { label: "Run failed", tone: "failed" };
   // Callers pass `working` already following the cloud lifecycle (cloudWorkspaceAsleep, cloudSendInFlight).
-  if (args.working) return { label: "Working", tone: "working" };
+  if (args.working) return { label: args.compacting ? "Compacting" : "Working", tone: "working" };
   const cloud = args.cloudStatus ? cloudMarkState(args.cloudStatus) : null;
   if (cloud === "starting") return { label: "Waking", tone: "muted" };
   if (args.unread) return { label: "Done", tone: "done" };

@@ -15,14 +15,14 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 //
 //   ┌──────────────────────────────┐
 //   │ ● ● ● [▯]        [cpu][←][→] │  title bar segment (portalled, 38px)
-//   │ ▭ Local ⌄                     │  organization switcher
+//   │ ▭ Local ⌄                 [⌕] │  organization switcher, Search (⌘K)
 //   │ Home · Customize · Create     │  destinations (Create is an action)
 //   │ ───────────────────────────── │
 //   │ Workspaces                [⋯] │  Group / Filter / Sort by
 //   │ [W] Zeros          [⚙][⋯] [+] │  Repository grouping
 //   │     ⎇ atlanta          +12 ✎  │  workspace rows
 //   │ ───────────────────────────── │
-//   │ (A) you@example.com       [⚙] │  profile + Settings
+//   │ (A) you@example.com    [?][⚙] │  profile, Help, Settings
 //   └──────────────────────────────┘
 //
 // It also owns the navigation keepers the former top bar owned: project sync,
@@ -43,6 +43,7 @@ import {
   Folder,
   House,
   Plus,
+  Search,
   Settings,
 } from "lucide-react";
 
@@ -61,6 +62,9 @@ import {
 import { filterRowsForOrganization, localWorkShowsEverywhere, personalCloudApplicabilityState } from "../features/team/organization-capabilities";
 import { isDeviceOrganizationEntry } from "../features/team/personal-organization";
 import { OrganizationSwitcher } from "../features/team/organization-switcher";
+import { Tooltip } from "../shared/ui/primitives/tooltip";
+import { requestAppPalette } from "./palette-requests";
+import { SidebarHelpMenu } from "./sidebar-help-menu";
 import { getActiveOrganizationIdSnapshot, getTeamStoreState, useActiveOrganizationContext } from "../features/team/team-store";
 import { useMyUserId, useSharingOrganization } from "../platform/team-sharing-state";
 import { useSharingOwners, useSharingSections } from "../state/cloud-workspace-creators";
@@ -1222,12 +1226,30 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         aria-label="Workspace navigation"
       >
         <div className="flex shrink-0 flex-col gap-1 px-2">
-          <OrganizationSwitcher
-            onOrganizationChanged={restoreOrganizationDestination}
-            onOpenSettings={() =>
-              dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" })
-            }
-          />
+          {/* Search ends the organization row: the visible way into ⌘K. */}
+          <div className="flex h-8 min-w-0 items-center gap-1">
+            <div className="flex min-w-0 flex-1">
+              <OrganizationSwitcher
+                onOrganizationChanged={restoreOrganizationDestination}
+                onOpenSettings={() =>
+                  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" })
+                }
+              />
+            </div>
+            <Tooltip label="Search" shortcut="⌘K">
+              <IconButton
+                type="button"
+                size="standard"
+                label="Search"
+                aria-keyshortcuts="Meta+K"
+                className="text-fg3 hover:text-fg1 shrink-0"
+                data-sidebar-search=""
+                onClick={() => requestAppPalette("commands")}
+              >
+                <Search strokeWidth={1.5} />
+              </IconButton>
+            </Tooltip>
+          </div>
           {/* Destinations sit 2px apart, like the workspace list's rows. */}
           <div className="flex flex-col gap-0.5">
             {/* Home is the Dashboard: every live workspace across repositories. */}
@@ -1393,6 +1415,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
               <span className="text-fg3 truncate text-3xxs leading-4">{email}</span>
             )}
           </span>
+          <SidebarHelpMenu className="text-fg2 hover:text-fg1 data-[state=open]:text-fg1 shrink-0" />
           <IconButton
             type="button"
             size="standard"

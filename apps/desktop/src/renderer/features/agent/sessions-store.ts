@@ -9,6 +9,7 @@ import {
   agentActivity,
   agentExecutionActivity,
   chatAgentActivity,
+  chatCompacting,
   chatWorkingActivity,
   cloudSendInFlight,
   combinedAgentActivity,
@@ -1988,6 +1989,11 @@ export function useChatWorkingActivity(chatId: string | null | undefined): Agent
  *  on the user counts as resting. */
 export function useAnyChatWorkingActivity(chatIds: readonly string[]): AgentActivity {
   return useSessionsStore((state) => combinedAgentActivity(chatIds.map((id) => workingActivity(state.sessions[id], state.pendingLocalTurns[id]))));
+}
+
+/** Whether any of these chats is compacting its context (chatCompacting). */
+export function useAnyChatCompacting(chatIds: readonly string[]): boolean {
+  return useSessionsStore((state) => chatIds.some((id) => chatCompacting(state.sessions[id])));
 }
 
 /** Whether any of these chats has a cloud send this Mac still holds (cloudSendInFlight). */

@@ -55,9 +55,10 @@ describe("live Run stream placement", () => {
     const row = source(
       "apps/desktop/src/renderer/shell/sidebar-workspace-row.tsx",
     );
-    // Only the name may truncate; the trailing cluster is shrink-0.
+    // Only the name may truncate (Rename hides it behind its field); the
+    // trailing cluster is shrink-0.
     expect(row).toMatch(
-      /<span className="text-fg1 min-w-0 truncate">\{label\}<\/span>/,
+      /<span className=\{cn\("text-fg1 min-w-0 truncate", editingName && "hidden"\)\}>\{label\}<\/span>/,
     );
     expect(row).toMatch(
       /const SIDEBAR_WORKSPACE_TRAILING_CLS =\s*\n?\s*"[^"]*\bshrink-0\b/,

@@ -207,6 +207,13 @@ describe("sidebar row status", () => {
     expect(sidebarRowStatus({ ...base, runFailed: true, awaiting: "approval" })).toEqual({ label: "Needs approval", tone: "attention" });
     expect(sidebarRowStatus({ ...base, runFailed: true, working: true })).toEqual({ label: "Run failed", tone: "failed" });
   });
+  it("says Compacting while a chat compacts, below anything that needs the person", () => {
+    expect(sidebarRowStatus({ ...base, working: true, compacting: true })).toEqual({ label: "Compacting", tone: "working" });
+    expect(sidebarRowStatus({ ...base, working: true, compacting: true, awaiting: "approval" })).toEqual({ label: "Needs approval", tone: "attention" });
+    expect(sidebarRowStatus({ ...base, working: true, compacting: false })).toEqual({ label: "Working", tone: "working" });
+    // An asleep cloud machine runs nothing: the caller passes working false.
+    expect(sidebarRowStatus({ ...base, working: false, compacting: true, cloudStatus: "stopped" })).toEqual({ label: "Asleep", tone: "muted" });
+  });
   // The cloud catalog reports a machine error as a failed setup; the row says
   // what actually broke. A cloud setup_failed is a real setup failure.
   it("names a cloud machine error, not a setup failure", () => {

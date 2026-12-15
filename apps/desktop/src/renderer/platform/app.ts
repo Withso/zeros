@@ -208,6 +208,19 @@ export async function onMenuOpenProject(
   return nativeListen<unknown>("menu-open-project", () => handler());
 }
 
+export type MenuHelpItem = "shortcuts" | "feedback" | "whats-new";
+
+/** Help menu items open the renderer's own shortcuts list, feedback dialog and changelog. */
+export async function onMenuHelp(
+  handler: (item: MenuHelpItem) => void,
+): Promise<() => void> {
+  if (!isNativeRuntime()) return () => {};
+  return nativeListen<{ item?: unknown }>("menu-help", (payload) => {
+    const item = payload?.item;
+    if (item === "shortcuts" || item === "feedback" || item === "whats-new") handler(item);
+  });
+}
+
 /** The picker does not re-root the engine; the renderer registers the chosen folder over the bridge. */
 export async function pickProjectFolder(): Promise<string | null> {
   if (!isNativeRuntime()) {
