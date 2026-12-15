@@ -188,7 +188,7 @@ final class ScreenTourTests: XCTestCase {
         let app = launch()
         XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
         let search = app.searchFields.firstMatch
-        if !search.exists { app.swipeDown() }
+        if !search.exists, app.buttons["Search"].exists { app.buttons["Search"].tap() }
         if search.waitForExistence(timeout: 3) {
             type("parity", into: search)
             shoot(app, "home-07-search")

@@ -82,6 +82,8 @@ struct WorkspaceHome: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { organizationMenu }
             ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
+            // As on the board: search is a circle beside the View menu, not a bar above the composer.
+            DefaultToolbarItem(kind: .search, placement: .topBarTrailing)
         }
         .safeAreaInset(edge: .bottom) {
             // The server refuses a cloud workspace where cloud is off, so there is nothing to start here.
