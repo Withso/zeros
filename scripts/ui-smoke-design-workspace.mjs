@@ -1479,9 +1479,10 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     (await inspectorHeader.getAttribute("data-design-selection-type")) === "Text" &&
       // The row names the layer itself, not just its type.
       ((await inspectorHeader.textContent()) ?? "").includes("Make the next move unmistakable.") &&
-      (await inspectorHeader.evaluate(
-        (header) => header.parentElement?.children.length,
-      )) === 1 &&
+      // Only the frame's findings row may share the name row's block.
+      (await inspectorHeader.evaluate((header) =>
+        [...(header.parentElement?.children ?? [])].every((row) => row === header || row.matches("[data-design-frame-lint]")),
+      )) &&
       (await inspector
         .getByRole("button", { name: "Duplicate frame" })
         .count()) === 0 &&
