@@ -43,14 +43,19 @@ This shows that the host, the attach helper and every Git child they start make 
    In one tab, start a watch on network calls by command name, so short-lived Git children are covered from their first call:
 
    ```sh
-   sudo fs_usage -w -f network node git git-remote-https ssh > "$P/fs_usage.txt"
+   sudo fs_usage -w -f network node git git-remote-http git-remote-https ssh > "$P/fs_usage.txt"
    ```
 
-2. In a second tab, run the host process proof suite while the watch runs:
+   Git's HTTPS helper runs as `git-remote-http` (`git-remote-https` is a link to it), so both names are watched.
+
+2. In a second tab, while the watch runs, first run a suite that starts no host (the baseline: the test runner's own calls), then the host process proof suite. Run Vitest from `node_modules/.bin`, not through `npx` or `pnpm`, which make network calls of their own. Note the time before and after each, in local time, which is what `fs_usage` prints:
 
    ```sh
-   pnpm vitest run apps/desktop/src/engine/host/__tests__/host-network.test.ts apps/desktop/src/engine/host/__tests__/host-serve.test.ts apps/desktop/src/engine/host/__tests__/host-attach.test.ts
+   date +%T; ./node_modules/.bin/vitest run apps/desktop/src/engine/host/__tests__/host-pairing.test.ts; date +%T
+   date +%T; ./node_modules/.bin/vitest run apps/desktop/src/engine/host/__tests__/host-network.test.ts apps/desktop/src/engine/host/__tests__/host-serve.test.ts apps/desktop/src/engine/host/__tests__/host-attach.test.ts; date +%T
    ```
+
+   The runner itself makes one name lookup (to mDNSResponder) in each window. The host suite's window must show nothing beyond the baseline.
 
 3. Run the five positive controls in the same second tab. Each must show up in `fs_usage.txt`; if any does not, the watch can't see that kind of call and the evidence is **inconclusive**:
 
@@ -62,7 +67,7 @@ This shows that the host, the attach helper and every Git child they start make 
    git ls-remote https://example.com/none.git 2>/dev/null; true                                                                     # a Git child's connect
    ```
 
-4. Stop the watch (Ctrl-C), then save the listening sockets again and compare:
+4. Stop the watch with Ctrl-C in its own tab. Don't signal every `fs_usage` on the Mac, only this recording. Then save the listening sockets again and compare:
 
    ```sh
    sudo lsof -nP -iTCP -sTCP:LISTEN -iUDP > "$P/listeners-after.txt"
@@ -120,6 +125,8 @@ This saves and prints `{"type":"authorized-key","line":"restrict,command=…"}`.
    ```
 
 The forced command runs only this checkout's attach helper for this profile. It ignores whatever the controller asks to run. `enroll` refuses a path holding a double quote or a control character.
+
+The line names the exact `node` binary that ran `enroll`. With Homebrew that is a versioned path such as `/opt/homebrew/Cellar/node@24/<version>/bin/node`, which a `brew upgrade` removes. After upgrading Node, remove the old line and enroll the key again.
 
 ## 6. Controller Mac: driver profile, scan, pair
 
@@ -205,6 +212,14 @@ Run each check as its own case:
 | Controller forgets host | `zr forget <host-id> --profile "$P/controller"` | Its pin, key and record are gone from the driver profile |
 
 After a driver restart, a send from before reads `may-have-run`. It can only be dismissed.
+
+### If a Mac restarts
+
+A restart ends the host, the `ssh-agent` key and the shell's variables. Start the host again on the same profile and `ssh-add` the key again. The approved repository and the driver profile stay valid, because on macOS both also record their volume's UUID and their folder's birth time.
+
+A repository approved by an older host build has no volume UUID until the host uses it once. After a restart before that, `host repositories list` shows it as `needs reapproval`, and controllers can't use it. Retire it (`host repositories retire <repository-id>`), approve the folder again under a new id, and grant it to controllers again. A moved or replaced checkout shows as `unavailable`.
+
+A driver profile made by an older driver is refused after a restart. Delete its Keychain item yourself with the command the refusal prints, then remove the folder and run `init` again.
 
 A lost acknowledgement and a changed SSH host key are proven deterministically, not with Wi-Fi timing or a Mac's real host keys. On the controller Mac, run:
 

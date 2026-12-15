@@ -56,6 +56,7 @@ import { updateDesignAgentPageFollow, type DesignAgentPageFollowMemory } from ".
 import { DesignCanvas, EMPTY_NODE_IDS } from "./design-canvas";
 import { DesignSavedEditingContext, DesignSavedEditingSession } from "./design-saved-editing";
 import { DesignDirectoryPill } from "./design-directory-pill";
+import { DesignPagePicker } from "./design-page-picker";
 import { designLintFindingsByFrame } from "./design-lint-summary";
 import { DesignFloatingPanel } from "./design-floating-panel";
 import { DesignFrameChangesPanel } from "./design-frame-changes-panel";
@@ -370,8 +371,8 @@ export function DesignWorkspaceColumn({
 
   // A frame revalidating its source keeps its last confirmed generation in the
   // inspector instead of dropping to an empty panel; edits stay engine-checked.
-  // The page picker maps files to frame IDs; another frame's preparation or
-  // geometry must not re-render the whole inspector.
+  // The top bar's page picker maps files to frame IDs; another frame's
+  // preparation or geometry must not re-render it.
   const pageFrameIdentities = useDesignFrameIdentities(designFrameViews(snapshot.data));
   const selectedFrame = useMemo(
     () => {
@@ -599,6 +600,16 @@ export function DesignWorkspaceColumn({
           onToggleDesignSystem={toggleDesignSystem}
           zoomActionsRef={zoomActionsRef}
           onActionsSlot={setHeaderActions}
+          page={workspaceId && pageSnapshot?.pages?.length ? (
+            <DesignPagePicker
+              workspaceId={workspaceId}
+              directoryId={confirmedDirectoryId}
+              pages={pageSnapshot.pages}
+              activePageId={activePageId}
+              frames={pageFrameIdentities}
+              active={surfaceActive && !designSystemOpen}
+            />
+          ) : null}
         />
       ) : null}
       <div
@@ -663,7 +674,6 @@ export function DesignWorkspaceColumn({
               workspaceId={workspaceId}
               pages={pageSnapshot?.pages}
               activePageId={activePageId}
-              pageFrames={pageFrameIdentities}
               folder={folder}
               frame={inspectorSelection.frame}
               frameSelected={inspectorSelection.frameSelected}

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ComposedMcpServerWire } from "../../../platform/bridge/workspace-bridge";
 import { mcpComposedCache, mcpGatewayStatusCache } from "../../../state/read-caches";
+import { drawerMenu, drawerSection } from "./mcp-drawer-helpers";
 
 type Identity = { kind: "local" } | {
   kind: "cloud"; organizationId: string; workspaceId: string; generation: number; authorityEpoch: number; engineInstanceId: string;
@@ -121,15 +122,15 @@ describe("the Customize redesign", () => {
   it("keeps the open drawer and inherited rows with their owner across A → B → A", async () => {
     await render();
     await act(async () => rowButton("shared")!.click());
-    expect(dialog()!.textContent).toContain("https://a.example/mcp");
+    expect(dialog()!.textContent).toContain("a.example/mcp");
 
     // B lists a server with the same name and source; it does not open.
     await switchOwner(CLOUD_B);
     expect(dialog()).toBeNull();
     expect(rowButton("shared")!.getAttribute("aria-expanded")).toBe("false");
     await act(async () => rowButton("shared")!.click());
-    expect(dialog()!.textContent).toContain("https://b.example/mcp");
-    expect(dialog()!.textContent).not.toContain("https://a.example/mcp");
+    expect(dialog()!.textContent).toContain("b.example/mcp");
+    expect(dialog()!.textContent).not.toContain("a.example/mcp");
 
     // Back in A, A's confirmed rows return at once and B's drawer stays with B.
     const calls = fixture.resolveComposed.mock.calls.length;
@@ -140,7 +141,7 @@ describe("the Customize redesign", () => {
     await flush();
     expect(fixture.resolveComposed.mock.calls.length).toBe(calls);
     await act(async () => rowButton("shared")!.click());
-    expect(dialog()!.textContent).toContain("https://a.example/mcp");
+    expect(dialog()!.textContent).toContain("a.example/mcp");
   });
 
   it("shows each server's cached logo on first render, a letter tile otherwise, in every owner", async () => {
@@ -191,8 +192,7 @@ describe("the Customize redesign", () => {
       op === "mcp.deleteServer" ? { path: "/settings.toml", doc: { mcp: { servers: [] } }, removedId: "docs-id" } : {});
     await render();
     await act(async () => rowButton("docs")!.click());
-    const removeButton = [...dialog()!.querySelectorAll("button")].find((node) => node.textContent === "Remove")!;
-    await act(async () => removeButton.click());
+    await drawerMenu(dialog()!, "Remove");
     await flush();
     expect(fixture.workspaceOp).toHaveBeenCalledWith(fixture.bridge, "mcp.deleteServer", expect.objectContaining({ layer: "user" }));
     expect(fixture.toast).toHaveBeenCalledWith("Removed docs", expect.objectContaining({ duration: 6000, action: expect.objectContaining({ label: "Undo" }) }));
@@ -208,8 +208,8 @@ describe("the Customize redesign", () => {
       op === "mcp.deleteServer" ? { path: "/settings.toml", doc: { mcp: { servers: [] } } } : {});
     await render();
     await act(async () => rowButton("docs")!.click());
-    expect([...dialog()!.querySelectorAll("h3")].map((node) => node.textContent)).not.toContain("Storage");
-    await act(async () => [...dialog()!.querySelectorAll("button")].find((node) => node.textContent === "Remove")!.click());
+    expect(drawerSection(dialog()!, "Use")!.querySelector("input[type=checkbox]")).toBeNull();
+    await drawerMenu(dialog()!, "Remove");
     await flush();
     expect(fixture.toast).not.toHaveBeenCalled();
     expect(fixture.toast.success).toHaveBeenCalledWith("MCP server removed");
@@ -219,7 +219,7 @@ describe("the Customize redesign", () => {
     fixture.inLocalStore = true;
     await render();
     await act(async () => rowButton("docs")!.click());
-    const storage = [...dialog()!.querySelectorAll("section")].find((node) => node.querySelector("h3")?.textContent === "Storage")!;
+    const storage = drawerSection(dialog()!, "Use")!;
     expect(storage.querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(true);
     expect(storage.querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(true);
     expect(storage.textContent).toContain("Sign in to Zeros to store it there.");
@@ -236,7 +236,9 @@ describe("the Customize redesign", () => {
     await render();
     await act(async () => rowButton("docs")!.click());
     expect(dialog()).not.toBeNull();
-    expect(document.activeElement?.tagName).toBe("H2");
+    // Focus lands on the drawer's first control, as the Keyboard frame shows.
+    expect(dialog()!.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.tagName).toBe("BUTTON");
 
     fixture.doc = { mcp: { servers: [{ name: "other", transport: "http", url: "https://other.example/mcp" }] } };
     await render();
@@ -322,7 +324,7 @@ describe("the Customize redesign", () => {
     expect(probe[0]).toBe(fixture.bridge);
     expect(Object.keys(probe[2] as object).sort()).toEqual(["requestId", "secrets", "server"]);
     expect(dialog()!.textContent).toContain("2 tools");
-    expect([...dialog()!.querySelectorAll("li")].map((item) => item.textContent?.slice(0, 9))).toEqual(["read_file", "write_fil"]);
+    expect([...dialog()!.querySelectorAll("li")].map((item) => item.textContent?.slice(0, 9))).toEqual(["Read file", "Write fil"]);
   });
 
   it("drops a check reply that arrives after the engine connection changed", async () => {

@@ -25,6 +25,18 @@ final class LaunchTests: XCTestCase {
     }
 
     /// Home shows lists, not rows: rows live in All agents, as in the Mac sidebar's groups.
+    /// Drags a sheet down from just above `element`, outside any text: a drag that starts on a text view moves its
+    /// text or the keyboard instead of the sheet.
+    @MainActor private func dismissSheet(_ app: XCUIApplication, above element: XCUIElement) {
+        for _ in 0..<3 where element.exists {
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: app.frame.midX, dy: max(element.frame.minY - 28, 60)))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: app.frame.height * 0.6)),
+                        withVelocity: .fast, thenHoldForDuration: 0)
+            _ = element.waitForNonExistence(timeout: 2)
+        }
+    }
+
     @MainActor private func openAllAgents(_ app: XCUIApplication) {
         let all = app.buttons["list-all"]
         XCTAssertTrue(all.waitForExistence(timeout: 10))

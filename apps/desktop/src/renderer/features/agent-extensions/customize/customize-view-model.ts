@@ -94,6 +94,10 @@ export interface CustomizeViewContext {
   /** Organization repositories (lowercased `owner/name`), or null until the
    * catalog has been read for this organization. */
   githubRepos: ReadonlySet<string> | null;
+  /** Repositories the organization keeps servers for (lowercased), or null
+   * until its servers are read. One no longer in the catalog stays open: the
+   * view says access was lost and keeps its servers (Cust-MCP-Repo-view #5). */
+  serverRepos?: ReadonlySet<string> | null;
 }
 
 /** The view a stored value restores to, and whether the stored value is
@@ -107,8 +111,10 @@ export function resolveCustomizeView(raw: unknown, context: CustomizeViewContext
     return context.localReposConfirmed ? { view: "local", prune: true } : { view: raw as CustomizeViewId, prune: false };
   }
   if (typeof raw === "string" && /^gh:[^/\s]+\/[^/\s]+$/.test(raw)) {
-    if (!context.githubRepos) return { view: raw as CustomizeViewId, prune: false };
-    return context.githubRepos.has(raw.slice(3).toLowerCase())
+    const repository = raw.slice(3).toLowerCase();
+    if (!context.githubRepos || context.githubRepos.has(repository)) return { view: raw as CustomizeViewId, prune: false };
+    if (context.serverRepos === null) return { view: raw as CustomizeViewId, prune: false };
+    return context.serverRepos?.has(repository)
       ? { view: raw as CustomizeViewId, prune: false }
       : { view: "local", prune: true };
   }
@@ -205,7 +211,8 @@ export function availableToLabel(row: McpAvailability, organizationName: string 
   if (row.storage === "repo-local") return `This computer · ${row.repositoryName ?? "this repository"}`;
   if (row.storage !== "cloud") return "This computer";
   const where = row.repository ? ` · ${row.repository}` : "";
-  return row.owner === "organization" ? `Everyone in ${org}${where}` : `You · Myself in ${org}${where}`;
+  // Cust-MCP-Roles: an organization server reaches every member's chats.
+  return row.owner === "organization" ? `Everyone in ${org}${where || " · local and cloud chats"}` : `You · Myself in ${org}${where}`;
 }
 
 export function viewLabel(view: CustomizeViewId, names: { organization: string | null; repository?: string }): string {

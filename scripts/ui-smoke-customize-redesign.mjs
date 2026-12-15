@@ -91,10 +91,15 @@ async function runSkillsTabSmoke(page, check, url) {
   check("Edit here opens a SKILL.md with unclosed front matter, its warning and whole text", true);
 
   // Read-only: a lock pill naming the source; another tool's skill copies to mine.
+  // The drawer covers half the island, so close it before picking another row.
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await row(page, "zeros-design").click();
   const builtin = page.getByRole("dialog", { name: "zeros-design", exact: true });
   await expect(builtin.locator("[data-skill-source]")).toHaveText("Built in");
   await expect(builtin.getByRole("button", { name: "Copy to mine", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await row(page, "pdf-reader").click();
   const other = page.getByRole("dialog", { name: "pdf-reader", exact: true });
   await expect(other.locator("[data-skill-source]")).toHaveText("Claude Code");
@@ -206,7 +211,9 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await cloud.selectOrganization();
     await expect(page.getByRole("button", { name: "Customize scope" })).toHaveCount(0);
     await expect(page.getByRole("tab")).toHaveText(["MCP servers", "Skills"]);
-    await expect(page.getByText("in Acme", { exact: true })).toBeVisible();
+    // This computer serves every organization, so its scope line names none.
+    await expect(page.getByText("in Acme", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Only on this computer, in every organization. Cloud chats don’t get them.")).toBeVisible();
 
     // ── This computer: Needs attention, then the view's servers ──
     const attention = page.getByRole("region", { name: "Needs attention" });
@@ -223,27 +230,33 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(drawer).toBeVisible();
     await settled(drawer);
     await expect(drawer).not.toHaveAttribute("aria-modal", /.*/);
-    expect((await drawer.boundingBox()).width).toBe(520);
     const host = await page.locator("[data-customize-redesign]").boundingBox();
     const box = await drawer.boundingBox();
+    // Half the island (Arun, 15 Dec), at its right edge.
+    expect(Math.abs(box.width - host.width / 2)).toBeLessThanOrEqual(1);
     expect(Math.round(box.x + box.width)).toBe(Math.round(host.x + host.width));
     expect(await docs.boundingBox()).toEqual(before);
     await expect(docs).toHaveAttribute("data-selected", "true");
     await expect(page.locator(".bg-scrim")).toHaveCount(0);
-    await expect(drawer.getByRole("heading", { name: "docs" })).toBeFocused();
+    // Focus lands on the drawer's Use switch (Cust-Keyboard #2).
+    await expect(drawer.getByRole("switch", { name: "Use docs" })).toBeFocused();
     await expect(drawer.locator("section").last()).toContainText("Metadata");
     await expect(drawer.locator("dl")).toContainText("Streamable HTTP");
     await expect(drawer.locator("dl")).toContainText("This computer");
     await shot(page, "drawer");
-    check("A row opens a non-modal 520px drawer at the island's edge without moving the list", true);
+    check("A row opens a non-modal drawer half the island wide at its edge without moving the list", true);
 
-    // Edit the connection in place and save.
-    await drawer.getByLabel("URL", { exact: true }).fill("https://docs.example/v2/mcp");
-    await drawer.getByRole("button", { name: "Save changes", exact: true }).click();
+    // Edit is its own step from the ··· menu (Cust-MCP-Edit-flows); Save returns to the details.
+    await expect(drawer.getByLabel("URL", { exact: true })).toHaveCount(0);
+    await drawer.getByRole("button", { name: "More for docs", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+    const edit = page.getByRole("dialog", { name: "Edit docs", exact: true });
+    await edit.getByLabel("URL", { exact: true }).fill("https://docs.example/v2/mcp");
+    await edit.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(() => page.locator("#last-write").textContent()).toContain("https://docs.example/v2/mcp");
-    await expect(drawer.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(0);
-    await expect(drawer.locator("dl")).toContainText("https://docs.example/v2/mcp");
-    check("The drawer edits a This computer server's connection and saves it", true);
+    await expect(drawer).toBeVisible();
+    await expect(drawer.locator("dl")).toContainText("docs.example/v2/mcp");
+    check("The drawer edits a This computer server's connection in its own step and saves it", true);
 
     await row(page, "filesystem").click();
     await expect(page.getByRole("dialog")).toHaveCount(1);
@@ -268,34 +281,30 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await menu.getByRole("menuitem", { name: /^Repositories/ }).hover();
     const search = page.getByRole("combobox", { name: "Search repositories" });
     await expect(search).toBeVisible();
+    // GitHub accounts first; Repo A is acme/app checked out here, so it joins that row (Cust-MCP-Repo-view #1).
     await expect(page.getByRole("option", { name: /acme\/app/ })).toBeVisible();
-    await expect(page.getByRole("option", { name: /Repo A/ })).toBeVisible();
+    await expect(page.getByRole("option", { name: /Repo A/ })).toHaveCount(0);
+    await expect(page.getByText("From the GitHub accounts connected to Acme and the repositories on this computer.")).toBeVisible();
     await search.fill("site");
     await expect(page.getByRole("option")).toHaveText(["acme/site"]);
     await search.fill("app");
     await shot(page, "dropdown-repositories");
     await page.getByRole("option", { name: /acme\/app/ }).click();
+    // D84: Repo A is acme/app checked out here: its view goes by the GitHub
+    // name and lists what the repository gets, plus This computer.
     await expect(page.getByRole("button", { name: /^Install MCPs for acme\/app/ })).toBeVisible();
-    await expect(row(page, "app-search")).toBeVisible();
-    await expect(page.getByRole("region", { name: "From your views" }).getByRole("button", { name: /^shared-docs/ })).toBeVisible();
     check("The picker shows a dot for Myself and searches repositories", true);
+    const here = page.getByRole("region", { name: "From your views" });
+    await expect(here.getByRole("button", { name: /^shared-docs\s*Acme · / })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Only in this repository" }).getByRole("button", { name: /^app-search\s*Acme · / })).toBeVisible();
+    await expect(here.getByRole("button", { name: /^docs\s*This computer · / })).toBeVisible();
+    await shot(page, "checkout-repository");
+    check("A checkout matched by its origin lists its organization repository's servers", true);
     // D83: a member switches Used in here only for their own servers.
     await expect(page.getByRole("switch", { name: "Use my-tracker in acme/app" })).toBeChecked();
     await expect(page.getByRole("switch", { name: "Use shared-docs in acme/app" })).toHaveCount(0);
     if (SHOTS) { await page.getByRole("switch", { name: "Use my-tracker in acme/app" }).scrollIntoViewIfNeeded(); await shot(page, "repository-switch"); }
     check("A repository list offers its Used in switch only where you may change it", true);
-
-    // D84: a checkout on this Mac lists what its GitHub repository gets.
-    await page.getByRole("button", { name: /^Install MCPs for/ }).click();
-    await page.getByRole("menuitem", { name: /^Repositories/ }).hover();
-    await page.getByRole("option", { name: /Repo A/ }).click();
-    await expect(page.getByRole("button", { name: /^Install MCPs for Repo A/ })).toBeVisible();
-    const here = page.getByRole("region", { name: "Also here" });
-    await expect(here.getByRole("button", { name: /^shared-docs\s*Acme · / })).toBeVisible();
-    await expect(here.getByRole("button", { name: /^app-search\s*Acme · / })).toBeVisible();
-    await expect(here.getByRole("button", { name: /^docs\s*This computer · / })).toBeVisible();
-    await shot(page, "checkout-repository");
-    check("A checkout matched by its origin lists its organization repository's servers", true);
 
     // ── Myself: one sign-in through the control plane ──
     await chooseView(page, "Myself");
@@ -303,7 +312,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     const mine = page.getByRole("dialog", { name: "my-tracker", exact: true });
     await mine.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect.poll(() => cloud.state.authStarts).toBe(1);
-    await expect(mine.getByRole("status")).toContainText("Connected");
+    await expect(mine.locator("[data-mcp-status]")).toHaveText("Connected");
     await expect(page.getByRole("region", { name: "Needs attention" })).toHaveCount(0);
     await expect(mine.locator("dl")).toContainText("You · Myself in Acme");
     check("Myself signs in through the control plane and leaves Needs attention", true);
@@ -315,13 +324,17 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await row(page, "shared-docs").click();
     const shared = page.getByRole("dialog", { name: "shared-docs", exact: true });
     await expect(shared.getByRole("switch", { name: "Use shared-docs" })).toBeDisabled();
-    await expect(shared.getByRole("button", { name: "Remove", exact: true })).toHaveCount(0);
+    // A member signs in again or copies the configuration: no Edit or Remove.
+    await shared.getByRole("button", { name: "More for shared-docs", exact: true }).click();
+    await expect(page.getByRole("menuitem")).toHaveText(["Reconnect", "Copy configuration"]);
+    await page.keyboard.press("Escape");
     await expect(shared.getByText("Connection", { exact: true })).toHaveCount(0);
     await expect(shared.getByRole("radiogroup", { name: "search" })).toBeVisible();
     await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio")).toHaveText(["Off", "Allow"]);
     await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio", { name: "Off" })).toBeDisabled();
     await expect(shared.locator("dl")).toContainText("Everyone in Acme");
-    await expect(shared.getByRole("status")).toContainText("Connected · 2 tools");
+    await expect(shared.locator("[data-mcp-status]")).toHaveText("Connected");
+    await expect(shared.getByRole("heading", { name: "Tools" })).toContainText("2 tools");
     await settled(shared);
     await shot(page, "org-member");
     check("Members see the organization's servers read-only, without Add", true);
@@ -337,15 +350,22 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     // ── Add on This computer: paste a URL, duplicate warning ──
     await chooseView(page, "This computer");
     await page.getByRole("button", { name: "Add server", exact: true }).click();
-    const add = page.getByRole("dialog", { name: "Add to This computer", exact: true });
-    await expect(add).toBeVisible();
-    const paste = add.getByLabel("Paste a URL or command", { exact: true });
+    // Two steps (Cust-MCP-Add): the paste box and Custom server, then the form.
+    const pick = page.getByRole("dialog", { name: "Add MCP server", exact: true });
+    await expect(pick).toBeVisible();
+    await expect(pick.getByRole("button", { name: /^Custom server/ })).toBeVisible();
+    await expect(pick.getByRole("button", { name: /^Import from other tools/ })).toBeVisible();
+    await expect(pick).toContainText("Adds to This computer: only on this computer, in every organization.");
+    await settled(pick);
+    await shot(page, "add-drawer");
+    const paste = pick.getByLabel("Paste a URL or a config", { exact: true });
     await paste.fill("https://shared.example.test/mcp");
     await paste.press("Enter");
+    const add = page.getByRole("dialog", { name: "Custom server", exact: true });
     await expect(add.getByLabel("Name", { exact: true })).toHaveValue("shared");
     await expect(add.getByLabel("URL", { exact: true })).toHaveValue("https://shared.example.test/mcp");
     await settled(add);
-    await shot(page, "add-drawer");
+    await shot(page, "add-custom");
     await add.getByRole("button", { name: "Add server", exact: true }).click();
     await expect(add.getByRole("alert")).toContainText("Already in Acme as shared-docs.");
     await add.getByRole("button", { name: "Cancel", exact: true }).first().click();
@@ -359,7 +379,8 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
 
     // ── Remove ──
     await row(page, "shared").click();
-    await page.getByRole("dialog", { name: "shared", exact: true }).getByRole("button", { name: "Remove", exact: true }).click();
+    await page.getByRole("dialog", { name: "shared", exact: true }).getByRole("button", { name: "More for shared", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Remove shared", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(row(page, "shared")).toHaveCount(0);
     await expect(page.locator("[data-sonner-toast]").filter({ hasText: "MCP server removed" })).toBeVisible();
@@ -371,8 +392,11 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
       window.dispatchEvent(new Event("offline"));
     });
     await chooseView(page, "Myself");
-    await expect(page.getByRole("status").filter({ hasText: "Offline · using saved settings" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Add server", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("status").filter({ hasText: "Can’t reach Zeros. Servers on this computer still work." })).toBeVisible();
+    // Add stays in place, locked like every other edit (D41).
+    await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeDisabled();
+    await expect(row(page, "my-tracker")).toContainText("Offline · using saved settings");
+    await shot(page, "offline");
     await row(page, "my-tracker").click();
     await expect(page.getByRole("dialog", { name: "my-tracker" }).getByRole("switch")).toBeDisabled();
     await page.keyboard.press("Escape");
@@ -380,7 +404,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
       Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
       window.dispatchEvent(new Event("online"));
     });
-    check("Offline keeps the saved list and locks editing", true);
+    check("Offline warns with Retry, keeps the saved list and Add, and locks editing", true);
 
     // ── Signed out: Myself asks to sign in, This computer works ──
     await page.unroute("**/v1/**");
@@ -396,6 +420,27 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await chooseView(page, "This computer");
     await expect(row(page, "docs")).toBeVisible();
     check("Signed out, Myself shows Sign in while This computer keeps working", true);
+
+    // ── First run and a gateway that can't start (Cust-MCP-Page-states #3, #4) ──
+    const base = HARNESS.split("?")[0];
+    await page.goto(new URL(`${base}?servers=empty`, parent.url()).href);
+    await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
+    await chooseView(page, "This computer");
+    const offer = page.locator("[data-customize-import-offer]");
+    await expect(offer).toContainText("4 servers found in Cursor and Claude Code");
+    await expect(offer).toContainText("figma, postgres, sentry, context7");
+    await expect(page.locator("[data-customize-empty]")).toContainText("No servers yet.");
+    await expect(page.getByRole("region", { name: "Found in other tools" })).toHaveCount(0);
+    await shot(page, "first-run");
+    check("A first run offers to import what other tools have, above No servers yet", true);
+    await page.goto(new URL(`${base}?gateway=down`, parent.url()).href);
+    await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
+    await chooseView(page, "This computer");
+    await expect(page.getByRole("alert").filter({ hasText: "Zeros couldn’t start the tool gateway on this computer." })).toBeVisible();
+    await expect(row(page, "gateway-error")).toContainText("Paused on this computer");
+    await expect(page.getByRole("region", { name: "Needs attention" })).toHaveCount(0);
+    await shot(page, "gateway-down");
+    check("A gateway that can't start pauses its servers under one warning with Retry", true);
 
     await runSkillsTabSmoke(page, check, new URL(HARNESS, parent.url()).href);
 
@@ -426,7 +471,8 @@ export async function runCustomizeRedesignNarrowSmoke({ page, check, harnessBase
   const host = await page.locator("[data-customize-redesign]").boundingBox();
   expect(await drawer.boundingBox()).toEqual(host);
   await expect(list).toHaveAttribute("inert", "");
-  await expect(drawer.getByRole("button", { name: "Close", exact: true })).toHaveCount(0);
+  // ← and × both stay in the full mode (Cust-MCP-Drawer-sizes).
+  await expect(drawer.getByRole("button", { name: "Close", exact: true })).toBeVisible();
   await shot(page, "narrow-drawer");
   check("A narrow island shows the drawer as a page and makes the list inert", true);
 
@@ -446,12 +492,17 @@ export async function runCustomizeRedesignNarrowSmoke({ page, check, harnessBase
 
   // The Add drawer fills a narrow island too, and Cancel returns to Add.
   await page.getByRole("button", { name: "Add server", exact: true }).click();
-  const add = page.getByRole("dialog", { name: "Add to This computer", exact: true });
+  const add = page.getByRole("dialog", { name: "Add MCP server", exact: true });
   await expect(add).toHaveAttribute("data-side-drawer", "full");
-  await add.getByRole("button", { name: "Cancel", exact: true }).click();
+  // Custom server's Back returns to the first step; the first step's Back closes.
+  await add.getByRole("button", { name: /^Custom server/ }).click();
+  const custom = page.getByRole("dialog", { name: "Custom server", exact: true });
+  await custom.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(add).toBeVisible();
+  await add.getByRole("button", { name: "Back", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeFocused();
-  check("The Add drawer fills a narrow island and Cancel returns focus to Add", true);
+  check("The Add drawer fills a narrow island; Back steps back, then returns focus to Add", true);
 
   // A skill drawer fills a narrow island too, and Back returns to its row.
   await page.getByRole("tab", { name: "Skills", exact: true }).click();

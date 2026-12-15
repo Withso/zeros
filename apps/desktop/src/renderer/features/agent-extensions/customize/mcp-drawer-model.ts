@@ -3,6 +3,8 @@ import type { CloudMcpExtension } from "../mcp-cloud-api";
 import type { McpSecretChanges } from "../mcp-form-save";
 import { availableToLabel, type McpAvailability } from "./customize-view-model";
 import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
+import type { McpRow } from "./mcp-view-sources";
+import { mcpDisplayName } from "./mcp-logo-catalog";
 
 const TRANSPORT_LABEL = { stdio: "STDIO", http: "Streamable HTTP", sse: "Legacy SSE" } as const;
 
@@ -27,7 +29,7 @@ export function mcpServerMetadata(
     { label: "Transport", value: TRANSPORT_LABEL[transport] },
     transport === "stdio"
       ? { label: "Command", value: endpointSummary(server), mono: true }
-      : { label: "URL", value: endpointSummary(server), mono: true },
+      : { label: "URL", value: urlWithoutScheme(endpointSummary(server)), mono: true },
     { label: "Available to", value: availableToLabel(availability, organizationName) },
     { label: "Identifier", value: asString(server.name) || "(unnamed)", mono: true },
   ];
@@ -158,12 +160,23 @@ export function thisComputerOnly(
 /** The inline confirm for a move. Sign-ins can't move between this Mac and
  * Zeros, so a sign-in server needs a fresh one either way; stored values never
  * come back from Zeros, so they are entered again (D76). */
-export function moveConfirmText(server: RawServer, toThisComputer: boolean, secrets = false): { title: string; body: string } {
-  const signIn = transportOf(server) !== "stdio" && server.auth === "oauth" ? " You’ll need to sign in again." : "";
-  return toThisComputer
-    ? { title: "Keep on this computer only?", body: secrets ? `Enter its keys and values again; Zeros never sends them back.${signIn}`
-      : `It moves out of Zeros and stops running in cloud chats.${signIn}` }
-    : { title: "Store in Zeros?", body: `Its API keys are uploaded to Zeros, and it runs here and in cloud chats.${signIn}` };
+export function moveConfirmText(server: RawServer, toThisComputer: boolean, secrets = false): { title: string; body: string; action: string } {
+  const name = mcpDisplayName(server) || "This server";
+  const oauth = transportOf(server) !== "stdio" && server.auth === "oauth";
+  // Cust-MCP-RunsIn #1 and #2.
+  if (toThisComputer) {
+    const keys = secrets ? " Enter its keys and values again; Zeros never sends them back." : "";
+    return {
+      title: "Keep on this computer only?",
+      body: `${name} will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it${oauth ? ", and you’ll sign in again here." : "."}${keys}`,
+      action: "Keep on this computer only",
+    };
+  }
+  return {
+    title: "Move to Myself?",
+    body: `${name} will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.${oauth ? " Your sign-in here isn’t uploaded, so you’ll sign in once more." : ""}`,
+    action: "Move to Myself",
+  };
 }
 
 // ── Used in and the account per repository (D45, D21, D22) ─
@@ -219,4 +232,70 @@ export function repositoryAccountChoice(cloud: Pick<CloudMcpExtension, "accounts
     }),
     selected: accounts.some((account) => account.id === chosen) ? chosen! : fallback.id,
   };
+}
+
+/** Names only: a record's keys with empty values, so no key or token is copied. */
+function namesOnly(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const keys = Object.keys(value as Record<string, unknown>);
+  return keys.length ? Object.fromEntries(keys.map((key) => [key, ""])) : undefined;
+}
+
+/** "Copy configuration" in the drawer's ··· menu (Cust-MCP-Accounts): the
+ * server as `.mcp.json`, with every env and header value left empty, since
+ * keys and tokens never leave secure storage. */
+export function mcpConfigurationText(server: RawServer): string {
+  const name = asString(server.name) || "server";
+  const entry: Record<string, unknown> = transportOf(server) === "stdio"
+    ? {
+      command: asString(server.command),
+      ...(Array.isArray(server.args) && server.args.length ? { args: server.args.filter((arg) => typeof arg === "string") } : {}),
+      ...(namesOnly(server.env) ? { env: namesOnly(server.env) } : {}),
+    }
+    : {
+      type: transportOf(server),
+      url: asString(server.url),
+      ...(namesOnly(server.headers) ? { headers: namesOnly(server.headers) } : {}),
+    };
+  return JSON.stringify({ mcpServers: { [name]: entry } }, null, 2);
+}
+
+export const toolText = (count: number) => `${count} ${count === 1 ? "tool" : "tools"}`;
+
+/** What a row that needs attention says, one kind each (Cust-MCP-Signin #3). */
+export function attentionText(row: Pick<McpRow, "status" | "tone"> & { server?: RawServer }): string {
+  if (row.status.action === "connect") return "Sign-in needed";
+  switch (row.status.problem) {
+    case "rejected": return "API key rejected";
+    case "tools": return "Connected, but tools didn’t load";
+    case "protocol": return "Didn’t accept the connection";
+    case "details": return "Check its details";
+    // A command that exits is a start failure, not an unreachable host (Cust-MCP-States #4).
+    default: return row.tone !== "error" ? row.status.label : row.server && transportOf(row.server) === "stdio" ? "Couldn’t start" : "Couldn’t reach the server";
+  }
+}
+
+/** The drawer header's pill: one or two words for the server's state. */
+export function statusPill(row: Pick<McpRow, "status" | "tone" | "server">): string {
+  if (row.tone === "success") return "Connected";
+  if (row.tone === "error") return "Error";
+  if (row.status.action === "connect" && row.tone === "warning") return "Not signed in";
+  if (row.server.enabled === false) return "Off";
+  if (transportOf(row.server) === "stdio") return "Starts with each chat";
+  return row.status.label;
+}
+
+/** A tool's name as people read it (Cust-MCP-States #1): "list_issues" and
+ * "listIssues" read "List issues". Names with spaces stay as they are. */
+export function toolLabel(name: string): string {
+  if (/\s/.test(name)) return name;
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[_\-.]+|\s+/).filter(Boolean);
+  if (!words.length) return name;
+  const text = words.map((word) => /^[A-Z0-9]+$/.test(word) && word.length > 1 ? word : word.toLowerCase()).join(" ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** A URL as the drawer shows it: host and path, no scheme (Cust-MCP-Drawer). */
+export function urlWithoutScheme(url: string): string {
+  return url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
 }

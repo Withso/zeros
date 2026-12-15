@@ -5,6 +5,7 @@ import {
   cloudSecretFieldId,
   cloudSecretFields,
   macOnlyUrl,
+  mcpConfigurationText,
   mcpRowIds,
   mcpServerMetadata,
   moveConfirmText,
@@ -20,7 +21,7 @@ describe("the MCP drawer's metadata", () => {
     expect(mcpServerMetadata({ name: "docs", transport: "http", url: "https://docs.example/mcp" }, "Added by you")).toEqual([
       { label: "Source", value: "Added by you" },
       { label: "Transport", value: "Streamable HTTP" },
-      { label: "URL", value: "https://docs.example/mcp", mono: true },
+      { label: "URL", value: "docs.example/mcp", mono: true },
       { label: "Available to", value: "This computer" },
       { label: "Identifier", value: "docs", mono: true },
     ]);
@@ -106,12 +107,21 @@ describe("This computer only", () => {
     expect(cloudSecretChanges(fields, values)).toBeNull();
     expect(cloudSecretChanges(fields, { ...values, [cloudSecretFieldId(fields[2]!)]: " " })).toBeNull();
     expect(cloudSecretChanges(fields, { ...values, [cloudSecretFieldId(fields[2]!)]: "s" })).toEqual({ env: { TOKEN: "t" }, headers: { "X-Key": "k" }, oauthClientSecret: "s" });
-    expect(moveConfirmText(docs, true, true)).toEqual({ title: "Keep on this computer only?", body: "Enter its keys and values again; Zeros never sends them back." });
+    expect(moveConfirmText(docs, true, true)).toEqual({
+      title: "Keep on this computer only?",
+      body: "docs will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it. Enter its keys and values again; Zeros never sends them back.",
+      action: "Keep on this computer only",
+    });
   });
 
-  it("says keys are uploaded when unticking, and that sign-in servers need a fresh sign-in", () => {
-    expect(moveConfirmText(docs, false)).toEqual({ title: "Store in Zeros?", body: "Its API keys are uploaded to Zeros, and it runs here and in cloud chats." });
-    expect(moveConfirmText({ ...docs, auth: "oauth" }, true).body).toBe("It moves out of Zeros and stops running in cloud chats. You’ll need to sign in again.");
+  it("says where it goes when unticking, and that sign-in servers need a fresh sign-in (Cust-MCP-RunsIn #1, #2)", () => {
+    expect(moveConfirmText(docs, false)).toEqual({
+      title: "Move to Myself?",
+      body: "docs will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.",
+      action: "Move to Myself",
+    });
+    expect(moveConfirmText({ ...docs, auth: "oauth" }, false).body).toContain("Your sign-in here isn’t uploaded, so you’ll sign in once more.");
+    expect(moveConfirmText({ ...docs, auth: "oauth" }, true).body).toBe("docs will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it, and you’ll sign in again here.");
   });
 });
 
@@ -145,5 +155,19 @@ describe("Used in and the account per repository", () => {
     expect(repositoryAccountChoice({ accounts: [{ ...accounts[0]!, identity: null }] }, "acme/app")!.accounts).toEqual([{ id: "default", label: "Default" }]);
     expect(repositoryAccountChoice({}, "acme/app")).toBeNull();
     expect(repositoryAccountChoice(undefined, "acme/app")).toBeNull();
+  });
+});
+
+describe("mcpConfigurationText", () => {
+  it("copies a remote server as .mcp.json with header names but no values", () => {
+    const text = mcpConfigurationText({ name: "crm", transport: "http", url: "https://crm.example/mcp", headers: { "X-Key": "secret-1" } });
+    expect(JSON.parse(text)).toEqual({ mcpServers: { crm: { type: "http", url: "https://crm.example/mcp", headers: { "X-Key": "" } } } });
+    expect(text).not.toContain("secret-1");
+  });
+
+  it("copies a command server with its arguments and env names only", () => {
+    const text = mcpConfigurationText({ name: "fs", transport: "stdio", command: "npx", args: ["fs-mcp", "--root", "."], env: { TOKEN: "t0k3n" } });
+    expect(JSON.parse(text)).toEqual({ mcpServers: { fs: { command: "npx", args: ["fs-mcp", "--root", "."], env: { TOKEN: "" } } } });
+    expect(text).not.toContain("t0k3n");
   });
 });

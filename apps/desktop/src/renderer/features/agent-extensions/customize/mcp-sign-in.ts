@@ -148,8 +148,9 @@ export function useMcpSignIn(active: boolean) {
     } finally { settle(current); }
   }, [headlessBusy, settle]);
 
-  /** Retry a failed local server: the gateway reconnects its backends. */
-  const reconnect = useCallback(async (target: Extract<McpSignInTarget, { kind: "local" }>) => {
+  /** Retry a failed local server, or a gateway that couldn't start: the
+   * gateway of that layer reconnects its backends. */
+  const reconnect = useCallback(async (target: Pick<Extract<McpSignInTarget, { kind: "local" }>, "bridge" | "repoRoot" | "statusKey">) => {
     try {
       await bridgeMcpGatewayReconnect(target.bridge, target.repoRoot);
       if (target.statusKey) mcpGatewayStatusCache.invalidate(target.statusKey);

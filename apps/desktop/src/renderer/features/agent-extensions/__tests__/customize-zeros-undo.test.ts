@@ -4,6 +4,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { drawerMenu } from "./mcp-drawer-helpers";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const LINEAR = "88888888-8888-4888-8888-888888888888", NOTION = "66666666-6666-4666-8666-666666666666";
@@ -97,7 +98,7 @@ const rowButton = (name: string) =>
 const removeServer = async (name: string) => {
   await act(async () => rowButton(name)!.click());
   const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
-  await act(async () => [...dialog.querySelectorAll("button")].find((node) => node.textContent === "Remove")!.click());
+  await drawerMenu(dialog, "Remove");
   await flush();
 };
 

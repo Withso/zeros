@@ -11,6 +11,7 @@ import {
 import type { HostAdmin } from "./admin";
 import type { PairingView } from "./pairing";
 import { assertHostProfilePathsSafe, hostProfileLayout } from "./profile";
+import type { RepositoryState } from "./repositories";
 
 /** What `zeros host status` reports about a running host. Paths and ids only: never a credential. */
 export interface HostStatus {
@@ -34,7 +35,7 @@ export type HostAdminResult =
   | { ok: true; pairings: PairingView[] }
   | { ok: true; approved: { controllerId: string; grant: RemoteGrant } }
   | { ok: true; refused: true }
-  | { ok: true; repositories: Array<{ repositoryId: string; root: string; retired: boolean }> }
+  | { ok: true; repositories: Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> }
   | { ok: true; repository: { repositoryId: string; root: string; retired: boolean } }
   | { ok: false; reason: HostAdminRefusal; message?: string };
 

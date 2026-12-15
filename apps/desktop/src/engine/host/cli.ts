@@ -8,7 +8,7 @@ import { deviceKeyFingerprint } from "./device-key-fingerprint";
 import { ensureHostIdentity } from "./host-db";
 import { assertHostProfilePathsSafe, canonicalHostPath, hostLedgerMarkerFile, hostProfileLayout } from "./profile";
 import { HostProfileBusyError } from "./profile-lock";
-import { HostRepositories } from "./repositories";
+import { HostRepositories, type RepositoryState } from "./repositories";
 import { HOST_SERVICES, hostServeSteps, serveHost } from "./serve";
 import { openHostProfile } from "./start";
 
@@ -180,7 +180,7 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
       adminSocket: channel?.socketPath ?? null,
       services: HOST_SERVICES,
       controllers: { active: grants.length - revoked.length - expired.length, expired: expired.length, revoked: revoked.length },
-      repositories: { approved: repositories.filter(row => !row.retired).length, retired: repositories.filter(row => row.retired).length },
+      repositories: { approved: repositories.filter(row => row.state === "approved").length, retired: repositories.filter(row => row.retired).length },
     };
   };
   const admitting = new HostAdminChannel({
@@ -385,7 +385,8 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
 
   const reposResult = await callHostAdmin(layout.root, { op: "repositories.list" });
   if (!reposResult.ok || !("repositories" in reposResult)) throw new Error("The host could not list its repositories.");
-  const active = reposResult.repositories.filter(row => !row.retired);
+  // Only repositories usable now: a grant naming any other is refused.
+  const active = reposResult.repositories.filter(row => !row.retired && row.state === "approved");
   if (!active.length) return refuse("this host has no approved repositories. Approve one with `zeros host repositories approve`.");
   io.out(`Capabilities: ${RemoteCapabilitySchema.options.join(", ")}. Each is separate; none is implied by another.`);
   const repositories: RemoteGrant["repositories"] = {};
@@ -434,7 +435,7 @@ async function withRepositories<T>(
   }
 }
 
-type RepositoryRow = { repositoryId: string; root: string; retired: boolean };
+type RepositoryRow = { repositoryId: string; root: string; retired: boolean; state?: RepositoryState };
 
 async function repositoriesList(profile: string, json: boolean, io: HostCliIo): Promise<number> {
   const outcome = await withRepositories(profile, dir => callHostAdmin(dir, { op: "repositories.list" }), repositories => repositories.list());
@@ -443,7 +444,7 @@ async function repositoriesList(profile: string, json: boolean, io: HostCliIo): 
   else if (outcome.online.ok && "repositories" in outcome.online) rows = outcome.online.repositories;
   else throw new Error("The host could not list its repositories.");
   if (json) io.out(JSON.stringify({ repositories: rows }));
-  else io.out(rows.length ? rows.map(row => `${row.repositoryId}  ${row.retired ? "retired" : "approved"}  ${row.root}`).join("\n") : "No repositories are approved on this host.");
+  else io.out(rows.length ? rows.map(row => `${row.repositoryId}  ${(row.state ?? (row.retired ? "retired" : "approved")).replace("-", " ")}  ${row.root}`).join("\n") : "No repositories are approved on this host.");
   return HOST_CLI_EXIT.ok;
 }
 

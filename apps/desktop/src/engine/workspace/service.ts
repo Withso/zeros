@@ -97,6 +97,7 @@ import {
   extensionQuerySchema,
   saveZerosSkillSchema,
   removeZerosSkillSchema,
+  setZerosSkillEnabledSchema,
   type ExtensionInventory,
   type ExtensionQuery,
 } from "@zeros/protocol/agent-extensions";
@@ -118,6 +119,7 @@ import {
   effectiveZerosSkills,
   saveZerosSkill,
   removeZerosSkill,
+  setZerosSkillEnabled,
 } from "../agents/zeros-skills";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -3428,7 +3430,8 @@ export class WorkspaceService {
       case "extensions.list":
       case "skills.listZeros":
       case "skills.saveZeros":
-      case "skills.removeZeros": {
+      case "skills.removeZeros":
+      case "skills.setZerosEnabled": {
         if (remote)
           throw new Error(
             "Local customization is available only on this device.",
@@ -3447,6 +3450,11 @@ export class WorkspaceService {
         if (op === "skills.removeZeros") {
           const input = removeZerosSkillSchema.parse({ ...params, repoRoot });
           removeZerosSkill(input.name, repoRoot, input.expectedRevision);
+          return { ok: true };
+        }
+        if (op === "skills.setZerosEnabled") {
+          const input = setZerosSkillEnabledSchema.parse({ ...params, repoRoot });
+          setZerosSkillEnabled(input.name, repoRoot, input.enabled);
           return { ok: true };
         }
         const query = extensionQuerySchema.parse({ ...params, repoRoot });
