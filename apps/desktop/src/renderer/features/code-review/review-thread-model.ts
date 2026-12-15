@@ -8,8 +8,6 @@ import type {
  *  engine already sanitised: a person's photo or a review app's logo. */
 export type CodeReviewThreadComment = Omit<CodeReviewComment, "author"> & {
   author: CodeReviewComment["author"] & { avatarUrl?: string };
-  /** When the body was last edited, if it was. */
-  editedAt?: number;
 };
 
 export interface CodeReviewThreadItem {
@@ -86,6 +84,8 @@ export interface CodeReviewOperations {
     resolved: boolean,
   ) => Promise<void>;
   deleteComment?: (thread: CodeReviewThreadItem, commentId: string) => Promise<void>;
+  /** Present when the workspace store can edit a person's own comments. */
+  editComment?: (thread: CodeReviewThreadItem, commentId: string, body: string) => Promise<void>;
   loadMoreComments?: (thread: CodeReviewThreadItem) => Promise<void>;
 }
 
@@ -115,7 +115,7 @@ export function reviewThreadRenderVersion(
       thread.commentCount,
       thread.commentsComplete,
       thread.commentsCursor,
-      thread.comments.map((comment) => comment.id),
+      thread.comments.map((comment) => [comment.id, comment.editedAt]),
     ]);
     renderVersions.set(thread, version);
   }
@@ -123,6 +123,7 @@ export function reviewThreadRenderVersion(
 }
 
 export function reviewRangeLabel(anchor: CodeReviewAnchor): string {
+  if (anchor.scope === "file") return "Whole file";
   const side =
     anchor.side === "old" ? "Old " : anchor.side === "new" ? "New " : "";
   return anchor.startLine === anchor.endLine

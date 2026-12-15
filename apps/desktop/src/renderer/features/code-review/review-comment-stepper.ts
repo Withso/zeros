@@ -56,7 +56,7 @@ export function reviewStepTargets(
     const snapshot = snapshotFor(path);
     const line = snapshot
       ? reviewThreadPlacement(thread, snapshot).lineNumber
-      : thread.anchorMissing ? 0 : anchor.endLine;
+      : thread.anchorMissing || anchor.scope === "file" ? 0 : anchor.endLine;
     if (line === 0 && thread.source !== "workspace") continue;
     targets.push({
       key: reviewThreadKey(thread),

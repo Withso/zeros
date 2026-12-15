@@ -14,6 +14,7 @@ const CODE_REVIEW_MUTATIONS = new Set([
   "codeReview.reply",
   "codeReview.setResolved",
   "codeReview.deleteComment",
+  "codeReview.editComment",
 ]);
 
 const PROJECT_MUTATIONS = new Set([

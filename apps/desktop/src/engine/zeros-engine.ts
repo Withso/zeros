@@ -150,7 +150,7 @@ import { WorkspaceReadToolAdmissions } from "./agents/workspace-read-tools";
 import { readLocalTerminalOutput } from "./pty/agent-output";
 import { agentDiff } from "./git/agent-diff";
 import { codeReviewAgentActor, codeReviewProfileName } from "./code-review/actors";
-import { CODE_REVIEW_DELETE_CAPABILITY, type CodeReviewDeleteCommentResult } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY, type CodeReviewDeleteCommentResult } from "@zeros/protocol/code-review";
 import { CodeReviewError } from "./code-review/errors";
 import {
   DESIGN_CANVAS_FILE,
@@ -9970,6 +9970,7 @@ export class ZerosEngine {
           ...(resolveDesignCaptureConfig()?.recorder ? [DESIGN_RECORDINGS_CAPABILITY,
             DESIGN_RECORDINGS_READ_FAILURES_CAPABILITY, DESIGN_RECORDINGS_COLOR_SCHEME_CAPABILITY] : [])] : []),
           CODE_REVIEW_DELETE_CAPABILITY,
+          CODE_REVIEW_FILE_EDIT_CAPABILITY,
           ...(client.kind === "local" ? [WORKSPACE_TITLE_CODE_POINTS_FEATURE] : []),
         ],
       }),

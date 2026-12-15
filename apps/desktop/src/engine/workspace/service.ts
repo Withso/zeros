@@ -578,6 +578,7 @@ const WRITE_OPS = new Set<string>([
   "codeReview.reply",
   "codeReview.setResolved",
   "codeReview.deleteComment",
+  "codeReview.editComment",
   // Workspace lifecycle — create a worktree (remote == local for trusted devices).
   "workspace.create",
   "workspace.setStatus",

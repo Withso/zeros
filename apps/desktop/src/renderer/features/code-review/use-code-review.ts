@@ -9,10 +9,11 @@ import type {
   CodeReviewThread,
   CodeReviewListResult,
 } from "@zeros/protocol/code-review";
-import { CODE_REVIEW_DELETE_CAPABILITY } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY } from "@zeros/protocol/code-review";
 import {
   createCodeReviewThread,
   deleteCodeReviewComment,
+  editCodeReviewComment,
   listCodeReviewThreads,
   replyCodeReviewThread,
   setCodeReviewThreadResolved,
@@ -290,6 +291,8 @@ export interface CodeReviewController {
   commentsAvailable?: boolean;
   /** Creating a private workspace comment requires its own persistence. */
   workspaceCommentsAvailable?: boolean;
+  /** The workspace store keeps whole-file discussions and comment edits. */
+  fileCommentsAvailable?: boolean;
   threads: readonly CodeReviewThreadItem[];
   operations: CodeReviewOperations;
   drafts: ReviewDraftStore;
@@ -325,6 +328,7 @@ export function useCodeReview({
   const inheritedExternal = useCodeReviewExternal();
   const workspaceCommentsAvailable = useCodeReviewAvailable({ cwd, workspaceId }, active && comments) && comments;
   const canDeleteComments = useCodeReviewAvailable({ cwd, workspaceId }, active && comments, CODE_REVIEW_DELETE_CAPABILITY) && workspaceCommentsAvailable;
+  const canEditComments = useCodeReviewAvailable({ cwd, workspaceId }, active && comments, CODE_REVIEW_FILE_EDIT_CAPABILITY) && workspaceCommentsAvailable;
   const cloudTarget = codeReviewTarget({ cwd, workspaceId });
   const commentsAvailable = comments && (workspaceCommentsAvailable || githubReviewAvailable({ cwd, workspaceId }));
   const external = commentsAvailable
@@ -503,6 +507,19 @@ export function useCodeReview({
           request.finish();
         }
       } } : {}),
+      ...(canEditComments ? { editComment: async (thread: CodeReviewThreadItem, commentId: string, body: string) => {
+        if (thread.source !== "workspace" || !key || !target)
+          throw new Error("Open a workspace to edit this comment.");
+        const request = beginReviewMutation(key);
+        try {
+          const result = await editCodeReviewComment({ cwd, workspaceId: target, threadId: thread.id, commentId, body });
+          request.assertCurrent();
+          request.publish(result);
+          if (request.isCurrentOwner()) codeReviewCache.invalidate(key);
+        } finally {
+          request.finish();
+        }
+      } } : {}),
       loadMoreComments: async (thread) => {
         if (
           !key ||
@@ -518,7 +535,7 @@ export function useCodeReview({
         });
       },
     }),
-    [key, target, cwd, canDeleteComments],
+    [key, target, cwd, canDeleteComments, canEditComments],
   );
   const refresh = useCallback(() => {
     if (key && active && workspaceCommentsAvailable) {
@@ -539,6 +556,7 @@ export function useCodeReview({
     cwd,
     commentsAvailable,
     workspaceCommentsAvailable,
+    fileCommentsAvailable: canEditComments,
     threads,
     operations,
     drafts,
