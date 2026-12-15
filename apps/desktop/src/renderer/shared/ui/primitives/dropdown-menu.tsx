@@ -69,7 +69,10 @@ const DropdownMenuRadioGroup = DropdownMenuPrimitive.RadioGroup;
 // selection attributes. Focusing that item when the menu opens makes arrow-key
 // navigation continue from the current value instead of restarting at row one.
 // Radix then naturally hands focus to whichever row the mouse enters.
+// An action menu without a current value can mark its usual action
+// `data-initial-focus` so Enter picks it right away.
 const SELECTED_ITEM_SELECTOR = [
+  '[role="menuitem"][data-initial-focus]',
   '[role="menuitem"][aria-current]:not([aria-current="false"])',
   '[role="menuitem"][aria-selected="true"]',
   '[role="menuitem"][data-selected="true"]',

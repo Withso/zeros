@@ -35,6 +35,8 @@ export interface FilesToAttachmentsOpts {
   agentSupportsImage: boolean | undefined;
   modelId: string | null | undefined;
   portableSources?: boolean;
+  /** Clipboard files: an unnamed bitmap gets a paste-time name. */
+  pasted?: boolean;
 }
 
 const PASTED_IMAGE_EXTENSIONS: Readonly<Record<string, string>> = {
@@ -50,6 +52,39 @@ const PASTED_IMAGE_EXTENSIONS: Readonly<Record<string, string>> = {
   "image/svg+xml": "svg",
 };
 
+// Chromium names every clipboard bitmap "image.png"; it is not the user's name.
+const CLIPBOARD_IMAGE_NAME = /^image(?:\.[a-z0-9]+)?$/i;
+
+let lastPasteStamp = "";
+let pastesThisSecond = 0;
+
+/** "Pasted image 14.31.22.png", then "Pasted image 14.31.22 (2).png" for
+ * another paste in the same second, so chips in one message stay distinct. */
+export function pastedAttachmentName(
+  kind: "image" | "text",
+  extension: string | undefined,
+  now: Date = new Date(),
+): string {
+  const time = [now.getHours(), now.getMinutes(), now.getSeconds()]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(".");
+  const stamp = `${kind} ${time}`;
+  pastesThisSecond = stamp === lastPasteStamp ? pastesThisSecond + 1 : 1;
+  lastPasteStamp = stamp;
+  const counter = pastesThisSecond > 1 ? ` (${pastesThisSecond})` : "";
+  return `Pasted ${stamp}${counter}${extension ? `.${extension}` : ""}`;
+}
+
+function attachmentName(file: File, kind: "image" | "file", pasted: boolean | undefined): string {
+  const extension = PASTED_IMAGE_EXTENSIONS[file.type];
+  const name = file.name.trim();
+  if (pasted && kind === "image" && (!name || CLIPBOARD_IMAGE_NAME.test(name))) {
+    return pastedAttachmentName("image", extension);
+  }
+  if (name) return file.name;
+  return kind === "image" ? `pasted-image${extension ? `.${extension}` : ""}` : "attachment";
+}
+
 /** Selection creates metadata and starts source recovery without awaiting I/O.
  * Staging copies into the owning workspace; send awaits its confirmed path. */
 export async function filesToAttachments(
@@ -58,9 +93,7 @@ export async function filesToAttachments(
 ): Promise<ComposerAttachment[]> {
   return Array.from(files ?? []).map((file) => {
     const kind = file.type.startsWith("image/") ? "image" : "file";
-    const extension = PASTED_IMAGE_EXTENSIONS[file.type];
-    const name = file.name.trim() ? file.name :
-      kind === "image" ? `pasted-image${extension ? `.${extension}` : ""}` : "attachment";
+    const name = attachmentName(file, kind, opts.pasted);
     const validation = validateAttachmentFile({
       name,
       mimeType: file.type,

@@ -116,12 +116,13 @@ const EDITOR_MIN_HEIGHT_CLASS = "min-h-[40px]";
 const COMPOSER_FALLBACK_MIN_HEIGHT = 44;
 const EMPTY_SKILLS: Skill[] = [];
 
-// The 200px cap and its overflow must live on the same element, the
-// .composer-pm contenteditable, or a long paste grows past the composer card.
+// The cap and its overflow must live on the same element, the .composer-pm
+// contenteditable, or a long paste grows past the composer card. The cap is
+// 200px unless the card's resize edge sets a taller one.
 // The chat's reading text, 14px on 22px lines: taller than a 20px inline pill,
 // so a line holding one never grows.
 // overscroll-contain keeps the scroll from chaining into the transcript.
-const EDITOR_CLASS = `composer-pm w-full ${EDITOR_MIN_HEIGHT_CLASS} max-h-[200px] overflow-y-auto overscroll-contain p-0 text-reading text-fg1`;
+const EDITOR_CLASS = `composer-pm w-full ${EDITOR_MIN_HEIGHT_CLASS} max-h-[var(--composer-editor-max-height,200px)] overflow-y-auto overscroll-contain p-0 text-reading text-fg1`;
 
 /** Editor state seed for a draft restore / edit-in-place. */
 export interface ComposerInitialContent {
@@ -785,7 +786,7 @@ export function useComposerEditor(
   );
 
   const insertFilesRef = useRef<
-    (files: FileList | File[] | null | undefined) => Promise<void>
+    (files: FileList | File[] | null | undefined, options?: { pasted?: boolean }) => Promise<void>
   >(async () => {});
   const insertPastedTextRef = useRef<(text: string) => void>(() => {});
   const copyCloudAttachmentsRef = useRef<(placed: PlacedCloudAttachmentTransfer[]) => void>(() => {});
@@ -829,7 +830,7 @@ export function useComposerEditor(
         }
         event.preventDefault();
         if (payload.kind === "files") {
-          void insertFilesRef.current(payload.files);
+          void insertFilesRef.current(payload.files, { pasted: true });
         } else {
           insertPastedTextRef.current(payload.text);
         }
@@ -1044,7 +1045,7 @@ export function useComposerEditor(
   copyCloudAttachmentsRef.current = copyCloudAttachments;
 
   const insertFiles = useCallback(
-    async (files: FileList | File[] | null | undefined, options?: { focus?: boolean; atEnd?: boolean; groupName?: string }) => {
+    async (files: FileList | File[] | null | undefined, options?: { focus?: boolean; atEnd?: boolean; groupName?: string; pasted?: boolean }) => {
       const ed = editorRef.current;
       if (!ed || ed.isDestroyed) return;
       const mayFocus = options?.focus === false ? () => false : captureDeferredFocus(ed.view.dom);
@@ -1055,6 +1056,7 @@ export function useComposerEditor(
         agentSupportsImage: v.agentSupportsImage,
         modelId: v.modelId,
         portableSources: v.portableAttachmentSources,
+        pasted: options?.pasted,
       });
       if (atts.length === 0) return;
       if (editorRef.current !== ed || ed.isDestroyed || optsRef.current.cwd !== v.cwd) return;

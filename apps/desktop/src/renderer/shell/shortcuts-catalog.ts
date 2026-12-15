@@ -257,6 +257,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["model", "fast", "speed"],
       },
       {
+        id: "attach-files",
+        label: "Attach files (in composer)",
+        keys: ["⌘U"],
+        keywords: ["attachment", "file", "upload", "image", "picker", "add"],
+      },
+      {
         id: "cycle-permission-mode",
         label: "Cycle the agent's mode (in composer)",
         keys: ["⇧Tab"],
