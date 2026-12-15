@@ -280,9 +280,8 @@ final class LaunchTests: XCTestCase {
     }
 
     // TEMPORARY: each switches off one suspect of the pull-to-refresh freeze, to find it in one CI run.
-    @MainActor func testBisectFreezeWithoutFooter() throws { try sendQueuesBehindTheTurn(bisect: "nofooter") }
-    @MainActor func testBisectFreezeWithoutMessageMenu() throws { try sendQueuesBehindTheTurn(bisect: "nomenu") }
-    @MainActor func testBisectFreezeWithoutSelectSheet() throws { try sendQueuesBehindTheTurn(bisect: "nosheet") }
+    @MainActor func testBisectFreezeWithGlassFooter() throws { try sendQueuesBehindTheTurn(bisect: "glass") }
+    @MainActor func testBisectFreezeWithoutShareLink() throws { try sendQueuesBehindTheTurn(bisect: "noshare") }
 
     @MainActor
     private func sendQueuesBehindTheTurn(bisect: String) throws {

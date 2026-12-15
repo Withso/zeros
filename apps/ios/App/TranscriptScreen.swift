@@ -319,15 +319,15 @@ private struct TranscriptRow: View {
                         .padding(.horizontal, 14).padding(.vertical, 10)
                         .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
                         .contentShape(.contextMenuPreview, .rect(cornerRadius: 18))
-                        .bisectIf(bisect == "nomenu") { $0.contextMenu { messageMenu(text.full, formatted: false) } }
-                        .bisectIf(bisect == "nosheet" || bisect == "nomenu") { $0.sheet(isPresented: $selecting) { SelectTextSheet(text: text.full) } }
+                        .contextMenu { messageMenu(text.full, formatted: false) }
+                        .sheet(isPresented: $selecting) { SelectTextSheet(text: text.full) }
                 }
             }
             .padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
         case let .assistant(text, blocks):
             TranscriptMarkdown(blocks: blocks, copy: copy).frame(maxWidth: .infinity, alignment: .leading)
-                .bisectIf(bisect == "nomenu") { $0.contextMenu { messageMenu(text.full, formatted: true) } }
-                .bisectIf(bisect == "nosheet" || bisect == "nomenu") { $0.sheet(isPresented: $selecting) { SelectTextSheet(text: plainText(markdown: text.full)) } }
+                .contextMenu { messageMenu(text.full, formatted: true) }
+                .sheet(isPresented: $selecting) { SelectTextSheet(text: plainText(markdown: text.full)) }
             if text.truncated { truncation(text.full) }
         case .tool(let tool):
             disclosure(entry.id, expanded: $expanded) { ToolRow(face: tool.face) }
@@ -579,27 +579,31 @@ private struct TurnFooterBar: View {
     let copy: (String) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            // Icon-only glass circles: the hidden icon leaves the label empty, so each names itself.
+        HStack(spacing: 0) {
+            // Icon-only buttons: the hidden icon leaves the label empty, so each names itself.
             Button { copy(plainText(markdown: footer.markdown)) } label: {
                 Label { Text("Copy answer") } icon: { icon("lucide-copy") }
             }
             .accessibilityLabel("Copy answer")
-            ShareLink(item: plainText(markdown: footer.markdown)) {
-                Label { Text("Share answer") } icon: { icon("lucide-share") }
+            if bisect != "noshare" {
+                ShareLink(item: plainText(markdown: footer.markdown)) {
+                    Label { Text("Share answer") } icon: { icon("lucide-share") }
+                }
+                .accessibilityLabel("Share answer")
             }
-            .accessibilityLabel("Share answer")
             if let summary = footer.summary {
                 Text(summary).font(ZerosType.meta).foregroundStyle(ZerosColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 4)
+                    .padding(.leading, 6)
             }
             Spacer(minLength: 0)
         }
         .labelStyle(.iconOnly)
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .padding(.top, 2).padding(.bottom, 6)
+        // Plain, not Liquid Glass: glass is for controls floating over content, and glass buttons inside the
+        // scrolling timeline froze it during a pull to refresh.
+        .bisectIf(bisect == "glass") { $0.buttonStyle(.plain) }
+        .bisectIf(bisect != "glass") { $0.buttonStyle(.glass).buttonBorderShape(.circle) }
+        .padding(.leading, -12).padding(.bottom, 2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("turn-footer")
     }
@@ -607,7 +611,8 @@ private struct TurnFooterBar: View {
     private func icon(_ name: String) -> some View {
         Image(name).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary)
             .accessibilityHidden(true)
-            .frame(width: 30, height: 30)
+            .frame(width: 44, height: 44)
+            .contentShape(.rect)
     }
 }
 
