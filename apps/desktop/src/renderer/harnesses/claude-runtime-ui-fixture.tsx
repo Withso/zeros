@@ -50,7 +50,8 @@ export function ClaudeRuntimeUiFixture({ ctx, connected, openProviderSettings }:
   const [signIns, setSignIns] = useState(0);
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [recoveryLive, setRecoveryLive] = useState(true);
-  const nestedCtx = { ...ctx, subagentChildren: new Map<string, AgentMessage[]>([
+  const [openedChild, setOpenedChild] = useState<string | null>(null);
+  const nestedCtx = { ...ctx, openChild: setOpenedChild, subagentChildren: new Map<string, AgentMessage[]>([
     ["explore", [plan]], ["plan", [childRead]],
   ]) };
   // A normalized resumed projection keeps the launch row and retained feed.
@@ -127,7 +128,7 @@ export function ClaudeRuntimeUiFixture({ ctx, connected, openProviderSettings }:
         <h2 className="text-fg1 text-sm font-medium">Claude agents</h2>
         <div id="claude-agent-metadata"><SubagentCard message={explore} ctx={ctx} /></div>
         <div id="claude-agent-missing-metadata"><SubagentCard message={tool("missing", { rawInput: { description: "Inspect the source" } })} ctx={ctx} /></div>
-        <div id="claude-agent-nested"><SubagentCard message={explore} ctx={nestedCtx} /></div>
+        <div id="claude-agent-nested" data-opened-child={openedChild ?? undefined}><SubagentCard message={explore} ctx={nestedCtx} /></div>
         <div id="claude-agent-resumed"><SubagentCard message={{ ...explore, status: "in_progress" }} ctx={resumedCtx} /></div>
         <div id="claude-background-agent"><BackgroundTaskRecord message={tool("background-agent", {
           title: "Background Task", toolKind: "background_task", status: "in_progress",

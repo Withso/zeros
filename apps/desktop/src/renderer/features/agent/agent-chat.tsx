@@ -470,10 +470,10 @@ function AgentChatBody({
   const childTabTriggerRef = useRef<HTMLButtonElement>(null);
   const focusChildTab = useRef(false);
   const [childTab, setChildTab] = useState<{
-    chatId: typeof chatId; cwd: typeof childScope; execution: typeof execution; toolId: string; nativeId: string; selected: boolean;
+    chatId: typeof chatId; cwd: typeof childScope; execution: typeof execution; toolId: string; nativeId?: string; selected: boolean;
   } | null>(null);
-  const openChild = useCallback((toolId: string, nativeId: string) => {
-    if (!hostSurfaceActive || isCloudWorkspace(childScope)) return;
+  const openChild = useCallback((toolId: string, nativeId?: string) => {
+    if (!hostSurfaceActive) return;
     focusChildTab.current = true;
     setChildTab({ chatId, cwd: childScope, execution, toolId, nativeId, selected: true });
   }, [chatId, childScope, execution, hostSurfaceActive]);
@@ -481,7 +481,7 @@ function AgentChatBody({
     if (!childTab || childTab.chatId !== chatId || childTab.cwd !== childScope || childTab.execution !== execution) return undefined;
     return session.messages.find((message): message is import("./use-agent-session").AgentToolMessage =>
       message.kind === "tool" && message.toolKind === "subagent" &&
-      message.toolCallId === childTab.toolId && message.childSessionId === childTab.nativeId);
+      message.toolCallId === childTab.toolId && (childTab.nativeId === undefined || message.childSessionId === childTab.nativeId));
   }, [chatId, childScope, childTab, execution, session.messages]);
   const childActive = Boolean(childTool && childTab?.selected);
   useLayoutEffect(() => {
@@ -943,7 +943,7 @@ function AgentChatBody({
   const transcriptCtx: RendererContext = useMemo(
     () => ({
       transcriptReadOnly,
-      openChild: isCloudWorkspace(session.cwd) ? undefined : openChild,
+      openChild,
       isStreaming: false,
       lastMessageId: null,
       activeTurnStartedAt,

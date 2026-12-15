@@ -1,13 +1,14 @@
 // A delegated conversation is an unboxed nested feed. The group owns the
 // disclosure; each child tool retains its own bounded detail card.
-import { memo, useId, useMemo } from "react";
-import { Bot, ChevronDown, ChevronRight, MessageSquare } from "lucide-react";
+import { memo, useId, useLayoutEffect, useMemo, useRef } from "react";
+import { ArrowUpRight, Bot, ChevronDown, ChevronRight, MessageSquare } from "lucide-react";
 import { useTurnSequence } from "../use-turn-sequence";
 import { useTurnDisclosure } from "../turn-disclosures";
 import { MessageView } from "./message-view";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 import type { RendererContext } from "./types";
-import { Button } from "@/renderer/shared/ui/primitives/button";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { Tooltip } from "@/renderer/shared/ui/primitives/tooltip";
 import { agentReportText, matchSubagent } from "./subagent";
 import { EventStripe } from "./event-stripe";
 import { renderDetail } from "./event-row-renderer";
@@ -94,6 +95,15 @@ export const SubagentCard = memo(
     const [promptOpen, setPromptOpen] = useTurnDisclosure<boolean>(tool.id, "prompt", false);
     const bodyId = useId();
     const promptId = useId();
+    const headerRef = useRef<HTMLButtonElement>(null);
+    const foldedFromRail = useRef(false);
+    // Folding from the bottom of a long feed would leave the reader below
+    // the card; bring its header back into view.
+    useLayoutEffect(() => {
+      if (open || !foldedFromRail.current) return;
+      foldedFromRail.current = false;
+      headerRef.current?.scrollIntoView({ block: "nearest" });
+    }, [open]);
     const Chevron = open ? ChevronDown : ChevronRight;
     const headerLinks = useMemo(() => links.enabled
       ? [...new Set(localLinkSpans(headerText, links.scheme).map((span) => span.href))]
@@ -103,6 +113,7 @@ export const SubagentCard = memo(
     const toggleOpen = () => setOpen((value) => !value);
     const header = (
         <ListRow
+          ref={headerRef}
           type="button"
           data-list-row-disclosure=""
           // With links in its header, the ListRowGroup around the pills draws
@@ -170,25 +181,52 @@ export const SubagentCard = memo(
         <span data-tool-preview="" className={cn("truncate text-xs", TOOL_DESCRIPTION_FIT, failed ? "text-red-text" : "text-fg2")}>{headerText}</span>
       </ListRowGroup>
     ) : header;
+    // Local binds a native child session; cloud has the child's transcript
+    // rows. Either is enough for the child tab to render.
     const binding = tool.childSessionId;
+    const canOpenChild = !inTab && tool.toolKind === "subagent" && !!ctx.openChild &&
+      (!!binding || children.length > 0);
     return (
       <div className="flex min-w-0 flex-col" data-agent-group="">
-        {!inTab && (binding && tool.toolKind === "subagent" && ctx.openChild ? (
-          <div className="flex min-w-0 items-center gap-1">
-            <div className="min-w-0 flex-1">{headerWithLinks}</div>
-            <Button type="button" variant="ghost" onClick={() => ctx.openChild?.(tool.toolCallId, binding)}>
-              Open child
-            </Button>
+        {inTab ? null : canOpenChild ? (
+          <div className="group/agent-head flex min-w-0 items-center gap-1">
+            {headerWithLinks}
+            <Tooltip label="Open in tab">
+              <IconButton
+                label="Open in tab"
+                data-agent-open-child=""
+                className="opacity-0 group-hover/agent-head:opacity-100 focus-visible:opacity-100"
+                onClick={() => ctx.openChild?.(tool.toolCallId, binding)}
+              >
+                <ArrowUpRight />
+              </IconButton>
+            </Tooltip>
           </div>
-        ) : headerWithLinks)}
+        ) : headerWithLinks}
         {(open || inTab) && (
           <div
             id={bodyId}
             data-agent-children=""
             // Same 8px rhythm as the working feed (WORKING_FEED_GAP) between
             // the prompt row, each working segment, and the output.
-            className="border-border2 mt-2 ml-1.5 flex min-w-0 flex-col gap-y-2 border-l pl-4"
+            className={cn(
+              "border-border2 relative mt-2 ml-1.5 flex min-w-0 flex-col gap-y-2 border-l pl-4",
+              !inTab && "duration-fast ease-standard transition-colors has-[>[data-agent-rail]:hover]:border-fg3",
+            )}
           >
+            {!inTab && (
+              // A pointer shortcut over the line; the header stays the
+              // keyboard and screen reader toggle.
+              <div
+                data-agent-rail=""
+                aria-hidden="true"
+                className="absolute inset-y-0 -left-1.5 w-3 cursor-pointer"
+                onClick={() => {
+                  foldedFromRail.current = true;
+                  setOpen(false);
+                }}
+              />
+            )}
             {promptHtml && (
               <div className="flex min-w-0 flex-col">
                 <ListRow

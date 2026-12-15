@@ -117,6 +117,20 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
   await expect(child.locator("[data-agent-label]").first()).toContainText("Agent · Plan · Haiku 5.5");
   await child.getByRole("button", { name: "Agent Plan the migration", exact: true }).click();
   await expect(child.getByRole("button", { name: "Read 1 line router.ts", exact: true })).toBeVisible();
+  // The line beside an open Agent folds it; the header stays the keyboard toggle.
+  const childHeader = child.getByRole("button", { name: "Agent Plan the migration", exact: true });
+  await child.locator("[data-agent-rail]").click();
+  await expect(childHeader).toHaveAttribute("aria-expanded", "false");
+  await expect(child.getByRole("button", { name: "Read 1 line router.ts", exact: true })).toHaveCount(0);
+  await expect(childHeader).toBeInViewport();
+  // Open in tab is a hover arrow; cloud offers it from the child transcript alone.
+  const openParent = parent.getByRole("button", { name: "Open in tab" }).first();
+  await expect(openParent).toHaveCSS("opacity", "0");
+  await parent.getByRole("button", { name: "Agent Review the workspace", exact: true }).hover();
+  await expect(openParent).toHaveCSS("opacity", "1");
+  await openParent.click();
+  await expect(parent).toHaveAttribute("data-opened-child", "explore");
+  check("An Agent folds from its line and opens in its own tab from a hover arrow", true);
   const resumed = page.locator("#claude-agent-resumed");
   await expect(resumed.getByLabel("Agent working", { exact: true })).toBeVisible();
   await expect(resumed.locator("[data-agent-label]")).toHaveText("Agent · Explore · Sonnet 5.5 High");
