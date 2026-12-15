@@ -1,6 +1,6 @@
 import React, { useRef, type MouseEvent, type ReactNode } from "react";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
-import { BellOff, BellRing, Check, CircleStop, GitBranchPlus, Link, Pencil, Pin, PinOff, RotateCw, ShieldCheck, SquarePlus, UserRoundCog } from "lucide-react";
+import { BellOff, BellRing, Check, CircleStop, GitBranchPlus, Link, Pencil, Pin, PinOff, RotateCw, Settings, ShieldCheck, SquarePlus, UserRoundCog } from "lucide-react";
 import { ArchiveIcon } from "./archive-icon";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
 import { useCloudFolderSharedDocument } from "../../state/cloud-workspace-creators";
@@ -57,6 +57,8 @@ export interface WorkspaceContextMenuProps {
   onRename?: () => void;
   /** Sidebar rows: "Open in new tab", or "Go to tab" when it is already open. */
   openInTab?: { label: string; onSelect: () => void };
+  /** Opens the owning repository's settings; omit for folders and rows without a repository. */
+  onOpenRepositorySettings?: () => void;
   /** The right-click target — wrapped as the menu trigger via `asChild`. */
   children: ReactNode;
   /** Top-bar tabs anchor their context menu to the trigger's bottom-left rather
@@ -90,6 +92,7 @@ export function WorkspaceContextMenu({
   continueDisabled = false,
   onRename,
   openInTab,
+  onOpenRepositorySettings,
   children,
   placement = "pointer",
 }: WorkspaceContextMenuProps) {
@@ -232,6 +235,13 @@ export function WorkspaceContextMenu({
           >
             <Link />
             <span>Copy link</span>
+          </ContextMenuItem>
+        )}
+
+        {onOpenRepositorySettings && !folderWorkspace && (
+          <ContextMenuItem onSelect={onOpenRepositorySettings}>
+            <Settings />
+            <span>Repository settings</span>
           </ContextMenuItem>
         )}
 
