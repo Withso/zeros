@@ -1,10 +1,24 @@
 import { parse as parseToml } from "smol-toml";
 import { asString, mcpUrlError, type RawServer } from "./mcp-server-model";
+import { catalogForHost } from "./customize/mcp-logo-catalog";
 import type { ParsedJsonImport } from "./customize-model";
 
 export const MCP_IMPORT_MAX_BYTES = 256 * 1024;
 const object = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const fail = (error: string): ParsedJsonImport => ({ servers: [], warnings: [], error });
+const GENERIC_LABELS = new Set(["mcp", "api", "www", "server", "servers"]);
+
+/** A server's name from its address (Cust-MCP-Add-flows #1): the product for
+ * a known host ("mcp.linear.app" is linear), else the first label that isn't
+ * a generic one, never the top-level domain. */
+export function serverNameFromUrl(url: string): string {
+  const host = new URL(url).hostname.toLowerCase();
+  const known = catalogForHost(host);
+  if (known) return known.id;
+  const labels = host.split(".").filter(Boolean);
+  const named = labels.length > 1 ? labels.slice(0, -1) : labels;
+  return named.find((label) => !GENERIC_LABELS.has(label)) ?? named[0] ?? "server";
+}
 
 /** Parse only: never run a command, read source-machine env, connect, or save. */
 export function parseMcpConfiguration(input: string): ParsedJsonImport {
@@ -13,7 +27,7 @@ export function parseMcpConfiguration(input: string): ParsedJsonImport {
   if (new TextEncoder().encode(text).byteLength > MCP_IMPORT_MAX_BYTES) return fail("Configuration must be smaller than 256 KB.");
   if (/^https?:\/\//i.test(text)) {
     const error = mcpUrlError(text);
-    return error ? fail(error) : { servers: [{ name: new URL(text).hostname.split(".")[0], transport: "http", url: text }], warnings: [], error: null };
+    return error ? fail(error) : { servers: [{ name: serverNameFromUrl(text), transport: "http", url: text }], warnings: [], error: null };
   }
   let parsed: unknown;
   if (/^[{[#]/.test(text) || /^\s*\[\[?mcp(?:_servers|\.servers)[.\]\s]/m.test(text)) {
@@ -56,7 +70,7 @@ export function parseMcpConfiguration(input: string): ParsedJsonImport {
     const scopes = auth?.scopes ?? candidate.oauth_scopes;
     const headers = candidate.headers ?? candidate.http_headers;
     const entry: RawServer = {
-      name: name || (transport === "http" ? new URL(url).hostname.split(".")[0] : command.split(/[\\/]/).pop() ?? "server"),
+      name: name || (transport === "http" ? serverNameFromUrl(url) : command.split(/[\\/]/).pop() ?? "server"),
       transport,
       ...(candidate.env ? { env: candidate.env } : {}),
       ...(transport === "stdio" ? {

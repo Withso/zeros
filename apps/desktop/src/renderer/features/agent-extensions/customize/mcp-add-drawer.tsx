@@ -17,10 +17,14 @@ import { parseMcpConfiguration } from "../mcp-configuration-import";
 import { mcpDraftError } from "../mcp-form-save";
 import { secureDraftFromServer, serverFromDraft, type Draft, type RawServer } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft } from "./mcp-connection-form";
+import { catalogForHost, type McpCatalogEntry } from "./mcp-logo-catalog";
+import { McpLogo } from "./mcp-logo";
+import { urlWithoutScheme } from "./mcp-drawer-model";
 import type { McpAddressEntry } from "./customize-view-model";
 
+/** A new remote server signs in by default (Cust-MCP-Add-flows #2). */
 function newDraft(): Draft {
-  return { ...secureDraftFromServer(null), transport: "http", auth: "none" };
+  return { ...secureDraftFromServer(null), transport: "http", auth: "oauth" };
 }
 
 type AddOwner = "organization" | "user";
@@ -55,6 +59,9 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   const [error, setError] = useState<string | null>(null);
   const [duplicate, setDuplicate] = useState<McpAddressEntry | null>(null);
   const [saving, setSaving] = useState(false);
+  // A pasted address waits on the first step: a known product first, then
+  // "Add as a custom server" (Cust-MCP-Add-flows #1).
+  const [found, setFound] = useState<{ server: RawServer; entry: McpCatalogEntry | null } | null>(null);
 
   // Two steps (Cust-MCP-Add, Cust-MCP-Add-flows): the paste box and Custom
   // server, then the server's form, with Back.
@@ -68,6 +75,14 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
     if (!text.trim()) return;
     const result = parseMcpConfiguration(text);
     if (result.error || !result.servers.length) { setError(result.error ?? "Nothing to add in that text."); return; }
+    if (/^https?:\/\//i.test(text.trim()) && result.servers.length === 1) {
+      const server = result.servers[0]!;
+      const entry = catalogForHost(new URL(String(server.url)).hostname);
+      setFound({ server: { ...server, auth: "oauth" }, entry });
+      setPaste(text.trim());
+      return;
+    }
+    setFound(null);
     setCandidates(result.servers);
     setCandidate("0");
     fill(result.servers[0]!);
@@ -86,8 +101,10 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
     }
     setDuplicate(null);
     setSaving(true);
-    try { await onAdd(draft); }
-    finally { setSaving(false); }
+    // Saved: the drawer stays busy until it turns into the new server's.
+    let saved = false;
+    try { saved = await onAdd(draft); }
+    finally { if (!saved) setSaving(false); }
   };
 
   const note = `Adds to ${targetLabel}${targetHint ? `: ${targetHint}` : "."}`;
@@ -106,7 +123,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
               placeholder="Paste a URL or a config"
               spellCheck={false}
               autoComplete="off"
-              onChange={(event) => { setPaste(event.target.value); setError(null); }}
+              onChange={(event) => { setPaste(event.target.value); setError(null); setFound(null); }}
               onPaste={(event) => {
                 const text = event.clipboardData.getData("text");
                 if (!text) return;
@@ -119,6 +136,27 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
             />
           </InputGroup>
           {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
+          {found ? (
+            <>
+              {found.entry ? (
+                <section aria-label="Found" className="flex flex-col gap-2">
+                  <h3 className="text-fg1 m-0 px-0.5 text-xs leading-4.5 font-medium">Found</h3>
+                  <SettingsList>
+                    <SettingsRow label={found.entry.name} hint={`${new URL(String(found.server.url)).hostname} · known server`}
+                      leading={<McpLogo server={found.server} size="tile" />}>
+                      <Button variant="secondary" size="compact" onClick={() => { fill({ ...found.server, name: found.entry!.id }); setCandidates([]); setStep("custom"); }}>Add</Button>
+                    </SettingsRow>
+                  </SettingsList>
+                </section>
+              ) : null}
+              <SettingsList>
+                <SettingsLinkRow label="Add as a custom server" hint={<span className="font-mono">{urlWithoutScheme(String(found.server.url))}</span>}
+                  leading={<RowIcon><Plus /></RowIcon>}
+                  onClick={() => { fill(found.server); setCandidates([]); setStep("custom"); }} />
+              </SettingsList>
+              <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">Pasting JSON or TOML from another tool lists every server it holds, ready to import.</p>
+            </>
+          ) : null}
           {owner && owners && onOwnerChange ? (
             <SettingsList>
               <SettingsRow label="Owner" hint="Who manages it">
@@ -175,7 +213,9 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
         ) : null}
         <div className="flex items-center justify-end gap-2">
           <Button variant="ghost" onClick={onCancel} disabled={saving}>Cancel</Button>
-          <Button variant="primary" loading={saving} disabled={!!duplicate} onClick={() => void submit(false)}>Add server</Button>
+          <Button variant="primary" loading={saving} disabled={!!duplicate} onClick={() => void submit(false)}>
+            {connection.draft.transport !== "stdio" && connection.draft.auth === "oauth" ? "Add and sign in" : "Add"}
+          </Button>
         </div>
       </SideDrawerFooter>
     </>

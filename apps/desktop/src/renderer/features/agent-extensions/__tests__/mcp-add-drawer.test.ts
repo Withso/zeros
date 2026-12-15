@@ -60,16 +60,35 @@ describe("the Add drawer", () => {
     expect(onImport).toHaveBeenCalledOnce();
   });
 
-  it("fills the form from a pasted URL, and Back returns to the paste box", async () => {
+  it("offers a pasted URL as a custom server, fills the form, and Back returns to the paste box", async () => {
     await render();
     await type(paste()!, "https://docs.example/mcp");
     await act(async () => paste()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    // An unknown address: no Found row, only "Add as a custom server" (Cust-MCP-Add-flows #1).
+    expect(title()).toBe("Add MCP server");
+    expect(host.querySelector("[aria-label='Found']")).toBeNull();
+    expect(host.textContent).toContain("Pasting JSON or TOML from another tool lists every server it holds, ready to import.");
+    await act(async () => [...host.querySelectorAll("button")].find((node) => node.textContent?.startsWith("Add as a custom server"))!.click());
     expect(title()).toBe("Custom server");
     expect(host.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!.value).toBe("https://docs.example/mcp");
-    await act(async () => button("Add server")!.click());
+    // Sign in is the default, so the button says what happens next.
+    await act(async () => button("Add and sign in")!.click());
     expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ transport: "http", url: "https://docs.example/mcp" }));
     await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Back']")!.click());
     expect(title()).toBe("Add MCP server");
+  });
+
+  it("finds a known product from its address and names it after the product", async () => {
+    await render();
+    await type(paste()!, "https://mcp.linear.app/mcp");
+    await act(async () => paste()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const found = host.querySelector<HTMLElement>("[aria-label='Found']")!;
+    expect(found.textContent).toContain("Linear");
+    expect(found.textContent).toContain("mcp.linear.app · known server");
+    await act(async () => [...found.querySelectorAll("button")].find((node) => node.textContent === "Add")!.click());
+    expect(title()).toBe("Custom server");
+    await act(async () => button("Add and sign in")!.click());
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "linear", auth: "oauth", url: "https://mcp.linear.app/mcp" }));
   });
 
   it("says when pasted text holds nothing to add, and stays on the first step", async () => {

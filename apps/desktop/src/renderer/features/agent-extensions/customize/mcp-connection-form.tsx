@@ -4,11 +4,10 @@
 // vault, and "Advanced client identity" (D33, today's OAuth client options).
 
 import { useId } from "react";
-import { ChevronRight, Plus, Trash2 } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 
 import { cn, Input } from "../../../shared/ui";
 import { Button } from "../../../shared/ui/primitives/button";
-import { IconButton } from "../../../shared/ui/primitives/icon-button";
 import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/primitives/select";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../../shared/ui/primitives/elements";
@@ -21,6 +20,36 @@ export interface ArgRow { id: number; value: string }
 export interface ConnectionDraft {
   draft: Draft;
   args: ArgRow[];
+  /** The Command field as typed, while it is being edited. */
+  line?: string;
+}
+
+/** Splits a pasted command into words as a shell would (quotes and
+ * backslashes), without expanding anything (Cust-MCP-States #3). */
+export function splitCommandLine(line: string): string[] {
+  const words: string[] = [];
+  let word = "", quote: "'" | "\"" | null = null, started = false;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]!;
+    if (quote === "'") { if (char === "'") quote = null; else word += char; continue; }
+    if (quote === "\"") {
+      if (char === "\"") quote = null;
+      else if (char === "\\" && index + 1 < line.length && "\"\\$`".includes(line[index + 1]!)) word += line[++index];
+      else word += char;
+      continue;
+    }
+    if (char === "'" || char === "\"") { quote = char; started = true; continue; }
+    if (char === "\\" && index + 1 < line.length) { word += line[++index]; started = true; continue; }
+    if (/\s/.test(char)) { if (started) { words.push(word); word = ""; started = false; } continue; }
+    word += char; started = true;
+  }
+  if (started) words.push(word);
+  return words;
+}
+
+/** The command and its arguments as one line, quoting words that need it. */
+export function joinCommandLine(words: readonly string[]): string {
+  return words.map((word) => word === "" ? "''" : /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`).join(" ");
 }
 
 export function connectionDraftFrom(draft: Draft): ConnectionDraft {
@@ -50,6 +79,12 @@ const OAUTH_CLIENTS: { value: OAuthClientMode; label: string }[] = [
   { value: "custom", label: "Your own client" },
 ];
 
+const AUTH_OPTIONS = [
+  { value: "oauth", label: "Sign in" },
+  { value: "header", label: "API key" },
+  { value: "none", label: "None" },
+] as const;
+
 const KIND_OPTIONS = [
   { value: "remote", label: "Remote URL" },
   { value: "command", label: "Command" },
@@ -69,18 +104,11 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
 }) {
   const id = useId();
   const { draft, args } = value;
-  const set = <K extends keyof Draft>(key: K, next: Draft[K]) => onChange({ draft: { ...draft, [key]: next }, args });
-  const setArgs = (next: ArgRow[]) => onChange({ draft, args: next });
+  const set = <K extends keyof Draft>(key: K, next: Draft[K]) => onChange({ ...value, draft: { ...draft, [key]: next } });
   const remote = draft.transport !== "stdio";
   const fieldCls = "text-fg1 font-sans text-xs";
   return (
     <fieldset disabled={disabled} className="m-0 flex min-w-0 flex-col border-0 p-0">
-      {showName ? (
-        <SettingsField label="Name" htmlFor={`${id}-name`}>
-          <Input id={`${id}-name`} autoFocus={nameAutoFocus} value={draft.name} onChange={(event) => set("name", event.target.value)}
-            placeholder="e.g. context7" className={fieldCls} autoComplete="off" spellCheck={false} />
-        </SettingsField>
-      ) : null}
       <SettingsRow label="Type" hint={draft.transport === "sse" ? "Legacy SSE" : undefined}>
         <SegmentedControl
           aria-label="Server type"
@@ -94,17 +122,17 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
         <>
           <SettingsField label="URL" htmlFor={`${id}-url`}>
             <Input id={`${id}-url`} value={draft.url} onChange={(event) => set("url", event.target.value)}
-              placeholder="https://mcp.example.com/mcp" className={fieldCls} spellCheck={false} autoComplete="off" />
+              placeholder="https://mcp.example.com/mcp" className={cn(fieldCls, "font-mono")} spellCheck={false} autoComplete="off" />
           </SettingsField>
+          {showName ? (
+            <SettingsField label="Name" htmlFor={`${id}-name`}>
+              <Input id={`${id}-name`} autoFocus={nameAutoFocus} value={draft.name} onChange={(event) => set("name", event.target.value)}
+                placeholder="e.g. context7" className={fieldCls} autoComplete="off" spellCheck={false} />
+            </SettingsField>
+          ) : null}
           <SettingsRow label="Sign-in">
-            <Select value={draft.auth} onValueChange={(next) => set("auth", next as Draft["auth"])} disabled={disabled}>
-              <SelectTrigger aria-label="Authentication" className="min-w-40"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="oauth">Sign in</SelectItem>
-                <SelectItem value="header">API key</SelectItem>
-                <SelectItem value="none">No sign-in</SelectItem>
-              </SelectContent>
-            </Select>
+            <SegmentedControl aria-label="Authentication" value={draft.auth} options={AUTH_OPTIONS} disabled={disabled}
+              onValueChange={(next) => set("auth", next as Draft["auth"])} />
           </SettingsRow>
           {draft.auth === "header" || (draft.auth === "oauth" && draft.headers.length > 0) ? (
             <SettingsField label="Headers" hint="Stored securely. Use ${NAME} for a variable.">
@@ -114,41 +142,47 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
         </>
       ) : (
         <>
-          <SettingsField label="Command" htmlFor={`${id}-command`}>
-            <Input id={`${id}-command`} value={draft.command} onChange={(event) => set("command", event.target.value)}
-              placeholder="npx" className={fieldCls} spellCheck={false} />
+          <SettingsField label="Command" htmlFor={`${id}-command`} hint="Paste the whole command; arguments are split for you.">
+            <Input id={`${id}-command`} value={value.line ?? joinCommandLine([draft.command, ...args.map((row) => row.value)].filter((word, index) => index > 0 || word !== ""))}
+              onChange={(event) => {
+                const line = event.target.value;
+                const [command = "", ...rest] = splitCommandLine(line);
+                onChange({ draft: { ...draft, command }, args: rest.map((word) => ({ id: nextKvId(), value: word })), line });
+              }}
+              placeholder="npx -y @acme/mcp" className={cn(fieldCls, "font-mono")} spellCheck={false} autoComplete="off" />
           </SettingsField>
-          <SettingsField label="Arguments">
-            <div className="flex flex-col gap-2">
-              {args.map((row, index) => (
-                <div className="flex items-center gap-2" key={row.id}>
-                  <Input aria-label={`Argument ${index + 1}`} value={row.value} spellCheck={false} className={cn(fieldCls, "min-w-0")}
-                    placeholder={index === 0 ? "--yes" : "Argument"}
-                    onChange={(event) => setArgs(args.map((entry) => entry.id === row.id ? { ...entry, value: event.target.value } : entry))} />
-                  <IconButton size="standard" label={`Remove argument ${index + 1}`} onClick={() => setArgs(args.filter((entry) => entry.id !== row.id))}>
-                    <Trash2 aria-hidden="true" />
-                  </IconButton>
-                </div>
-              ))}
-              <Button variant="secondary" className="self-center" onClick={() => setArgs([...args, { id: nextKvId(), value: "" }])}>
-                <Plus aria-hidden="true" />Add argument
-              </Button>
-            </div>
-          </SettingsField>
-          <SettingsField label="Working directory" htmlFor={`${id}-cwd`} hint="Optional. Relative to the workspace.">
-            <Input id={`${id}-cwd`} value={draft.cwd} onChange={(event) => set("cwd", event.target.value)}
-              placeholder="Workspace folder" className={fieldCls} spellCheck={false} />
-          </SettingsField>
-          <SettingsField label="Also listens on" htmlFor={`${id}-listen`} hint="Optional local HTTP endpoint.">
-            <Input id={`${id}-listen`} value={draft.listenUrl ?? ""} onChange={(event) => set("listenUrl", event.target.value)}
-              placeholder="http://127.0.0.1:8080/mcp" className={fieldCls} spellCheck={false} />
-          </SettingsField>
+          {showName ? (
+            <SettingsField label="Name" htmlFor={`${id}-name`}>
+              <Input id={`${id}-name`} autoFocus={nameAutoFocus} value={draft.name} onChange={(event) => set("name", event.target.value)}
+                placeholder="e.g. context7" className={fieldCls} autoComplete="off" spellCheck={false} />
+            </SettingsField>
+          ) : null}
         </>
       )}
       {variablesApply(draft) ? (
         <SettingsField label="Variables" hint={remote ? "Use in headers as ${NAME}." : "Stored securely."}>
           <KeyValueFields kind="variable" rows={draft.env} onChange={(rows) => set("env", rows)} />
         </SettingsField>
+      ) : null}
+      {!remote ? (
+        <Collapsible defaultOpen={!!draft.cwd.trim() || !!draft.listenUrl?.trim()}>
+          <CollapsibleTrigger asChild>
+            <Button variant="ghost" className="text-fg2 group px-0">
+              Advanced
+              <ChevronRight className="group-data-[state=open]:rotate-90" aria-hidden="true" />
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <SettingsField label="Working directory" htmlFor={`${id}-cwd`} hint="Optional. Relative to the workspace.">
+              <Input id={`${id}-cwd`} value={draft.cwd} onChange={(event) => set("cwd", event.target.value)}
+                placeholder="Workspace folder" className={fieldCls} spellCheck={false} />
+            </SettingsField>
+            <SettingsField label="Also listens on" htmlFor={`${id}-listen`} hint="Optional local HTTP endpoint.">
+              <Input id={`${id}-listen`} value={draft.listenUrl ?? ""} onChange={(event) => set("listenUrl", event.target.value)}
+                placeholder="http://127.0.0.1:8080/mcp" className={fieldCls} spellCheck={false} />
+            </SettingsField>
+          </CollapsibleContent>
+        </Collapsible>
       ) : null}
       {remote && draft.auth === "oauth" ? (
         <Collapsible defaultOpen={draft.oauthMode === "custom"}>

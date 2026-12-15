@@ -424,6 +424,22 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const mutating = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const [pendingAdd, setPendingAdd] = useState<{ name: string; storage: McpRow["storage"]; owner: "organization" | "user" | null; signIn: boolean; at: number } | null>(null);
+  // A server just added: open it when its row arrives; give up after a while.
+  useEffect(() => {
+    if (!pendingAdd) return;
+    const row = allRows.find((candidate) => candidate.storage === pendingAdd.storage && asString(candidate.server.name) === pendingAdd.name
+      && (pendingAdd.owner === null || candidate.owner === pendingAdd.owner));
+    if (row) {
+      setPendingAdd(null);
+      open(row);
+      if (pendingAdd.signIn) { const target = signInTarget(row); if (target) void signIn.signIn(target); }
+      return;
+    }
+    const timer = setTimeout(() => { setPendingAdd(null); setOpened((current) => current?.kind === "add" ? null : current); }, Math.max(0, pendingAdd.at + 8000 - Date.now()));
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- open and signInTarget are recreated each render; the row list drives it.
+  }, [pendingAdd, allRows]);
   const run = async (work: () => Promise<void>, failure: string): Promise<boolean> => {
     if (mutating.current) return false;
     mutating.current = true;
@@ -635,7 +651,15 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       source.refreshGateway();
     } });
     toast.success("MCP server added");
-    if (mounted.current) setOpened(null);
+    // The drawer stays and turns into the new server's once its row arrives
+    // (Cust-MCP-Add-flows #3); a sign-in server starts its sign-in there.
+    if (mounted.current) setPendingAdd({
+      name: asString(draft.name).trim(),
+      storage: cloudView ? "cloud" : view === "local" ? "local" : "repo-local",
+      owner: cloudView ? addTargetOwner : null,
+      signIn: draft.transport !== "stdio" && draft.auth === "oauth",
+      at: Date.now(),
+    });
   }, "Couldn’t add this MCP server.");
   const [importing, setImporting] = useState(false);
 
