@@ -173,8 +173,15 @@ export function DesignSystemView({
   const tokens = read.status === "ready" ? read.tokens : null;
   const folderFiles = useDesignSystemFolderListing(folder, directory, revision, active && read.status === "ready");
   const guessed = useMemo(() => (tokens && directory ? designSystemFileList(tokens, directory) : []), [directory, tokens]);
-  // The repo's own listing once it lands; until then the files tokens.json implies.
-  const files = folderFiles ?? guessed;
+  // The repo's own listing once it lands; until then the files tokens.json
+  // implies. A capped listing of a big repo can miss deep paths, so the files
+  // this view just read are always in it.
+  const files = useMemo(() => {
+    if (!folderFiles || !directory) return guessed;
+    const paths = designSystemPaths(directory);
+    const known = [paths.tokens, ...(read.status === "ready" && read.readme !== null ? [paths.readme] : [])];
+    return [...new Set([...folderFiles, ...known])];
+  }, [directory, folderFiles, guessed, read]);
   const sections = useMemo(() => (tokens ? designSystemViewSections(tokens, files.length) : []), [files.length, tokens]);
   const shown = sections.find((section) => section.id === sectionId) ?? sections[0] ?? null;
   const shownSection = shown?.id ?? "overview";
@@ -262,7 +269,9 @@ export function DesignSystemView({
           onEdit={edits.apply}
           onAddComponent={() => ask(designSystemAddBrief({ directory, section: "Components" }))}
           onGoTo={(section) => {
-            setSectionId(section);
+            // tokens.json shows in the file's own colour section, "color" or "colors".
+            const colors = tokens.sections.find((candidate) => candidate.kind === "color");
+            setSectionId(section === "color" && colors ? colors.id : section);
             setComponentName(null);
           }}
         />

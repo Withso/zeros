@@ -184,7 +184,8 @@ export function DesignSystemFilesView({
   if (!files.length) return <p className="text-fg3 m-0 p-6 text-xs">This folder has no files yet.</p>;
   return (
     <div className="flex min-h-full" data-design-system-files="">
-      <div className="border-border1 w-96 shrink-0 border-r pb-4">
+      {/* Room under the last row for the floating Ask agent. */}
+      <div className="border-border1 w-96 shrink-0 border-r pb-12">
         {group("Folders", groups.folders.map((node) => renderFolder(node, 0)))}
         {group("Documents", groups.documents.map((file) => renderFile(file, 0)))}
         {group("Data", groups.data.map((file) => renderFile(file, 0)))}
@@ -225,33 +226,38 @@ function DesignSystemFilePreview({
   const name = path.split("/").at(-1) ?? path;
   const relative = path.slice(root.length + 1);
   const where = designSystemFileShownIn(relative);
-  const text = !IMAGE.test(name);
-  const [content, setContent] = useState<{ text: string | null; error: string | null } | null>(null);
+  const [content, setContent] = useState<{ text: string | null; image: string | null; note: string | null; error: string | null; bytes: number | null } | null>(null);
   useEffect(() => {
-    if (!folder || !text) return;
+    if (!folder) return;
     let current = true;
     readWorkspaceFile(folder, path).then(
       (result) => {
         if (!current) return;
-        if (result?.kind === "text" && typeof result.content === "string") setContent({ text: result.content, error: null });
-        else setContent({ text: null, error: result?.kind === "too-large" ? "Too large to preview." : result?.error ?? "Couldn't read this file." });
+        const bytes = result?.bytes ?? null;
+        if (result?.kind === "text" && typeof result.content === "string") setContent({ text: result.content, image: null, note: null, error: null, bytes });
+        else if (result?.kind === "image" && result.dataUrl) setContent({ text: null, image: result.dataUrl, note: null, error: null, bytes });
+        else if (result?.kind === "binary" || result?.kind === "image" || result?.kind === "video") setContent({ text: null, image: null, note: "No preview for this kind of file.", error: null, bytes });
+        else if (result?.kind === "too-large") setContent({ text: null, image: null, note: "Too large to preview.", error: null, bytes });
+        else setContent({ text: null, image: null, note: null, error: result?.error ?? "Couldn't read this file.", bytes: null });
       },
-      (error: unknown) => current && setContent({ text: null, error: error instanceof Error ? error.message : String(error) }),
+      (error: unknown) => current && setContent({ text: null, image: null, note: null, error: error instanceof Error ? error.message : String(error), bytes: null }),
     );
     return () => { current = false; };
-  }, [folder, path, revision, text]);
+  }, [folder, path, revision]);
 
   return (
     <aside aria-label={`${name} preview`} className="flex min-w-0 flex-1 flex-col items-center gap-3 p-4" data-design-system-file-preview={path}>
       <div className="border-border1 bg-bg2 h-64 w-full max-w-md overflow-hidden rounded-lg border">
-        {!text ? (
-          <p className="text-fg3 m-0 p-3 text-xs">No preview for images yet.</p>
-        ) : !content ? (
+        {!content ? (
           <div aria-busy="true" aria-label={`Loading ${name}`} className="h-full" />
         ) : content.error ? (
           <p className="text-red-text m-0 p-3 text-xs">{content.error}</p>
+        ) : content.image ? (
+          <img src={content.image} alt="" className="h-full w-full object-contain p-3" />
+        ) : content.note ? (
+          <p className="text-fg3 m-0 p-3 text-xs">{content.note}</p>
         ) : (
-          <pre className="text-fg2 m-0 h-full overflow-hidden p-3 font-mono text-3xxs whitespace-pre">{content.text!.slice(0, PREVIEW_LIMIT)}</pre>
+          <pre className="text-fg2 m-0 h-full overflow-hidden p-3 font-mono text-3xxs whitespace-pre">{(content.text ?? "").slice(0, PREVIEW_LIMIT)}</pre>
         )}
       </div>
       <div className="flex gap-2">
@@ -260,8 +266,8 @@ function DesignSystemFilePreview({
       <div className="flex flex-col items-center gap-1 text-center">
         <span className="text-fg1 text-sm font-medium">{name}</span>
         <span className="text-fg3 text-xs">{designSystemFileKind(name)}{where ? ` · Shown in ${where.label}` : ""}</span>
-        {content?.text != null ? (
-          <span className="text-fg3 text-xs" data-design-system-file-size="">{designSystemFileSize(new TextEncoder().encode(content.text).length)} · {(name.split(".").at(-1) ?? "").toUpperCase()}</span>
+        {content?.bytes != null ? (
+          <span className="text-fg3 text-xs" data-design-system-file-size="">{designSystemFileSize(content.bytes)} · {(name.split(".").at(-1) ?? "").toUpperCase()}</span>
         ) : null}
         <span className="text-fg3 font-mono text-3xxs">{relative ? `design-system/${relative}` : path}</span>
       </div>

@@ -214,8 +214,8 @@ export async function runDesignSystemSmoke({ page, check }) {
   await view.locator('[data-design-system-section="files"]').click();
   const filesView = view.locator("[data-design-system-files]");
   await expect(filesView).toBeVisible();
-  check("Files counts the folder's files as the repo lists them",
-    (await view.locator('[data-design-system-section="files"]').innerText()).includes("6"));
+  await expect(view.locator('[data-design-system-section="files"]')).toHaveText(/Files\s*6$/);
+  check("Files counts the folder's files as the repo lists them", true);
   const groupNames = await filesView.locator('[role="group"]').evaluateAll((groups) => groups.map((group) => group.getAttribute("aria-label")));
   check("Files groups folders, documents, data and styles", JSON.stringify(groupNames) === JSON.stringify(["Folders", "Documents", "Data", "Styles"]), JSON.stringify(groupNames));
   const readmeRow = filesView.locator('[data-design-system-file="North One - Design/design-system/README.md"]');

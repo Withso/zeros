@@ -1554,7 +1554,8 @@ async function main() {
         const written = harnessDesignSystemWrite(params.path, params.content, params.expectedContent, new URLSearchParams(location.search).has("designSystem"));
         if (written) return { type: "WORKSPACE_RESPONSE", result: written };
       }
-      if (message.op === "file.tree" && new URLSearchParams(location.search).has("designSystem"))
+      // The plain listing only: mention searches keep their own answer.
+      if (message.op === "file.tree" && new URLSearchParams(location.search).has("designSystem") && !message.params?.includeIgnored && !message.params?.query)
         return { type: "WORKSPACE_RESPONSE", result: { files: harnessDesignSystemListing(), truncated: false, designDirectories: ["North One - Design"] } };
       if (workbenchHarness && message.op === "file.tree") return { type: "WORKSPACE_RESPONSE", result: { files: [], truncated: false, designDirectories: ["North One - Design"] } };
       if (workbenchHarness && message.op === "file.ignored") return { type: "WORKSPACE_RESPONSE", result: { files: [], truncated: false } };
