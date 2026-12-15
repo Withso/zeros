@@ -43,9 +43,21 @@ export function harnessDesignSystemServed(): boolean {
   return params.has("designSystem") || params.has("designSystemEmpty");
 }
 
+// A smoke can fail a file's reads, or hold every read, to show the view's
+// read states (DS-07).
+const FAILURES = new Map<string, string>();
+let held: { promise: Promise<void>; release: () => void } | null = null;
+
+/** Waits while a smoke holds the folder's reads. */
+export async function harnessDesignSystemReadGate(): Promise<void> {
+  if (held) await held.promise;
+}
+
 export function harnessDesignSystemRead(path: unknown, present: boolean) {
   const rel = typeof path === "string" ? path : "";
   if (!rel.startsWith(`${ROOT}/`)) return undefined;
+  const failure = FAILURES.get(rel);
+  if (failure) return { kind: "error", path: rel, bytes: 0, error: failure };
   const content = present ? FILES[rel] : undefined;
   return content === undefined
     ? { kind: "error", path: rel, bytes: 0, error: "file no longer exists on disk" }
@@ -78,4 +90,15 @@ export function harnessDesignSystemTouch(rel: string, content: string) {
 (window as typeof window & { __zerosHarnessDesignSystemFiles?: unknown }).__zerosHarnessDesignSystemFiles = {
   read: (rel: string) => FILES[rel] ?? null,
   touch: harnessDesignSystemTouch,
+  fail: (rel: string, message: string | null) => (message ? FAILURES.set(rel, message) : FAILURES.delete(rel)),
+  hold: () => {
+    if (held) return;
+    let release = () => {};
+    const promise = new Promise<void>((resolve) => (release = resolve));
+    held = { promise, release };
+  },
+  release: () => {
+    held?.release();
+    held = null;
+  },
 };

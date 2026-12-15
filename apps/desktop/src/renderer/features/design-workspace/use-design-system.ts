@@ -84,8 +84,10 @@ export function useDesignSystem(folder: string | null, directory: string | null,
       : cached ? { key, read: cached, refreshing: true } : { key, read: { status: "loading" }, refreshing: false });
     const settle = (read: DesignSystemRead) => {
       if (latest.current !== request) return;
-      // A failed revalidation keeps the confirmed system on screen.
-      const kept = read.status === "error" ? confirmedReads.get(key) : undefined;
+      // A failed revalidation keeps the confirmed system on screen; a new
+      // failure replaces an old one.
+      const stored = confirmedReads.get(key);
+      const kept = read.status === "error" && stored?.status !== "error" ? stored : undefined;
       if (!kept) confirm(key, read);
       setState({ key, read: kept ?? read, refreshing: false });
     };

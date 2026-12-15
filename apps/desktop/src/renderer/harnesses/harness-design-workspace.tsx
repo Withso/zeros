@@ -7,7 +7,7 @@
 // persists fixture mutations while rendering, selection, and editing use the
 // production components.
 
-import { harnessDesignSystemListing, harnessDesignSystemRead, harnessDesignSystemServed, harnessDesignSystemWrite } from "./harness-design-system-fixture";
+import { harnessDesignSystemListing, harnessDesignSystemRead, harnessDesignSystemReadGate, harnessDesignSystemServed, harnessDesignSystemWrite } from "./harness-design-system-fixture";
 import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY } from "@zeros/protocol/design-catalog";
 import "../../../../../styles/zeros-tokens.css";
@@ -1546,6 +1546,7 @@ async function main() {
         }
       }
       if (message.op === "file.read") {
+        if (String(message.params?.path ?? "").startsWith("North One - Design/design-system/")) await harnessDesignSystemReadGate();
         const read = harnessDesignSystemRead(message.params?.path, harnessDesignSystemServed());
         if (read) return { type: "WORKSPACE_RESPONSE", result: read };
       }
