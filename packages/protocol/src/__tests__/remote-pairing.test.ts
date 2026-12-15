@@ -11,6 +11,7 @@ import {
   REMOTE_DEVICE_KEY_VERSIONS,
   REMOTE_FIXTURE_VERSION,
   REMOTE_SIGNATURE_CONTEXTS,
+  REMOTE_STRUCTURED_REFUSALS_VERSION,
   remoteComparisonCode,
   remoteHandshakeTranscript,
   remoteSignedMessage,
@@ -360,15 +361,35 @@ describe('remote controller signing needs a validated pin', () => {
 
 describe('remote version negotiation', () => {
   it('negotiates only versions this code implements, never one both sides merely offer', () => {
-    expect(REMOTE_DEVICE_KEY_VERSIONS).toEqual([2]);
-    expect(negotiateDeviceKeyVersion([3], [3])).toBeNull();
-    expect(negotiateDeviceKeyVersion([2, 3], [2, 3])).toBe(2);
-    expect(issueRemoteChallenge(intro({ versions: [3] }), { ...identity, versions: [3] }, nonce(9), NOW)).toBeNull();
-    const challenge = issueRemoteChallenge(intro({ versions: [2, 3] }), { ...identity, versions: [2, 3] }, nonce(9), NOW)!.challenge;
-    expect(challenge).toMatchObject({ version: 2, hostVersions: [2] });
-    // A host that claims version 3 is refused before the controller signs anything.
-    const introduction = intro({ versions: [3] });
-    expect(acceptRemoteChallenge(introduction, { ...challenge, version: 3, hostVersions: [3] }, pinned)).toEqual({ ok: false, reason: 'version-not-offered' });
+    expect(REMOTE_DEVICE_KEY_VERSIONS).toEqual([2, REMOTE_STRUCTURED_REFUSALS_VERSION]);
+    expect(REMOTE_STRUCTURED_REFUSALS_VERSION).toBe(3);
+    expect(negotiateDeviceKeyVersion([4], [4])).toBeNull();
+    expect(negotiateDeviceKeyVersion([2, 3, 4], [2, 3, 4])).toBe(3);
+    expect(issueRemoteChallenge(intro({ versions: [4] }), { ...identity, versions: [4] }, nonce(9), NOW)).toBeNull();
+    const challenge = issueRemoteChallenge(intro({ versions: [2, 3, 4] }), { ...identity, versions: [2, 3, 4] }, nonce(9), NOW)!.challenge;
+    expect(challenge).toMatchObject({ version: 3, hostVersions: [2, 3] });
+    // A host that claims version 4 is refused before the controller signs anything.
+    const introduction = intro({ versions: [4] });
+    expect(acceptRemoteChallenge(introduction, { ...challenge, version: 4, hostVersions: [4] }, pinned)).toEqual({ ok: false, reason: 'version-not-offered' });
+  });
+
+  it('settles on version 3 when both sides offer it, and on version 2 when either side offers only 2', () => {
+    const v3 = { ...identity, versions: REMOTE_DEVICE_KEY_VERSIONS };
+    // New controller, new host.
+    expect(issueRemoteChallenge(intro({ versions: [2, 3] }), v3, nonce(9), NOW)!.challenge).toMatchObject({ version: 3, hostVersions: [2, 3] });
+    // Version 2 controller, new host.
+    expect(issueRemoteChallenge(intro({ versions: [2] }), v3, nonce(9), NOW)!.challenge).toMatchObject({ version: 2, hostVersions: [2, 3] });
+    // New controller, version 2 host: the controller accepts version 2 and signs it.
+    const introduction = intro({ versions: [2, 3] });
+    const older = issueRemoteChallenge(introduction, identity, nonce(9), NOW)!;
+    expect(older.challenge).toMatchObject({ version: 2, hostVersions: [2] });
+    expect(acceptRemoteChallenge(introduction, older.challenge, pinned)).toMatchObject({ ok: true });
+    // A downgrade is caught by the signatures: the offered and selected versions are in the transcript.
+    const honest = remoteHandshakeTranscript(issueRemoteChallenge(introduction, v3, nonce(9), NOW)!, { controllerId: CONTROLLER, controllerKey: controllerKey.publicKey });
+    const downgraded = remoteHandshakeTranscript({ introduction, challenge: { ...older.challenge, hostVersions: [2, 3] } }, { controllerId: CONTROLLER, controllerKey: controllerKey.publicKey });
+    expect(downgraded).not.toBe(honest);
+    // The fixture version is still never a candidate.
+    expect(issueRemoteChallenge(intro({ versions: [1] }), { ...identity, versions: [1, 2, 3] }, nonce(9), NOW)).toBeNull();
   });
 });
 
@@ -386,6 +407,19 @@ describe('remote interoperability vector', () => {
     expect(signed.hello.signature).toBe(VECTOR.helloSignature);
     expect(signRemoteWelcome(crypto, host, signed.transcript, { principal, grant }).signature).toBe(VECTOR.welcomeSignature);
     expect(remoteComparisonCode(crypto, signed.transcript, PAIRING)).toBe(VECTOR.comparisonCode);
+  });
+
+  it('binds version 3 and both offered lists into the same transcript layout, under the same contexts', () => {
+    const host = seeded(0x11), controller = seeded(0x22);
+    const introduction = intro({ nonce: nonce(1), versions: [2, 3] });
+    const state = issueRemoteChallenge(introduction, { ...identity, hostKey: host.publicKey, versions: [2, 3] }, nonce(9), NOW)!;
+    const signed = signRemoteAdmission(crypto, controller, introduction, state.challenge,
+      { hostId: HOST, profileId: PROFILE, hostKey: host.publicKey }, CONTROLLER);
+    if (!signed.ok) throw new Error(signed.reason);
+    expect(signed.transcript).toBe(VECTOR_V3.transcript);
+    expect(signed.hello.signature).toBe(VECTOR_V3.helloSignature);
+    expect(signRemoteWelcome(crypto, host, signed.transcript, { principal, grant }).signature).toBe(VECTOR_V3.welcomeSignature);
+    expect(remoteComparisonCode(crypto, signed.transcript, PAIRING)).toBe(VECTOR_V3.comparisonCode);
   });
 });
 
@@ -432,4 +466,11 @@ const VECTOR = {
   helloSignature: '5fmZGzjAwd9WJFrCv9Ib1_W6j0DgAmd_SkkfnEii7ZKBrmQaD6jsWR-MggAowRq26_uIm7eQT25AhjAyITKdBw',
   welcomeSignature: 'kpo8xQRNUTu63fcyo897R_B0NVY5sSftxASRAguUgGtrJdhn0kWoXfwZZzNuyYr-uybi29iqjK7P1W7UW-oyBA',
   comparisonCode: 'Q4T0GQ',
+};
+
+const VECTOR_V3 = {
+  transcript: '["zeros.remote.transcript.v2","admit",3,[2,3],[2,3],"00000000-0000-4000-8000-000000000001","00000000-0000-4000-8000-000000000002","00000000-0000-4000-8000-000000000003","0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc","CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",1800000030000,"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","00000000-0000-4000-8000-000000000004","oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA"]',
+  helloSignature: 'iI6EteLRmerNTdiwbdv2Fziaeaswx8wolqSSUdY5oTnSurSckC5dTFLAz6xnuDB4ntVy5NXt3lPRclbckxrQBg',
+  welcomeSignature: 'yOKXm_K-_fT96pSXU5qKRLvJ7gT0hQqWJvB__hzkoJEk7ExRwE5MbvNy2wfczARjIqPDP2_jA-cIKgnNgVJsAg',
+  comparisonCode: 'PJ0HY6',
 };
