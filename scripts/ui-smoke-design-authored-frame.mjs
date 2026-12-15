@@ -67,7 +67,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
   await blocking.waitFor({ state: "visible" });
   check(
     "a blocking lint row says the message first and the line after",
-    (await blocking.innerText()).replace(/\s+/g, " ").trim() === "Spacing is off the 4px scale: marginLeft=2px. Line 12",
+    (await blocking.innerText()).replace(/\s+/g, " ").trim() === "Spacing is off the 4px scale: marginLeft=2px · Line 12",
   );
   await page.evaluate(async () => {
     const { designWorkspaceSnapshotCache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");

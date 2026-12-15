@@ -4273,13 +4273,13 @@ export const DesignInspector = React.memo(function DesignInspector({
             ) : null}
 
             {styleTargetNodeId && errors.length > 0 ? (
-              <Tooltip label={`${errors[0]?.message} ${firstBlockingReason}`}>
+              <Tooltip label={`${errors[0]?.message} · ${firstBlockingReason}`}>
                 <section data-design-lint-blocking="" className="bg-red-bg text-red-on-bg flex min-h-9 shrink-0 items-center gap-2 px-3 py-1.5">
                   <AlertTriangle className="size-3.5 shrink-0" />
                   <span className="text-3xxs min-w-0 flex-1 truncate leading-4">
-                    {errors[0]?.message}
+                    {errors[0]?.message.replace(/\.$/, "")}
                   </span>
-                  <span className="text-3xxs shrink-0 leading-4 opacity-70">Line {errors[0]?.line}</span>
+                  <span className="text-3xxs shrink-0 leading-4 opacity-70">· Line {errors[0]?.line}</span>
                 </section>
               </Tooltip>
             ) : null}

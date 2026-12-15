@@ -703,7 +703,7 @@ async function exercisePages({ page, check }) {
     page.getByRole("dialog", { name: "Delete page “Landing screens”?" }),
   ).toBeVisible();
   await expect(
-    page.getByText("This deletes its 1 frame. Other files in", {
+    page.getByText("Deletes its 1 frame. Other files in", {
       exact: false,
     }),
   ).toBeVisible();
