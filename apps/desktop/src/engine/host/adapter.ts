@@ -207,7 +207,7 @@ export type HostResult =
 export interface HostDiagnostic {
   operationId: string;
   operation: "workspace.create";
-  stage: "engine-create" | "bind";
+  stage: "reserve" | "engine-create" | "bind";
   /** The failing error's code when it is one of DIAGNOSTIC_CATEGORIES, else UNEXPECTED. */
   category: string;
   /** What the controller was told: failed (nothing kept) or unknown (reconciled at the next start). */
@@ -1305,10 +1305,17 @@ export class HostAdapter {
    * create the engine cannot prove finished or absent reports `unknown`.
    */
   private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>): Promise<string> {
-    const reservation = this.deps.bindings.reserve({
-      operationId, workspaceId: this.newId(), hostId: this.deps.hostId, profileId: this.deps.profileId,
-      repositoryId, nativeWorkspaceId: this.deps.port.allocateNativeWorkspaceId(input.prompt),
-    });
+    let reservation: WorkspaceReservation;
+    try {
+      reservation = this.deps.bindings.reserve({
+        operationId, workspaceId: this.newId(), hostId: this.deps.hostId, profileId: this.deps.profileId,
+        repositoryId, nativeWorkspaceId: this.deps.port.allocateNativeWorkspaceId(input.prompt),
+      });
+    } catch (error) {
+      // Nothing was reserved, so the engine was never asked to create anything.
+      this.diagnose(operationId, "reserve", error, "failed");
+      throw error;
+    }
     this.creating.add(operationId);
     try {
       let created: { nativeWorkspaceId: string } | undefined;

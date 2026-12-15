@@ -1035,6 +1035,35 @@ describe("host adapter status", () => {
     expect(await throwing.adapter.operate(me, again.input, again.params)).toMatchObject({ ok: false, reason: "failed" });
   });
 
+  it("logs a create that fails before the engine is asked, at reserving its ids, once and without the error's text", async () => {
+    const failed = { ok: false, reason: "failed", error: { code: "host-operation-failed", message: expect.any(String) } };
+    const host = setup();
+    host.port.allocateNativeWorkspaceId = () => {
+      throw Object.assign(new Error("/Users/me/web: no room"), { code: "ENOSPC" });
+    };
+    const allocating = randomUUID();
+    let create = request("workspace.create", repo(), {}, me, allocating);
+    expect(await host.adapter.operate(me, create.input, create.params)).toEqual(failed);
+
+    const reserving = randomUUID();
+    host.port.allocateNativeWorkspaceId = FakePort.prototype.allocateNativeWorkspaceId.bind(host.port);
+    const reserve = vi.spyOn(host.bindings, "reserve").mockImplementationOnce(() => {
+      throw Object.assign(new Error("database is locked: /Users/me/host.db"), { code: "SQLITE_BUSY_SNAPSHOT" });
+    });
+    create = request("workspace.create", repo(), {}, me, reserving);
+    expect(await host.adapter.operate(me, create.input, create.params)).toEqual(failed);
+    reserve.mockRestore();
+
+    expect(host.diagnostics).toEqual([
+      { operationId: allocating, operation: "workspace.create", stage: "reserve", category: "ENOSPC", outcome: "failed" },
+      { operationId: reserving, operation: "workspace.create", stage: "reserve", category: "SQLITE_BUSY", outcome: "failed" },
+    ]);
+    expect(JSON.stringify(host.diagnostics)).not.toMatch(/Users|locked|room/);
+    expect(host.port.calls).not.toContain("createWorkspace");
+    expect(host.bindings.unboundReservations(HOST, PROFILE)).toEqual([]);
+    expect(host.ledger.get(reserving)).toMatchObject({ state: "failed" });
+  });
+
   it("returns a failed outcome as its fixed error, with no host path", async () => {
     const host = setup();
     host.port.explode.add("createWorkspace");
