@@ -17,7 +17,7 @@ const project = (patch: Partial<CloudProject> = {}): CloudProject => ({
 const folder = (id: string, originUrl: string | null): Project => ({ id, name: id, repoRoot: `/Users/me/${id}`, repoSlug: id, originUrl, addedAt: 1 });
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").replace(/&#x27;/g, "'");
 const render = (value: CloudProject, localProjects: Project[] = []) => text(renderToStaticMarkup(createElement(CloudProjectPage, {
-  project: value, organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso" }, userKey: "user", connections: null,
+  project: value, organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso" }, canManage: true, userKey: "user", connections: null,
   limits: { personal: 20, repositories: 10 }, localProjects, active: true, onChanged: vi.fn(), onDeleted: vi.fn(), onOpenFolder: vi.fn() })));
 
 describe("a cloud project's page", () => {
@@ -48,7 +48,7 @@ describe("a cloud project's page", () => {
     expect(page).toContain("No setup script");
     expect(page).toContain("build-secrets");
     expect(page).toContain("Shared with Withso");
-    const html = renderToStaticMarkup(createElement(CloudProjectPage, { project: project(), organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso" },
+    const html = renderToStaticMarkup(createElement(CloudProjectPage, { project: project(), organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso" }, canManage: true,
       userKey: "user", connections: null, limits: { personal: 20, repositories: 10 }, localProjects: [], active: true, onChanged: vi.fn(), onDeleted: vi.fn(), onOpenFolder: vi.fn() }));
     expect(html).toContain('aria-label="Add repositories"');
     expect(html).toContain('aria-label="withso/zeros branch"');
@@ -57,7 +57,7 @@ describe("a cloud project's page", () => {
 
   it("shows members the status and repositories read-only, without build secrets", () => {
     const html = renderToStaticMarkup(createElement(CloudProjectPage, { project: project({ canEdit: false }),
-      organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso" }, userKey: "user", connections: null,
+      organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso" }, canManage: true, userKey: "user", connections: null,
       limits: { personal: 20, repositories: 10 }, localProjects: [], active: true, onChanged: vi.fn(), onDeleted: vi.fn(), onOpenFolder: vi.fn() }));
     const page = text(html);
     expect(page).toContain("ready-copy:");

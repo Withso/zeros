@@ -926,7 +926,8 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                     <h1 className={PAGE_HEADING_CLS}>{currentCloudProject.name}</h1>
                     <p className="text-fg2 m-0 truncate text-xs leading-4.5">{cloudProjectSubtitle(currentCloudProject, cloudOrganization.name, githubLevels.connections?.solo === true)}</p>
                   </header>
-                  <CloudProjectPage key={currentCloudProject.id} project={currentCloudProject} organization={cloudOrganization} userKey={githubLevels.key}
+                  <CloudProjectPage key={currentCloudProject.id} project={currentCloudProject} organization={cloudOrganization}
+                    canManage={organization?.role === "owner" || organization?.role === "admin"} userKey={githubLevels.key}
                     connections={githubLevels.connections} limits={githubLevels.projects.limits} localProjects={projects} active={pageActive}
                     onChanged={next => { if (next) patchCloudProject(githubLevels.key, next); githubLevels.refresh(); }}
                     onDeleted={onCloudProjectDeleted}
@@ -934,7 +935,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                 </div>
               )}
               {newProject && cloudOrganization && githubLevels.projects && (
-                <NewProjectDialog organization={cloudOrganization} userKey={githubLevels.key} connections={githubLevels.connections}
+                <NewProjectDialog organization={cloudOrganization} canManage={organization?.role === "owner" || organization?.role === "admin"} userKey={githubLevels.key} connections={githubLevels.connections}
                   projects={githubLevels.projects} active={pageActive} onClose={() => setNewProject(false)}
                   onCreated={created => { setNewProject(false); patchCloudProject(githubLevels.key, created); githubLevels.refresh(); setActive(`project:cloud:${created.id}`); }} />
               )}
