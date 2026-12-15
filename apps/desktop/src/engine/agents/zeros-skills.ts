@@ -170,12 +170,84 @@ export function listSkillDirectory(
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** Which skills of a library are off (Customize's Use switch). It sits
+ * beside the skills as `.state.json`, which the library listing skips. A
+ * missing or damaged file means every skill is on. */
+const STATE_FILE = ".state.json";
+function offSkills(root: string): Set<string> {
+  try {
+    const value: unknown = JSON.parse(
+      readBoundedUtf8FileSync(path.join(root, STATE_FILE), 64 * 1024),
+    );
+    const off = (value as { off?: unknown } | null)?.off;
+    return new Set(
+      Array.isArray(off)
+        ? off.filter(
+            (name): name is string =>
+              typeof name === "string" &&
+              zerosSkillSchema.shape.name.safeParse(name).success,
+          )
+        : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
+function writeOffSkills(root: string, off: ReadonlySet<string>): void {
+  const file = path.join(root, STATE_FILE);
+  for (const part of [path.dirname(root), root, file]) {
+    try {
+      if (lstatSync(part).isSymbolicLink())
+        throw new Error(
+          "Zeros skill settings cannot be saved through a symbolic link.",
+        );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  mkdirSync(root, { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(
+      temporary,
+      `${JSON.stringify({ off: [...off].sort() })}\n`,
+      { mode: 0o600 },
+    );
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
 export function listZerosSkills(repoRoot?: string): ExtensionEntry[] {
   if (repoRoot && existsSync(zerosSkillsRoot(repoRoot)))
     ensureLocalSettingsIgnored(personalRepoRoot(repoRoot), ".zeros/skills/");
-  return listSkillDirectory(zerosSkillsRoot(repoRoot), undefined, {
-    includeInvalid: true,
-  });
+  const root = zerosSkillsRoot(repoRoot);
+  const off = offSkills(root);
+  return listSkillDirectory(root, undefined, { includeInvalid: true }).map(
+    (skill) =>
+      off.has(skill.id) && skill.status === "available"
+        ? { ...skill, status: "disabled" as const }
+        : skill,
+  );
+}
+
+/** Turns a skill of one library on or off. Off, agents don't receive it;
+ * a repository's skill that is off also keeps the user skill of the same
+ * name from taking its place. */
+export function setZerosSkillEnabled(
+  name: string,
+  repoRoot: string | undefined,
+  enabled: boolean,
+): void {
+  const file = writableSkillPath(name, repoRoot);
+  if (!existsSync(file))
+    throw new Error("This skill isn’t in this library. Refresh and try again.");
+  const root = zerosSkillsRoot(repoRoot);
+  const off = offSkills(root);
+  if (enabled ? !off.delete(name) : off.has(name)) return;
+  if (!enabled) off.add(name);
+  writeOffSkills(root, off);
 }
 
 /** The Zeros skills agents receive, exactly as before Customize listed
@@ -185,14 +257,17 @@ export function listZerosSkills(repoRoot?: string): ExtensionEntry[] {
 export function effectiveZerosSkills(repoRoot?: string): ExtensionEntry[] {
   const usable = (skills: ExtensionEntry[]) =>
     skills.flatMap(({ warning: _warning, ...skill }) =>
-      skill.status === "invalid" ? [] : [skill],
+      skill.status === "invalid" || skill.status === "disabled" ? [] : [skill],
     );
   const byId = new Map(
     usable(listZerosSkills()).map((skill) => [skill.id, skill]),
   );
-  if (repoRoot)
-    for (const skill of usable(listZerosSkills(repoRoot)))
-      byId.set(skill.id, skill);
+  if (repoRoot) {
+    const local = listZerosSkills(repoRoot);
+    // A repository skill turned off is off here, not replaced by the user's.
+    for (const skill of local) if (skill.status === "disabled") byId.delete(skill.id);
+    for (const skill of usable(local)) byId.set(skill.id, skill);
+  }
   return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -285,6 +360,10 @@ export function removeZerosSkill(
   if (readSkillFile(file)?.revision !== expectedRevision)
     throw new Error("This skill changed. Refresh it before removing it.");
   rmSync(file);
+  // A skill added again under this name starts on.
+  const root = zerosSkillsRoot(repoRoot);
+  const off = offSkills(root);
+  if (off.delete(name)) writeOffSkills(root, off);
   // Preserve supporting files the user may have added to the skill directory.
   try {
     rmdirSync(path.dirname(file));
