@@ -48,12 +48,9 @@ describe("Help menu", () => {
     expect(mocks.emitEvent).toHaveBeenCalledExactlyOnceWith("menu-help", { item });
   });
 
-  // ⌥⌘/ and ⌥⌘F work inside the composer and terminal: a registered menu
-  // accelerator would take them before the renderer sees them.
-  it("shows the renderer's chords without registering them", () => {
-    for (const item of items().filter((candidate) => candidate.accelerator)) {
-      expect(item.registerAccelerator).toBe(false);
-    }
-    expect(items().map((item) => item.accelerator)).toEqual(["Alt+CmdOrCtrl+/", "Alt+CmdOrCtrl+F", undefined]);
+  // ⌥⌘/ and ⌥⌘F work inside the composer and terminal. macOS registers a menu
+  // accelerator even with registerAccelerator false, so the menu names none.
+  it("leaves the renderer's chords to the renderer", () => {
+    expect(items().every((item) => item.accelerator === undefined)).toBe(true);
   });
 });
