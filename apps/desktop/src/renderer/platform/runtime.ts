@@ -11,6 +11,7 @@ interface ZerosNativeBridge {
   maintainAttachmentSources?(retainedIds: string[]): Promise<string[]>;
   beforeQuit?(prepare: () => Promise<void>): () => void;
   prepareAttachmentFile?(file: File, id: string): Promise<string | null>;
+  pathForFile?(file: File): string | null;
   memoryBreakdown?(): unknown;
   processMemory?(): Promise<unknown>;
   invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
@@ -28,6 +29,17 @@ export function onNativeBeforeQuit(prepare: () => Promise<void>): () => void {
 export async function prepareNativeAttachmentFile(file: Blob, id: string): Promise<string | null> {
   if (typeof File === "undefined" || !(file instanceof File)) return null;
   return (typeof window !== "undefined" && window.__ZEROS_NATIVE__?.prepareAttachmentFile?.(file, id)) || null;
+}
+
+/** Where a dropped or pasted file or folder lives on this Mac, or null. */
+export function nativePathForFile(file: File): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const path = window.__ZEROS_NATIVE__?.pathForFile?.(file);
+    return typeof path === "string" && path.startsWith("/") ? path : null;
+  } catch {
+    return null;
+  }
 }
 
 function wholeBytes<F extends string>(fields: readonly F[], read: unknown): Record<F, number> {

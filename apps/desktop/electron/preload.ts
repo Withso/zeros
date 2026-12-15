@@ -335,6 +335,11 @@ const bridge = {
     quitPreparers.add(prepare);
     return () => { quitPreparers.delete(prepare); };
   },
+  /** Where a dropped or pasted item lives, so a workspace folder can become a
+   * mention. Reading a path grants main nothing. */
+  pathForFile(file: File): string | null {
+    return webUtils.getPathForFile(file) || null;
+  },
   /** Accept a genuine DOM File, never a renderer-supplied filesystem path. */
   prepareAttachmentFile(file: File, id: string): Promise<string | null> {
     const path = webUtils.getPathForFile(file);

@@ -68,6 +68,16 @@ import { resetComposerHistory } from "./history";
 import { workspaceFileAccessKey } from "@/renderer/platform/workspace-file-scope";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import {
+  WORKSPACE_PATH_DRAG_TYPE,
+  droppedItems,
+  hasDroppedFolder,
+  pathMentionContent,
+  readFolderFiles,
+  readWorkspacePathDrag,
+  workspaceRelativeFolder,
+  type DroppedItem,
+} from "./folder-drop";
+import {
   executeGraphSync,
   planGraphSync,
   planSeedStage,
@@ -334,6 +344,7 @@ function looksLikeFileDrag(e: DragEvent | React.DragEvent): boolean {
   if (dt.types.length === 0) return false;
   return (
     dt.types.includes("Files") ||
+    dt.types.includes(WORKSPACE_PATH_DRAG_TYPE) ||
     dt.types.includes("application/x-moz-file") ||
     dt.types.includes("text/uri-list")
   );
@@ -765,6 +776,7 @@ export function useComposerEditor(
     [],
   );
 
+  const insertDroppedItemsRef = useRef<(items: DroppedItem[]) => Promise<void>>(async () => {});
   const insertFilesRef = useRef<
     (files: FileList | File[] | null | undefined, options?: { pasted?: boolean }) => Promise<void>
   >(async () => {});
@@ -794,6 +806,12 @@ export function useComposerEditor(
       handlePaste: (view, event) => {
         if (pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current,
           placed => copyCloudAttachmentsRef.current(placed))) return true;
+        const pasted = droppedItems(event.clipboardData);
+        if (hasDroppedFolder(pasted)) {
+          event.preventDefault();
+          void insertDroppedItemsRef.current(pasted);
+          return true;
+        }
         const payload = classifyComposerPaste(event.clipboardData);
         if (!payload) {
           // A paste is its own undo step: never merged with the typing just
@@ -817,10 +835,10 @@ export function useComposerEditor(
         return true;
       },
       handleDrop: (_view, event) => {
-        const files = (event as DragEvent).dataTransfer?.files;
-        // Block ProseMirror's default file handling; the card-level onDrop
-        // (which bubbles) performs the insert at the caret.
-        return !!(files && files.length > 0);
+        const transfer = (event as DragEvent).dataTransfer;
+        // Block ProseMirror's default file and text handling; the card-level
+        // onDrop (which bubbles) performs the insert.
+        return !!(transfer?.files.length || transfer?.types.includes(WORKSPACE_PATH_DRAG_TYPE));
       },
     },
     onCreate: ({ editor: e }) => {
@@ -1062,6 +1080,47 @@ export function useComposerEditor(
   );
   insertFilesRef.current = insertFiles;
 
+  // A workspace file or folder becomes the same mention the @ menu inserts.
+  const insertPathMentions = useCallback((mentions: { path: string; kind: "file" | "folder" }[], at?: number | null) => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed || mentions.length === 0) return;
+    const content = pathMentionContent(mentions);
+    const chain = ed.chain();
+    (at == null ? chain.insertContent(content) : chain.insertContentAt(at, content)).scrollIntoView().run();
+    ed.view.focus();
+    setIsEmpty(ed.isEmpty);
+  }, []);
+
+  // A folder in this Local workspace is mentioned; any other folder attaches
+  // its files as one bounded group, which cloud uploads like any attachment.
+  const insertDroppedItems = useCallback(async (items: DroppedItem[]) => {
+    const cwd = optsRef.current.cwd;
+    const mentions: { path: string; kind: "folder" }[] = [];
+    const files: File[] = [];
+    const outside: Extract<DroppedItem, { kind: "folder" }>[] = [];
+    for (const item of items) {
+      if (item.kind === "file") files.push(item.file);
+      else {
+        const relative = workspaceRelativeFolder(cwd, item.path);
+        if (relative) mentions.push({ path: relative, kind: "folder" });
+        else outside.push(item);
+      }
+    }
+    insertPathMentions(mentions);
+    if (files.length) await insertFiles(files);
+    for (const folder of outside) {
+      const read = await readFolderFiles(folder.entry).catch(() => null);
+      if (optsRef.current.cwd !== cwd) return;
+      if (!read?.files.length) {
+        toast.error(`Couldn't attach ${folder.name}`, { description: read ? "It has no files to attach." : "Its files couldn't be read." });
+        continue;
+      }
+      await insertFiles(read.files, { groupName: folder.name });
+      if (!read.complete) toast(`Attached the first ${read.files.length} files of ${folder.name}`);
+    }
+  }, [insertFiles, insertPathMentions]);
+  insertDroppedItemsRef.current = insertDroppedItems;
+
   // Unlike File.text(), the clipboard already gave us the exact string. Build
   // and insert synchronously so fast follow-up typing cannot move the pill
   // away from the selection where the paste happened.
@@ -1226,11 +1285,21 @@ export function useComposerEditor(
         e.preventDefault();
         dragDepth.current = 0;
         setDragActive(false);
+        const tree = readWorkspacePathDrag(e.dataTransfer);
+        if (tree) {
+          if (tree.owner !== optsRef.current.cwd) return;
+          const ed = editorRef.current;
+          const at = ed && !ed.isDestroyed ? ed.view.posAtCoords({ left: e.clientX, top: e.clientY })?.pos : null;
+          insertPathMentions([tree], at);
+          return;
+        }
+        const items = droppedItems(e.dataTransfer);
+        if (hasDroppedFolder(items)) { void insertDroppedItems(items); return; }
         const files = e.dataTransfer.files;
         if (files && files.length > 0) void insertFiles(files);
       },
     }),
-    [insertFiles],
+    [insertFiles, insertDroppedItems, insertPathMentions],
   );
 
   const [preview, setPreview] = useState<{ items: readonly ImagePreviewItem[]; index: number } | null>(null);
