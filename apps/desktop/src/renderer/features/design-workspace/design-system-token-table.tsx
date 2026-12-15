@@ -288,7 +288,7 @@ function DesignSystemValueField({
         placeholder={placeholder}
         disabled={!editable}
         aria-busy={saving || undefined}
-        className={cn("w-full", color && "pl-7", unit && "pr-7", placeholder && "placeholder:text-fg3 placeholder:font-sans placeholder:text-xs")}
+        className={cn("bg-bg2 w-full border-transparent", color && "pl-7", unit && "pr-7", placeholder && "placeholder:text-fg3 placeholder:font-sans placeholder:text-xs")}
         onFocus={(event) => {
           focused.current = true;
           focusDraft.current = event.currentTarget.value;
