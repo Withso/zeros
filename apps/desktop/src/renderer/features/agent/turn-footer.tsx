@@ -836,7 +836,7 @@ export const TurnFooter = memo(function TurnFooter({
           </div>
         )}
         <div data-turn-footer-actions="" className={cn("flex shrink-0 items-center gap-x-0.5", !isLastTurn && OLDER_TURN_ACTIONS_REVEAL)}>
-          <TurnUsageCard agentId={turn?.agentId} usage={turn?.usage}
+          <TurnUsageCard agentId={turn?.agentId} usage={turn?.usage} run={turn?.run}
             startedAt={durationStart} endedAt={durationStart + durationMs}
             durationMs={durationMs} enabled={surfaceActive && !provisional} />
           <Tooltip label={copied ? "Copied" : "Copy output"}>

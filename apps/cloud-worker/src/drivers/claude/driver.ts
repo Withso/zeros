@@ -590,6 +590,9 @@ export class ClaudeDriver implements Driver {
           { rawMessage: this.redact(terminalFailure.message) },
         ) : undefined, {
           stopReason: this.mapper!.stopReason, ...(usage ? { usage } : {}), ...(effectiveModel ? { effectiveModel } : {}),
+          // Claude's API time excludes tool runs, so output over it is a speed.
+          ...(typeof frame.duration_api_ms === "number" && Number.isFinite(frame.duration_api_ms) && frame.duration_api_ms > 0
+            ? { apiDurationMs: frame.duration_api_ms } : {}),
         });
       }
     } catch (error) {

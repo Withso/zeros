@@ -13,6 +13,8 @@ describe("timer usage details", () => {
       }),
     ).toEqual({
       name: "Claude",
+      title: "Claude",
+      speed: null,
       input: "415",
       output: "20",
       cacheRead: "300",
@@ -69,5 +71,22 @@ describe("timer usage details", () => {
         totalCostUsd: 2,
       }).cost,
     ).toBe("Unavailable");
+  });
+});
+
+describe("what the turn ran with", () => {
+  const usage = { accountingVersion: 1 as const, inputTokens: 100, outputTokens: 3_412 };
+  it("names the agent, model and effort, and the reply speed over the API time", () => {
+    const details = turnUsageDisplay("claude", usage, { model: "claude-sonnet-5-5", effort: "high", apiDurationMs: 74_000 });
+    expect(details.title).toBe("Claude · Sonnet 5.5 · High");
+    expect(details.speed).toBe("46 tokens/s");
+  });
+  it("keeps an older turn to the agent's name, with no speed", () => {
+    expect(turnUsageDisplay("codex", usage)).toMatchObject({ title: "Codex", speed: null });
+    expect(turnUsageDisplay("claude", usage, { model: "claude-sonnet-5-5" })).toMatchObject({ title: "Claude · Sonnet 5.5", speed: null });
+  });
+  it("shows an unknown model id as it is and no speed without output", () => {
+    expect(turnUsageDisplay("cursor", { accountingVersion: 1 }, { model: "fixture-model", apiDurationMs: 1000 }))
+      .toMatchObject({ title: "Cursor · fixture-model", speed: null });
   });
 });

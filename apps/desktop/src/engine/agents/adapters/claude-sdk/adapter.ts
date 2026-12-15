@@ -695,12 +695,12 @@ interface SdkSession {
   sawFirstContent: boolean;
   /** The in-flight turn's deferred, settled when the consumer sees `result`
    *  (or the query errors). Null when idle. */
-  turn: Deferred<{ stopReason: StopReason; usage?: TurnUsage }> | null;
+  turn: Deferred<{ stopReason: StopReason; usage?: TurnUsage; apiDurationMs?: number }> | null;
   /** Passive exact foreground observation. Query+turn+UUID fence late native
    * writes/receipts; enqueue and startup never stand in for transport receipt. */
   nativePromptObservation?: {
     query: Query;
-    turn: Deferred<{ stopReason: StopReason; usage?: TurnUsage }>;
+    turn: Deferred<{ stopReason: StopReason; usage?: TurnUsage; apiDurationMs?: number }>;
     uuid: string;
     callback?: (stage: NativePromptStage) => void;
     outputCallback?: (kind: NativePromptOutputKind, receivedAtMs?: number) => void;
@@ -1705,6 +1705,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       const turn = createDeferred<{
         stopReason: StopReason;
         usage?: TurnUsage;
+        apiDurationMs?: number;
       }>();
       const turnIdle = createDeferred<void>();
       state.turn = turn;
@@ -1735,7 +1736,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           parent_tool_use_id: null,
           uuid: userMessageUuid,
         } as SDKUserMessage);
-        const { stopReason, usage } = await turn.promise;
+        const { stopReason, usage, apiDurationMs } = await turn.promise;
         // Prefer the session's configured model. Claude's perModel list is
         // sorted priciest-first for the usage popover and can lead with an
         // expensive subagent/fallback instead of the foreground turn model.
@@ -1757,6 +1758,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             stopReason,
             ...(effectiveModel ? { effectiveModel } : {}),
             ...(usage ? { usage } : {}),
+            ...(apiDurationMs ? { apiDurationMs } : {}),
           } as PromptResponse,
         };
       } finally {
@@ -2537,7 +2539,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           const stopReason: StopReason = state.cancelRequested
             ? ("cancelled" as StopReason)
             : (state.translator.stopReason as StopReason);
-          turn.resolve({ stopReason, usage: accountedUsage });
+          // Claude's API time excludes tool runs, so output over it is a speed.
+          const apiDurationMs = typeof result?.duration_api_ms === "number" && Number.isFinite(result.duration_api_ms) &&
+            result.duration_api_ms > 0 ? result.duration_api_ms : undefined;
+          turn.resolve({ stopReason, usage: accountedUsage, ...(apiDurationMs ? { apiDurationMs } : {}) });
         }
       }
     } catch (err) {

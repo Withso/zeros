@@ -208,8 +208,9 @@ function recordedPrompt(message: AgentTextMessage, turn?: StoredTurn, previous?:
   delete prompt.turnSummary;
   if (turn) {
     // Keep transport identities and Git object IDs out of mirrored payloads.
-    const { ord, agentId, summary, startedAt, endedAt, stopReason, status, files, usage } = turn;
-    prompt.turnSummary = { ord, agentId, summary, startedAt, endedAt, stopReason, status, files: turn.observation?.files ?? files, usage };
+    const { ord, agentId, summary, startedAt, endedAt, stopReason, status, files, usage, run } = turn;
+    prompt.turnSummary = { ord, agentId, summary, startedAt, endedAt, stopReason, status, files: turn.observation?.files ?? files, usage,
+      ...(run ? { run } : {}) };
     // Replaying or importing a prompt cannot change the worker summary's
     // freshness. Keep the stamp paired with the saved summary, even if absent
     // on a legacy row, rather than accepting an imported clock value.
