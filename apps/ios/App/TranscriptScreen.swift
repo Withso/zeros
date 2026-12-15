@@ -11,6 +11,8 @@ struct TranscriptScreen: View {
     @State private var atBottom = true
     @State private var expanded: Set<String> = []
     @State private var expandedRuns: Set<String> = []
+    /// You have moved the chat yourself, so opening it no longer pulls it to the end.
+    @State private var userScrolled = false
 
     private var key: ChatCacheKey.Workspace { store.key.workspace }
     /// Only a session started here has no summary: chat routes are otherwise opened from a listed one.
@@ -205,15 +207,18 @@ struct TranscriptScreen: View {
         } action: { _, needsScroll in
             // Placed once the read has settled: a cached copy can be shorter than the screen, and placing it would
             // leave the full chat opened at its top.
-            guard !placedTimeline, !store.transcript.loading, let needsScroll, let last = page.groups.last?.id else { return }
+            guard !placedTimeline, !store.transcript.loading, let needsScroll, page.groups.last != nil else { return }
             placedTimeline = true
-            if needsScroll { position.scrollTo(id: last, anchor: .bottom) }
+            if needsScroll { settleAtEnd() }
         }
         // The read settled after the first layout: open at the newest message.
         .onChange(of: store.transcript.loading) { _, loading in
-            guard !loading, !placedTimeline, let last = store.transcript.value?.groups.last?.id else { return }
+            guard !loading, !placedTimeline, store.transcript.value?.groups.last != nil else { return }
             placedTimeline = true
-            position.scrollTo(id: last, anchor: .bottom)
+            settleAtEnd()
+        }
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { userScrolled = true }
         }
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.visibleRect.maxY >= geometry.contentSize.height - 16
@@ -249,6 +254,19 @@ struct TranscriptScreen: View {
 
     private func row(_ entry: TranscriptEntry, page: TranscriptPage) -> some View {
         TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy).padding(.vertical, entry.tool == nil ? 6 : 0)
+    }
+
+    /// Opens the chat at its end. Rows lay out lazily with estimated heights, so the first jump can stop short; it is
+    /// repeated while rows settle, unless you have started scrolling.
+    private func settleAtEnd() {
+        position.scrollTo(edge: .bottom)
+        Task {
+            for _ in 0..<3 {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !userScrolled else { return }
+                position.scrollTo(edge: .bottom)
+            }
+        }
     }
 
     private func copy(_ text: String) {
