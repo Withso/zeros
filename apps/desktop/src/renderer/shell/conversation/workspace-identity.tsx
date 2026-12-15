@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Cloud, Laptop, TriangleAlert } from "lucide-react";
 import { Button, Tooltip } from "../../shared/ui/primitives";
 import { PopoverTrigger } from "../../shared/ui/primitives/popover";
+import { ContextMenu, ContextMenuTrigger } from "../../shared/ui/primitives/context-menu";
+import { hasWorkspaceLinkActions, WorkspaceNumberMenuContent, type WorkspaceLinkActions } from "./workspace-link-actions";
 
 export type WorkspacePlacement = "local" | "cloud";
 
@@ -40,32 +42,39 @@ function describedTitle(name: string, title: string | undefined): string | undef
  * Local workspace (branch, folder or unpublished), a cloud for cloud. One ghost
  * control inside a Popover that opens the workspace's details. Its tooltip and
  * accessible name carry the title, which matches the sidebar. */
-export function WorkspaceIdentityTrigger({ name, title, placement, open, warning }: {
+export function WorkspaceIdentityTrigger({ name, title, placement, open, warning, linkActions }: {
   name: string;
   title?: string;
   placement: WorkspacePlacement;
   open: boolean;
   warning?: string;
+  /** Right-click on the number copies the workspace's link or ID. */
+  linkActions?: WorkspaceLinkActions;
 }) {
   const described = describedTitle(name, title);
   const tooltip = [described, name, warning].filter(Boolean).join(" · ");
-  return (
+  const menu = hasWorkspaceLinkActions(linkActions) ? linkActions : null;
+  const button = (
+    <Button
+      variant="ghost"
+      // The Tooltip stamps its own data-state on this button, so the open
+      // fill keys off aria-expanded, which only the popover sets.
+      className={`${IDENTITY_CLS} aria-expanded:bg-selected-bg aria-expanded:text-fg1`}
+      aria-label={`${name}${described ? `, ${described}` : ""}, ${placement === "cloud" ? "Cloud" : "Local"} workspace${warning ? `, ${warning}` : ""}`}
+      data-workspace-identity=""
+    >
+      <IdentityContent name={name} placement={placement} />
+      {warning && <TriangleAlert className="size-3.5 shrink-0 text-yellow-text" aria-hidden="true" />}
+    </Button>
+  );
+  const trigger = (
     <Tooltip label={tooltip} disabled={open}>
       <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          // The Tooltip stamps its own data-state on this button, so the open
-          // fill keys off aria-expanded, which only the popover sets.
-          className={`${IDENTITY_CLS} aria-expanded:bg-selected-bg aria-expanded:text-fg1`}
-          aria-label={`${name}${described ? `, ${described}` : ""}, ${placement === "cloud" ? "Cloud" : "Local"} workspace${warning ? `, ${warning}` : ""}`}
-          data-workspace-identity=""
-        >
-          <IdentityContent name={name} placement={placement} />
-          {warning && <TriangleAlert className="size-3.5 shrink-0 text-yellow-text" aria-hidden="true" />}
-        </Button>
+        {menu ? <ContextMenuTrigger asChild>{button}</ContextMenuTrigger> : button}
       </PopoverTrigger>
     </Tooltip>
   );
+  return menu ? <ContextMenu>{trigger}<WorkspaceNumberMenuContent actions={menu} /></ContextMenu> : trigger;
 }
 
 /** The same name and placement with nothing to open, on the control's

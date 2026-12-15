@@ -33,6 +33,9 @@ let snapshot: ReadonlySet<string> | null = null;
 let inView: ReadonlySet<string> = EMPTY;
 let deckChatIds: readonly string[] = [];
 const sideChatsInView = new Map<symbol, string>();
+// Chats marked unread by hand while on screen. Showing a chat reads it, so the
+// mark holds until the chat leaves the screen and is shown again.
+const markedInView = new Set<string>();
 
 const validId = (id: unknown): id is string =>
   typeof id === "string" && id.length > 0 && id.length <= MAX_ID_LENGTH;
@@ -105,10 +108,17 @@ function updateChatsInView(): void {
   inView = new Set([...deckChatIds, ...sideChatsInView.values()]);
   if (previous.size !== inView.size || [...inView].some((id) => !previous.has(id)))
     for (const listener of viewListeners) listener(inView);
+  for (const id of markedInView) if (!inView.has(id)) markedInView.delete(id);
   const unread = current();
-  if ([...inView].some((id) => unread.has(id))) {
-    write([...unread].filter((id) => !inView.has(id)));
-  }
+  const read = (id: string) => inView.has(id) && !markedInView.has(id);
+  if ([...unread].some(read)) write([...unread].filter((id) => !read(id)));
+}
+
+/** Mark as unread: the dot stays until the chat is next brought on screen. */
+export function markChatUnread(chatId: string): void {
+  if (!validId(chatId)) return;
+  if (inView.has(chatId)) markedInView.add(chatId);
+  write([...[...current()].filter((id) => id !== chatId), chatId]);
 }
 
 /** Chats whose agent just finished: each one not on screen turns unread. */
@@ -249,6 +259,7 @@ export function resetChatUnreadForTests(): void {
   inView = EMPTY;
   deckChatIds = [];
   sideChatsInView.clear();
+  markedInView.clear();
   listeners.clear();
   viewListeners.clear();
 }

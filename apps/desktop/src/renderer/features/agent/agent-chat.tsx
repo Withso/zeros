@@ -181,14 +181,13 @@ import {
   setLiveChatDraft,
 } from "./composer-live-drafts";
 import {
-  deliverTextAttachmentToChat,
   hasPendingTextAttachmentDelivery,
   registerLiveChatTextAttachmentStager,
-  trackPendingTextAttachmentDelivery,
   waitForPendingTextAttachmentDeliveries,
 } from "./composer-text-attachment-delivery";
 import { registerLiveChatFileStager } from "./composer-file-attachment-delivery";
-import { buildForkTranscriptAttachment, createForkedChat } from "./fork-chat";
+import { createForkedChat } from "./fork-chat";
+import { forkIntoNewTab } from "./fork-chat-tab";
 import { markSideChatSeedSent, openSideChat as openSideChatFrom, publishReplacementChat, publishSideChat, sideChatHandoffFor, useSideChatSeed, warmSideChat as warmSideChatFrom, type SideChatSource } from "./side-chat";
 import { SideChatBranchBanner } from "./side-chat-banner";
 import { hasParentContext } from "./add-child-session";
@@ -2449,45 +2448,7 @@ function AgentChatBody({
       // Route + destination publish in one synchronous transition. The native
       // provider binding, execution id, messages, queues, and drafts are not
       // copied; only Zeros-owned chat settings and source lineage cross.
-      const fresh = createForkedChat(chatThread);
-      dispatch({ type: "ADD_CHAT", chat: fresh });
-
-      const delivery = transcript.promise
-        .then(async(snapshot) => {
-          // The user may permanently delete the destination while the bounded
-          // history walk is in flight. Do not retain an orphan delivery.
-          if (
-            !useWorkspaceStore
-              .getState()
-              .chats.some((candidate) => candidate.id === fresh.id)
-          ) {
-            return;
-          }
-          if (snapshot.count === 0) {
-            throw new Error("The selected turn has no concise transcript.");
-          }
-          deliverTextAttachmentToChat(
-            fresh.id,
-            buildForkTranscriptAttachment({
-              sourceChatId: chatThread.id,
-              sourceLabel: transcript.sourceLabel,
-              text: snapshot.text,
-              complete: snapshot.complete,
-            }),
-          );
-        })
-        .catch((error) => {
-          if (
-            !useWorkspaceStore
-              .getState()
-              .chats.some((candidate) => candidate.id === fresh.id)
-          ) {
-            return;
-          }
-          console.error("[Zeros] conversation fork transcript failed:", error);
-          toast.error("Couldn't fork this chat. Reopen it and try again.");
-        });
-      trackPendingTextAttachmentDelivery(fresh.id, delivery);
+      forkIntoNewTab(dispatch, chatThread, transcript.sourceLabel, transcript.promise);
     },
     [chatThread, dispatch, readForkTranscript],
   );
