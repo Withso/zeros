@@ -10,8 +10,8 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft, Bold, BookOpen, Box, Component, FileText, Folder, Hash, Layers, Layers2, Palette, Plus,
-  RectangleHorizontal, RefreshCw, Ruler, Search, Sparkles, SquareRoundCorner, Timer, Type, type LucideIcon,
+  ArrowLeft, Bold, BookOpen, CircleAlert, Box, Component, FileText, Folder, Hash, Layers, Layers2, Palette, Plus,
+  RectangleHorizontal, RefreshCw, Ruler, Search, Sparkles, SquareRoundCorner, Timer, Type, X, type LucideIcon,
 } from "lucide-react";
 
 import { renderMarkdown } from "../agent/markdown";
@@ -24,11 +24,13 @@ import {
   designSystemPaths,
   designSystemTokenValue,
   type DesignSystemComponentEntry,
-  type DesignSystemTokenSection,
   type DesignSystemTokens,
   type DesignSystemTypography,
 } from "./design-system-files";
-import { useDesignSystem, useDesignSystemComponent } from "./use-design-system";
+import { DesignSystemTokenTable, designSystemSwatch, type DesignSystemApplyEdit } from "./design-system-token-table";
+
+export { designSystemSwatch };
+import { useDesignSystem, useDesignSystemComponent, useDesignSystemEdits } from "./use-design-system";
 
 /** A row of the section list. An empty one names a section the system has
  * nothing in yet: a muted 0, and Add asks the agent for it. */
@@ -60,12 +62,6 @@ const SECTION_ICONS: Readonly<Record<string, LucideIcon>> = {
   components: Box,
   files: Folder,
 };
-
-/** A value the view may paint: a colour with no image, URL or reference. */
-export function designSystemSwatch(value: string | null): string | null {
-  if (!value || /url\(|image|var\(|expression/i.test(value)) return null;
-  return typeof CSS !== "undefined" && CSS.supports("color", value) ? value : null;
-}
 
 /** A static preview never runs script or reaches the network. */
 const PREVIEW_POLICY =
@@ -162,6 +158,12 @@ export function DesignSystemView({
   onOpenFile?: (path: string) => void;
 }) {
   const system = useDesignSystem(folder, directory, active, revision);
+  const edits = useDesignSystemEdits(folder, directory, system);
+  const undoRef = useRef<HTMLButtonElement>(null);
+  // A deleted row takes its focus with it; Undo is the next place to be.
+  useEffect(() => {
+    if (edits.deleted) undoRef.current?.focus({ preventScroll: true });
+  }, [edits.deleted]);
   const [sectionId, setSectionId] = useState("overview");
   const [componentName, setComponentName] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -238,7 +240,7 @@ export function DesignSystemView({
       </EmptyState>
     ) : (
       <>
-        {shown.id === "overview" || (shown.id === "components" && componentName) ? null : (
+        {shown.id === "overview" || (shown.id === "components" && componentName) || tokens.sections.some((section) => section.id === shown.id) ? null : (
           <h2 className="text-fg1 m-0 px-6 pt-5 text-sm font-medium" data-design-system-title="">{shown.label}</h2>
         )}
         <DesignSystemSectionBody
@@ -251,9 +253,9 @@ export function DesignSystemView({
           revision={revision}
           componentName={componentName}
           onComponent={setComponentName}
-          onAsk={ask}
           onOpenFile={onOpenFile}
-          active={active}
+          editable={active && Boolean(folder)}
+          onEdit={edits.apply}
         />
       </>
     );
@@ -335,6 +337,20 @@ export function DesignSystemView({
         </nav>
       ) : null}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        {edits.error ? (
+          <div role="alert" data-design-system-edit-error="" className="border-border1 text-red-text flex h-9 shrink-0 items-center gap-2 border-b pr-1 pl-4 text-xs">
+            <CircleAlert className="size-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0 flex-1 truncate">{edits.error}</span>
+            <IconButton label="Dismiss" size="compact" onClick={edits.dismiss}><X aria-hidden /></IconButton>
+          </div>
+        ) : null}
+        {edits.deleted ? (
+          <div role="status" data-design-system-undo="" className="border-border1 text-fg2 flex h-9 shrink-0 items-center gap-2 border-b pr-1 pl-4 text-xs">
+            <span className="min-w-0 flex-1 truncate">Deleted <span className="text-fg1 font-mono text-3xxs">{edits.deleted.name}</span></span>
+            <Button ref={undoRef} variant="ghost" disabled={!active} onClick={edits.undo}>Undo</Button>
+            <IconButton label="Dismiss" size="compact" onClick={edits.dismissDeleted}><X aria-hidden /></IconButton>
+          </div>
+        ) : null}
         <div className="min-h-0 flex-1 overflow-y-auto pb-12" aria-busy={system.refreshing || undefined}>{body}</div>
         {tokens && directory && shown ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
@@ -429,9 +445,9 @@ function DesignSystemSectionBody({
   revision,
   componentName,
   onComponent,
-  onAsk,
   onOpenFile,
-  active,
+  editable,
+  onEdit,
 }: {
   sectionId: string;
   tokens: DesignSystemTokens;
@@ -442,9 +458,9 @@ function DesignSystemSectionBody({
   revision: unknown;
   componentName: string | null;
   onComponent: (name: string | null) => void;
-  onAsk: (brief: DesignAgentBrief) => void;
   onOpenFile?: (path: string) => void;
-  active: boolean;
+  editable: boolean;
+  onEdit: DesignSystemApplyEdit;
 }) {
   if (sectionId === "overview")
     return <DesignSystemOverview tokens={tokens} readme={readme} base={designSystemPaths(directory).root} onOpenFile={onOpenFile} />;
@@ -478,7 +494,7 @@ function DesignSystemSectionBody({
   }
   if (sectionId === "files") return <DesignSystemFiles files={files} directory={directory} onOpenFile={onOpenFile} />;
   const section = tokens.sections.find((candidate) => candidate.id === sectionId);
-  return section ? <DesignSystemTokenTable section={section} directory={directory} onAsk={onAsk} active={active} /> : null;
+  return section ? <DesignSystemTokenTable key={section.id} section={section} editable={editable} onEdit={onEdit} /> : null;
 }
 
 /** A README's relative link as a checkout path, or null when it is not one. */
@@ -578,73 +594,6 @@ function DesignSystemOverview({
           </div>
         ) : null}
       </article>
-    </div>
-  );
-}
-
-function DesignSystemTokenTable({
-  section,
-  directory,
-  onAsk,
-  active,
-}: {
-  section: DesignSystemTokenSection;
-  directory: string;
-  onAsk: (brief: DesignAgentBrief) => void;
-  active: boolean;
-}) {
-  const themes = section.themes.length ? section.themes : [{ id: "default", name: "Value" }];
-  const themed = section.themes.length > 0;
-  return (
-    <div className="flex flex-col p-6 pt-4" data-design-system-table={section.id}>
-      {section.note ? <p className="text-fg2 m-0 mb-3 max-w-3xl text-xs">{section.note}</p> : null}
-      <div role="table" aria-label={section.label} className="flex flex-col">
-        <div role="row" className="border-border1 text-fg3 flex gap-4 border-b pb-1.5 text-3xxs leading-4">
-          <span role="columnheader" className="w-44 shrink-0">Name</span>
-          {themes.map((theme) => <span role="columnheader" key={theme.id} className="w-40 shrink-0">{theme.name}</span>)}
-          <span role="columnheader" className="min-w-0 flex-1">Usage</span>
-        </div>
-        {section.tokens.map((token) => (
-          <div
-            role="row"
-            key={token.name}
-            data-design-system-token={token.name}
-            className="group border-border1 flex min-h-9 items-center gap-4 border-b py-1.5 text-xs"
-          >
-            <span role="cell" className="text-fg1 w-44 shrink-0 truncate font-mono text-3xxs leading-4">{token.name}</span>
-            {themes.map((theme) => {
-              const { value, inheritedFrom } = designSystemTokenValue(token, themed ? theme.id : null, section.themes);
-              const swatch = section.kind === "color" ? designSystemSwatch(value) : null;
-              return (
-                <span role="cell" key={theme.id} className="flex w-40 shrink-0 items-center gap-2">
-                  {section.kind === "color" ? (
-                    <span
-                      aria-hidden
-                      className="border-border2 size-4 shrink-0 rounded-sm border"
-                      style={swatch ? { background: swatch } : undefined}
-                    />
-                  ) : null}
-                  <span className={cn("min-w-0 truncate font-mono text-3xxs leading-4", inheritedFrom ? "text-fg3" : "text-fg2")}>
-                    {inheritedFrom ? `Inherits ${inheritedFrom}` : value ?? "—"}
-                  </span>
-                </span>
-              );
-            })}
-            <span role="cell" className="text-fg2 min-w-0 flex-1 text-3xxs leading-4">{token.usage ?? ""}</span>
-            <Tooltip label="Ask agent to change" side="left">
-              <IconButton
-                label={`Ask agent to change ${token.name}`}
-                size="compact"
-                disabled={!active}
-                className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
-                onClick={() => onAsk(designSystemChangeBrief({ directory, section: section.label, item: token.name }))}
-              >
-                <Sparkles aria-hidden />
-              </IconButton>
-            </Tooltip>
-          </div>
-        ))}
-      </div>
     </div>
   );
 }

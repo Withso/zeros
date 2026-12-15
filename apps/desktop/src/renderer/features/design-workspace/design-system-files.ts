@@ -27,6 +27,8 @@ export interface DesignSystemToken {
   /** One value per theme id, or `default` when the token has one value. */
   values: Readonly<Record<string, string>>;
   usage: string | null;
+  /** A heading the table groups the token under: "Surfaces and text". */
+  group: string | null;
 }
 
 export interface DesignSystemTokenSection {
@@ -143,7 +145,7 @@ function readSection(id: string, value: unknown, budget: { tokens: number }): De
     const name = text(entry.name);
     const values = readValues(entry.value);
     if (!name || !values || tokens.some((token) => token.name === name)) continue;
-    tokens.push({ name, values, usage: text(entry.usage) });
+    tokens.push({ name, values, usage: text(entry.usage), group: text(entry.group) });
     budget.tokens -= 1;
   }
   // A scale with values per theme but no theme list still shows each theme.

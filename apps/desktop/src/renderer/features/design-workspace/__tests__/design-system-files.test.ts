@@ -48,7 +48,7 @@ describe("parseDesignSystemTokens", () => {
     const color = system!.sections[0];
     expect(color.themes.map((theme) => theme.id)).toEqual(["dark", "light"]);
     expect(color.tokens.map((token) => token.name)).toEqual(["bg1", "accent"]);
-    expect(color.tokens[0]).toEqual({ name: "bg1", values: { dark: "black", light: "white" }, usage: "App backdrop" });
+    expect(color.tokens[0]).toEqual({ name: "bg1", values: { dark: "black", light: "white" }, usage: "App backdrop", group: null });
     expect(system!.sections[1].note).toBe("4px steps.");
     expect(system!.sections[1].tokens[0].values).toEqual({ default: "4px" });
     expect(system?.typography?.styles[0]).toMatchObject({ name: "text-xs", group: "Chrome", family: "sans", fontWeight: "450" });
@@ -93,15 +93,15 @@ describe("designSystemTokenValue", () => {
   ];
 
   it("returns the theme's own value, else the first theme that sets one", () => {
-    expect(designSystemTokenValue({ name: "a", values: { dark: "black", light: "white" }, usage: null }, "light", themes)).toEqual({
+    expect(designSystemTokenValue({ name: "a", values: { dark: "black", light: "white" }, usage: null, group: null }, "light", themes)).toEqual({
       value: "white",
       inheritedFrom: null,
     });
-    expect(designSystemTokenValue({ name: "a", values: { dark: "black" }, usage: null }, "light", themes)).toEqual({
+    expect(designSystemTokenValue({ name: "a", values: { dark: "black" }, usage: null, group: null }, "light", themes)).toEqual({
       value: "black",
       inheritedFrom: "Dark",
     });
-    expect(designSystemTokenValue({ name: "a", values: { default: "4px" }, usage: null }, null, [])).toEqual({
+    expect(designSystemTokenValue({ name: "a", values: { default: "4px" }, usage: null, group: null }, null, [])).toEqual({
       value: "4px",
       inheritedFrom: null,
     });
