@@ -308,8 +308,10 @@ import { acknowledgeConversationContext, getConversationContext } from "./db/con
 import {
   PTY_AGENT_AUTH_CWD,
   type AgentPromptBubble,
+  type PtyProcessWorkspace,
   type SteerOutcome,
 } from "@zeros/protocol/messages";
+import { processWorkspaces } from "./workspace/process-workspaces";
 import {
   coerceProviderBinding,
   legacyProviderBinding,
@@ -4654,6 +4656,7 @@ export class ZerosEngine {
             ...(client.kind === "local"
               ? {
                   processPids: this.pty.list().map((process) => process.pid),
+                  processWorkspaces: this.processWorkspaceCensus(),
                 }
               : {}),
           }),
@@ -4665,6 +4668,30 @@ export class ZerosEngine {
         break;
       default:
         break;
+    }
+  }
+
+  /** Which numbered workspace owns each terminal and agent root, so Resources
+   *  can tell two "Claude Code" rows apart. */
+  private processWorkspaceCensus(): PtyProcessWorkspace[] {
+    try {
+      return processWorkspaces([
+        ...this.pty.list().map((session) => {
+          const workspaceId = this.terminals.get(session.sessionId)?.workspaceId;
+          return {
+            pid: session.pid,
+            workspace: (workspaceId ? getWorkspaceById(workspaceId) : null) ?? getWorkspaceByPath(session.cwd),
+          };
+        }),
+        ...this.agents.agentProcessRoots().map((root) => ({
+          pid: root.pid,
+          workspace: (root.workspaceId ? getWorkspaceById(root.workspaceId) : null) ??
+            (root.cwd ? getWorkspaceByPath(root.cwd) : null),
+        })),
+      ]);
+    } catch {
+      // Labels are optional: the PID census still answers without them.
+      return [];
     }
   }
 

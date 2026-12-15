@@ -31,6 +31,7 @@ import {
   type ProcessArgsRow,
 } from "../../process-metrics";
 import { buildDiagnosticsReport } from "../../process-diagnostics";
+import { normalizeWorkspaceLabels, withWorkspaceLabels } from "../../process-labels";
 import { processResourceHistory } from "../../process-resource-history";
 import { rendererProcessOwners } from "../../renderer-process-owners";
 import { RendererMemorySteps } from "../../renderer-memory-steps";
@@ -398,11 +399,18 @@ export function rendererMemoryReport(args: Record<string, unknown>, event: IpcMa
   return rendererMemory.report(args.step, args.counts, args.id);
 }
 
+/** Workspace labels are applied after sampling, so they never change a scan's
+ * CPU baseline or its shared-flight key. */
+function withWorkspaces(snapshot: ProcessMetricsSnapshot, args: Record<string, unknown>): ProcessMetricsSnapshot {
+  const labels = normalizeWorkspaceLabels(args.processWorkspaces);
+  return labels.size === 0 ? snapshot : { ...snapshot, processes: [...withWorkspaceLabels(snapshot.processes, labels)] };
+}
+
 export async function processMetricsSnapshot(
   args: Record<string, unknown>,
 ): Promise<ProcessMetricsSnapshot> {
   const request = parseRequest(args);
-  return request.detail ? coordinator.request(request) : sampleElectron();
+  return withWorkspaces(await (request.detail ? coordinator.request(request) : sampleElectron()), args);
 }
 
 /** The Resources popover's Copy: a fresh footprint read and sample, Mac
@@ -422,8 +430,9 @@ export async function processDiagnosticsReport(
     sample(() => request, reportTracker, true),
   ]);
   await new Promise((resolve) => setTimeout(resolve, REPORT_CPU_WINDOW_MS));
-  const snapshot = await sample(() => request, reportTracker, true);
-  logResourceHistory(snapshot, reportTracker, "copy");
+  const sampled = await sample(() => request, reportTracker, true);
+  logResourceHistory(sampled, reportTracker, "copy");
+  const snapshot = withWorkspaces(sampled, args);
   let allArgs: ProcessArgsRow[] = [];
   try {
     allArgs = await readAllProcessArgs();

@@ -11,7 +11,8 @@ import {
   bridgePtyResize,
   bridgePtyKill,
   bridgePtyList,
-  bridgePtyProcessPids,
+  bridgePtyProcessCensus,
+  type PtyProcessCensus,
   bridgePtyTerminals,
   bridgeResolveAgentBinary,
   subscribeBridgePtyData,
@@ -147,13 +148,13 @@ export async function ptyList(): Promise<PtySessionInfo[]> {
 }
 
 /** An empty census authoritatively means no terminal roots; null is unknown. */
-export async function ptyProcessPids(
+export async function ptyProcessCensus(
   timeoutMs = 1_000,
-): Promise<number[] | null> {
+): Promise<PtyProcessCensus | null> {
   const bridge = getActiveBridge();
   if (!bridge) return null;
   try {
-    return await bridgePtyProcessPids(bridge, timeoutMs);
+    return await bridgePtyProcessCensus(bridge, timeoutMs);
   } catch {
     // An older or relay peer may not provide the census; treating that as empty would misattribute terminal CPU.
     return null;

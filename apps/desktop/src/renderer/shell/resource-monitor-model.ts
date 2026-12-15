@@ -256,6 +256,15 @@ export function resolveResourceScope(
   };
 }
 
+const WORKSPACE_SUFFIX = / · (w-\d{1,10}(?: · [\w.-]{1,40})?)$/;
+
+/** Main appends the owning workspace to agent and terminal names; rows show it
+ *  as a quiet suffix so the program name truncates first. */
+export function splitWorkspaceLabel(name: string): { name: string; workspace: string | null } {
+  const match = WORKSPACE_SUFFIX.exec(name);
+  return match ? { name: name.slice(0, match.index), workspace: match[1] } : { name, workspace: null };
+}
+
 function nodeFromMetric(metric: ProcessResourceMetric): ResourceViewNode {
   return {
     ...metric,
