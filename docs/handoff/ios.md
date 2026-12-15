@@ -10,7 +10,7 @@ line and continues from it.
 | What | Where |
 | --- | --- |
 | Branch | `claude/project-thread-ug0sbm` (not merged; see "Open PR") |
-| Open PR | The draft PR from this branch. Do not merge before Arun reviews the screens. |
+| Open PR | Draft PR Withso/zeros#2176 from this branch. Do not merge before Arun reviews the screens. |
 | Approved design | Zeros Design V2 canvas, page `ios` (claude.ai/artifact/Ls8poNvfxaG9FeysdZPLuF). Boards iOS-22 Access, 23 Home, 24 New session, 14 Chat, 25 Send, 26 Settings, 28 Accessibility, 21 and 30–33 Decisions. |
 | Review page | claude.ai/artifact/4AbWDBVh9jw4ctBLsd452j: every approved frame beside the app before and now, how each screen is built, send-flow findings. |
 | 97 cropped board frames | Inside the review page's files (`img/board-<board>-NN.jpg`), and in the IOS app project's files at `ios-review/boards/` with captions in `caps.json`. |
