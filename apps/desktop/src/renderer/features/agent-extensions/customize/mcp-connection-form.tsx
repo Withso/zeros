@@ -109,7 +109,8 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
   const fieldCls = "text-fg1 font-sans text-xs";
   return (
     <fieldset disabled={disabled} className="m-0 flex min-w-0 flex-col border-0 p-0">
-      <SettingsRow label="Type" hint={draft.transport === "sse" ? "Legacy SSE" : undefined}>
+      {/* Label above each control, as the frames stack them (Cust-MCP-Add-flows #2). */}
+      <SettingsField label="Type" hint={draft.transport === "sse" ? "Legacy SSE" : undefined} className="items-start">
         <SegmentedControl
           aria-label="Server type"
           value={remote ? "remote" : "command"}
@@ -117,7 +118,7 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
           disabled={disabled}
           onValueChange={(kind) => set("transport", kind === "command" ? "stdio" : legacyTransport === "sse" ? "sse" : "http")}
         />
-      </SettingsRow>
+      </SettingsField>
       {remote ? (
         <>
           <SettingsField label="URL" htmlFor={`${id}-url`}>
@@ -130,10 +131,10 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
                 placeholder="e.g. context7" className={fieldCls} autoComplete="off" spellCheck={false} />
             </SettingsField>
           ) : null}
-          <SettingsRow label="Sign-in">
+          <SettingsField label="Sign-in" className="items-start">
             <SegmentedControl aria-label="Authentication" value={draft.auth} options={AUTH_OPTIONS} disabled={disabled}
               onValueChange={(next) => set("auth", next as Draft["auth"])} />
-          </SettingsRow>
+          </SettingsField>
           {draft.auth === "header" || (draft.auth === "oauth" && draft.headers.length > 0) ? (
             <SettingsField label="Headers" hint="Stored securely. Use ${NAME} for a variable.">
               <KeyValueFields kind="header" rows={draft.headers} onChange={(rows) => set("headers", rows)} />
@@ -168,8 +169,9 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
         <Collapsible defaultOpen={!!draft.cwd.trim() || !!draft.listenUrl?.trim()}>
           <CollapsibleTrigger asChild>
             <Button variant="ghost" className="text-fg2 group px-0">
-              Advanced
               <ChevronRight className="group-data-[state=open]:rotate-90" aria-hidden="true" />
+              Advanced
+              <span className="text-fg3 font-normal">Working directory, local endpoint</span>
             </Button>
           </CollapsibleTrigger>
           <CollapsibleContent>
@@ -188,8 +190,9 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
         <Collapsible defaultOpen={draft.oauthMode === "custom"}>
           <CollapsibleTrigger asChild>
             <Button variant="ghost" className="text-fg2 group px-0">
-              Advanced client identity
               <ChevronRight className="group-data-[state=open]:rotate-90" aria-hidden="true" />
+              Advanced client identity
+              <span className="text-fg3 font-normal">Client ID and secret, scopes</span>
             </Button>
           </CollapsibleTrigger>
           <CollapsibleContent>
