@@ -3,6 +3,7 @@ import type { CloudMcpExtension } from "../mcp-cloud-api";
 import type { McpSecretChanges } from "../mcp-form-save";
 import { availableToLabel, type McpAvailability } from "./customize-view-model";
 import { MCP_MAC_ONLY_COMMAND_HINT, mcpMacOnlyCommand } from "../../../../../shared/mcp-mac-only-command";
+import type { McpRow } from "./mcp-view-sources";
 
 const TRANSPORT_LABEL = { stdio: "STDIO", http: "Streamable HTTP", sse: "Legacy SSE" } as const;
 
@@ -245,4 +246,28 @@ export function mcpConfigurationText(server: RawServer): string {
       ...(namesOnly(server.headers) ? { headers: namesOnly(server.headers) } : {}),
     };
   return JSON.stringify({ mcpServers: { [name]: entry } }, null, 2);
+}
+
+export const toolText = (count: number) => `${count} ${count === 1 ? "tool" : "tools"}`;
+
+/** What a row that needs attention says, one kind each (Cust-MCP-Signin #3). */
+export function attentionText(row: Pick<McpRow, "status" | "tone">): string {
+  if (row.status.action === "connect") return "Sign-in needed";
+  switch (row.status.problem) {
+    case "rejected": return "API key rejected";
+    case "tools": return "Connected, but tools didn’t load";
+    case "protocol": return "Didn’t accept the connection";
+    case "details": return "Check its details";
+    default: return row.tone === "error" ? "Couldn’t reach the server" : row.status.label;
+  }
+}
+
+/** The drawer header's pill: one or two words for the server's state. */
+export function statusPill(row: Pick<McpRow, "status" | "tone" | "server">): string {
+  if (row.tone === "success") return "Connected";
+  if (row.tone === "error") return "Error";
+  if (row.status.action === "connect" && row.tone === "warning") return "Not signed in";
+  if (row.server.enabled === false) return "Off";
+  if (transportOf(row.server) === "stdio") return "Starts with each chat";
+  return row.status.label;
 }

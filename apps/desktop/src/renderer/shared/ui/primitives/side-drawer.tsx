@@ -49,8 +49,8 @@ export interface SideDrawerProps extends Omit<React.HTMLAttributes<HTMLDivElemen
   /** False while a retained surface is hidden: the drawer stays as it was
    * but takes no focus and handles no Escape. */
   active?: boolean;
-  /** Where focus lands on open: the title, or the body's first control
-   * (falling back to the title when the body has none). */
+  /** Where focus lands on open: the title, or the body's first switch, else
+   * its first control (falling back to the title when the body has none). */
   initialFocus?: "title" | "first-control";
 }
 
@@ -86,9 +86,9 @@ export function SideDrawer({
     wasOpen.current = open;
     if (!active) return;
     if (opened) {
-      const control = initialFocus === "first-control"
-        ? drawerRef.current?.querySelector<HTMLElement>(`[data-side-drawer-body] :is(${FIRST_CONTROL})`)
-        : null;
+      const body = initialFocus === "first-control" ? drawerRef.current?.querySelector("[data-side-drawer-body]") : null;
+      const control = body?.querySelector<HTMLElement>('[role="switch"]:not([disabled])')
+        ?? body?.querySelector<HTMLElement>(`:is(${FIRST_CONTROL})`);
       (control ?? document.getElementById(titleId))?.focus({ preventScroll: true });
     }
     // Closing from inside drops focus to the body; return it to the invoker

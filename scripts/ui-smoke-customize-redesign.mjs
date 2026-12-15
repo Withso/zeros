@@ -238,7 +238,8 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     expect(await docs.boundingBox()).toEqual(before);
     await expect(docs).toHaveAttribute("data-selected", "true");
     await expect(page.locator(".bg-scrim")).toHaveCount(0);
-    await expect(drawer.getByRole("heading", { name: "docs" })).toBeFocused();
+    // Focus lands on the drawer's Use switch (Cust-Keyboard #2).
+    await expect(drawer.getByRole("switch", { name: "Use docs" })).toBeFocused();
     await expect(drawer.locator("section").last()).toContainText("Metadata");
     await expect(drawer.locator("dl")).toContainText("Streamable HTTP");
     await expect(drawer.locator("dl")).toContainText("This computer");
@@ -395,8 +396,11 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
       window.dispatchEvent(new Event("offline"));
     });
     await chooseView(page, "Myself");
-    await expect(page.getByRole("status").filter({ hasText: "Offline · using saved settings" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Add server", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("status").filter({ hasText: "Can’t reach Zeros. Servers on this computer still work." })).toBeVisible();
+    // Add stays in place, locked like every other edit (D41).
+    await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeDisabled();
+    await expect(row(page, "my-tracker")).toContainText("Offline · using saved settings");
+    await shot(page, "offline");
     await row(page, "my-tracker").click();
     await expect(page.getByRole("dialog", { name: "my-tracker" }).getByRole("switch")).toBeDisabled();
     await page.keyboard.press("Escape");
@@ -404,7 +408,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
       Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
       window.dispatchEvent(new Event("online"));
     });
-    check("Offline keeps the saved list and locks editing", true);
+    check("Offline warns with Retry, keeps the saved list and Add, and locks editing", true);
 
     // ── Signed out: Myself asks to sign in, This computer works ──
     await page.unroute("**/v1/**");
@@ -420,6 +424,27 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await chooseView(page, "This computer");
     await expect(row(page, "docs")).toBeVisible();
     check("Signed out, Myself shows Sign in while This computer keeps working", true);
+
+    // ── First run and a gateway that can't start (Cust-MCP-Page-states #3, #4) ──
+    const base = HARNESS.split("?")[0];
+    await page.goto(new URL(`${base}?servers=empty`, parent.url()).href);
+    await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
+    await chooseView(page, "This computer");
+    const offer = page.locator("[data-customize-import-offer]");
+    await expect(offer).toContainText("4 servers found in Cursor and Claude Code");
+    await expect(offer).toContainText("figma, postgres, sentry, context7");
+    await expect(page.locator("[data-customize-empty]")).toContainText("No servers yet.");
+    await expect(page.getByRole("region", { name: "Found in other tools" })).toHaveCount(0);
+    await shot(page, "first-run");
+    check("A first run offers to import what other tools have, above No servers yet", true);
+    await page.goto(new URL(`${base}?gateway=down`, parent.url()).href);
+    await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
+    await chooseView(page, "This computer");
+    await expect(page.getByRole("alert").filter({ hasText: "Zeros couldn’t start the tool gateway on this computer." })).toBeVisible();
+    await expect(row(page, "gateway-error")).toContainText("Paused on this computer");
+    await expect(page.getByRole("region", { name: "Needs attention" })).toHaveCount(0);
+    await shot(page, "gateway-down");
+    check("A gateway that can't start pauses its servers under one warning with Retry", true);
 
     await runSkillsTabSmoke(page, check, new URL(HARNESS, parent.url()).href);
 

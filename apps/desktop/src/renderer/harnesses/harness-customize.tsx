@@ -72,9 +72,13 @@ const redesignServers = [
   { name: "filesystem", command: "npx", args: ["fixture-files", "--root", "."] },
   ...Array.from({ length: 10 }, (_, index) => ({ name: `tools-${index + 1}`, transport: "http", url: `https://tools-${index + 1}.example/mcp` })),
 ];
+// `?servers=empty` is a first run: nothing added, four servers in other tools.
+const serversFixture = new URLSearchParams(location.search).get("servers");
 const settings = new Map<string, Record<string, unknown>>([
-  ["user", { mcp: { servers: new URLSearchParams(location.search).get("servers") === "redesign" ? [...gatewayServers, ...redesignServers] : gatewayServers } }],
+  ["user", { mcp: { servers: serversFixture === "redesign" ? [...gatewayServers, ...redesignServers] : serversFixture === "empty" ? [] : gatewayServers } }],
 ]);
+// `?gateway=down`: this computer's tool gateway couldn't start.
+const gatewayDown = new URLSearchParams(location.search).get("gateway") === "down";
 const gatewayState = new URLSearchParams(location.search).get("gatewayState") === "needs-auth"
   ? "needs-auth" : "error";
 const inventoryProviders: string[] = [];
@@ -143,11 +147,17 @@ RuntimeClient.prototype.request = async function <
   }
   if (request.op === "mcp.resolveComposed") result = { servers: [], warnings: [] };
   // Other tools' configs: one server not yet on this computer (D1).
-  if (request.op === "mcp.scanNative") result = { sources: new URLSearchParams(location.search).get("servers") === "redesign"
+  if (request.op === "mcp.scanNative") result = { sources: serversFixture === "redesign"
     ? [{ source: "cursor", label: "Cursor", path: "~/.cursor/mcp.json", exists: true, servers: [{ name: "linear", transport: "http", url: "https://mcp.linear.example/mcp" }] }]
-    : [] };
+    : serversFixture === "empty" ? [
+      { source: "cursor", label: "Cursor", path: "~/.cursor/mcp.json", exists: true, servers: [
+        { name: "figma", transport: "http", url: "https://mcp.figma.example/mcp" }, { name: "postgres", command: "npx", args: ["pg-mcp"] }] },
+      { source: "claude-code", label: "Claude Code", path: "~/.claude.json", exists: true, servers: [
+        { name: "sentry", transport: "http", url: "https://mcp.sentry.example/mcp" }, { name: "context7", command: "npx", args: ["context7-mcp"] }] },
+    ] : [] };
   if (request.op === "mcp.gateway.disconnect") connectedServers.delete(String(params.server));
-  if (request.op === "mcp.gateway.status") result = { running: true, error: null, servers: [...settings.values()].flatMap(doc => ((doc.mcp as { servers?: { name: string; url?: string; auth?: string }[] } | undefined)?.servers ?? []))
+  if (request.op === "mcp.gateway.status" && gatewayDown) result = { running: false, error: "Gateway can't start", servers: [] };
+  else if (request.op === "mcp.gateway.status") result = { running: true, error: null, servers: [...settings.values()].flatMap(doc => ((doc.mcp as { servers?: { name: string; url?: string; auth?: string }[] } | undefined)?.servers ?? []))
     .filter(server => server.auth === "oauth" || connectedServers.has(server.name)).map(({ name, url }) => ({ name, url, state: connectedServers.has(name) ? "connected" : gatewayState, toolCount: connectedServers.has(name) ? window.mcpFormFixture.gatewayToolNames?.length ?? 3 : 0,
       ...(connectedServers.has(name) && window.mcpFormFixture.gatewayToolNames ? { tools: [...window.mcpFormFixture.gatewayToolNames] } : {}), detail: "Connection unavailable (503)" })) };
   if (request.op === "extensions.list") {

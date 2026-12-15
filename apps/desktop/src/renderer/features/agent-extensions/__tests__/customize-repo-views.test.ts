@@ -154,7 +154,7 @@ describe("D83: the Used in switch on a repository's rows", () => {
     setSetting(`customize:view:${ORG}`, "gh:acme/app");
     await render();
     expect(rowsOf("From your views")).toEqual([
-      ["notionAcme · Needs connection", true], ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with agent", null], ["sentryAcme · Not used in this repository", false],
+      ["notionAcme · Needs connection", true], ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with each chat", null], ["sentryAcme · Not used in this repository", false],
     ]);
     // The repository's own server is not switched by Used in.
     expect(group("Only in this repository").querySelector('[role="switch"]')).toBeNull();
@@ -163,7 +163,7 @@ describe("D83: the Used in switch on a repository's rows", () => {
     await flush();
     expect(fixture.choices).toEqual([["used-in", KEY, NOTION, "acme/app", false]]);
     expect(rowsOf("From your views")).toEqual([
-      ["notionAcme · Not used in this repository", false], ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with agent", null], ["sentryAcme · Not used in this repository", false],
+      ["notionAcme · Not used in this repository", false], ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with each chat", null], ["sentryAcme · Not used in this repository", false],
     ]);
     expect(fixture.toast).toHaveBeenCalledExactlyOnceWith("notion off in acme/app",
       expect.objectContaining({ duration: 6000, action: expect.objectContaining({ label: "Undo" }) }));
@@ -194,7 +194,7 @@ describe("D83: the Used in switch on a repository's rows", () => {
     await flush();
     expect(fixture.toast.mock.calls[0]![0]).toBe("sentry on in acme/app");
     expect(rowsOf("From your views").map(([text]) => text)).toEqual([
-      "notionAcme · Needs connection", "linearMyself · Needs connection", "postgresThis computer · Starts with agent", "sentryAcme · Needs connection",
+      "notionAcme · Needs connection", "linearMyself · Needs connection", "postgresThis computer · Starts with each chat", "sentryAcme · Needs connection",
     ]);
     await remount();
     expect(rowsOf("From your views").map(([text]) => String(text).split(" · ")[0])).toEqual(["notionAcme", "sentryAcme", "linearMyself", "postgresThis computer"]);
@@ -236,9 +236,9 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     fixture.projects = [checkout("git@github.com:Acme/App.git")];
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
-    expect([...group("Only in this repository").querySelectorAll("button[aria-haspopup='dialog']")].map((row) => label(row))).toEqual(["postgresThis computer · Starts with agent"]);
+    expect([...group("Only in this repository").querySelectorAll("button[aria-haspopup='dialog']")].map((row) => label(row))).toEqual(["postgresThis computer · Starts with each chat"]);
     expect(rowsOf("Also here")).toEqual([
-      ["postgresThis computer · Starts with agent", null],
+      ["postgresThis computer · Starts with each chat", null],
       ["repo-docsMyself · Needs connection", null],
       ["notionAcme · Needs connection", true],
       ["linearMyself · Needs connection", true],
@@ -268,7 +268,7 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     fixture.projects = [checkout(originUrl)];
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
-    expect(rowsOf("Also here")).toEqual([["postgresStarts with agent", null]]);
+    expect(rowsOf("Also here")).toEqual([["postgresStarts with each chat", null]]);
   });
 
   it("keeps This computer only for the Local owner", async () => {
@@ -276,7 +276,7 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     fixture.projects = [checkout("git@github.com:acme/app.git")];
     setSetting("customize:view:local", "repo:p1");
     await render();
-    expect(rowsOf("Also here")).toEqual([["postgresStarts with agent", null]]);
+    expect(rowsOf("Also here")).toEqual([["postgresStarts with each chat", null]]);
   });
 });
 
