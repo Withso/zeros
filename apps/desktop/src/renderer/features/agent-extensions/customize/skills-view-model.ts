@@ -63,7 +63,7 @@ export function skillLists(
   const lists: SkillLists = { attention: [], mine: [], builtIn: [], other: [] };
   for (const entry of zeros?.entries ?? []) {
     if (entry.readOnly || entry.sourceId === "builtin") {
-      lists.builtIn.push({ key: `builtin:${entry.id}`, group: "builtin", provider: "zeros", entry, source: "Built in", readOnly: true, invalid: false, attention: false });
+      lists.builtIn.push({ key: `builtin:${entry.id}`, group: "builtin", provider: "zeros", entry, source: "Built into Zeros", readOnly: true, invalid: false, attention: false });
       continue;
     }
     const invalid = entry.status === "invalid";
@@ -85,11 +85,27 @@ export function skillLists(
   return lists;
 }
 
-/** The row's one line: what needs attention, or what the skill is for. */
+/** A path with the home folder as ~ ("~/.zeros/skills/x/SKILL.md"). */
+export function homeRelative(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\/Users\/[^/]+)(?=\/|$)/, "~");
+}
+
+/** Where another tool keeps its skills, from one SKILL.md path: the folder
+ * that holds the skill's folder, with the home folder as ~
+ * ("~/.claude/skills"). */
+export function skillLocation(sourcePath: string): string {
+  const parts = sourcePath.replace(/\\/g, "/").split("/");
+  if (/^skill\.md$/i.test(parts.at(-1) ?? "")) parts.pop();
+  parts.pop();
+  return homeRelative(parts.join("/") || "/");
+}
+
+/** The row's one line (Set-Prop-customize-skills): what needs attention,
+ * where another tool's skill lives, or what the skill is for. */
 export function skillRowLine(row: SkillRow): string {
-  if (row.invalid) return row.entry.statusDetail ?? "This SKILL.md can’t be read.";
+  if (row.invalid) return "SKILL.md can’t be read";
   if (row.attention && row.entry.warning) return row.entry.warning;
-  if (row.group === "other") return row.entry.description ? `${row.tool} · ${row.entry.description}` : row.tool ?? "";
+  if (row.group === "other") return `From ${row.tool} · ${skillLocation(row.entry.sourcePath)}`;
   return row.entry.description || "No description";
 }
 

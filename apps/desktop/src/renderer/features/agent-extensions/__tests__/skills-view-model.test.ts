@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ExtensionEntry } from "@zeros/protocol/agent-extensions";
 
-import { copyInput, copyName, skillDraftError, skillLists, skillMetadata, skillRowLine } from "../customize/skills-view-model";
+import { copyInput, copyName, skillDraftError, skillLists, skillMetadata, skillLocation, skillRowLine } from "../customize/skills-view-model";
 
 const entry = (id: string, extra: Partial<ExtensionEntry> = {}): ExtensionEntry => ({
   id, name: id, description: `${id} description`, sourcePath: `/Users/me/.zeros/skills/${id}/SKILL.md`, status: "available", ...extra,
@@ -24,11 +24,12 @@ describe("the Skills tab view model", () => {
     const lists = skillLists(zeros, [{ provider: "claude", inventory: claude }, { provider: "codex", inventory: undefined }]);
     expect(lists.attention.map((row) => [row.key, row.invalid])).toEqual([["mine:broken", false], ["mine:large", true]]);
     expect(lists.mine.map((row) => row.key)).toEqual(["mine:alpha", "mine:review"]);
-    expect(lists.builtIn.map((row) => [row.key, row.readOnly, row.source])).toEqual([["builtin:builtin:zeros-design", true, "Built in"]]);
+    expect(lists.builtIn.map((row) => [row.key, row.readOnly, row.source])).toEqual([["builtin:builtin:zeros-design", true, "Built into Zeros"]]);
     expect(lists.other.map((row) => [row.entry.name, row.tool, row.source, row.readOnly])).toEqual([["pdf", "Claude Code", "From Claude Code", true]]);
     expect(skillRowLine(lists.attention[0]!)).toBe("Front matter isn’t closed.");
-    expect(skillRowLine(lists.attention[1]!)).toBe("SKILL.md is larger than 128 KB.");
-    expect(skillRowLine(lists.other[0]!)).toBe("Claude Code · Read PDFs");
+    // The row says agents skip it; the drawer says why (Cust-Skills-More #3).
+    expect(skillRowLine(lists.attention[1]!)).toBe("SKILL.md can’t be read");
+    expect(skillRowLine(lists.other[0]!)).toBe(`From Claude Code · ${skillLocation(lists.other[0]!.entry.sourcePath)}`);
   });
 
   it("puts Metadata in order: Source, Stored at, Identifier", () => {
@@ -55,5 +56,14 @@ describe("the Skills tab view model", () => {
     expect(skillDraftError({ name: "Bad Name", description: "x", body: "y" })).toEqual({ field: "name", message: "Use lowercase letters, numbers, and hyphens." });
     expect(skillDraftError({ name: "ok", description: " ", body: "y" })?.field).toBe("description");
     expect(skillDraftError({ name: "ok", description: "x", body: "y" })).toBeNull();
+  });
+});
+
+describe("skillLocation", () => {
+  it("names the folder that holds the skill, with ~ for home", () => {
+    expect(skillLocation("/Users/me/.claude/skills/pdf/SKILL.md")).toBe("~/.claude/skills");
+    expect(skillLocation("/home/me/.codex/skills/a/SKILL.md")).toBe("~/.codex/skills");
+    expect(skillLocation("/repo/.zeros/skills/x/SKILL.md")).toBe("/repo/.zeros/skills");
+    expect(skillLocation("C:\\Users\\me\\.claude\\skills\\pdf\\SKILL.md")).toBe("~/.claude/skills");
   });
 });

@@ -224,6 +224,15 @@ RuntimeClient.prototype.request = async function <
     result = entry;
     document.getElementById("last-write")!.textContent = JSON.stringify(params);
   }
+  if (request.op === "skills.setZerosEnabled") {
+    libraries.set(
+      scope,
+      (libraries.get(scope) ?? []).map((entry) => entry.id === params.name
+        ? { ...entry, status: params.enabled ? "available" as const : "disabled" as const } : entry),
+    );
+    result = { ok: true };
+    document.getElementById("last-write")!.textContent = JSON.stringify(params);
+  }
   if (request.op === "skills.removeZeros") {
     libraries.set(
       scope,
