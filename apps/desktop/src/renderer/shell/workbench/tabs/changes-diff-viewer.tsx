@@ -128,6 +128,8 @@ import {
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
 import { reviewContentRevision, reviewThreadPlacement } from "@/renderer/features/code-review/review-anchors";
 import { ConflictNavigator } from "@/renderer/features/code-review/conflict-navigator";
+import { reviewStepTargets } from "@/renderer/features/code-review/review-comment-stepper";
+import { ReviewCommentSteps, useReviewCommentSteps } from "@/renderer/features/code-review/review-comment-steps";
 import {
   cloudTargetForValue,
   cloudWorkspaceKey,
@@ -135,6 +137,7 @@ import {
 } from "@/renderer/platform/bridge/cloud-workspace-key";
 import {
   consumeReviewCommentReveal,
+  requestReviewCommentReveal,
   useReviewCommentReveal,
 } from "@/renderer/features/code-review/review-comment-reveal";
 import {
@@ -1515,7 +1518,8 @@ export function ChangesDiffViewer({
       const fence = revealFence.current;
       if (!fence.active || fence.ownerKey !== owner) return;
       releaseTrailingScrollRange(true);
-      view.current?.scrollTo({
+      // A discussion in the file's own slot sits above its code.
+      view.current?.scrollTo(target.line < 1 ? { type: "item", id: target.path, align: "start" } : {
         type: "line",
         id: target.path,
         lineNumber: target.line,
@@ -1534,6 +1538,27 @@ export function ChangesDiffViewer({
     snapshotFor,
     releaseTrailingScrollRange,
   ]);
+  const stepTargets = useMemo(
+    () => reviewStepTargets(review.threads, shown, snapshotFor),
+    [review.threads, shown, snapshotFor],
+  );
+  const commentSteps = useReviewCommentSteps({
+    active,
+    scroller,
+    targets: stepTargets,
+    files: shown,
+    onStep: useCallback(
+      (target) =>
+        requestReviewCommentReveal({
+          owner: workspaceId,
+          path: target.path,
+          side: target.side,
+          line: target.line,
+          threadKey: target.key,
+        }),
+      [workspaceId],
+    ),
+  });
   const allCollapsed =
     files.length > 0 && files.every((file) => collapsed(file.path));
   const renderHeader = useCallback(
@@ -1705,6 +1730,14 @@ export function ChangesDiffViewer({
           )}
           className="absolute inset-0 min-h-0 overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         />
+        {active && (
+          <ReviewCommentSteps
+            above={commentSteps.above}
+            below={commentSteps.below}
+            onPrevious={commentSteps.previous}
+            onNext={commentSteps.next}
+          />
+        )}
       </div>
     </>
   );
