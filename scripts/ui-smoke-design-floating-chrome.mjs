@@ -419,7 +419,8 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
       await page.keyboard.up("Meta");
     };
     await showTab("Layers");
-    await layers.getByRole("button", { name: "Collapse all layers" }).click();
+    // Collapse all sits at the end of the tab row (S4).
+    await page.locator("[data-design-layers-actions]").getByRole("button", { name: "Collapse all layers" }).click();
     const scrollsBefore = await ancestorScrolls();
     await clickDeep();
     check(
@@ -569,7 +570,8 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     );
 
     await showTab("Layers");
-    await layers.getByRole("button", { name: "Collapse all layers" }).click();
+    // Collapse all sits at the end of the tab row (S4).
+    await page.locator("[data-design-layers-actions]").getByRole("button", { name: "Collapse all layers" }).click();
     await page.evaluate(async () => {
       const { selectDesignNode } =
         await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");

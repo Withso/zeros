@@ -195,6 +195,8 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
   const before = await copy.evaluate((element) =>
     element.getBoundingClientRect().toJSON(),
   );
+  // Play left the Layers tab for the header's Play button.
+  await openLayersDrawer(page);
   // Renaming a second layer exercises the saved-generation path again.
   const copyRow = page.locator('[data-design-layer-id="home-hero"]');
   const displayedBuffer =

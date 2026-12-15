@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox, editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 const workspaceId = "ws_design_harness";
 const displayed = '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]';
@@ -485,6 +485,8 @@ async function runDesignCopyChecks({ page, check }) {
   // A layer moved into another frame stays the selection the panel shows:
   // its values carry over until the destination reads it back.
   frame = await load(page, "home-heading");
+  // The selection header and the Style panel live under Design, not Layers.
+  await showPropertiesTab(page);
   await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setViewport("ws_design_harness", { zoom: 0.25, panX: 80, panY: 140 }));
   const layer = await designFrameElementBox(page.locator(displayed), frame.locator('[data-oid="home-heading"]'));
   const into = await page.locator('[data-design-frame="pricing.html"]').boundingBox();

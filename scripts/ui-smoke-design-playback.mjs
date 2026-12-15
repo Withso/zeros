@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { clickFramePlay, designFrameElementBox, editLayer, framePlayToggle, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { clickFramePlay, designFrameElementBox, editLayer, framePlayToggle, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 import { runDesignSavedEditingRaceSmoke, runDesignSavedEditingRevisionSmoke } from "./ui-smoke-design-saved-editing.mjs";
 
 /* global window, getComputedStyle */
@@ -60,6 +60,8 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
   // The header offers Play for a selected frame only, never for the page.
   const emptyCanvas = { x: frameRect.x + 20, y: frameRect.y + frameRect.height + 60 };
   await page.mouse.click(emptyCanvas.x, emptyCanvas.y);
+  await showPropertiesTab(page);
+  await expect(page.locator("[data-design-inspector-header]")).toBeVisible();
   await expect(page.locator("[data-design-inspector-header] [data-design-frame-play]")).toHaveCount(0);
   await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
   await expect(play).toHaveAttribute("aria-pressed", "false");

@@ -571,7 +571,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
 
   // One click closes the whole workspace, and the control is only inert once
   // nothing anywhere is open.
-  const collapseAllLayers = layersPanel.getByRole("button", {
+  // S4: Collapse all sits at the end of the Layers tab row.
+  const collapseAllLayers = page.locator("[data-design-layers-actions]").getByRole("button", {
     name: "Collapse all layers",
   });
   check(
@@ -1081,11 +1082,12 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   };
   const pageSelectionPoint = await designCanvasPoint(page, { empty: true });
   await page.mouse.click(pageSelectionPoint.x, pageSelectionPoint.y);
+  // The selection header sits above the tabs and is hidden under Layers.
+  await showPropertiesTab(page);
   await waitFor(
     async () => (await inspectorHeader.getAttribute("data-design-selection-type")) === "Page",
     "design-page-background-selection",
   );
-  await showPropertiesTab(page);
   const pageBackgroundEditor = inspector.locator(
     "[data-design-canvas-background]",
   );
@@ -1477,9 +1479,10 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     (await inspectorHeader.getAttribute("data-design-selection-type")) === "Text" &&
       // The row names the layer itself, not just its type.
       ((await inspectorHeader.textContent()) ?? "").includes("Make the next move unmistakable.") &&
-      (await inspectorHeader.evaluate(
-        (header) => header.parentElement?.children.length,
-      )) === 1 &&
+      // Only the frame's findings row may share the name row's block.
+      (await inspectorHeader.evaluate((header) =>
+        [...(header.parentElement?.children ?? [])].every((row) => row === header || row.matches("[data-design-frame-lint]")),
+      )) &&
       (await inspector
         .getByRole("button", { name: "Duplicate frame" })
         .count()) === 0 &&

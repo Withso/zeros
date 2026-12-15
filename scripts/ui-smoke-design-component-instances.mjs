@@ -65,6 +65,13 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
     }).toPass();
     await showPropertiesTab(page, "Controls");
   };
+  // The selection header sits above the tabs and is hidden while Layers shows.
+  const leaveLayers = async () => {
+    const tab = page.locator('[data-design-inspector] [role="tab"]:visible').filter({ hasNotText: /^Layers$/ }).first();
+    await tab.waitFor({ state: "visible", timeout: 15_000 });
+    if ((await tab.getAttribute("aria-selected")) !== "true") await tab.dispatchEvent("mousedown", { button: 0 });
+    await header.waitFor({ state: "visible", timeout: 15_000 });
+  };
   const drag = async (locator, fromFraction, toFraction, { release = true, steps = 12 } = {}) => {
     await locator.scrollIntoViewIfNeeded();
     const box = await locator.boundingBox();
@@ -486,11 +493,10 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   await selectInstance();
 
   // Edit main selects and reveals the main component.
+  await page.locator("[data-design-edit-main]").click();
   await openLayersDrawer(page);
-  await expect(async () => {
-    await page.locator("[data-design-edit-main]").click();
-    await expect(frameRow("pricing.html")).toHaveAttribute("aria-selected", "true", { timeout: 1_000 });
-  }).toPass();
+  await expect(frameRow("pricing.html")).toHaveAttribute("aria-selected", "true");
+  await leaveLayers();
   await expect(section).toHaveAttribute("data-design-component-options", "main");
   check("Edit main selects the main component", (await header.innerText()).includes("Component"));
 
@@ -523,8 +529,8 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
     /Chat composer\/[^·]+·\s*\S/.test(partHeader) && layerNameShown && (await page.locator("[data-design-component-of]").count()) === 1 &&
       (await page.locator("[data-design-select-instance]").count()) === 0 &&
       (await header.locator("[data-design-edit-main]").count()) === 1 &&
-      // Besides Edit main, only the frame's findings, when it has any.
-      (await header.getByRole("button").count()) === 1 + (await header.locator("[data-design-frame-lint]").count()), partHeader);
+      // Edit main only: findings sit in their own row, and a part offers no Create component.
+      (await header.getByRole("button").count()) === 1, partHeader);
   await expect(section).toHaveAttribute("data-design-component-options", "instance");
   check("a part shows only the controls bound to it, and no Style, CSS or Size",
     (await tabNames()) === "Controls,Layers" && (await inspectorPanel.locator("[data-design-size-section], [data-design-style-panel]").count()) === 0 &&
@@ -571,6 +577,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
 
   // Its layers, place and text stay the main's: those writes are refused.
   await at(sendPart, "click");
+  await leaveLayers();
   await expect(line).toHaveAttribute("data-design-component-of", "part");
   const partSource = await home();
   const partWrites = await writes();
@@ -631,8 +638,8 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   check("⌘/Ctrl-click on an instance selects its deepest bound part, and the instance over a layer no control drives", true);
   await at(sendPart, "dblclick");
   await expect(line).toHaveAttribute("data-design-component-of", "part");
-  await openLayersDrawer(page);
   await page.locator("[data-design-edit-main]").click();
+  await openLayersDrawer(page);
   await expect(layer("cc-send")).toHaveAttribute("aria-selected", "true");
   check("a part's Edit main opens the main with the layer of the same id selected", true);
 
@@ -739,8 +746,8 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   const legacyHeader = await header.innerText();
   check("an instance whose main is a components/ file offers Move main to canvas, not Open in Files",
     legacyHeader.includes("Move main to canvas") && !legacyHeader.includes("Open in Files") && !legacyHeader.includes("Edit main"), legacyHeader);
-  await openLayersDrawer(page);
   await page.locator("[data-design-edit-main]").click();
+  await openLayersDrawer(page);
   await expect(frameRow("pricing.html")).toHaveAttribute("aria-selected", "true");
   const mainMoves = await page.evaluate(() => window.__zerosHarnessComponentMoves);
   check("Move main to canvas asks the engine once for that component and selects the new main",
@@ -818,6 +825,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   await openLayersDrawer(page);
   await frameRow("home.html").click();
   const rootPanel = page.locator("[data-design-inspector]");
+  await leaveLayers();
   await expect(line).toHaveAttribute("data-design-component-of", "instance");
   await expect(rootPanel.locator("[data-design-size-section]")).toHaveCount(1);
   check("a frame-root instance shows its Size and then its Controls, with only the Controls and Layers tabs",

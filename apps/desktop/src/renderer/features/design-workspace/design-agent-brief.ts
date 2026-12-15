@@ -175,6 +175,24 @@ export function designComponentAddControlBrief(input: { directory: string; file:
   };
 }
 
+/** "Create component" in the panel header: the agent turns a frame, or a
+ * layer in it, into a main component. */
+export function designCreateComponentBrief(input: { directory: string; file: string; title: string; layer?: { id: string; name: string } }): DesignAgentBrief {
+  // Not `where()`: that names a component, and this frame is not one yet.
+  const frame = `the frame ${quoted(input.title)} (${quoted(input.file)} in the Design directory ${quoted(input.directory)})`;
+  const subject = input.layer
+    ? `the layer ${quoted(input.layer.name)} (data-oid ${quoted(input.layer.id)}) in ${frame}`
+    : frame;
+  return {
+    label: `Make ${inline(input.layer?.name ?? input.title)} a component`,
+    text: [
+      `I want to make ${subject} a component. Ask me its name and which parts should be options first.`,
+      'Follow "Components" in the Zeros Design skill and "Components with options" in its format reference. Do not stage or commit.',
+      CODE_RULE,
+    ].join("\n"),
+  };
+}
+
 /** A value written with a CSS function on a layer with no CSS tab (a
  * component's): the agent changes it in source. */
 export function designComputedValueBrief(input: {

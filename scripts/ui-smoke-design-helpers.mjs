@@ -236,6 +236,8 @@ export async function clickFramePlay(page, file) {
       ui.getState().setSelection(workspaceId, file, null, undefined, { frameSelected: true });
     }
   }, file);
+  // The header, and Play in it, shows under Design, not under Layers (S4).
+  await showPropertiesTab(page);
   if (!(await toggle.waitFor({ state: "visible", timeout: 2_000 }).then(() => true, () => false))) {
     await page.locator(`[data-design-frame="${file}"] [data-design-frame-label]`).click();
   }

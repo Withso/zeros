@@ -15,6 +15,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { getLastInputModality } from "@/renderer/shared/ui/overlay-focus";
 import {
@@ -68,6 +69,7 @@ import {
   renameDesignFrameAndRefresh,
 } from "./state/design-workspace-cache";
 import { DesignLayerNameInput } from "./design-layer-name-input";
+import { designLayersTabIds } from "./design-floating-panel";
 import { DesignSavedEditingContext } from "./design-saved-editing";
 import { Badge, Button, ScrollArea, toast } from "../../shared/ui/primitives";
 import { cn } from "../../shared/ui/cn";
@@ -541,6 +543,12 @@ function OwnedDesignWorkspaceSidebarPanels({
 }: OwnedDesignWorkspaceSidebarPanelsProps) {
   const savedEditing = useContext(DesignSavedEditingContext);
   const workspaceId = workspace?.id ?? null;
+  // The tab row's actions slot renders in the same commit as this panel.
+  const tabActionsId = designLayersTabIds(workspaceId).actions;
+  const [tabActions, setTabActions] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    setTabActions(expanded ? document.getElementById(tabActionsId) : null);
+  }, [expanded, tabActionsId]);
   const connected = useBridgeStatus(folder) === "connected";
   const active = useDocumentActive(surfaceActive && isDesign);
   // Follow the shared snapshot whenever the panel shows, as the workspace
@@ -1375,7 +1383,6 @@ function OwnedDesignWorkspaceSidebarPanels({
     },
     finishRename,
   };
-  const headingId = `${panelId}-heading`;
   const treeScrollId = `${panelId}-tree`;
 
   return (
@@ -1384,34 +1391,37 @@ function OwnedDesignWorkspaceSidebarPanels({
       data-design-sidebar-panel=""
       data-expanded={expanded ? "true" : "false"}
       className="bg-bg1 flex min-h-0 flex-1 flex-col overflow-hidden text-xs"
-      aria-labelledby={headingId}
+      aria-label="Layers"
     >
-      <div className="flex h-10 shrink-0 items-center gap-2 pr-1.5 pl-3">
-        <h2 id={headingId} className="text-fg1 flex min-w-0 flex-1 text-xs font-medium">
-          Layers
-        </h2>
-        {selectedNodeIds.length > 1 ? (
-          <Badge className="tabular-nums">{selectedNodeIds.length} selected</Badge>
-        ) : null}
-        {expanded ? (
-          <IconButton
-            type="button"
-            size="standard"
-            className="ml-auto"
-            label="Collapse all layers"
-            // Anything open anywhere counts, including containers inside a
-            // frame the user has since folded — one click closes the whole
-            // workspace.
-            disabled={!hasExpandedLayers}
-            onClick={() => {
-              if (!workspaceId) return;
-              collapseAllDesignLayers(workspaceId);
-            }}
-          >
-            <ListCollapse />
-          </IconButton>
-        ) : null}
-      </div>
+      {/* S4: no title row. The Layers tab names the panel; Collapse all and
+          the selection count sit at the end of the tab row. */}
+      {tabActions ? createPortal(
+        <>
+          {selectedNodeIds.length > 1 ? (
+            <Badge className="tabular-nums">{selectedNodeIds.length} selected</Badge>
+          ) : null}
+          {expanded ? (
+            <IconButton
+              type="button"
+              // A portal keeps this tree's context, not the tab row's: name
+              // the tab row's 28px size.
+              size="standard"
+              label="Collapse all layers"
+              // Anything open anywhere counts, including containers inside a
+              // frame the user has since folded — one click closes the whole
+              // workspace.
+              disabled={!hasExpandedLayers}
+              onClick={() => {
+                if (!workspaceId) return;
+                collapseAllDesignLayers(workspaceId);
+              }}
+            >
+              <ListCollapse />
+            </IconButton>
+          ) : null}
+        </>,
+        tabActions,
+      ) : null}
 
       {/* Rows sit flush: a selection and everything it owns must read as one
           uninterrupted fill, so no gap may cut through the block. Under
