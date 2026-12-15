@@ -284,6 +284,8 @@ export async function loadCodeReviewPage(
 
 export interface CodeReviewController {
   ownerKey: string;
+  /** The workspace folder; review boxes list its files after @. */
+  cwd?: string;
   /** Shared placement capability, also applied at the bridge boundary. */
   commentsAvailable?: boolean;
   /** Creating a private workspace comment requires its own persistence. */
@@ -534,6 +536,7 @@ export function useCodeReview({
   }, [key, workspaceCommentsAvailable]);
   return {
     ownerKey: key ?? ownerKey,
+    cwd,
     commentsAvailable,
     workspaceCommentsAvailable,
     threads,

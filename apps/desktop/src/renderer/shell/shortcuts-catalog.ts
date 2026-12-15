@@ -461,6 +461,18 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["changes", "diff", "review", "reviewed", "checkbox"],
       },
       {
+        id: "previous-review-comment",
+        label: "Previous comment in Changes",
+        keys: ["⌥⌘K"],
+        keywords: ["changes", "diff", "review", "discussion", "jump"],
+      },
+      {
+        id: "next-review-comment",
+        label: "Next comment in Changes",
+        keys: ["⌥⌘J"],
+        keywords: ["changes", "diff", "review", "discussion", "jump"],
+      },
+      {
         id: "toggle-file-preview",
         label: "Switch between preview and code",
         keys: ["⌘E"],

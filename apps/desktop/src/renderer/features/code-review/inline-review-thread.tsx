@@ -200,6 +200,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   active,
   viewerActorId,
   localViewerActorId,
+  mentionCwd,
 }: {
   thread: CodeReviewThreadItem;
   state?: ReviewAnchorState;
@@ -210,6 +211,8 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   active: boolean;
   viewerActorId?: string;
   localViewerActorId?: string;
+  /** The workspace whose files @ lists in a reply. */
+  mentionCwd?: string;
 }) {
   const [expandedResolved, setExpandedResolved] = useState(false);
   const draftKey = `reply:${reviewThreadKey(thread)}`;
@@ -583,6 +586,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
               }
               active={active}
               readOnly={thread.deleted}
+              mentionCwd={mentionCwd}
               onSubmit={(body, requestId) =>
                 operations.reply(thread, body, requestId)
               }
