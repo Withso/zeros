@@ -64,6 +64,19 @@ describe("file-icons", () => {
     expect(resolve("vite.config.ts")).toBe(fileIconSymbolId("vite"));
     expect(resolve("Button.mdx.tsx")).toBe(fileIconSymbolId("markdown"));
     expect(resolve("Button.tsx")).toBe(fileIconSymbolId("react"));
+    // Common languages outside the JavaScript world get their own glyph.
+    expect(resolve("src/Main.java")).toBe(fileIconSymbolId("java"));
+    expect(resolve("App.kt")).toBe(fileIconSymbolId("kotlin"));
+    expect(resolve("build.gradle.kts")).toBe(fileIconSymbolId("kotlin"));
+    expect(resolve("index.php")).toBe(fileIconSymbolId("php"));
+    expect(resolve("Program.cs")).toBe(fileIconSymbolId("csharp"));
+    expect(resolve("main.dart")).toBe(fileIconSymbolId("dart"));
+    expect(resolve("pom.xml")).toBe(fileIconSymbolId("xml"));
+    expect(resolve("Info.plist")).toBe(fileIconSymbolId("xml"));
+    expect(resolve("init.lua")).toBe(fileIconSymbolId("lua"));
+    expect(resolve("lib/app.ex")).toBe(fileIconSymbolId("elixir"));
+    expect(resolve("test/app_test.exs")).toBe(fileIconSymbolId("elixir"));
+    expect(resolve("api.proto")).toBe(fileIconSymbolId("proto"));
     // Unknown → our default page glyph, never the library's.
     expect(resolve(".worktreeinclude")).toBe(fileIconSymbolId("default"));
     expect(resolve("Makefile")).toBe(fileIconSymbolId("default"));
