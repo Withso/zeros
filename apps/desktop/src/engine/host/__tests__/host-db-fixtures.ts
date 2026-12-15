@@ -14,8 +14,28 @@ export function hostDbAtVersion1(file: string, ledgerId = randomUUID(), createdA
   return db;
 }
 
+/** Takes a host.db back to schema 6: approved repositories without a persistent identity, fixed except by retiring. */
+export function downgradeHostDbToVersion6(db: Database.Database): void {
+  db.exec(`
+    BEGIN IMMEDIATE;
+    DROP TRIGGER host_repositories_fixed;
+    ALTER TABLE host_repositories DROP COLUMN volume_uuid;
+    ALTER TABLE host_repositories DROP COLUMN git_birth;
+    CREATE TRIGGER host_repositories_fixed
+      BEFORE UPDATE ON host_repositories
+      WHEN OLD.retired_at IS NOT NULL OR NEW.retired_at IS NULL
+        OR NEW.repository_id IS NOT OLD.repository_id OR NEW.root IS NOT OLD.root
+        OR NEW.git_dir IS NOT OLD.git_dir OR NEW.git_dev IS NOT OLD.git_dev OR NEW.git_ino IS NOT OLD.git_ino
+        OR NEW.approved_at IS NOT OLD.approved_at
+      BEGIN SELECT RAISE(ABORT, 'An approved repository only changes by being retired'); END;
+    DELETE FROM schema_migrations WHERE version = 7;
+    COMMIT;
+  `);
+}
+
 /** Takes a host.db back to schema 5: no host-owned transcript and no fixture edit records. */
 export function downgradeHostDbToVersion5(db: Database.Database): void {
+  if (db.prepare("SELECT 1 FROM schema_migrations WHERE version = 7").get()) downgradeHostDbToVersion6(db);
   db.exec(`
     BEGIN IMMEDIATE;
     DROP TRIGGER host_transcript_appended; DROP TRIGGER host_transcript_fixed; DROP TRIGGER host_transcript_kept;

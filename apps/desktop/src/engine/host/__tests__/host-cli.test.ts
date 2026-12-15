@@ -493,7 +493,7 @@ describe("host controllers across the schema 5 rebuild", () => {
     await second.end();
     const after = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
     try {
-      expect((after.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(6);
+      expect((after.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(7);
       expect(after.prepare("SELECT grant_epoch, revoked_at IS NOT NULL AS revoked FROM host_controllers WHERE controller_id = ?").get(revokedId))
         .toEqual({ grant_epoch: 3, revoked: 1 });
       // Fixture admission never needed a device key, so none was created.
@@ -746,8 +746,13 @@ describe("zeros host pairing review and repositories", () => {
     expect(await cli("repositories", "approve", "docs", other, "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok });
     const offline = JSON.parse((await cli("repositories", "list", "--profile", profile, "--json")).out) as { repositories: Array<{ repositoryId: string; retired: boolean }> };
     expect(offline.repositories.map(row => [row.repositoryId, row.retired])).toEqual([["docs", false], ["web", false]]);
+    // Confirming a checkout that still reads as approved changes nothing; an unknown id is refused.
+    expect(await cli("repositories", "confirm", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok, out: "Confirmed repository docs." });
+    expect(await cli("repositories", "confirm", "nope", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed });
 
     await startHost(profile);
+    expect(await cli("repositories", "confirm", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok, out: "Confirmed repository docs." });
+    expect(await cli("repositories", "confirm", "nope", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed, err: "No approved repository nope is on this host." });
     expect(await cli("repositories", "retire", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok });
     expect(await cli("repositories", "retire", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed });
     const reused = await cli("repositories", "approve", "docs", other, "--profile", profile);
@@ -756,5 +761,8 @@ describe("zeros host pairing review and repositories", () => {
     expect((await cli("repositories", "list", "--profile", profile)).out).toMatch(/docs\s+retired/);
     expect(() => parseHostArgs(["repositories", "approve", "../x", "/tmp", "--profile", "/p"])).toThrow(/repository id/);
     expect(() => parseHostArgs(["repositories", "approve", "docs", "--profile", "/p"])).toThrow(/Unknown command/);
+    expect(await cli("repositories", "confirm", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed });
+    expect(parseHostArgs(["repositories", "confirm", "docs", "--profile", "/p"])).toEqual({ kind: "repositories-confirm", profile: "/p", repositoryId: "docs" });
+    expect(() => parseHostArgs(["repositories", "confirm", "docs", "extra", "--profile", "/p"])).toThrow(/Unknown command/);
   });
 });

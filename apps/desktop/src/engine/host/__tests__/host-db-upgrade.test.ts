@@ -69,6 +69,25 @@ describe("host.db upgrades from every schema version", () => {
     expect(schema(db)).toEqual(fresh);
   });
 
+  it("keeps a repository approved at schema 6 without a persistent identity, and fixed until it records one", () => {
+    const target = file();
+    hostDbAt(target, 6);
+    const old = openSqlite(target);
+    old.prepare("INSERT INTO host_repositories (repository_id, root, git_dir, git_dev, git_ino, approved_at) VALUES ('web', '/r', '/r/.git', '5', '9', 1)").run();
+    old.close();
+    const db = openHostStateDb(target, { bootId: randomUUID() });
+    handles.push(db);
+    expect(db.prepare("SELECT git_dev, volume_uuid, git_birth, retired_at FROM host_repositories").get())
+      .toEqual({ git_dev: "5", volume_uuid: null, git_birth: null, retired_at: null });
+    // A new device number alone is refused: only with a persistent identity, recorded once.
+    expect(() => db.prepare("UPDATE host_repositories SET git_dev = '6'").run()).toThrow(/only changes by being retired/);
+    db.prepare("UPDATE host_repositories SET git_dev = '6', volume_uuid = '3F9B2366-0000-4000-8000-000000000001', git_birth = '7'").run();
+    expect(() => db.prepare("UPDATE host_repositories SET volume_uuid = '3F9B2366-0000-4000-8000-000000000002'").run()).toThrow(/only changes by being retired/);
+    expect(() => db.prepare("UPDATE host_repositories SET volume_uuid = 'short'").run()).toThrow();
+    db.prepare("UPDATE host_repositories SET retired_at = 2").run();
+    expect(() => db.prepare("UPDATE host_repositories SET retired_at = NULL").run()).toThrow(/only changes by being retired/);
+  });
+
   it("gives the device key signer its intent table in the same migration that adds the device key", () => {
     // Whichever migration introduces host_device_key also introduces the
     // provisioning intent the signer writes first, so no merged revision has one without the other.

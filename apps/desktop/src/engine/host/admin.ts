@@ -17,7 +17,9 @@ export interface HostAdmin {
   listControllers(): RemoteGrant[];
   approveRepository(repositoryId: string, root: string): string;
   retireRepository(repositoryId: string): boolean;
-  listRepositories(): Array<{ repositoryId: string; root: string; retired: boolean }>;
+  /** The owner confirms a repository that needs reapproval is still the approved checkout (see HostRepositories.confirm). */
+  confirmRepository(repositoryId: string): boolean;
+  listRepositories(): Array<{ repositoryId: string; root: string; retired: boolean; needsReapproval: boolean }>;
   /** Pairings waiting for the owner; empty when device admission is off. */
   pendingPairings(): PairingView[];
   /** Effective only for a confirmed pairing; registration and the first grant commit together. */
@@ -27,7 +29,7 @@ export interface HostAdmin {
 
 export function createHostAdmin(stores: {
   controllers: Pick<HostControllers, "issue" | "regrant" | "revoke" | "list">;
-  repositories: Pick<HostRepositories, "approve" | "retire" | "list">;
+  repositories: Pick<HostRepositories, "approve" | "retire" | "confirm" | "list">;
   pairings?: Pick<HostPairings, "pending" | "approve" | "refuse"> | null;
 }): HostAdmin {
   const { controllers, repositories, pairings } = stores;
@@ -38,6 +40,7 @@ export function createHostAdmin(stores: {
     listControllers: () => controllers.list(),
     approveRepository: (repositoryId, root) => repositories.approve(repositoryId, root),
     retireRepository: repositoryId => repositories.retire(repositoryId),
+    confirmRepository: repositoryId => repositories.confirm(repositoryId),
     listRepositories: () => repositories.list(),
     pendingPairings: () => pairings?.pending() ?? [],
     approvePairing: (pairingId, input) => pairings ? pairings.approve(pairingId, input) : { ok: false, reason: "unknown" },

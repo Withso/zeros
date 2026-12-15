@@ -426,7 +426,7 @@ describe("cleanup and a failed init take back only their own key (review 29)", (
     expect(await runRemoteDriver(["cleanup", "--profile", root], { io: io().io, ...mac(security.run) })).not.toBe(DRIVER_EXIT.ok);
     expect(deletes(security)).toBe(0);
     expect(security.items.get(account)).toBe("cd".repeat(32));
-    expect(readdirSync(root).sort()).toEqual(["driver-profile"]);
+    expect(readdirSync(root).filter(name => name.endsWith(".tmp"))).toEqual([]);
   });
 
   it("a failed init leaves a key file it did not write", async () => {
@@ -566,5 +566,107 @@ describe("sealing", () => {
     expect(await runRemoteDriver(["cleanup", "--profile", root], { io: cleaned.io, ...mac })).toBe(DRIVER_EXIT.ok);
     expect(security.items.has(marker.keychainAccount)).toBe(false);
     expect(existsSync(root)).toBe(false);
+  });
+});
+
+describe("a driver profile across a macOS restart (review 37)", () => {
+  const VOLUME = "3F9B2366-0000-4000-8000-000000000001";
+  const fakeVolume = (volume: { uuid: string | null }): DriverProfileChecks["identity"] => ({ platform: "darwin", volumeUuid: () => volume.uuid });
+  const markerOf = (root: string) => JSON.parse(readFileSync(path.join(root, DRIVER_MARKER), "utf8")) as Record<string, unknown>;
+  /** What the marker reads like after a restart gave the volume another device number, or as written by an older driver. */
+  const rewriteMarker = (root: string, change: (marker: Record<string, unknown>) => Record<string, unknown>) =>
+    writeFileSync(path.join(root, DRIVER_MARKER), JSON.stringify(change(markerOf(root))), { mode: 0o600 });
+  const rebooted = (marker: Record<string, unknown>) => ({ ...marker, dev: "1" });
+  const older = ({ volumeUuid: _volume, birthtimeNs: _birth, ...marker }: Record<string, unknown>) => ({ ...marker, version: 1 });
+
+  function mac(volume = { uuid: VOLUME as string | null }) {
+    const security = fakeSecurity();
+    const checks = { env: DRIVER, desktop, platform: "darwin" as const, identity: fakeVolume(volume) };
+    return { security, volume, checks, run: (args: string[]) => {
+      const captured = io();
+      return runRemoteDriver(args, { io: captured.io, env: DRIVER, platform: "darwin", security: security.run, checks }).then(code => ({ code, out: captured.out }));
+    } };
+  }
+
+  it("records the volume and birth time, keeps working after a restart, and cleanup still removes the Keychain item", async () => {
+    const m = mac();
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    expect((await m.run(["init", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
+    const marker = markerOf(root);
+    expect(marker).toMatchObject({ version: 2, volumeUuid: VOLUME, birthtimeNs: expect.stringMatching(/^\d+$/) });
+    rewriteMarker(root, rebooted);
+    expect(readDriverProfile(root, m.checks).marker).toMatchObject({ dev: "1", volumeUuid: VOLUME });
+    expect(await m.run(["hosts", "--profile", root])).toEqual({ code: DRIVER_EXIT.ok, out: [{ type: "hosts", hosts: [] }] });
+    expect((await m.run(["cleanup", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
+    expect(m.security.items.has(marker.keychainAccount as string)).toBe(false);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  it("refuses the folder after a restart when its volume or birth time differ", async () => {
+    const m = mac();
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    expect((await m.run(["init", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
+    rewriteMarker(root, rebooted);
+    m.volume.uuid = "3F9B2366-0000-4000-8000-000000000002";
+    expect(() => readDriverProfile(root, m.checks)).toThrow(/another folder/);
+    m.volume.uuid = VOLUME;
+    rewriteMarker(root, marker => ({ ...marker, birthtimeNs: "1" }));
+    expect(() => readDriverProfile(root, m.checks)).toThrow(/another folder/);
+    expect((await m.run(["cleanup", "--profile", root])).code).toBe(DRIVER_EXIT.refused);
+    expect(m.security.items.size).toBe(1);
+  });
+
+  it("refuses a damaged marker that claims only half a persistent identity", async () => {
+    const m = mac();
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    expect((await m.run(["init", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
+    for (const change of [
+      (marker: Record<string, unknown>) => ({ ...marker, version: 1 }),
+      ({ birthtimeNs: _birth, ...marker }: Record<string, unknown>) => marker,
+      ({ volumeUuid: _volume, ...marker }: Record<string, unknown>) => marker,
+      (marker: Record<string, unknown>) => ({ ...marker, volumeUuid: "not-a-uuid" }),
+    ]) {
+      const saved = markerOf(root);
+      rewriteMarker(root, change);
+      expect(() => readDriverProfile(root, m.checks)).toThrow(/damaged/);
+      rewriteMarker(root, () => saved);
+    }
+  });
+
+  it("gives an older marker the persistent identity while its device and inode still match", async () => {
+    const m = mac();
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    expect((await m.run(["init", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
+    rewriteMarker(root, older);
+    // The volume can't be read right now: the marker stays as it was, and the profile still opens.
+    m.volume.uuid = null;
+    expect((await m.run(["hosts", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
+    expect(markerOf(root)).toMatchObject({ version: 1 });
+    expect(markerOf(root).volumeUuid).toBeUndefined();
+    m.volume.uuid = VOLUME;
+    expect((await m.run(["hosts", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
+    expect(markerOf(root)).toMatchObject({ version: 2, volumeUuid: VOLUME });
+    expect(readdirSync(root).filter(name => name.endsWith(".tmp"))).toEqual([]);
+    rewriteMarker(root, rebooted);
+    expect((await m.run(["hosts", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
+  });
+
+  it("refuses an older marker after a restart and says how to remove its Keychain item by hand", async () => {
+    const m = mac();
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    expect((await m.run(["init", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
+    const account = markerOf(root).keychainAccount as string;
+    rewriteMarker(root, marker => rebooted(older(marker)));
+    expect(() => readDriverProfile(root, m.checks)).toThrow(`security delete-generic-password -s build.zeros.remote-driver -a ${account}`);
+    expect((await m.run(["cleanup", "--profile", root])).code).toBe(DRIVER_EXIT.refused);
+    expect(m.security.items.has(account)).toBe(true);
+    expect(markerOf(root)).toMatchObject({ version: 1, dev: "1" });
+  });
+
+  it("refuses to make a profile on a Mac whose volume can't be identified", async () => {
+    const m = mac({ uuid: null });
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    expect(await m.run(["init", "--profile", root])).toMatchObject({ code: DRIVER_EXIT.refused });
+    expect(m.security.items.size).toBe(0);
   });
 });

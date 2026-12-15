@@ -303,7 +303,7 @@ describe("approved repositories", () => {
     expect(r.approve("a", w.repo)).toBe(w.repo);
     expect(() => r.approve("a", w.repo)).toThrow(/already approved/);
     expect(() => r.approve("b", w.repo)).toThrow(/already approved/);
-    expect(r.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false }]);
+    expect(r.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false, needsReapproval: false }]);
   });
 
   it("re-verifies the folder on every use and never reuses a retired id", () => {
@@ -323,8 +323,8 @@ describe("approved repositories", () => {
     expect(() => w.repositories.approve("a", w.repo)).toThrow(/already used/);
     expect(w.repositories.approve("b", w.repo)).toBe(w.repo);
     expect(w.repositories.list()).toEqual([
-      { repositoryId: "a", root: w.repo, retired: true },
-      { repositoryId: "b", root: w.repo, retired: false },
+      { repositoryId: "a", root: w.repo, retired: true, needsReapproval: false },
+      { repositoryId: "b", root: w.repo, retired: false, needsReapproval: false },
     ]);
   });
 

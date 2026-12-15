@@ -409,6 +409,36 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
       ) WITHOUT ROWID;
     `,
   },
+  {
+    version: 7,
+    name: "reboot-stable repository identity",
+    sql: `
+      -- macOS hands a volume a new device number at every mount, so on macOS
+      -- an approved checkout also records its volume's UUID and its Git
+      -- directory's birth time (see persistent-identity.ts). Rows approved
+      -- before this version have neither, until their original device and
+      -- inode check passes once, or the host's owner confirms the folder.
+      ALTER TABLE host_repositories ADD COLUMN volume_uuid TEXT
+        CHECK (volume_uuid IS NULL OR length(volume_uuid) = 36);
+      ALTER TABLE host_repositories ADD COLUMN git_birth TEXT
+        CHECK (git_birth IS NULL OR git_birth GLOB '[0-9]*');
+      -- Still fixed, except the identity of the same checkout: its folder,
+      -- Git directory and inode never change; only the boot-scoped device
+      -- number may be recorded again, and the persistent identity once.
+      DROP TRIGGER host_repositories_fixed;
+      CREATE TRIGGER host_repositories_fixed
+        BEFORE UPDATE ON host_repositories
+        WHEN NEW.repository_id IS NOT OLD.repository_id OR NEW.root IS NOT OLD.root
+          OR NEW.git_dir IS NOT OLD.git_dir OR NEW.git_ino IS NOT OLD.git_ino
+          OR NEW.approved_at IS NOT OLD.approved_at
+          OR OLD.retired_at IS NOT NULL
+          OR (NEW.retired_at IS NULL AND NEW.volume_uuid IS NULL)
+          OR (OLD.volume_uuid IS NOT NULL AND (NEW.volume_uuid IS NOT OLD.volume_uuid OR NEW.git_birth IS NOT OLD.git_birth))
+          OR (NEW.retired_at IS NOT NULL AND (NEW.git_dev IS NOT OLD.git_dev
+            OR NEW.volume_uuid IS NOT OLD.volume_uuid OR NEW.git_birth IS NOT OLD.git_birth))
+        BEGIN SELECT RAISE(ABORT, 'An approved repository only changes by being retired'); END;
+    `,
+  },
 ]);
 
 /** The host's migrations, in order. A shipped migration never changes: a

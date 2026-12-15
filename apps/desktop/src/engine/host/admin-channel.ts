@@ -34,7 +34,7 @@ export type HostAdminResult =
   | { ok: true; pairings: PairingView[] }
   | { ok: true; approved: { controllerId: string; grant: RemoteGrant } }
   | { ok: true; refused: true }
-  | { ok: true; repositories: Array<{ repositoryId: string; root: string; retired: boolean }> }
+  | { ok: true; repositories: Array<{ repositoryId: string; root: string; retired: boolean; needsReapproval: boolean }> }
   | { ok: true; repository: { repositoryId: string; root: string; retired: boolean } }
   | { ok: false; reason: HostAdminRefusal; message?: string };
 
@@ -65,6 +65,7 @@ const AdminRequestSchema = z.discriminatedUnion("op", [
   z.object({ ...envelope, op: z.literal("repositories.list") }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.approve"), repositoryId: z.string().min(1).max(256), root: z.string().min(1).max(4096) }).strict(),
   z.object({ ...envelope, op: z.literal("repositories.retire"), repositoryId: z.string().min(1).max(256) }).strict(),
+  z.object({ ...envelope, op: z.literal("repositories.confirm"), repositoryId: z.string().min(1).max(256) }).strict(),
 ]);
 type AdminRequest = z.infer<typeof AdminRequestSchema>;
 
@@ -238,6 +239,13 @@ export class HostAdminChannel {
           return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)! };
         case "repositories.retire":
           if (!this.deps.admin.retireRepository(request.repositoryId)) return { ok: false, reason: "unknown-repository" };
+          return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)! };
+        case "repositories.confirm":
+          try {
+            if (!this.deps.admin.confirmRepository(request.repositoryId)) return { ok: false, reason: "unknown-repository" };
+          } catch (error) {
+            return { ok: false, reason: "repository-refused", message: (error as Error).message };
+          }
           return { ok: true, repository: this.deps.admin.listRepositories().find(row => row.repositoryId === request.repositoryId)! };
       }
     } catch {
