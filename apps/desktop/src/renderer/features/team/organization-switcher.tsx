@@ -9,6 +9,7 @@ import {
   LogOut,
   Plus,
   Settings,
+  Sparkles,
   UserPlus,
   UserRound,
 } from "lucide-react";
@@ -31,6 +32,7 @@ import { APP_BASE_URL, organizationDashboardUrl } from "./organization-links";
 import { useActiveOrganization, useOrganizations } from "./team-store";
 import type { OrganizationSummary } from "./control-plane";
 import { organizationInvitationsOpen } from "./organization-summary";
+import { canUpgradeToPro, openUpgradeToPro, organizationPlanLabel } from "./organization-plan";
 import { requestUserSettingsSection } from "../settings/settings-navigation";
 import {
   desktopOrganizationChoices,
@@ -164,6 +166,7 @@ export function OrganizationSwitcher({
     : desktopOrganizationChoices(null);
   const personalName = me?.user.displayName;
   const manage = organizationManagement(active);
+  const plan = showMemberships ? organizationPlanLabel(active) : null;
   const label = active
     ? organizationDisplayName(active, personalName)
     : organizationStatus === "loading"
@@ -206,8 +209,9 @@ export function OrganizationSwitcher({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64">
-        <DropdownMenuLabel className="text-fg3 truncate font-normal">
-          {email ?? "Organizations"}
+        <DropdownMenuLabel className="text-fg3 flex items-center gap-2 font-normal">
+          <span className="min-w-0 flex-1 truncate">{email ?? "Organizations"}</span>
+          {plan && <span className="shrink-0" aria-label={`Plan: ${plan}`}>{plan}</span>}
         </DropdownMenuLabel>
         {organizations.map((organization) => (
           <DropdownMenuItem
@@ -261,6 +265,13 @@ export function OrganizationSwitcher({
               </span>
               {manage !== "settings" && <ArrowUpRight className="text-fg3 ml-auto" />}
             </DropdownMenuItem>
+            {canUpgradeToPro(active) && (
+              <DropdownMenuItem onSelect={() => openUpgradeToPro(active.id)}>
+                <Sparkles />
+                <span>Upgrade to Pro</span>
+                <ArrowUpRight className="text-fg3 ml-auto" />
+              </DropdownMenuItem>
+            )}
             {multipleAccounts && (
               <>
                 <DropdownMenuSeparator />

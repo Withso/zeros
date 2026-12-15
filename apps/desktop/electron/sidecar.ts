@@ -75,6 +75,7 @@ import {
 } from "./desktop-engine-auth-config";
 import { desktopAuthConfig } from "./workos-desktop-config";
 import { loginShellVariables } from "./shell-path";
+import { packageVersionAbove } from "./agent-runtime-versions";
 
 // Resolve lazily: main.ts imports this module before its body seeds the release
 // channel baked into a packaged build. Every actual sidecar operation runs after
@@ -326,6 +327,12 @@ function resolveCursorHostPaths(): {
     if (existsSync(dev)) script = dev;
   }
   return { script, sdkEntry };
+}
+
+/** The bundled @cursor/sdk version, read from disk beside its entry. */
+export function resolveCursorSdkVersion(): string | null {
+  const { sdkEntry } = resolveCursorHostPaths();
+  return sdkEntry ? packageVersionAbove(sdkEntry, "@cursor/sdk") : null;
 }
 
 /** Resolve the provider lifecycle supervisor. It keeps exact owned process

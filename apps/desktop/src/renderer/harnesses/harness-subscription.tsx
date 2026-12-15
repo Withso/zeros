@@ -226,6 +226,7 @@ const registry = (): BridgeRegistryAgent[] =>
     id,
     name: names[id],
     version: "fixture",
+    ...(params.has("versions") ? { installedVersion: { claude: "2.1.341", codex: "0.175.0", cursor: "1.5.6" }[id] } : {}),
     description: "",
     installed: true,
     authBinary: id,

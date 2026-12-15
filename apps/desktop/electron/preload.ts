@@ -88,6 +88,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "provider_subscription",
   "antigravity_settings",
   "cloud_provider_auth",
+  "cloud_provider_import_mac_key",
   "auth_cancel_signin",
   "auth_clear_session",
   "auth_get_access_token",
