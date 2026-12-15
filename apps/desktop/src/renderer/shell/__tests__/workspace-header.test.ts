@@ -33,6 +33,11 @@ vi.mock("../../platform/cloud-workspace-resources", () => ({
 vi.mock("../../state/workbench-availability", () => ({
   useWorkbenchAvailability: () => ({ availability: { connection: "connected" } }),
 }));
+// Copy link and Copy ID read the link rollout and account; workspace-link-actions tests cover them.
+vi.mock("../conversation/workspace-link-actions", async importOriginal => ({
+  ...await importOriginal<typeof import("../conversation/workspace-link-actions")>(),
+  useWorkspaceLinkActions: () => ({}),
+}));
 vi.mock("../conversation/use-cloud-workspace-surface", () => ({ useCloudWorkspaceSurfaceActive: (active: boolean) => active }));
 vi.mock("../../state/cloud-workspace-catalog", () => ({
   cloudCatalogGeneration: () => 2, subscribeCloudWorkspaces: () => () => {}, manageCloudWorkspace: async () => {},
