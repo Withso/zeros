@@ -34,6 +34,22 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("repository behavior HTTP persis
       [JSON.stringify({ run: "former override" }), org, owner]);
     expect(await (await app.request(path)).json()).toEqual({ repositoryId: "31", settings: { archive_on_merge: true, review: "saved-model" } });
     expect(await (await patch({ review: null })).json()).toEqual({ repositoryId: "31", settings: { archive_on_merge: true } });
+    const prompts = (body: unknown) => app.request(path, { method: "PATCH", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ repositoryId: "31", prompts: body }) });
+    expect((await prompts({ create_pr: "" })).status).toBe(422);
+    expect((await prompts({ general: "Not a cloud action prompt" })).status).toBe(422);
+    expect((await prompts({ create_pr: "x".repeat(2001) })).status).toBe(422);
+    expect((await app.request(path, { method: "PATCH", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ repositoryId: "31" }) })).status).toBe(422);
+    const promptRows = async () => (await pool.query("SELECT count(*)::int AS n FROM cloud_repository_behavior WHERE prompts <> '{}'::jsonb")).rows[0].n;
+    expect(await (await prompts({ create_pr: "  Start titles with JIRA-1  ", code_review: "Check tests." })).json()).toEqual({
+      repositoryId: "31", settings: { archive_on_merge: true }, prompts: { create_pr: "Start titles with JIRA-1", code_review: "Check tests." } });
+    expect(await promptRows()).toBe(1);
+    expect(await (await prompts({ code_review: null })).json()).toEqual({
+      repositoryId: "31", settings: { archive_on_merge: true }, prompts: { create_pr: "Start titles with JIRA-1" } });
+    expect(await (await app.request(path)).json()).toEqual({
+      repositoryId: "31", settings: { archive_on_merge: true }, prompts: { create_pr: "Start titles with JIRA-1" } });
+    expect(await (await prompts({ create_pr: null })).json()).toEqual({ repositoryId: "31", settings: { archive_on_merge: true } });
     user = member;
     expect(await (await app.request(path)).json()).toEqual({ repositoryId: "31", settings: {} });
     const personal = randomUUID();

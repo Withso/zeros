@@ -268,7 +268,7 @@ export async function runRepoSettingsSmoke({ page, check }) {
     const key = state === "cloud-only" ? "github:example/cloud-only" : "github:example/cloud-settings";
     await expect(projectPage).toHaveAttribute("data-project-page", key);
     await expect(projectPage.locator("h2")).toHaveText(state === "cloud-only"
-      ? ["Where it runs", "Scripts", "Git", "Environment", "Run actions"]
+      ? ["Where it runs", "Scripts", "Git", "Environment", "Run actions", "Actions"]
       : ["Where it runs", "Scripts", "Git", "Environment", "Run actions", "Actions", "Files to copy", "Folder"]);
     await expect(projectPage.getByRole("switch", { name: "Archive on merge" })).toHaveCount(state === "cloud-only" ? 1 : 2);
     await expect(projectPage.getByRole("combobox", { name: "Run mode" })).toHaveCount(state === "cloud-only" ? 0 : 1);

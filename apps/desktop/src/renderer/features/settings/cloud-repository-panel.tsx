@@ -131,7 +131,10 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
           <CloudBehaviorSettings repository={repository} part="git" active={active && tab === "git"} />
         </TabsContent>
         <TabsContent value="actions">
-          <CloudBehaviorSettings repository={repository} part="actions" active={active && tab === "actions"} />
+          <div className="flex flex-col gap-8">
+            <CloudBehaviorSettings repository={repository} part="prompts" active={active && tab === "actions"} />
+            <CloudBehaviorSettings repository={repository} part="actions" active={active && tab === "actions"} />
+          </div>
         </TabsContent>
         <TabsContent value="environment">
           {canManage ? setup : <SettingsSection title="Cloud Computer" description="Only owners and admins manage it." />}
