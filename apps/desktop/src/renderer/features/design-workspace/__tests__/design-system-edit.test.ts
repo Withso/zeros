@@ -56,7 +56,8 @@ describe("applyDesignSystemTokenEdit", () => {
     expect(apply({ kind: "add", section: "radius", name: "radius-md" }).json.radius.tokens.at(-1)).toEqual({ name: "radius-md", value: "4px" });
     const grouped = apply({ kind: "add", section: "color", name: "warn", group: "Status" }).json.color.tokens;
     expect(grouped.map((token: { name: string }) => token.name)).toEqual(["bg1", "scrim", "ok", "warn"]);
-    expect(apply({ kind: "add", section: "shadow", name: "shadow-1" }).json.shadow).toEqual({ tokens: [{ name: "shadow-1", value: "" }] });
+    // A section the file doesn't have has nothing to start from.
+    expect(applyDesignSystemTokenEdit(source, { kind: "add", section: "shadow", name: "shadow-1" }).ok).toBe(false);
     expect(applyDesignSystemTokenEdit(source, { kind: "add", section: "radius", name: "radius-sm" }).ok).toBe(false);
     expect(designSystemTokenNameProblem("two words")).toBe("Use letters, digits, dashes and dots.");
     expect(designSystemTokenNameProblem(" ")).toBe("Give the token a name.");
@@ -74,6 +75,31 @@ describe("applyDesignSystemTokenEdit", () => {
     const deleted = applyDesignSystemTokenEdit(source, { kind: "delete", section: "color", token: "scrim" });
     if (!deleted.ok) throw new Error(deleted.message);
     expect(applyDesignSystemTokenEdit(deleted.source, { kind: "restore", section: "color", ...removed })).toEqual({ ok: true, source });
+  });
+
+  it("edits sections written as a bare list, with themes read from the values", () => {
+    const bare = `${JSON.stringify({ spacing: [{ name: " space-1 ", value: "4px" }], color: { tokens: [
+      { name: "bg1", value: { dark: "black", light: "white" } },
+      { name: "scrim", value: "black" },
+    ] } }, null, 2)}\n`;
+    const spaced = applyDesignSystemTokenEdit(bare, { kind: "value", section: "spacing", token: "space-1", theme: null, value: "6px" });
+    if (!spaced.ok) throw new Error(spaced.message);
+    expect(JSON.parse(spaced.source).spacing).toEqual([{ name: " space-1 ", value: "6px" }]);
+    // No declared themes: dark and light come from bg1, so scrim keeps black for dark.
+    const themed = applyDesignSystemTokenEdit(bare, { kind: "value", section: "color", token: "scrim", theme: "light", value: "white" });
+    if (!themed.ok) throw new Error(themed.message);
+    expect(JSON.parse(themed.source).color.tokens[1].value).toEqual({ dark: "black", light: "white" });
+  });
+
+  it("keeps a one-line file on one line and CRLF endings as CRLF", () => {
+    const minified = JSON.stringify({ radius: { tokens: [{ name: "r", value: "4px" }] } });
+    const one = applyDesignSystemTokenEdit(minified, { kind: "value", section: "radius", token: "r", theme: null, value: "6px" });
+    expect(one).toEqual({ ok: true, source: minified.replace("4px", "6px") });
+    const crlf = source.replace(/\n/g, "\r\n");
+    const edited = applyDesignSystemTokenEdit(crlf, { kind: "usage", section: "radius", token: "radius-sm", usage: "Chips." });
+    if (!edited.ok) throw new Error(edited.message);
+    expect(edited.source.endsWith("}\r\n")).toBe(true);
+    expect(edited.source.replace(/\r\n/g, "").includes("\n")).toBe(false);
   });
 
   it("refuses a file that is no longer JSON", () => {

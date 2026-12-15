@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { readWorkspaceFile, writeWorkspaceFile, type ReadFileResult } from "../../platform/files";
-import { applyDesignSystemTokenEdit, type DesignSystemTokenEdit } from "./design-system-edit";
+import { applyDesignSystemTokenEdit, designSystemTokenEntry, type DesignSystemTokenEdit } from "./design-system-edit";
 import { designSystemPaths, parseDesignSystemTokens, type DesignSystemTokens } from "./design-system-files";
 
 export type DesignSystemRead =
@@ -94,13 +94,15 @@ export function useDesignSystem(folder: string | null, directory: string | null,
   const reload = useCallback(() => setReloads((count) => count + 1), []);
   const adopt = useCallback((source: string) => {
     if (!key) return;
+    // A read that started before this write must not land after it.
+    latest.current += 1;
     setState((current) => {
       if (current.key !== key || current.read.status !== "ready") return current;
       const tokens = parseDesignSystemTokens(source);
       if (!tokens) return current;
       const read: DesignSystemRead = { ...current.read, tokens, source };
       confirm(key, read);
-      return { ...current, read };
+      return { ...current, read, refreshing: false };
     });
   }, [key]);
   return {
@@ -148,11 +150,22 @@ export function useDesignSystemComponent(
   return state && state.key === key ? state.files : null;
 }
 
+export interface DesignSystemDeleted {
+  section: string;
+  name: string;
+  entry: Record<string, unknown>;
+  index: number;
+}
+
 export interface DesignSystemEdits {
   /** Writes one edit to tokens.json; resolves to the error shown, or null. */
   apply: (edit: DesignSystemTokenEdit) => Promise<string | null>;
   error: string | null;
   dismiss: () => void;
+  /** The last token deleted, until Undo or another edit. */
+  deleted: DesignSystemDeleted | null;
+  undo: () => void;
+  dismissDeleted: () => void;
 }
 
 /** Edits from the view, one at a time, each over the text the last one
@@ -164,6 +177,7 @@ export function useDesignSystemEdits(
   system: DesignSystemState,
 ): DesignSystemEdits {
   const [error, setError] = useState<string | null>(null);
+  const [deleted, setDeleted] = useState<DesignSystemDeleted | null>(null);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const source = system.read.status === "ready" ? system.read.source : null;
   const base = useRef(source);
@@ -173,36 +187,49 @@ export function useDesignSystemEdits(
   const apply = useCallback((edit: DesignSystemTokenEdit) => {
     const run = queue.current.then(async (): Promise<string | null> => {
       const current = base.current;
-      if (!folder || !directory || current === null) return "The design system isn't loaded.";
-      const next = applyDesignSystemTokenEdit(current, edit);
-      if (!next.ok) {
-        setError(next.message);
-        return next.message;
-      }
-      try {
-        const result = await writeWorkspaceFile(folder, designSystemPaths(directory).tokens, next.source, { expectedContent: current });
-        if (!result || result.kind === "error") {
-          const changed = !result || /changed|expected|modified/i.test(result.error ?? "");
-          const message = changed
-            ? "tokens.json changed since it was read. Showing the latest; make the change again."
-            : result.error ?? "tokens.json could not be saved.";
-          setError(message);
-          if (changed) reload();
-          return message;
-        }
-      } catch (cause) {
-        const message = cause instanceof Error ? cause.message : String(cause);
+      const fail = (message: string) => {
         setError(message);
         return message;
+      };
+      if (!folder || !directory || current === null) return fail("The design system isn't loaded yet.");
+      const next = applyDesignSystemTokenEdit(current, edit);
+      if (!next.ok) return fail(next.message);
+      // Undo needs the entry exactly as this write removes it.
+      const removed = edit.kind === "delete" ? designSystemTokenEntry(current, edit.section, edit.token) : null;
+      try {
+        const result = await writeWorkspaceFile(folder, designSystemPaths(directory).tokens, next.source, { expectedContent: current });
+        if (!result) return fail("tokens.json could not be saved here.");
+        if (result.kind !== "success") {
+          const changed = /file changed|changed on disk|cannot be safely compared/i.test(result.error ?? "");
+          if (changed) reload();
+          return fail(changed
+            ? "tokens.json changed since it was read. Showing the latest; make the change again."
+            : result.error ?? "tokens.json could not be saved.");
+        }
+      } catch (cause) {
+        return fail(cause instanceof Error ? cause.message : String(cause));
       }
       base.current = next.source;
       adopt(next.source);
       setError(null);
+      setDeleted(removed && edit.kind === "delete" ? { section: edit.section, name: edit.token, ...removed } : null);
       return null;
     });
     queue.current = run.catch(() => null);
     return run;
   }, [adopt, directory, folder, reload]);
 
-  return { apply, error, dismiss: useCallback(() => setError(null), []) };
+  const undo = useCallback(() => {
+    if (!deleted) return;
+    void apply({ kind: "restore", section: deleted.section, entry: deleted.entry, index: deleted.index });
+  }, [apply, deleted]);
+
+  return {
+    apply,
+    error,
+    dismiss: useCallback(() => setError(null), []),
+    deleted,
+    undo,
+    dismissDeleted: useCallback(() => setDeleted(null), []),
+  };
 }

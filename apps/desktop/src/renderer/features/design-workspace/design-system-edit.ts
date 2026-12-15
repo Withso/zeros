@@ -22,9 +22,10 @@ export type DesignSystemEditResult = { ok: true; source: string } | { ok: false;
 export function designSystemTokenEntry(source: string, section: string, token: string): { entry: Record<string, unknown>; index: number } | null {
   try {
     const root: unknown = JSON.parse(source);
-    const list = isRecord(root) && isRecord(root[section]) ? (root[section] as Record<string, unknown>).tokens : null;
+    const raw = isRecord(root) ? root[section] : null;
+    const list = Array.isArray(raw) ? raw : isRecord(raw) ? raw.tokens : null;
     if (!Array.isArray(list)) return null;
-    const index = list.findIndex((entry) => isRecord(entry) && entry.name === token);
+    const index = list.findIndex((entry) => nameOf(entry) === token);
     return index >= 0 ? { entry: list[index] as Record<string, unknown>, index } : null;
   } catch {
     return null;
@@ -34,17 +35,34 @@ export function designSystemTokenEntry(source: string, section: string, token: s
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The indent the file already uses, so a one-token edit is a one-line diff. */
+/** The indent the file already uses, so a one-token edit is a one-line
+ * diff; a file on one line stays on one line. */
 function indentOf(source: string): string | number {
-  const match = /\n([ \t]+)"/.exec(source);
-  return match ? match[1] : 2;
+  const match = /\r?\n([ \t]+)"/.exec(source);
+  if (match) return match[1];
+  return source.trim().includes("\n") ? 2 : 0;
 }
 
-function themeIds(section: Record<string, unknown>): string[] {
-  if (!Array.isArray(section.themes)) return [];
-  return section.themes
-    .map((theme) => (isRecord(theme) ? theme.id : theme))
-    .filter((id): id is string => typeof id === "string" && id.trim() !== "");
+/** A token's name as the view shows it: the parser trims names and reads
+ * numbers as text. */
+const nameOf = (entry: unknown) =>
+  isRecord(entry) && (typeof entry.name === "string" || typeof entry.name === "number") ? String(entry.name).trim() : null;
+
+/** The section's themes as the view reads them: declared, or else the theme
+ * keys its tokens use, in first-seen order. */
+function themeIds(section: Record<string, unknown>, tokens: readonly unknown[]): string[] {
+  const declared = Array.isArray(section.themes)
+    ? section.themes
+      .map((theme) => (isRecord(theme) ? theme.id : theme))
+      .filter((id): id is string => typeof id === "string" && id.trim() !== "")
+    : [];
+  if (declared.length) return declared;
+  const seen: string[] = [];
+  for (const entry of tokens) {
+    if (!isRecord(entry) || !isRecord(entry.value)) continue;
+    for (const key of Object.keys(entry.value)) if (key !== "default" && !seen.includes(key)) seen.push(key);
+  }
+  return seen;
 }
 
 /** A new token's name: lower case, digits and dashes, no spaces. */
@@ -62,19 +80,21 @@ export function applyDesignSystemTokenEdit(source: string, edit: DesignSystemTok
     return { ok: false, message: "tokens.json changed and isn't valid JSON now." };
   }
   if (!isRecord(root)) return { ok: false, message: "tokens.json isn't a design system file." };
-  if (edit.kind === "add" && !Object.hasOwn(root, edit.section)) root[edit.section] = { tokens: [] };
-  const section = root[edit.section];
-  if (!isRecord(section)) return { ok: false, message: `tokens.json has no "${edit.section}" section.` };
-  if (!Array.isArray(section.tokens)) section.tokens = [];
+  const raw = root[edit.section];
+  // A section may be written as a bare list of tokens.
+  const section = Array.isArray(raw) ? { tokens: raw } : raw;
+  if (!isRecord(section) || !Array.isArray(section.tokens)) {
+    return { ok: false, message: `tokens.json has no "${edit.section}" section.` };
+  }
   const tokens = section.tokens as unknown[];
   if (edit.kind === "restore") {
-    const taken = tokens.some((other) => isRecord(other) && other.name === edit.entry.name);
+    const taken = tokens.some((other) => nameOf(other) === nameOf(edit.entry));
     if (taken) return { ok: false, message: `${String(edit.entry.name)} is already back.` };
     tokens.splice(Math.min(Math.max(0, edit.index), tokens.length), 0, edit.entry);
     return { ok: true, source: write(root, source) };
   }
   const name = edit.kind === "add" ? edit.name.trim() : edit.token;
-  const index = tokens.findIndex((entry) => isRecord(entry) && entry.name === name);
+  const index = tokens.findIndex((entry) => nameOf(entry) === name);
 
   if (edit.kind === "add") {
     const problem = designSystemTokenNameProblem(name);
@@ -82,8 +102,9 @@ export function applyDesignSystemTokenEdit(source: string, edit: DesignSystemTok
     if (index >= 0) return { ok: false, message: `${name} is already in this section.` };
     // A new token copies the last one's value so the row shows something
     // real; the person edits it next.
-    const last = [...tokens].reverse().find(isRecord);
-    const entry: Record<string, unknown> = { name, value: last?.value ?? "" };
+    const last = [...tokens].reverse().find((other) => isRecord(other) && other.value !== undefined && other.value !== "") as Record<string, unknown> | undefined;
+    if (!last) return { ok: false, message: "This section has no value to start from. Ask the agent to add it." };
+    const entry: Record<string, unknown> = { name, value: last.value };
     if (edit.group) entry.group = edit.group;
     let after = -1;
     if (edit.group) tokens.forEach((other, at) => { if (isRecord(other) && other.group === edit.group) after = at; });
@@ -102,7 +123,7 @@ export function applyDesignSystemTokenEdit(source: string, edit: DesignSystemTok
     else delete entry.usage;
   } else {
     const value = edit.value.trim();
-    const themes = themeIds(section);
+    const themes = themeIds(section, tokens);
     const first = themes[0] ?? null;
     if (edit.theme === null || edit.theme === "default" || (edit.theme === first && typeof entry.value === "string")) {
       if (!value) return { ok: false, message: "A token needs a value." };
@@ -124,6 +145,8 @@ export function applyDesignSystemTokenEdit(source: string, edit: DesignSystemTok
 }
 
 function write(root: Record<string, unknown>, source: string): string {
-  const text = JSON.stringify(root, null, indentOf(source));
-  return source.endsWith("\n") ? `${text}\n` : text;
+  let text = JSON.stringify(root, null, indentOf(source));
+  if (source.includes("\r\n")) text = text.replace(/\n/g, "\r\n");
+  const ending = /\r?\n$/.exec(source)?.[0] ?? "";
+  return text + ending;
 }

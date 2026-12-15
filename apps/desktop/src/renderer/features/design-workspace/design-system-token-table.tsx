@@ -15,7 +15,7 @@ import { Button, IconButton, Input, Popover, PopoverContent, PopoverTrigger, Tex
 import { cn } from "../../shared/ui/cn";
 import { DesignColorPicker } from "./design-color-picker";
 import { DesignColorSwatch } from "./design-color-swatch";
-import { designSystemTokenEntry, designSystemTokenNameProblem, type DesignSystemTokenEdit } from "./design-system-edit";
+import { designSystemTokenNameProblem, type DesignSystemTokenEdit } from "./design-system-edit";
 import { designSystemTokenValue, type DesignSystemToken, type DesignSystemTokenSection } from "./design-system-files";
 
 /** Applies an edit; resolves to the message shown when it was refused. */
@@ -31,6 +31,12 @@ export function designSystemMiddleTruncate(name: string, limit = NAME_LIMIT): st
   return `${points.slice(0, head).join("")}…${points.slice(points.length - (limit - 1 - head)).join("")}`;
 }
 
+/** A value the view may paint: a colour with no image, URL or reference. */
+export function designSystemSwatch(value: string | null): string | null {
+  if (!value || /url\(|image|var\(|expression/i.test(value)) return null;
+  return typeof CSS !== "undefined" && CSS.supports("color", value) ? value : null;
+}
+
 /** "4px" edits as 4 with a px unit; anything else edits as written. */
 export function designSystemValueUnit(value: string | null): { amount: string; unit: string } | null {
   const match = value ? /^(-?\d*\.?\d+)(px|ms|rem|em|%)$/.exec(value.trim()) : null;
@@ -39,13 +45,10 @@ export function designSystemValueUnit(value: string | null): { amount: string; u
 
 export function DesignSystemTokenTable({
   section,
-  source,
   editable,
   onEdit,
 }: {
   section: DesignSystemTokenSection;
-  /** tokens.json as read, so a delete can be undone exactly. */
-  source: string;
   editable: boolean;
   onEdit: DesignSystemApplyEdit;
 }) {
@@ -53,14 +56,10 @@ export function DesignSystemTokenTable({
   const themed = section.themes.length > 0;
   const wide = section.kind === "value" && section.tokens.some((token) => Object.values(token.values).some((value) => value.length > 14));
   const [adding, setAdding] = useState<{ group: string | null } | null>(null);
-  const [undo, setUndo] = useState<{ name: string; entry: Record<string, unknown>; index: number } | null>(null);
   const groups = groupTokens(section.tokens);
-
-  const remove = async (token: DesignSystemToken) => {
-    const removed = designSystemTokenEntry(source, section.id, token.name);
-    const refused = await onEdit({ kind: "delete", section: section.id, token: token.name });
-    if (!refused && removed) setUndo({ name: token.name, ...removed });
-  };
+  // The header's Add goes under the last ungrouped run, or at the end.
+  const lastRun = (group: string | null) => groups.reduce((found, run, at) => (run.group === group ? at : found), -1);
+  const addAt = adding ? lastRun(adding.group) : -1;
 
   const addRow = (group: string | null) => (
     <DesignSystemNewToken
@@ -94,16 +93,18 @@ export function DesignSystemTokenTable({
             <span role="columnheader" key={theme.id} className={cn("shrink-0", wide ? "w-72" : "w-36")}>{themed ? theme.name : "Value"}</span>
           ))}
         </div>
-        {groups.map(({ group, tokens }) => (
-          <div role="rowgroup" key={group ?? ""} aria-label={group ?? undefined}>
+        {groups.map(({ group, tokens }, groupIndex) => (
+          <div role="rowgroup" key={`${groupIndex}:${group ?? ""}`} aria-label={group ?? undefined}>
             {group ? (
               <div role="row" className="border-border1 flex h-10 min-w-max items-center gap-2 border-b px-4" data-design-system-group={group}>
                 <span role="rowheader" className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">{group}</span>
-                <Tooltip label={`Add to ${group}`} side="left">
-                  <IconButton label={`Add to ${group}`} size="compact" disabled={!editable} onClick={() => setAdding({ group })}>
-                    <Plus aria-hidden />
-                  </IconButton>
-                </Tooltip>
+                <span role="cell" className="flex">
+                  <Tooltip label={`Add to ${group}`} side="left">
+                    <IconButton label={`Add to ${group}`} size="compact" disabled={!editable} onClick={() => setAdding({ group })}>
+                      <Plus aria-hidden />
+                    </IconButton>
+                  </Tooltip>
+                </span>
               </div>
             ) : null}
             {tokens.map((token) => (
@@ -116,30 +117,14 @@ export function DesignSystemTokenTable({
                 wide={wide}
                 editable={editable}
                 onEdit={onEdit}
-                onDelete={() => void remove(token)}
+                onDelete={() => void onEdit({ kind: "delete", section: section.id, token: token.name })}
               />
             ))}
-            {adding && adding.group === group ? addRow(group) : null}
+            {adding && addAt === groupIndex ? addRow(adding.group) : null}
           </div>
         ))}
-        {adding && adding.group !== null && !groups.some(({ group }) => group === adding.group) ? addRow(adding.group) : null}
+        {adding && addAt < 0 ? addRow(adding.group) : null}
       </div>
-      {undo ? (
-        <div role="status" className="border-border1 text-fg2 flex h-10 items-center gap-2 border-t px-4 text-xs" data-design-system-undo="">
-          <span className="min-w-0 flex-1 truncate">Deleted <span className="text-fg1 font-mono text-3xxs">{undo.name}</span></span>
-          <Button
-            variant="ghost"
-            disabled={!editable}
-            onClick={async () => {
-              const refused = await onEdit({ kind: "restore", section: section.id, entry: undo.entry, index: undo.index });
-              if (!refused) setUndo(null);
-            }}
-          >
-            Undo
-          </Button>
-          <IconButton label="Dismiss" size="compact" onClick={() => setUndo(null)}><X aria-hidden /></IconButton>
-        </div>
-      ) : null}
     </section>
   );
 }
@@ -204,7 +189,7 @@ function DesignSystemTokenRow({
           </span>
         );
       })}
-      <span className="min-w-4 flex-1" />
+      <span role="cell" className="flex min-w-4 flex-1 items-center justify-end gap-0.5">
       <DesignSystemUsageNote token={token} editable={editable} onSave={(usage) => onEdit({ kind: "usage", section: section.id, token: token.name, usage })} />
       <Tooltip label="Delete" side="top">
         <IconButton
@@ -217,6 +202,7 @@ function DesignSystemTokenRow({
           <Trash2 aria-hidden />
         </IconButton>
       </Tooltip>
+      </span>
     </div>
   );
 }
@@ -244,18 +230,26 @@ function DesignSystemValueField({
   editable: boolean;
   onCommit: (value: string) => Promise<string | null>;
 }) {
-  const unit = color ? null : designSystemValueUnit(value);
-  const written = unit ? unit.amount : value ?? "";
+  // An inheriting theme takes the unit of the value it shows.
+  const unit = color ? null : designSystemValueUnit(value ?? shownValue);
+  const written = value === null ? "" : unit ? designSystemValueUnit(value)?.amount ?? value : value;
   const [draft, setDraft] = useState(written);
   const [saving, setSaving] = useState(false);
   const focused = useRef(false);
+  /** The draft when the field was focused: leaving an untouched field never
+   * writes, even if the file changed meanwhile. */
+  const focusDraft = useRef(written);
   useEffect(() => {
     if (!focused.current) setDraft(written);
   }, [written]);
 
   const commit = async (text: string) => {
+    if (text === focusDraft.current) {
+      setDraft(written);
+      return;
+    }
     const typed = text.trim();
-    const next = unit && /^-?\d*\.?\d+$/.test(typed) ? `${typed}${unit.unit}` : typed;
+    const next = unit && /^-?(\d+\.?\d*|\.\d+)$/.test(typed) ? `${typed}${unit.unit}` : typed;
     if (next === (value ?? "") || (!next && required)) {
       setDraft(written);
       return;
@@ -278,7 +272,7 @@ function DesignSystemValueField({
             tokenPicker={false}
             disabled={!editable}
             className="size-5"
-            trigger={<DesignColorSwatch value={shownValue ?? "transparent"} className="size-3.5" />}
+            trigger={<DesignColorSwatch value={designSystemSwatch(shownValue) ?? "transparent"} className="size-3.5" />}
             onCommit={async (next) => {
               const refused = await onCommit(next);
               if (refused) throw new Error(refused);
@@ -295,7 +289,10 @@ function DesignSystemValueField({
         disabled={!editable}
         aria-busy={saving || undefined}
         className={cn("w-full", color && "pl-7", unit && "pr-7", placeholder && "placeholder:text-fg3 placeholder:font-sans placeholder:text-xs")}
-        onFocus={() => { focused.current = true; }}
+        onFocus={(event) => {
+          focused.current = true;
+          focusDraft.current = event.currentTarget.value;
+        }}
         onBlur={(event) => {
           focused.current = false;
           void commit(event.currentTarget.value);
@@ -329,6 +326,7 @@ function DesignSystemUsageNote({
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(token.usage ?? "");
   const titleId = useId();
+  const escaped = useRef(false);
   const has = Boolean(token.usage);
   const close = (save: boolean) => {
     setOpen(false);
@@ -341,7 +339,11 @@ function DesignSystemUsageNote({
         if (next) {
           setDraft(token.usage ?? "");
           setOpen(true);
-        } else close(true);
+        } else {
+          // Escape discards the draft; clicking away keeps it.
+          close(!escaped.current);
+          escaped.current = false;
+        }
       }}
     >
       <Tooltip label={has ? "Usage note" : "Add a usage note"} side="top" disabled={open}>
@@ -356,7 +358,14 @@ function DesignSystemUsageNote({
           </IconButton>
         </PopoverTrigger>
       </Tooltip>
-      <PopoverContent side="left" align="start" className="w-72 p-0" aria-labelledby={titleId} data-design-system-note-popover="">
+      <PopoverContent
+        side="left"
+        align="start"
+        className="w-72 p-0"
+        aria-labelledby={titleId}
+        data-design-system-note-popover=""
+        onEscapeKeyDown={() => { escaped.current = true; }}
+      >
         <div className="flex h-9 items-center gap-2 pr-1 pl-3">
           <StickyNote className="text-fg3 size-3.5" aria-hidden />
           <span id={titleId} className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">Usage notes</span>

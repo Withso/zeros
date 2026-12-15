@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-/* global getComputedStyle, window */
+/* global document, getComputedStyle, window */
 
 // DESIGN_SYSTEM_SHOTS=<dir> saves a picture of each state for review.
 const shot = (page, name) =>
@@ -115,11 +115,21 @@ export async function runDesignSystemSmoke({ page, check }) {
   const note = page.locator("[data-design-system-note-popover]");
   await expect(note).toBeVisible();
   await shot(page, "note");
+  await note.getByRole("textbox").fill("Thrown away.");
+  await page.keyboard.press("Escape");
+  await expect(note).toHaveCount(0);
+  check("Escape closes a usage note without saving it", (await readTokens()).color.tokens[0].usage === "App backdrop and every pane." && (await view.count()) === 1);
+  await view.getByRole("button", { name: "Usage note for bg1" }).click();
   await note.getByRole("textbox").fill("Every pane's backdrop.");
   await note.getByRole("button", { name: "Close" }).click();
   await expect.poll(async () => (await readTokens()).color.tokens[0].usage).toBe("Every pane's backdrop.");
   check("a usage note is saved when its popover closes", true);
 
+  // Every colour is in a group: the card's Add still opens a row, at the end.
+  await colorsCard.locator("[data-design-system-add]").click();
+  check("the card's Add opens a new row when every token is grouped",
+    (await colorsCard.locator("[data-design-system-new]").count()) === 1);
+  await view.getByRole("textbox", { name: "New token name" }).press("Escape");
   await colorsCard.getByRole("button", { name: "Add to Accent" }).click();
   const newName = view.getByRole("textbox", { name: "New token name" });
   await newName.fill("bad name");
@@ -136,6 +146,8 @@ export async function runDesignSystemSmoke({ page, check }) {
   await view.getByRole("button", { name: "Delete accent-hover" }).click();
   await expect(view.locator('[data-design-system-token="accent-hover"]')).toHaveCount(0);
   await shot(page, "deleted");
+  check("Undo takes the focus the deleted row had",
+    await view.locator("[data-design-system-undo]").getByRole("button", { name: "Undo" }).evaluate((node) => node === document.activeElement));
   await view.locator("[data-design-system-undo]").getByRole("button", { name: "Undo" }).click();
   await expect(view.locator('[data-design-system-token="accent-hover"]')).toBeVisible();
   check("Undo puts a deleted token back", (await readTokens()).color.tokens.at(-1).name === "accent-hover");

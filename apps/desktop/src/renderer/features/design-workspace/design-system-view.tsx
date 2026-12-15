@@ -27,7 +27,9 @@ import {
   type DesignSystemTokens,
   type DesignSystemTypography,
 } from "./design-system-files";
-import { DesignSystemTokenTable, type DesignSystemApplyEdit } from "./design-system-token-table";
+import { DesignSystemTokenTable, designSystemSwatch, type DesignSystemApplyEdit } from "./design-system-token-table";
+
+export { designSystemSwatch };
 import { useDesignSystem, useDesignSystemComponent, useDesignSystemEdits } from "./use-design-system";
 
 /** A row of the section list. An empty one names a section the system has
@@ -60,12 +62,6 @@ const SECTION_ICONS: Readonly<Record<string, LucideIcon>> = {
   components: Box,
   files: Folder,
 };
-
-/** A value the view may paint: a colour with no image, URL or reference. */
-export function designSystemSwatch(value: string | null): string | null {
-  if (!value || /url\(|image|var\(|expression/i.test(value)) return null;
-  return typeof CSS !== "undefined" && CSS.supports("color", value) ? value : null;
-}
 
 /** A static preview never runs script or reaches the network. */
 const PREVIEW_POLICY =
@@ -163,6 +159,11 @@ export function DesignSystemView({
 }) {
   const system = useDesignSystem(folder, directory, active, revision);
   const edits = useDesignSystemEdits(folder, directory, system);
+  const undoRef = useRef<HTMLButtonElement>(null);
+  // A deleted row takes its focus with it; Undo is the next place to be.
+  useEffect(() => {
+    if (edits.deleted) undoRef.current?.focus({ preventScroll: true });
+  }, [edits.deleted]);
   const [sectionId, setSectionId] = useState("overview");
   const [componentName, setComponentName] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -253,7 +254,6 @@ export function DesignSystemView({
           componentName={componentName}
           onComponent={setComponentName}
           onOpenFile={onOpenFile}
-          source={read.status === "ready" ? read.source : ""}
           editable={active && Boolean(folder)}
           onEdit={edits.apply}
         />
@@ -342,6 +342,13 @@ export function DesignSystemView({
             <CircleAlert className="size-3.5 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 truncate">{edits.error}</span>
             <IconButton label="Dismiss" size="compact" onClick={edits.dismiss}><X aria-hidden /></IconButton>
+          </div>
+        ) : null}
+        {edits.deleted ? (
+          <div role="status" data-design-system-undo="" className="border-border1 text-fg2 flex h-9 shrink-0 items-center gap-2 border-b pr-1 pl-4 text-xs">
+            <span className="min-w-0 flex-1 truncate">Deleted <span className="text-fg1 font-mono text-3xxs">{edits.deleted.name}</span></span>
+            <Button ref={undoRef} variant="ghost" disabled={!active} onClick={edits.undo}>Undo</Button>
+            <IconButton label="Dismiss" size="compact" onClick={edits.dismissDeleted}><X aria-hidden /></IconButton>
           </div>
         ) : null}
         <div className="min-h-0 flex-1 overflow-y-auto pb-12" aria-busy={system.refreshing || undefined}>{body}</div>
@@ -439,7 +446,6 @@ function DesignSystemSectionBody({
   componentName,
   onComponent,
   onOpenFile,
-  source,
   editable,
   onEdit,
 }: {
@@ -453,7 +459,6 @@ function DesignSystemSectionBody({
   componentName: string | null;
   onComponent: (name: string | null) => void;
   onOpenFile?: (path: string) => void;
-  source: string;
   editable: boolean;
   onEdit: DesignSystemApplyEdit;
 }) {
@@ -489,7 +494,7 @@ function DesignSystemSectionBody({
   }
   if (sectionId === "files") return <DesignSystemFiles files={files} directory={directory} onOpenFile={onOpenFile} />;
   const section = tokens.sections.find((candidate) => candidate.id === sectionId);
-  return section ? <DesignSystemTokenTable section={section} source={source} editable={editable} onEdit={onEdit} /> : null;
+  return section ? <DesignSystemTokenTable key={section.id} section={section} editable={editable} onEdit={onEdit} /> : null;
 }
 
 /** A README's relative link as a checkout path, or null when it is not one. */
