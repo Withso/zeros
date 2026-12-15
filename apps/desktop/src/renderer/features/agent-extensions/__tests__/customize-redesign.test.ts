@@ -122,15 +122,15 @@ describe("the Customize redesign", () => {
   it("keeps the open drawer and inherited rows with their owner across A → B → A", async () => {
     await render();
     await act(async () => rowButton("shared")!.click());
-    expect(dialog()!.textContent).toContain("https://a.example/mcp");
+    expect(dialog()!.textContent).toContain("a.example/mcp");
 
     // B lists a server with the same name and source; it does not open.
     await switchOwner(CLOUD_B);
     expect(dialog()).toBeNull();
     expect(rowButton("shared")!.getAttribute("aria-expanded")).toBe("false");
     await act(async () => rowButton("shared")!.click());
-    expect(dialog()!.textContent).toContain("https://b.example/mcp");
-    expect(dialog()!.textContent).not.toContain("https://a.example/mcp");
+    expect(dialog()!.textContent).toContain("b.example/mcp");
+    expect(dialog()!.textContent).not.toContain("a.example/mcp");
 
     // Back in A, A's confirmed rows return at once and B's drawer stays with B.
     const calls = fixture.resolveComposed.mock.calls.length;
@@ -141,7 +141,7 @@ describe("the Customize redesign", () => {
     await flush();
     expect(fixture.resolveComposed.mock.calls.length).toBe(calls);
     await act(async () => rowButton("shared")!.click());
-    expect(dialog()!.textContent).toContain("https://a.example/mcp");
+    expect(dialog()!.textContent).toContain("a.example/mcp");
   });
 
   it("shows each server's cached logo on first render, a letter tile otherwise, in every owner", async () => {
@@ -324,7 +324,7 @@ describe("the Customize redesign", () => {
     expect(probe[0]).toBe(fixture.bridge);
     expect(Object.keys(probe[2] as object).sort()).toEqual(["requestId", "secrets", "server"]);
     expect(dialog()!.textContent).toContain("2 tools");
-    expect([...dialog()!.querySelectorAll("li")].map((item) => item.textContent?.slice(0, 9))).toEqual(["read_file", "write_fil"]);
+    expect([...dialog()!.querySelectorAll("li")].map((item) => item.textContent?.slice(0, 9))).toEqual(["Read file", "Write fil"]);
   });
 
   it("drops a check reply that arrives after the engine connection changed", async () => {

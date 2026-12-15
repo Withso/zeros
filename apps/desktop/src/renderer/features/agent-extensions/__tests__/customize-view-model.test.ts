@@ -142,7 +142,7 @@ describe("Labels", () => {
     expect(availableToLabel({ storage: "found" }, "Acme")).toBe("This computer");
     expect(availableToLabel({ storage: "repo-local", repositoryName: "app" }, "Acme")).toBe("This computer · app");
     expect(availableToLabel({ storage: "cloud", owner: "user", repository: null }, "Acme")).toBe("You · Myself in Acme");
-    expect(availableToLabel({ storage: "cloud", owner: "organization", repository: null }, "Acme")).toBe("Everyone in Acme");
+    expect(availableToLabel({ storage: "cloud", owner: "organization", repository: null }, "Acme")).toBe("Everyone in Acme · local and cloud chats");
     expect(availableToLabel({ storage: "cloud", owner: "organization", repository: "acme/app" }, "Acme")).toBe("Everyone in Acme · acme/app");
   });
 

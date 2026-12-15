@@ -129,7 +129,7 @@ describe("moving a server between This computer and Myself", () => {
     await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
     let release!: () => void;
     fixture.readCloudMcp = () => new Promise((resolve) => { release = () => resolve(fixture.rows); });
-    await act(async () => button("Move")!.click());
+    await act(async () => button("Move to Myself")!.click());
     await flush();
     // Gone from This computer, not yet read back from Zeros: the drawer stays on it.
     expect(rowButton("docs")).toBeUndefined();
@@ -138,7 +138,7 @@ describe("moving a server between This computer and Myself", () => {
     await act(async () => release());
     await flush();
 
-    expect(fixture.toast.success).toHaveBeenCalledWith("Moved docs to Myself");
+    expect(fixture.toast.success).toHaveBeenCalledWith("docs moved to Myself");
     expect(viewName()).toBe("Install MCPs for Myself");
     expect(getSetting(`customize:view:${ORG}`, null)).toBe("user");
     expect(dialog()!.textContent).toContain("docs");
@@ -162,10 +162,10 @@ describe("moving a server between This computer and Myself", () => {
     const box = storage().querySelector<HTMLInputElement>("input[type=checkbox]")!;
     expect(box.disabled).toBe(false);
     await act(async () => box.click());
-    expect(button("Move")!.disabled).toBe(true);
+    expect(button("Keep on this computer only")!.disabled).toBe(true);
     await type(storage().querySelector<HTMLInputElement>("input[type=password]")!, "key-1");
     fixture.cloudCalls = [];
-    await act(async () => button("Move")!.click());
+    await act(async () => button("Keep on this computer only")!.click());
     await flush();
 
     const save = fixture.workspaceOp.mock.calls.find(([, op]) => op === "mcp.saveServer")!;
@@ -173,7 +173,7 @@ describe("moving a server between This computer and Myself", () => {
     // The copy here is written before Zeros removes its own; nothing secret is read from Zeros.
     expect(fixture.cloudCalls[0]).toBe("remove");
     expect(fixture.cloudCalls).not.toContain("save");
-    expect(fixture.toast.success).toHaveBeenCalledWith("Moved crm to This computer");
+    expect(fixture.toast.success).toHaveBeenCalledWith("crm moved to This computer");
     expect(viewName()).toBe("Install MCPs for This computer");
     expect(dialog()!.textContent).toContain("crm");
     expect(storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(true);
@@ -188,10 +188,10 @@ describe("moving a server between This computer and Myself", () => {
     await act(async () => rowButton("docs")!.click());
     fixture.readCloudMcp = async () => { throw new Error("offline"); };
     await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
-    await act(async () => button("Move")!.click());
+    await act(async () => button("Move to Myself")!.click());
     await flush();
 
-    expect(fixture.toast.success).toHaveBeenCalledWith("Moved docs to Myself");
+    expect(fixture.toast.success).toHaveBeenCalledWith("docs moved to Myself");
     expect(viewName()).toBe("Install MCPs for This computer");
     expect(dialog()).toBeNull();
   });

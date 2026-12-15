@@ -211,7 +211,8 @@ export function availableToLabel(row: McpAvailability, organizationName: string 
   if (row.storage === "repo-local") return `This computer · ${row.repositoryName ?? "this repository"}`;
   if (row.storage !== "cloud") return "This computer";
   const where = row.repository ? ` · ${row.repository}` : "";
-  return row.owner === "organization" ? `Everyone in ${org}${where}` : `You · Myself in ${org}${where}`;
+  // Cust-MCP-Roles: an organization server reaches every member's chats.
+  return row.owner === "organization" ? `Everyone in ${org}${where || " · local and cloud chats"}` : `You · Myself in ${org}${where}`;
 }
 
 export function viewLabel(view: CustomizeViewId, names: { organization: string | null; repository?: string }): string {
