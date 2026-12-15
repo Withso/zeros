@@ -213,7 +213,8 @@ export async function runToolsSmoke({ page, check }) {
   ).toBeVisible();
   await expect(
     mcpGroup.getByRole("list", { name: "MCPs", exact: true }).locator("li"),
-  ).toHaveText(["Calendar"]);
+  // A connected server's row ends with its tool count ("4 tools" to screen readers).
+  ).toHaveText(["Calendar4 tools"]);
   const localFolder = mcpGroup.locator('[data-tool-folder="local"]');
   const localTrigger = localFolder.getByRole("button", {
     name: "Local, 1",
@@ -226,7 +227,7 @@ export async function runToolsSmoke({ page, check }) {
     localFolder
       .getByRole("list", { name: "Local MCPs", exact: true })
       .locator("li"),
-  ).toHaveText(["repo-tools"]);
+  ).toHaveText(["repo-tools4 tools"]);
   await expect(
     localFolder.getByRole("img", { name: "Connected", exact: true }),
   ).toHaveCount(1);
