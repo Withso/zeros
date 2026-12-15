@@ -287,6 +287,33 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     expect(rowsOf("From your views")).toEqual([["postgresStarts with each chat", null]]);
   });
 
+  it("Q10: Add in a matched checkout adds for the repository as Myself, or keeps it in the checkout", async () => {
+    const { saveCloudMcp } = await import("../mcp-cloud-api");
+    const save = vi.mocked(saveCloudMcp);
+    save.mockReset();
+    save.mockResolvedValue({} as never);
+    fixture.projects = [checkout("git@github.com:acme/app.git")];
+    setSetting(`customize:view:${ORG}`, "repo:p1");
+    await render();
+    const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent?.trim().startsWith(name));
+    const typeInto = async (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      await act(async () => { setter.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    };
+    await act(async () => button("Add server")!.click());
+    await flush();
+    await act(async () => button("Custom server")!.click());
+    await flush();
+    await typeInto(document.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://docs.example.dev/mcp");
+    const nameLabel = [...document.querySelectorAll("label")].find((node) => node.textContent === "Name")!;
+    await typeInto(document.getElementById(nameLabel.htmlFor) as HTMLInputElement, "docs");
+    // The checkout offers This computer only, which would keep it in the checkout.
+    expect(document.body.textContent).toContain("This computer only");
+    await act(async () => button("Add and sign in")!.click());
+    await flush();
+    expect(save).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ owner: "user", repository: "acme/app" }));
+  });
+
   it("keeps This computer only for the Local owner", async () => {
     fixture.personal = true;
     fixture.projects = [checkout("git@github.com:acme/app.git")];

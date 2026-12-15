@@ -362,7 +362,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     ? allRows.find((row) => row.key === opened.key && ownerOf(row) === opened.owner)
       ?? (moving?.owner === opened.owner && moving.key === opened.key ? moving.row : undefined)
     : undefined;
-  const addOpen = opened?.kind === "add" && opened.view === view && opened.owner === (cloudView ? cloud.key : localOwner);
+  // Same owner key openAdd records, so Add opens before the engine connects (it says so on Add).
+  const addOpen = opened?.kind === "add" && opened.view === view && opened.owner === ((cloudView ? cloud.key : localOwner) ?? "");
   const lastOpenKey = useRef<string | null>(null);
   const rowButtons = useRef(new Map<string, HTMLButtonElement>());
   const addButton = useRef<HTMLButtonElement | null>(null);
@@ -608,8 +609,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
 
   // ── Add (into the current view's storage) ──
   const addTargetOwner = view === "org" ? "organization" : githubRepo && canAdmin ? addOwner : "user";
-  const addTargetRows = cloudView
-    ? cloudRows.filter((row) => row.owner === addTargetOwner && (row.repository ?? null) === (githubRepo ?? null))
+  // Q10: Add in a checkout of an organization repository adds for that
+  // repository as Myself (D44), like its GitHub view; "This computer only"
+  // keeps it in the checkout.
+  const checkoutAdd = !cloudView && !!repoProject && !!checkoutRepo && !cloudBlocked && !!cloud.key && !!cloud.repositoryKey;
+  const addRepository = githubRepo ?? (checkoutAdd ? checkoutRepo : null);
+  const addTargetRows = cloudView || checkoutAdd
+    ? cloudRows.filter((row) => row.owner === addTargetOwner && (row.repository ?? null) === (addRepository ?? null))
     : view === "local" ? local.rows : repoLocal.rows;
   const addressEntries = useMemo((): McpAddressEntry[] => [
     ...local.rows.map((row) => ({ view: "local" as const, viewLabel: "This computer", server: row.server })),
@@ -620,13 +626,15 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     }),
   ], [local.rows, repoProject, repoLocal.rows, view, cloudRows, organizationName]);
   const addServer = (draft: Draft, where: { thisComputer: boolean } = { thisComputer: false }) => run(async () => {
-    // Myself's "This computer only" writes where the This computer view does.
-    const toCloud = cloudView && !where.thisComputer;
-    const targetView: CustomizeViewId = where.thisComputer ? "local" : view;
-    await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(where.thisComputer ? local.rows : addTargetRows), persist: async (server, secrets) => {
+    // "This computer only": Myself writes where the This computer view does;
+    // a checkout keeps it in the checkout.
+    const toCloud = (cloudView || checkoutAdd) && !where.thisComputer;
+    const targetView: CustomizeViewId = where.thisComputer && view === "user" ? "local" : view;
+    const localRows = targetView === "local" ? local.rows : repoLocal.rows;
+    await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(toCloud ? addTargetRows : localRows), persist: async (server, secrets) => {
       if (toCloud) {
         if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to add a server here.");
-        await writeCloudServer(githubRepo ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: githubRepo, config: server, secrets });
+        await writeCloudServer(addRepository ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: addRepository, config: server, secrets });
         cloud.refresh();
         return;
       }
@@ -1158,7 +1166,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               onOwnerChange: setAddOwner,
             } : {})}
             canImport={view === "local"}
-            thisComputerOption={view === "user"}
+            thisComputerOption={view === "user" || checkoutAdd}
+            {...(checkoutAdd && repoProject ? { thisComputerNote: `Adds to ${repoProject.name} on this computer only.` } : {})}
             {...(opened?.kind === "add" && opened.step ? { initialStep: opened.step } : {})}
             findDuplicate={(server) => findDuplicateAddress(server, addressEntries, view)}
             onAdd={addServer}
