@@ -162,6 +162,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "write_file",
   "resolve_open_item",
   "reveal_in_finder",
+  "open_item_default",
   "shell_open_url",
   "skills_list",
   "system_idle_time",
