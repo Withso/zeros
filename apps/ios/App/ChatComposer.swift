@@ -45,6 +45,7 @@ struct ChatComposerArea: View {
                             if !text.isEmpty { store.draft = store.draft.isEmpty ? text : text + "\n\n" + store.draft }
                             store.restore(attachments)
                         }
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                     stopNotice
                     if sendFailed {
@@ -70,6 +71,7 @@ struct ChatComposerArea: View {
                     }
                 }
                 .padding(.horizontal, 12).padding(.bottom, 8)
+                .animation(.snappy(duration: 0.25), value: sender.card(inChat: inChat))
                 .task(id: store.key) {
                     #if DEBUG
                     if ProcessInfo.processInfo.arguments.contains("-fixture-attachments"), store.attachments.isEmpty {

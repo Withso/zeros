@@ -240,8 +240,12 @@ final class LaunchTests: XCTestCase {
         type("Run the parity tests", into: composer)
         app.buttons["send"].tap()
         let card = app.buttons["queue-card"]
-        expect(card, label: "Waiting for agent")
-        XCTAssertTrue(app.buttons["stop"].exists)
+        // The workspace is running and nothing holds the message, so it shows in the chat at once and no card flashes.
+        let sent = app.descendants(matching: .any).matching(identifier: "outgoing-message").firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 5))
+        XCTAssertEqual(sent.label, "Run the parity tests")
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
+        XCTAssertFalse(card.exists)
 
         type("Then open a PR", into: composer)
         app.buttons["send"].tap()
@@ -266,12 +270,17 @@ final class LaunchTests: XCTestCase {
         paused.lifetime = .keepAlways
         add(paused)
         resume.tap()
-        expect(card, label: "Waiting for agent")
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
         XCTAssertFalse(resume.exists)
 
-        // A read that shows the turn ended lets the chat take the next message.
+        // A read that shows the turn ended lets the chat take the next message without queueing it.
         pullToRefresh(timeline)
-        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        type("And lint", into: composer)
+        app.buttons["send"].tap()
+        let next = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                                          "outgoing-message", "And lint")).firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        XCTAssertFalse(card.exists)
     }
 
     @MainActor
@@ -285,7 +294,7 @@ final class LaunchTests: XCTestCase {
         type("Run the parity tests", into: composer)
         app.buttons["send"].tap()
         let card = app.buttons["queue-card"]
-        expect(card, label: "Waiting for agent")
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
         type("Also check the iOS build", into: composer)
         app.buttons["send"].tap()
         expect(card, label: "1 queued")
@@ -298,7 +307,8 @@ final class LaunchTests: XCTestCase {
         // As in the send test, only the composer area is judged for Dynamic Type once the timeline has scrolled.
         try auditNamingIssues(app, dynamicTypeExcept: CGRect(x: 0, y: 0, width: app.frame.width, height: card.frame.minY - 1))
         sendNow.tap()
-        expect(card, label: "Waiting for agent")
+        // It joins the running turn, so nothing waits any more.
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
         XCTAssertFalse(sendNow.exists)
     }
 

@@ -235,10 +235,21 @@ private struct WorkspaceSessions: View {
                 if case .unavailableInThisVersion = scope.workspaces.detail(key)?.value {
                     Label("Not available in this version", systemImage: "lock")
                 }
-                Section("Sessions") {
+                Section {
                     ForEach(resource?.value?.chats ?? [], id: \.id) { chat in
-                        NavigationLink(sessionTitle(chat), value: Route.chat(ChatCacheKey(workspace: key, chatID: chat.id)))
+                        NavigationLink(value: Route.chat(ChatCacheKey(workspace: key, chatID: chat.id))) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(sessionTitle(chat)).foregroundStyle(ZerosColor.ink)
+                                if case .string(let model) = chat.fields["model"] {
+                                    Text(model).font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier(sessionTitle(chat))
                     }
+                    .listRowBackground(ZerosColor.canvas)
                     if resource?.failed == true {
                         Button("Couldn’t load sessions. Try again") { Task { await scope.workspaces.loadSessions(in: key) } }
                     } else if resource?.value == nil {
@@ -248,15 +259,21 @@ private struct WorkspaceSessions: View {
                     }
                 }
                 if case .available = scope.workspaces.detail(key)?.value {
-                    Button("Workspace status", action: showStatus)
+                    Button("Workspace status", action: showStatus).foregroundStyle(ZerosColor.ink)
                 }
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(ZerosColor.canvas)
+        .tint(ZerosColor.ink)
         .navigationTitle(scope.workspaces.document(key).map { $0.title ?? $0.name } ?? String(localized: "Workspace"))
         .toolbar {
             if scope.workspaces.canStartSession(in: key) {
-                Button("New session", systemImage: "square.and.pencil") {
+                Button {
                     if let chat = scope.workspaces.startSession(in: key) { open(.chat(chat)) }
+                } label: {
+                    Label { Text("New session") } icon: { Image("lucide-square-pen") }
                 }
                 .accessibilityIdentifier("new-session")
             }

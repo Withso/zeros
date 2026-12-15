@@ -241,17 +241,19 @@ struct WorkspaceCreator: View {
                 .buttonStyle(.bordered).frame(minHeight: 44)
                 .accessibilityIdentifier("open-unsent")
             }
-            chips.disabled(draft.creating)
             VStack(alignment: .leading, spacing: 0) {
+                chips.disabled(draft.creating).padding(.horizontal, 8).padding(.top, 4)
                 if !draft.attachments.isEmpty { AttachmentStrip(store: draft).disabled(draft.creating) }
-                HStack(alignment: .bottom, spacing: 0) {
-                    AttachmentAddMenu(composer: draft).disabled(draft.creating).padding(.leading, 4).padding(.bottom, 2)
-                    TextField("What do you want to work on?", text: $draft.text, axis: .vertical)
-                        .lineLimit(1...8)
-                        .focused($focused)
-                        .disabled(draft.creating)
-                        .padding(.vertical, 12)
-                        .accessibilityIdentifier("workspace-draft")
+                TextField("What do you want to work on?", text: $draft.text, axis: .vertical)
+                    .lineLimit(1...8)
+                    .focused($focused)
+                    .disabled(draft.creating)
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .accessibilityIdentifier("workspace-draft")
+                HStack(alignment: .center, spacing: 0) {
+                    AttachmentAddMenu(composer: draft).disabled(draft.creating).padding(.leading, 4)
+                    agentChip.disabled(draft.creating)
+                    Spacer(minLength: 0)
                     Group {
                         if draft.creating {
                             ProgressView().frame(width: 44, height: 44).accessibilityLabel("Creating workspace")
@@ -300,34 +302,50 @@ struct WorkspaceCreator: View {
     private var chips: some View {
         let repository = draft.repository
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { chipContent(repository) }
-            VStack(alignment: .leading, spacing: 8) { chipContent(repository) }
+            HStack(spacing: 4) { chipContent(repository) }
+            VStack(alignment: .leading, spacing: 0) { chipContent(repository) }
         }
-        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(.primary)
+        .buttonStyle(.plain)
+    }
+
+    /// A quiet chip, as on the board: icon, value and a small chevron in secondary text.
+    private func chip<Icon: View>(_ text: String, @ViewBuilder icon: () -> Icon) -> some View {
+        HStack(spacing: 5) {
+            icon()
+            Text(verbatim: text).font(.subheadline).foregroundStyle(ZerosColor.ink).lineLimit(1)
+            Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
+        }
+        .padding(.horizontal, 6).frame(minHeight: 44).contentShape(.rect)
+    }
+
+    @ViewBuilder private var agentChip: some View {
+        if let agentChoice {
+            let model = agentChoice.options.model(agentChoice.choice)?.label ?? agentChoice.choice.model
+            Button { sheet = .agent } label: {
+                chip(model) { Image("lucide-sparkle").font(.footnote).foregroundStyle(Color("orange-text")) }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Agent and model, \(model)"))
+            .accessibilityIdentifier("agent-chip")
+        }
     }
 
     @ViewBuilder private func chipContent(_ repository: RepositoryChoice?) -> some View {
         Button { sheet = .repositories } label: {
-            Label(repository?.repository.repositoryName ?? String(localized: "Choose repository"), systemImage: "folder")
-                .frame(minHeight: 32)
+            chip(repository?.repository.repositoryName ?? String(localized: "Choose repository")) {
+                if let repository { RepositoryLogo(repository: repository.repository).scaleEffect(0.8) }
+                else { Image("lucide-folder").font(.footnote).foregroundStyle(ZerosColor.secondary) }
+            }
         }
         .accessibilityLabel(Text("Repository, \(repository?.repository ?? String(localized: "none"))"))
         .accessibilityIdentifier("repository-chip")
         if let repository {
             let branch = draft.branch ?? repository.defaultBranch ?? String(localized: "Default branch")
             Button { sheet = .branches } label: {
-                Label(branch, systemImage: "arrow.triangle.branch").frame(minHeight: 32)
+                chip(branch) { Image("lucide-git-branch").font(.footnote).foregroundStyle(ZerosColor.secondary) }
             }
             .accessibilityLabel(Text("Base branch, \(branch)"))
             .accessibilityIdentifier("branch-chip")
-        }
-        if let agentChoice {
-            let model = agentChoice.options.model(agentChoice.choice)?.label ?? agentChoice.choice.model
-            Button { sheet = .agent } label: {
-                Label(model, systemImage: "sparkle").frame(minHeight: 32)
-            }
-            .accessibilityLabel(Text("Agent and model, \(model)"))
-            .accessibilityIdentifier("agent-chip")
         }
     }
 

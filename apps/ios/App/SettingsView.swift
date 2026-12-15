@@ -13,10 +13,19 @@ struct SettingsView: View {
                 if let user = session.identity.value?.user {
                     Section {
                         // Leading words keep the row human-readable for VoiceOver: an email address alone fails the audit.
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Signed in as").font(.subheadline)
-                            Text(user.displayName ?? user.email).font(.headline)
-                            if user.displayName != nil { Text(user.email).font(.subheadline) }
+                        HStack(spacing: 12) {
+                            Text(verbatim: (user.displayName ?? user.email).first.map { String($0).uppercased() } ?? "·")
+                                .font(.title3.weight(.semibold)).foregroundStyle(Color("violet-text"))
+                                .frame(width: 44, height: 44)
+                                .background(Color("violet-bg"), in: .circle)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Signed in as").font(.footnote).foregroundStyle(ZerosColor.secondary)
+                                Text(user.displayName ?? user.email).font(.headline).foregroundStyle(ZerosColor.ink)
+                                if user.displayName != nil {
+                                    Text(user.email).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                                }
+                            }
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("settings-account")
@@ -39,12 +48,26 @@ struct SettingsView: View {
                 }
                 if let account = session.native, account.phase == .signedIn {
                     Section {
-                        Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { signingOut = true }
-                            .foregroundStyle(.red)
+                        Button(role: .destructive) { signingOut = true } label: {
+                            HStack {
+                                Text("Sign out")
+                                Spacer()
+                                Image("lucide-log-out").accessibilityHidden(true)
+                            }
+                            .foregroundStyle(Color("red-text"))
+                        }
                     }
-                    if let notice = account.notice { Section { Text(notice) } }
+                    if let notice = account.notice { Section { Text(notice).foregroundStyle(ZerosColor.secondary) } }
+                }
+                Section {
+                    Text(verbatim: AppDetails.current.name + " " + AppDetails.current.version)
+                        .font(.footnote).foregroundStyle(ZerosColor.secondary)
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(ZerosColor.canvas)
             .disabled(session.native?.working == true)
             .tint(Color(uiColor: .label))
             .navigationTitle("Settings")
@@ -91,6 +114,8 @@ struct SupportView: View {
         }
         // Pushed screens don't inherit Settings' tint, and the accent colour on a grey row only nearly passes contrast.
         .tint(Color(uiColor: .label))
+        .scrollContentBackground(.hidden)
+        .background(ZerosColor.canvas)
         .navigationTitle("Support")
     }
 

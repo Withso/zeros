@@ -21,6 +21,23 @@ struct TranscriptScreen: View {
     private var isNew: Bool { store.metadata == nil }
     private var title: String { store.metadata.map(sessionTitle) ?? String(localized: "New session") }
 
+    /// Messages on their way, or sent and not yet read back, drawn as bubbles until the transcript has them.
+    private var outgoing: [OutgoingMessage] {
+        let rows = store.transcript.value?.read.snapshot?.rows.values
+        return SendCardStatus.outgoing(store.sender.queue, held: store.sender.held)
+            .filter { item in !(rows?.contains { $0.msgId == item.id } ?? false) && !item.text.isEmpty }
+    }
+
+    private func bubble(_ text: String) -> some View {
+        Text(verbatim: text).font(.body).foregroundStyle(ZerosColor.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
+            .padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.vertical, 6)
+            .accessibilityIdentifier("outgoing-message")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -32,7 +49,11 @@ struct TranscriptScreen: View {
             }
             if isNew && store.created {
                 // On the server already: its summary is unknown, not missing.
-                if workspaces.sessions(in: key)?.loading == true {
+                if !outgoing.isEmpty {
+                    VStack(spacing: 0) { ForEach(outgoing) { bubble($0.text) } }
+                        .padding(.horizontal, 20).padding(.top, 12)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                } else if workspaces.sessions(in: key)?.loading == true {
                     ProgressView("Loading chat").frame(maxHeight: .infinity)
                 } else {
                     Button("Couldn’t load this session. Try again") { Task { await store.lookUpSummary() } }
@@ -42,7 +63,7 @@ struct TranscriptScreen: View {
                 ContentUnavailableView("New session", systemImage: "square.and.pencil")
                     .frame(maxHeight: .infinity)
             } else if let page = store.transcript.value {
-                if page.groups.isEmpty && page.read.nextRangeRequest == nil {
+                if page.groups.isEmpty && page.read.nextRangeRequest == nil && outgoing.isEmpty {
                     ContentUnavailableView("No messages yet", systemImage: "text.bubble")
                 } else {
                     timeline(page)
@@ -206,6 +227,7 @@ struct TranscriptScreen: View {
                         }
                     }
                 }
+                ForEach(outgoing) { bubble($0.text).id("outgoing-" + $0.id) }
             }
             .scrollTargetLayout()
         }
@@ -227,6 +249,10 @@ struct TranscriptScreen: View {
         } action: { _, nearEnd in atBottom = nearEnd }
         .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
             if atBottom { position.scrollTo(edge: .bottom) }
+        }
+        // Your own message always brings the chat to its end.
+        .onChange(of: outgoing.last?.id) { _, id in
+            if id != nil { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } }
         }
         .overlay(alignment: .bottom) {
             if !atBottom {

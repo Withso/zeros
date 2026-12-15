@@ -117,8 +117,12 @@ final class ChatSender {
     }
 
     func card(inChat: Bool) -> SendCardStatus? {
-        SendCardStatus(queue, online: pathOnline && !unreachable, live: live, inChat: inChat)
+        SendCardStatus(queue, online: pathOnline && !unreachable, live: live, inChat: inChat, held: held)
     }
+
+    /// Whether the next message must wait: a turn is running, this phone's last message hasn't finished, or a Stop
+    /// or pause holds the queue.
+    var held: Bool { busy || queue.delivered != nil || holdsQueue || queue.pausedAfterStop }
 
     func load() async {
         guard !loaded else { return }

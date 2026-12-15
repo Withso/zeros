@@ -41,27 +41,36 @@ struct WorkspaceHome: View {
                 Section { smartLists(active.map(store.status(of:))) }
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 Section {
                     ForEach(store.repositoryGroups(), id: \.repository) { group in
                         NavigationLink(value: Route.list(scope.key, .repository(group.repository))) {
                             HStack(spacing: 12) {
                                 RepositoryLogo(repository: group.repository)
-                                Text(group.repository.repositoryName)
+                                Text(group.repository.repositoryName).foregroundStyle(ZerosColor.ink)
                                 Spacer()
-                                Text(group.rows.count.formatted())
+                                Text(group.rows.count.formatted()).font(.subheadline).foregroundStyle(ZerosColor.secondary)
                             }
                         }
                         .accessibilityIdentifier("repository-" + group.repository)
                     }
+                    .listRowBackground(ZerosColor.canvas)
                 } header: {
-                    Text("Repositories")
+                    Text("Repositories").font(.subheadline).foregroundStyle(ZerosColor.secondary).textCase(nil)
                 } footer: {
-                    if store.isPersonal { Text("From the latest 200 workspaces, including archived.") }
+                    if store.isPersonal {
+                        Text("From the latest 200 workspaces, including archived.").foregroundStyle(ZerosColor.secondary)
+                    }
                 }
                 archivedRow(store)
             }
         }
-        .searchable(text: $query)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(ZerosColor.canvas)
+        .tint(ZerosColor.ink)
+        .searchable(text: $query, prompt: "Agents and workspaces")
+        .searchToolbarBehavior(.minimize)
         .refreshable { await store.load() }
         .safeAreaInset(edge: .top) {
             if query.isEmpty, let notice = StaleNotice.of(store.page(store.activeFilter), online: scope.chats.online) {
@@ -73,16 +82,25 @@ struct WorkspaceHome: View {
             ToolbarItem(placement: .topBarLeading) { organizationMenu }
             ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
         }
-        .safeAreaInset(edge: .bottom, alignment: .trailing) {
+        .safeAreaInset(edge: .bottom) {
             // The server refuses a cloud workspace where cloud is off, so there is nothing to start here.
             if cloud {
+                // Home's composer, as on the board: it opens the new workspace composer with the keyboard up.
                 NavigationLink(value: Route.createWorkspace(scope.key)) {
-                    Image(systemName: "plus").font(.title2).frame(minWidth: 44, minHeight: 44)
+                    HStack(spacing: 10) {
+                        Image("lucide-plus").font(.body).foregroundStyle(ZerosColor.secondary)
+                            .frame(width: 32, height: 32)
+                            .background(Color("bg3"), in: .circle)
+                        Text("Plan, ask, build…").foregroundStyle(ZerosColor.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 8).frame(minHeight: 52)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .contentShape(.capsule)
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.circle)
+                .buttonStyle(.plain)
                 .accessibilityLabel("New Workspace")
-                .padding(.horizontal)
+                .padding(.horizontal, 16).padding(.bottom, 8)
             }
         }
         .sheet(isPresented: $settingsSheet) { SettingsView(session: session) }
@@ -106,21 +124,24 @@ struct WorkspaceHome: View {
                 SmartListCard(owner: scope.key, open: open, list: list, count: list.count(statuses))
             }
         }
-        .padding(.vertical, 4)
+        .padding(.horizontal, 16).padding(.vertical, 4)
     }
 
     private func archivedRow(_ store: WorkspaceStore) -> some View {
         Section {
             NavigationLink(value: Route.list(scope.key, .archived)) {
                 HStack(spacing: 12) {
-                    Image(systemName: "archivebox").frame(minWidth: 22)
-                    Text("Archived")
+                    Image("lucide-archive").foregroundStyle(ZerosColor.secondary).frame(width: 20)
+                    Text("Archived").foregroundStyle(ZerosColor.ink)
                     Spacer()
-                    if let count = store.archivedCount { Text(count.formatted()) }
+                    if let count = store.archivedCount {
+                        Text(count.formatted()).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    }
                 }
             }
             .accessibilityIdentifier("archived-list")
         }
+        .listRowBackground(ZerosColor.canvas)
     }
 
 
@@ -140,7 +161,10 @@ struct WorkspaceHome: View {
             if session.native != nil { Button("Request counts") { diagnosticsSheet = true } }
             #endif
         } label: {
-            Label(current, systemImage: "person.crop.circle")
+            Text(verbatim: current.first.map { String($0).uppercased() } ?? "·")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Color("violet-text"))
+                .frame(width: 32, height: 32)
+                .background(Color("violet-bg"), in: .circle)
         }
         .accessibilityLabel("Organization")
         .accessibilityValue(current)
@@ -159,15 +183,17 @@ private struct SmartListCard: View {
                 HStack {
                     list.icon(active: count > 0)
                     Spacer()
-                    Text(count.formatted()).font(.title3.weight(.semibold))
+                    Text(count.formatted()).font(.title3.weight(.semibold)).foregroundStyle(ZerosColor.ink)
                 }
-                Text(list.title).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                Text(list.title).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.fill.tertiary, in: .rect(cornerRadius: 20))
-            .contentShape(.rect(cornerRadius: 20))
+            .background(ZerosColor.surface, in: .rect(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color("border2")) }
+            .contentShape(.rect(cornerRadius: 16))
         }
         .buttonStyle(.borderless)
         .tint(.primary)
@@ -196,7 +222,7 @@ struct WorkspaceViewMenu: View {
             }
             if !store.isPersonal { Toggle("Mine only", isOn: $store.filter.mine) }
         } label: {
-            Label("View options", systemImage: "line.3.horizontal.decrease")
+            Label { Text("View options") } icon: { Image("lucide-list-filter") }
         }
     }
 }
@@ -222,11 +248,11 @@ extension WorkspaceSmartList {
 
     @ViewBuilder func icon(active: Bool) -> some View {
         switch self {
-        case .all: Image(systemName: "square.stack")
-        case .needsYou: StatusDot(color: .orange)
+        case .all: DomainGlyph.workspaces.image.foregroundStyle(ZerosColor.secondary).frame(width: 20, height: 20)
+        case .needsYou: StatusDot(color: active ? Color("orange-text") : ZerosColor.quiet)
         case .working:
-            if active { RunStream() } else { StatusDot(color: Color(uiColor: .systemGray3)) }
-        case .idle: StatusDot(color: Color(uiColor: .systemGray3))
+            if active { RunStream() } else { StatusDot(color: ZerosColor.quiet) }
+        case .idle: StatusDot(color: ZerosColor.quiet)
         }
     }
 }
