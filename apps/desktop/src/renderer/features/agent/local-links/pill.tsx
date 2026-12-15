@@ -95,8 +95,6 @@ export const LocalLinkPill = memo(function LocalLinkPill({
     >
       {link.kind === "chat" ? (
         <AgentIcon agentId={agentId} iconUrl={null} size={glyphSize} />
-      ) : cloudTarget?.available && cloudTarget.organizationLogo ? (
-        <img src={cloudTarget.organizationLogo} alt="" draggable={false} className="size-[13px] rounded-sm object-cover" />
       ) : cloud ? (
         <Building2 size={glyphSize} />
       ) : link.id.startsWith("folder:") ? (

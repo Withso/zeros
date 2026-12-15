@@ -22,8 +22,6 @@ import type { LocalLinkLabel } from "./model";
 
 export interface CloudLinkLabel extends LocalLinkLabel {
   organizationName: string | null;
-  /** The organization's own raster logo (a data URL), when it has one. */
-  organizationLogo: string | null;
   private: boolean;
 }
 
@@ -40,10 +38,8 @@ const UNAVAILABLE: CloudLinkLabel = Object.freeze({
   label: "Unavailable",
   agentId: null,
   organizationName: null,
-  organizationLogo: null,
   private: false,
 });
-const LOGO = /^data:image\/(?:png|jpeg|webp);base64,/;
 
 /** The link opener's checks, read from what this account already holds: an
  * organization in the switcher that holds cloud work, by its ID, then the
@@ -56,7 +52,6 @@ export function cloudLinkLabel(link: LocalLink, sources: CloudLinkSources): Clou
   );
   if (!organization || !cloudWorkspaceAccountAccess(sources.me, organization.id)) return UNAVAILABLE;
   const organizationName = organization.name.trim() || null;
-  const organizationLogo = organization.logo && LOGO.test(organization.logo) ? organization.logo : null;
   const doc = sources.documents.find(
     (row) => row.organizationId === organization.id && row.number === address.number,
   );
@@ -67,13 +62,12 @@ export function cloudLinkLabel(link: LocalLink, sources: CloudLinkSources): Clou
       label: link.kind === "chat" ? "Chat" : workspaceNumberLabel(address.number),
       agentId: null,
       organizationName,
-      organizationLogo,
       private: false,
     };
   }
   if (!canReadCloudWorkspace(doc)) return UNAVAILABLE;
   const target = { organizationId: organization.id, workspaceId: doc.id };
-  const common = { available: true, organizationName, organizationLogo, private: !!doc.privateOwnerUserId };
+  const common = { available: true, organizationName, private: !!doc.privateOwnerUserId };
   if (link.kind === "chat") {
     let id: string | null = null;
     try {

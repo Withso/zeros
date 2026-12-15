@@ -121,7 +121,7 @@ describe("cloud link chips", () => {
   it("names a workspace from the catalog, with its organization and privacy", () => {
     expect(cloudLinkLabel(link("zeros-dev://acme/w/3"), sources())).toEqual({
       available: true, label: "Fix login", agentId: null,
-      organizationName: "Acme", organizationLogo: "data:image/png;base64,AAAA", private: false,
+      organizationName: "Acme", private: false,
     });
     expect(cloudLinkLabel(link("zeros-dev://acme/w/3"), sources({ documents: [doc({ privateOwnerUserId: me.user.id })] })))
       .toMatchObject({ available: true, private: true });
@@ -146,20 +146,20 @@ describe("cloud link chips", () => {
       .toMatchObject({ available: true, label: "w-9", organizationName: "Acme" });
   });
 
-  it("renders the chip with the organization logo, a lock and an unavailable state", () => {
+  it("renders the chip with the organization mark, a lock and an unavailable state", () => {
     store.documents = [doc({ privateOwnerUserId: me.user.id })];
     const html = render(h(LocalLinkText, { text: `Open ${page("/acme/w/3")} now` }));
     expect(html).toContain('data-local-link-pill="workspace"');
     expect(html).toContain('data-local-link-available="true"');
     expect(html).toContain("Fix login");
-    expect(html).toContain('src="data:image/png;base64,AAAA"');
+    expect(html).toContain("lucide-building2");
     expect(html).toContain("data-local-link-private");
     expect(html).toContain('aria-label="Open workspace: Fix login, private"');
 
     const missing = render(h(LocalLinkPill, { href: "zeros-dev://acme/w/9" }));
     expect(missing).toContain('data-local-link-available="false"');
     expect(missing).toContain("Unavailable");
-    expect(missing).not.toContain("data:image/png");
+    expect(missing).not.toContain("data-local-link-private");
   });
 
   it("keeps cloud links as text where cloud chips are off, and Local links off in cloud chats", () => {
