@@ -74,7 +74,14 @@ async function exercise({ page, check }) {
   const cameraAtStart = await cameraOf();
   await viewport.focus();
   await page.keyboard.press("Shift+Digit1");
-  await page.waitForTimeout(400);
+  // The fit has landed once the camera reads the same twice in a row.
+  let lastCamera = null;
+  await expect.poll(async () => {
+    const camera = JSON.stringify(await cameraOf());
+    const settled = camera === lastCamera;
+    lastCamera = camera;
+    return settled;
+  }, { intervals: [100] }).toBe(true);
   const handBefore = await cameraOf();
   await viewport.focus();
   await page.keyboard.press("h");
@@ -168,6 +175,30 @@ async function exercise({ page, check }) {
   await expect(item("note")).toContainText("and the error copy");
   check("placing a note is one write and keeps its line breaks",
     (await itemWrites()) === writes + 1 && (await item("note").innerText()).includes("\n"));
+
+  // With the Hand tool a drag that starts on an item pans the canvas and
+  // leaves the item where it is.
+  const noteBefore = await item("note").boundingBox();
+  const cameraBeforeItemPan = await cameraOf();
+  writes = await itemWrites();
+  await viewport.focus();
+  await page.keyboard.press("h");
+  const noteAt = await center(item("note"));
+  await page.mouse.move(noteAt.x, noteAt.y);
+  await page.mouse.down();
+  await page.mouse.move(noteAt.x + 50, noteAt.y + 30, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => Math.round((await cameraOf()).panX)).toBe(Math.round(cameraBeforeItemPan.panX + 50));
+  const noteAfter = await item("note").boundingBox();
+  check("a Hand drag over a note pans the canvas, writes nothing and doesn't move the note on the canvas",
+    (await itemWrites()) === writes && Math.abs(noteAfter.x - noteBefore.x - 50) < 2 && Math.abs(noteAfter.y - noteBefore.y - 30) < 2,
+    JSON.stringify({ noteBefore, noteAfter }));
+  await page.keyboard.press("v");
+  await page.evaluate(async (camera) => {
+    const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+    useDesignWorkspaceUiStore.getState().setViewport("ws_design_pages_harness", camera);
+  }, cameraBeforeItemPan);
+  await expect.poll(async () => Math.round((await item("note").boundingBox()).x)).toBe(Math.round(noteBefore.x));
 
   // Export PNG captures inside the frame's own document; items are never in it.
   const frameDocument = await page.frameLocator('[data-design-frame="page-1/home.html"] iframe').first().locator("html")

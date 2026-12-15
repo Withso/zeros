@@ -444,6 +444,15 @@ type DesignCanvasTool = "select" | "hand" | "frame" | "rectangle" | "text" | Des
 const DESIGN_RADIUS_CURSOR = designResizeCursor(45);
 const DESIGN_RADIUS_NESW_CURSOR = designResizeCursor(135);
 
+const DESIGN_HAND_KEEPS_CLICK = [
+  "[data-design-canvas-tools-rail]",
+  "[data-design-canvas-ask]",
+  "[data-design-agent-activity]",
+  "[data-design-canvas-live-bar] button",
+  "[role=\"menu\"]",
+  "[role=\"dialog\"]",
+].join(", ");
+
 function designToolCursor(tool: DesignCanvasTool): string {
   if (tool === "select") return DESIGN_ARROW_CURSOR;
   return tool === "text" ? DESIGN_TEXT_CURSOR : DESIGN_CROSSHAIR_CURSOR;
@@ -7475,6 +7484,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     [folder, workspaceId],
   );
 
+  // Hand outlines nothing: a hover from before it goes at once, with any
+  // sample still queued.
+  useEffect(() => {
+    if (activeTool !== "hand") return;
+    const last = canvasHoverLastRef.current;
+    if (last) clearCanvasHover(last.frame);
+  }, [activeTool, clearCanvasHover]);
+
   const openHitStack = useCallback(
     (event: React.MouseEvent<HTMLElement>, frame: DesignCanvasFrameWire) => {
       if (!workspaceId || !active) return;
@@ -8774,13 +8791,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       viewportRef.current?.focus({ preventScroll: true });
       // Space or middle-button drag is the hand tool everywhere on the canvas,
       // including over selection chrome that would otherwise take the press.
-      // The Hand tool's plain press leaves the canvas's own controls, and
-      // anything portalled out of it, to their clicks, so Hand can be left.
-      const handOnChrome = event.button === 0 && handToolRef.current && !spacePressedRef.current && (
-        !(event.target instanceof Node && event.currentTarget.contains(event.target)) ||
-        (event.target instanceof Element && !!event.target.closest("[data-design-controls]"))
-      );
-      if (!handOnChrome && startPan(event)) return;
+      // A Hand tool press already panned in the capture phase, or belongs to
+      // a control that keeps its click.
+      const handPress = event.button === 0 && handToolRef.current && !spacePressedRef.current;
+      if (!handPress && startPan(event)) return;
       if (
         event.target instanceof Element &&
         event.target.closest("[data-design-controls]")
@@ -8808,6 +8822,20 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       startMarquee,
       startPan,
     ],
+  );
+
+  /** The Hand tool pans from a press anywhere on the canvas, items and
+   * handles included, before they take it. The toolbar, Ask agent, menus and
+   * a live page's own buttons keep their clicks, so Hand can be left. */
+  const handleViewportHandPress = useCallback(
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0 || !handToolRef.current || spacePressedRef.current) return;
+      const target = event.target;
+      if (!(target instanceof Element) || !event.currentTarget.contains(target)) return;
+      if (target.closest(DESIGN_HAND_KEEPS_CLICK)) return;
+      if (startPan(event)) event.stopPropagation();
+    },
+    [startPan],
   );
 
   const handleWheel = useCallback(
@@ -8976,6 +9004,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           "--design-radius-cursor": DESIGN_RADIUS_CURSOR,
           "--design-radius-nesw-cursor": DESIGN_RADIUS_NESW_CURSOR,
         } as React.CSSProperties}
+        onPointerDownCapture={handleViewportHandPress}
         onPointerDown={handleViewportPointerDown}
         // Pointer movement carries the authoritative modifier state, so a
         // keydown lost to another focus owner (or pressed before the window was
