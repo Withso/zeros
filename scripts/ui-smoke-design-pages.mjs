@@ -102,8 +102,10 @@ export async function runDesignPagesHistorySmoke({ page, check }) {
         0,
       );
       // An empty page says so in one quiet line (frame 06).
-      await expect(page.locator("[data-design-canvas-empty]")).toContainText(
-        "This page is emptyDraw a frame (F), add a live page, or ask the agent to start one.",
+      const empty = page.locator("[data-design-canvas-empty]");
+      await expect(empty).toContainText("This page is empty");
+      await expect(empty).toContainText(
+        "Draw a frame (F), add a live page, or ask the agent to start one.",
       );
     };
 

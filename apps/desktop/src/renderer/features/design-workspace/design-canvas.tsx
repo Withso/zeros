@@ -363,6 +363,7 @@ import {
   DesignAgentActivityChip,
   DesignAgentDraftFrameOverlay,
   DesignAgentDraftGhosts,
+  designAgentGhostLayout,
   useDesignAgentDraftFrameFiles,
   type DesignAgentRevealTarget,
 } from "./design-agent-drafts";
@@ -1273,8 +1274,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     null,
   );
   const workspaceDrafts = useDesignAgentDrafts(workspaceId);
-  const pageEmpty = Boolean(snapshot) && frameViews.length === 0 && pageItems.length === 0 &&
-    !inlineTextEdit && Object.keys(workspaceDrafts).length === 0;
+  const blankPage = Boolean(snapshot) && frameViews.length === 0 && pageItems.length === 0 &&
+    !itemsPage?.itemsNotShown && !inlineTextEdit;
+  // Only drafts this page shows as ghosts count; an agent drafting on another
+  // page leaves this one empty.
+  const pageEmpty = useMemo(
+    () => blankPage && designAgentGhostLayout(
+      workspaceDrafts, snapshot?.directory, snapshot?.pages, view.activePageId, [],
+    ).length === 0,
+    [blankPage, workspaceDrafts, snapshot?.directory, snapshot?.pages, view.activePageId],
+  );
   // The browser-owned contenteditable is intentionally uncontrolled. Drafts
   // and preview coalescing stay in refs so one keystroke cannot rerender every
   // frame, selection overlay, Layers row, and inspector field.
@@ -8996,17 +9005,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     // panel. `isolate` keeps every canvas layer (overlays, guides)
     // beneath that chrome without a global z-index.
     <div className="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden">
-      {pageEmpty ? (
-        // One quiet line; the toolbar is the way in (frame 06).
-        <EmptyState
-          icon={Frame}
-          title="This page is empty"
-          data-design-canvas-empty=""
-          className="pointer-events-none absolute inset-0 z-1"
-        >
-          Draw a frame (F), add a live page, or ask the agent to start one.
-        </EmptyState>
-      ) : null}
       <div
         ref={viewportRef}
         data-design-canvas-viewport=""
@@ -9053,6 +9051,20 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }}
         aria-label="Design canvas"
       >
+        {pageEmpty && !creatingFrame ? (
+          // One quiet line under every canvas layer, so a frame being drawn
+          // paints over it; centred on the canvas the panel leaves visible.
+          <EmptyState
+            icon={Frame}
+            title="This page is empty"
+            data-design-canvas-empty=""
+            className="pointer-events-none absolute inset-y-0 left-0 right-[var(--zd-design-panel-inset,0px)]"
+          >
+            {itemsUnavailable
+              ? "Draw a frame (F) or ask the agent to start one."
+              : "Draw a frame (F), add a live page, or ask the agent to start one."}
+          </EmptyState>
+        ) : null}
         <div className="pointer-events-none absolute inset-0 isolate">
         <div
           ref={worldRef}
