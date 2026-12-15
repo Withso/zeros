@@ -2,7 +2,7 @@
 // the composer like the queued messages card. A task leaves the list when the
 // provider's snapshot drops it, including after its own Stop.
 import { memo, useState } from "react";
-import { ChevronDown, ChevronUp, Square } from "lucide-react";
+import { Square } from "lucide-react";
 import { cn } from "@/renderer/shared/ui/cn";
 import { formatElapsed, ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { IconButton, Tooltip, TooltipProvider } from "@/renderer/shared/ui/primitives";
@@ -26,7 +26,6 @@ export const BackgroundTasksCard = memo(function BackgroundTasksCard({
   active?: boolean;
   onStop: (taskId: string) => Promise<void>;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
   const [stops, setStops] = useState<ReadonlyMap<string, StopState>>(new Map());
   if (tasks.length === 0) return null;
   const count = `${tasks.length} background task${tasks.length === 1 ? "" : "s"}`;
@@ -52,30 +51,20 @@ export const BackgroundTasksCard = memo(function BackgroundTasksCard({
   return (
     <TooltipProvider>
       <div data-background-tasks className={cn(DOCK_CARD_CLS, "flex flex-col")}>
-        <button
-          type="button"
-          onClick={() => setCollapsed((value) => !value)}
-          aria-expanded={!collapsed}
-          className="text-fg2 hover:text-fg1 flex min-w-0 items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm transition-colors"
-        >
-          <span className="truncate">{waiting ? `Waiting for ${count}` : count}</span>
-          {collapsed ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
-        </button>
-        {!collapsed && (
-          <ul className="border-border1 flex max-h-40 flex-col gap-0.5 overflow-y-auto border-t px-1.5 py-1.5">
-            {tasks.map((task) => (
-              <BackgroundTaskRow
-                key={task.taskId}
-                task={task}
-                stop={stops.get(task.taskId)}
-                // A cloud wake-up is a cron entry in the Claude process; only chat Stop retires it.
-                unavailable={cloud && task.taskType === "scheduled_wakeup" ? "Stop the chat to cancel a wake-up" : undefined}
-                active={active}
-                onStop={stop}
-              />
-            ))}
-          </ul>
-        )}
+        <span className="text-fg2 truncate px-3.5 py-2.5 text-sm">{waiting ? `Waiting for ${count}` : count}</span>
+        <ul className="border-border1 flex max-h-40 flex-col gap-0.5 overflow-y-auto border-t px-1.5 py-1.5">
+          {tasks.map((task) => (
+            <BackgroundTaskRow
+              key={task.taskId}
+              task={task}
+              stop={stops.get(task.taskId)}
+              // A cloud wake-up is a cron entry in the Claude process; only chat Stop retires it.
+              unavailable={cloud && task.taskType === "scheduled_wakeup" ? "Stop the chat to cancel a wake-up" : undefined}
+              active={active}
+              onStop={stop}
+            />
+          ))}
+        </ul>
       </div>
     </TooltipProvider>
   );
