@@ -237,12 +237,15 @@ export function initDriverProfile(given: string, sealer: DriverSealer, provision
   try {
     persistent = persistentFields(root, stat, checks);
   } catch (error) {
-    // Nothing is in the new folder yet: take it back, so no unusable profile is left behind.
+    // Nothing is in the new folder yet: take it back, so no unusable profile is left behind. Only
+    // the folder this process made: one put in its place meanwhile is left as it is.
     try {
+      const now = lstatSync(root, { bigint: true });
+      if (now.dev.toString() !== identity.dev || now.ino.toString() !== identity.ino) throw new Error("replaced");
       rmdirSync(root);
       syncDirectory(path.dirname(root));
     } catch {
-      refuse(`${(error as Error).message} ${root} was left in place; remove it yourself.`);
+      refuse(`${(error as Error).message} The folder at ${root} was left in place (it was replaced, or could not be removed); check it and remove it yourself.`);
     }
     throw error;
   }
@@ -371,16 +374,33 @@ function upgradeMarker(root: string, marker: DriverMarker, ready: boolean, live:
   // A version 1 marker opened only because its device and inode matched; anything else now is a change while opening.
   if (stat.dev.toString() !== live.dev || stat.ino.toString() !== live.ino || live.dev !== marker.dev || live.ino !== marker.ino)
     refuse(`The driver profile ${root} changed while it was being opened.`);
+  const unchanged = () => {
+    const now = lstatSync(root, { bigint: true });
+    return now.dev.toString() === live.dev && now.ino.toString() === live.ino;
+  };
+  const changed = () => refuse(`The driver profile ${root} changed while it was being opened.`);
   let persistent: PersistentFolderIdentity | null;
   try {
     persistent = persistentIdentityOf(root, stat, checks.identity ?? systemIdentityPlatform);
   } catch {
+    // The volume lookup failed or the folder changed during it: only the first leaves the profile usable.
+    if (!unchanged()) changed();
     return marker;
   }
   if (!persistent) return marker;
   const upgraded: DriverMarker = { ...marker, version: 2, volumeUuid: persistent.volumeUuid, birthtimeNs: persistent.birthtimeNs };
+  if (!unchanged()) changed();
   const temporary = path.join(root, `driver-${randomUUID()}.tmp`);
   writePrivateFile(temporary, upgraded);
+  if (!unchanged()) {
+    // Replaced after the check above: take back only the file this process just wrote.
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // Nothing more can be done safely in a folder that isn't the profile.
+    }
+    changed();
+  }
   renameSync(temporary, path.join(root, DRIVER_MARKER));
   syncDirectory(root);
   return upgraded;

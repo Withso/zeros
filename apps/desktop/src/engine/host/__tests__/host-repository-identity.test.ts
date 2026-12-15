@@ -224,27 +224,116 @@ describe("approved repositories on other platforms", () => {
 });
 
 describe("persistent folder identity", () => {
-  const stat = (overrides: Partial<{ dev: bigint; ino: bigint; birthtimeNs: bigint }>) =>
-    ({ dev: 5n, ino: 9n, birthtimeNs: 100n, ...overrides }) as fs.BigIntStats;
+  const folder = () => {
+    const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-identity-unit-")));
+    dirs.push(t);
+    return { t, stat: fs.lstatSync(t, { bigint: true }) };
+  };
   const mac = (volume: string | null): IdentityPlatform => ({ platform: "darwin", volumeUuid: () => volume });
 
   it("is recorded only on macOS, and only for an identified volume", () => {
-    expect(persistentIdentityOf("/x", stat({}), { platform: "linux", volumeUuid: () => VOLUME })).toBeNull();
-    expect(persistentIdentityOf("/x", stat({}), mac(VOLUME))).toEqual({ volumeUuid: VOLUME, birthtimeNs: "100" });
-    expect(() => persistentIdentityOf("/x", stat({}), mac(null))).toThrow(/could not be identified/);
+    const { t, stat } = folder();
+    expect(persistentIdentityOf(t, stat, { platform: "linux", volumeUuid: () => VOLUME })).toBeNull();
+    expect(persistentIdentityOf(t, stat, mac(VOLUME))).toEqual({ volumeUuid: VOLUME, birthtimeNs: stat.birthtimeNs.toString() });
+    expect(() => persistentIdentityOf(t, stat, mac(null))).toThrow(/could not be identified/);
   });
 
   it("matches across a device change only by volume, inode and birth time", () => {
-    const recorded = { dev: "4", ino: "9", persistent: { volumeUuid: VOLUME, birthtimeNs: "100" } };
-    expect(matchRecordedFolder(recorded, "/x", stat({}), mac(VOLUME))).toBe("same");
-    expect(matchRecordedFolder(recorded, "/x", stat({ ino: 10n }), mac(VOLUME))).toBe("different");
-    expect(matchRecordedFolder(recorded, "/x", stat({}), mac(OTHER_VOLUME))).toBe("different");
-    expect(matchRecordedFolder(recorded, "/x", stat({}), mac(null))).toBe("different");
-    expect(matchRecordedFolder(recorded, "/x", stat({ birthtimeNs: 101n }), mac(VOLUME))).toBe("different");
+    const { t, stat } = folder();
+    const birth = stat.birthtimeNs.toString();
+    const recorded = { dev: `${stat.dev + 1n}`, ino: `${stat.ino}`, persistent: { volumeUuid: VOLUME, birthtimeNs: birth } };
+    expect(matchRecordedFolder(recorded, t, stat, mac(VOLUME))).toBe("same");
+    expect(matchRecordedFolder({ ...recorded, ino: `${stat.ino + 1n}` }, t, stat, mac(VOLUME))).toBe("different");
+    expect(matchRecordedFolder(recorded, t, stat, mac(OTHER_VOLUME))).toBe("different");
+    expect(matchRecordedFolder(recorded, t, stat, mac(null))).toBe("different");
+    expect(matchRecordedFolder({ ...recorded, persistent: { volumeUuid: VOLUME, birthtimeNs: `${stat.birthtimeNs + 1n}` } }, t, stat, mac(VOLUME))).toBe("different");
     // A birth time only one side has isn't evidence either way.
-    expect(matchRecordedFolder(recorded, "/x", stat({ birthtimeNs: 0n }), mac(VOLUME))).toBe("same");
-    expect(matchRecordedFolder({ ...recorded, persistent: null }, "/x", stat({}), mac(VOLUME))).toBe("different");
-    expect(matchRecordedFolder(recorded, "/x", stat({}), { platform: "linux", volumeUuid: () => VOLUME })).toBe("different");
-    expect(matchRecordedFolder({ dev: "5", ino: "9", persistent: null }, "/x", stat({}), { platform: "linux", volumeUuid: () => null })).toBe("same");
+    expect(matchRecordedFolder({ ...recorded, persistent: { volumeUuid: VOLUME, birthtimeNs: "0" } }, t, stat, mac(VOLUME))).toBe("same");
+    expect(matchRecordedFolder({ ...recorded, persistent: null }, t, stat, mac(VOLUME))).toBe("different");
+    expect(matchRecordedFolder(recorded, t, stat, { platform: "linux", volumeUuid: () => VOLUME })).toBe("different");
+    expect(matchRecordedFolder({ dev: `${stat.dev}`, ino: `${stat.ino}`, persistent: null }, t, stat, { platform: "linux", volumeUuid: () => null })).toBe("same");
+  });
+
+  it("gives no identity to a folder replaced while its volume was being read, even on the same volume", () => {
+    const { t, stat } = folder();
+    const target = path.join(t, "f");
+    fs.mkdirSync(target);
+    const seen = fs.lstatSync(target, { bigint: true });
+    const replacing: IdentityPlatform = { platform: "darwin", volumeUuid: () => {
+      fs.renameSync(target, `${target}-old`);
+      fs.mkdirSync(target);
+      return VOLUME;
+    } };
+    expect(() => persistentIdentityOf(target, seen, replacing)).toThrow(/changed meanwhile/);
+    fs.rmdirSync(target);
+    fs.renameSync(`${target}-old`, target);
+    const recorded = { dev: `${seen.dev + 1n}`, ino: `${seen.ino}`, persistent: { volumeUuid: VOLUME, birthtimeNs: "0" } };
+    expect(matchRecordedFolder(recorded, target, seen, replacing)).toBe("different");
+    expect(fs.readdirSync(target)).toEqual([]);
+    void stat;
+  });
+});
+
+describe("approved repositories replaced while the volume is read", () => {
+  /** A Mac whose volume lookup swaps the checkout for a fresh repository the first `times` it runs. */
+  function swappingMac(repo: string) {
+    const state = { swaps: 0, armed: false };
+    const identity: IdentityPlatform = { platform: "darwin", volumeUuid: () => {
+      if (state.armed) {
+        state.armed = false;
+        state.swaps += 1;
+        fs.renameSync(repo, `${repo}-${state.swaps}`);
+        fs.mkdirSync(repo);
+        git(repo, "init", "-q", "-b", "main");
+        fs.writeFileSync(path.join(repo, "replacement"), "untouched\n");
+      }
+      return VOLUME;
+    } };
+    return { state, identity };
+  }
+
+  it("approves nothing, and leaves the replacement as it is", () => {
+    const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-repo-swap-")));
+    dirs.push(t);
+    const repo = path.join(t, "repo");
+    fs.mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    const mac = swappingMac(repo);
+    const w = { ...world(mac.identity) };
+    const r = new HostRepositories(w.db, { profileRoot: host!.layout.root, desktopRoots: host!.desktopRoots }, Date.now, mac.identity);
+    mac.state.armed = true;
+    expect(() => r.approve("a", repo)).toThrow(/changed meanwhile/);
+    expect(r.list()).toEqual([]);
+    expect(fs.readFileSync(path.join(repo, "replacement"), "utf8")).toBe("untouched\n");
+  });
+
+  it("neither accepts nor records an identity for a checkout replaced during its check", () => {
+    const mac = fakeMac();
+    const w = world(mac.identity);
+    approvedBySchema6(w, { a: w.repo });
+    const swap = swappingMac(w.repo);
+    const r = new HostRepositories(w.db, { profileRoot: host!.layout.root, desktopRoots: host!.desktopRoots }, Date.now, swap.identity);
+    // Same boot: the backfill reads the volume, and the checkout is swapped meanwhile.
+    swap.state.armed = true;
+    expect(() => r.root("a")).toThrow(/moved or changed/);
+    expect(row(w.db, "a").volume_uuid).toBeNull();
+    expect(fs.readFileSync(path.join(w.repo, "replacement"), "utf8")).toBe("untouched\n");
+    expect(r.isActive("a")).toBe(false);
+  });
+
+  it("refuses a checkout replaced while its volume is read after a restart", () => {
+    const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zeros-repo-swap-")));
+    dirs.push(t);
+    const repo = path.join(t, "repo");
+    fs.mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    const swap = swappingMac(repo);
+    const w = world(swap.identity);
+    const r = new HostRepositories(w.db, { profileRoot: host!.layout.root, desktopRoots: host!.desktopRoots }, Date.now, swap.identity);
+    r.approve("a", repo);
+    reboot(w.db, "a");
+    swap.state.armed = true;
+    expect(() => r.root("a")).toThrow(/moved or changed/);
+    expect(fs.readFileSync(path.join(repo, "replacement"), "utf8")).toBe("untouched\n");
   });
 });

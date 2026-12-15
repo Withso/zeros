@@ -62,6 +62,7 @@ export class HostRepositories {
       throw new HostRepositoryError("A repository id must be 1 to 256 characters.");
     const checkout = this.verifiedCheckout(root);
     const persistent = this.persistentOf(checkout);
+    if (!sameFolder(checkout.gitDir, checkout.stat)) throw new HostRepositoryError(`${root} changed while it was being checked.`);
     try {
       withImmediate(this.db, () => {
         this.db.prepare(`
@@ -107,6 +108,10 @@ export class HostRepositories {
       throw new HostRepositoryError("The approved repository folder moved or changed; approve it again under a new id.");
     }
     if (!row.volume_uuid) this.recordPersistentIdentity(row, current);
+    // Verification ran other programs (Git, and on macOS the volume lookup): the Git directory
+    // checked is still the one at the path, or nothing is accepted.
+    if (!sameFolder(current.gitDir, current.stat))
+      throw new HostRepositoryError("The approved repository folder moved or changed; approve it again under a new id.");
     return current.root;
   }
 
@@ -267,4 +272,13 @@ function isPartialClone(gitDir: string): boolean {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   return entries.some(name => name.endsWith(".promisor"));
+}
+
+function sameFolder(at: string, seen: BigIntStats): boolean {
+  try {
+    const now = lstatSync(at, { bigint: true });
+    return now.dev === seen.dev && now.ino === seen.ino;
+  } catch {
+    return false;
+  }
 }

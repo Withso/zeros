@@ -674,6 +674,51 @@ describe("a driver profile across a macOS restart (review 37)", () => {
     expect((await m.run(["init", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
   });
 
+  it("init leaves a folder put in its place while the volume was read, and makes nothing", async () => {
+    const security = fakeSecurity();
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    const identity: DriverProfileChecks["identity"] = { platform: "darwin", volumeUuid: () => {
+      // The folder init made moves away (so its inode stays taken), and an empty one takes its place.
+      if (!existsSync(`${root} (made)`)) {
+        renameSync(root, `${root} (made)`);
+        mkdirSync(root, { mode: 0o700 });
+      }
+      return VOLUME;
+    } };
+    const captured = io();
+    const code = await runRemoteDriver(["init", "--profile", root], {
+      io: captured.io, env: DRIVER, platform: "darwin", security: security.run, checks: { env: DRIVER, desktop, platform: "darwin", identity },
+    });
+    expect(code).toBe(DRIVER_EXIT.refused);
+    // The replacement is still there, empty and untouched; init named the folder it made instead of removing it; no key was stored.
+    expect(readdirSync(root)).toEqual([]);
+    expect(captured.err.join("\n")).toMatch(/left in place/);
+    expect(security.items.size).toBe(0);
+  });
+
+  it("an upgrade writes nothing into a folder put in the profile's place while the volume was read", async () => {
+    const m = mac();
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    expect((await m.run(["init", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
+    rewriteMarker(root, older);
+    const original = `${root} (original)`;
+    let swapped = false;
+    m.checks.identity = { platform: "darwin", volumeUuid: () => {
+      if (!swapped) {
+        swapped = true;
+        renameSync(root, original);
+        mkdirSync(root, { mode: 0o700 });
+        copyFileSync(path.join(original, DRIVER_MARKER), path.join(root, DRIVER_MARKER));
+        chmodSync(path.join(root, DRIVER_MARKER), 0o600);
+      }
+      return VOLUME;
+    } };
+    expect((await m.run(["hosts", "--profile", root])).code).toBe(DRIVER_EXIT.refused);
+    expect(readdirSync(root)).toEqual([DRIVER_MARKER]);
+    expect(markerOf(root)).toMatchObject({ version: 1 });
+    expect(markerOf(original)).toMatchObject({ version: 1 });
+  });
+
   it("cleanup removes only the exact folder it opened, even one carrying the same marker identity", async () => {
     const m = mac();
     const root = path.join(tempDir("zrd-"), "mac profile");

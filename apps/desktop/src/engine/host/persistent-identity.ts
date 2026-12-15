@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import type { BigIntStats } from "node:fs";
+import { lstatSync, type BigIntStats } from "node:fs";
 
 /**
  * macOS gives a volume a new device number (st_dev) when it is mounted again,
@@ -53,11 +53,28 @@ export const darwinVolumeUuid: VolumeUuidReader = (path, dev) => {
 
 export const systemIdentityPlatform: IdentityPlatform = { platform: process.platform, volumeUuid: darwinVolumeUuid };
 
+/**
+ * The volume UUID for the folder at `path` that `stat` observed, or null.
+ * The lookup runs other programs and takes time, so the folder is checked
+ * again after it: a folder replaced meanwhile, even on the same volume,
+ * gets no UUID.
+ */
+function volumeUuidOf(path: string, stat: BigIntStats, host: IdentityPlatform): string | null {
+  const uuid = host.volumeUuid(path, stat.dev);
+  if (!uuid) return null;
+  try {
+    const again = lstatSync(path, { bigint: true });
+    return again.dev === stat.dev && again.ino === stat.ino ? uuid : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The persistent identity to record for a folder: macOS only (null elsewhere), and refused (throws) on macOS when the volume can't be identified. */
 export function persistentIdentityOf(path: string, stat: BigIntStats, host: IdentityPlatform): PersistentFolderIdentity | null {
   if (host.platform !== "darwin") return null;
-  const volumeUuid = host.volumeUuid(path, stat.dev);
-  if (!volumeUuid) throw new Error(`The volume holding ${path} could not be identified.`);
+  const volumeUuid = volumeUuidOf(path, stat, host);
+  if (!volumeUuid) throw new Error(`The volume holding ${path} could not be identified, or the folder changed meanwhile.`);
   return { volumeUuid, birthtimeNs: stat.birthtimeNs.toString() };
 }
 
@@ -81,8 +98,8 @@ export function matchRecordedFolder(
   if (stat.dev.toString() === recorded.dev) {
     if (!recorded.persistent || host.platform !== "darwin") return "same";
     // Same device number: still the recorded volume (a number can be handed to another volume after a reboot).
-    return host.volumeUuid(path, stat.dev) === recorded.persistent.volumeUuid && birthMatches(recorded.persistent.birthtimeNs) ? "same" : "different";
+    return volumeUuidOf(path, stat, host) === recorded.persistent.volumeUuid && birthMatches(recorded.persistent.birthtimeNs) ? "same" : "different";
   }
   if (host.platform !== "darwin" || !recorded.persistent) return "different";
-  return host.volumeUuid(path, stat.dev) === recorded.persistent.volumeUuid && birthMatches(recorded.persistent.birthtimeNs) ? "same" : "different";
+  return volumeUuidOf(path, stat, host) === recorded.persistent.volumeUuid && birthMatches(recorded.persistent.birthtimeNs) ? "same" : "different";
 }
