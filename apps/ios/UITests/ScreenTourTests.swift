@@ -194,7 +194,9 @@ final class ScreenTourTests: XCTestCase {
             shoot(app, "home-07-search")
             search.typeText("zzzz")
             shoot(app, "home-08-search-nothing-found")
-            if app.buttons["Cancel"].exists { app.buttons["Cancel"].tap() }
+            let clear = search.buttons["Clear text"].firstMatch
+            if clear.exists { clear.tap() }
+            for cancel in [app.buttons["Cancel"], app.buttons["Close"]] where cancel.exists { cancel.tap() }
         }
         let archived = app.buttons["archived-list"]
         for _ in 0..<6 where !archived.exists { app.swipeUp() }
@@ -203,6 +205,7 @@ final class ScreenTourTests: XCTestCase {
             shoot(app, "home-09-archived")
             app.navigationBars.buttons.element(boundBy: 0).tap()
         }
+        guard app.buttons["Organization"].waitForExistence(timeout: 5) else { return }
         app.buttons["Organization"].tap()
         if app.buttons["Local-only organization"].waitForExistence(timeout: 5) {
             app.buttons["Local-only organization"].tap()

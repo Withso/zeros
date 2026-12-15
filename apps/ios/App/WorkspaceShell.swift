@@ -237,17 +237,19 @@ private struct WorkspaceSessions: View {
                 }
                 Section {
                     ForEach(resource?.value?.chats ?? [], id: \.id) { chat in
+                        let model: String? = if case .string(let model) = chat.fields["model"] { model } else { nil }
                         NavigationLink(value: Route.chat(ChatCacheKey(workspace: key, chatID: chat.id))) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(sessionTitle(chat)).foregroundStyle(ZerosColor.ink)
-                                if case .string(let model) = chat.fields["model"] {
+                                if let model {
                                     Text(model).font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary)
+                                        .accessibilityHidden(true)
                                 }
                             }
                             .padding(.vertical, 2)
                         }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier(sessionTitle(chat))
+                        // The row is named by its title alone, as before the model line; the model is its value.
+                        .accessibilityValue(Text(verbatim: model ?? ""))
                     }
                     .listRowBackground(ZerosColor.canvas)
                     Group {

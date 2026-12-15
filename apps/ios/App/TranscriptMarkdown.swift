@@ -95,11 +95,17 @@ struct TranscriptMarkdown: View {
                             ForEach(rows.indices, id: \.self) { row in
                                 GridRow {
                                     ForEach(rows[row].indices, id: \.self) { column in
-                                        Text(Self.styled(rows[row][column]))
-                                            .font(row == 0 ? .subheadline.weight(.medium) : .body)
-                                            .foregroundStyle(row == 0 ? ZerosColor.secondary : ZerosColor.ink)
+                                        let cell = Text(Self.styled(rows[row][column]))
                                             .padding(.horizontal, 14).padding(.vertical, 10)
                                             .frame(minHeight: 44)
+                                        // Header labels are small, so as selectable text the audit counts them as
+                                        // targets under 44 pt. The rows below stay selectable.
+                                        if row == 0 {
+                                            cell.font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary)
+                                                .textSelection(.disabled).accessibilityAddTraits(.isHeader)
+                                        } else {
+                                            cell.font(.body).foregroundStyle(ZerosColor.ink)
+                                        }
                                     }
                                 }
                                 if row < rows.count - 1 { Divider().overlay(Color("border2")).gridCellUnsizedAxes(.horizontal) }
