@@ -7,7 +7,8 @@
 //   • loading                 → centered spinner (never flash an empty state
 //                               before the first fetch resolves).
 //   • no script configured    → illustration + "Add setup script" (opens
-//                               Settings → Scripts) + one-line description.
+//                               Settings → Scripts) + "Write with agent" +
+//                               one-line description.
 //   • script, never ran       → illustration + "Run setup" + description.
 //   • starting (no output yet)→ centered "Starting setup…" spinner.
 //   • running                 → live output + a "Stop setup" button.
@@ -15,10 +16,12 @@
 //                               complete" / "Setup failed" / "Setup stopped")
 //                               + "Rerun setup" (only with a setup command;
 //                               the submodule fetch logs here without one).
+//                               A failed run adds "Fix with agent".
 //                               The complete/failed badge
 //                               auto-dismisses 15s after the user has VIEWED
 //                               the tab (the countdown waits for the visit).
-//   • finished (no log — an   → the empty layout with "Run setup again", a
+//   • finished (no log — an   → the empty layout with "Run setup again" (and
+//                               "Fix with agent" when it failed), a
 //     app restart dropped the   "Last run …" description, and the outcome
 //     in-memory buffer)         badge bottom-right. The result is durable even
 //                               though the streamed log is not.
@@ -59,7 +62,7 @@ import { cn } from "../../../shared/ui/cn";
 import { Button } from "../../../shared/ui";
 import { Badge } from "../../../shared/ui/primitives";
 import { toast } from "../../../shared/ui/primitives/elements";
-import { useWorkspaceDispatch } from "../../../state/store";
+import { useWorkspaceDispatch, useWorkspaceStore } from "../../../state/store";
 import { useActiveWorkspace } from "../../../state/use-active-workspace";
 import {
   documentIsVisible,
@@ -79,6 +82,9 @@ import { createTerminalResizeScheduler } from "../../terminal/terminal-resize-sc
 import { isUsableTerminalDimensions } from "../../terminal/terminal-dimensions";
 import { useWorkbenchStatusSource } from "../tab-status";
 import { setupStatusAction } from "./setup-status-action";
+import { buildFixSetupPrompt, buildWriteSetupPrompt } from "./setup-agent-prompts";
+import { composerChatFor } from "./review-model";
+import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { Stack } from "@/renderer/shared/ui/layout/stack";
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 
@@ -133,6 +139,7 @@ export const SetupView = forwardRef<
   }
 >(function SetupView({ workspace, visible, onBusyChange }, ref) {
   const openScripts = useOpenScriptsSettings();
+  const askAgent = useAskAgentInComposer(workspace?.id ?? "");
   const active = useDocumentActive(visible);
   // The Setup view is one of the workspace's workbench status sources.
   useWorkbenchStatusSource({ error: null, pending: false }, workspace?.id);
@@ -155,11 +162,35 @@ export const SetupView = forwardRef<
       }
       visible={active}
       onAddSetupScript={openScripts}
+      onAskAgent={askAgent}
       controlRef={ref}
       onBusyChange={onBusyChange}
     />
   );
 });
+
+let askAgentCounter = 0;
+
+/** Put a brief into the active chat's composer for the person to review and
+ *  send, the way a failing check's "Add to chat" does. Never sends. */
+function useAskAgentInComposer(workspaceId: string): (text: string) => void {
+  const dispatch = useWorkspaceDispatch();
+  const chatId = useWorkspaceStore((s) => composerChatFor(s.chats, s.activeChatId));
+  return useCallback(
+    (text: string) => {
+      if (!chatId) {
+        toast.info("Open a chat to ask an agent.");
+        return;
+      }
+      askAgentCounter += 1;
+      dispatch({
+        type: "ENQUEUE_COMPOSER_APPEND",
+        append: { id: `setup-agent-${workspaceId}-${askAgentCounter}`, text, chatId, source: "manual" },
+      });
+    },
+    [chatId, dispatch, workspaceId],
+  );
+}
 
 /** Open the active repo's settings (default: the legacy "scripts" section,
  *  mapped to Environment alongside "run-actions"). Repo settings live on the
@@ -202,6 +233,7 @@ function WorkspaceSetup({
   repoRoot,
   visible,
   onAddSetupScript,
+  onAskAgent,
   controlRef,
   onBusyChange,
 }: {
@@ -213,6 +245,8 @@ function WorkspaceSetup({
   visible: boolean;
   /** Open Settings → Scripts (shown when the repo has no setup command). */
   onAddSetupScript: () => void;
+  /** Put a setup brief into the composer (Write with agent / Fix with agent). */
+  onAskAgent: (text: string) => void;
   controlRef: ForwardedRef<SetupViewHandle>;
   onBusyChange(workspaceId: string, busy: boolean): void;
 }) {
@@ -564,14 +598,22 @@ function WorkspaceSetup({
             // First paint — never flash an empty state before the state is known.
             <SetupLoading />
           ) : !info.hasCommand ? (
-            <SetupAddEmpty onAdd={onAddSetupScript} />
+            <SetupAddEmpty
+              onAdd={onAddSetupScript}
+              onWrite={() => onAskAgent(buildWriteSetupPrompt())}
+            />
           ) : state === "running" || busy ? (
             // Run accepted but no output yet (auto-run on a fresh worktree, or
             // the user just pressed Run) — an honest "starting" beat.
             <SetupStarting />
           ) : outcome ? (
             // The last run's result survived a restart; the streamed log didn't.
-            <SetupLastRunEmpty outcome={outcome} busy={busy} onRun={run} />
+            <SetupLastRunEmpty
+              outcome={outcome}
+              busy={busy}
+              onRun={run}
+              onFix={() => onAskAgent(buildFixSetupPrompt({ command: info.command, log: "" }))}
+            />
           ) : (
             <SetupRunEmpty busy={busy} onRun={run} />
           )}
@@ -595,6 +637,14 @@ function WorkspaceSetup({
             <>
               {outcome && (outcome === "stopped" || badgeVisible) && (
                 <SetupStatusBadge outcome={outcome} />
+              )}
+              {outcome === "failed" && (
+                <Button
+                  variant="secondary"
+                  onClick={() => onAskAgent(buildFixSetupPrompt({ command: info?.command ?? null, log: info?.log ?? "" }))}
+                >
+                  Fix with agent
+                </Button>
               )}
               {action === "rerun" && (
                 <SetupActionButton
@@ -780,23 +830,32 @@ function SetupLastRunEmpty({
   outcome,
   busy,
   onRun,
+  onFix,
 }: {
   outcome: SetupOutcome;
   busy: boolean;
   onRun: () => void;
+  onFix: () => void;
 }) {
   return (
     <SetupEmptyLayout
       icon={SquarePlay}
       action={
-        <Button
-          variant="secondary"
-          disabled={busy}
-          onClick={() => onRun()}
-        >
-          <RotateCw />
-          Run setup again
-        </Button>
+        <Inline gap={2} align="center">
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => onRun()}
+          >
+            <RotateCw />
+            Run setup again
+          </Button>
+          {outcome === "failed" && (
+            <Button variant="secondary" onClick={() => onFix()}>
+              Fix with agent
+            </Button>
+          )}
+        </Inline>
       }
       description={LAST_RUN_COPY[outcome]}
     />
@@ -805,14 +864,19 @@ function SetupLastRunEmpty({
 
 /** "Add setup script" empty state — the repo has no `scripts.setup`. The button
  *  opens Settings → Scripts (see useOpenScriptsSettings). */
-function SetupAddEmpty({ onAdd }: { onAdd: () => void }) {
+function SetupAddEmpty({ onAdd, onWrite }: { onAdd: () => void; onWrite: () => void }) {
   return (
     <SetupEmptyLayout
       icon={FileCode}
       action={
-        <Button variant="secondary" onClick={() => onAdd()}>
-          Add setup script
-        </Button>
+        <Inline gap={2} align="center">
+          <Button variant="secondary" onClick={() => onAdd()}>
+            Add setup script
+          </Button>
+          <Button variant="secondary" onClick={() => onWrite()}>
+            Write with agent
+          </Button>
+        </Inline>
       }
       description="Runs when a worktree is created, to install dependencies."
     />
