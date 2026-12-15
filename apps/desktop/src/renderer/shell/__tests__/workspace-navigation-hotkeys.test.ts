@@ -62,7 +62,7 @@ beforeEach(() => {
   harness.organizationId = null;
   showTabNumber.mockClear();
   openNextChatNeedingYou.mockClear();
-  registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber, goBack: () => false });
+  registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber, goBack: () => false, openWorkspace: () => false });
 });
 afterEach(() => {
   registerShellTabsActions(null);
