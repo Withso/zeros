@@ -57,9 +57,12 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     for (const name of ["Note tool", "Live page tool"]) {
       const tool = tools.getByRole("button", { name, exact: true });
       await expect(tool).toHaveAttribute("aria-disabled", "true");
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
       await tool.hover();
-      await expect(page.getByRole("tooltip").first()).toContainText("add notes and live pages");
+      await expect(page.getByRole("tooltip")).toHaveCount(1);
+      await expect(page.getByRole("tooltip")).toHaveText("Needs a newer version of Zeros");
       await tool.click({ force: true });
+      await expect(tool).toHaveAttribute("aria-pressed", "false");
       await expect(canvas).toHaveAttribute("data-design-active-tool", "select");
       await page.mouse.move(0, 0);
     }

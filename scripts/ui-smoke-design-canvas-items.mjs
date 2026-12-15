@@ -94,8 +94,16 @@ async function exercise({ page, check }) {
   const handSelection = await selection();
   check("a drag with the Hand tool pans the canvas, even over a frame, and selects nothing",
     !handSelection.frameSelected && handSelection.nodes === 0, JSON.stringify(handSelection));
-  await page.keyboard.press("v");
+  // A click on the toolbar in Hand is a click, not a pan.
+  const cameraAfterHand = await cameraOf();
+  await canvasToolsOf(page).getByRole("button", { name: "Select", exact: true }).click();
   await expect(viewport).toHaveAttribute("data-design-active-tool", "select");
+  check("clicking Select in the toolbar leaves Hand without panning",
+    JSON.stringify(await cameraOf()) === JSON.stringify(cameraAfterHand));
+  await page.keyboard.press("h");
+  await page.keyboard.press("Escape");
+  await expect(viewport).toHaveAttribute("data-design-active-tool", "select");
+  check("Escape leaves the Hand tool for Select", true);
   await page.evaluate(async (camera) => {
     const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
     useDesignWorkspaceUiStore.getState().setViewport("ws_design_pages_harness", camera);

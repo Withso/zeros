@@ -1166,9 +1166,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const itemsWritable = !!workspaceId && !!folder && !isCloudWorkspace(workspaceId) &&
     getActiveBridge()?.supportsEngineCapability?.(DESIGN_CANVAS_ITEMS_CAPABILITY, workspaceId) === true;
   const itemsUnavailable = itemsWritable ? null
-    : workspaceId && isCloudWorkspace(workspaceId) ? "Notes and live pages need a local workspace"
-    : !workspaceId || !folder ? "Open a Design folder to add notes and live pages"
-    : "Update Zeros on this computer to add notes and live pages";
+    : workspaceId && isCloudWorkspace(workspaceId) ? "Not in cloud workspaces yet"
+    : !workspaceId || !folder ? "Open a Design folder first"
+    : getActiveBridge()?.status === "connected" ? "Needs a newer version of Zeros"
+    : "Waiting for Zeros to reconnect";
   const itemsLayerRef = useRef<DesignCanvasItemsHandle | null>(null);
   const confirmedSelectedItemId = useDesignCanvasItemSelection(canvasDocumentOwner);
   const selectedItemId = itemsHistoryPreview ? historySelection.selectedItemId ?? null : confirmedSelectedItemId;
@@ -6907,7 +6908,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         !event.ctrlKey &&
         !event.altKey &&
         !event.shiftKey &&
-        ["v", "t", "f", "a", "r"].some((letter) => matchesShortcutLetter(event, letter));
+        ["v", "h", "t", "f", "a", "r"].some((letter) => matchesShortcutLetter(event, letter));
       const panelControlKeepsArrows =
         event.target instanceof Element &&
         event.target.closest('[data-design-panel-resize], [role="separator"]');
@@ -7388,10 +7389,22 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         !workspaceId ||
         !folder ||
         !active ||
-        gestureCancelRef.current ||
-        spacePressedRef.current ||
-        handToolRef.current
+        gestureCancelRef.current
       ) {
+        return;
+      }
+      // Panning outlines nothing; a hover left from before the Hand tool goes.
+      if (spacePressedRef.current || handToolRef.current) {
+        if (canvasHoverLastRef.current) {
+          canvasHoverLastRef.current = null;
+          canvasHoverSampleRef.current = null;
+          if (canvasHoverFrameRef.current !== null) {
+            window.cancelAnimationFrame(canvasHoverFrameRef.current);
+            canvasHoverFrameRef.current = null;
+          }
+          canvasHoverOwnerRef.current = null;
+          void hoverDesignNode({ workspaceId, folder, frame: frame.file, sourceVersion: frame.sourceVersion, nodeId: null });
+        }
         return;
       }
       const bounds = event.currentTarget.getBoundingClientRect();
@@ -8761,7 +8774,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       viewportRef.current?.focus({ preventScroll: true });
       // Space or middle-button drag is the hand tool everywhere on the canvas,
       // including over selection chrome that would otherwise take the press.
-      if (startPan(event)) return;
+      // The Hand tool's plain press leaves the canvas's own controls, and
+      // anything portalled out of it, to their clicks, so Hand can be left.
+      const handOnChrome = event.button === 0 && handToolRef.current && !spacePressedRef.current && (
+        !(event.target instanceof Node && event.currentTarget.contains(event.target)) ||
+        (event.target instanceof Element && !!event.target.closest("[data-design-controls]"))
+      );
+      if (!handOnChrome && startPan(event)) return;
       if (
         event.target instanceof Element &&
         event.target.closest("[data-design-controls]")
@@ -9153,6 +9172,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                 data-design-preparing={!prepared ? "" : undefined}
                 onPointerDownCapture={(event) => {
                   if (prepared || !active || !workspaceId || isDesignFrameRetry(event.target)) return;
+                  if (spacePressedRef.current || handToolRef.current) return;
                   event.stopPropagation();
                   void selectDesignFrame(workspaceId, description, { selected: true, additive: event.shiftKey, owner: canvasPageOwner }).catch(() => {});
                 }}

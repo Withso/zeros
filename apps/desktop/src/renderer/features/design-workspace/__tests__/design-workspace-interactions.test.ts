@@ -983,7 +983,7 @@ describe("design workspace interaction wiring", () => {
 
   it("supports Figma-style frame and text insertion without per-keystroke React state", () => {
     expect(source).toContain(
-      'type DesignCanvasTool = "select" | "frame" | "rectangle" | "text"',
+      'type DesignCanvasTool = "select" | "hand" | "frame" | "rectangle" | "text"',
     );
     expect(source).toContain("startFrameCreation");
     expect(source).toContain("startTextInsertion");
