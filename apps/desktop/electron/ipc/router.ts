@@ -381,6 +381,8 @@ const commandTable: Record<string, CommandHandler> = {
   // app's main.log) — harmless, but noise that looks like a bug in the field.
   window_set_background: notImpl("window_set_background", 0),
   appearance_set_mode: notImpl("appearance_set_mode", 0),
+  app_zoom_get: notImpl("app_zoom_get", 0),
+  app_zoom_set: notImpl("app_zoom_set", 0),
 };
 
 export function listCommandNames(): string[] {

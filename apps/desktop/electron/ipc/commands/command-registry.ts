@@ -123,6 +123,8 @@ import {
 // was the last DB-touching path in main). Engine impl stays for a future re-wire.
 import {
   appearanceSetMode,
+  appZoomGet,
+  appZoomSet,
   windowDragEnd,
   windowDragStart,
   windowSetBackground,
@@ -380,4 +382,7 @@ export function registerAllCommands(): void {
   // renderer reports the theme MODE after each apply; main persists it
   // to userData (purge-proof) and points native chrome at the app theme.
   setCommand("appearance_set_mode", appearanceSetMode);
+  // Settings › Appearance › Zoom, kept in userData for the next launch.
+  setCommand("app_zoom_get", appZoomGet);
+  setCommand("app_zoom_set", appZoomSet);
 }

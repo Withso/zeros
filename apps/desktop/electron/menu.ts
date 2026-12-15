@@ -1,5 +1,6 @@
 
-import { BrowserWindow, dialog, Menu, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, dialog, Menu, type MenuItemConstructorOptions } from "electron";
+import { setAppZoom, stepAppZoom } from "./app-zoom";
 import { channel } from "../src/engine/runtime";
 import { fixtureWorkflowTarget, runDevWorkOSFixtureWorkflow } from "./dev-workos-fixture-workflow";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
@@ -242,9 +243,8 @@ export function installAppMenu(): void {
             },
           },
           { type: "separator" },
-          { role: "resetZoom" }, // Cmd+0
-          { role: "zoomIn" }, // Cmd+=
-          { role: "zoomOut" }, // Cmd+-
+          // Like the roles, plus the zoom is kept for the next launch (Settings › Appearance shows it).
+          ...appZoomItems(),
           { type: "separator" },
           { role: "togglefullscreen" }, // Ctrl+Cmd+F
         ],
@@ -282,4 +282,16 @@ export function installAppMenu(): void {
     const menu = Menu.buildFromTemplate(template);
     Menu.setApplicationMenu(menu);
   }
+}
+
+function appZoomItems(): MenuItemConstructorOptions[] {
+  const step = (direction: -1 | 0 | 1) => () => {
+    const contents = getMainWindow()?.webContents;
+    if (contents) setAppZoom(contents, app.getPath("userData"), stepAppZoom(contents.getZoomFactor(), direction));
+  };
+  return [
+    { label: "Actual Size", accelerator: "CmdOrCtrl+0", click: step(0) },
+    { label: "Zoom In", accelerator: "CmdOrCtrl+=", click: step(1) },
+    { label: "Zoom Out", accelerator: "CmdOrCtrl+-", click: step(-1) },
+  ];
 }

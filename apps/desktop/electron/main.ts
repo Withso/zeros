@@ -154,6 +154,7 @@ import {
 import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal } from "./ipc/commands/remote-hosts";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
+import { readPersistedAppZoom } from "./app-zoom";
 import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, accountStreamTopic, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
@@ -901,6 +902,8 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
       // Sandbox ON — the preload uses only contextBridge/ipcRenderer (both
       // sandbox-safe), so a renderer XSS can't escalate to Node/RCE.
       sandbox: true,
+      // View › Zoom and Settings › Appearance › Zoom, as last left.
+      zoomFactor: readPersistedAppZoom(app.getPath("userData")) ?? 1,
       // Durable theme-mode handoff to the preload (see persistedMode above).
       additionalArguments: [
         "--zeros-async-canvas-wheel",
