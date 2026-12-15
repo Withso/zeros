@@ -78,6 +78,8 @@ interface SourceEditorProps {
   /** File options: annotate the source editor with each line's last commit. */
   gitBlameQuery?: WorkspaceFileBlameQuery;
   editableDiffQuery?: WorkspaceFileDiffQuery;
+  /** Diff view follows the shared unified/split preference. */
+  diffStyle?: "unified" | "split";
   refreshKey?: number;
   isNewFile?: boolean;
   onControlsChange?: (controls: FileEditorControls | null) => void;
@@ -101,6 +103,7 @@ export function SourceEditor({
   keybindings = "default",
   gitBlameQuery,
   editableDiffQuery,
+  diffStyle,
   refreshKey = 0,
   isNewFile = false,
   onControlsChange,
@@ -485,6 +488,7 @@ export function SourceEditor({
             revision={editRevision} refreshKey={refreshKey} isNewFile={isNewFile}
             active={!offscreen} onChange={changeDraft} onSave={save}
             lineNumbers={lineNumbers} wordWrap={wordWrap}
+            diffStyle={diffStyle} review={review}
             scrollMemoryKey={JSON.stringify(["editable-diff", cwd, editorId, path])} />
         ) : <>
         <CodeEditor
