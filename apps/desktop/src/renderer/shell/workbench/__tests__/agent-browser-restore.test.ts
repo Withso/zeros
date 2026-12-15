@@ -705,7 +705,7 @@ describe("an agent's Browser tab while the agent works", () => {
       const card = host.querySelector('[data-browser-notice="approval"]');
       expect(card?.textContent).toContain("Claude Code wants to click “Continue”");
       expect(card?.textContent).toContain(
-        "Submitting information to an external service · cursor.com",
+        "Submitting information to cursor.com",
       );
       expect(card?.textContent).toContain("Open chat");
       // The person can't dismiss it; answering in the chat ends it.
