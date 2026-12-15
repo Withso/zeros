@@ -54,7 +54,7 @@ describe("Initialize a folder", () => {
 
 describe("Publish to GitHub", () => {
   it("offers sign-in when GitHub isn't connected", async () => {
-    mocks.ownersError = new WorkspaceOpError({ op: "gh.listOwners", code: "NOT_AUTHENTICATED", message: "Not signed in" });
+    mocks.ownersError = new WorkspaceOpError({ type: "WORKSPACE_ERROR", op: "gh.listOwners", code: "NOT_AUTHENTICATED", message: "Not signed in" });
     const onOpenChange = vi.fn();
     await act(async () => {
       root.render(createElement(TooltipProvider, null,
@@ -67,7 +67,7 @@ describe("Publish to GitHub", () => {
   });
 
   it("keeps Retry for other failures", async () => {
-    mocks.ownersError = new WorkspaceOpError({ op: "gh.listOwners", code: "NETWORK_ERROR", message: "offline" });
+    mocks.ownersError = new WorkspaceOpError({ type: "WORKSPACE_ERROR", op: "gh.listOwners", code: "NETWORK_ERROR", message: "offline" });
     await act(async () => {
       root.render(createElement(TooltipProvider, null,
         createElement(PublishToGithubDialog, { open: true, onOpenChange: vi.fn(), repoRoot: "/code/app" })));

@@ -18,7 +18,7 @@ const openCleanPage = async (page, nextUrl = page.url()) => {
 };
 const confirmFolderSetup = async (page) => {
   const dialog = page.getByRole("dialog", {
-    name: "Create a workspace ?",
+    name: "Create a workspace?",
     exact: true,
   });
   await expect(dialog).toBeVisible();
@@ -446,7 +446,7 @@ export async function runFolderAutoSetupSmoke({ page, check }) {
   const ops = () =>
     page.evaluate(() => window.folderWorkspaceRequests.map((r) => r.op));
   const dialog = page.getByRole("dialog", {
-    name: "Create a workspace ?",
+    name: "Create a workspace?",
     exact: true,
   });
   await expect(dialog).toBeVisible();
