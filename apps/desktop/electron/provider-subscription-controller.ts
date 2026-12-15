@@ -37,9 +37,17 @@ const ERRORS = {
     "The provider could not finish subscription sign-in. Try again or check your account access.",
   status: "Could not check the subscription connection. Try refreshing.",
 } as const;
+/** A provider's own reason travels only after its driver has removed links
+ * and token-like text from it. */
+export interface SubscriptionFailure {
+  reason: string;
+  advice?: string;
+}
 export class SubscriptionError extends Error {
-  constructor(code: keyof typeof ERRORS) {
-    super(ERRORS[code]);
+  readonly reason?: string;
+  constructor(code: keyof typeof ERRORS, failure?: SubscriptionFailure) {
+    super(failure?.advice ?? ERRORS[code]);
+    this.reason = failure?.reason;
   }
 }
 
@@ -103,14 +111,16 @@ export class ProviderSubscriptionController {
           return this.snapshot;
         },
         (error: unknown) => {
-          if (this.snapshot.revision === revision && !this.disposed)
+          if (this.snapshot.revision === revision && !this.disposed) {
+            const { errorReason: _reason, ...current } = this.snapshot;
             this.update({
-              ...this.snapshot,
+              ...current,
               error:
                 error instanceof SubscriptionError
                   ? error.message
                   : ERRORS.status,
             });
+          }
           return this.snapshot;
         },
       )
@@ -194,10 +204,14 @@ export class ProviderSubscriptionController {
             if (this.recoveryAbort === abort) this.recoveryAbort = null;
           }
         }
+        const aborted = attempt.abort.signal.aborted;
         this.update({
           ...account,
           attemptId: attempt.id,
-          error: attempt.abort.signal.aborted
+          ...(!aborted && error instanceof SubscriptionError && error.reason
+            ? { errorReason: error.reason }
+            : {}),
+          error: aborted
             ? attempt.timedOut
               ? "Sign-in timed out. Try connecting again."
               : "Sign-in canceled."

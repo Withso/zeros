@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserSubscriptionProvider } from "@zeros/protocol/provider-auth";
 
-const fixture = vi.hoisted(() => ({ state: "expired", email: undefined as string | undefined, readError: null as Error | null }));
+const fixture = vi.hoisted(() => ({ state: "expired", email: undefined as string | undefined, readError: null as Error | null, error: undefined as string | undefined, errorReason: undefined as string | undefined }));
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(), useLayoutEffect: () => {} }));
 
 vi.mock("../../../platform/runtime", () => ({
@@ -15,6 +15,8 @@ vi.mock("../../../state/use-cached-read", () => ({
     data: {
       state: fixture.state,
       email: fixture.email,
+      error: fixture.error,
+      errorReason: fixture.errorReason,
       plan: "Pro",
       activeAccountId: "00000000-0000-4000-8000-000000000001",
       accounts: [
@@ -43,6 +45,8 @@ beforeEach(() => {
   fixture.state = "expired";
   fixture.email = undefined;
   fixture.readError = null;
+  fixture.error = undefined;
+  fixture.errorReason = undefined;
 });
 
 describe("saved account recovery controls", () => {
@@ -80,4 +84,17 @@ describe("saved account recovery controls", () => {
       expect(markup).toContain("Sign in required");
     },
   );
+  it("adds Claude's own reason under a failed sign-in", () => {
+    fixture.error = "The provider could not finish subscription sign-in. Try again or check your account access.";
+    fixture.errorReason = "This organization has turned off Claude Code sign-in.";
+    const markup = renderToStaticMarkup(React.createElement(SubscriptionConnectionPanel, { provider: "claude", surfaceActive: true }));
+    expect(markup).toContain("could not finish subscription sign-in");
+    expect(markup).toContain("<p>Claude said: This organization has turned off Claude Code sign-in.</p>");
+  });
+  it("shows no reason line when the provider gave none", () => {
+    fixture.error = "Sign-in canceled.";
+    const markup = renderToStaticMarkup(React.createElement(SubscriptionConnectionPanel, { provider: "claude", surfaceActive: true }));
+    expect(markup).toContain("Sign-in canceled.");
+    expect(markup).not.toContain("said:");
+  });
 });

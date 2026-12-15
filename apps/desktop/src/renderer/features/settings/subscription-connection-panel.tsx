@@ -220,11 +220,18 @@ export function SubscriptionConnectionPanel({
           </RadioGroup>
         )}
         {(error || status?.error || read.error) && (
-          <p className="text-fg2 text-xs" role="alert">
-            {error ??
-              status?.error ??
-              "Could not check the connection. Try refreshing."}
-          </p>
+          <div className="flex flex-col gap-1 text-fg2 text-xs" role="alert">
+            <p>
+              {error ??
+                status?.error ??
+                "Could not check the connection. Try refreshing."}
+            </p>
+            {!error && status?.error && status.errorReason && (
+              <p>
+                {name} said: {status.errorReason}
+              </p>
+            )}
+          </div>
         )}
         {!native && (
           <p className="text-fg2 text-xs">

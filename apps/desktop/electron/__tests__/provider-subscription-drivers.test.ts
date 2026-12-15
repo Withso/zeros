@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import {
+  claudeSignInFailure,
   createSubscriptionDriver,
   subscriptionEnvironment,
   subscriptionBrowserUrl,
@@ -348,6 +349,28 @@ describe("provider browser authorization boundary", () => {
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
+  it("keeps Claude's last short failure line, without links or tokens, when sign-in fails", async () => {
+    const login = processFixture();
+    const status = processFixture();
+    const spawn = vi.fn().mockReturnValueOnce(login.proc).mockReturnValueOnce(status.proc);
+    const driver = createSubscriptionDriver("claude", {
+      resolveRuntime: async () => ({ command: "/bundled/claude", cwd: "/owned/auth", env: {}, cleanup: async () => {} }),
+      spawn,
+      openBrowser: vi.fn().mockResolvedValue(undefined),
+    });
+    const run = driver.login({ signal: new AbortController().signal, onCodeRequired: vi.fn() });
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+    login.child.stdout.write("Opening https://claude.com/cai/oauth/authorize?state=sample\nPaste the code here if prompted > ");
+    login.child.stderr.write("OAuth error: Invalid code abcdefghijklmnopqrstuvwxyz0123456789 see https://code.claude.com/docs\n");
+    await vi.waitFor(() => expect(login.child.stderr.readableLength).toBe(0));
+    login.exit({ code: 1, signal: null });
+    const failure = await run.catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      message: "The sign-in code was wrong or had expired. Connect again and paste the newest code.",
+      reason: "OAuth error: Invalid code see",
+    });
+  });
+
   it("uses Codex account RPCs without creating a thread and correlates early completion", async () => {
     const server = processFixture();
     const methods: string[] = [];
@@ -430,5 +453,24 @@ describe("provider browser authorization boundary", () => {
         ?.params,
     ).toEqual({ type: "chatgpt", useHostedLoginSuccessPage: true });
     expect(server.proc.stop).toHaveBeenCalled();
+  });
+});
+
+describe("Claude sign-in failure reason", () => {
+  it.each([
+    ["Error: This organization has turned off Claude Code sign-in.\n", "This organization has turned off Claude Code sign-in.", undefined],
+    ["Login failed: no active subscription on this account\n", "Login failed: no active subscription on this account", "This account has no Claude plan. Use an API key instead."],
+    ["\u001b[31m✗ Authorization code expired\u001b[0m\n", "Authorization code expired", "The sign-in code was wrong or had expired. Connect again and paste the newest code."],
+    ["Opening browser\nPaste the code here if prompted > ", undefined, undefined],
+  ])("reads %j", (output, reason, advice) => {
+    expect(claudeSignInFailure(output)).toEqual(reason ? { reason, advice } : undefined);
+  });
+
+  it("never returns a token, a link or an over-long line", () => {
+    const failure = claudeSignInFailure(
+      `Error: token sk-ant-oat01-short rejected for ${"x".repeat(40)} at https://claude.com/x?code=secret ${"word ".repeat(60)}\n`,
+    );
+    expect(failure?.reason).not.toMatch(/sk-ant|xxxxxxxx|https?:|secret/);
+    expect(failure?.reason.length).toBeLessThanOrEqual(150);
   });
 });
