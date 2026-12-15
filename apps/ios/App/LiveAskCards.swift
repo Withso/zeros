@@ -274,12 +274,11 @@ struct ApprovalCard: View {
             .confirmationDialog(confirming?.name ?? "", isPresented: Binding(get: { confirming != nil },
                                                                               set: { if !$0 { confirming = nil } }),
                                 titleVisibility: .visible, presenting: confirming) { option in
+                // Only the provider's own name: the same kind means different things per provider (Codex's "Cancel"
+                // ends the turn, its "Approve for session" lasts the session), so the card adds no words of its own.
                 Button(option.name, role: option.kind == .rejectAlways ? .destructive : nil) {
                     answer(.approve(approval, optionId: option.id))
                 }
-            } message: { option in
-                Text(option.kind == .rejectAlways ? LocalizedStringKey("The agent won’t be allowed to do this from now on.")
-                                                  : LocalizedStringKey("The agent won’t ask again before doing this."))
             }
             AnswerStatus(state: state)
         }
