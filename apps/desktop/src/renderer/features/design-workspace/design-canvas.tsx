@@ -440,7 +440,7 @@ const DESIGN_HAND_KEEPS_CLICK = [
   "[data-design-canvas-tools-rail]",
   "[data-design-canvas-ask]",
   "[data-design-agent-activity]",
-  "[data-design-canvas-live-bar] button",
+  "[data-design-canvas-item-kind=\"live\"] button",
   "[role=\"menu\"]",
   "[role=\"dialog\"]",
 ].join(", ");

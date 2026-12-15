@@ -59,8 +59,8 @@ interface DesignCanvasLivePageProps {
   /** Resolves true once the frame exists. */
   onMakeFrame: (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => Promise<boolean>;
   askAgent: DesignLiveAskAgent;
-  /** Opens the address field for this page. */
-  onEditAddress: (item: DesignCanvasLiveItem) => void;
+  /** Opens the address field for this page; the same address reloads it. */
+  onEditAddress: (item: DesignCanvasLiveItem, reload: () => void) => void;
 }
 
 /** The address as the label shows it: host and path, no scheme or query. */
@@ -88,6 +88,10 @@ type LiveStatus = "running" | "down" | "waiting";
 
 /** Up to three compact controls and their gaps, plus a little air. */
 const LIVE_CHROME_WIDTH = 84;
+/** The dot and "Live", in screen pixels. */
+const LIVE_LABEL_MIN = 44;
+/** The picked bar's two buttons, in screen pixels. */
+const LIVE_PICKED_BAR_WIDTH = 190;
 
 /** A state's words inside the page box, at screen size like the canvas chrome. */
 function DesignLivePageState({ width, children, ...rest }: React.HTMLAttributes<HTMLDivElement> & { width: number }) {
@@ -106,9 +110,10 @@ function DesignLivePageState({ width, children, ...rest }: React.HTMLAttributes<
 
 /** "● Live host/path" above the page at screen size, like a frame's name.
  * It is the page's handle: a press here moves the item. */
-function DesignLivePageLabel({ item, status, reserve = 0 }: {
+function DesignLivePageLabel({ item, status, selected = false, reserve = 0 }: {
   item: DesignCanvasLiveItem;
   status: LiveStatus;
+  selected?: boolean;
   /** Screen pixels kept free at the right for the selected page's controls. */
   reserve?: number;
 }) {
@@ -116,9 +121,13 @@ function DesignLivePageLabel({ item, status, reserve = 0 }: {
     <div
       data-design-controls=""
       data-design-live-label=""
-      className="text-2xxs absolute bottom-full left-0 flex h-4 origin-bottom-left items-center gap-1.5 leading-4 font-medium whitespace-nowrap"
+      className={cn(
+        "text-2xxs absolute bottom-full left-0 flex h-4 origin-bottom-left items-center gap-1.5 overflow-hidden leading-4 font-medium whitespace-nowrap",
+        selected ? "text-[var(--design-selection-stroke)]" : "text-fg2",
+      )}
       style={{
-        maxWidth: `max(0px, calc(${item.width}px * var(--design-canvas-zoom) - ${reserve}px))`,
+        // "● Live" always stays: on a selected page it is the only handle.
+        maxWidth: `max(${LIVE_LABEL_MIN}px, calc(${item.width}px * var(--design-canvas-zoom) - ${reserve}px))`,
         transform: `translateY(${designCanvasScreenPixels(-4)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
       }}
     >
@@ -127,22 +136,26 @@ function DesignLivePageLabel({ item, status, reserve = 0 }: {
         aria-hidden="true"
         className={cn("size-1.5 shrink-0 rounded-full", status === "running" ? "bg-green-text" : status === "down" ? "bg-red-text" : "bg-fg3")}
       />
-      <span className="text-fg2 shrink-0">Live</span>
+      <span className="shrink-0">Live</span>
       <Tooltip label={item.url} side="top" align="start">
-        <span data-design-live-address="" className="text-fg3 min-w-0 truncate font-normal">{designLivePageAddress(item.url)}</span>
+        <span data-design-live-address="" className={cn("min-w-0 truncate font-normal", !selected && "text-fg3")}>{designLivePageAddress(item.url)}</span>
       </Tooltip>
     </div>
   );
 }
 
 /** Screen-size controls above the page's right edge, for a selected page. */
-function DesignLivePageChrome({ children }: { children: React.ReactNode }) {
+function DesignLivePageChrome({ width, children }: { width: number; children: React.ReactNode }) {
   return (
     <div
       data-design-controls=""
       data-design-live-chrome=""
-      className="absolute right-0 bottom-full flex origin-bottom-right items-center gap-0.5"
-      style={{ transform: `translateY(${designCanvasScreenPixels(-2)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})` }}
+      className="absolute bottom-full flex origin-bottom-left items-center gap-0.5"
+      style={{
+        // Right-aligned over the page, but never over "● Live".
+        left: `max(calc(${LIVE_LABEL_MIN}px * var(--design-canvas-inverse-zoom)), calc(${width}px - ${LIVE_CHROME_WIDTH - 4}px * var(--design-canvas-inverse-zoom)))`,
+        transform: `translateY(${designCanvasScreenPixels(-2)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
+      }}
       onPointerDown={(event) => event.stopPropagation()}
     >
       {children}
@@ -187,7 +200,7 @@ export const DesignCanvasLivePage = React.memo(function DesignCanvasLivePage(pro
   if (loaded && !appOrigin) return <DesignCanvasLivePageLoaded {...props} />;
   return (
     <>
-      <DesignLivePageLabel item={item} status={appOrigin ? "down" : "waiting"} />
+      <DesignLivePageLabel item={item} status={appOrigin ? "down" : "waiting"} selected={props.selected} />
       <div data-design-live-body="" className="zd-canvas-live-body">
         <DesignLivePageState width={item.width}>
           {appOrigin ? (
@@ -235,6 +248,7 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
     if (picking && (!selected || !active)) setDesignMode(false);
   }, [active, picking, selected, setDesignMode]);
   const problem = designLivePageProblem(webview.state.loadFailure);
+  const retrying = webview.state.loadFailure?.retrying === true;
 
   const picked = webview.selectedElements.at(-1) ?? null;
   const makeFrame = useCallback(async () => {
@@ -269,7 +283,7 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
   }, [item, making, onMakeFrame, picked, setDesignMode, webview]);
   const ask = () => {
     if (!picked || askAgent.disabledReason) return;
-    if (askAgent.ask([picked], webview.state.currentUrl || item.url)) webview.clearSelectedElements();
+    if (askAgent.ask(webview.selectedElements, webview.state.currentUrl || item.url)) webview.clearSelectedElements();
   };
   const makeDisabled = !active || !editable || making || webview.forkPending;
   // The bar sits under the pick, inside the page and at screen size.
@@ -278,9 +292,9 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
 
   return (
     <>
-      <DesignLivePageLabel item={item} status={problem ? "down" : "running"} reserve={selected ? LIVE_CHROME_WIDTH : 0} />
+      <DesignLivePageLabel item={item} status={problem ? "down" : "running"} selected={selected} reserve={selected ? LIVE_CHROME_WIDTH : 0} />
       {selected ? (
-        <DesignLivePageChrome>
+        <DesignLivePageChrome width={item.width}>
           <Tooltip label={picking ? "Stop picking" : "Pick a part"} side="top">
             <IconButton
               label="Pick a part"
@@ -327,7 +341,8 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
           style={{ pointerEvents: selected && active && !problem ? "auto" : "none" }}
           sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-modals"
           allow="clipboard-write"
-          {...(active ? {} : { inert: "" })}
+          // Under a problem the browser's own error page stays out of reach.
+          {...(active && !problem ? {} : { inert: "" })}
         />
         {problem ? (
           <DesignLivePageState width={item.width} data-design-live-problem="" role="status" className="bg-bg2">
@@ -335,11 +350,11 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
             <p className="text-fg1 m-0 text-xs font-medium">{problem.title}</p>
             <p className="text-fg3 m-0 text-xs">{problem.detail}</p>
             <span className="mt-1 flex flex-wrap items-center justify-center gap-1" onPointerDown={(event) => event.stopPropagation()}>
-              <Button size="compact" variant="secondary" disabled={!active} onClick={webview.reload}>
-                <RotateCw />
-                Try again
+              <Button size="compact" variant="secondary" disabled={!active || retrying} onClick={webview.reload}>
+                <RotateCw className={cn(retrying && "animate-spin motion-reduce:animate-none")} />
+                {retrying ? "Trying again" : "Try again"}
               </Button>
-              <Button size="compact" variant="ghost" disabled={!active || !editable} onClick={() => onEditAddress(item)}>
+              <Button size="compact" variant="ghost" disabled={!active || !editable} onClick={() => onEditAddress(item, webview.reload)}>
                 Edit address
               </Button>
             </span>
@@ -352,7 +367,8 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
           data-design-live-picked=""
           className="bg-bg2 border-border1 absolute flex origin-top-left items-center gap-0.5 rounded-md border p-0.5 shadow-[var(--shadow-dropdown)]"
           style={{
-            left: pickedBarLeft,
+            // Under the pick, kept inside the page's right edge.
+            left: `max(0px, min(${pickedBarLeft}px, calc(${item.width}px - ${LIVE_PICKED_BAR_WIDTH}px * var(--design-canvas-inverse-zoom))))`,
             top: pickedBarTop,
             transform: `translateY(${designCanvasScreenPixels(4)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
           }}

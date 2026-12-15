@@ -2088,7 +2088,7 @@
   position: absolute;
   inset: 0;
   overflow: hidden;
-  border: 1px solid var(--border2);
+  border: calc(1px * var(--design-canvas-inverse-zoom)) solid var(--border2);
   background: var(--bg2);
 }
 /* The shared field primitives, reduced to the item's own text; the item

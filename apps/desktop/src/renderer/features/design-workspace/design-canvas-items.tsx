@@ -159,7 +159,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
     const [editing, setEditing] = useState<Editing | null>(null);
     const [picking, setPicking] = useState<{ x: number; y: number } | null>(null);
     // A new live page's point, or an existing page whose address changes.
-    const [addressing, setAddressing] = useState<{ x: number; y: number; item?: DesignCanvasLiveItem } | null>(null);
+    const [addressing, setAddressing] = useState<{ x: number; y: number; item?: DesignCanvasLiveItem; reload?: () => void } | null>(null);
     // A released gesture shows its geometry until the engine confirms it.
     const [pending, setPending] = useState<{ id: string; geometry: Geometry } | null>(null);
     const owner = `${workspaceId}\0${pageId}`;
@@ -280,7 +280,12 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
       const writeOwner = ownerRef.current;
       if (at.item) {
         const current = propsRef.current.items.find((candidate) => candidate.id === at.item?.id);
-        if (!current || current.kind !== "live" || current.url === url) return;
+        if (!current || current.kind !== "live" || !propsRef.current.editable) return;
+        // The same address again asks the page to load once more.
+        if (current.url === url) {
+          at.reload?.();
+          return;
+        }
         // A new address loads at once: the person typed it here.
         markDesignLivePageLoaded(propsRef.current.workspaceId, current.id, url);
         // The old page's title would name the wrong page.
@@ -298,10 +303,15 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
         .catch(() => {});
     }, [addressing, write]);
     const cancelAddress = useCallback(() => { setAddressing(null); propsRef.current.focusCanvas(); }, []);
-    const editAddress = useCallback((item: DesignCanvasLiveItem) => {
+    const editAddress = useCallback((item: DesignCanvasLiveItem, reload: () => void) => {
       if (!propsRef.current.editable) return;
-      setAddressing({ x: item.x, y: item.y, item });
+      setAddressing({ x: item.x, y: item.y, item, reload });
     }, []);
+    // The page being readdressed went away, or the canvas stopped taking writes.
+    const readdressedId = addressing?.item?.id;
+    useEffect(() => {
+      if (readdressedId && (!editable || !items.some((item) => item.id === readdressedId))) setAddressing(null);
+    }, [editable, items, readdressedId]);
     const makeFrame = useCallback(
       async (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => (await propsRef.current.onMakeFrame?.(item, capture)) ?? false,
       [],
@@ -330,6 +340,8 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
         if (propsRef.current.panGesture?.()) return;
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return;
+        // A live page's own buttons keep Enter and Delete.
+        if (target?.closest("[data-design-canvas-item] button")) return;
         const viewport = propsRef.current.world.current?.closest("[data-design-canvas-viewport]");
         if (!viewport?.contains(document.activeElement)) return;
         const item = propsRef.current.items.find((candidate) => candidate.id === selectedId);
@@ -503,7 +515,7 @@ const DesignCanvasItemView = React.memo(function DesignCanvasItemView({
   active: boolean;
   onMakeFrame: (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => Promise<boolean>;
   liveAskAgent: DesignLiveAskAgent;
-  onEditAddress: (item: DesignCanvasLiveItem) => void;
+  onEditAddress: (item: DesignCanvasLiveItem, reload: () => void) => void;
 }) {
   const bounds = designCanvasItemBounds(item);
   const shown = geometry ?? bounds;
