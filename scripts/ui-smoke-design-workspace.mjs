@@ -571,7 +571,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
 
   // One click closes the whole workspace, and the control is only inert once
   // nothing anywhere is open.
-  const collapseAllLayers = layersPanel.getByRole("button", {
+  // S4: Collapse all sits at the end of the Layers tab row.
+  const collapseAllLayers = page.locator("[data-design-layers-actions]").getByRole("button", {
     name: "Collapse all layers",
   });
   check(

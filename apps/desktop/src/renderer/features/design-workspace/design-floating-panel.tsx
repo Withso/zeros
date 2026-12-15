@@ -26,7 +26,7 @@ import {
 /** The Layers tab lives in the inspector's tab strip, its panel here. */
 export function designLayersTabIds(workspaceId: string | null | undefined) {
   const base = workspaceId ? `design-panel-${workspaceId}` : "design-panel";
-  return { tab: `${base}-layers-tab`, panel: `${base}-layers` };
+  return { tab: `${base}-layers-tab`, panel: `${base}-layers`, actions: `${base}-layers-actions` };
 }
 
 interface DesignFloatingPanelProps {

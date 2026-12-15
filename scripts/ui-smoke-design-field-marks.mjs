@@ -138,7 +138,10 @@ export async function runDesignFieldMarksSmoke({ page, check }) {
   await layer("home-hidden").hover();
   await page.getByRole("button", { name: /^Hide /, exact: false }).and(layer("home-hidden").locator("..").getByRole("button", { name: /^Hide / })).click();
   await expect.poll(() => computed("home-hidden", "display")).toBe("none");
+  // The selection header shows under Design, not above the Layers tree (S4).
+  await showPropertiesTab(page);
   await expect(header.locator('[data-design-hidden="self"]')).toHaveText("Hidden");
+  await openLayersDrawer(page);
   await layer("home-veiled").click();
   await layer("home-veiled").locator("[data-layer-disclosure]").click();
   await editLayer(page, layer("home-veiled-label"));

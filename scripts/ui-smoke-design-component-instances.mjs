@@ -523,8 +523,8 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
     /Chat composer\/[^·]+·\s*\S/.test(partHeader) && layerNameShown && (await page.locator("[data-design-component-of]").count()) === 1 &&
       (await page.locator("[data-design-select-instance]").count()) === 0 &&
       (await header.locator("[data-design-edit-main]").count()) === 1 &&
-      // Besides Edit main, only the frame's findings, when it has any.
-      (await header.getByRole("button").count()) === 1 + (await header.locator("[data-design-frame-lint]").count()), partHeader);
+      // Edit main only: findings sit in their own row, and a part offers no Create component.
+      (await header.getByRole("button").count()) === 1, partHeader);
   await expect(section).toHaveAttribute("data-design-component-options", "instance");
   check("a part shows only the controls bound to it, and no Style, CSS or Size",
     (await tabNames()) === "Controls,Layers" && (await inspectorPanel.locator("[data-design-size-section], [data-design-style-panel]").count()) === 0 &&

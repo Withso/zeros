@@ -28,7 +28,7 @@ const markup = (element: ReturnType<typeof createElement>) => {
   return html;
 };
 
-describe("a frame's findings in the panel header", () => {
+describe("a frame's findings under the panel header", () => {
   it("shows nothing on a frame without findings", () => {
     expect(markup(createElement(DesignFrameLintBadge, { title: "Home", violations: [], onSelectLayer: () => {} }))).toBe("");
   });
@@ -40,7 +40,8 @@ describe("a frame's findings in the panel header", () => {
     expect(warnings).toContain("data-design-frame-lint=\"\"");
     expect(warnings).toContain("data-severity=\"warning\"");
     expect(warnings).toContain("aria-label=\"2 warnings to review in Home\"");
-    expect(warnings).toContain(">2</span>");
+    // One quiet row: the count in words, not a chip number.
+    expect(warnings).toContain(">2 warnings to review</span>");
     const mixed = markup(createElement(DesignFrameLintBadge, {
       title: "Home", violations: [at("no-script", 1, { severity: "error" }), at("contrast", 2)], onSelectLayer: () => {},
     }));

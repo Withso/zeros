@@ -113,7 +113,7 @@ import {
 } from "./design-token-picker";
 import { DesignFieldOverlays, readDesignCardField } from "./design-style-card";
 import { designInputResetsOnAltBackspace, useDesignFieldOverlays, type DesignFieldOverlaysApi } from "./design-field-overlays";
-import { designComputedValueBrief, designControlBoundValueBrief, designForcedValueBrief } from "./design-agent-brief";
+import { designComputedValueBrief, designControlBoundValueBrief, designCreateComponentBrief, designForcedValueBrief } from "./design-agent-brief";
 import { DesignStyledByLine } from "./design-styled-by";
 import { DesignHeldStateNote, DesignStateVariantNote, useDesignHeldReadOnly } from "./design-state-picker";
 import { designDeclaredVariants, showDesignComponentVariant, useDesignComponentVariantStore, useDesignShownComponentState } from "./state/design-component-variants";
@@ -264,7 +264,7 @@ import {
 } from "./design-workspace-overlays";
 import { type DesignInspectorProps } from "./design-workspace-types";
 import { loadDesignComponentOptions } from "./design-component-options-loader";
-import { PanelHeader } from "@/renderer/shared/ui/primitives/panel-header";
+import { PanelHeader, PanelHeaderActions } from "@/renderer/shared/ui/primitives/panel-header";
 import { designLayersTabIds } from "./design-floating-panel";
 
 
@@ -3781,6 +3781,17 @@ export const DesignInspector = React.memo(function DesignInspector({
   const playing = playback?.playing ?? null;
   const playableFrame = playback && !playing && frame && frameSelected && !selectedNodeId &&
     styleNodeIds.length <= 1 && frame.kind !== "text" ? frame : null;
+  // S4: the header offers Create component for a frame or a layer that is not
+  // a component yet. Zeros cannot make one itself, so it asks the agent.
+  const componentCandidate = onAskAgent && workspaceId && frame && !playing && (frameSelected || selectedNodeId) &&
+    styleNodeIds.length <= 1 && !componentHeader && optionsTarget?.kind !== "main" && !missingComponent && !frame.component
+    ? {
+        directory: designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directory ?? "",
+        file: frame.file,
+        title: frame.title,
+        ...(selectedNodeId && !frameSelected ? { layer: { id: selectedNodeId, name: selectionTitle ?? selectionName } } : {}),
+      }
+    : null;
   const playbackButton = (file: string, label: string, stop: boolean) => (
     <Tooltip label={stop ? "Stop playback" : "Play frame"} shortcut={stop ? "Esc" : undefined}>
       <IconButton
@@ -3871,17 +3882,6 @@ export const DesignInspector = React.memo(function DesignInspector({
               </span>
             )
           )}
-          {frame && workspaceId && folder ? (
-            <DesignFrameLintBadge
-              title={frame.title}
-              violations={frameFindings}
-              onSelectLayer={(nodeId) => {
-                void selectDesignNode({ workspaceId, folder, frame, nodeId, owner: captureDesignPageOwner(workspaceId) }).catch((selectionError) => {
-                  toast.error("Couldn't select that design layer", { description: errorMessage(selectionError) });
-                });
-              }}
-            />
-          ) : null}
           {componentHeader ? (
             <Button type="button" variant="ghost" size="compact" data-design-edit-main="" disabled={!componentHeader.component.frame && !active} onClick={editMain}>
               {componentHeader.component.frame ? "Edit main" : "Move main to canvas"}
@@ -3907,8 +3907,33 @@ export const DesignInspector = React.memo(function DesignInspector({
             <span data-design-hidden="ancestor" className="text-fg3 shrink-0 text-3xxs leading-4">In a hidden layer</span>
           ) : null}
           {playableFrame ? playbackButton(playableFrame.file, `Play ${playableFrame.title}`, false) : null}
+          {componentCandidate ? (
+            <Tooltip label="Create component">
+              <IconButton
+                size="compact"
+                data-design-create-component=""
+                label={`Create component from ${componentCandidate.layer?.name ?? componentCandidate.title}`}
+                disabled={!active}
+                onClick={() => onAskAgent?.(designCreateComponentBrief(componentCandidate))}
+              >
+                <ComponentGlyph />
+              </IconButton>
+            </Tooltip>
+          ) : null}
         </>}
       </div>
+      {/* The frame's findings: one quiet row, not a chip beside the name. */}
+      {!playing && frame && workspaceId && folder ? (
+        <DesignFrameLintBadge
+          title={frame.title}
+          violations={frameFindings}
+          onSelectLayer={(nodeId) => {
+            void selectDesignNode({ workspaceId, folder, frame, nodeId, owner: captureDesignPageOwner(workspaceId) }).catch((selectionError) => {
+              toast.error("Couldn't select that design layer", { description: errorMessage(selectionError) });
+            });
+          }}
+        />
+      ) : null}
       {missingComponent ? (
         <MessageRow
           tone="error"
@@ -4132,6 +4157,9 @@ export const DesignInspector = React.memo(function DesignInspector({
         }}
         className="flex min-h-0 flex-1 flex-col"
       >
+        {/* S4: the selection's header first, then the tabs. Under Layers the
+            tree starts right under the tabs, with no header above them. */}
+        {layersShown ? null : inspectorSelectionHeader}
         {/* With Layers offered the strip always shows: it is the way back to
             Layers for a selection with no tabs of its own. */}
         {onLayersShownChange || inspectorTabs.length > 1 ? (
@@ -4142,14 +4170,22 @@ export const DesignInspector = React.memo(function DesignInspector({
               {onLayersShownChange ? (
                 <TabsTrigger value="layers" id={layersTabIds.tab} aria-controls={layersTabIds.panel}>Layers</TabsTrigger>
               ) : null}
-              {inspectorTabs.includes("css") ? (
-                <TabsTrigger value="css" disabled={!styleContext && !cssActive}>Code</TabsTrigger>
+              {inspectorTabs.includes("css") ? !styleContext && !cssActive ? (
+                // A disabled tab says why; the span takes the hover the
+                // disabled button does not.
+                <Tooltip label="No CSS to show for this selection">
+                  <span data-design-code-tab-reason="" className="inline-flex">
+                    <TabsTrigger value="css" disabled className="disabled:pointer-events-none">Code</TabsTrigger>
+                  </span>
+                </Tooltip>
+              ) : (
+                <TabsTrigger value="css">Code</TabsTrigger>
               ) : null}
             </TabsList>
+            {/* Layers puts Collapse all and its selection count here (S4). */}
+            {layersShown ? <PanelHeaderActions id={layersTabIds.actions} data-design-layers-actions="" /> : null}
           </PanelHeader>
         ) : null}
-        {/* The selection, or the page picker, stays named above Layers too. */}
-        {inspectorSelectionHeader}
         {/* A shown state changes what Options and Style both display. */}
         {shownState && frame && workspaceId && !layersShown ? (
           <DesignStateVariantNote state={shownState} onBack={() => showDesignComponentVariant(workspaceId, frame.file, null)} />
