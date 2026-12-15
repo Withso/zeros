@@ -2,6 +2,8 @@ export interface LiveTextAttachmentInput {
   sourceKey: string;
   name: string;
   text: string;
+  /** Shown on the pill instead of the file name. */
+  label?: string;
   managedHandoff?: boolean;
 }
 

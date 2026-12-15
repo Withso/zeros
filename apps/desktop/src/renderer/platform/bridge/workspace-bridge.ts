@@ -2171,14 +2171,14 @@ export async function bridgeWorkspaceArchive(
 export async function bridgeWorkspaceContinueOnNewBranch(
   bridge: RuntimeClient,
   args: { workspaceId: string; baseBranch?: string; mergedSha?: string },
-): Promise<{ branch: string; conflicts?: string[] }> {
+): Promise<{ branch: string; conflicts?: string[]; startCommit?: string }> {
   // Allow the bounded remote fetch to settle; legacy engines omit the carried-edit conflicts.
   return (await workspaceOp(
     bridge,
     "workspace.continueOnNewBranch",
     { ...args },
     60_000,
-  )) as { branch: string; conflicts?: string[] };
+  )) as { branch: string; conflicts?: string[]; startCommit?: string };
 }
 
 export async function bridgeWorkspaceRestore(

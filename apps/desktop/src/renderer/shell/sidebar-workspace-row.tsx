@@ -109,6 +109,8 @@ import { ActivityScope } from "../shared/ui/loading/activity-scope";
 import { workspaceLabel, workspaceTabDescription } from "./workspace-tabs";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Popover, PopoverAnchor, PopoverContent } from "../shared/ui/primitives/popover";
+import { canContinueOnNewBranch } from "./pr/continue-on-new-branch";
+import { useContinueOnNewBranch } from "./pr/continue-on-new-branch-dialog";
 import { SidebarWorkspaceHoverCard } from "./sidebar-workspace-hover-card";
 import { useSidebarWorkspacePreview } from "./use-sidebar-workspace-preview";
 import { pullRequestTarget } from "../state/workspace-repositories";
@@ -314,6 +316,8 @@ export function SidebarWorkspaceRow({
   // A stopping or stopped machine runs nothing: the row follows the lifecycle, not a chat still saying working
   // (a silent-worker stop). A wake this Mac started, or a send it still holds, is work starting.
   const working = activity !== null && (!cloudAsleep || cloudSending);
+  const continueOnNewBranch = useContinueOnNewBranch(workspace);
+  const canContinue = !workspace.archivedAt && project?.isGitRepository !== false && canContinueOnNewBranch(workspace);
   const awaitingKind = useAnyChatAwaitingKind(activityChatIds) ?? (liveTurn === "waiting" ? "input" : null);
   const islandKind = usePrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const runActionRunning = useAnyRunActionRunning(workspace.path);
@@ -570,6 +574,9 @@ export function SidebarWorkspaceRow({
         onRestart={archiving ? undefined : restartCloud?.onRestart}
         restartDisabledReason={restartCloud?.disabledReason}
         onStop={archiving ? undefined : stopCloud}
+        onContinue={canContinue ? continueOnNewBranch.request : undefined}
+        // A stopped cloud machine runs no Git until it is opened.
+        continueDisabled={working || modeSwitching || cloudAsleep}
         openInTab={{
           label: shellTabForFolder(workspace.path) ? "Go to tab" : "Open in new tab",
           onSelect: () => openWorkspaceInNewShellTab(workspace.path),
@@ -577,6 +584,7 @@ export function SidebarWorkspaceRow({
       >
         <PopoverAnchor asChild>{row}</PopoverAnchor>
       </WorkspaceContextMenu>
+      {continueOnNewBranch.dialog}
       {preview.open && (
         <PopoverContent
           ref={preview.contentRef}
