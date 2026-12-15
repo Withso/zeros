@@ -25,6 +25,8 @@ import { useRecoveringRead } from "../../state/use-recovering-read";
 import { BaseList, ReadState, SourceIcon, UseDefaultBranch } from "./create-from-source";
 import { rememberCreateSourceTab, rememberedCreateSourceTab } from "./create-source-tab";
 import { searchBranches, searchPullRequests, type DispatcherBase } from "./dispatcher-source";
+import { CreateTargetPicker } from "./create-target-picker";
+import { isCloudV2BaseBranch } from "../../platform/cloud-v2";
 
 export function computerSourceReadKey(
   owner: string,
@@ -360,5 +362,28 @@ export function CloudComputerSourcePicker({
         </Tabs>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** Create's "Merge into" for a cloud repository: its GitHub branches. With no
+ * choice a fresh branch targets the branch it starts from; a continued branch
+ * targets GitHub's default, a pull request its base. */
+export function CloudCreateTarget({ readKey, defaultBranch, source, value, onChange, active, disabled }: {
+  readKey: string | null;
+  defaultBranch: string | null;
+  source: DispatcherBase | null;
+  value: string | null;
+  onChange(branch: string | null): void;
+  active: boolean;
+  disabled: boolean;
+}) {
+  const branches = useRecoveringRead(computerBranchesCache, readKey, readComputerBranches, { enabled: active, maxAgeMs: GITHUB_READ_MAX_AGE_MS });
+  const rows = branches.data ?? EMPTY_BRANCHES;
+  const fallback = source?.targetBranch
+    ?? (source ? rows.find(row => row.isDefault)?.name ?? defaultBranch : defaultBranch);
+  return (
+    <CreateTargetPicker branches={rows.map(row => row.name).filter(isCloudV2BaseBranch)} fallback={fallback} value={value} onChange={onChange}
+      loading={branches.loading} active={active} disabled={disabled || !readKey}
+      onIntent={() => { if (active && !disabled && readKey) warmComputerSources(readKey); }} />
   );
 }

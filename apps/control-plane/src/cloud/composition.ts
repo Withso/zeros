@@ -310,7 +310,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const projectRoutes = repositoryLevels && projects ? {
     levels: repositoryLevels,
     projects,
-    warm: (organizationId: string, userId: string, targets: readonly CloudSourceTarget[]) => github.source.targets(organizationId, userId, targets, true),
+    // The same named check a project create runs, so Create can show which repository is out of reach.
+    warm: (organizationId: string, userId: string, targets: readonly CloudSourceTarget[]) =>
+      github.source.targets(organizationId, userId, targets, true, { nameDenied: true, parallel: true }),
     resolveMemberRepository,
     visibleInstallation: async (organizationId: string, userId: string, installationId: number) => {
       const http = (await memberGithub(organizationId, userId)).api.http;

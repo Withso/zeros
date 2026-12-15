@@ -228,6 +228,42 @@ describe("continuing a selected branch or pull request", () => {
     expect(await git(["rev-parse", "refs/heads/topic/pr"], origin)).toBe(mine);
   });
 
+  it("continues a branch into Create's chosen target instead of the default", async () => {
+    await git(["push", "-q", "origin", "main:refs/heads/release"]);
+    await git(["fetch", "-q", "origin"]);
+    const created = await createWorkspace({
+      repoRoot, baseBranch: "refs/remotes/origin/topic/pr", continueSource: true, targetBranch: "release",
+    });
+    const workspace = getWorkspace(created.workspaceId);
+    expect(workspace).toMatchObject({ baseBranch: "release", prNumber: null });
+    expect(await git(["rev-parse", "HEAD"], created.path)).toBe(await git(["rev-parse", "topic/pr"]));
+    expect(await status(created.workspaceId)).toMatchObject({ pushBranch: "topic/pr" });
+    // Picking the target itself as the source starts a plain branch from it.
+    const plain = await createWorkspace({
+      repoRoot, baseBranch: "refs/remotes/origin/release", continueSource: true, targetBranch: "release",
+    });
+    const fresh = getWorkspace(plain.workspaceId);
+    expect(fresh.baseBranch).toBe("release");
+    expect(await git(["config", "--get-regexp", "^branch\\..*\\.zerospushbranch$"]).catch(() => "")).not.toContain(fresh.branch);
+  });
+
+  it("targets Create's chosen branch for a continued pull request", async () => {
+    await git(["push", "-q", "origin", "main:refs/heads/release"]);
+    const headSha = await git(["rev-parse", "topic/pr"]);
+    const created = await createWorkspace({
+      repoRoot, baseBranch: "refs/pull/58/head", continueSource: true, targetBranch: "release",
+      basePullRequest: { number: 58, remote: "origin", headSha, targetBranch: "main", headBranch: "topic/pr" },
+    });
+    expect(getWorkspace(created.workspaceId)).toMatchObject({ baseBranch: "release", prNumber: 58 });
+  });
+
+  it("refuses an unsafe target branch", async () => {
+    await git(["fetch", "-q", "origin"]);
+    await expect(createWorkspace({
+      repoRoot, baseBranch: "refs/remotes/origin/topic/pr", continueSource: true, targetBranch: "--upload-pack=x",
+    })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  });
+
   it.each(["refs/remotes/origin/main", "refs/heads/main"])(
     "starts a plain branch from the default %s",
     async (baseBranch) => {

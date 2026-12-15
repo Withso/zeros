@@ -161,7 +161,8 @@ export class CloudV2SourceAuthority {
       this.observeRepository(organizationId, userId, repository, ids?.[index], continuation, deadline, before, renew, minimumRemainingMs, requireFresh)
         .catch(error => {
           if (nameDenied && error instanceof HttpError && [403, 404].includes(error.status))
-            throw new HttpError(error.status, error.code, `You can't read ${repository} on GitHub, so this workspace can't be created. Ask for access or remove it from the project.`);
+            throw new HttpError(error.status, error.code, `You can't read ${repository} on GitHub, so this workspace can't be created. Ask for access or remove it from the project.`,
+              { repository });
           throw error;
         })));
     else for (const [index, repository] of sources.data.entries()) observations.push(await this.observeRepository(organizationId, userId, repository, ids?.[index], continuation, deadline, before, renew, minimumRemainingMs,requireFresh));

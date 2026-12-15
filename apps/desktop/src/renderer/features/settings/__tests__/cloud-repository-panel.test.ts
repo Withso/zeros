@@ -47,6 +47,8 @@ describe("Cloud Computer repository settings", () => {
     expect(text(html)).toMatch(/Git Actions Environment/);
     expect(text(html)).not.toMatch(/Files|Paths/);
     expect(html).toContain('placeholder="Branch or tag (default: main)"');
+    // The build branch is where new workspaces start: one field for that choice.
+    expect(text(html)).toContain("Start from New workspaces start from this branch. Changes apply after the next build.");
   });
 
   it("keeps the setup command and workspace script on Environment", () => {

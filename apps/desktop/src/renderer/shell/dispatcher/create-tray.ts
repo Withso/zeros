@@ -1,4 +1,5 @@
 import { cloudComputerV2BuildRequired, cloudComputerV2CheckFailed } from "../../features/settings/cloud-computer-v2-create-gate";
+import { isNoRepositoryAccessReason } from "./cloud-project-access";
 
 export const ADD_CLOUD_REPOSITORY_REASON = "Add a repository to your Cloud Computer.";
 export const READY_COPY_BUILDING = "This project is still being built. New workspaces take a little longer until it is ready.";
@@ -51,5 +52,7 @@ export function createTrayState(input: {
     return { message: input.reason, action: "manage-repositories" };
   if (input.reason === SIGN_IN_FOR_CLOUD)
     return { message: input.reason, action: "sign-in" };
+  if (isNoRepositoryAccessReason(input.reason))
+    return { message: input.reason, action: "github-settings" };
   return { message: input.reason, action: null };
 }

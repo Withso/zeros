@@ -227,7 +227,7 @@ function RepositorySheet({ project, entry, userKey, busy, active, onClose, onSav
         {entry && (
           <>
             <SettingsGroup title="Branch" description="New workspaces start from this branch unless you pick another on Create.">
-              <SettingsRow label="Default branch">
+              <SettingsRow label="Start from">
                 <RepositoryBranchSelect userKey={userKey} repositoryId={entry.repositoryId} repository={entry.repository} value={entry.defaultBranch}
                   disabled={busy} active={active} onChange={branch => void onSave({ defaultBranch: branch })} />
               </SettingsRow>
