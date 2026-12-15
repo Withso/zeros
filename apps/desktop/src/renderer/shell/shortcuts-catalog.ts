@@ -472,6 +472,48 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keys: ["⌘S"],
         keywords: ["write", "editor", "source"],
       },
+      {
+        id: "git-show-uncommitted",
+        label: "Show uncommitted changes",
+        keys: ["⇧⌘C"],
+        keywords: ["git", "changes", "diff", "working tree"],
+      },
+      {
+        id: "git-create-pr",
+        label: "Create pull request",
+        keys: ["⇧⌘P"],
+        keywords: ["git", "pr", "open"],
+      },
+      {
+        id: "git-commit-and-push",
+        label: "Commit and push",
+        keys: ["⇧⌘K"],
+        keywords: ["git", "commit", "push", "publish"],
+      },
+      {
+        id: "git-pull",
+        label: "Pull",
+        keys: ["⌥⌘L"],
+        keywords: ["git", "fetch", "update", "latest"],
+      },
+      {
+        id: "git-merge",
+        label: "Merge pull request",
+        keys: ["⇧⌘M"],
+        keywords: ["git", "pr", "land"],
+      },
+      {
+        id: "git-fix-checks",
+        label: "Fix failing checks",
+        keys: ["⇧⌘X"],
+        keywords: ["git", "ci", "failing", "errors", "tests"],
+      },
+      {
+        id: "git-open-on-github",
+        label: "Open on GitHub",
+        keys: ["⇧⌘G"],
+        keywords: ["git", "pr", "repository", "browser"],
+      },
     ],
   },
 ];

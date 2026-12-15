@@ -1,4 +1,6 @@
 import { ChangesScopeMenu } from "./changes-scope-menu";
+import { setChangesScope } from "./changes-filter-store";
+import { useGitShortcutRequests, type SurfaceGitShortcut } from "../../pr/git-shortcuts";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { RequestReviewButton } from "../../pr/use-request-review";
 import { scopeIdentity } from "./changes-scope";
@@ -106,6 +108,8 @@ interface TabBodyProps {
   scope?: string;
 }
 
+const SHOW_UNCOMMITTED_SHORTCUT: readonly SurfaceGitShortcut[] = ["show-uncommitted"];
+
 // Memoised like FilesTab: the workbench body switch re-renders on unrelated store
 // changes; context hooks below still see live updates.
 export const ChangesWorkbenchSurface = React.memo(
@@ -126,6 +130,11 @@ export const ChangesWorkbenchSurface = React.memo(
     // Publish instead of a raw git error.
     const trunkRoot = isLocalMain ? workspace?.repoRoot || null : null;
     const { nonGit, checked } = useTrunkGitState(trunkRoot, gitRefresh, active);
+
+    // ⇧⌘C lands on the Uncommitted view.
+    useGitShortcutRequests(SHOW_UNCOMMITTED_SHORTCUT, active && !!changesTarget, () => {
+      if (changesTarget) setChangesScope(changesTarget, { kind: "uncommitted" });
+    });
 
     // Writes that bypass the engine bridge (discard, git init) nudge the exact
     // cwd's refresh consumers — including this tab's own gitRefresh key.

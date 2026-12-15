@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import { toast } from "../../shared/ui/primitives/elements";
+import { GIT_SHORTCUTS, useGitShortcutRequests, type SurfaceGitShortcut } from "./git-shortcuts";
 import {
   ghPrCreate,
   ghRepoAccess,
@@ -108,7 +109,11 @@ interface CreatePrButtonProps {
   size?: "default" | "compact";
   /** A retained Summary must close its portalled menu when hidden. */
   active?: boolean;
+  /** This button runs ⇧⌘P, once its enabled state is known. */
+  takesShortcut?: boolean;
 }
+
+const CREATE_PR_SHORTCUT: readonly SurfaceGitShortcut[] = ["create-pr"];
 
 export function CreatePrButton(props: CreatePrButtonProps) {
   const { remoteUrl } = useRepositoryRemote(props.workspace.repoRoot, props.originUrl, props.active);
@@ -125,6 +130,7 @@ function GithubCreatePrButton({
   appearance = "secondary",
   size = "default",
   active = true,
+  takesShortcut = false,
 }: CreatePrButtonProps) {
   const sendToChat = useSendToActiveChat(workspace.path, chatId);
   const claimed = useWorkspaceGitActionClaim(workspace.id);
@@ -484,6 +490,22 @@ function GithubCreatePrButton({
     originUrl, workspace.id, workspace.repoRoot,
     workspace.baseBranch, workspace.branch, showBlockToast,
   ]);
+
+  // ⇧⌘P runs the main segment: the same agent brief and the same gates.
+  useGitShortcutRequests(CREATE_PR_SHORTCUT, takesShortcut && active, () => {
+    const reason = claimed
+      ? "Another Git action is running."
+      : agentWorking
+        ? AGENT_WORKING_REASON
+        : disabled
+          ? (disabledReason ?? null)
+          : null;
+    if (claimed || agentWorking || disabled) {
+      toast.error(`${GIT_SHORTCUTS["create-pr"].label} isn't available`, reason ? { description: reason } : undefined);
+      return;
+    }
+    void askAgentToCreate(false);
+  });
 
   return (
     <div className={classes.shell}>

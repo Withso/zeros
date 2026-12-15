@@ -108,6 +108,9 @@ import {
   claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim,
   type WorkspaceGitActionClaim,
 } from "./workspace-git-action-claims";
+import { GIT_SHORTCUTS, useGitShortcutRequests, type SurfaceGitShortcut } from "./git-shortcuts";
+
+const ISLAND_SHORTCUTS: readonly SurfaceGitShortcut[] = ["commit-and-push", "pull", "merge"];
 
 interface PrStatusIslandProps {
   workspace: Workspace;
@@ -877,6 +880,37 @@ export function PrStatusIsland({
       publishPrIslandKind(workspace.id, prNumber, islandKind);
     }
   }, [workspace.id, prNumber, islandKind]);
+
+  // ⇧⌘K, ⌥⌘L and ⇧⌘M run the button this row shows, under its own gates.
+  // Commit and push falls back to Push when there is nothing to commit.
+  useGitShortcutRequests(
+    ISLAND_SHORTCUTS,
+    active && derived !== null && island !== null,
+    (kind) => {
+      const actions = island?.actions ?? [];
+      const action =
+        actions.find((candidate) => candidate.kind === kind) ??
+        (kind === "commit-and-push" ? actions.find((candidate) => candidate.kind === "push") : undefined);
+      const title = `${GIT_SHORTCUTS[kind].label} isn't available`;
+      if (!action) {
+        toast.error(title, island ? { description: island.label } : undefined);
+        return;
+      }
+      const gated = agentWorking && isActionGatedWhileAgentWorking(action);
+      const claimBlocked = isActionDisabledByIslandClaim(
+        acting?.behavior === "create" ? "push" : acting?.behavior ?? null,
+        action,
+      );
+      const reason = gated
+        ? AGENT_WORKING_REASON
+        : action.disabledReason ?? (claimBlocked ? "Another Git action is running." : null);
+      if (reason) {
+        toast.error(title, { description: reason });
+        return;
+      }
+      runAction(action);
+    },
+  );
 
   if (prNumber == null) return null;
 

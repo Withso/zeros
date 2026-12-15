@@ -6,6 +6,8 @@ import type { PrCheck, PrCheckAnnotations, PrChecksResult } from "../../../../pl
 import type { ReviewProvider } from "../../../pr/review-provider";
 import { ReviewChecksSection } from "../review-checks";
 import { useReviewCheckAnnotations } from "../review-check-annotations";
+import { requestGitShortcut, resetGitShortcutsForTests } from "../../../pr/git-shortcuts";
+import { useWorkspaceStore } from "../../../../state/store";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -356,5 +358,38 @@ describe("pull request checks", () => {
       expect(details()?.getAttribute("role")).toBe("status");
       expect(details()?.getAttribute("aria-live")).toBe("polite");
     });
+  });
+});
+
+describe("Fix failing checks shortcut", () => {
+  async function renderActive(data: PrChecksResult, onAddToChat: (text: string) => void) {
+    await act(async () =>
+      root.render(
+        createElement(ReviewChecksSection, {
+          data, loading: false, error: null, prNumber: 7, branch: "topic",
+          onAddToChat, onRetry: () => {}, active: true,
+        }),
+      ),
+    );
+  }
+
+  beforeEach(() => {
+    resetGitShortcutsForTests();
+    useWorkspaceStore.setState({ activeChatId: null, newAgentFolder: "/fixture/checks" });
+  });
+
+  it("adds the failing checks to the chat, like Add failures to chat", async () => {
+    const added = vi.fn();
+    await renderActive(result([check("lint", "failure"), check("unit", "failure"), check("build", "success")]), added);
+    await act(async () => requestGitShortcut("fix-checks"));
+    expect(added).toHaveBeenCalledOnce();
+    expect(added.mock.calls[0]![0]).toContain("lint`, `unit");
+  });
+
+  it("adds nothing when no check is failing", async () => {
+    const added = vi.fn();
+    await renderActive(result([check("build", "success")]), added);
+    await act(async () => requestGitShortcut("fix-checks"));
+    expect(added).not.toHaveBeenCalled();
   });
 });
