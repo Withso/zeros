@@ -203,7 +203,11 @@ final class WorkspaceDraft: AttachmentComposer {
 
 /// Home's composer for a new cloud workspace: a repository, its base branch, the agent, and the first message.
 struct WorkspaceCreator: View {
+    enum Presentation { case page, sheet }
+
     let scope: OrganizationStores
+    /// A sheet over Home, as on the board; the system sheet is the glass, so the composer drops its own.
+    var presentation: Presentation = .page
     /// Opens the session in place of this screen. False when you are no longer on it.
     let opened: (ChatCacheKey) -> Bool
     @State private var sheet: Sheet?
@@ -229,7 +233,7 @@ struct WorkspaceCreator: View {
     var body: some View {
         @Bindable var draft = draft
         VStack(alignment: .leading, spacing: 10) {
-            Spacer(minLength: 0)
+            if presentation == .page { Spacer(minLength: 0) }
             if let failure = draft.failure {
                 Label(failure.message, systemImage: "exclamationmark.triangle")
                     .font(.footnote).fixedSize(horizontal: false, vertical: true)
@@ -239,7 +243,7 @@ struct WorkspaceCreator: View {
                 Button("Open session") {
                     if let chat = draft.openUnsent(in: scope) { _ = opened(chat) }
                 }
-                .buttonStyle(.bordered).frame(minHeight: 44)
+                .buttonStyle(.glass).frame(minHeight: 44)
                 .accessibilityIdentifier("open-unsent")
             }
             VStack(alignment: .leading, spacing: 0) {
@@ -272,12 +276,18 @@ struct WorkspaceCreator: View {
                     .padding(6)
                 }
             }
-            .glassEffect(.regular, in: .rect(cornerRadius: 26))
+            .glassEffect(presentation == .page ? .regular : .identity, in: .rect(cornerRadius: 26))
             .onChange(of: draft.text) { if !draft.attachments.isEmpty { draft.refit() } }
+            if presentation == .sheet { Spacer(minLength: 0) }
         }
         .padding(.horizontal, 12).padding(.bottom, 8)
+        .padding(.top, presentation == .sheet ? 20 : 0)
         .navigationTitle("New Workspace")
-        .onAppear { draft.presenting = screen }
+        .onAppear {
+            draft.presenting = screen
+            // The board opens the sheet with the keyboard up.
+            if presentation == .sheet { focused = true }
+        }
         .onDisappear { if draft.presenting == screen { draft.presenting = nil } }
         .task {
             async let repositories: Void = store.loadRepositories()

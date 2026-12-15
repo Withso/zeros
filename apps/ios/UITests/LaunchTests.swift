@@ -604,8 +604,11 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["New Workspace"].tap()
-        XCTAssertTrue(app.navigationBars["New Workspace"].exists)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        // A sheet over Home, as on the board; a swipe down puts it away.
+        let draft = app.descendants(matching: .any)["workspace-draft"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        for _ in 0..<3 where draft.exists { draft.swipeDown(velocity: .fast) }
+        XCTAssertTrue(draft.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 5))
         app.buttons["Organization"].tap()
         app.buttons["Empty organization"].tap()

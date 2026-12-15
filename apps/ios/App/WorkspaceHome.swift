@@ -7,9 +7,11 @@ struct WorkspaceHome: View {
     let scope: OrganizationStores
     /// The cards share one list row, where navigation links would all fire on one tap, so they push directly.
     let open: (Route) -> Void
+    /// Opens the new workspace composer, a sheet over Home as on the board.
+    var newWorkspace: () -> Void = {}
     @ScaledMetric(relativeTo: .subheadline) private var avatarSide = 32.0
     @State private var settingsSheet = false
-    @State private var query = ""
+    @State private var searching = false
     #if DEBUG
     @State private var diagnosticsSheet = false
     #endif
@@ -19,11 +21,7 @@ struct WorkspaceHome: View {
         let active = store.documents(store.activeFilter)
         let cloud = session.organizations.first { $0.id == scope.key.organizationID }?.workspaceCapabilities.cloud ?? true
         List {
-            if !query.isEmpty {
-                let found = active.filter { $0.matches(query) }
-                ForEach(found, id: \.id) { row in WorkspaceRowLink(scope: scope, row: row) }
-                if found.isEmpty { ContentUnavailableView.search(text: query) }
-            } else if active.isEmpty, let page = store.page(store.activeFilter) {
+            if active.isEmpty, let page = store.page(store.activeFilter) {
                 if page.failed {
                     WorkspacesUnavailable(online: scope.chats.online) { await store.load() }
                 } else if page.value == nil {
@@ -70,11 +68,9 @@ struct WorkspaceHome: View {
         .scrollContentBackground(.hidden)
         .background(ZerosColor.canvas)
         .tint(ZerosColor.ink)
-        .searchable(text: $query, prompt: "Agents and workspaces")
-        .searchToolbarBehavior(.minimize)
         .refreshable { await store.load() }
         .safeAreaInset(edge: .top) {
-            if query.isEmpty, let notice = StaleNotice.of(store.page(store.activeFilter), online: scope.chats.online) {
+            if let notice = StaleNotice.of(store.page(store.activeFilter), online: scope.chats.online) {
                 StaleBanner(notice: notice) { await store.load() }
             }
         }
@@ -82,31 +78,38 @@ struct WorkspaceHome: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { organizationMenu }
             ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) }
-            // As on the board: search is a circle beside the View menu, not a bar above the composer.
-            DefaultToolbarItem(kind: .search, placement: .topBarTrailing)
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            // As on the board: search is a circle beside the View menu that opens a search sheet.
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { searching = true } label: { Label("Search", image: "lucide-search") }
+            }
         }
         .safeAreaInset(edge: .bottom) {
             // The server refuses a cloud workspace where cloud is off, so there is nothing to start here.
             if cloud {
-                // Home's composer, as on the board: it opens the new workspace composer with the keyboard up.
-                NavigationLink(value: Route.createWorkspace(scope.key)) {
+                // Home's composer, as on the board: a glass bar that opens the new workspace sheet.
+                Button(action: newWorkspace) {
                     HStack(spacing: 10) {
                         Image("lucide-plus").font(.body).foregroundStyle(ZerosColor.secondary)
                             .frame(width: 32, height: 32)
-                            .background(Color("bg3"), in: .circle)
                         Text("Plan, ask, build…").foregroundStyle(ZerosColor.secondary)
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 8).frame(minHeight: 52)
-                    .glassEffect(.regular, in: .capsule)
+                    .frame(minHeight: 40)
                     .contentShape(.capsule)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.glass).buttonBorderShape(.capsule)
                 .accessibilityLabel("New Workspace")
                 .padding(.horizontal, 16).padding(.bottom, 8)
             }
         }
         .sheet(isPresented: $settingsSheet) { SettingsView(session: session) }
+        .sheet(isPresented: $searching) {
+            WorkspaceSearch(scope: scope, rows: active) { row in
+                searching = false
+                open(.workspace(scope.key.workspace(row.id)))
+            }
+        }
         #if DEBUG
         .sheet(isPresented: $diagnosticsSheet) {
             let counts = session.native?.auth?.diagnostics.screenCounts ?? [:]
@@ -185,6 +188,50 @@ extension WorkspaceHome {
             return "person.crop.circle.fill"
         }
         return first + ".circle.fill"
+    }
+}
+
+/// The board's search sheet: a field that is focused at once, repository scopes, and the loaded rows, so it works offline.
+private struct WorkspaceSearch: View {
+    let scope: OrganizationStores
+    let rows: [CloudWorkspaceDocument]
+    let pick: (CloudWorkspaceDocument) -> Void
+    @State private var query = ""
+    @State private var repository: String?
+    @FocusState private var focused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let repositories = scope.workspaces.repositoryGroups().map(\.repository)
+        let found = rows.filter { row in
+            (repository == nil || row.repository == repository) && (query.isEmpty || row.matches(query))
+        }
+        NavigationStack {
+            List {
+                ForEach(found, id: \.id) { row in
+                    WorkspaceRowLink(scope: scope, row: row) { pick(row) }
+                }
+                .listRowBackground(Color.clear)
+            }
+            .listStyle(.plain)
+            .overlay {
+                if found.isEmpty, !query.isEmpty { ContentUnavailableView.search(text: query) }
+            }
+            .navigationTitle("Search")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Agents and workspaces")
+            .searchFocused($focused)
+            .searchScopes($repository) {
+                Text("All").tag(String?.none)
+                ForEach(repositories, id: \.self) { name in Text(verbatim: name.repositoryName).tag(Optional(name)) }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                }
+            }
+            .onAppear { focused = true }
+        }
     }
 }
 

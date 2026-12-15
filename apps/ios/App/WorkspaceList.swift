@@ -123,27 +123,38 @@ extension WorkspaceAgentStatus {
 struct WorkspaceRowLink: View {
     let scope: OrganizationStores
     let row: CloudWorkspaceDocument
+    /// Set where the row can't push, as in the search sheet: the row becomes a button that does this instead.
+    var action: (() -> Void)? = nil
 
     var body: some View {
-        let status = scope.workspaces.status(of: row)
-        NavigationLink(value: Route.workspace(scope.key.workspace(row.id))) {
-            HStack(spacing: 12) {
-                lead(status)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(row.title ?? row.name).font(.body).foregroundStyle(ZerosColor.ink)
-                    detail(status).font(.subheadline).foregroundStyle(ZerosColor.secondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                if let date = row.activityDate {
-                    Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
-                        .font(.footnote).foregroundStyle(ZerosColor.secondary)
-                }
+        Group {
+            if let action {
+                Button(action: action) { label }.buttonStyle(.plain)
+            } else {
+                NavigationLink(value: Route.workspace(scope.key.workspace(row.id))) { label }
             }
-            .padding(.vertical, 2)
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("workspace-" + row.id)
+    }
+
+    private var label: some View {
+        let status = scope.workspaces.status(of: row)
+        return HStack(spacing: 12) {
+            lead(status)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.title ?? row.name).font(.body).foregroundStyle(ZerosColor.ink)
+                detail(status).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if let date = row.activityDate {
+                Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                    .font(.footnote).foregroundStyle(ZerosColor.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(.rect)
     }
 
     @ViewBuilder private func lead(_ status: WorkspaceAgentStatus) -> some View {
@@ -303,7 +314,7 @@ struct LoadMoreButton: View {
 
     var body: some View {
         Button("Load more") { Task { await load() } }
-            .buttonStyle(.bordered)
+            .buttonStyle(.glass)
             .tint(Color(uiColor: .label))
     }
 }

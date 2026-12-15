@@ -12,12 +12,24 @@ struct WorkspaceShell: View {
     let scope: OrganizationStores
     @State private var path: [Route] = []
     @State private var sheet: Sheet?
+    @State private var creating = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var reads = WorkspaceReads()
 
     var body: some View {
         NavigationStack(path: $path) {
-            WorkspaceHome(session: session, scope: scope, open: { path.append($0) })
+            WorkspaceHome(session: session, scope: scope, open: { path.append($0) }, newWorkspace: { creating = true })
+            .sheet(isPresented: $creating) {
+                // As on the board: the composer rises over Home, and sending opens the new session underneath.
+                WorkspaceCreator(scope: scope, presentation: .sheet) { chat in
+                    guard creating, scope.authorizes(.chat(chat)) else { return false }
+                    creating = false
+                    path.append(.chat(chat))
+                    return true
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
             .navigationDestination(for: Route.self) { route in
                 if scope.authorizes(route) {
                     switch route {
