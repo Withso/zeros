@@ -16,6 +16,7 @@ struct TranscriptScreen: View {
     /// The screen is rebuilt for each chat, so this starts empty for every chat.
     @State private var announced: Set<String> = []
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var expanded: Set<String> = []
     @State private var expandedRuns: Set<String> = []
     /// You have moved the chat yourself, so opening it no longer pulls it to the end.
@@ -259,6 +260,15 @@ struct TranscriptScreen: View {
         }
         .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
             if atBottom, !refreshing { position.scrollTo(edge: .bottom) }
+        }
+        // A new text size reflows the whole chat: one that was at its end stays at its end, once the reflow is done too.
+        .onChange(of: typeSize) {
+            guard atBottom, !refreshing else { return }
+            position.scrollTo(edge: .bottom)
+            Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                if !refreshing { position.scrollTo(edge: .bottom) }
+            }
         }
         // A question or approval that just arrived comes into view, and VoiceOver says so; one settling doesn't.
         // A pull to refresh shows what is already there, so it does neither.

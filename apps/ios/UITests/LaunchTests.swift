@@ -525,17 +525,28 @@ final class LaunchTests: XCTestCase {
             default: return false
             }
         }
+        // The Dynamic Type check resizes the text and reflows the screen while it runs, so everything else is judged
+        // first, on the screen as the test left it.
+        let passes: [XCUIAccessibilityAuditType] = [.all.subtracting(.dynamicType), .dynamicType]
         // On a slow runner a push or reflow can still be fading in, which fails Contrast on every frame it touches.
         // A real issue is still there a second later, so only a finding that repeats fails the test.
         var found = false
-        try app.performAccessibilityAudit { issue in
-            if systemOwned(issue) { return true }
-            found = true
-            return true
+        for types in passes {
+            try app.performAccessibilityAudit(for: types) { issue in
+                if systemOwned(issue) { return true }
+                found = true
+                return true
+            }
         }
         guard found else { return }
         RunLoop.current.run(until: Date().addingTimeInterval(1))
-        try app.performAccessibilityAudit { issue in
+        for types in passes { try audit(app, types, systemOwned: systemOwned) }
+    }
+
+    /// One audit pass that fails the test on each issue the system doesn't own, naming it in the log.
+    @MainActor private func audit(_ app: XCUIApplication, _ types: XCUIAccessibilityAuditType,
+                                  systemOwned: (XCUIAccessibilityAuditIssue) -> Bool) throws {
+        try app.performAccessibilityAudit(for: types) { issue in
             let element = issue.element
             if systemOwned(issue) { return true }
             XCTContext.runActivity(named: "Audit issue: \(issue.compactDescription) on \(element?.elementType.rawValue ?? 0) "
