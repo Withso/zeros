@@ -1,4 +1,4 @@
-import { formatCloudWorkspacePagePath } from "@zeros/protocol/cloud-workspace-link";
+import { formatCloudWorkspacePagePath, parseCloudWorkspacePagePath } from "@zeros/protocol/cloud-workspace-link";
 import { isWorkspaceLinkSession, type WorkspaceAddress } from "@zeros/protocol/local-orchestration";
 const DEFAULT_APP_BASE_URL = "https://app.zeros.build";
 
@@ -75,6 +75,40 @@ export function numberedCloudWorkspacePageUrl(
     base.search = `?session=${encodeURIComponent(session)}`;
   }
   return base.toString();
+}
+
+/** Where this channel's numbered workspace pages start: origin and router path. */
+export function numberedCloudWorkspacePagePrefix(
+  appBaseUrl: string | null | undefined,
+  routerPath = ROUTER_PATH,
+): string {
+  return appOrigin(appBaseUrl, routerPath).origin + routerPath;
+}
+
+/** The address a copied page names, and its chat: exactly this channel's
+ * `<app>/<slug>/w/<n>`, with no query but `?session=<chat id>`. */
+export function parseNumberedCloudWorkspacePageUrl(
+  appBaseUrl: string | null | undefined,
+  url: string,
+  routerPath = ROUTER_PATH,
+): { address: WorkspaceAddress; session: string | null } | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const prefix = numberedCloudWorkspacePagePrefix(appBaseUrl, routerPath);
+  if (parsed.origin + parsed.pathname.slice(0, routerPath.length) !== prefix || parsed.username || parsed.password || parsed.hash)
+    return null;
+  const address = parseCloudWorkspacePagePath(parsed.pathname.slice(routerPath.length));
+  if (!address) return null;
+  if (!parsed.search) return { address, session: null };
+  const keys = [...parsed.searchParams.keys()];
+  const session = parsed.searchParams.get("session");
+  return keys.length === 1 && keys[0] === "session" && isWorkspaceLinkSession(session)
+    ? { address, session }
+    : null;
 }
 
 /** A cloud workspace's web page by id (the older form), which offers Open in Zeros. */
