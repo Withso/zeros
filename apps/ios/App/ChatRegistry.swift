@@ -155,6 +155,7 @@ final class ChatStore {
         isVisible = false
         wantedRevision = 0
         sender.invalidate()
+        asks.invalidate()
     }
 }
 

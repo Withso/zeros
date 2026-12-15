@@ -106,7 +106,7 @@ final class LiveAskConnection {
             guard let frame = try? BridgeServerFrame.parse(data) else { continue }
             if frame == .rejected { throw BridgeRefused() }
             if case .ready = frame { connected() }
-            if case .settled(_, let askID) = frame { drafts[askID] = nil }
+            if case let .settled(chat, askID) = frame, chat == nil || chat == session?.chatId { drafts[askID] = nil }
             for reply in session?.receive(frame) ?? [] {
                 try await socket.send(reply.encoded(id: nextID(), at: now()))
             }
@@ -138,6 +138,16 @@ final class LiveAskConnection {
             // No word in time: the card can be answered again.
             session?.timedOut(requestId)
         }
+    }
+
+    /// Access to the chat is gone: the run stops, its socket closes, and what was written on its cards is forgotten.
+    func invalidate() {
+        owner += 1
+        socket?.close()
+        socket = nil
+        session = nil
+        writing = []
+        drafts = [:]
     }
 
     /// Closes a socket; clears the shared state only when it is the current run's own.

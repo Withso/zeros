@@ -48,11 +48,29 @@ struct LiveAskConnectionTests {
         await second.greeted()
         #expect(connection.draft(for: "q:which") == draft)
         await second.served()
+        // Another chat's question with the same id settling leaves this one's draft alone.
+        second.push(#"{"type":"AGENT_QUESTION_SETTLED","chatId":"other","questionId":"which","outcome":"answered"}"#)
+        await second.served()
+        #expect(connection.draft(for: "q:which") == draft)
         second.push(#"{"type":"AGENT_QUESTION_SETTLED","chatId":"chat","questionId":"which","outcome":"answered"}"#)
         await second.served()
         #expect(connection.draft(for: "q:which") == nil)
         run.cancel()
         await run.value
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func losingAccessEndsTheRunAndForgetsDrafts() async throws {
+        let script = BridgeScript()
+        let connection = LiveAskConnection(transport: script, now: { Date(timeIntervalSince1970: 1) }, uuid: { UUID() })
+        connection.keep(QuestionDraft(picked: ["runner": ["new"]]), for: "q:which")
+        let run = Task { await connection.run(Self.key, agentId: "claude") }
+        let socket = await script.socket(0)
+        await socket.greeted()
+        connection.invalidate()
+        await run.value
+        #expect(socket.closed && connection.session == nil)
+        #expect(connection.draft(for: "q:which") == nil)
     }
 }
 
