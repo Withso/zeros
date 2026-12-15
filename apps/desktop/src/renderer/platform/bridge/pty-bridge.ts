@@ -167,26 +167,50 @@ export async function bridgePtyProcessPids(
   bridge: RuntimeClient,
   timeoutMs = 10_000,
 ): Promise<number[]> {
+  return (await bridgePtyProcessCensus(bridge, timeoutMs)).pids;
+}
+
+export interface PtyProcessCensus {
+  pids: number[];
+  /** Root PID → `w-310 · zeros`, for agent and terminal roots the engine could place. */
+  workspaces: Map<number, string>;
+}
+
+const PROCESS_WORKSPACE_LABEL = /^w-\d{1,10}(?: · [\w.-]{1,40})?$/;
+
+function validPid(pid: unknown): pid is number {
+  return typeof pid === "number" && Number.isSafeInteger(pid) && pid >= 0 && pid <= 2_147_483_647;
+}
+
+export async function bridgePtyProcessCensus(
+  bridge: RuntimeClient,
+  timeoutMs = 10_000,
+): Promise<PtyProcessCensus> {
   const resp = (await bridge.request(
     { type: "PTY_LIST" } as Partial<BridgeMessage> & { type: string },
     timeoutMs,
   )) as {
     processPids?: unknown[];
+    processWorkspaces?: unknown;
   };
   if (!Array.isArray(resp.processPids)) {
     throw new Error("PTY_LIST returned no local process PID snapshot");
   }
-  return resp.processPids.map((pid) => {
-    if (
-      typeof pid !== "number" ||
-      !Number.isSafeInteger(pid) ||
-      pid < 0 ||
-      pid > 2_147_483_647
-    ) {
+  const pids = resp.processPids.map((pid) => {
+    if (!validPid(pid)) {
       throw new Error("PTY_LIST returned an invalid local process PID");
     }
     return pid;
   });
+  // Labels are optional: an older engine omits them and a bad entry is dropped.
+  const workspaces = new Map<number, string>();
+  if (Array.isArray(resp.processWorkspaces)) {
+    for (const entry of resp.processWorkspaces as { pid?: unknown; workspace?: unknown }[]) {
+      if (validPid(entry?.pid) && entry.pid > 0 && typeof entry.workspace === "string" &&
+          PROCESS_WORKSPACE_LABEL.test(entry.workspace)) workspaces.set(entry.pid, entry.workspace);
+    }
+  }
+  return { pids, workspaces };
 }
 
 /** The legacy native-shape list is not the shared registry or the PID census. */

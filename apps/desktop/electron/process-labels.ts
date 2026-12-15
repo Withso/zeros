@@ -241,3 +241,47 @@ export function appBundleName(command: string): string | null {
 export function isZerosBundle(name: string | null): name is string {
   return name != null && /^Zeros(?: [A-Za-z]+)?$/.test(name);
 }
+
+const WORKSPACE_LABEL = /^w-\d{1,10}(?: · [\w.-]{1,40})?$/;
+const MAX_WORKSPACE_LABELS = 512;
+const MAX_ANCESTOR_DEPTH = 64;
+
+/** Root PID → workspace label from the renderer's engine census. Anything that
+ * is not a short `w-310 · zeros` label is dropped, so no path or title can
+ * reach a row or the copied report. */
+export function normalizeWorkspaceLabels(value: unknown): Map<number, string> {
+  const labels = new Map<number, string>();
+  if (!Array.isArray(value)) return labels;
+  for (const entry of value.slice(0, MAX_WORKSPACE_LABELS) as { pid?: unknown; workspace?: unknown }[]) {
+    const pid = entry?.pid;
+    const workspace = entry?.workspace;
+    if (typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 &&
+        typeof workspace === "string" && WORKSPACE_LABEL.test(workspace)) labels.set(pid, workspace);
+  }
+  return labels;
+}
+
+/** `Claude Code · w-310 · zeros`: agent rows and terminal shells name their
+ * workspace, so two agents in two workspaces read differently. An agent takes
+ * the label of the nearest labelled root above it, such as its supervisor. */
+export function withWorkspaceLabels<T extends { pid: number; parentPid: number | null; name: string; kind: ProcessResourceKind; terminal: boolean }>(
+  processes: readonly T[],
+  labels: ReadonlyMap<number, string>,
+): readonly T[] {
+  if (labels.size === 0) return processes;
+  const parents = new Map(processes.map((process) => [process.pid, process.parentPid]));
+  const ownerOf = (process: T): string | undefined => {
+    if (process.kind !== "agent") return process.terminal ? labels.get(process.pid) : undefined;
+    let pid: number | null = process.pid;
+    for (let depth = 0; pid != null && depth < MAX_ANCESTOR_DEPTH; depth += 1) {
+      const label = labels.get(pid);
+      if (label) return label;
+      pid = parents.get(pid) ?? null;
+    }
+    return undefined;
+  };
+  return processes.map((process) => {
+    const workspace = ownerOf(process);
+    return workspace ? { ...process, name: `${process.name} · ${workspace}` } : process;
+  });
+}

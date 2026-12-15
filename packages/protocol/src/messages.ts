@@ -1336,6 +1336,14 @@ export interface PtyListResultMessage extends BaseMessage {
    * deliberately does NOT bump PROTOCOL_VERSION, which would strand an updated
    * remote peer against a desktop engine that has not shipped yet. */
   processPids?: number[];
+  /** Local-only, additive like processPids: the numbered workspace that owns
+   *  each terminal or agent process-group root, as `w-310 · zeros`. Never a
+   *  title, path or session ID; roots outside a numbered workspace are absent. */
+  processWorkspaces?: PtyProcessWorkspace[];
+}
+export interface PtyProcessWorkspace {
+  pid: number;
+  workspace: string;
 }
 /** Engine → all clients: the shared terminal set changed (one was created or
  *  exited). Clients re-fetch PTY_LIST so every device's tab strip stays in

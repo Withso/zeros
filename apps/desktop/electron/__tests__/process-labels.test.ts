@@ -4,7 +4,9 @@ import {
   appBundleName,
   describeProcess,
   isZerosBundle,
+  normalizeWorkspaceLabels,
   sanitizeCommandLine,
+  withWorkspaceLabels,
 } from "../process-labels";
 
 const APP = "/Applications/Zeros.app/Contents/MacOS/Zeros";
@@ -93,5 +95,53 @@ describe("Zeros bundle detection", () => {
     expect(isZerosBundle("Zeroscope")).toBe(false);
     expect(isZerosBundle("Zeros Helper (Renderer)")).toBe(false);
     expect(isZerosBundle(null)).toBe(false);
+  });
+});
+
+describe("workspace labels", () => {
+  const row = (pid: number, parentPid: number | null, name: string, kind: "agent" | "helper" | "process" | "sidecar", terminal = false) =>
+    ({ pid, parentPid, name, kind, terminal });
+
+  it("names the workspace on two otherwise identical agent rows", () => {
+    const labels = normalizeWorkspaceLabels([
+      { pid: 20, workspace: "w-310 · zeros" },
+      { pid: 30, workspace: "w-311 · zeros" },
+      { pid: 40, workspace: "w-312 · zeros" },
+    ]);
+    const rows = withWorkspaceLabels([
+      row(10, null, "Engine", "sidecar"),
+      row(20, 10, "Agent supervisor", "helper"),
+      row(21, 20, "Claude Code", "agent"),
+      row(22, 21, "vitest run", "process"),
+      row(30, 10, "Claude Code", "agent"),
+      row(40, 10, "zsh", "process", true),
+      row(41, 40, "vitest run", "process", true),
+    ], labels);
+    expect(rows.map((r) => r.name)).toEqual([
+      "Engine",
+      "Agent supervisor",
+      "Claude Code · w-310 · zeros",
+      "vitest run",
+      "Claude Code · w-311 · zeros",
+      "zsh · w-312 · zeros",
+      "vitest run",
+    ]);
+  });
+
+  it("keeps the same rows when there are no labels", () => {
+    const rows = [row(1, null, "Claude Code", "agent")];
+    expect(withWorkspaceLabels(rows, new Map())).toBe(rows);
+  });
+
+  it("drops anything that is not a short workspace label", () => {
+    expect([...normalizeWorkspaceLabels([
+      { pid: 1, workspace: "w-1 · zeros" },
+      { pid: 2, workspace: "/Users/someone/zeros" },
+      { pid: 3, workspace: "Fix login redirect" },
+      { pid: -4, workspace: "w-4" },
+      { pid: 5, workspace: "w-5" },
+      null,
+    ])]).toEqual([[1, "w-1 · zeros"], [5, "w-5"]]);
+    expect(normalizeWorkspaceLabels("w-1").size).toBe(0);
   });
 });
