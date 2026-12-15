@@ -701,7 +701,7 @@ export function AgentModelMenu({
             }
           }}
         >
-          <CommandInput value={search} onValueChange={setSearch} placeholder="Search models" />
+          <CommandInput value={search} onValueChange={setSearch} onClear={() => setSearch("")} placeholder="Search models" />
           {groups.length > 0 || dock.entries.length > 0 || pageAgents.length > 0 ? (
             <CommandList
               data-model-page={searching ? "search" : pageAgent ? pageAgent.id : "favorites"}
@@ -730,6 +730,8 @@ export function AgentModelMenu({
                       configuration={configurationFor(row, isActive)}
                       isActive={isActive}
                       redirects={redirectCrossAgent && row.family !== currentFamily}
+                      showIcon={false}
+                      showCheck={false}
                       highlightMode={hlMode}
                       showCmdkSelection={showCmdkSelection}
                       onPick={() => pick(row)}
@@ -737,8 +739,17 @@ export function AgentModelMenu({
                   </Fragment>
                 );
               }) : pageAgent ? (
-                pageLoading ? (
-                  <div data-model-page-loading aria-busy="true" className="flex flex-col">
+                // Bars while the list loads; a failed check keeps their
+                // height (nothing to click) so the picker never jumps.
+                pageLoading || pageRows.length === 0 ? (
+                  <div
+                    data-model-page-loading={pageLoading ? "" : undefined}
+                    data-model-page-failed={pageLoading ? undefined : ""}
+                    aria-busy={pageLoading ? "true" : undefined}
+                    aria-label={pageLoading ? undefined : `${groupTitle(pageAgent, agentFamily(pageAgent.id))} models are unavailable`}
+                    role={pageLoading ? undefined : "status"}
+                    className="flex flex-col"
+                  >
                     {[96, 120, 80, 108].map((width) => (
                       <div key={width} className={cn("flex items-center px-3", MODEL_ROW_HEIGHT)}>
                         <SkeletonLine className="h-3" style={{ width }} />
@@ -756,6 +767,7 @@ export function AgentModelMenu({
                       configuration={configurationFor(row, isActive)}
                       isActive={isActive}
                       redirects={redirectCrossAgent && row.family !== currentFamily}
+                      showIcon={false}
                       highlightMode={hlMode}
                       showCmdkSelection={showCmdkSelection}
                       onPick={() => pick(row)}
@@ -877,6 +889,8 @@ function ListItem({
   disabled = false,
   title,
   favorite = false,
+  showIcon = true,
+  showCheck = true,
   ariaLabel,
   highlightMode,
   showCmdkSelection,
@@ -892,6 +906,11 @@ function ListItem({
   disabled?: boolean;
   title?: string;
   favorite?: boolean;
+  /** Favorites and the outside-favorites row carry the logo; agent pages and
+   *  search rows don't (their agent is the page or the group heading). */
+  showIcon?: boolean;
+  /** Search results show nothing at their right end. */
+  showCheck?: boolean;
   ariaLabel?: string;
   highlightMode: "idle" | "pointer" | "left" | "kb";
   showCmdkSelection: boolean;
@@ -914,17 +933,17 @@ function ListItem({
       )}
       onSelect={onPick}
     >
-      <AgentIcon agentId={agentId} iconUrl={iconUrl} size={14} className="shrink-0" />
+      {showIcon && <AgentIcon agentId={agentId} iconUrl={iconUrl} size={14} className="shrink-0" />}
       <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" data-model-row-details title={title}>
         <span data-model-name className="max-w-full shrink-0 truncate text-xs">{label}</span>
         {badge && <span className="text-fg3 text-2xxs">{badge}</span>}
         {metadata.length > 0 && (
-          <span data-model-metadata className="text-fg2 min-w-0 truncate text-xs opacity-80">
+          <span data-model-metadata className="text-fg2 min-w-0 truncate text-xs">
             <ModelMetadata parts={metadata} />
           </span>
         )}
       </span>
-      {isActive && <Check role="img" aria-label="Selected model" className="text-fg1 size-3.5 shrink-0" />}
+      {isActive && showCheck && <Check role="img" aria-label="Selected model" className="text-fg1 size-3.5 shrink-0" />}
     </CommandItem>
   );
 }
@@ -935,6 +954,8 @@ function ModelRowItem({
   configuration,
   isActive,
   redirects,
+  showIcon = true,
+  showCheck = true,
   highlightMode,
   showCmdkSelection,
   onPick,
@@ -944,6 +965,8 @@ function ModelRowItem({
   configuration: ModelConfiguration;
   isActive: boolean;
   redirects: boolean;
+  showIcon?: boolean;
+  showCheck?: boolean;
   highlightMode: "idle" | "pointer" | "left" | "kb";
   showCmdkSelection: boolean;
   onPick: () => void;
@@ -960,6 +983,8 @@ function ModelRowItem({
       isActive={isActive}
       disabled={row.unavailable}
       title={row.unavailable ? unavailableReason(row) : undefined}
+      showIcon={showIcon}
+      showCheck={showCheck}
       ariaLabel={redirects
         ? `Open ${label} in a new chat with ${groupTitle(row.agent, row.family)}`
         : `Select ${label}${rowSpeedLabel(row, configuration)}`}
