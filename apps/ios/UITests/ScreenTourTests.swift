@@ -104,6 +104,25 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "chat-08-workspace-menu")
     }
 
+    @MainActor func testMessageActions() {
+        let app = launch()
+        let all = app.buttons["list-all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        let planning = app.buttons["Planning session"]
+        XCTAssertTrue(planning.waitForExistence(timeout: 10))
+        planning.tap()
+        guard app.descendants(matching: .any)["turn-footer"].firstMatch.waitForExistence(timeout: 20) else { return }
+        shoot(app, "chat-10-answer-footer")
+        let answer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Here’s the result")).firstMatch
+        answer.press(forDuration: 1.2)
+        guard app.buttons["Select text"].waitForExistence(timeout: 5) else { return }
+        shoot(app, "chat-11-message-menu")
+        app.buttons["Select text"].tap()
+        if app.textViews["select-text"].waitForExistence(timeout: 5) { shoot(app, "chat-12-select-text") }
+    }
+
     @MainActor func testComposer() throws {
         let app = launch(["-fixture-attachments"])
         app.open(try XCTUnwrap(URL(string:
