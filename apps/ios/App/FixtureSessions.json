@@ -20,6 +20,12 @@
         "id": "chat-4",
         "title": "Output sample",
         "historyCache": {"revision": 1, "messageCount": 1}
+      },
+      {
+        "id": "chat-5",
+        "title": "List every MCP server and where it is declared",
+        "model": "claude-opus-5-5",
+        "historyCache": {"revision": 1, "messageCount": 9}
       }
     ],
     "chatDeletions": []

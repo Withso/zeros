@@ -196,7 +196,7 @@ final class LaunchTests: XCTestCase {
         openAllAgents(app)
         app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
         app.buttons["Planning session"].tap()
-        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "3 tools")).firstMatch
+        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Explored 2 files")).firstMatch
         // A loaded CI simulator can take longer than 5 s to lay out the transcript; the checks below are unchanged.
         XCTAssertTrue(run.waitForExistence(timeout: 20))
         try app.performAccessibilityAudit()
@@ -425,7 +425,6 @@ final class LaunchTests: XCTestCase {
         top.press(forDuration: 0.1, thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
     }
 
-    /// Waits until the element's frame holds still across two reads, up to 5 s.
     /// Taps the field and types once it has focus. A busy simulator can drop the tap, and typing then fails.
     @MainActor private func type(_ text: String, into field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         func focused() -> Bool { field.value(forKey: "hasKeyboardFocus") as? Bool == true }
@@ -437,6 +436,7 @@ final class LaunchTests: XCTestCase {
         field.typeText(text)
     }
 
+    /// Waits until the element's frame holds still across two reads, up to 5 s.
     @MainActor private func waitUntilStill(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         var last = element.frame
         for _ in 0..<20 {
@@ -516,7 +516,7 @@ final class LaunchTests: XCTestCase {
         openAllAgents(app)
         app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
         app.buttons["Planning session"].tap()
-        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "3 tools")).firstMatch
+        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Explored 2 files")).firstMatch
         let timeline = app.scrollViews["transcript-timeline"]
         for _ in 0..<8 where !run.isHittable { timeline.swipeDown() }
         run.tap()

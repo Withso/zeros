@@ -27,7 +27,7 @@ actor TranscriptMarkdownCache {
 }
 
 nonisolated enum MarkdownBlock: Equatable, Sendable {
-    case prose(AttributedString), code(String), table([[AttributedString]])
+    case prose(AttributedString), heading(Int, AttributedString), code(String, language: String?), table([[AttributedString]])
 
     static func parse(_ source: String) -> [Self] {
         guard let rich = try? AttributedString(markdown: source) else { return [.prose(AttributedString(source))] }
@@ -52,8 +52,10 @@ nonisolated enum MarkdownBlock: Equatable, Sendable {
                 continue
             }
             flush()
-            if case .codeBlock = chain.first?.kind {
-                blocks.append(.code(String(span.characters)))
+            if case .codeBlock(let language) = chain.first?.kind {
+                blocks.append(.code(String(span.characters), language: language.flatMap { $0.isEmpty ? nil : $0 }))
+            } else if case .header(let level) = chain.first?.kind {
+                blocks.append(.heading(level, span))
             } else {
                 if let ordinal = chain.compactMap({ component -> Int? in
                     if case .listItem(let ordinal) = component.kind { ordinal } else { nil }
@@ -71,42 +73,100 @@ nonisolated enum MarkdownBlock: Equatable, Sendable {
 
 struct TranscriptMarkdown: View {
     let blocks: [MarkdownBlock]
+    var copy: (String) -> Void = { _ in }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             ForEach(blocks.indices, id: \.self) { index in
                 switch blocks[index] {
                 case .prose(let text):
-                    Text(text).font(.body).fixedSize(horizontal: false, vertical: true)
-                case .code(let text):
-                    ScrollView(.horizontal) {
-                        Text(verbatim: text.last == "\n" ? String(text.dropLast()) : text)
-                            .font(.system(.callout, design: .monospaced)).foregroundStyle(.primary)
-                            .padding(8).frame(minHeight: 44)
-                    }
-                    .background(.background.secondary, in: .rect(cornerRadius: 8))
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(verbatim: text))
+                    Text(Self.styled(text)).font(.body).foregroundStyle(ZerosColor.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                case let .heading(level, text):
+                    Text(Self.styled(text)).font(level == 1 ? .title2.bold() : level == 2 ? .title3.weight(.semibold) : .headline)
+                        .foregroundStyle(ZerosColor.ink).fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, index == 0 ? 0 : 4)
+                        .accessibilityAddTraits(.isHeader)
+                case let .code(text, language):
+                    CodeBlock(text: text.last == "\n" ? String(text.dropLast()) : text, language: language, copy: copy)
                 case .table(let rows):
                     ScrollView(.horizontal) {
-                        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+                        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                             ForEach(rows.indices, id: \.self) { row in
                                 GridRow {
                                     ForEach(rows[row].indices, id: \.self) { column in
-                                        Text(rows[row][column]).fontWeight(row == 0 ? .semibold : .regular)
+                                        Text(Self.styled(rows[row][column]))
+                                            .font(row == 0 ? .footnote.weight(.medium) : .body)
+                                            .foregroundStyle(row == 0 ? ZerosColor.secondary : ZerosColor.ink)
+                                            .padding(.horizontal, 14).padding(.vertical, 10)
                                     }
                                 }
-                                if row == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
+                                if row < rows.count - 1 { Divider().overlay(Color("border2")).gridCellUnsizedAxes(.horizontal) }
                             }
-                        }.padding(8)
+                        }
                     }
-                    .background(.quaternary, in: .rect(cornerRadius: 8))
+                    .scrollIndicators(.hidden)
+                    .background(ZerosColor.surface, in: .rect(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color("border2")) }
                 }
             }
         }
         .textSelection(.enabled)
+        .tint(Color("accent-text"))
         .environment(\.openURL, OpenURLAction { url in
             ["https", "http"].contains(url.scheme?.lowercased() ?? "") && url.host != nil ? .systemAction : .discarded
         })
+    }
+
+    /// Inline code in Geist Mono on a quiet fill, as on the Mac; links in the accent colour.
+    static func styled(_ text: AttributedString) -> AttributedString {
+        var styled = text
+        for (intent, range) in text.runs[\.inlinePresentationIntent] where intent?.contains(.code) == true {
+            styled[range].font = ZerosType.inlineCode
+            styled[range].backgroundColor = Color("bg3")
+        }
+        return styled
+    }
+}
+
+/// A fenced code block: its language and a Copy button above Geist Mono that scrolls sideways, never wraps.
+private struct CodeBlock: View {
+    let text: String
+    let language: String?
+    let copy: (String) -> Void
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(verbatim: language ?? "code").font(ZerosType.codeLabel).foregroundStyle(ZerosColor.secondary)
+                Spacer()
+                Button {
+                    copy(text)
+                    copied = true
+                } label: {
+                    Image(copied ? "lucide-check" : "lucide-copy").font(.footnote).foregroundStyle(ZerosColor.secondary)
+                        .frame(width: 44, height: 36).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copied ? "Copied" : "Copy code")
+            }
+            .padding(.leading, 14)
+            Divider().overlay(Color("border2"))
+            ScrollView(.horizontal) {
+                Text(verbatim: text).font(ZerosType.code).foregroundStyle(ZerosColor.ink)
+                    .lineSpacing(4).padding(14)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: text))
+            }
+            .scrollIndicators(.hidden)
+        }
+        .background(ZerosColor.surface, in: .rect(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color("border2")) }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
+        }
     }
 }
