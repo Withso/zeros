@@ -361,11 +361,10 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
     JSON.stringify(badgeColors));
   check("a component frame shows the mark beside its name",
     (await frameLabel("pricing.html").locator("[data-design-component-mark]").count()) === 1 &&
-      (await frameLabel("pricing.html").getAttribute("title")) === "Chat composer/Default");
+      (await frameLabel("pricing.html").locator("[data-design-frame-name]").innerText()) === "Chat composer/Default");
   check("a plain frame never shows the mark",
     (await frameLabel("home.html").locator("[data-design-component-mark]").count()) === 0 &&
-      (await frameLabel("home.html").getAttribute("title")) !== null &&
-      !(await frameLabel("home.html").getAttribute("title")).includes("component"));
+      !(await frameLabel("home.html").locator("[data-design-frame-name]").innerText()).includes("component"));
   await openLayersDrawer(page);
   await expect(async () => {
     await layer("home-send").click({ timeout: 2_000 });

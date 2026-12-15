@@ -221,7 +221,10 @@ describe("a frame whose source cannot be read", () => {
     expect(labelled).not.toContain('data-design-frame-problem="load-error"');
     const mark = renderToStaticMarkup(createElement(DesignFrameProblemMark, { message: "The registered Design source is unavailable." }));
     expect(mark).toContain('data-design-frame-problem="load-error"');
-    expect(mark).toContain('title="The registered Design source is unavailable."');
+    // The app Tooltip offers the reason (D8): no native title chip.
+    expect(mark).toContain('aria-label="Couldn’t load this frame. The registered Design source is unavailable."');
+    expect(mark).not.toContain("title=");
+    expect(html).not.toContain("title=");
     const label = renderToStaticMarkup(createElement(DesignFrameProblemLabel, { title: "QA Chip", message: "gone" }));
     expect(label).toContain("QA Chip");
     expect(label).toContain('data-design-frame-problem="load-error"');
@@ -266,11 +269,11 @@ describe("a component whose options do not apply", () => {
     expect(designFrameOptionsProblem(frame)).toBe(designFrameOptionsProblem(frame));
   });
 
-  it("is a closed mark kind carrying the reason as its title and accessible name", () => {
+  it("is a closed mark kind carrying the reason as its accessible name, with no native title", () => {
     const message = "These controls could not be applied. The frame shows its last good render.";
     const mark = renderToStaticMarkup(createElement(DesignFrameProblemMark, { kind: "options-not-applied", message }));
     expect(mark).toContain('data-design-frame-problem="options-not-applied"');
-    expect(mark).toContain(`title="${message}"`);
+    expect(mark).not.toContain("title=");
     expect(mark).toContain(`aria-label="${message}"`);
     expect(mark).toContain("text-red-text");
   });
