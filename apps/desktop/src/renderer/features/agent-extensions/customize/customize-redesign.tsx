@@ -626,7 +626,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       return { view: target, viewLabel: row.repository ?? viewLabel(target, { organization: organizationName }), server: row.server };
     }),
   ], [local.rows, repoProject, repoLocal.rows, view, cloudRows, organizationName]);
-  const addServer = (draft: Draft, where: { thisComputer: boolean } = { thisComputer: false }) => run(async () => {
+  const addServer = (draft: Draft, where: { thisComputer: boolean; required?: boolean } = { thisComputer: false }) => run(async () => {
     // "This computer only": Myself writes where the This computer view does;
     // a checkout keeps it in the checkout.
     const toCloud = (cloudView || checkoutAdd) && !where.thisComputer;
@@ -635,7 +635,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(toCloud ? addTargetRows : localRows), persist: async (server, secrets) => {
       if (toCloud) {
         if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to add a server here.");
-        await writeCloudServer(addRepository ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: addRepository, config: server, secrets });
+        const saved = await writeCloudServer(addRepository ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: addRepository, config: server, secrets });
+        // Share: "Members can turn it off" unticked requires it (Cust-MCP-Edit-flows #2).
+        if (where.required && addTargetOwner === "organization") await setCloudMcpRequired(cloud.key, saved.id, true);
         cloud.refresh();
         return;
       }
@@ -1162,11 +1164,14 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             targetLabel={currentLabel}
             targetHint={addTargetHint(view, organizationName)}
             takenNames={takenNamesFor(addTargetRows)}
-            {...(githubRepo && canAdmin && organizationName ? {
-              owner: addOwner,
+            {...(githubRepo && organizationName ? {
+              // Members see the owner fixed to Myself (Cust-MCP-Edit-flows #5).
+              owner: canAdmin ? addOwner : "user" as const,
               owners: [{ value: "user" as const, label: "Myself" }, { value: "organization" as const, label: organizationName }],
-              onOwnerChange: setAddOwner,
+              ...(canAdmin ? { onOwnerChange: setAddOwner } : {}),
+              repository: githubRepo,
             } : {})}
+            {...(view === "org" && canAdmin && organizationName ? { shareWith: organizationName } : {})}
             canImport={view === "local"}
             thisComputerOption={view === "user" || checkoutAdd}
             {...(checkoutAdd && repoProject ? { thisComputerNote: `Adds to ${repoProject.name} on this computer only.` } : {})}

@@ -372,22 +372,25 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     const paste = pick.getByLabel("Paste a URL or a config", { exact: true });
     await paste.fill("https://shared.example.test/mcp");
     await paste.press("Enter");
-    // A pasted address waits on the first step (Cust-MCP-Add-flows #1).
+    // A pasted address waits on the first step, without Custom server or the
+    // note (Cust-MCP-Add-flows #1).
     await expect(pick).toContainText("Pasting JSON or TOML from another tool lists every server it holds, ready to import.");
+    await expect(pick.getByRole("button", { name: /^Custom server/ })).toHaveCount(0);
+    await expect(pick).not.toContainText("Adds to");
     await pick.getByRole("button", { name: /^Add as a custom server/ }).click();
     const add = page.getByRole("dialog", { name: "Custom server", exact: true });
     await expect(add.getByLabel("Name", { exact: true })).toHaveValue("shared");
     await expect(add.getByLabel("URL", { exact: true })).toHaveValue("https://shared.example.test/mcp");
     await settled(add);
     await shot(page, "add-custom");
-    // Sign in is the default and names the button; without sign-in it's Add.
+    // Sign in is the default and names the button; without sign-in it's Add server.
     await expect(add.getByRole("button", { name: "Add and sign in", exact: true })).toBeVisible();
     await add.getByRole("radiogroup", { name: "Authentication" }).getByRole("radio", { name: "None", exact: true }).click();
-    await add.getByRole("button", { name: "Add", exact: true }).click();
+    await add.getByRole("button", { name: "Add server", exact: true }).click();
     await expect(add.getByRole("alert")).toContainText("Already in Acme as shared-docs.");
     await add.getByRole("button", { name: "Cancel", exact: true }).first().click();
     await expect(add.getByRole("alert")).toHaveCount(0);
-    await add.getByRole("button", { name: "Add", exact: true }).click();
+    await add.getByRole("button", { name: "Add server", exact: true }).click();
     await add.getByRole("button", { name: "Add anyway", exact: true }).click();
     // The drawer stays and turns into the new server's (Cust-MCP-Add-flows #3).
     await expect(page.getByRole("dialog", { name: "shared", exact: true })).toBeVisible();
