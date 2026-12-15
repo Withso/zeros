@@ -214,6 +214,9 @@ const commandTable: Record<string, CommandHandler> = {
   remote_hosts_uncertain_dismiss: notImpl("remote_hosts_uncertain_dismiss", 1),
   process_relaunch: notImpl("process_relaunch", 8),
   system_idle_time: notImpl("system_idle_time", 8),
+  quit_confirm_report: notImpl("quit_confirm_report", 8),
+  quit_confirm_get: notImpl("quit_confirm_get", 8),
+  quit_confirm_set: notImpl("quit_confirm_set", 8),
 
   // ── Agent attachment staging and context graph ───────────────
   // Moves base64 attachment bytes into the workspace's .context.

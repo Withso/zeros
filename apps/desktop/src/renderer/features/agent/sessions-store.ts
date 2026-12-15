@@ -2140,6 +2140,24 @@ export function anyAgentHasActiveWork(
   );
 }
 
+/** Local chats a quit would stop: an open turn, send, background task or
+ *  workflow. Cloud work runs on its VM and survives a quit, so it never counts. */
+export function countLocalAgentsWithActiveWork(
+  state: Pick<SessionsStoreState, "sessions" | "pendingLocalTurns">,
+): number {
+  const working = new Set<string>();
+  for (const [chatId, slot] of Object.entries(state.sessions)) {
+    if (!isCloudWorkspace(slot.cwd) && !parseCloudScopedId(chatId) && (
+      slot.status === "streaming" ||
+      agentSessionHasActiveWork(slot, state.pendingLocalTurns[chatId])
+    )) working.add(chatId);
+  }
+  for (const [chatId, turnId] of Object.entries(state.pendingLocalTurns)) {
+    if (turnId && !isCloudWorkspace(state.sessions[chatId]?.cwd) && !parseCloudScopedId(chatId)) working.add(chatId);
+  }
+  return working.size;
+}
+
 /** {@link anyAgentHasActiveWork} as a primitive subscription, stable across
  *  token-chunk churn. */
 export function useAnyAgentRunning(): boolean {
