@@ -306,7 +306,7 @@ export interface AgentSessionControls {
   /** Cancel the in-flight prompt (if any). */
   cancel(): Promise<void>;
   /** Stop one background task without cancelling the foreground turn. */
-  stopBackgroundTask(taskId: string): void;
+  stopBackgroundTask(taskId: string): Promise<void>;
   /** Exchange one redacted live-port id for an ephemeral browser admission.
    * The caller must keep `admissionUrl` out of persisted state. */
   openBoundaryPort?(

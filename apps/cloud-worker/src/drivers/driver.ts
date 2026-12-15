@@ -108,6 +108,8 @@ export interface Driver {
    *  once the provider accepted it; `settled` resolves when it ends, fails, is
    *  stopped or the driver is disposed. Its compaction row is ordinary events. */
   compact?(): Promise<{ settled: Promise<void> }>;
+  /** Optional: stop one task from the latest background_tasks_update snapshot. */
+  stopBackgroundTask?(taskId: string): Promise<void>;
   /** Optional native live settings; credentials never enter this courier. */
   updateConfig?(config: { model?: string; effort?: string; fast: boolean; speed?: ChatSpeed; context?: string; commitCredit?: boolean; autoCompactWindow?: ClaudeAutoCompactWindow }): Promise<void>;
   /** The next prompt would replace the process that owns background work. */

@@ -160,17 +160,27 @@ describe("remote destinations behind an ordinary Local slot", () => {
 describe("Local sessions keep their route (control)", () => {
   beforeEach(() => { useWorkspaceStore.setState({ chats: [row()] }); });
 
-  it("sends production-shaped model, compaction and background Stop messages", () => {
+  it("sends production-shaped model, compaction and background Stop messages", async () => {
     const h = harness("/repo");
     h.action("setModel")("chat", "gpt-5");
     h.action("compactContext")("chat");
-    h.action("stopBackgroundTask")("chat", "task");
     expect(h.bridge.send.mock.calls.map(([message]) => message)).toEqual([
       { type: "AGENT_SET_MODEL", agentId: "codex", executionId: "execution", sessionId: "execution", model: "gpt-5" } satisfies Payload<AgentSetModelMessage>,
       { type: "AGENT_COMPACT", agentId: "codex", executionId: "execution", sessionId: "execution" } satisfies Payload<AgentCompactMessage>,
-      { type: "AGENT_STOP_BACKGROUND_TASK", agentId: "codex", executionId: "execution", sessionId: "execution", taskId: "task" } satisfies Payload<AgentStopBackgroundTaskMessage>,
     ]);
+    h.bridge.request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", op: "AGENT_STOP_BACKGROUND_TASK", result: { taskId: "task", accepted: true } } as never);
+    await h.action<Promise<void>>("stopBackgroundTask")("chat", "task");
+    expect(h.bridge.request).toHaveBeenCalledExactlyOnceWith(
+      { type: "AGENT_STOP_BACKGROUND_TASK", agentId: "codex", executionId: "execution", sessionId: "execution", taskId: "task" } satisfies Payload<AgentStopBackgroundTaskMessage>,
+      30_000,
+    );
     expect(h.notify).not.toHaveBeenCalled();
+  });
+
+  it("rejects background Stop with the agent's reason", async () => {
+    const h = harness("/repo");
+    h.bridge.request.mockResolvedValueOnce({ type: "AGENT_ERROR", message: "Stop the chat to cancel a wake-up." } as never);
+    await expect(h.action<Promise<void>>("stopBackgroundTask")("chat", "task")).rejects.toThrow("Stop the chat to cancel a wake-up.");
   });
 
   it("applies a live configuration update and stamps it", () => {

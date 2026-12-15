@@ -683,6 +683,17 @@ export class Agents {
           return;
         }
         case "AGENT_COMPACT": return await this.compact(message);
+        case "AGENT_STOP_BACKGROUND_TASK": {
+          const route = this.route(message);
+          // Background tasks live in the driver's process; without one none remain.
+          const driver = route.driver;
+          if (!driver) throw new WorkspaceError("VALIDATION_FAILED", "That background task is no longer running.");
+          if (!driver.stopBackgroundTask) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot stop background tasks in cloud workspaces.");
+          await driver.stopBackgroundTask(message.taskId);
+          await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: message.id,
+            op: "AGENT_STOP_BACKGROUND_TASK", result: { taskId: message.taskId, accepted: true } }));
+          return;
+        }
         case "AGENT_CLOSE_SESSION": {
           const id = message.executionId ?? message.sessionId;
           const route = id ? this.routes.get(id) : message.chatId ? this.chats.get(message.chatId) : undefined;

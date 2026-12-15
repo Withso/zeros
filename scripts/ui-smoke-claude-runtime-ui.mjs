@@ -97,10 +97,10 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
     await expect(state.locator("[data-background-task-run]")).toHaveCount(id === "background-run-2" || id === "background-run-late" ? 1 : 0);
     if (id !== "background-run-finished") {
       await expect(state.getByText("Waiting for 1 background task", { exact: true })).toBeVisible();
-      const elapsed = await state.locator("[role=status] .tabular-nums").innerText();
+      const elapsed = await state.locator("[data-background-tasks] .tabular-nums").innerText();
       const minutes = Number(elapsed.match(/(\d+)m/)?.[1] ?? 0);
       const seconds = Number(elapsed.match(/(\d+)s/)?.[1] ?? 0);
-      check(`${id} waiting uses the original turn clock`, minutes * 60 + seconds >= 52, elapsed);
+      check(`${id} waiting shows the task's own run time`, minutes * 60 + seconds >= 52, elapsed);
     } else await expect(state.getByText("Waiting for 1 background task", { exact: true })).toHaveCount(0);
   }
   await expect(page.locator("#background-run-2 [data-background-task-run]")).toHaveText("Run2");

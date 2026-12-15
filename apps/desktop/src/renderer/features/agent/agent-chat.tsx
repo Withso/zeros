@@ -97,6 +97,7 @@ import {
   type ComposerSegment,
 } from "./composer-editor";
 import { QueuedMessagesCard } from "./queued-messages-card";
+import { BackgroundTasksCard } from "./background-task-activity";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
 import { textFileAttachment } from "./composer-editor/attachment-io";
 import { chatAttachmentName, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
@@ -5017,7 +5018,12 @@ function AgentChatBody({
   const warmSideChatThroughRef = useLatestCallback(warmSideChat);
   const signInThroughRef = useLatestCallback(handleSignIn);
   const chooseModelThroughRef = useLatestCallback(() => openModelPicker?.());
-  const stopWorkflow = session.stopBackgroundTask;
+  const stopBackgroundTask = session.stopBackgroundTask;
+  // The workflow snapshot shows whether Stop took effect.
+  const stopWorkflow = useCallback(
+    (taskId: string) => void stopBackgroundTask(taskId).catch(() => {}),
+    [stopBackgroundTask],
+  );
   const transcriptActions = useMemo<TranscriptTurnActions>(
     () => ({
       editAndResubmit: editAndResubmitThroughRef,
@@ -5094,7 +5100,6 @@ function AgentChatBody({
   );
   const tailBackgroundStartedAt =
     session.backgroundActivity?.startedAt ?? session.backgroundTasksWaitingSince;
-  const tailBackgroundTasks = waitingForBackgroundTasks ? session.backgroundTasks : undefined;
   const transcriptTail = useMemo<TranscriptTurnTail>(
     () => ({
       failure: session.failure,
@@ -5104,7 +5109,6 @@ function AgentChatBody({
       activeTurnStartedAt: session.activeTurnStartedAt,
       backgroundContinuationActive,
       backgroundStartedAt: tailBackgroundStartedAt,
-      backgroundTasks: tailBackgroundTasks,
       workflow: activeWorkflow,
     }),
     [
@@ -5115,7 +5119,6 @@ function AgentChatBody({
       session.activeTurnStartedAt,
       backgroundContinuationActive,
       tailBackgroundStartedAt,
-      tailBackgroundTasks,
       activeWorkflow,
     ],
   );
@@ -5499,6 +5502,14 @@ function AgentChatBody({
             onStatus={setGoalStatus}
             onDelete={deleteGoal}
           />}
+          <BackgroundTasksCard
+            key={chatId}
+            tasks={session.backgroundTasks}
+            waiting={waitingForBackgroundTasks}
+            cloud={isCloudWorkspace(session.cwd)}
+            active={surfaceActive}
+            onStop={stopBackgroundTask}
+          />
           {/* Sends typed mid-turn dock here as a card above the permission or
               question card. ↑ from the composer walks the list. */}
           <QueuedMessagesCard

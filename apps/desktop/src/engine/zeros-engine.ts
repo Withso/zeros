@@ -5751,6 +5751,15 @@ export class ZerosEngine {
             msg.sessionId,
             msg.taskId,
           );
+          client.send(
+            createMessage({
+              type: "WORKSPACE_RESPONSE",
+              source: "engine",
+              requestId: msg.id,
+              op: "AGENT_STOP_BACKGROUND_TASK",
+              result: { taskId: msg.taskId, accepted: true },
+            }),
+          );
           return;
         }
         case "AGENT_STEER": {

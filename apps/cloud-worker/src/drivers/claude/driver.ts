@@ -16,7 +16,7 @@ import { persistCompileCache } from "../../compile-cache";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
 import { InputQueue, createDeferred, type Deferred } from "./input-queue";
 import { isClaudeBackgroundAcknowledgement, isUnownedClaudeResult } from "./result-ownership";
-import { ClaudeStreamTranslator } from "./translator";
+import { ClaudeStreamTranslator, isScheduledWakeupTaskId } from "./translator";
 import { isClaudeParentProgress } from "./event-feedback";
 import { hasClaudeModelContent } from "./first-content";
 import { normalizeProviderError } from "../shared/provider-error";
@@ -24,6 +24,7 @@ import { retainProviderFailure } from "../../provider-failure";
 import { unsupportedInputNotice } from "../shared/unsupported-input";
 import { CLOUD_INPUT_TIMEOUT_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
 import { mcpInventory, mcpRowIdentity } from "../../mcp/session-inventory";
+import { WorkspaceError } from "../../workspace/scope";
 
 export const CLAUDE_VERSION = "0.3.341";
 interface NativeQuery extends AsyncIterable<unknown> {
@@ -33,6 +34,7 @@ interface NativeQuery extends AsyncIterable<unknown> {
   getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
   supportedCommands?: () => Promise<unknown[]>;
   mcpServerStatus?: Query["mcpServerStatus"];
+  stopTask?: Query["stopTask"];
 }
 /** The SDK's 1.3 MB entry and its dependencies load once, on first use. */
 let sdkQuery: Promise<NonNullable<ClaudeOptions["query"]>> | undefined;
@@ -312,6 +314,17 @@ export class ClaudeDriver implements Driver {
       });
       process.autoCompactWindow = config.autoCompactWindow;
     } catch { console.warn("[claude] Live settings update failed; selections remain set for the next query."); }
+  }
+
+  async stopBackgroundTask(taskId: string): Promise<void> {
+    const process = this.process;
+    if (!process || this.disposed) throw new WorkspaceError("VALIDATION_FAILED", "That background task is no longer running.");
+    // A wake-up is a cron entry outside the SDK task registry; Stop retires the query that holds it.
+    if (isScheduledWakeupTaskId(taskId)) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Stop the chat to cancel a wake-up.");
+    if (!process.query.stopTask) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This Claude version cannot stop background tasks.");
+    try { await process.query.stopTask(taskId); }
+    // Native error text can carry private paths or commands.
+    catch { throw new WorkspaceError("VALIDATION_FAILED", "Claude could not stop that background task."); }
   }
 
   interrupt(): Promise<void> {

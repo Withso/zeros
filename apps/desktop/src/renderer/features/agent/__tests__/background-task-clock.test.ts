@@ -30,7 +30,7 @@ vi.mock("@/renderer/shared/ui/loading", async (original) => ({
   ZerosSpinner: () => null,
 }));
 
-import { BackgroundTasksWaitingLine } from "../background-task-activity";
+import { BackgroundTasksCard } from "../background-task-activity";
 import type { BackgroundTask } from "../../../platform/bridge/agent-events";
 
 let page: EventTarget & { visibilityState: string };
@@ -41,7 +41,11 @@ const tasks: BackgroundTask[] = [
 
 function render(startedAt: number, active = true, pending = tasks) {
   return renderToStaticMarkup(
-    createElement(BackgroundTasksWaitingLine, { tasks: pending, startedAt, active }),
+    createElement(BackgroundTasksCard, {
+      tasks: pending.map((task) => ({ ...task, startedAt })),
+      active,
+      onStop: async () => {},
+    }),
   );
 }
 function mount(startedAt = Date.now(), active = true, pending = tasks) {
@@ -133,7 +137,7 @@ describe("background task display clock", () => {
     mount(Date.now(), false);
     mount(Date.now(), true, []);
     expect(vi.getTimerCount()).toBe(0);
-    expect(render(Date.now(), false)).toBe("");
+    expect(render(Date.now(), false)).not.toContain("0s");
     expect(render(Date.now(), true, [])).toBe("");
   });
 

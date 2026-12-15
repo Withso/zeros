@@ -29,8 +29,7 @@ import { EventStripe } from "./renderers/event-stripe";
 import { MessageView } from "./renderers";
 import type { RendererContext } from "./renderers";
 import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
-import type { BackgroundTask, WorkflowProgress } from "../../platform/bridge/agent-events";
-import { BackgroundTasksWaitingLine } from "./background-task-activity";
+import type { WorkflowProgress } from "../../platform/bridge/agent-events";
 import { useTurnSequence } from "./use-turn-sequence";
 import { TurnDisclosureProvider, useTurnDisclosure } from "./turn-disclosures";
 import type { TurnSegment } from "./turn-partition";
@@ -81,8 +80,6 @@ interface TurnEventListProps {
   /** Provider-turn start fallback for an adopted live turn whose newest visual
    * segment has not received an event yet. */
   activityStartedAt?: number;
-  /** Claude's quiet continuation belongs below the settled output/footer. */
-  backgroundTasks?: BackgroundTask[];
   surfaceActive?: boolean;
   /** Newest foreground workflow for this exact session. It renders only at
    * the live visual tail, directly above the ordinary agent shimmer. */
@@ -107,7 +104,6 @@ export const TurnEventList = memo(function TurnEventList({
   showActivity = true,
   activityEvents,
   activityStartedAt,
-  backgroundTasks,
   surfaceActive = true,
   workflow,
   onStopWorkflow,
@@ -147,7 +143,6 @@ export const TurnEventList = memo(function TurnEventList({
   const root = useRef<HTMLDivElement>(null);
   const waitingOnComputer = useCloudComputerWait(showShimmer ? cloudWaitingSince : undefined, root);
   const [gibberish] = useExperimentalFeature("gibberishAgentThinking");
-  const showBackgroundWaiting = isActive && showActivity && !live && !awaitingUserInput && !!backgroundTasks?.length;
   const workflowRow =
     tail.workflow && workflow && onStopWorkflow
       ? { workflow, onStop: onStopWorkflow }
@@ -186,7 +181,6 @@ export const TurnEventList = memo(function TurnEventList({
   if (
     sequence.length === 0 &&
     !showShimmer &&
-    !showBackgroundWaiting &&
     !workflowRow &&
     !footer
   ) {
@@ -221,13 +215,6 @@ export const TurnEventList = memo(function TurnEventList({
             hovered row and the badge. */}
         {footer && sequence.at(-1)?.kind === "working" && <div aria-hidden="true" className="h-1 shrink-0" />}
         {footer}
-        {showBackgroundWaiting && (
-          <BackgroundTasksWaitingLine
-            tasks={backgroundTasks!}
-            startedAt={pickStartedAt(activityEvents ?? events, activityStartedAt)}
-            active={surfaceActive}
-          />
-        )}
       </div>
     </TurnDisclosureProvider>
   );

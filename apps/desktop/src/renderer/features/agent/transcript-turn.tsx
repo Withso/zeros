@@ -20,7 +20,7 @@ import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { promptTerminal } from "./cloud-prompt-channel";
 import type { CloudTurnEnding } from "./cloud-turn-presentation";
 import type { AgentFailure } from "../../platform/bridge/failure";
-import type { BackgroundTask, WorkflowProgress } from "../../platform/bridge/agent-events";
+import type { WorkflowProgress } from "../../platform/bridge/agent-events";
 import { AuthenticationNotice } from "./authentication-notice";
 import {
   authenticationFailureMessage,
@@ -101,7 +101,6 @@ export interface TranscriptTurnTail {
   activeTurnStartedAt: number | null;
   backgroundContinuationActive: boolean;
   backgroundStartedAt: number | null | undefined;
-  backgroundTasks: BackgroundTask[] | undefined;
   workflow: WorkflowProgress | null;
 }
 
@@ -336,7 +335,6 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               isActive={isActiveProviderSegment}
               isStreaming={turnInFlight && !authStopped}
               showActivity={isActivityTail}
-              backgroundTasks={tail?.backgroundTasks}
               surfaceActive={shared.surfaceActive}
               activityEvents={turn.providerEvents}
               activityStartedAt={startedAt ?? pickStartedAt(

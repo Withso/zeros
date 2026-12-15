@@ -53,6 +53,7 @@ import type {
   AgentSessionsListMessage,
   AgentSafetyReviewRetriedMessage,
   AgentSteeredMessage,
+  WorkspaceResponseMessage,
 } from "../../platform/bridge/messages";
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
@@ -5126,18 +5127,22 @@ export function AgentSessionsProvider({
   );
 
   const stopBackgroundTask = useCallback<SessionsActions["stopBackgroundTask"]>(
-    (chatId, taskId) => {
+    async (chatId, taskId) => {
       if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return;
-      if (!bridge || !taskId) return;
+      if (!bridge) throw new Error("Engine not connected");
       const current = getStore().sessions[chatId];
-      if (!current?.agentId || !current.sessionId) return;
-      bridge.send({
-        type: "AGENT_STOP_BACKGROUND_TASK",
-        agentId: current.agentId,
-        executionId: current.executionId ?? current.sessionId,
-        sessionId: current.sessionId,
-        taskId,
-      });
+      if (!taskId || !current?.agentId || !current.sessionId) return;
+      const response = await bridge.request<WorkspaceResponseMessage | AgentErrorMessage>(
+        {
+          type: "AGENT_STOP_BACKGROUND_TASK",
+          agentId: current.agentId,
+          executionId: current.executionId ?? current.sessionId,
+          sessionId: current.sessionId,
+          taskId,
+        },
+        30_000,
+      );
+      if (response.type === "AGENT_ERROR") throw new Error(response.message || "The task could not be stopped.");
     },
     [bridge, getStore],
   );
