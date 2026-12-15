@@ -68,9 +68,9 @@ describe("Codex session tool connections", () => {
         status: "error",
         detail: DISCOVERY_FAILED,
       },
-      { id: "empty", name: "empty", status: "connected" },
-      { id: "cached", name: "cached", status: "connected" },
-      { id: "legacy", name: "legacy", status: "connected" },
+      { id: "empty", name: "empty", status: "connected", toolCount: 0 },
+      { id: "cached", name: "cached", status: "connected", toolCount: 1 },
+      { id: "legacy", name: "legacy", status: "connected", toolCount: 0 },
       {
         id: "auth",
         name: "auth",

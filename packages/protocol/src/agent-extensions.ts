@@ -176,6 +176,9 @@ export const sessionToolInventoryEntrySchema = z
     environmentId: z.string().max(512).optional(),
     /** Local means provider files on this device, not registry or account inventory. */
     source: z.enum(["local"]).optional(),
+    /** Tools a connected MCP server gave this chat. Only the counted
+     * operation sends it; older renderers parse entries strictly. */
+    toolCount: z.number().int().min(0).max(100_000).optional(),
   })
   .strict();
 export type SessionToolInventoryEntry = z.infer<
@@ -208,6 +211,22 @@ export type SessionToolsInventorySnapshot = z.infer<
 >;
 
 export const SCOPED_SESSION_INVENTORY_OP = "tools.session.scopedInventory";
+/** The scoped inventory plus each MCP server's tool count. */
+export const COUNTED_SESSION_INVENTORY_OP = "tools.session.countedInventory";
+
+/** Clients of the scoped operation parse each entry strictly. */
+export function scopedSessionToolInventory(
+  snapshot: SessionToolsInventorySnapshot,
+): SessionToolsInventorySnapshot {
+  if (!snapshot.groups) return snapshot;
+  return {
+    ...snapshot,
+    groups: snapshot.groups.map((group) => ({
+      ...group,
+      entries: group.entries.map(({ toolCount: _count, ...entry }) => entry),
+    })),
+  };
+}
 
 /** Clients of the original grouped operation parse each entry strictly. */
 export function legacySessionToolInventory(
@@ -218,7 +237,7 @@ export function legacySessionToolInventory(
     ...snapshot,
     groups: snapshot.groups.map((group) => ({
       ...group,
-      entries: group.entries.map(({ environmentId: _scope, status, ...entry }) => ({
+      entries: group.entries.map(({ environmentId: _scope, toolCount: _count, status, ...entry }) => ({
         ...entry,
         status: status === "deferred" ? "connecting" : status,
       })),

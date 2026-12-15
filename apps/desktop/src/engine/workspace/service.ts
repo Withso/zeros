@@ -59,7 +59,9 @@ import {
 import {
   sessionToolQuerySchema,
   SCOPED_SESSION_INVENTORY_OP,
+  COUNTED_SESSION_INVENTORY_OP,
   legacySessionToolInventory,
+  scopedSessionToolInventory,
   sessionToolAuthSchema,
   type SessionToolsSnapshot,
   type SessionToolsInventorySnapshot,
@@ -1263,6 +1265,7 @@ const REMOTE_READABLE = new Set<string>([
   "tools.session.list",
   "tools.session.inventory",
   SCOPED_SESSION_INVENTORY_OP,
+  COUNTED_SESSION_INVENTORY_OP,
 ]);
 
 /** Chat/transcript LIST mutations a remote client may issue without host
@@ -3896,7 +3899,8 @@ export class WorkspaceService {
       // Gateway status is credential-free and shared with qualified cloud UI.
       case "tools.session.list":
       case "tools.session.inventory":
-      case SCOPED_SESSION_INVENTORY_OP: {
+      case SCOPED_SESSION_INVENTORY_OP:
+      case COUNTED_SESSION_INVENTORY_OP: {
         const query = sessionToolQuerySchema.parse(params);
         const cwd = this.resolveSessionToolCwd(query.workspaceId, remote);
         if (!this.sessionToolAccess)
@@ -3911,7 +3915,8 @@ export class WorkspaceService {
           query.sessionId,
           cwd,
         );
-        const result = op === "tools.session.inventory" ? legacySessionToolInventory(snapshot) : snapshot;
+        const result = op === "tools.session.inventory" ? legacySessionToolInventory(snapshot)
+          : op === SCOPED_SESSION_INVENTORY_OP ? scopedSessionToolInventory(snapshot) : snapshot;
         return remote || !hostLocalResources
           ? {
               ...result,
