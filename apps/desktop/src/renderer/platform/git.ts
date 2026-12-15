@@ -2302,6 +2302,8 @@ export interface PrTimelineItem {
   body: string;
   url: string | null;
   createdAt: number;
+  /** When the body was last edited; absent from older engines and control planes. */
+  editedAt?: number | null;
 }
 
 export async function ghPrChecks(args: {

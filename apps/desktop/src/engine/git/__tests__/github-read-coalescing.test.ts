@@ -65,6 +65,15 @@ beforeEach(() => {
 afterEach(() => { setTokenStoreForTesting(null); setOctokitFactoryForTesting(null); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("Local GitHub observation sharing", () => {
+  it("reads a conversation comment's edit time, and none for a review or an unedited comment", async () => {
+    const user = { login: "reviewer", avatar_url: null };
+    const comment = (id: number, updated: string) => ({ id, user, body: "Note", html_url: null, created_at: "2026-01-01T00:00:00Z", updated_at: updated });
+    oct.issues.listComments.mockResolvedValue({ data: [comment(1, "2026-01-01T02:00:00Z"), comment(2, "2026-01-01T00:00:00Z")] } as never);
+    oct.pulls.listReviews.mockResolvedValue({ data: [{ id: 3, user, state: "COMMENTED", body: "Done", html_url: null, submitted_at: "2026-01-01T03:00:00Z" }] } as never);
+    const items = await getPrReviews({ workspaceId: "edits", prNumber: 4 });
+    expect(items.map(({ kind, id, editedAt }) => [kind, id, editedAt])).toEqual([
+      ["comment", 1, Date.parse("2026-01-01T02:00:00Z")], ["comment", 2, null], ["review", 3, null]]);
+  });
   it("passes an eight-second deadline to the inline review GraphQL POST", async () => {
     setOctokitFactoryForTesting(null);
     const deadline = vi.spyOn(AbortSignal, "timeout");

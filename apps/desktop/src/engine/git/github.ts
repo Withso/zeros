@@ -2690,6 +2690,15 @@ export interface PrTimelineItem {
   body: string;
   url: string | null;
   createdAt: number;
+  /** When the body was last edited. REST reports no edit time for a review,
+   *  so reviews carry null; older engines omit the field. */
+  editedAt?: number | null;
+}
+
+/** A conversation comment's `updated_at` moves only when it is edited. */
+function githubEditedAt(createdAt: string, updatedAt: string | undefined): number | null {
+  const created = Date.parse(createdAt), updated = updatedAt ? Date.parse(updatedAt) : NaN;
+  return updated > created ? updated : null;
 }
 
 /** Merged review + comment timeline for a PR, oldest-first. Covers the
@@ -2733,6 +2742,7 @@ export async function getPrReviews(opts: {
       body: r.body ?? "",
       url: r.html_url ?? null,
       createdAt: new Date(r.submitted_at ?? 0).getTime(),
+      editedAt: null,
     });
   }
   for (const c of comments.data) {
@@ -2745,6 +2755,7 @@ export async function getPrReviews(opts: {
       body: c.body ?? "",
       url: c.html_url ?? null,
       createdAt: new Date(c.created_at).getTime(),
+      editedAt: githubEditedAt(c.created_at, c.updated_at),
     });
   }
   return items.sort((a, b) => a.createdAt - b.createdAt);

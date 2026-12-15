@@ -9,6 +9,8 @@ export interface PrReviewComment {
   url: string | null;
   createdAt: number;
   updatedAt: number;
+  /** GitHub's `lastEditedAt`; null when never edited. Older readers omit it. */
+  editedAt?: number | null;
   commitSha: string | null;
 }
 

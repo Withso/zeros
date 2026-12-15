@@ -62,6 +62,8 @@ let mount = 0;
 // labels, merge methods and an editable description.
 let currentSub = (fixtureParams.get("sub") ?? "changes") as ReviewSubtab;
 const rich = fixtureParams.has("rich");
+// `?edited` marks a conversation comment and a line comment as edited.
+const edited = fixtureParams.has("edited");
 const DAY = 86_400_000;
 /** A commit date inside the local calendar day `daysAgo` back. The Commits tab
  *  groups by the viewer's day, so just after midnight "2 hours ago" is yesterday. */
@@ -163,7 +165,7 @@ const provider: ReviewProvider = {
           { kind: "review" as const, id: 4, author: "coderabbitai[bot]", authorAvatarUrl: null, state: "COMMENTED", body: "**Walkthrough**\n\nThe session helpers now compare MACs in constant time.", url: null, createdAt: Date.now() - DAY - 60_000 },
           { kind: "review" as const, id: 1, author: "priya-shah", authorAvatarUrl: null, state: "CHANGES_REQUESTED", body: "Please add a test for the SSO path.", url: null, createdAt: Date.now() - DAY },
           { kind: "review" as const, id: 2, author: "sam-lee", authorAvatarUrl: null, state: "APPROVED", body: "", url: null, createdAt: Date.now() - DAY / 2 },
-          { kind: "comment" as const, id: 3, author: "alex-morgan", authorAvatarUrl: null, state: "", body: "Addressed.", url: null, createdAt: Date.now() - DAY / 4 },
+          { kind: "comment" as const, id: 3, author: "alex-morgan", authorAvatarUrl: null, state: "", body: "Addressed.", url: null, createdAt: Date.now() - DAY / 4, ...(edited ? { editedAt: Date.now() - 2 * 3_600_000 } : {}) },
         ]
       : [],
   getDiff: async ({ reviewRef }) => {
@@ -289,6 +291,7 @@ function richThreads(): PrInlineReview["threads"] {
   const comment = (id: string, login: string, kind: "human" | "bot", body: string, ago: number) => ({
     id, databaseId: id.length, body, url: `https://github.com/example/fixture/pull/42#discussion_${id}`,
     createdAt: Date.now() - ago, updatedAt: Date.now() - ago, commitSha: null,
+    ...(edited && id === "c1" ? { editedAt: Date.now() - 3_600_000 } : {}),
     author: { login, avatarUrl: null, kind },
   });
   return [

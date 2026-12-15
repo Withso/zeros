@@ -44,6 +44,7 @@ import {
   getTeamStoreState,
   subscribeOrganizationSnapshots,
 } from "@/renderer/features/team/team-store";
+import { ReviewEditedMark } from "./review-edited-mark";
 import { ReviewComposer } from "./review-composer";
 import type { ReviewDraftStore } from "./review-draft-store";
 import type { ReviewAnchorState } from "./review-anchors";
@@ -335,16 +336,19 @@ export const InlineReviewThread = memo(function InlineReviewThread({
     // An out-of-range stored time would make toISOString throw during render.
     if (!(comment.createdAt > 0) || Number.isNaN(at.getTime())) return null;
     return (
-      <time
-        dateTime={at.toISOString()}
-        className="text-fg3 shrink-0 text-3xxs leading-4"
-        title={at.toLocaleString()}
-      >
-        {at.toLocaleDateString(undefined, {
-          month: "short",
-          day: "numeric",
-        })}
-      </time>
+      <>
+        <time
+          dateTime={at.toISOString()}
+          className="text-fg3 shrink-0 text-3xxs leading-4"
+          title={at.toLocaleString()}
+        >
+          {at.toLocaleDateString(undefined, {
+            month: "short",
+            day: "numeric",
+          })}
+        </time>
+        <ReviewEditedMark createdAt={comment.createdAt} editedAt={comment.editedAt} className="text-3xxs leading-4" />
+      </>
     );
   };
 

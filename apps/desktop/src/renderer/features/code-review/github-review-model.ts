@@ -97,6 +97,7 @@ export function githubReviewThreadItem(
       },
       body: comment.body,
       createdAt: comment.createdAt,
+      ...(comment.editedAt ? { editedAt: comment.editedAt } : {}),
     })),
     resolved: thread.isResolved,
     version: JSON.stringify([

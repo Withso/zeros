@@ -37,6 +37,7 @@ function thread(id = "thread-1") {
           url: "https://github.com/org/repo/pull/7#discussion_r21",
           createdAt: "2026-01-01T00:00:00Z",
           updatedAt: "2026-01-02T00:00:00Z",
+          lastEditedAt: "2026-01-02T00:00:00Z",
           originalCommit: { oid: sha },
         },
       ],
@@ -263,7 +264,7 @@ describe("GitHub inline review aggregate", () => {
       originalLine: 10,
       canResolve: true,
       comments: [
-        { author: { kind: "bot", login: "review-bot" }, commitSha: sha },
+        { author: { kind: "bot", login: "review-bot" }, commitSha: sha, editedAt: Date.parse("2026-01-02T00:00:00Z") },
       ],
     });
   });
