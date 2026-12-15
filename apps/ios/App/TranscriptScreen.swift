@@ -171,17 +171,20 @@ struct TranscriptScreen: View {
         .accessibilityLabel("Workspace menu")
     }
 
-    @ViewBuilder private func stack<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        if bisect == "nolazy" {
-            VStack(alignment: .leading, spacing: 14, content: content)
-        } else {
+    /// A short chat lays out every row at once. A lazy stack only measures what it shows and estimates the rest, and in
+    /// a chat about one screen tall, shrinking it during a pull to refresh (a sent message leaving the list) set its
+    /// estimates and the scroll offset chasing each other, which froze the app. A long chat still needs the lazy stack.
+    @ViewBuilder private func stack<Content: View>(lazy: Bool, @ViewBuilder _ content: () -> Content) -> some View {
+        if lazy {
             LazyVStack(alignment: .leading, spacing: 14, content: content)
+        } else {
+            VStack(alignment: .leading, spacing: 14, content: content)
         }
     }
 
     private func timeline(_ page: TranscriptPage) -> some View {
         ScrollView {
-            stack {
+            stack(lazy: page.groups.count > 40) {
                 if page.read.nextRangeRequest != nil {
                     Button("Load earlier messages") {
                         Task { await store.open(older: true) }
@@ -212,7 +215,7 @@ struct TranscriptScreen: View {
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
         .scrollPosition($position, anchor: .top)
-        .bisectIf(bisect == "noplace") { $0.onScrollGeometryChange(for: Bool?.self) { geometry in
+        .onScrollGeometryChange(for: Bool?.self) { geometry in
             guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
             return geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom > geometry.containerSize.height
         } action: { _, needsScroll in
@@ -221,7 +224,7 @@ struct TranscriptScreen: View {
             guard !placedTimeline, !store.transcript.loading, let needsScroll, page.groups.last != nil else { return }
             placedTimeline = true
             if needsScroll { settleAtEnd() }
-        } }
+        }
         // The read settled after the first layout: open at the newest message.
         .onChange(of: store.transcript.loading) { _, loading in
             guard !loading, !placedTimeline, store.transcript.value?.groups.last != nil else { return }
@@ -231,7 +234,7 @@ struct TranscriptScreen: View {
         .onScrollPhaseChange { _, phase in
             if phase == .interacting { userScrolled = true }
         }
-        .bisectIf(bisect == "noend") { $0.onScrollGeometryChange(for: TimelineEnd.self) { geometry in
+        .onScrollGeometryChange(for: TimelineEnd.self) { geometry in
             TimelineEnd(near: geometry.visibleRect.maxY >= geometry.contentSize.height - 16,
                         height: geometry.containerSize.height)
         } action: { old, new in
@@ -241,7 +244,7 @@ struct TranscriptScreen: View {
             } else {
                 atBottom = new.near
             }
-        } }
+        }
         .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
             if atBottom, !refreshing { position.scrollTo(edge: .bottom) }
         }
@@ -277,12 +280,8 @@ struct TranscriptScreen: View {
         VStack(alignment: .leading, spacing: 0) {
             TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy).padding(.vertical, entry.tool == nil ? 6 : 0)
             // The newest turn shows its footer once the agent is done with it.
-            if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy), bisect != "nofooter" {
-                if bisect == "spacer" {
-                    Color.clear.frame(height: 46)
-                } else {
-                    TurnFooterBar(footer: footer, copy: copy)
-                }
+            if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy) {
+                TurnFooterBar(footer: footer, copy: copy)
             }
         }
     }
@@ -665,14 +664,5 @@ private struct SelectableText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         if view.text != text { view.text = text }
-    }
-}
-
-// TEMPORARY (freeze bisect in CI): a fixture run may switch off one suspect.
-private let bisect = ProcessInfo.processInfo.environment["ZEROS_BISECT"] ?? ""
-
-private extension View {
-    @ViewBuilder func bisectIf<Modified: View>(_ off: Bool, _ apply: (Self) -> Modified) -> some View {
-        if off { self } else { apply(self) }
     }
 }
