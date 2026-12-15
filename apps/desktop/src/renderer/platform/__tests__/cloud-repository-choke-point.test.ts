@@ -98,6 +98,7 @@ const routed: Record<string, Call> = {
   postPrLineComment: id => review.postPrLineComment({ workspaceId: id, prNumber: 9, body: "b", path: "a.ts", side: "RIGHT", line: 1, commitSha: sha("a"), baseSha: sha("b") }),
   replyPrReviewThread: id => review.replyPrReviewThread({ workspaceId: id, prNumber: 9, body: "b", commentId: 1 }),
   setPrReviewThreadResolved: id => review.setPrReviewThreadResolved({ workspaceId: id, prNumber: 9, threadId: "t1", resolved: true }),
+  approvePr: id => review.approvePr({ workspaceId: id, prNumber: 9, revision: { headSha: sha("a"), baseSha: sha("b") } }),
 };
 /** Addressed by a repository root, not a workspace id: a workspace of several has no one root to honor, so it is refused. */
 const byRoot: Record<string, Call> = {
@@ -159,7 +160,7 @@ describe("the routing choke point for a workspace of several repositories", () =
   });
 
   it("refuses a pull request number on the bare workspace key: it may be another repository's", async () => {
-    for (const call of [routed.ghPrGet!, routed.ghPrMerge!, routed.ghPrMarkReady!, routed.ghPrComment!, routed.ghPrRerunFailed!, routed.getPrInlineReview!])
+    for (const call of [routed.ghPrGet!, routed.ghPrMerge!, routed.ghPrMarkReady!, routed.ghPrComment!, routed.ghPrRerunFailed!, routed.getPrInlineReview!, routed.approvePr!])
       await expect(call(root)).rejects.toThrow(/Choose which of this workspace's repositories/);
     expect(sent()).toEqual([]);
   });
