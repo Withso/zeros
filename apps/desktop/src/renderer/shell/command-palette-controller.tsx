@@ -19,6 +19,10 @@ import { canCreateWorkspaceIn, localWorkShowsEverywhere } from "../features/team
 import { usableCloudOrganization } from "../features/team/cloud-owner";
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { unifiedOrganizationGeneralSections } from "../features/settings/organization-general";
+import { useGithubLevels } from "../features/settings/cloud-github-levels";
+import { DEFAULT_REPO_SETTINGS_VIEW } from "../features/repositories/repo-page";
+import { organizationInvitationsOpen } from "../features/team/organization-summary";
+import { editChat } from "../state/cloud-chat-edits";
 import { projectGroupLookup } from "../state/project-identity";
 import { useOrganizationProjects } from "../state/use-organization-projects";
 import {
@@ -29,7 +33,7 @@ import {
   useTeams,
 } from "../features/team/team-store";
 import { revealInFinder } from "../platform/app";
-import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
+import { isCloudWorkspace, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { isNativeRuntime } from "../platform/runtime";
 import { copyToClipboardWithFallback } from "../shared/lib/clipboard";
 import { setPrefs } from "../shared/theme/store";
@@ -75,13 +79,17 @@ import { useAddProject } from "./add-project-provider";
 import { chatToCopy, copyActiveChat } from "./use-copy-chat-hotkey";
 import { CommandPalette } from "./command-palette";
 import { useCommandPaletteFiles } from "./command-palette-files";
+import { useCommandPaletteMessages } from "./command-palette-messages";
 import {
   actionPaletteEntries,
   chatPaletteEntries,
   filePaletteEntries,
+  messagePaletteEntries,
   paletteCapabilities,
   paletteWorkspaceForFolder,
   paletteWorkspacesForOwner,
+  projectPaletteEntries,
+  projectSettingsPaletteEntries,
   settingsPaletteEntries,
   workspacePaletteEntries,
   type PaletteAction,
@@ -243,6 +251,14 @@ function CommandPaletteSession({
   const category =
     chosenCategory ?? (capabilities.workspace ? "files" : "all");
   const unifiedSettings = isFeatureEnabled("unified-workspaces");
+  const cloudEnabled = isFeatureEnabled("cloud-workspaces");
+  const { me } = useTeams();
+  // Settings' own rule for the organization's Connections page.
+  const cloudOrganization = usableCloudOrganization(organization);
+  const organizationCloud = !localOwner && (!organization || !!cloudOrganization);
+  const levelsAvailable = cloudEnabled && !!cloudOrganization?.workspaceCapabilities?.cloud;
+  const githubLevels = useGithubLevels(me?.user.id ?? "", cloudOrganization?.id ?? "",
+    unifiedSettings && levelsAvailable && organizationCloud && !!me);
   const settingsAvailability = {
     unified: unifiedSettings,
     organizationGeneral:
@@ -252,8 +268,12 @@ function CommandPaletteSession({
         !!organization && hasCloudWorkspaceAccountAccess(organization.id),
       ).length > 0,
     local: localOwner,
-    organizationCloud: !localOwner && (!organization || !!usableCloudOrganization(organization)),
-    cloudEnabled: isFeatureEnabled("cloud-workspaces"),
+    organizationCloud,
+    organizationMembers:
+      unifiedSettings && !localOwner && !!organization && !organizationInvitationsOpen(organization),
+    organizationGithub:
+      !localOwner && levelsAvailable && !!githubLevels.connections && !githubLevels.connections.solo,
+    cloudEnabled,
     terminalAgentsEnabled: terminalAgents,
     computerUseSectionActive,
     simulatorsActive,
@@ -281,6 +301,37 @@ function CommandPaletteSession({
     () => chatPaletteEntries(chats, visible, allWorkspaces, openedAt),
     [chats, visible, allWorkspaces, openedAt],
   );
+  const messages = useCommandPaletteMessages(
+    query,
+    category === "all" || category === "chats",
+    visible,
+  );
+  const messageEntries = useMemo(
+    () => messagePaletteEntries(messages.hits, chats, visible, allWorkspaces),
+    [messages.hits, chats, visible, allWorkspaces],
+  );
+  const groupProjects = localWorkShowsEverywhere();
+  const projectGroupOf = useMemo(
+    () => (groupProjects ? projectGroupLookup(organizationProjects) : undefined),
+    [groupProjects, organizationProjects],
+  );
+  const projectEntries = useMemo(
+    () =>
+      projectPaletteEntries(
+        organizationProjects,
+        // Create's own rules: cloud projects only where this owner may create.
+        (project) =>
+          isCloudWorkspace(project.repoRoot)
+            ? cloudEnabled && canCreateWorkspaceIn(organization, "cloud")
+            : localOwner || localWorkShowsEverywhere(),
+        projectGroupOf,
+      ),
+    [organizationProjects, organization, localOwner, cloudEnabled, projectGroupOf],
+  );
+  const projectSettingsEntries = useMemo(
+    () => projectSettingsPaletteEntries(organizationProjects, projectGroupOf),
+    [organizationProjects, projectGroupOf],
+  );
   const fileEntries = useMemo(
     () =>
       filesEnabled && active.folder
@@ -290,10 +341,13 @@ function CommandPaletteSession({
   );
   const entries = [
     ...workspaceEntries,
+    ...projectEntries,
     ...chatEntries,
+    ...messageEntries,
     ...fileEntries,
     ...actionPaletteEntries(capabilities),
     ...settingsPaletteEntries(settingsAvailability),
+    ...projectSettingsEntries,
   ];
   const current = () => identity === commandPaletteIdentity();
 
@@ -454,12 +508,12 @@ function CommandPaletteSession({
           const chat = useWorkspaceStore
             .getState()
             .chats.find(
-              (row) =>
-                row.id === target.chatId &&
-                !row.archived &&
-                row.folder === target.folder,
+              (row) => row.id === target.chatId && row.folder === target.folder,
             );
-          if (!chat) return;
+          if (!chat || (chat.archived && workspaceIsReadOnly(target.workspace)))
+            return;
+          // A closed chat reopens, as the session list's open does.
+          if (chat.archived) editChat(dispatch, chat.id, { archived: false });
           prepareChatView(chat.id);
           void sessions.hydrateChat(chat.id);
           dispatch({
@@ -491,6 +545,14 @@ function CommandPaletteSession({
           );
           return revealWorkbench();
         }
+        case "project":
+          return addProject.openDispatcher(target.projectId);
+        case "project-settings":
+          return dispatch({
+            type: "OPEN_REPO_PAGE",
+            projectId: target.projectId,
+            view: DEFAULT_REPO_SETTINGS_VIEW,
+          });
         case "action":
           return runAction(target.action);
         case "settings":
@@ -521,6 +583,9 @@ function CommandPaletteSession({
       ? "Couldn't refresh files. Showing the last available list."
       : "Couldn't load files.";
     retry = files.retry;
+  } else if (messages.failed && category === "chats") {
+    notice = "Couldn't search messages.";
+    retry = messages.retry;
   } else if (
     category === "workspaces" &&
     workspaceFilter !== "active" &&
@@ -539,7 +604,9 @@ function CommandPaletteSession({
       workspaceFilter={workspaceFilter}
       onWorkspaceFilterChange={setWorkspaceFilter}
       loading={
-        category === "files" ? files.loading : live.loading || archives.loading
+        category === "files"
+          ? files.loading
+          : live.loading || archives.loading || (category === "chats" && messages.loading)
       }
       notice={notice}
       onRetry={retry}

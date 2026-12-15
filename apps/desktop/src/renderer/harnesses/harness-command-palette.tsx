@@ -62,6 +62,16 @@ localStorage.setItem(
       isGitRepository: true,
       addedAt: 1,
     },
+    // A project with no workspaces yet.
+    {
+      id: "empty",
+      name: "Empty project",
+      repoRoot: "/fixture/empty",
+      repoSlug: "example/empty",
+      originUrl: null,
+      isGitRepository: true,
+      addedAt: 2,
+    },
   ]),
 );
 
@@ -142,6 +152,19 @@ setActiveBridge({
         workspace?.path ?? String(message.params?.workspaceId),
       );
     }
+    if (message.op === "messages.search")
+      result = {
+        hits: String(message.params?.query).includes("flaky")
+          ? [
+              {
+                chatId: "chat-bravo",
+                msgId: "m1",
+                payload: JSON.stringify({ text: "Earlier\nWe saw the flaky test again" }),
+                createdAt: 5,
+              },
+            ]
+          : [],
+      };
     if (message.op === "settings.resolve")
       result = { effective: {}, sources: {}, warnings: [] };
     if (message.op === "settings.read")
@@ -266,7 +289,10 @@ const chatRows = [...rows.slice(0, 5), ...getCloudWorkspaceRows()].map(
   }),
 );
 useWorkspaceStore.setState({
-  chats: chatRows,
+  chats: [
+    ...chatRows,
+    { ...chatRows[0], id: "chat-closed", title: "deploy notes", archived: true },
+  ],
   activeChatId: "chat-alpha",
   activePage: "workspace",
   lastWorkspaceFolder: rows[0].path,
@@ -332,6 +358,9 @@ Object.assign(window, {
         folder,
         chatId: state.activeChatId,
         chats: state.chats.length,
+        closedChats: state.chats.filter((chat) => chat.archived).map((chat) => chat.id),
+        createProjectId: state.createWorkspaceProjectId,
+        repoId: state.activeRepoId,
         workbench: state.workbenchByScope[workbenchScopeForFolder(folder)],
         reveals,
         settings: localStorage.getItem("zeros:settings"),

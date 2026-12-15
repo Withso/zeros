@@ -24,6 +24,7 @@ export const PALETTE_CATEGORIES = [
     placeholder: "Search workspaces, chats, files, and actions…",
   },
   { id: "workspaces", label: "Workspaces", placeholder: "Search workspaces…" },
+  { id: "projects", label: "Projects", placeholder: "Search projects…" },
   { id: "chats", label: "Chats", placeholder: "Search chats…" },
   {
     id: "files",
@@ -398,6 +399,8 @@ const SETTINGS = [
     label: "Organization",
     keywords: ["general", "workspace api access", "local commands"],
   },
+  { id: "org-members", label: "Members", keywords: ["organization", "people", "team", "roles"] },
+  { id: "org-github", label: "Connections", keywords: ["organization", "github", "repositories", "projects"] },
   { id: "account", label: "Profile", keywords: ["account", "name"] },
   { id: "experimental", label: "Experimental", keywords: ["features"] },
 ] as const;
@@ -405,7 +408,16 @@ export type PaletteSettingsSection = (typeof SETTINGS)[number]["id"];
 
 export type PaletteTarget =
   | { type: "workspace"; workspace: Workspace }
-  | { type: "chat"; chatId: string; folder: string; workspace: Workspace }
+  | {
+      type: "chat";
+      chatId: string;
+      folder: string;
+      workspace: Workspace;
+      /** A closed chat: opening it reopens it, as the session list does. */
+      closed?: boolean;
+    }
+  | { type: "project"; projectId: string }
+  | { type: "project-settings"; projectId: string }
   | { type: "file"; folder: string; path: string }
   | { type: "action"; action: PaletteAction }
   | { type: "settings"; section: PaletteSettingsSection }
@@ -421,12 +433,17 @@ export interface PaletteEntry {
   shortcut?: string;
   keywords?: readonly string[];
   timestamp?: number;
+  /** Matched outside the palette (message search): shown for any query. */
+  matched?: boolean;
   target: PaletteTarget;
 }
 
 /** cmdk trims values. Encode identity parts so literal trailing spaces and
  * separators remain distinct while the target keeps the original path/ID. */
-function dynamicEntryId(kind: "workspace" | "chat" | "file", ...parts: string[]) {
+function dynamicEntryId(
+  kind: "workspace" | "chat" | "file" | "project" | "project-settings" | "message",
+  ...parts: string[]
+) {
   return [kind, ...parts.map((part) => encodeURIComponent(part))].join(":");
 }
 
@@ -506,8 +523,7 @@ export function chatPaletteEntries(
   const today = new Date(now);
   today.setHours(0, 0, 0, 0);
   const day = 86_400_000;
-  return chats
-    .filter((chat) => !chat.archived)
+  const entries = chats
     .flatMap((chat) => {
       // Resolve against ALL owners before filtering. An unrelated nested
       // workspace must not be absorbed by a visible parent checkout.
@@ -515,7 +531,9 @@ export function chatPaletteEntries(
       if (
         !workspace ||
         !visibleIds.has(workspace.id) ||
-        workspace.kind === "design"
+        workspace.kind === "design" ||
+        // Reopening edits the chat, which an archived workspace cannot take.
+        (chat.archived && workspaceIsReadOnly(workspace))
       )
         return [];
       const age = today.getTime() - chat.updatedAt;
@@ -523,8 +541,9 @@ export function chatPaletteEntries(
         {
           id: dynamicEntryId("chat", chat.id),
           category: "chats" as const,
-          group:
-            age <= 0
+          group: chat.archived
+            ? "Closed chats"
+            : age <= 0
               ? "Today"
               : age <= day
                 ? "Yesterday"
@@ -548,11 +567,126 @@ export function chatPaletteEntries(
             chatId: chat.id,
             folder: chat.folder,
             workspace,
+            ...(chat.archived ? { closed: true } : {}),
           },
         },
       ];
     })
     .sort((a, b) => b.timestamp - a.timestamp || a.id.localeCompare(b.id));
+  return [
+    ...entries.filter((entry) => !entry.target.closed),
+    ...entries.filter((entry) => entry.target.closed),
+  ];
+}
+
+/** A message search hit, already resolved to a visible chat. */
+export interface PaletteMessageHit {
+  chatId: string;
+  msgId: string;
+  /** The matching line of the message. */
+  line: string;
+  createdAt: number;
+}
+
+/** One row per chat: its newest matching message, newest chats first. */
+export function messagePaletteEntries(
+  hits: readonly PaletteMessageHit[],
+  chats: readonly ChatThread[],
+  visibleWorkspaces: readonly Workspace[],
+  allWorkspaces: readonly Workspace[],
+): PaletteEntry[] {
+  const visibleIds = new Set(visibleWorkspaces.map((workspace) => workspace.id));
+  const byId = new Map(chats.map((chat) => [chat.id, chat]));
+  const seen = new Set<string>();
+  const entries: PaletteEntry[] = [];
+  for (const hit of [...hits].sort(
+    (a, b) => b.createdAt - a.createdAt || a.msgId.localeCompare(b.msgId),
+  )) {
+    const chat = byId.get(hit.chatId);
+    if (!chat || seen.has(chat.id)) continue;
+    const workspace = paletteWorkspaceForFolder(chat.folder, allWorkspaces);
+    if (
+      !workspace ||
+      !visibleIds.has(workspace.id) ||
+      workspace.kind === "design" ||
+      (chat.archived && workspaceIsReadOnly(workspace))
+    )
+      continue;
+    seen.add(chat.id);
+    entries.push({
+      id: dynamicEntryId("message", chat.id, hit.msgId),
+      category: "chats",
+      group: "Messages",
+      label: chat.title || "Untitled chat",
+      detail: hit.line,
+      // The engine matched the text; the query need not appear in the row.
+      matched: true,
+      icon: chat.kind === "terminal" ? "terminal" : "chat",
+      timestamp: hit.createdAt,
+      target: {
+        type: "chat",
+        chatId: chat.id,
+        folder: chat.folder,
+        workspace,
+        ...(chat.archived ? { closed: true } : {}),
+      },
+    });
+  }
+  return entries;
+}
+
+/** The line of a message that holds the first query word, trimmed around it. */
+export function messageMatchLine(text: string, query: string): string {
+  const word = foldSearchText(query.trim().split(/\s+/)[0] ?? "");
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const line =
+    (word && lines.find((row) => foldSearchText(row).includes(word))) ??
+    lines[0] ??
+    "";
+  const at = word ? foldSearchText(line).indexOf(word) : -1;
+  const start = at > 40 ? at - 30 : 0;
+  const clipped = line.slice(start, start + 120);
+  return `${start > 0 ? "…" : ""}${clipped}${start + 120 < line.length ? "…" : ""}`;
+}
+
+/** Projects by name. Enter opens Create on the project. */
+export function projectPaletteEntries(
+  projects: readonly Project[],
+  canCreateIn: (project: Project) => boolean,
+  projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
+): PaletteEntry[] {
+  return projects.filter(canCreateIn).map((project) => {
+    const cloud = isCloudWorkspace(project.repoRoot);
+    return {
+      id: dynamicEntryId("project", project.id),
+      category: "projects",
+      group: "Projects",
+      label: projectDisplayName(project, projectGroupOf),
+      detail: [project.repoSlug, cloud ? "Cloud" : localWorkShowsEverywhere() ? "This Mac" : "Local"]
+        .filter(Boolean)
+        .join(" · "),
+      keywords: [project.name],
+      icon: cloud ? "cloud" : "folder",
+      target: { type: "project", projectId: project.id },
+    };
+  });
+}
+
+/** Each project's own settings, as the sidebar's Repository Settings opens. */
+export function projectSettingsPaletteEntries(
+  projects: readonly Project[],
+  projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
+): PaletteEntry[] {
+  return projects.map((project) => ({
+    id: dynamicEntryId("project-settings", project.id),
+    category: "settings",
+    group: "Project settings",
+    label: projectDisplayName(project, projectGroupOf),
+    detail: isCloudWorkspace(project.repoRoot) ? "Cloud" : undefined,
+    keywords: [project.name, project.repoSlug, "repository", "environment", "setup script"],
+    icon: "settings",
+    target: { type: "project-settings", projectId: project.id },
+  }));
 }
 
 /** Resolve the most specific registered owner before applying visibility. */
@@ -714,7 +848,7 @@ export function selectPaletteEntries(
   const words = foldSearchText(query).split(/\s+/).filter(Boolean);
   const phrase = words.join(" ");
   const searching = words.length > 0;
-  const counts = new Map<PaletteEntry["category"], number>();
+  const counts = new Map<PaletteEntry["category"] | "messages", number>();
   // Files keep the shared quick-open order. On All, the group follows other
   // matches of its best file's tier, so it neither ties exact names nor reorders.
   let fileRank = 0;
@@ -732,26 +866,34 @@ export function selectPaletteEntries(
     [];
   for (const entry of entries) {
     if (category !== "all" && entry.category !== category) continue;
-    const rank = !searching
+    let rank = !searching
       ? 0
-      : entry.category === "files"
-        ? fileRank
-        : paletteMatchRank(phrase, words, paletteSearchText(entry));
-    if (rank !== null) matches.push({ entry, index: matches.length, rank });
+      : entry.matched
+        ? 2 * UNRANKED
+        : entry.category === "files"
+          ? fileRank
+          : paletteMatchRank(phrase, words, paletteSearchText(entry));
+    if (rank === null) continue;
+    // Open chats, then closed chats, then message matches.
+    if (searching && entry.target.type === "chat" && entry.target.closed && !entry.matched)
+      rank += UNRANKED;
+    matches.push({ entry, index: matches.length, rank });
   }
   if (searching) matches.sort((a, b) => a.rank - b.rank || a.index - b.index);
   return matches
     .filter(({ entry }) => {
-      const count = counts.get(entry.category) ?? 0;
+      // Message matches have their own budget beside the chats found by name.
+      const key = entry.matched ? "messages" : entry.category;
+      const count = counts.get(key) ?? 0;
       const limit =
         category !== "all"
           ? 100
           : searching
             ? 20
-            : ["workspaces", "chats", "files"].includes(entry.category)
+            : ["workspaces", "projects", "chats", "files"].includes(entry.category)
               ? 5
               : 30;
-      counts.set(entry.category, count + 1);
+      counts.set(key, count + 1);
       return count < limit;
     })
     .slice(0, 100)

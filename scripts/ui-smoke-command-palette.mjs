@@ -394,4 +394,41 @@ export async function runCommandPaletteSmoke({ page, check }) {
     "narrow palette wraps categories, keeps search visible and restores focus on click-away",
     true,
   );
+
+  await navigate("alpha");
+  await open();
+  await input.fill("empty project");
+  await expect(row("project:empty")).toBeVisible();
+  await expect(row("project-settings:empty")).toBeVisible();
+  await row("project:empty").click();
+  await expect.poll(async () => (await state()).page).toBe("create");
+  expect((await state()).createProjectId).toBe("empty");
+  await navigate("alpha");
+  await open();
+  await category("Settings");
+  await input.fill("empty project");
+  await row("project-settings:empty").click();
+  await expect.poll(async () => (await state()).page).toBe("repo");
+  expect((await state()).repoId).toBe("empty");
+  check("a project with no workspace opens Create on it, and its settings page", true);
+
+  await navigate("alpha");
+  await open();
+  await category("Chats");
+  await input.fill("deploy notes");
+  await expect(dialog.getByText("Closed chats", { exact: true })).toBeVisible();
+  await row("chat:chat-closed").click();
+  await expect.poll(async () => (await state()).chatId).toBe("chat-closed");
+  expect((await state()).closedChats).not.toContain("chat-closed");
+  check("a closed chat is found by title and Enter reopens it", true);
+
+  await open();
+  await input.fill("flaky");
+  const message = row("message:chat-bravo:m1");
+  await expect(message).toContainText("We saw the flaky test again");
+  await expect(dialog.getByText("Messages", { exact: true })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(async () => (await state()).chatId).toBe("chat-bravo");
+  check("message text search lists the chat and its matching line, and opens it", true);
 }

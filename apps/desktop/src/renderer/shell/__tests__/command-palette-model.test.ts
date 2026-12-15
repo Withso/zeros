@@ -126,7 +126,7 @@ describe("command palette owner isolation", () => {
     ).toEqual(["mine"]);
   });
 
-  it("handles cloud identity and skips archived chats and Design-only workspaces", () => {
+  it("handles cloud identity, lists closed chats last and skips Design-only workspaces", () => {
     const design = workspace("design", { kind: "design" });
     const chats = [
       chat("cloud chat", cloud.path),
@@ -138,9 +138,13 @@ describe("command palette owner isolation", () => {
       chats,
       [cloud, design],
       [...rows, design],
-      1_000,
+      40 * 86_400_000,
     );
-    expect(entries.map((entry) => entry.label)).toEqual(["cloud chat"]);
+    expect(entries.map((entry) => [entry.label, entry.group])).toEqual([
+      ["cloud chat", "Older"],
+      ["archived", "Closed chats"],
+    ]);
+    expect(entries[1].target).toMatchObject({ type: "chat", closed: true });
     expect(entries[0].target).toMatchObject({
       type: "chat",
       folder: cloud.path,
