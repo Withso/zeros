@@ -254,7 +254,13 @@ struct TranscriptScreen: View {
     }
 
     private func row(_ entry: TranscriptEntry, page: TranscriptPage) -> some View {
-        TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy).padding(.vertical, entry.tool == nil ? 6 : 0)
+        VStack(alignment: .leading, spacing: 0) {
+            TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy).padding(.vertical, entry.tool == nil ? 6 : 0)
+            // The newest turn shows its footer once the agent is done with it.
+            if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy) {
+                TurnFooterBar(footer: footer, copy: copy)
+            }
+        }
     }
 
     /// Opens the chat at its end. Rows lay out lazily with estimated heights, so the first jump can stop short; it is
@@ -283,6 +289,7 @@ private struct TranscriptRow: View {
     let copy: (String) -> Void
     var ancestors: Set<String> = []
     @State private var showingPrevious = false
+    @State private var selecting = false
 
     @ViewBuilder var body: some View {
         switch entry.content {
@@ -290,15 +297,20 @@ private struct TranscriptRow: View {
             VStack(alignment: .trailing, spacing: 6) {
                 if !attachments.isEmpty { attachmentChips(attachments) }
                 if !text.full.isEmpty {
-                    VStack(alignment: .leading) { literal(text) }.font(.body).foregroundStyle(ZerosColor.ink)
+                    VStack(alignment: .leading) { literal(text, selectable: false) }.font(.body).foregroundStyle(ZerosColor.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 14).padding(.vertical, 10)
                         .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
+                        .contentShape(.contextMenuPreview, .rect(cornerRadius: 18))
+                        .contextMenu { messageMenu(text.full, formatted: false) }
+                        .sheet(isPresented: $selecting) { SelectTextSheet(text: text.full) }
                 }
             }
             .padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
         case let .assistant(text, blocks):
             TranscriptMarkdown(blocks: blocks, copy: copy).frame(maxWidth: .infinity, alignment: .leading)
+                .contextMenu { messageMenu(text.full, formatted: true) }
+                .sheet(isPresented: $selecting) { SelectTextSheet(text: plainText(markdown: text.full)) }
             if text.truncated { truncation(text.full) }
         case .tool(let tool):
             disclosure(entry.id, expanded: $expanded) { ToolRow(face: tool.face) }
@@ -389,9 +401,27 @@ private struct TranscriptRow: View {
         .accessibilityIdentifier("sent-attachments")
     }
 
-    @ViewBuilder private func literal(_ text: TranscriptText) -> some View {
-        Text(verbatim: text.visible).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder private func literal(_ text: TranscriptText, selectable: Bool = true) -> some View {
+        // A message's own text is selected through its long-press menu, so a long press opens the menu.
+        if selectable {
+            Text(verbatim: text.visible).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(verbatim: text.visible).fixedSize(horizontal: false, vertical: true)
+        }
         if text.truncated { truncation(text.full) }
+    }
+
+    /// Long-press actions on a message, as drawn on the Chat board.
+    @ViewBuilder private func messageMenu(_ source: String, formatted: Bool) -> some View {
+        let plain = formatted ? plainText(markdown: source) : source
+        Button { copy(plain) } label: { Label { Text("Copy") } icon: { Image("lucide-copy") } }
+        if formatted {
+            Button { copy(source) } label: { Label { Text("Copy as Markdown") } icon: { Image("lucide-file-text") } }
+        }
+        Button { selecting = true } label: {
+            Label { Text("Select text") } icon: { Image("lucide-square-dashed-text") }
+        }
+        ShareLink(item: plain) { Label { Text("Share…") } icon: { Image("lucide-share") } }
     }
 
     private func truncation(_ full: String, output: Bool = false) -> some View {
@@ -524,4 +554,84 @@ private func disclosure<Label: View>(_ id: String, expanded: Binding<Set<String>
     }
     .buttonStyle(.plain)
     .accessibilityValue(expanded.wrappedValue.contains(id) ? "Expanded" : "Collapsed")
+}
+
+/// Under a finished answer: copy and share it, and how long the turn took.
+private struct TurnFooterBar: View {
+    let footer: TurnFooter
+    let copy: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { copy(plainText(markdown: footer.markdown)) } label: {
+                Label { Text("Copy answer") } icon: { icon("lucide-copy") }
+            }
+            ShareLink(item: plainText(markdown: footer.markdown)) {
+                Label { Text("Share answer") } icon: { icon("lucide-share") }
+            }
+            if let summary = footer.summary {
+                Text(summary).font(.footnote).foregroundStyle(ZerosColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 4)
+            }
+            Spacer(minLength: 0)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .padding(.top, 2).padding(.bottom, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("turn-footer")
+    }
+
+    private func icon(_ name: String) -> some View {
+        Image(name).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary)
+            .accessibilityHidden(true)
+            .frame(width: 30, height: 30)
+    }
+}
+
+/// "Select text" from a message's menu: the whole message, free to select any part of it.
+private struct SelectTextSheet: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            SelectableText(text: text)
+                .padding(.horizontal, 16)
+                .background(ZerosColor.canvas)
+                .navigationTitle("Select text")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Close", systemImage: "xmark") { dismiss() }
+                    }
+                }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+private struct SelectableText: UIViewRepresentable {
+    let text: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.backgroundColor = .clear
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.textColor = UIColor(ZerosColor.ink)
+        view.textContainerInset = UIEdgeInsets(top: 12, left: 0, bottom: 12, right: 0)
+        view.textContainer.lineFragmentPadding = 0
+        view.accessibilityIdentifier = "select-text"
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        if view.text != text { view.text = text }
+    }
 }

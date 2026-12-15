@@ -229,5 +229,61 @@ nonisolated struct TranscriptPage: Sendable {
                 previousTool = entry.tool != nil ? index : nil
             }
         }
+        footers = Self.footers(groups.flatMap(\.entries))
     }
+
+    /// A footer under the last answer of each turn, keyed by that answer's entry.
+    private(set) var footers: [String: TurnFooter] = [:]
+
+    /// Turns start at each message from you; a turn's footer sits under its last answer, with the time from your
+    /// message to that answer and the tools the agent used on the way.
+    nonisolated static func footers(_ entries: [TranscriptEntry]) -> [String: TurnFooter] {
+        var turns: [(answer: TranscriptEntry, start: Int?, tools: Int, last: Bool)] = []
+        var start: Int?
+        var tools = 0
+        var answer: TranscriptEntry?
+        for entry in entries {
+            switch entry.content {
+            case .user:
+                if let answer { turns.append((answer, start, tools, false)) }
+                start = entry.createdAt
+                tools = 0
+                answer = nil
+            case .tool: tools += 1
+            case .assistant: answer = entry
+            default: break
+            }
+        }
+        if let answer { turns.append((answer, start, tools, true)) }
+        var result: [String: TurnFooter] = [:]
+        for turn in turns {
+            guard case .assistant(let text, _) = turn.answer.content else { continue }
+            var parts: [String] = []
+            if let start = turn.start, let end = turn.answer.createdAt, let duration = runDuration(milliseconds: end - start) {
+                parts.append(String(localized: "Worked for \(duration)"))
+            }
+            if turn.tools > 0 {
+                parts.append(turn.tools == 1 ? String(localized: "1 tool") : String(localized: "\(turn.tools) tools"))
+            }
+            result[turn.answer.id] = TurnFooter(markdown: text.full, summary: parts.isEmpty ? nil : parts.joined(separator: " · "),
+                                                isLast: turn.last)
+        }
+        return result
+    }
+}
+
+/// What a finished turn ends with: copy and share for its answer, and how long it took.
+nonisolated struct TurnFooter: Equatable, Sendable {
+    let markdown: String
+    let summary: String?
+    /// The newest turn on the page, with no message from you after it: it may still be running.
+    let isLast: Bool
+}
+
+/// Markdown as the reader sees it: emphasis, links and code marks dropped, line breaks kept.
+nonisolated func plainText(markdown: String) -> String {
+    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace,
+                                                          failurePolicy: .returnPartiallyParsedIfPossible)
+    guard let parsed = try? AttributedString(markdown: markdown, options: options) else { return markdown }
+    return String(parsed.characters)
 }

@@ -118,7 +118,7 @@ struct TranscriptMarkdown: View {
                 }
             }
         }
-        .textSelection(.enabled)
+        // Long-press opens the message menu (Copy, Copy as Markdown, Select text, Share), not a text selection.
         .tint(Color("accent-text"))
         .environment(\.openURL, OpenURLAction { url in
             ["https", "http"].contains(url.scheme?.lowercased() ?? "") && url.host != nil ? .systemAction : .discarded

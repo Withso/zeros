@@ -250,6 +250,31 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
+    func testFinishedAnswerOffersCopyShareAndMessageMenu() {
+        let app = fixtureApp()
+        app.launch()
+        openAllAgents(app)
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.buttons["Planning session"].tap()
+        let footer = app.descendants(matching: .any)["turn-footer"].firstMatch
+        XCTAssertTrue(footer.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Copy answer"].exists)
+        XCTAssertTrue(app.buttons["Share answer"].exists)
+        XCTAssertTrue(footer.staticTexts["3 tools"].exists)
+        let answer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Here’s the result")).firstMatch
+        XCTAssertTrue(answer.exists)
+        answer.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Copy as Markdown"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Copy"].exists)
+        app.buttons["Select text"].tap()
+        let text = app.textViews["select-text"]
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        XCTAssertTrue((text.value as? String)?.contains("Added a summary") == true)
+        app.buttons["Close"].tap()
+        XCTAssertTrue(footer.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testSendQueuesBehindTheTurnAndStopKeepsTheQueue() throws {
         let app = fixtureApp()
         app.launch()
