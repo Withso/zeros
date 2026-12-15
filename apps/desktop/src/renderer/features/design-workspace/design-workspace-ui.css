@@ -2078,44 +2078,18 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A live page: a bar that names it and moves it, over the running page. */
+/* A live page: the running page in a plain box, like a frame. Its name, its
+   controls and a pick's bar are screen-size chrome outside or over the box. */
 .zd-canvas-live {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--border2);
-  border-radius: var(--radius-lg);
-  background: var(--bg2);
+  overflow: visible;
   color: var(--fg1);
 }
-.zd-canvas-live-bar {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 6px 0 12px;
-  border-bottom: 1px solid var(--border1);
-}
-.zd-canvas-live-icon {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-  color: var(--fg2);
-}
-.zd-canvas-item .zd-canvas-live-title {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  font-size: 12px;
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .zd-canvas-live-body {
-  position: relative;
-  min-height: 0;
-  flex: 1;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border: calc(1px * var(--design-canvas-inverse-zoom)) solid var(--border2);
+  background: var(--bg2);
 }
 /* The shared field primitives, reduced to the item's own text; the item
    selector outranks the primitives' own utilities. */

@@ -41,7 +41,7 @@ import { designResizeCursor } from "./design-canvas-cursors";
 import { DesignFrameSpatialIndex } from "./design-frame-spatial-index";
 import { DESIGN_FRAME_OVERSCAN_PIXELS } from "./design-frame-residency";
 import { errorMessage } from "./design-workspace-error";
-import { DesignCanvasLivePage, markDesignLivePageLoaded, type DesignLiveCapture } from "./design-canvas-live-page";
+import { DesignCanvasLivePage, markDesignLivePageLoaded, type DesignLiveAskAgent, type DesignLiveCapture } from "./design-canvas-live-page";
 import { deleteDesignCanvasItemCached, putDesignCanvasItemCached } from "./state/design-workspace-cache";
 
 export type DesignCanvasItemTool = DesignCanvasItem["kind"];
@@ -122,7 +122,11 @@ export interface DesignCanvasItemsLayerProps {
   onOpenFile?: (path: string) => void;
   /** Make frame on a live page: the canvas creates the frame beside it. */
   onMakeFrame?: (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => Promise<boolean>;
+  /** Ask agent on a live page's pick: stages it in the canvas composer. */
+  liveAskAgent?: DesignLiveAskAgent;
 }
+
+const NO_LIVE_ASK: DesignLiveAskAgent = { disabledReason: "Open a chat to ask the agent", ask: () => false };
 
 /** The text an item's editor starts from; a live page has none to edit. */
 function itemText(item: DesignCanvasItemSummary): string {
@@ -154,7 +158,8 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
     propsRef.current = props;
     const [editing, setEditing] = useState<Editing | null>(null);
     const [picking, setPicking] = useState<{ x: number; y: number } | null>(null);
-    const [addressing, setAddressing] = useState<{ x: number; y: number } | null>(null);
+    // A new live page's point, or an existing page whose address changes.
+    const [addressing, setAddressing] = useState<{ x: number; y: number; item?: DesignCanvasLiveItem; reload?: () => void } | null>(null);
     // A released gesture shows its geometry until the engine confirms it.
     const [pending, setPending] = useState<{ id: string; geometry: Geometry } | null>(null);
     const owner = `${workspaceId}\0${pageId}`;
@@ -273,6 +278,21 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
       propsRef.current.focusCanvas();
       if (!at || designCanvasLiveUrlProblem(url)) return;
       const writeOwner = ownerRef.current;
+      if (at.item) {
+        const current = propsRef.current.items.find((candidate) => candidate.id === at.item?.id);
+        if (!current || current.kind !== "live" || !propsRef.current.editable) return;
+        // The same address again asks the page to load once more.
+        if (current.url === url) {
+          at.reload?.();
+          return;
+        }
+        // A new address loads at once: the person typed it here.
+        markDesignLivePageLoaded(propsRef.current.workspaceId, current.id, url);
+        // The old page's title would name the wrong page.
+        void write({ id: current.id, kind: "live", x: current.x, y: current.y, width: current.width, height: current.height, url },
+          "Couldn't change the live page address").catch(() => {});
+        return;
+      }
       void write({ kind: "live", x: at.x, y: at.y, width: NEW_SIZE.live.width, height: NEW_SIZE.live.height, url }, "Couldn't add the live page")
         .then((result) => {
           if (!result.itemId) return;
@@ -283,6 +303,15 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
         .catch(() => {});
     }, [addressing, write]);
     const cancelAddress = useCallback(() => { setAddressing(null); propsRef.current.focusCanvas(); }, []);
+    const editAddress = useCallback((item: DesignCanvasLiveItem, reload: () => void) => {
+      if (!propsRef.current.editable) return;
+      setAddressing({ x: item.x, y: item.y, item, reload });
+    }, []);
+    // The page being readdressed went away, or the canvas stopped taking writes.
+    const readdressedId = addressing?.item?.id;
+    useEffect(() => {
+      if (readdressedId && (!editable || !items.some((item) => item.id === readdressedId))) setAddressing(null);
+    }, [editable, items, readdressedId]);
     const makeFrame = useCallback(
       async (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => (await propsRef.current.onMakeFrame?.(item, capture)) ?? false,
       [],
@@ -311,6 +340,8 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
         if (propsRef.current.panGesture?.()) return;
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return;
+        // A live page's own buttons keep Enter and Delete.
+        if (target?.closest("[data-design-canvas-item] button")) return;
         const viewport = propsRef.current.world.current?.closest("[data-design-canvas-viewport]");
         if (!viewport?.contains(document.activeElement)) return;
         const item = propsRef.current.items.find((candidate) => candidate.id === selectedId);
@@ -442,13 +473,15 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
             workspaceId={workspaceId}
             active={active}
             onMakeFrame={makeFrame}
+            liveAskAgent={props.liveAskAgent ?? NO_LIVE_ASK}
+            onEditAddress={editAddress}
           />
         ))}
         {editing?.id === null ? (
           <DesignCanvasItemEditor draft={editing} onCommit={commitEdit} onCancel={cancelEdit} onKeyboardSettle={focusCanvas} />
         ) : null}
         {addressing ? (
-          <DesignCanvasLiveAddress at={addressing} onAdd={addLivePage} onCancel={cancelAddress} />
+          <DesignCanvasLiveAddress at={addressing} initial={addressing.item?.url} onAdd={addLivePage} onCancel={cancelAddress} />
         ) : null}
         {picking ? (
           <DesignCanvasLinkPicker
@@ -465,7 +498,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
 
 const DesignCanvasItemView = React.memo(function DesignCanvasItemView({
   item, geometry, selected, editable, editing, onGesture, onEdit, onCommitEdit, onCancelEdit, onKeyboardSettle, onOpen,
-  workspaceId, active, onMakeFrame,
+  workspaceId, active, onMakeFrame, liveAskAgent, onEditAddress,
 }: {
   item: DesignCanvasItemSummary;
   geometry?: Geometry;
@@ -481,6 +514,8 @@ const DesignCanvasItemView = React.memo(function DesignCanvasItemView({
   workspaceId: string;
   active: boolean;
   onMakeFrame: (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => Promise<boolean>;
+  liveAskAgent: DesignLiveAskAgent;
+  onEditAddress: (item: DesignCanvasLiveItem, reload: () => void) => void;
 }) {
   const bounds = designCanvasItemBounds(item);
   const shown = geometry ?? bounds;
@@ -513,7 +548,8 @@ const DesignCanvasItemView = React.memo(function DesignCanvasItemView({
       ) : item.kind === "note" ? (
         <span className="zd-canvas-note-text">{item.text}</span>
       ) : item.kind === "live" ? (
-        <DesignCanvasLivePage workspaceId={workspaceId} item={item} active={active} selected={selected} editable={editable} onMakeFrame={onMakeFrame} />
+        <DesignCanvasLivePage workspaceId={workspaceId} item={item} active={active} selected={selected} editable={editable}
+          onMakeFrame={onMakeFrame} askAgent={liveAskAgent} onEditAddress={onEditAddress} />
       ) : (
         <>
           <FileIcon className="zd-canvas-link-icon" aria-hidden="true" />
@@ -713,12 +749,14 @@ function DesignCanvasLinkPicker({ folder, at, onPick, onCancel }: {
 }
 
 /** The address of a page running on this computer, for a new live page. */
-function DesignCanvasLiveAddress({ at, onAdd, onCancel }: {
+function DesignCanvasLiveAddress({ at, initial, onAdd, onCancel }: {
   at: { x: number; y: number };
+  /** An existing page's address, when it changes rather than a page is added. */
+  initial?: string;
   onAdd: (url: string) => void;
   onCancel: () => void;
 }) {
-  const [value, setValue] = useState(LIVE_URL_SUGGESTION);
+  const [value, setValue] = useState(initial ?? LIVE_URL_SUGGESTION);
   const [problem, setProblem] = useState<string | null>(null);
   const problemId = useId();
   const submit = () => {
@@ -733,7 +771,7 @@ function DesignCanvasLiveAddress({ at, onAdd, onCancel }: {
         <span data-design-canvas-live-anchor="" className="pointer-events-none absolute size-px" style={{ left: at.x, top: at.y }} />
       </PopoverAnchor>
       <PopoverContent
-        aria-label="Add a live page"
+        aria-label={initial === undefined ? "Add a live page" : "Edit the live page address"}
         align="start"
         sideOffset={4}
         collisionPadding={8}

@@ -76,7 +76,8 @@ import {
 import { designCanvasItemsPageId, designPageItems } from "./state/design-canvas-items";
 import { setDesignCanvasItemSelection, useDesignCanvasItemSelection } from "./state/design-canvas-item-selection";
 import { DESIGN_CANVAS_ITEMS_CAPABILITY, type DesignCanvasLiveItem } from "@zeros/protocol/design-canvas-items";
-import type { DesignLiveCapture } from "./design-canvas-live-page";
+import type { DesignLiveAskAgent, DesignLiveCapture } from "./design-canvas-live-page";
+import { stageSelectedElementsInComposer } from "../browser/element-composer-staging";
 
 /** A captured part keeps its size on the page, within what a frame can hold. */
 const LIVE_FRAME_MIN_SIZE = 40;
@@ -439,7 +440,7 @@ const DESIGN_HAND_KEEPS_CLICK = [
   "[data-design-canvas-tools-rail]",
   "[data-design-canvas-ask]",
   "[data-design-agent-activity]",
-  "[data-design-canvas-live-bar] button",
+  "[data-design-canvas-item-kind=\"live\"] button",
   "[role=\"menu\"]",
   "[role=\"dialog\"]",
 ].join(", ");
@@ -1749,6 +1750,18 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       setAskChatId(activeChatId);
     }
   }, [activeChatId, askChatId, askHostAvailable, workspaceId]);
+
+  // Ask agent on a live page's pick: the pick goes into the same composer,
+  // which comes onto the canvas if it is not there yet.
+  const liveAskAgent = useMemo<DesignLiveAskAgent>(() => ({
+    disabledReason: !activeChatId ? "Open a chat to ask the agent" : askHostAvailable ? null : "Show the chat's conversation to ask the agent",
+    ask: (elements, url) => {
+      if (!activeChatId || !workspaceId || !askHostAvailable) return false;
+      if (!stageSelectedElementsInComposer({ elements, prompt: "", tabUrl: url, activeChatId }).ok) return false;
+      setAskChatId(activeChatId);
+      return true;
+    },
+  }), [activeChatId, askHostAvailable, workspaceId]);
 
   /** With an item tool, a press places that item at the pointer. */
   const startCanvasItemPlacement = useCallback((event: React.PointerEvent<HTMLElement>) => {
@@ -10069,6 +10082,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               focusCanvas={focusCanvas}
               onOpenFile={onOpenFile}
               onMakeFrame={makeLiveFrame}
+              liveAskAgent={liveAskAgent}
             />
           ) : null}
           {workspaceId && snapshot ? (

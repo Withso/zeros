@@ -56,6 +56,22 @@ export async function runDesignLivePageSmoke({ page, check }) {
     );
     await shot(page, "live-page-selected");
     check("the selected page takes clicks", (await frame.evaluate((node) => getComputedStyle(node).pointerEvents)) === "auto");
+    const label = live.locator("[data-design-live-label]");
+    const host = new URL(url).host;
+    check("the page's label says Live and its address, with a running dot",
+      /^Live/.test(await label.innerText()) && (await label.locator("[data-design-live-address]").innerText()).startsWith(host) &&
+        (await label.locator("[data-design-live-status]").getAttribute("data-design-live-status")) === "running",
+      await label.innerText());
+    const labelBox = await label.boundingBox();
+    await page.evaluate(() => {
+      const state = window.__zerosHarnessDesignSurface.ui.getState();
+      const id = Object.keys(state.byWorkspace).find((key) => key.startsWith("ws_design"));
+      const { zoom, panX, panY } = state.byWorkspace[id];
+      state.setViewport(id, { zoom: zoom / 2, panX, panY });
+    });
+    await page.waitForTimeout(200);
+    check("the label keeps its screen size when the canvas zooms out",
+      Math.abs((await label.boundingBox()).height - labelBox.height) < 1, JSON.stringify([labelBox.height, (await label.boundingBox()).height]));
 
     // A canvas file can come from anyone: after a reload the same page waits
     // for a click before it reaches the local server.
@@ -63,12 +79,13 @@ export async function runDesignLivePageSmoke({ page, check }) {
     await expect(live).toBeVisible();
     const load = live.getByRole("button", { name: "Load page" });
     await expect(load).toBeVisible();
+    await shot(page, "live-page-shared");
     check("a live page from the canvas file waits for Load page", (await live.locator("iframe").count()) === 0);
     await load.click();
     await expect(live.locator("iframe[data-design-canvas-live-frame]")).toHaveAttribute("src", url);
     check("Load page shows the running page", true);
 
-    await live.locator("[data-design-canvas-live-bar]").click({ position: { x: 4, y: 4 } });
+    await live.locator("[data-design-live-label]").click({ position: { x: 4, y: 4 } });
     await expect(live.getByRole("button", { name: "Make frame of page" })).toBeVisible();
     await viewport.focus();
     await page.keyboard.press("Delete");
@@ -82,6 +99,37 @@ export async function runDesignLivePageSmoke({ page, check }) {
     await own.press("Enter");
     await expect(live).toContainText("Zeros can't show itself here.");
     check("the app's own address never loads inside the canvas", (await live.locator("iframe").count()) === 0);
+    await live.locator("[data-design-live-label]").click({ position: { x: 4, y: 4 } });
+    await viewport.focus();
+    await page.keyboard.press("Delete");
+    await expect(live).toHaveCount(0);
+
+    // A server that never answers: once the load window passes, the page says
+    // so in place, and Edit address points it somewhere else.
+    const hung = `${fixtureOrigin}/__zeros-live-hung/`;
+    await page.route("**/__zeros-live-hung/**", () => {});
+    await page.getByRole("toolbar", { name: "Canvas tools" }).getByRole("button", { name: "Live page tool", exact: true }).click();
+    await page.mouse.click(box.x + 120, box.y + 120);
+    const hungAddress = page.getByRole("dialog", { name: "Add a live page" }).getByRole("textbox", { name: "Page address" });
+    await hungAddress.fill(hung);
+    await hungAddress.press("Enter");
+    const problem = live.locator("[data-design-live-problem]");
+    await expect(problem).toBeVisible({ timeout: 45_000 });
+    check("a page whose server never answers says so in place, with a red dot",
+      (await problem.innerText()).includes("taking too long") &&
+        (await live.locator("[data-design-live-status]").getAttribute("data-design-live-status")) === "down",
+      await problem.innerText());
+    await shot(page, "live-page-down");
+    const writesBeforeEdit = await writes();
+    await problem.getByRole("button", { name: "Edit address" }).click();
+    const edit = page.getByRole("dialog", { name: "Edit the live page address" }).getByRole("textbox", { name: "Page address" });
+    check("Edit address starts from the page's own address", (await edit.inputValue()) === hung);
+    await edit.fill(url);
+    await edit.press("Enter");
+    await expect(problem).toHaveCount(0);
+    await expect.poll(() => page.frameLocator('[data-design-canvas-item-kind="live"] iframe').locator("#plans h2").textContent()).toBe("Plans");
+    check("a new address is one write and loads the page", (await writes()) === writesBeforeEdit + 1);
+    await page.unroute("**/__zeros-live-hung/**");
   } finally {
     await page.evaluate((entries) => {
       localStorage.clear();
