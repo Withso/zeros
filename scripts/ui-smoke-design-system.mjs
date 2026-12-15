@@ -103,6 +103,92 @@ export async function runDesignSystemSmoke({ page, check }) {
   );
   await view.press("Escape");
 
+  // Read states (DS-07): the first read, a read that fails, a file that is
+  // not a design system, and a narrow column.
+  const tokensPath = "North One - Design/design-system/tokens.json";
+  const foot = view.locator("[data-design-system-foot]");
+  await page.goto(`${harness}?designSystem`, { waitUntil: "networkidle" });
+  await page.evaluate(() => window.__zerosHarnessDesignSystemFiles.hold());
+  await trigger.click();
+  await expect(view).toHaveAttribute("data-design-system-status", "loading");
+  check(
+    "the first read shows a table card in the shape of its rows, the list names every section, and the foot says Reading…",
+    (await view.locator("[data-design-system-loading] [data-slot=skeleton]").count()) >= 20 &&
+      (await view.locator("[data-design-system-section]").count()) === 12 &&
+      (await view.locator("[data-design-system-section-empty]").count()) === 0 &&
+      (await foot.innerText()) === "Reading…",
+    await foot.innerText(),
+  );
+  await shot(page, "loading");
+  // A first read that fails (a later failure keeps the system it confirmed).
+  await page.evaluate((rel) => {
+    window.__zerosHarnessDesignSystemFiles.fail(rel, "EACCES: permission denied");
+    window.__zerosHarnessDesignSystemFiles.release();
+  }, tokensPath);
+  await expect(view).toHaveAttribute("data-design-system-status", "error");
+  const failure = view.locator("[data-design-system-read-failure]");
+  check(
+    "a read that fails names the reason and the file, offers Try again, keeps the list, and the foot says Not read",
+    (await failure.getByText("EACCES: permission denied").isVisible()) &&
+      (await failure.locator("code").innerText()) === tokensPath &&
+      (await failure.getByRole("button", { name: "Try again" }).isVisible()) &&
+      (await view.locator("[data-design-system-section]").count()) === 12 &&
+      (await foot.innerText()) === "Not read",
+    await failure.innerText(),
+  );
+  await shot(page, "read-error");
+  await view.locator('[data-design-system-section="files"]').click();
+  await expect(view.locator("[data-design-system-files]")).toBeVisible();
+  check("Files stays in reach while the read fails", (await failure.count()) === 0);
+  await view.locator('[data-design-system-section="overview"]').click();
+
+  await page.evaluate((rel) => {
+    window.__zerosHarnessDesignSystemFiles.fail(rel, null);
+    window.__zerosHarnessDesignSystemFiles.touch(rel, "{ \"color\": ");
+  }, tokensPath);
+  await failure.getByRole("button", { name: "Try again" }).click();
+  await expect(view).toHaveAttribute("data-design-system-status", "invalid");
+  check(
+    "a tokens.json that is not a design system offers Ask agent to fix and Open file",
+    (await failure.getByText("tokens.json isn’t a design system file.").isVisible()) &&
+      (await failure.getByRole("button", { name: "Ask agent to fix" }).isVisible()) &&
+      (await failure.getByRole("button", { name: "Open file" }).isVisible()),
+    await failure.innerText(),
+  );
+  await shot(page, "invalid");
+
+  const wide = page.viewportSize();
+  await page.goto(`${harness}?designSystem`, { waitUntil: "networkidle" });
+  await trigger.click();
+  await expect(view).toHaveAttribute("data-design-system-status", "ready");
+  const viewWidth = async () => (await view.boundingBox())?.width ?? 0;
+  const wideWidth = await viewWidth();
+  // The view fills the canvas pane: narrow the window until the view is under 560px.
+  await page.setViewportSize({ width: Math.max(420, Math.round(wide.width - (wideWidth - 500))), height: wide.height });
+  const nav = view.getByRole("navigation", { name: "Design system sections" });
+  await expect(nav).toHaveAttribute("data-design-system-compact", "");
+  const colors = view.locator('[data-design-system-section="color"]');
+  check(
+    "a narrow view folds the section list to icons, each named for its tooltip, and keeps the foot's refresh",
+    (await viewWidth()) < 560 &&
+      (await nav.evaluate((node) => node.getBoundingClientRect().width)) <= 48 &&
+      (await colors.getAttribute("aria-label")) === "Colors" &&
+      (await colors.innerText()).trim() === "" &&
+      (await foot.getByRole("button", { name: "Update from this repo" }).isVisible()),
+    `${await viewWidth()}`,
+  );
+  await colors.click();
+  await shot(page, "narrow");
+  await view.getByRole("button", { name: "Search the design system" }).click();
+  const narrowSearch = view.locator("[data-design-system-search]");
+  await expect(narrowSearch).toBeFocused();
+  check("Search opens the list at full width", (await nav.getAttribute("data-design-system-compact")) === null);
+  await narrowSearch.press("Tab");
+  await expect(nav).toHaveAttribute("data-design-system-compact", "");
+  check("leaving an empty search folds the list again", true);
+  await page.setViewportSize(wide);
+  await view.press("Escape");
+
   await page.goto(`${harness}?designSystem`, { waitUntil: "networkidle" });
   await trigger.click();
   await expect(view).toHaveAttribute("data-design-system-status", "ready");

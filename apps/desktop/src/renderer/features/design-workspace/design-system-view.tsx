@@ -9,7 +9,7 @@
 // USED IN: DesignWorkspaceColumn
 // ============================================
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft, ArrowUpRight, Bold, BookOpen, CircleAlert, Box, Folder, Hash, Layers, Layers2, Palette, Plus,
   RectangleHorizontal, RefreshCw, Ruler, Search, Sparkles, SquareRoundCorner, StickyNote, Timer, Type, X, type LucideIcon,
@@ -211,10 +211,18 @@ export function DesignSystemView({
     wasRunning.current = setup.running;
   }, [setup.running, system]);
   const [startingBlank, setStartingBlank] = useState(false);
+  // Before the first read lands, or when it fails, the list keeps the section
+  // names so Files stays in reach (DS-07).
+  const unread = Boolean(directory) && !setup.running && (read.status === "loading" || read.status === "error" || read.status === "invalid");
   // A folder with no system yet keeps the list, every section empty (DS-06).
-  const listTokens = tokens ?? (read.status === "missing" || (setup.running && read.status !== "loading") ? EMPTY_TOKENS : null);
+  const listTokens = tokens ?? (read.status === "missing" || (setup.running && read.status !== "loading") || unread ? EMPTY_TOKENS : null);
 
-  const folderFiles = useDesignSystemFolderListing(folder, directory, revision, active && read.status === "ready");
+  const folderFiles = useDesignSystemFolderListing(
+    folder,
+    directory,
+    revision,
+    active && (read.status === "ready" || read.status === "error" || read.status === "invalid"),
+  );
   const guessed = useMemo(() => (tokens && directory ? designSystemFileList(tokens, directory) : []), [directory, tokens]);
   // The repo's own listing once it lands; until then the files tokens.json
   // implies. A capped listing of a big repo can miss deep paths, so the files
@@ -225,7 +233,7 @@ export function DesignSystemView({
     const known = [paths.tokens, ...(read.status === "ready" && read.readme !== null ? [paths.readme] : [])];
     return [...new Set([...folderFiles, ...known])];
   }, [directory, folderFiles, guessed, read]);
-  const sections = useMemo(() => (listTokens ? designSystemViewSections(listTokens, tokens ? files.length : 0) : []), [files.length, listTokens, tokens]);
+  const sections = useMemo(() => (listTokens ? designSystemViewSections(listTokens, tokens || folderFiles ? files.length : 0) : []), [files.length, folderFiles, listTokens, tokens]);
   const shown = sections.find((section) => section.id === sectionId) ?? sections[0] ?? null;
   const shownSection = shown?.id ?? "overview";
   const listed = useMemo(() => {
@@ -244,6 +252,17 @@ export function DesignSystemView({
   useEffect(() => {
     if (active) rootRef.current?.focus({ preventScroll: true });
   }, [active]);
+  // A narrow view folds the section list to icons; searching opens it again.
+  const [narrow, setNarrow] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setNarrow((entry?.contentRect.width ?? Infinity) < DESIGN_SYSTEM_COMPACT_WIDTH));
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
+  const compact = narrow && !searchOpen && !query;
 
   const ask = (brief: DesignAgentBrief) => onAskAgent(brief);
   const setUp = (existing: boolean) => {
@@ -283,16 +302,16 @@ export function DesignSystemView({
     }
   };
   const paths = directory ? designSystemPaths(directory) : null;
+  const goTo = (section: string) => {
+    // tokens.json shows in the file's own colour section, "color" or "colors".
+    const colors = tokens?.sections.find((candidate) => candidate.kind === "color");
+    setSectionId(section === "color" && colors ? colors.id : section);
+    setComponentName(null);
+  };
 
   let body: React.ReactNode;
   if (!directory || read.status === "loading") {
-    body = (
-      <div aria-busy="true" aria-label="Loading design system" className="flex flex-col gap-3 p-6">
-        <SkeletonLine className="w-40" />
-        <SkeletonLine className="w-72" />
-        <SkeletonLine className="w-56" />
-      </div>
-    );
+    body = <DesignSystemLoading />;
   } else if (setup.running) {
     body = <DesignSystemSetupProgress steps={setupSteps} active={active} onStop={setup.stop} />;
   } else if (read.status === "missing") {
@@ -306,18 +325,26 @@ export function DesignSystemView({
       />
     );
   } else if (read.status === "invalid" || read.status === "error") {
-    body = (
+    body = shown?.id === "files" && folderFiles ? (
+      <DesignSystemFilesView files={files} root={designSystemPaths(directory).root} folder={folder} revision={revision} onOpenFile={onOpenFile} onGoTo={goTo} />
+    ) : (
       <EmptyState
         icon={BookOpen}
         title="Couldn’t read the design system"
-        error={read.status === "error" ? read.message : "tokens.json isn’t a design system file."}
+        data-design-system-read-failure={read.status}
+        detail={paths ? <code className="bg-bg2 text-fg2 rounded-sm px-1.5 py-0.5 font-mono text-3xxs select-text">{paths.tokens}</code> : null}
         action={
-          read.status === "error"
-            ? <Button onClick={system.reload} disabled={!active}><RefreshCw aria-hidden />Try again</Button>
-            : <Button onClick={() => setUp(true)} disabled={!active}><Sparkles aria-hidden />Ask agent to fix</Button>
+          read.status === "error" ? (
+            <Button onClick={system.reload} disabled={!active}><RefreshCw aria-hidden />Try again</Button>
+          ) : (
+            <div className="flex items-center gap-2">
+              <Button onClick={() => setUp(true)} disabled={!active}><Sparkles aria-hidden />Ask agent to fix</Button>
+              {onOpenFile && paths ? <Button onClick={() => onOpenFile(paths.tokens)}><ArrowUpRight aria-hidden />Open file</Button> : null}
+            </div>
+          )
         }
       >
-        {paths?.tokens}
+        {read.status === "error" ? read.message : "tokens.json isn’t a design system file."}
       </EmptyState>
     );
   } else if (tokens && shown) {
@@ -348,12 +375,7 @@ export function DesignSystemView({
           editable={active && Boolean(folder)}
           onEdit={edits.apply}
           onAddComponent={() => ask(designSystemAddBrief({ directory, section: "Components" }))}
-          onGoTo={(section) => {
-            // tokens.json shows in the file's own colour section, "color" or "colors".
-            const colors = tokens.sections.find((candidate) => candidate.kind === "color");
-            setSectionId(section === "color" && colors ? colors.id : section);
-            setComponentName(null);
-          }}
+          onGoTo={goTo}
         />
       </>
     );
@@ -378,7 +400,20 @@ export function DesignSystemView({
       }}
     >
       {listTokens && directory ? (
-        <nav aria-label="Design system sections" className="border-border1 flex w-44 shrink-0 flex-col border-r">
+        <nav
+          aria-label="Design system sections"
+          data-design-system-compact={compact ? "" : undefined}
+          className={cn("border-border1 flex shrink-0 flex-col border-r", compact ? "w-11" : "w-44")}
+        >
+          {compact ? (
+            <div className="flex shrink-0 justify-center px-2 pt-2 pb-1">
+              <Tooltip label="Search" side="right">
+                <IconButton label="Search the design system" size="compact" data-design-system-search-open="" onClick={() => setSearchOpen(true)}>
+                  <Search aria-hidden />
+                </IconButton>
+              </Tooltip>
+            </div>
+          ) : (
           <div className="relative shrink-0 px-2 pt-2 pb-1">
             <Search className="text-fg3 pointer-events-none absolute top-1/2 left-4 size-3.5 -translate-y-1/4" aria-hidden />
             <Input
@@ -387,6 +422,10 @@ export function DesignSystemView({
               value={query}
               data-design-system-search=""
               className="h-7 pl-7 text-xs"
+              autoFocus={narrow && searchOpen}
+              onBlur={() => {
+                if (!query) setSearchOpen(false);
+              }}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && listed[0]) {
@@ -402,6 +441,7 @@ export function DesignSystemView({
               }}
             />
           </div>
+          )}
           <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
             {listed.map((section, index) => (
               <React.Fragment key={section.id}>
@@ -410,6 +450,8 @@ export function DesignSystemView({
                   section={section}
                   selected={section.id === shownSection}
                   active={active}
+                  plain={unread}
+                  compact={compact}
                   onOpen={() => {
                     setSectionId(section.id);
                     setComponentName(null);
@@ -420,11 +462,16 @@ export function DesignSystemView({
             ))}
             {listed.length === 0 ? <p className="text-fg3 m-0 px-2 py-1.5 text-xs">No matches</p> : null}
           </div>
-          <div className="border-border1 flex h-9 shrink-0 items-center gap-1 border-t pr-1 pl-3" data-design-system-foot="">
-            <span className="text-fg3 min-w-0 flex-1 truncate text-xs">
+          <div
+            className={cn("border-border1 flex h-9 shrink-0 items-center gap-1 border-t", compact ? "justify-center" : "pr-1 pl-3")}
+            data-design-system-foot=""
+          >
+            <span className={cn("text-fg3 min-w-0 flex-1 truncate text-xs", compact && "sr-only")}>
               {setup.running
                 ? `Setting up, ${setupSteps.filter((step) => step.state === "done").length} of ${setupSteps.length}`
                 : read.status === "missing" ? "Not set up"
+                : read.status === "loading" ? "Reading…"
+                : read.status === "error" || read.status === "invalid" ? "Not read"
                 : system.refreshing ? "Reading…" : readAt !== null ? `Read ${designSystemReadAgo(readAt, now)}` : ""}
             </span>
             {/* Announce the read, not the clock ticking. */}
@@ -492,14 +539,76 @@ function useMinuteClock(enabled: boolean): number {
   return now;
 }
 
-function DesignSystemSectionRow({ section, selected, active, onOpen, onAdd }: {
+/** Under this the section list shows icons only (DS-07, a 1100px window). */
+const DESIGN_SYSTEM_COMPACT_WIDTH = 560;
+
+/** The first read: a table card in the shape of the rows it becomes. */
+function DesignSystemLoading() {
+  return (
+    <div
+      aria-busy="true"
+      aria-label="Loading design system"
+      data-design-system-loading=""
+      className="border-border1 bg-bg1 m-4 max-w-5xl overflow-hidden rounded-lg border"
+    >
+      <div className="border-border1 flex h-14 items-center border-b px-4"><SkeletonLine className="w-28" /></div>
+      <div className="border-border1 flex h-8 items-center gap-4 border-b px-4">
+        <SkeletonLine className="w-12" /><SkeletonLine className="w-10" /><SkeletonLine className="w-10" />
+      </div>
+      {LOADING_ROWS.map((width, index) => (
+        <div key={index} className="border-border1 flex h-10 items-center gap-4 border-b px-4 last:border-b-0">
+          <SkeletonLine className={width} /><SkeletonLine className="w-24" /><SkeletonLine className="w-24" />
+        </div>
+      ))}
+    </div>
+  );
+}
+const LOADING_ROWS = ["w-16", "w-24", "w-20", "w-14", "w-24", "w-16", "w-20", "w-12"];
+
+function DesignSystemSectionRow({ section, selected, active, plain = false, compact = false, onOpen, onAdd }: {
   section: DesignSystemViewSection;
   selected: boolean;
   active: boolean;
+  /** Names only: nothing has been read, so no counts and no Add. */
+  plain?: boolean;
+  /** Icon only, the name in a tooltip. */
+  compact?: boolean;
   onOpen: () => void;
   onAdd: () => void;
 }) {
   const Icon = SECTION_ICONS[section.id] ?? Hash;
+  if (compact) {
+    return (
+      <Tooltip label={section.label} side="right">
+        <ListRow
+          variant="panel"
+          data-design-system-section={section.id}
+          aria-label={section.label}
+          aria-current={selected ? "page" : undefined}
+          aria-pressed={selected}
+          className="justify-center"
+          onClick={onOpen}
+        >
+          <Icon className={cn("size-3.5 shrink-0", selected ? "text-fg1" : "text-fg3")} aria-hidden />
+        </ListRow>
+      </Tooltip>
+    );
+  }
+  if (plain) {
+    return (
+      <ListRow
+        variant="panel"
+        data-design-system-section={section.id}
+        aria-current={selected ? "page" : undefined}
+        aria-pressed={selected}
+        onClick={onOpen}
+      >
+        <Icon className={cn("size-3.5 shrink-0", selected ? "text-fg1" : "text-fg3")} aria-hidden />
+        <span className="min-w-0 flex-1 truncate">{section.label}</span>
+        {section.count ? <span className="text-fg3 shrink-0 text-xs tabular-nums">{section.count}</span> : null}
+      </ListRow>
+    );
+  }
   return (
     <div className="group/ds-row relative">
       <ListRow
