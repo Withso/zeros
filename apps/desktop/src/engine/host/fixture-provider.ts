@@ -7,7 +7,8 @@
 
 export type FixtureStep =
   | { kind: "text"; text: string }
-  | { kind: "permission"; title: string }
+  /** `needs` names the capability the permission asks for, carried explicitly and never read from the title. */
+  | { kind: "permission"; title: string; needs?: "edit" }
   | { kind: "question"; prompt: string }
   /** The one controlled write: a tracked file in the workspace, only after the
    * turn's last permission was allowed. The host decides whether it happens. */
@@ -15,7 +16,7 @@ export type FixtureStep =
 
 export type FixtureEvent =
   | { kind: "text"; sessionId: string; turnId: string; text: string }
-  | { kind: "permission"; sessionId: string; turnId: string; requestId: string; title: string }
+  | { kind: "permission"; sessionId: string; turnId: string; requestId: string; title: string; needs?: "edit" }
   | { kind: "question"; sessionId: string; turnId: string; requestId: string; prompt: string }
   | { kind: "edit"; sessionId: string; turnId: string; requestId: string; path: string; content: string }
   | { kind: "done"; sessionId: string; turnId: string; stopReason: "end_turn" | "cancelled" };
@@ -34,7 +35,7 @@ export const FIXTURE_EDIT_PATH = "README.md";
 export const FIXTURE_EDIT_CONTENT = "Edited by the Zeros fixture agent.\n";
 export const EDIT_FIXTURE_SCRIPT: readonly FixtureStep[] = Object.freeze([
   { kind: "text", text: "Looking at the workspace." },
-  { kind: "permission", title: `Edit ${FIXTURE_EDIT_PATH}` },
+  { kind: "permission", title: `Edit ${FIXTURE_EDIT_PATH}`, needs: "edit" },
   { kind: "edit", path: FIXTURE_EDIT_PATH, content: FIXTURE_EDIT_CONTENT },
   { kind: "text", text: "Done." },
 ]);
@@ -88,6 +89,24 @@ export class FixtureProvider {
         text: "decision" in answer ? `Permission ${answer.decision === "allow" ? "allowed" : "denied"}.` : `Answer: ${answer.text}`,
       });
       turn.step += 1;
+      this.advance(turn);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * The host never offered this permission because its owner lacks the
+   * capability it needs: it counts as denied, and the edit it guards is
+   * skipped, without either being reported as agent text.
+   */
+  refuseForCapability(requestId: string): boolean {
+    for (const turn of this.turns.values()) {
+      if (turn.finished || turn.waiting?.requestId !== requestId || turn.waiting.kind !== "permission") continue;
+      turn.waiting = undefined;
+      turn.allowed = false;
+      turn.step += 1;
+      if (this.script[turn.step]?.kind === "edit") turn.step += 1;
       this.advance(turn);
       return true;
     }
@@ -149,7 +168,7 @@ export class FixtureProvider {
         return;
       }
       this.emit(step.kind === "permission"
-        ? { kind: "permission", sessionId: turn.sessionId, turnId: turn.turnId, requestId, title: step.title }
+        ? { kind: "permission", sessionId: turn.sessionId, turnId: turn.turnId, requestId, title: step.title, ...(step.needs ? { needs: step.needs } : {}) }
         : { kind: "question", sessionId: turn.sessionId, turnId: turn.turnId, requestId, prompt: step.prompt });
       return;
     }

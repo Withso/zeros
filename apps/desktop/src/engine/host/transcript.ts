@@ -3,7 +3,7 @@ import { withImmediate } from "./host-db";
 import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
 
 /**
- * The host-owned transcript (host.db schema 6). Each chat's entries are kept
+ * The host-owned transcript (host.db schema 6; refusals from schema 8). Each chat's entries are kept
  * under the remote workspace id and the binding generation the turn ran
  * under, appended in one immediate transaction, so a restart reloads them
  * from the host and a remapped workspace never shows an older mapping's
@@ -14,12 +14,20 @@ export type HostTranscriptEntry =
   | { seq: number; turnId: string; kind: "user"; text: string; recordedAt: number }
   | { seq: number; turnId: string; kind: "text"; text: string; recordedAt: number }
   | { seq: number; turnId: string; kind: "done"; stopReason: string; recordedAt: number }
+  /** The agent asked for a capability its turn's owner isn't granted, so the host never offered it (schema 8). */
+  | { seq: number; turnId: string; kind: "refused"; capability: "edit"; reason: "capability-not-granted"; recordedAt: number }
   /** Entries that were reported live but could not be recorded before this point. */
   | { seq: number; turnId: string; kind: "gap"; missing: number; recordedAt: number };
 
+/** One entry's content, as the adapter hands it over. */
+export type HostTranscriptEntryInput =
+  | { kind: "user" | "text"; text: string }
+  | { kind: "done"; stopReason: string }
+  | { kind: "refused"; capability: "edit"; reason: "capability-not-granted" };
+
 export type HostTranscriptAppend = {
   workspaceId: string; bindingGeneration: number; chatId: string; turnId: string;
-} & ({ kind: "user" | "text"; text: string } | { kind: "done"; stopReason: string });
+} & HostTranscriptEntryInput;
 
 export interface HostTranscriptWindow {
   entries: HostTranscriptEntry[];
@@ -73,7 +81,8 @@ export class HostTranscript {
    * turns in `closeTurns` whose only loss it records. A `done` entry closes its turn.
    */
   append(input: HostTranscriptAppend, options: { missingBefore?: number; closeTurns?: readonly string[] } = {}): number {
-    const body = input.kind === "done" ? input.stopReason : input.text;
+    // A refusal's reason is fixed: only the capability is stored.
+    const body = input.kind === "done" ? input.stopReason : input.kind === "refused" ? input.capability : input.text;
     return withImmediate(this.db, () => {
       const last = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM host_transcript WHERE workspace_id = ? AND chat_id = ?")
         .get(input.workspaceId, input.chatId) as { seq: number };
@@ -131,6 +140,8 @@ function entryOf(row: Row): HostTranscriptEntry {
       return { ...base, kind: row.kind, text: row.body };
     case "done":
       return { ...base, kind: "done", stopReason: row.body };
+    case "refused":
+      return { ...base, kind: "refused", capability: "edit", reason: "capability-not-granted" };
     default:
       return { ...base, kind: "gap", missing: Number(row.body) || 1 };
   }

@@ -161,6 +161,12 @@ export class ScriptedPort implements HostEnginePort {
     return outcome;
   }
   declineFixtureEdit() {}
+  /** Permissions the host never offered for want of a capability. */
+  capabilityRefusals: string[] = [];
+  refuseForCapability(providerRequestId: string) {
+    this.open.delete(providerRequestId);
+    this.capabilityRefusals.push(providerRequestId);
+  }
 
   text(turnId: string, text: string) {
     this.emit({ kind: "text", turnId, text });
@@ -169,6 +175,13 @@ export class ScriptedPort implements HostEnginePort {
     const providerRequestId = `provider-${++this.requests}`;
     this.open.set(providerRequestId, { turnId, kind: "permission" });
     this.emit({ kind: "permission", turnId, providerRequestId, title, ...(deadline === undefined ? {} : { deadline }) });
+    return providerRequestId;
+  }
+  /** A permission that declares it needs Edit, as the fixture's edit script raises. */
+  editPermission(turnId: string, title = "Edit README.md") {
+    const providerRequestId = `provider-${++this.requests}`;
+    this.open.set(providerRequestId, { turnId, kind: "permission" });
+    this.emit({ kind: "permission", turnId, providerRequestId, title, needs: "edit" });
     return providerRequestId;
   }
   finish(turnId: string, stopReason: "end_turn" | "cancelled" = "end_turn") {

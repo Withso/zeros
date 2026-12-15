@@ -132,6 +132,7 @@ export const RemoteTranscriptEntrySchema = z.discriminatedUnion("kind", [
   z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
   z.object({ ...entry, kind: z.literal("done"), stopReason: z.string() }).strict(),
   z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
+  z.object({ ...entry, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
 ]);
 export const RemoteDestinationViewSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("repository"), hostId: uuid, repositoryId: z.string().min(1) }).strict(),

@@ -63,7 +63,8 @@ class FakePort implements HostEnginePort {
       if (event.kind === "permission" || event.kind === "question") this.raised += 1;
       if (event.kind === "text") onEvent({ kind: "text", turnId: event.turnId, text: event.text });
       else if (event.kind === "done") onEvent({ kind: "done", turnId: event.turnId, stopReason: event.stopReason });
-      else if (event.kind === "permission") onEvent({ kind: "permission", turnId: event.turnId, providerRequestId: event.requestId, title: event.title });
+      else if (event.kind === "permission")
+        onEvent({ kind: "permission", turnId: event.turnId, providerRequestId: event.requestId, title: event.title, ...(event.needs ? { needs: event.needs } : {}) });
       else if (event.kind === "edit") onEvent({ kind: "edit", turnId: event.turnId, providerRequestId: event.requestId, path: event.path });
       else onEvent({ kind: "question", turnId: event.turnId, providerRequestId: event.requestId, prompt: event.prompt });
     }, script);
@@ -100,6 +101,12 @@ class FakePort implements HostEnginePort {
   declineFixtureEdit(providerRequestId: string) {
     this.declined.push(providerRequestId);
     this.provider.completeEdit(providerRequestId, "refused");
+  }
+  /** Permissions the host never offered for want of a capability. */
+  capabilityRefusals: string[] = [];
+  refuseForCapability(providerRequestId: string) {
+    this.capabilityRefusals.push(providerRequestId);
+    this.provider.refuseForCapability(providerRequestId);
   }
   private async step(name: string) {
     this.calls.push(name);
@@ -1122,40 +1129,132 @@ describe("host adapter step 2.2b proof operations", () => {
     expect(host.port.writes).toHaveLength(1);
   });
 
-  it("refuses the edit without Edit, when Edit was added after the start, and when it is removed before the write", async () => {
-    const without = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
-    let workspaceId = await createWorkspace(without);
-    let chatId = await createChat(without, workspaceId);
-    let prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
-    let turnId = ((await without.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
-    await allow(without, turnId, workspaceId);
+  const kinds = (host: ReturnType<typeof setup>) => host.events.map(entry => entry.event.kind);
+  /** A turn without Edit: no prompt, nothing pending, no write, one refusal before done, and no denial text. */
+  function expectRefusedWithoutPrompt(host: ReturnType<typeof setup>, turnId: string) {
+    expect(host.events.some(entry => entry.event.kind === "permission")).toBe(false);
+    expect(host.port.capabilityRefusals).toHaveLength(1);
+    expect(host.port.calls).not.toContain("writeFixtureFile");
+    expect(host.port.writes).toEqual([]);
+    const refusals = host.events.filter(entry => entry.event.kind === "refused");
+    expect(refusals).toEqual([{
+      scope: expect.objectContaining({ kind: "transcript", turnOwnerId: ME }),
+      event: { kind: "refused", workspaceId: expect.any(String), chatId: expect.any(String), turnId, capability: "edit", reason: "capability-not-granted" },
+    }]);
+    expect(kinds(host).indexOf("refused")).toBeLessThan(kinds(host).indexOf("done"));
+    expect(kinds(host).filter(kind => kind === "done")).toHaveLength(1);
+    expect(texts(host)).toEqual(["Looking at the workspace.", "Done."]);
+    expect(texts(host).join("\n")).not.toMatch(/Permission denied|Skipped editing|did not allow editing/);
+  }
+
+  it("never offers the edit's permission to an owner without Edit: one refusal before done, nothing pending and no write", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const turn = await editTurn(host);
+    await flush();
+    expectRefusedWithoutPrompt(host, turn.turnId);
+    expect((await host.adapter.pendingRequests(me) as { result: { requests: unknown[] } }).result.requests).toEqual([]);
+    const prepared = await host.adapter.prepareSnapshot(me);
+    const snapshot = (prepared as { capture: () => { result: { requests: unknown[]; transcripts: Array<{ entries: unknown[] }> } } }).capture();
+    expect(snapshot.result.requests).toEqual([]);
+    expect(snapshot.result.transcripts[0].entries).toContainEqual(
+      { seq: expect.any(Number), turnId: turn.turnId, kind: "refused", capability: "edit", reason: "capability-not-granted", recordedAt: NOW },
+    );
+    expect(host.edits.get(turn.prompt.input.operationId)).toBeUndefined();
+    // The provider heard a refusal, never an answer.
+    expect(host.port.provider.received).toEqual([]);
+    expect(host.port.provider.running(turn.chatId)).toBe(false);
+  });
+
+  it("still offers the edit's permission to an owner with Edit, and an explicit deny stays agent text", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const turn = await editTurn(host);
+    const { requestId, resolverEpoch } = permissionOf(host, turn.turnId);
+    expect(host.adapter.promptLive(requestId, resolverEpoch)).toBe(true);
+    expect(host.port.capabilityRefusals).toEqual([]);
+    expect(await host.adapter.answer(me, {
+      principal: me, answer: { destination: { hostId: HOST, workspaceId: turn.workspaceId }, requestId, resolverEpoch, turnId: turn.turnId, kind: "permission" },
+      response: { decision: "deny" },
+    })).toEqual({ ok: true, result: { answered: true } });
+    await flush();
+    expect(texts(host)).toEqual(["Looking at the workspace.", "Permission denied.", "Skipped editing README.md.", "Done."]);
+    expect(kinds(host)).not.toContain("refused");
+    expect(host.port.writes).toEqual([]);
+  });
+
+  it("publishes nothing, a refusal included, for a start that fails", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    host.port.explode.add("startTurn");
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    expect(await host.adapter.operate(me, prompt.input, prompt.params)).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
+    await flush();
+    expect(host.port.raisedDuringFailedStart).toBe(1);
+    expect(host.events).toEqual([]);
+    expect(host.port.capabilityRefusals).toEqual([]);
+    expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript").get()).toEqual({ n: 0 });
+  });
+
+  it("refuses the edit's permission when Edit was granted only after the turn started", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const started = deferred();
+    host.port.hold.startTurn = started.promise;
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const operating = host.adapter.operate(me, prompt.input, prompt.params);
+    await flush();
+    // Edit granted while the start is in flight (a new grant at the same epoch, as a fake can show it) is not enough.
+    host.grants[ME] = grantFor(ME, { web: EDITOR });
+    started.release();
+    const turnId = ((await operating) as { result: { turnId: string } }).result.turnId;
+    await flush();
+    expectRefusedWithoutPrompt(host, turnId);
+  });
+
+  it("refuses the edit's permission when Edit was removed between the turn's start and the prompt's release", async () => {
+    const host = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const started = deferred();
+    host.port.hold.startTurn = started.promise;
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const operating = host.adapter.operate(me, prompt.input, prompt.params);
+    await flush();
+    host.grants[ME] = grantFor(ME, { web: ALL });
+    started.release();
+    const turnId = ((await operating) as { result: { turnId: string } }).result.turnId;
+    await flush();
+    expectRefusedWithoutPrompt(host, turnId);
+  });
+
+  it("refuses at the write an edit after a permission that declares no capability, without Edit or with Edit added late", async () => {
+    // Defence in depth: the write checks Edit itself, whatever the permission before it declared.
+    const UNDECLARED: readonly FixtureStep[] = EDIT_FIXTURE_SCRIPT.map(step => step.kind === "permission" ? { kind: "permission", title: step.title } : step);
+    const without = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, UNDECLARED);
+    let turn = await editTurn(without);
+    await allow(without, turn.turnId, turn.workspaceId);
     expect(without.port.writes).toEqual([{ providerRequestId: expect.any(String), outcome: "refused" }]);
-    expect(without.edits.get(prompt.input.operationId)).toBeUndefined();
+    expect(without.edits.get(turn.prompt.input.operationId)).toBeUndefined();
     expect(texts(without)).toContain("The host did not allow editing README.md.");
 
-    // Edit granted only after the turn started (a new grant at the same epoch, as a fake can show it) is not enough.
-    const later = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
-    workspaceId = await createWorkspace(later);
-    chatId = await createChat(later, workspaceId);
-    prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
-    turnId = ((await later.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    const later = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, UNDECLARED);
+    turn = await editTurn(later);
     later.grants[ME] = grantFor(ME, { web: EDITOR });
-    await allow(later, turnId, workspaceId);
+    await allow(later, turn.turnId, turn.workspaceId);
     expect(later.port.writes.map(write => write.outcome)).toEqual(["refused"]);
+  });
 
-    // Edit removed between the port's own checks and the write: the recheck immediately before the write refuses it.
+  it("refuses the edit when Edit is removed between the port's own checks and the write", async () => {
     const removed = setup({ [ME]: grantFor(ME, { web: EDITOR }) }, undefined, EDIT_FIXTURE_SCRIPT);
-    workspaceId = await createWorkspace(removed);
-    chatId = await createChat(removed, workspaceId);
-    prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
-    turnId = ((await removed.adapter.operate(me, prompt.input, prompt.params)) as { result: { turnId: string } }).result.turnId;
+    const turn = await editTurn(removed);
     removed.port.beforeAuthorize = () => {
       removed.grants[ME] = grantFor(ME, { web: ALL });
     };
-    await allow(removed, turnId, workspaceId);
+    await allow(removed, turn.turnId, turn.workspaceId);
     expect(removed.port.writes.map(write => write.outcome)).toEqual(["refused"]);
     // The claim was taken under Edit and settles as refused: nothing ever retries it.
-    expect(removed.edits.get(prompt.input.operationId)).toMatchObject({ state: "refused" });
+    expect(removed.edits.get(turn.prompt.input.operationId)).toMatchObject({ state: "refused" });
   });
 
   async function editTurn(host: ReturnType<typeof setup>) {
