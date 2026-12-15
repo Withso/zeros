@@ -48,11 +48,11 @@ This shows that the host, the attach helper and every Git child they start make 
 
    Git's HTTPS helper runs as `git-remote-http` (`git-remote-https` is a link to it), so both names are watched.
 
-2. In a second tab, while the watch runs, first run a suite that starts no host (the baseline: the test runner's own calls), then the host process proof suite. Run Vitest from `node_modules/.bin`, not through `npx` or `pnpm`, which make network calls of their own. Note the UTC time before and after each:
+2. In a second tab, while the watch runs, first run a suite that starts no host (the baseline: the test runner's own calls), then the host process proof suite. Run Vitest from `node_modules/.bin`, not through `npx` or `pnpm`, which make network calls of their own. Note the time before and after each, in local time, which is what `fs_usage` prints:
 
    ```sh
-   date -u +%T; ./node_modules/.bin/vitest run apps/desktop/src/engine/host/__tests__/host-pairing.test.ts; date -u +%T
-   date -u +%T; ./node_modules/.bin/vitest run apps/desktop/src/engine/host/__tests__/host-network.test.ts apps/desktop/src/engine/host/__tests__/host-serve.test.ts apps/desktop/src/engine/host/__tests__/host-attach.test.ts; date -u +%T
+   date +%T; ./node_modules/.bin/vitest run apps/desktop/src/engine/host/__tests__/host-pairing.test.ts; date +%T
+   date +%T; ./node_modules/.bin/vitest run apps/desktop/src/engine/host/__tests__/host-network.test.ts apps/desktop/src/engine/host/__tests__/host-serve.test.ts apps/desktop/src/engine/host/__tests__/host-attach.test.ts; date +%T
    ```
 
    The runner itself makes one name lookup (to mDNSResponder) in each window. The host suite's window must show nothing beyond the baseline.
@@ -125,6 +125,8 @@ This saves and prints `{"type":"authorized-key","line":"restrict,command=…"}`.
    ```
 
 The forced command runs only this checkout's attach helper for this profile. It ignores whatever the controller asks to run. `enroll` refuses a path holding a double quote or a control character.
+
+The line names the exact `node` binary that ran `enroll`. With Homebrew that is a versioned path such as `/opt/homebrew/Cellar/node@24/<version>/bin/node`, which a `brew upgrade` removes. After upgrading Node, remove the old line and enroll the key again.
 
 ## 6. Controller Mac: driver profile, scan, pair
 
@@ -210,6 +212,14 @@ Run each check as its own case:
 | Controller forgets host | `zr forget <host-id> --profile "$P/controller"` | Its pin, key and record are gone from the driver profile |
 
 After a driver restart, a send from before reads `may-have-run`. It can only be dismissed.
+
+### If a Mac restarts
+
+A restart ends the host, the `ssh-agent` key and the shell's variables. Start the host again on the same profile and `ssh-add` the key again. The approved repository and the driver profile stay valid, because on macOS both also record their volume's UUID and their folder's birth time.
+
+A repository approved by an older host build has no volume UUID until the host uses it once. After a restart before that, `host repositories list` shows it as `needs reapproval`, and controllers can't use it. Retire it (`host repositories retire <repository-id>`), approve the folder again under a new id, and grant it to controllers again. A moved or replaced checkout shows as `unavailable`.
+
+A driver profile made by an older driver is refused after a restart. Delete its Keychain item yourself with the command the refusal prints, then remove the folder and run `init` again.
 
 A lost acknowledgement and a changed SSH host key are proven deterministically, not with Wi-Fi timing or a Mac's real host keys. On the controller Mac, run:
 
