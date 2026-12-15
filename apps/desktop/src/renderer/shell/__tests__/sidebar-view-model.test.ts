@@ -184,6 +184,14 @@ describe("sidebar row status", () => {
     expect(sidebarRowStatus({ ...base, cloudStatus: "starting" })).toEqual({ label: "Waking", tone: "muted" });
     expect(sidebarRowStatus({ ...base, cloudStatus: "unhealthy", awaiting: "plan" })).toEqual({ label: "Cloud error", tone: "failed" });
   });
+  // A run failure reads like a setup failure: below it and below a question
+  // for the user, above Working until its Run tab is seen.
+  it("says Run failed for an unseen run failure", () => {
+    expect(sidebarRowStatus({ ...base, runFailed: true, unread: true })).toEqual({ label: "Run failed", tone: "failed" });
+    expect(sidebarRowStatus({ ...base, runFailed: true, setupFailed: true })).toEqual({ label: "Setup failed", tone: "failed" });
+    expect(sidebarRowStatus({ ...base, runFailed: true, awaiting: "approval" })).toEqual({ label: "Needs approval", tone: "attention" });
+    expect(sidebarRowStatus({ ...base, runFailed: true, working: true })).toEqual({ label: "Run failed", tone: "failed" });
+  });
   // The cloud catalog reports a machine error as a failed setup; the row says
   // what actually broke. A cloud setup_failed is a real setup failure.
   it("names a cloud machine error, not a setup failure", () => {

@@ -207,6 +207,17 @@ describe("sidebar archive presentation", () => {
     expect(peekWorkspacesFor(target.repoSlug)).toEqual([updatedLeft, updatedRight]);
   });
 
+  it("warns once with Copy details when an optional archive script fails, and stays quiet when it passes", async () => {
+    vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    expect(toast.warning).not.toHaveBeenCalled();
+    setWorkspaceRowsForTesting(target.repoSlug, [left, target, right]);
+    vi.mocked(workspaceArchive).mockResolvedValueOnce({ ...result(), archiveScriptError: "cleanup exited with code 1" });
+    await archiveWorkspaceWithFeedback(target, dispatch, { label: "Fix login" });
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith('Archive script failed for "Fix login"',
+      { action: expect.objectContaining({ label: "Copy details" }) });
+  });
+
   it("repoints to a visible repository when the archived destination is filtered out", async () => {
     const other = { ...right, id: "other", repoRoot: "/other", repoSlug: "other", path: "/other/workspace" };
     vi.mocked(loadProjects).mockReturnValue([...loadProjects(), { id: "other-project", name: "Other", repoRoot: "/other", repoSlug: "other", originUrl: null, addedAt: 2 }]);

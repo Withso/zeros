@@ -58,6 +58,7 @@ import {
 } from "./shell-tabs-store";
 import { sidebarChatIdsByWorkspace } from "./use-sidebar-workspace-signals";
 import { workspaceLabel } from "./workspace-tabs";
+import { useRunFailureShown } from "./terminal/run-failure-store";
 
 const TAB_MAX_PX = 184;
 const TAB_MIN_PX = 120;
@@ -361,12 +362,14 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
   const awaiting = useAnyChatAwaitingKind(chatIds) ?? (liveTurn === "waiting" ? "input" : null);
   const unread = useAnyChatUnread(chatIds);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace?.id ?? "");
+  const runFailed = useRunFailureShown(workspace ? folder : null);
   const cloudStatus = useCloudWorkspaceStatus(cloud ? folder : null);
   const cloudAsleep = useCloudWorkspaceAsleep(cloud ? folder : null);
   const cloudSending = useAnyChatCloudSendInFlight(chatIds);
   const status = sidebarRowStatus({
     archiving: false,
     setupFailed: workspace ? setupFailureShown(workspace, setupAcknowledged) : false,
+    runFailed,
     cloudStatus,
     awaiting,
     // As the sidebar row: a stopped machine runs nothing unless this Mac is waking it or holds a send.

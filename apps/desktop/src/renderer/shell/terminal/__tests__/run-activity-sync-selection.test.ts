@@ -29,3 +29,22 @@ it("reads run activity for Local workspaces and only the selected cloud workspac
   expect(runInfo.mock.calls.map(([input]) => input.workspaceId).filter(id => id !== "local")).toEqual([]);
   await act(async () => root.unmount());
 });
+
+it("feeds each read to the run failure store, so a later failure marks the row", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const { runFailureShown } = await import("../run-failure-store");
+  const { invalidateRunActivitySnapshot } = await import("../run-activity-store");
+  const failed = { state: "failed", live: true, oneShot: true, startedAt: 1, endedAt: 2 };
+  runInfo.mockResolvedValueOnce({ actions: {} } as never).mockResolvedValueOnce({ actions: { dev: failed } } as never);
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  function LocalOnly({ round }: { round: number }) {
+    useWorkspaceRunActivitySync([{ id: `local-${round}`, path: `${LOCAL}-failure` }], null);
+    return null;
+  }
+  await act(async () => root.render(h(LocalOnly, { round: 1 })));
+  expect(runFailureShown(`${LOCAL}-failure`)).toBe(false);
+  invalidateRunActivitySnapshot(`${LOCAL}-failure`);
+  await act(async () => root.render(h(LocalOnly, { round: 2 })));
+  expect(runFailureShown(`${LOCAL}-failure`)).toBe(true);
+  await act(async () => root.unmount());
+});

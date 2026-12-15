@@ -131,10 +131,12 @@ export function sidebarCompactShowsTime(args: { working: boolean; statusDot: boo
 const CLOUD_ERROR = new Set(["error", "failed", "setup_failed", "unhealthy"]);
 
 /** The status word a row shows; null leaves line 2 to the time alone. A
- * setup failure the user has acknowledged is passed in as false. */
+ * setup or run failure the user has acknowledged is passed in as false. */
 export function sidebarRowStatus(args: {
   archiving: boolean;
   setupFailed: boolean;
+  /** A run action failed since the user last saw it (run-failure-store). */
+  runFailed?: boolean;
   cloudStatus: string | null;
   awaiting: "plan" | "input" | "approval" | null;
   working: boolean;
@@ -150,6 +152,7 @@ export function sidebarRowStatus(args: {
   if (args.awaiting === "input") return { label: "Needs input", tone: "attention" };
   if (args.awaiting === "approval") return { label: "Needs approval", tone: "attention" };
   if (args.awaiting === "plan") return { label: "Plan ready", tone: "attention" };
+  if (args.runFailed) return { label: "Run failed", tone: "failed" };
   // Callers pass `working` already following the cloud lifecycle (cloudWorkspaceAsleep, cloudSendInFlight).
   if (args.working) return { label: "Working", tone: "working" };
   const cloud = args.cloudStatus ? cloudMarkState(args.cloudStatus) : null;
