@@ -2,10 +2,11 @@
 // ReviewChecksSection — the Review tab's Checks sub-tab
 // ──────────────────────────────────────────────────────────
 //
-// A summary card counts the run (failed, running, expected, passed) over one
-// bar and offers Re-run failed and Add failures to chat. CI checks follow in
-// Failed → Expected → Running → Passed groups (failures first — they're why
-// you're here); a check the base branch requires carries Required, and a
+// A summary card counts the run (failed, waiting, running, expected, passed)
+// over one bar and offers Re-run failed and Add failures to chat. CI checks
+// follow in Failed → Waiting → Expected → Running → Passed groups (failures
+// first — they're why you're here); a run waiting for someone's approval on
+// GitHub says so in place of its duration; a check the base branch requires carries Required, and a
 // required check that hasn't reported waits in Expected. A failed row's Add to
 // chat drops a fix-it brief (buildFixCheckPrompt) into the active composer. A
 // failed check run opens to show why: its run output's reason, or else its
@@ -52,6 +53,7 @@ import { checkRunExplained } from "../../../../../shared/check-run-reason";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 
 function checkDuration(c: PrCheck, now = Date.now()): string {
+  if (checkOutcome(c) === "waiting") return "Waiting for approval";
   if (!c.startedAt) return "";
   const end = c.completedAt ?? now;
   return formatDuration(end - c.startedAt);
@@ -152,7 +154,7 @@ export function ReviewChecksSection({
   // Passed is collapsed by default only while something else needs attention;
   // a required check that hasn't reported still blocks the merge.
   const passedDefaultClosed =
-    buckets.failed.length > 0 || buckets.pending.length > 0 || expected.length > 0;
+    buckets.failed.length > 0 || buckets.waiting.length > 0 || buckets.pending.length > 0 || expected.length > 0;
   const isOpen = (id: string, defaultClosed = false) =>
     defaultClosed ? closedGroups.has(id) : !closedGroups.has(id);
   const fixPrompt = (checks: PrCheck[]) =>
@@ -272,6 +274,7 @@ export function ReviewChecksSection({
       {(data.checks.length > 0 || expected.length > 0) && (
         <ChecksSummaryCard
           failed={buckets.failed.length}
+          waiting={buckets.waiting.length}
           running={buckets.pending.length}
           expected={expected.length}
           passed={buckets.passed.length}
@@ -290,6 +293,17 @@ export function ReviewChecksSection({
                 onToggle={() => toggle("failed")}
               />
               {isOpen("failed") && buckets.failed.map((c, i) => row(c, i, true))}
+            </section>
+          )}
+          {buckets.waiting.length > 0 && (
+            <section aria-label="Checks waiting for approval">
+              <GroupHeader
+                label="Waiting for approval"
+                count={buckets.waiting.length}
+                open={isOpen("waiting")}
+                onToggle={() => toggle("waiting")}
+              />
+              {isOpen("waiting") && buckets.waiting.map((c, i) => row(c, i))}
             </section>
           )}
           {expected.length > 0 && (
@@ -370,6 +384,7 @@ function checkDetails(
 
 const SUMMARY_PARTS = [
   { key: "failed", label: "failed", outcome: "failed", bar: "bg-red-text" },
+  { key: "waiting", label: "waiting", outcome: "waiting", bar: "bg-fg3" },
   { key: "running", label: "running", outcome: "pending", bar: "bg-yellow-text" },
   { key: "expected", label: "expected", outcome: "expected", bar: "bg-border3" },
   { key: "passed", label: "passed", outcome: "passed", bar: "bg-green-text" },
@@ -378,6 +393,7 @@ const SUMMARY_PARTS = [
 /** Counts per state over a bar whose segments share its width by count. */
 function ChecksSummaryCard({
   failed,
+  waiting,
   running,
   expected,
   passed,
@@ -385,6 +401,7 @@ function ChecksSummaryCard({
   onRerunFailed,
 }: {
   failed: number;
+  waiting: number;
   running: number;
   expected: number;
   passed: number;
@@ -392,7 +409,7 @@ function ChecksSummaryCard({
   onRerunFailed?: () => Promise<void>;
 }) {
   const [rerunning, setRerunning] = useState(false);
-  const counts = { failed, running, expected, passed };
+  const counts = { failed, waiting, running, expected, passed };
   const parts = SUMMARY_PARTS.filter((part) => counts[part.key] > 0);
   return (
     <div

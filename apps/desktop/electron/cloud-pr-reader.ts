@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { mainCloudRequestCensus } from "./cloud-request-census";
 import type { CloudPrDeclineReason } from "../shared/cloud-request-census";
 import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunExplained, checkRunReason } from "../shared/check-run-reason";
+import { projectPrMergeState } from "../src/engine/git/pr-merge-state";
 import { z } from "zod";
 import type { PrCodeAnnotation, PrInlineReview, PrReviewThread } from "@zeros/protocol/github-review";
 
@@ -186,7 +187,8 @@ function queryFor(parts: ReadonlySet<CloudPrPart>): string {
   repository(owner:$owner,name:$name){
     databaseId isPrivate viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
     pullRequest(number:$number){
-      number url title body state isDraft createdAt updatedAt mergedAt mergeable mergeStateStatus
+      number url title body state isDraft createdAt updatedAt mergedAt mergeable mergeStateStatus reviewDecision
+      mergeQueueEntry{position}
       baseRefName headRefName headRefOid baseRefOid additions deletions changedFiles
       baseRepository{databaseId} headRepository{databaseId nameWithOwner} mergeCommit{oid} author{login avatarUrl}
       reviewRequests(first:100){totalCount nodes{requestedReviewer{__typename ... on User{login avatarUrl} ... on Bot{login avatarUrl} ... on Mannequin{login avatarUrl} ... on Team{name}}}}
@@ -204,6 +206,9 @@ function queryFor(parts: ReadonlySet<CloudPrPart>): string {
   }
 }`;
 }
+/** Fields a token may be refused (merge queues are their own App permission): GitHub nulls them, which reads as
+ * neither waiting for review nor queued, as on the server. */
+const OPTIONAL_FIELDS = new Set(["reviewDecision", "mergeQueueEntry"]);
 /** Fields whose failure leaves only the not-yet-reported required checks unknown, as on the server. */
 const REQUIRED_SOURCES = [["repository", "pullRequest", "baseRef", "branchProtectionRule"], ["repository", "pullRequest", "baseRef", "rules"]];
 
@@ -293,6 +298,7 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
     assignees: nodes(raw.assignees).map(person).filter(isPerson),
     labels: nodes<{ name?: unknown; color?: unknown }>(raw.labels).filter(label => typeof label.name === "string")
       .map(label => ({ name: label.name as string, color: typeof label.color === "string" ? label.color : null })),
+    ...(state === "ready" ? projectPrMergeState(raw) : {}),
   };
   type Check = { name: string; status: string; conclusion: string | null; detailsUrl: string | null; startedAt: number | null;
     completedAt: number | null; required?: boolean; rerunnable?: boolean; reason?: string; checkRunId?: number };
@@ -1028,6 +1034,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
         const field = path[0] === "repository" && path[1] === "pullRequest" ? PART_FIELDS.find(([name]) => name === path[2]) : undefined;
         if (source) failedRequired.add(source[source.length - 1]!);
         else if (field) for (const part of field[1]) failedParts.add(part);
+        else if (path[0] === "repository" && path[1] === "pullRequest" && OPTIONAL_FIELDS.has(String(path[2]))) continue;
         else throw failure.fallback();
       }
       if (!data || !sameIdentity(data, { ...request, prNumber }, held)) throw failure.fallback();

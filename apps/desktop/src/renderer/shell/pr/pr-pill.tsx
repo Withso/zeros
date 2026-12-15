@@ -8,9 +8,10 @@ import type { WorkspacePrTone } from "../workspace-glyph";
 
 // The PR status island's #N chip as one 24px pill: a quiet outline in the
 // PR's colour, the same --pr-status-chip-border-* ramp shades the island uses.
-// Open and ready are green; conflicts and failed checks yellow.
+// Only ready is green; an open PR still waiting is neutral, conflicts and
+// failed checks yellow.
 const PR_PILL_TONE: Record<WorkspacePrTone, string> = {
-  open: "border-(--pr-status-chip-border-success) text-green-text hover:text-green-on-bg",
+  open: "border-border2 text-fg2 hover:text-fg1",
   conflicts: "border-(--pr-status-chip-border-warning) text-yellow-text hover:text-yellow-on-bg",
   ready: "border-(--pr-status-chip-border-success) text-green-text hover:text-green-on-bg",
   merged: "border-(--pr-status-chip-border-merged) text-violet-text hover:text-violet-on-bg",

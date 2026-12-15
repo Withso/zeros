@@ -15,6 +15,7 @@ import {
   CircleCheck,
   CircleDot,
   CircleX,
+  Clock,
   Copy,
   ExternalLink,
   FileDiff,
@@ -360,7 +361,7 @@ export function ReviewSubnav({
         <TabsTrigger variant="chrome" value="checks" className="font-medium">
           {checks.tone !== "none" ? (
             <OutcomeGlyph
-              outcome={checks.tone === "failure" ? "failed" : checks.tone === "pending" ? "pending" : "passed"}
+              outcome={checks.tone === "failure" ? "failed" : checks.tone === "success" ? "passed" : checks.tone}
             />
           ) : null}
           Checks
@@ -422,6 +423,7 @@ const VERDICT_ICON: Record<PrStatusView["tone"], { icon: typeof CircleCheck; cla
 const BLOCKER_ICON: Record<string, { icon: typeof CircleX; className: string }> = {
   check: { icon: CircleX, className: "text-red-text" },
   review: { icon: FileDiff, className: "text-red-text" },
+  "awaiting-review": { icon: Clock, className: "text-fg3" },
   conflicts: { icon: GitMerge, className: "text-yellow-text" },
   behind: { icon: ArrowLeft, className: "text-fg3" },
   requirements: { icon: CircleDot, className: "text-fg3" },

@@ -229,6 +229,21 @@ describe("cloud PR status read on the Mac", () => {
     expect(new Headers(githubFetch.mock.calls[1]![1]!.headers).get("authorization")).toBe("Bearer ghu_synthetic_token_1_padding");
   });
 
+  it("reads the review decision and merge queue entry with the PR, and a refused one as neither", async () => {
+    expect(projectCloudPrStatus(graph({ reviewDecision: "REVIEW_REQUIRED", mergeQueueEntry: { position: 3 } })).pr)
+      .toMatchObject({ reviewDecision: "review_required", mergeQueue: { position: 3 } });
+    expect(projectCloudPrStatus(graph({ reviewDecision: null, mergeQueueEntry: null })).pr)
+      .toMatchObject({ reviewDecision: null, mergeQueue: null });
+    expect(projectCloudPrStatus(graph({ state: "MERGED", reviewDecision: "APPROVED" })).pr).not.toHaveProperty("reviewDecision");
+    const { reader, githubFetch } = harness();
+    // A token without merge queue access: GitHub nulls the field and reports an error beside it.
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph({ reviewDecision: "APPROVED", mergeQueueEntry: null }),
+      errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "mergeQueueEntry"] }] }));
+    const read = await reader.read(request);
+    expect(read.pr).toMatchObject({ reviewDecision: "approved", mergeQueue: null });
+    expect(read.declined).toEqual([]);
+  });
+
   it("never shows incomplete checks as complete", async () => {
     const contexts = (value: object) => ({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: value } } }] } });
     const { reader, githubFetch } = harness();

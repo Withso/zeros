@@ -1041,6 +1041,45 @@ describe("github", () => {
       expect(got.headSha).toBe("a".repeat(40));
     });
 
+    it("reads GitHub's review decision and merge queue entry, which REST does not report", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      Object.assign(mock.getPr(pr.number)!, { draft: false, mergeable_state: "blocked" });
+      const original = mock.octokit.graphql;
+      const reply = (pullRequest: unknown) => async (query: string, vars: unknown) =>
+        query.includes("mergeQueueEntry") ? { repository: { pullRequest } } : original(query, vars);
+      try {
+        mock.octokit.graphql = reply({ reviewDecision: "REVIEW_REQUIRED", mergeQueueEntry: { position: 2 } });
+        await expect(getPr({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+          reviewDecision: "review_required",
+          mergeQueue: { position: 2 },
+        });
+        mock.octokit.graphql = reply({ reviewDecision: null, mergeQueueEntry: null });
+        await expect(getPr({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+          reviewDecision: null,
+          mergeQueue: null,
+        });
+        // A token refused merge queue access: GitHub nulls that field and reports an error beside the data.
+        mock.octokit.graphql = async () => {
+          throw Object.assign(new Error("Resource not accessible by integration"), {
+            data: { repository: { pullRequest: { reviewDecision: "APPROVED", mergeQueueEntry: null } } },
+          });
+        };
+        await expect(getPr({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+          reviewDecision: "approved",
+          mergeQueue: null,
+        });
+        // A failed read leaves both unknown without failing the PR read.
+        mock.octokit.graphql = async () => {
+          throw new Error("GraphQL unavailable");
+        };
+        const unknown = await getPr({ workspaceId, prNumber: pr.number });
+        expect(unknown).not.toHaveProperty("reviewDecision");
+        expect(unknown).not.toHaveProperty("mergeQueue");
+      } finally {
+        mock.octokit.graphql = original;
+      }
+    });
+
     it("reports the base repository's allowed merge method and the connected user's permission", async () => {
       const pr = await createPr({ workspaceId, title: "t", body: "b" });
       Object.assign(mock.getPr(pr.number)!, {

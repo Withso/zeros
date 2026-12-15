@@ -73,6 +73,7 @@ describe("cloud GitHub API", () => {
         allow_rebase_merge: false,
         permissions: { pull: true, push: false },
       });
+      if (path === "/graphql") return Response.json({ data: { node: null } });
       expect(path).toBe("/repositories/42/pulls/7");
       return Response.json({ ...pull, draft: false });
     });
@@ -389,6 +390,40 @@ describe("cloud GitHub API", () => {
         { name: "odd", color: null },
       ],
     });
+  });
+
+  it("reads the review decision and merge queue entry of an open PR, which REST does not report", async () => {
+    let reply: () => Response = () => Response.json({ data: { node: {
+      id: pull.node_id, reviewDecision: "REVIEW_REQUIRED", mergeQueueEntry: { position: 2 },
+    } } });
+    const queries: string[] = [];
+    let current: object = { ...pull, draft: false };
+    const { api } = fixture((path, init) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path === "/graphql") {
+        queries.push(String(init.body));
+        return reply();
+      }
+      return Response.json(current);
+    });
+    expect(await api.get(target, 7)).toMatchObject({ reviewDecision: "review_required", mergeQueue: { position: 2 } });
+    expect(JSON.parse(queries[0]!)).toMatchObject({ variables: { id: pull.node_id } });
+    // A token refused merge queue access: GitHub nulls the field beside an error.
+    reply = () => Response.json({ data: { node: { id: pull.node_id, reviewDecision: null, mergeQueueEntry: null } },
+      errors: [{ type: "FORBIDDEN", path: ["node", "mergeQueueEntry"] }] });
+    expect(await api.get(target, 7)).toMatchObject({ reviewDecision: null, mergeQueue: null });
+    // A failed read leaves both unknown without failing the PR read.
+    reply = () => new Response(null, { status: 502 });
+    const unknown = await api.get(target, 7);
+    expect(unknown).toMatchObject({ number: 7 });
+    expect(unknown).not.toHaveProperty("reviewDecision");
+    // A draft or closed PR asks nothing more.
+    const asked = queries.length;
+    for (const other of [pull, { ...pull, draft: false, state: "closed" }]) {
+      current = other;
+      expect(await api.get(target, 7)).not.toHaveProperty("mergeQueue");
+    }
+    expect(queries).toHaveLength(asked);
   });
 
   it("marks required checks, lists unreported ones and names Actions runs", async () => {
