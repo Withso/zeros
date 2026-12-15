@@ -127,6 +127,7 @@ import { Button } from "../shared/ui/primitives/button";
 import { toast } from "../shared/ui/primitives/elements";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import { useAddProject } from "./add-project-provider";
+import { PROJECT_DROP_CLS, useProjectFolderDrop } from "./project-folder-drop";
 import { prepareChatView } from "./conversation/chat-intent";
 import {
   prefetchWorkspaceSurface,
@@ -339,6 +340,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     [projects],
   );
   const { openDispatcher, pendingProject, openingRoot } = useAddProject();
+  const folderDrop = useProjectFolderDrop();
   const openWorkspace = useOpenWorkspace();
   const archiveWorkspace = useArchiveWorkspace();
   const { status: authStatus, session, email, userId } = useAuth();
@@ -1319,7 +1321,11 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         </div>
         <div
           ref={listRef}
-          className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2"
+          {...folderDrop.handlers}
+          className={cn(
+            "min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2",
+            folderDrop.over && cn(PROJECT_DROP_CLS, "rounded-md"),
+          )}
           aria-label={
             groupedList ? "Workspaces grouped by repository"
               : listFilter === "status" ? "Workspaces grouped by status" : "Workspaces"

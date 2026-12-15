@@ -63,6 +63,7 @@ import { PublishToGithubDialog } from "./dialogs/publish-to-github";
 import { prepareProjectFolder } from "./project-folder-setup";
 import { InitializeProjectDialog } from "./dialogs/initialize-project";
 import { getActiveOrganizationSnapshot } from "../features/team/team-store";
+import { rememberProject } from "../platform/recent-projects";
 
 /** A folder the user has just picked that hasn't finished registering yet.
  *  Drives the minimal shimmer row in the app sidebar. */
@@ -81,6 +82,9 @@ export interface AddProjectOptions {
   placement?: "local";
   /** Prefills Open GitHub project with this repository URL. */
   url?: string;
+  /** Open project: add this folder (a recent or dropped one) instead of
+   *  asking with the folder picker. */
+  path?: string;
 }
 
 export interface AddProjectActions {
@@ -211,6 +215,8 @@ export function AddProjectProvider({
         inspect?: InspectFolderResult;
         autoCreate?: boolean;
         initializeConfirmed?: boolean;
+        /** Initialize asked to publish the new repository to GitHub. */
+        publish?: boolean;
       } = {},
     ) => {
       const repoRoot = normalizeProjectRoot(root);
@@ -249,6 +255,8 @@ export function AddProjectProvider({
           setInitializeFolder(repoRoot);
           return;
         }
+        // Before setup, which registers the folder itself.
+        const added = !loadProjects().some((p) => p.repoRoot === repoRoot);
         const inspect = autoCreate
           ? await prepareProjectFolder(repoRoot, current)
           : current;
@@ -258,6 +266,23 @@ export function AddProjectProvider({
           isGitRepository: inspect.isRepo,
         });
         notifyProjectsChanged();
+        rememberProject(repoRoot);
+        // A new project without a remote can't open pull requests: offer the
+        // same Publish to GitHub step Start from scratch uses. Deep links only
+        // register, so they get no offer.
+        if (inspect.isRepo && !inspect.originUrl) {
+          if (opts.publish) {
+            setPublishTarget({ repoRoot, name: project.name });
+          } else if (added && current.isRepo && (autoCreate || onSelect)) {
+            toast(`${project.name} has no remote`, {
+              description: "Publish it to GitHub to open pull requests.",
+              action: {
+                label: "Publish to GitHub",
+                onClick: () => setPublishTarget({ repoRoot, name: project.name }),
+              },
+            });
+          }
+        }
         if (
           autoCreate &&
           (await repoNeedsFirstWorkspace(project.repoSlug, project.repoRoot))
@@ -282,6 +307,7 @@ export function AddProjectProvider({
                 onSelect,
                 autoCreate,
                 initializeConfirmed: opts.initializeConfirmed,
+                publish: opts.publish,
               }),
           },
         });
@@ -373,7 +399,7 @@ export function AddProjectProvider({
   }, [pendingProject]);
 
   const openProject = useCallback(
-    async ({ onSelect }: AddProjectOptions = {}) => {
+    async ({ onSelect, path }: AddProjectOptions = {}) => {
       const organization = getActiveOrganizationSnapshot();
       if (organization && !organization.isPersonal && !localWorkShowsEverywhere()) {
         setOpenGithubTarget({ onSelect });
@@ -385,7 +411,7 @@ export function AddProjectProvider({
       try {
         // Pick the folder without respawning the engine. The running engine
         // serves the new repo once it is registered. Null means canceled.
-        const root = await pickProjectFolder();
+        const root = path ?? (await pickProjectFolder());
         if (!root) return;
         const inspect = await workspaceInspectFolder(root);
         if (!onSelect && inspect.isRepo && inspect.isWorktree) {
@@ -487,12 +513,12 @@ export function AddProjectProvider({
       <InitializeProjectDialog
         folder={initializeFolder}
         onClose={() => setInitializeFolder(null)}
-        onConfirm={(root) => {
+        onConfirm={(root, { publish }) => {
           setInitializeFolder(null);
           setPendingProject({ root, name: deriveProjectName(root) });
           // Re-inspect after confirmation: Git may have changed while the
           // dialog was open. Approval belongs only to this selected root.
-          void openFirstWorkspace(root, { initializeConfirmed: true });
+          void openFirstWorkspace(root, { initializeConfirmed: true, publish });
         }}
       />
       <QuickStartDialog

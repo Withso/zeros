@@ -78,6 +78,7 @@ import {
 } from "./process-metrics";
 import { agentAttachmentWrite } from "./agent-attachments";
 import { registerAttachmentSourceIpc } from "../attachment-source";
+import { registerProjectFolderIpc } from "../project-folders";
 import { terminalHistory } from "./terminal-history";
 import { designExportPng } from "./design-export";
 import { designCaptureAcquire, designCaptureRelease } from "../../design-capture-admission";
@@ -141,6 +142,7 @@ import {
 } from "./local-storage";
 export function registerAllCommands(): void {
   registerAttachmentSourceIpc();
+  registerProjectFolderIpc();
   // App info (runtime mode / version / platform) — consumed by the
   // renderer analytics layer to route events to the right PostHog
   // project (Zeros Dev vs Zeros). Metadata only.

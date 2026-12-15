@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 
 import { cn } from "../../shared/ui/cn";
+import { PROJECT_DROP_CLS, useProjectFolderDrop } from "../../shell/project-folder-drop";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import { StatusIcon } from "../../shared/ui/primitives/status-icon";
@@ -184,6 +185,7 @@ const CARD_ACTIONS_CLS = "mt-2 flex min-h-4 items-center gap-2";
 const CARD_END_CLS = "text-fg3 ml-auto flex items-center gap-2 text-3xxs leading-4 tabular-nums";
 
 export function DashboardPage() {
+  const folderDrop = useProjectFolderDrop();
   const { projects } = useOrganizationProjects();
   const chats = useChats();
   const { workspaces: liveWorkspaces, loading } = useLiveWorkspaces();
@@ -478,7 +480,13 @@ export function DashboardPage() {
       />
     );
   return (
-    <div className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
+    <div
+      {...folderDrop.handlers}
+      className={cn(
+        "bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden",
+        folderDrop.over && PROJECT_DROP_CLS,
+      )}
+    >
       <div
         className="flex shrink-0 items-center gap-3 px-6 pt-4 pb-3"
         data-tauri-drag-region

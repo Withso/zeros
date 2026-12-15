@@ -915,7 +915,7 @@ function ActiveDispatcherPage({
               disabled={busy}
               onSelect={selectProject}
               warm={warmCreateSourceProject}
-              onOpenProject={() => onOpenProject({ onSelect: selectAddedProject })}
+              onOpenProject={path => onOpenProject({ onSelect: selectAddedProject, path })}
               onOpenGithubProject={() =>
                 onOpenGithubProject({ onSelect: selectAddedProject, ...(unified ? { placement: "local" as const } : {}) })
               }
