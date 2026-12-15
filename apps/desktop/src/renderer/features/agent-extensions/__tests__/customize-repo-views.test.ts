@@ -5,6 +5,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openUsedIn } from "./mcp-drawer-helpers";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const NOTION = "66666666-6666-4666-8666-666666666666", SENTRY = "77777777-7777-4777-8777-777777777777";
@@ -156,7 +157,7 @@ describe("D83: the Used in switch on a repository's rows", () => {
       ["notionAcme · Needs connection", true], ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with agent", null], ["sentryAcme · Not used in this repository", false],
     ]);
     // The repository's own server is not switched by Used in.
-    expect(group("acme/app").querySelector('[role="switch"]')).toBeNull();
+    expect(group("Only in this repository").querySelector('[role="switch"]')).toBeNull();
 
     await act(async () => switchFor("notion").click());
     await flush();
@@ -235,7 +236,7 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     fixture.projects = [checkout("git@github.com:Acme/App.git")];
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
-    expect([...group("app").querySelectorAll("button[aria-haspopup='dialog']")].map((row) => label(row))).toEqual(["postgresThis computer · Starts with agent"]);
+    expect([...group("Only in this repository").querySelectorAll("button[aria-haspopup='dialog']")].map((row) => label(row))).toEqual(["postgresThis computer · Starts with agent"]);
     expect(rowsOf("Also here")).toEqual([
       ["postgresThis computer · Starts with agent", null],
       ["repo-docsMyself · Needs connection", null],
@@ -285,8 +286,7 @@ describe("D85: Used in for your own servers", () => {
     await render();
     await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => label(button).startsWith("linear"))!.click());
     await flush();
-    const usedIn = [...host.querySelectorAll('[role="dialog"] section')].find((node) => node.querySelector("h3")?.textContent === "Used in")!;
-    const boxes = [...usedIn.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    const boxes = await openUsedIn(host);
     expect(boxes.map((box) => [box.checked, box.disabled])).toEqual([[true, false], [true, false]]);
     await act(async () => boxes[1]!.click());
     await flush();

@@ -33,3 +33,28 @@ describe("Tabs chrome variant", () => {
     expect(markup).not.toContain('variant="chrome"');
   });
 });
+
+describe("Tabs pill variant", () => {
+  it("renders separate 28px pills whose edge stays the same and whose active pill only fills", () => {
+    const markup = renderToStaticMarkup(
+      createElement(
+        Tabs,
+        { defaultValue: "mcp" },
+        createElement(
+          TabsList,
+          { variant: "pill", "aria-label": "Customize" },
+          createElement(TabsTrigger, { variant: "pill", value: "mcp" }, "MCP servers"),
+          createElement(TabsTrigger, { variant: "pill", value: "skills" }, "Skills"),
+        ),
+      ),
+    );
+
+    expect(markup).toContain("gap-2 bg-transparent p-0");
+    expect(markup).toContain("rounded-full");
+    expect(markup).toContain("h-7");
+    expect(markup).toContain("border-border2");
+    expect(markup).toContain("data-[state=active]:bg-selected-bg");
+    expect(markup).not.toContain("data-[state=active]:border");
+    expect(markup).not.toContain("bg-bg2 justify-center");
+  });
+});

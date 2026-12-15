@@ -208,6 +208,21 @@ describe("a side drawer", () => {
   });
 });
 
+describe("SideDrawerHeader status", () => {
+  it("sits after the title and stays out of the dialog's name", () => {
+    act(() => root.render(createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
+      createElement(SideDrawerHeader, { title: "docs", status: createElement("span", { "data-badge": "" }, "Connected") }))));
+    const title = host.querySelector("h2")!;
+    expect(title.textContent).toBe("docs");
+    expect(dialog()!.getAttribute("aria-labelledby")).toBe(title.id);
+    const status = host.querySelector("[data-side-drawer-status]")!;
+    expect(status.previousElementSibling).toBe(title);
+    expect(status.textContent).toBe("Connected");
+    expect(title.className).not.toContain("flex-1");
+    expect(status.className).toContain("flex-1");
+  });
+});
+
 describe("SideDrawerHeader onBack", () => {
   it.each([["side", "Close"], ["full", null]] as const)("goes back a step in %s mode and keeps the drawer open", (mode, close) => {
     const steps: string[] = [];
