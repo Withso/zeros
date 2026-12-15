@@ -113,16 +113,35 @@ export interface SkillFact {
   label: string;
   value: string;
   mono?: boolean;
+  /** The full value when `value` shortens it. */
+  title?: string;
 }
 
-/** Metadata, last in the drawer: Source, Stored at, Identifier. Agents call a
- * Zeros skill `zeros:<name>`. */
+/** Metadata, as card rows (Cust-Skills-More #1, #3): Source for a read-only
+ * skill, Stored at (a built-in lives inside the app), Identifier. Agents call
+ * a Zeros skill `zeros:<name>`. */
 export function skillMetadata(row: SkillRow): SkillFact[] {
+  const path = row.entry.sourcePath;
   return [
-    { label: "Source", value: row.source },
-    { label: "Stored at", value: row.entry.sourcePath, mono: true },
+    ...(row.readOnly ? [{ label: "Source", value: row.source }] : []),
+    { label: "Stored at", value: row.group === "builtin" ? "Inside the app" : homeRelative(path), mono: true, title: path },
     { label: "Identifier", value: row.group === "mine" ? `zeros:${row.entry.id}` : row.entry.name, mono: true },
   ];
+}
+
+/** The front matter at the top of a SKILL.md's text, closed or not: the
+ * opening `---` through the closing one, or up to the first blank line, at
+ * most 8 lines. Null when the text doesn't open with front matter. */
+export function frontMatter(text: string | undefined): string | null {
+  const lines = (text ?? "").replace(/\r\n/g, "\n").split("\n");
+  if (lines[0]?.trim() !== "---") return null;
+  const block = [lines[0]];
+  for (const line of lines.slice(1)) {
+    if (block.length === 8 || !line.trim()) break;
+    block.push(line);
+    if (line.trim() === "---") break;
+  }
+  return block.join("\n");
 }
 
 /** A Zeros skill name for a copy: lowercase letters, numbers and hyphens, not

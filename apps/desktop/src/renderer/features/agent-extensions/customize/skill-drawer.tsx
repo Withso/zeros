@@ -3,13 +3,14 @@
 // use it and Instructions saved as you leave a field against the revision they
 // were edited from, and where it is stored. A change on disk keeps your edit
 // and says so. New skill: Name too, fixed once created, then Create skill. A
-// SKILL.md agents skip opens with an Error pill, why, and its whole text, so
-// saving rewrites it well-formed. Built-in and other tools' skills open
-// read-only with a lock pill naming the source; other tools' skills can be
-// copied into this library.
+// SKILL.md with a problem opens on a card (Cust-Skills-More #3): an Error pill
+// and why for one agents skip, or the front matter to fix, with Open file and
+// Edit here, whose whole text saves well-formed. Built-in and other tools'
+// skills open read-only with a lock pill naming the source; other tools'
+// skills can be copied into this library.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Book, Ellipsis, Lock } from "lucide-react";
+import { Book, CircleAlert, Ellipsis, ExternalLink, Lock, RefreshCw, TriangleAlert } from "lucide-react";
 import type { ExtensionEntry, ZerosSkillInput } from "@zeros/protocol/agent-extensions";
 
 import { cn } from "../../../shared/ui/cn";
@@ -23,7 +24,7 @@ import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { Switch } from "../../../shared/ui/primitives/switch";
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
 import { SettingsList, SettingsRow } from "../../settings/settings-ui";
-import { homeRelative, skillDraftError, skillMetadata, type SkillField, type SkillRow } from "./skills-view-model";
+import { frontMatter, homeRelative, skillDraftError, skillMetadata, type SkillFact, type SkillField, type SkillRow } from "./skills-view-model";
 
 function Section({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
   const id = useId();
@@ -35,18 +36,55 @@ function Section({ title, children, className }: { title: string; children: Reac
   );
 }
 
-function Metadata({ row }: { row: SkillRow }) {
+/** Metadata as card rows (Cust-Skills-More #1, #3). */
+function Metadata({ facts }: { facts: SkillFact[] }) {
   return (
     <Section title="Metadata">
-      <dl className="m-0 flex flex-col gap-2">
-        {skillMetadata(row).map((fact) => (
-          <div key={fact.label} className="flex min-w-0 gap-4">
-            <dt className="text-fg3 w-24 shrink-0 text-3xxs leading-4">{fact.label}</dt>
-            <dd className={cn("text-fg2 m-0 min-w-0 text-3xxs leading-4 break-all", fact.mono && "font-mono")}>{fact.value}</dd>
-          </div>
+      <SettingsList>
+        {facts.map((fact) => (
+          <SettingsRow key={fact.label} label={fact.label}>
+            <span className={cn("text-fg3 min-w-0 truncate text-3xxs leading-4", fact.mono && "font-mono")} title={fact.title}>{fact.value}</span>
+          </SettingsRow>
         ))}
-      </dl>
+      </SettingsList>
     </Section>
+  );
+}
+
+/** What's wrong with a SKILL.md, on a card with Reload (Cust-Skills-More #3):
+ * the problem, why, and the front matter when there is some to show. */
+function SkillProblem({ tone, title, detail, code, reload }: {
+  tone: "error" | "warning";
+  title: string;
+  detail: string;
+  code: string | null;
+  reload: ReactNode;
+}) {
+  const Icon = tone === "error" ? CircleAlert : TriangleAlert;
+  return (
+    <div data-skill-problem="" role="status" className="bg-bg1-raised border-border1 flex flex-col gap-3 rounded-lg border p-3">
+      <div className="flex min-w-0 items-start gap-2">
+        <Icon aria-hidden="true" className={cn("mt-px size-4 shrink-0", tone === "error" ? "text-red-text" : "text-yellow-text")} />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-fg1 text-xs leading-4.5 font-medium">{title}</span>
+          <span className="text-fg3 truncate text-3xxs leading-4" title={detail}>{detail}</span>
+        </span>
+        {reload}
+      </div>
+      {code ? (
+        <pre className="bg-bg1 text-fg2 m-0 max-h-40 overflow-auto rounded-md px-3 py-2 font-mono text-3xxs leading-4 whitespace-pre">{code}</pre>
+      ) : null}
+    </div>
+  );
+}
+
+/** The header pill for a SKILL.md with a problem. */
+function ProblemPill({ tone }: { tone: "error" | "warning" }) {
+  return (
+    <Badge variant="neutral" className="font-normal">
+      <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", tone === "error" ? "bg-red-text" : "bg-yellow-text")} />
+      {tone === "error" ? "Error" : "Needs a fix"}
+    </Badge>
   );
 }
 
@@ -86,8 +124,9 @@ function FocusTitleIfLost() {
 
 export interface SkillDrawerActions {
   /** Saves the draft against the revision it was edited from; resolves the
-   * saved skill, or null when the save failed (the caller reports why). */
-  onSave: (input: ZerosSkillInput, expectedRevision: string | null) => Promise<ExtensionEntry | null>;
+   * saved skill, or null when the save failed (the caller reports why). A new
+   * skill also says whether agents use it (`enabled`). */
+  onSave: (input: ZerosSkillInput, expectedRevision: string | null, enabled?: boolean) => Promise<ExtensionEntry | null>;
   /** Re-reads the library; resolves the skill as it is on disk now (null when gone). */
   onReload: () => Promise<ExtensionEntry | null | undefined>;
   onRemove: (entry: ExtensionEntry) => Promise<boolean>;
@@ -100,14 +139,12 @@ export interface SkillDrawerActions {
 
 /** One Zeros skill (`row`), or a new one when `row` is null. `row` is the
  * live list entry, which may move under the form. */
-export function SkillDrawerContent({ row, gone = false, busy, actions, repositoryName }: {
+export function SkillDrawerContent({ row, gone = false, busy, actions }: {
   row: SkillRow | null;
   /** The skill is no longer on disk; `row` is how it was last listed. */
   gone?: boolean;
   busy: boolean;
   actions: SkillDrawerActions;
-  /** The repository library being edited, if not the user library. */
-  repositoryName?: string;
 }) {
   const creating = row === null;
   const live = gone ? null : row?.entry ?? null;
@@ -120,6 +157,12 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [notice, setNotice] = useState<"changed" | "current" | null>(null);
+  // New skill's Use switch (Cust-Skills-Drawer #2): on unless switched off.
+  const [useOn, setUseOn] = useState(true);
+  // A SKILL.md with a problem shows its card until Edit here (Cust-Skills-More #3).
+  const [editing, setEditing] = useState(false);
+  const bodyField = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => { if (editing) bodyField.current?.focus({ preventScroll: true }); }, [editing]);
   const dirty = creating
     ? !!(name || description || body)
     : description !== (base?.description ?? "") || body !== (base?.body ?? "");
@@ -144,6 +187,7 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
   const invalid = live?.status === "invalid";
   const issue = invalid ? live?.statusDetail ?? "This SKILL.md can’t be read." : live?.warning ?? null;
   const repairable = creating || base?.revision !== undefined;
+  const showFields = repairable && (!issue || editing);
   const title = creating ? "New skill" : row.entry.name;
 
   const save = async (over?: ExtensionEntry) => {
@@ -158,7 +202,9 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
     setError(null);
     setSaving(true);
     try {
-      const result = await actions.onSave(draft, creating ? null : (over ?? base)?.revision ?? null);
+      const result = creating
+        ? await actions.onSave(draft, null, useOn)
+        : await actions.onSave(draft, (over ?? base)?.revision ?? null);
       // The saved file is the form's new base, so its revision is not a move.
       if (result && !creating) { adopt(result); setNotice(null); setSaved(true); }
     } finally {
@@ -177,7 +223,7 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
   const edit = (set: (value: string) => void) => (value: string) => { set(value); setSaved(false); };
   const errorFor = (field: SkillField) => fieldError?.field === field ? fieldError.message : undefined;
 
-  const fields = repairable ? (
+  const fields = showFields ? (
     <>
       {creating ? (
         <Field label="Name" hint="Fixed once created." error={errorFor("name")}>
@@ -194,14 +240,15 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
           placeholder="Review changes for correctness and missing tests" maxLength={1000} disabled={saving && creating} />
       </Field>
       <Field label="Instructions" hint={saved && !dirty ? "Saved" : undefined} error={errorFor("body")}>
-        <Textarea value={body} onChange={(event) => edit(setBody)(event.target.value)} onBlur={saveOnLeave} rows={14} maxLength={65536}
+        <Textarea ref={bodyField} value={body} onChange={(event) => edit(setBody)(event.target.value)} onBlur={saveOnLeave} rows={14} maxLength={65536}
           placeholder="Steps the agent should follow…" className={cn("min-h-48 text-xs leading-4.5", issue && "font-mono")} disabled={saving && creating} />
       </Field>
       {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
     </>
   ) : null;
 
-  const menu = !creating && live && live.revision ? (
+  // ⋯: Reload and Show in Finder; Remove needs the revision it removes.
+  const menu = !creating && live ? (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <IconButton label={`More for ${row.entry.name}`}><Ellipsis /></IconButton>
@@ -209,32 +256,41 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
       <DropdownMenuContent align="end">
         <DropdownMenuItem disabled={busy || saving} onSelect={() => void reload()}>Reload from disk</DropdownMenuItem>
         {actions.onShowFile ? <DropdownMenuItem onSelect={() => actions.onShowFile?.(live)}>Show in Finder</DropdownMenuItem> : null}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" disabled={busy || saving} onSelect={() => void actions.onRemove(live)}>{`Remove ${row.entry.name}`}</DropdownMenuItem>
+        {live.revision ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" disabled={busy || saving} onSelect={() => void actions.onRemove(live)}>{`Remove ${row.entry.name}`}</DropdownMenuItem>
+          </>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   ) : undefined;
+
+  const reloadButton = (
+    <Button variant="secondary" size="compact" className="shrink-0" disabled={busy || saving} onClick={() => void reload()}>
+      <RefreshCw aria-hidden="true" />Reload
+    </Button>
+  );
+  const problemTitle = invalid ? "SKILL.md can’t be read" : "SKILL.md needs a fix";
+  // The engine's own "SKILL.md can’t be read." isn't said twice.
+  const problemDetail = !issue ? "" : !invalid ? issue
+    : issue.replace(/[.\s]+$/, "") === problemTitle ? "Agents skip this skill until it’s fixed." : `${issue} Agents skip this skill until it’s fixed.`;
+  const showFile = actions.onShowFile && live ? actions.onShowFile : undefined;
 
   return (
     <>
       <SideDrawerHeader
         title={<SkillTitle name={title} />}
-        {...(invalid ? { status: <Badge variant="neutral" className="font-normal"><span aria-hidden="true" className="bg-red-text size-1.5 shrink-0 rounded-full" />Error</Badge> } : {})}
+        {...(issue && !creating ? { status: <ProblemPill tone={invalid ? "error" : "warning"} /> } : {})}
         actions={menu}
       />
       <SideDrawerBody>
         <FocusTitleIfLost />
-        {creating ? (
-          <p className="text-fg3 m-0 text-3xxs leading-4">
-            {repositoryName ? `For ${repositoryName} on this computer.` : "For all your repositories on this computer."}
-          </p>
-        ) : issue || notice ? (
+        {!creating && (issue || notice) ? (
           <section aria-label="Status" className="flex flex-col gap-2">
             {issue ? (
-              <MessageRow tone={invalid ? "error" : "warning"} role="status" flush
-                actions={<Button variant="ghost" size="compact" disabled={busy || saving} onClick={() => void reload()}>Reload</Button>}>
-                {invalid ? `${issue} Agents skip this skill until it’s fixed.` : issue}
-              </MessageRow>
+              <SkillProblem tone={invalid ? "error" : "warning"} title={problemTitle} detail={problemDetail}
+                code={invalid ? null : frontMatter(live?.body)} reload={reloadButton} />
             ) : null}
             {notice === "changed" ? (
               <MessageRow tone={conflict ? "warning" : "neutral"} role="status" flush
@@ -249,19 +305,33 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
             ) : notice === "current" ? (
               <p className="text-fg3 m-0 text-3xxs leading-4" role="status">Up to date</p>
             ) : null}
+            {issue && (showFile || (repairable && !editing)) ? (
+              <div className="flex items-center gap-2">
+                {showFile && live ? (
+                  <Button variant="secondary" size="compact" onClick={() => showFile(live)}><ExternalLink aria-hidden="true" />Open file</Button>
+                ) : null}
+                {repairable && !editing ? <Button variant="secondary" size="compact" onClick={() => setEditing(true)}>Edit here</Button> : null}
+              </div>
+            ) : null}
           </section>
         ) : null}
 
-        {!creating && actions.use && live ? (
+        {creating ? (
+          <SettingsList>
+            <SettingsRow label="Use this skill" hint="Agents load it in new chats">
+              <Switch aria-label="Use this skill" checked={useOn} disabled={saving} onCheckedChange={setUseOn} />
+            </SettingsRow>
+          </SettingsList>
+        ) : actions.use && live && !issue ? (
           <SettingsList>
             <SettingsRow label="Use this skill" hint="Agents load it in new chats">
               <Switch aria-label={`Use ${row.entry.name}`} checked={actions.use.on} disabled={busy} onCheckedChange={actions.use.onChange} />
             </SettingsRow>
           </SettingsList>
         ) : null}
-        {repairable ? <section aria-label="Skill" className="flex flex-col gap-4">{fields}</section> : null}
+        {showFields ? <section aria-label="Skill" className="flex flex-col gap-4">{fields}</section> : null}
 
-        <Stored path={creating ? null : row.entry.sourcePath} />
+        {!creating && issue ? <Metadata facts={skillMetadata(row)} /> : <Stored path={creating ? null : row.entry.sourcePath} />}
       </SideDrawerBody>
       {creating ? (
         <SideDrawerFooter>
@@ -274,8 +344,8 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
 }
 
 /** A built-in or another tool's skill: read-only, with a lock pill naming its
- * source (Cust-Skills-More #1, #2). Another tool's skill can be copied into
- * this library. */
+ * source (Cust-Skills-More #1, #2). A built-in shows its Use switch on, as
+ * Zeros ships it; another tool's skill can be copied into this library. */
 export function ReadOnlySkillDrawerContent({ row, busy, copyBlocked, onCopy }: {
   row: SkillRow;
   busy: boolean;
@@ -297,15 +367,23 @@ export function ReadOnlySkillDrawerContent({ row, busy, copyBlocked, onCopy }: {
             {copyBlocked ?? `Edit it in ${row.tool}, or copy it to yours to change it here.`}
           </MessageRow>
         ) : null}
+        {row.group === "builtin" ? (
+          // Zeros delivers its built-ins itself; the engine has no switch for them yet.
+          <SettingsList>
+            <SettingsRow label="Use this skill" hint="Agents load it in new chats">
+              <Switch aria-label={`Use ${row.entry.name}`} checked disabled />
+            </SettingsRow>
+          </SettingsList>
+        ) : null}
         <Field label="When to use it">
           <Input value={row.entry.description} readOnly className="text-fg2" />
         </Field>
         {row.entry.body ? (
-          <Field label="Instructions">
+          <Field label="Instructions" hint="Read-only">
             <Textarea value={row.entry.body} readOnly rows={14} className="text-fg2 text-xs leading-4.5" />
           </Field>
         ) : null}
-        <Metadata row={row} />
+        <Metadata facts={skillMetadata(row)} />
       </SideDrawerBody>
     </>
   );
