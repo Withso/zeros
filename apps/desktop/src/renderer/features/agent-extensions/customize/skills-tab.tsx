@@ -13,7 +13,7 @@
 // focus and on DB_CHANGED(settings), as the legacy page does.
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Plus } from "lucide-react";
+import { Book, Lock, Plus } from "lucide-react";
 import {
   extensionProviders,
   type ExtensionEntry,
@@ -24,6 +24,7 @@ import {
 
 import { cn } from "../../../shared/ui/cn";
 import { Button } from "../../../shared/ui/primitives/button";
+import { Switch } from "../../../shared/ui/primitives/switch";
 import { ListRow } from "../../../shared/ui/primitives/list-row";
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { SkeletonLine } from "../../../shared/ui/primitives/skeleton";
@@ -34,13 +35,15 @@ import { runtimeExecutionKey } from "../../../platform/bridge/ws-client";
 import { canOpenPathLocally, revealInFinder } from "../../../platform/app";
 import { providerAuthRevision, subscribeProviderAuth } from "../../../platform/provider-auth-state";
 import { useRecoveringRead } from "../../../state/use-recovering-read";
-import { SettingsGroup, SettingsList } from "../../settings/settings-ui";
 import { createExtensionResource, extensionResource } from "../extensions-cache";
 import { AttentionDot } from "./customize-view-picker";
+import { ListSection } from "./list-section";
 import { ReadOnlySkillDrawerContent, SkillDrawerContent } from "./skill-drawer";
 import { copyInput, mineKey, skillLists, skillRowLine, type SkillRow } from "./skills-view-model";
 
 const NATIVE_SKILL_PROVIDERS = extensionProviders("skills").filter((provider) => provider !== "zeros");
+/** How long a removed skill can be put back. */
+const UNDO_TOAST_MS = 6000;
 const disconnected = createExtensionResource(() => Promise.reject(new Error("Connect to the local engine to view skills.")));
 
 type Opened = { kind: "skill"; owner: string; key: string } | { kind: "new"; owner: string };
@@ -178,10 +181,40 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
       // The row is gone; focus returns to New skill.
       lastOpened.current = null;
       setOpened(null);
-      toast.success("Skill removed");
     }
+    // Undo writes the same skill back (Cust-Skills-Drawer #3); one that
+    // couldn't be read has nothing well-formed to write.
+    const restore: ZerosSkillInput | null = entry.status !== "invalid" && entry.description.trim()
+      ? { name: entry.id, description: entry.description, body: entry.body ?? "" } : null;
+    if (!restore) { toast.success(`${entry.name} removed`); return true; }
+    toast(`${entry.name} removed`, {
+      duration: UNDO_TOAST_MS,
+      action: {
+        label: "Undo",
+        onClick: () => {
+          if (ownerNow.current !== startedFor) { toast.error("The connection changed. Add it again from New skill."); return; }
+          void save(restore, null).then((back) => { if (back) toast.success(`${back.name} restored`); });
+        },
+      },
+    });
     return true;
   }, "Couldn’t remove this skill.").then((done) => done === true);
+  // The Use switch (Set-Prop-customize-skills): agents get a skill only while it's on.
+  const [switching, setSwitching] = useState<{ key: string; on: boolean } | null>(null);
+  const setEnabled = (row: SkillRow, enabled: boolean) => {
+    setSwitching({ key: row.key, on: enabled });
+    void run(async () => {
+      const startedFor = owner;
+      if (!bridge || !isLocal) throw new Error("Connect to the local engine to change skills.");
+      await workspaceOp(bridge, "skills.setZerosEnabled", { name: row.entry.id, enabled, ...(repoRoot ? { repoRoot } : {}) });
+      await reread(startedFor).catch(() => undefined);
+    }, "Couldn’t change this skill.").finally(() => { if (mounted.current) setSwitching(null); });
+  };
+  const isOn = (row: SkillRow) => switching?.key === row.key ? switching.on : row.entry.status !== "disabled";
+  const skillSwitch = (row: SkillRow) => (
+    <Switch aria-label={`Use ${row.entry.name}`} checked={isOn(row)} disabled={busy || offline} onCheckedChange={(on) => setEnabled(row, on)} />
+  );
+
   const reload = async (row: SkillRow): Promise<ExtensionEntry | null | undefined> => {
     try {
       const inventory = await reread(owner);
@@ -223,11 +256,11 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
     ? (entry: ExtensionEntry) => { void revealInFinder(entry.sourcePath).catch(() => toast.error("Couldn’t show this file in Finder.")); }
     : undefined;
 
-  // ── The list ──
-  const renderRow = (row: SkillRow, actions?: ReactNode) => {
+  // ── The list (Set-Prop-customize-skills, Cust-Skills-States) ──
+  const renderRow = (row: SkillRow, trailing?: ReactNode) => {
     const selected = (openRow ?? gone)?.key === row.key;
     return (
-      <div key={row.key} className="flex items-center gap-2">
+      <div key={row.key} className="flex items-center gap-4">
         <ListRow
           ref={(node) => { if (node) rowButtons.current.set(row.key, node); else rowButtons.current.delete(row.key); }}
           variant="settings"
@@ -243,57 +276,81 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
             if (moveFocus(listRef.current, event.currentTarget, event.key)) event.preventDefault();
           }}
         >
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-fg1 truncate text-xs leading-4.5 font-medium">{row.entry.name}</span>
+          <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md"><Book className="size-3.5" /></span>
+          <span className="flex min-w-0 flex-1 flex-col gap-px">
+            <span className="text-fg1 truncate text-xs leading-4.5">{row.entry.name}</span>
             <span className={cn("truncate text-3xxs leading-4", row.attention ? "text-yellow-text" : "text-fg3")}>{skillRowLine(row)}</span>
           </span>
         </ListRow>
-        {actions}
+        {trailing}
       </div>
     );
   };
-  const attentionActions = (row: SkillRow) => (
-    <div className="flex shrink-0 items-center gap-1">
-      <Button variant="ghost" size="compact" disabled={busy} onClick={() => void reread(owner).catch(() => toast.error("Couldn’t reload skills."))}>Reload</Button>
-      {showFile ? <Button variant="ghost" size="compact" onClick={() => showFile(row.entry)}>Show in Finder</Button> : null}
-      {row.entry.revision ? <Button variant="ghost" size="compact" onClick={() => open(row)}>Edit here</Button> : null}
-    </div>
+  // Read-only rows: where they come from, then a lock (Cust-Skills-More #2).
+  const readOnlyMark = (row: SkillRow) => (
+    <span className="text-fg3 flex shrink-0 items-center gap-2 text-3xxs leading-4">
+      {row.group === "other" ? <span>{row.tool}</span> : null}
+      <Lock aria-label="Read-only" className="size-3.5" />
+    </span>
+  );
+  // One action for a skill agents skip: Fix opens it (Cust-Skills-More #3).
+  const fixAction = (row: SkillRow) => (
+    <Button variant="secondary" size="compact" className="shrink-0" onClick={() => open(row)}>Fix</Button>
   );
 
   const loading = read.loading && !read.data;
+  const offline = !connected || !isLocal;
+  const empty = !loading && !offline && !!read.data && lists.mine.length === 0 && lists.attention.length === 0;
+  const newSkill = (inline: boolean) => (
+    <Button ref={newButton} variant={inline ? "secondary" : "primary"} size={inline ? "compact" : "standard"} className="shrink-0" disabled={busy || offline} onClick={openNew}>
+      <Plus aria-hidden="true" />New skill
+    </Button>
+  );
   const list = (
     <section aria-label="Skills" className="flex flex-col gap-6" ref={listRef}>
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-0.5">
-          <h2 className="text-fg1 m-0 text-xs leading-4.5 font-medium">Skills on this computer</h2>
-          {repositoryName ? <p className="text-fg3 m-0 truncate text-3xxs leading-4">In {repositoryName}</p> : null}
+          <h2 className="text-fg1 m-0 text-base leading-6 font-medium">Skills on this computer</h2>
+          <p className="text-fg3 m-0 truncate text-xs leading-4.5">
+            {repositoryName ? `In ${repositoryName}. Agents use these in new chats there.` : "Agents use these in new chats here. Cloud chats come later."}
+          </p>
         </div>
-        <Button ref={newButton} variant="primary" size="compact" className="shrink-0" disabled={busy || !isLocal || !connected} onClick={openNew}>
-          <Plus aria-hidden="true" />New skill
-        </Button>
+        {/* An empty library offers New skill in its card instead (Cust-Skills-States #1). */}
+        {empty ? null : newSkill(false)}
       </div>
-      {!connected || !isLocal ? <MessageRow tone="warning" flush>Can’t reach the local engine.</MessageRow> : null}
       {lists.attention.length > 0 ? (
-        <section aria-label="Needs attention" className="flex flex-col gap-2">
-          <h3 className="text-fg1 m-0 flex items-center gap-1.5 px-0.5 text-xs leading-4.5 font-medium">Needs attention<AttentionDot /></h3>
-          <SettingsList>{lists.attention.map((row) => renderRow(row, attentionActions(row)))}</SettingsList>
-        </section>
+        <ListSection title="Needs attention" heading={<AttentionDot />}>
+          {lists.attention.map((row) => renderRow(row, fixAction(row)))}
+        </ListSection>
       ) : null}
-      <SettingsList aria-label="Your skills" aria-busy={loading || undefined}>
-        {read.error && !read.data ? (
+      <ListSection title="Yours" aria-label="Your skills" aria-busy={loading || undefined}>
+        {offline ? (
+          // Inside the section, with Retry (Cust-Skills-States #2).
+          <MessageRow tone="warning" flush actions={<Button variant="ghost" size="compact" onClick={read.refresh}>Retry</Button>}>
+            Can’t reach the engine on this computer
+          </MessageRow>
+        ) : null}
+        {read.error && !read.data && !offline ? (
           <MessageRow tone="error" role="alert" flush actions={<Button variant="ghost" size="compact" onClick={read.refresh}>Retry</Button>}>
             Couldn’t load skills.
           </MessageRow>
-        ) : loading ? ["42%", "30%"].map((width) => (
-          <div key={width} aria-hidden className="flex h-8 items-center"><SkeletonLine style={{ width }} /></div>
-        )) : lists.mine.length === 0 ? (
-          <p className="text-fg2 m-0 flex min-h-8 items-center text-xs leading-4.5" data-customize-empty="">
-            {lists.attention.length ? "Nothing else here." : "No skills yet."}
-          </p>
-        ) : lists.mine.map((row) => renderRow(row))}
-      </SettingsList>
-      {lists.builtIn.length ? <SettingsGroup title="Built in" aria-label="Built in">{lists.builtIn.map((row) => renderRow(row))}</SettingsGroup> : null}
-      {lists.other.length ? <SettingsGroup title="From other tools" aria-label="From other tools">{lists.other.map((row) => renderRow(row))}</SettingsGroup> : null}
+        ) : loading && !offline ? ["42%", "30%"].map((width) => (
+          <div key={width} aria-hidden className="flex h-12 items-center"><SkeletonLine style={{ width }} /></div>
+        )) : empty ? (
+          <div className="flex min-h-12 items-center justify-between gap-4" data-customize-empty="">
+            <p className="text-fg3 m-0 text-xs leading-4.5">No skills yet. A skill teaches agents a repeatable task.</p>
+            {newSkill(true)}
+          </div>
+        ) : lists.mine.length === 0 && lists.attention.length > 0 ? (
+          <p className="text-fg3 m-0 flex min-h-12 items-center text-xs leading-4.5" data-customize-empty="">Nothing else here.</p>
+        ) : lists.mine.map((row) => renderRow(row, skillSwitch(row)))}
+      </ListSection>
+      {lists.other.length ? (
+        <ListSection title="Also on this computer" meta="Read-only">{lists.other.map((row) => renderRow(row, readOnlyMark(row)))}</ListSection>
+      ) : null}
+      {lists.builtIn.length ? (
+        <ListSection title="Built into Zeros" meta="Read-only">{lists.builtIn.map((row) => renderRow(row, readOnlyMark(row)))}</ListSection>
+      ) : null}
     </section>
   );
 
@@ -304,6 +361,7 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
     onRemove: remove,
     onCancel: close,
     ...(showFile ? { onShowFile: showFile } : {}),
+    ...(row && !row.invalid ? { use: { on: isOn(row), onChange: (on: boolean) => setEnabled(row, on) } } : {}),
   });
   let drawer: ReactNode = null;
   if (opened?.kind === "new" && opened.owner === owner)

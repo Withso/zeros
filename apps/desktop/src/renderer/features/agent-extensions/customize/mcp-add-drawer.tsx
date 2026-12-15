@@ -36,7 +36,7 @@ function RowIcon({ children }: { children: ReactNode }) {
   return <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-3.5">{children}</span>;
 }
 
-export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange }: {
+export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, thisComputerNote, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange }: {
   /** The view the server is added to. */
   targetLabel: string;
   /** Who gets it there, after "Adds to <view>:". */
@@ -52,6 +52,8 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   findDuplicate: (server: RawServer) => McpAddressEntry | null;
   /** Myself: "Install for: This computer only" (Cust-MCP-Add-flows #2). */
   thisComputerOption?: boolean;
+  /** The note when This computer only is ticked, if not the This computer view's. */
+  thisComputerNote?: string;
   /** Resolves true once the server is saved; `thisComputer` when it goes to This computer instead. */
   onAdd: (draft: Draft, where: { thisComputer: boolean }) => Promise<boolean>;
   onCancel: () => void;
@@ -114,7 +116,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   };
 
   const note = thisComputerOption && thisComputer && step === "custom"
-    ? "Adds to This computer: only on this computer, in every organization."
+    ? thisComputerNote ?? "Adds to This computer: only on this computer, in every organization."
     : `Adds to ${targetLabel}${targetHint ? `: ${targetHint}` : "."}`;
 
   if (step === "import") return <McpImportStep onBack={() => setStep("pick")} onDone={onCancel} />;
