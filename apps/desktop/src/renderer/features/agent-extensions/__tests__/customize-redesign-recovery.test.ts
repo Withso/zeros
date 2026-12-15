@@ -152,8 +152,9 @@ describe("cloud MCP failure recovery in the redesign", () => {
     await render();
     await render();
     const empty = host.querySelector("[data-customize-empty]")!;
-    expect(empty.textContent).toBe(share ? "No shared servers yet.Share a server" : "No shared servers yet.");
-    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Add server")).toBe(share);
+    expect(empty.textContent).toBe(share ? "Acme hasn’t shared any servers yet.Share a server" : "Acme hasn’t shared any servers yet.");
+    // The header's Add reads Share a server in the organization view, for an admin only.
+    expect([...host.querySelectorAll("button")].filter((button) => button.textContent === "Share a server")).toHaveLength(share ? 2 : 0);
     if (!share) return;
     await act(async () => [...empty.querySelectorAll("button")].find((button) => button.textContent === "Share a server")!.click());
     expect(host.querySelector('[role="dialog"]')!.textContent).toContain("Add to Acme");
@@ -211,7 +212,7 @@ describe("repositories in the redesign", () => {
     expect(host.querySelector("button[aria-label^='Install MCPs for']")!.getAttribute("aria-label")).toBe("Install MCPs for acme/app");
   });
 
-  it("reads the catalog and writes repository servers through the chosen GitHub placement", async () => {
+  it("reads the catalog and writes repository servers through the saved GitHub placement", async () => {
     fixture.features = new Set(["cloud-workspaces"]);
     fixture.rows = [repoServer];
     setSetting(`customize:view:${ORG}`, "gh:acme/app");
@@ -221,19 +222,12 @@ describe("repositories in the redesign", () => {
     // Cloud placement: the organization's Cloud GitHub catalog admits the view.
     expect(catalogKeys).toEqual([`key:${ORG}:cloud`]);
     expect(getSetting(`customize:view:${ORG}`, null)).toBe("gh:acme/app");
-    const tabs = host.querySelector("[aria-label='GitHub connection for repository selection']")!;
-    expect(tabs.querySelector("[data-state='active']")!.textContent).toBe("Cloud");
+    // The interim Repository connection card is gone (D6).
+    expect(host.querySelector("[aria-label='GitHub connection for repository selection']")).toBeNull();
     await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => button.textContent?.includes("repo-docs"))!.click());
     await act(async () => host.querySelector<HTMLButtonElement>('[role="dialog"] [role="switch"]')!.click());
     await flush();
     expect(fixture.saves).toEqual([`key:${ORG}:cloud`]);
-
-    // On this Mac keeps the Mac path and is remembered for this organization.
-    const mac = [...tabs.querySelectorAll<HTMLElement>("[role='tab']")].find((tab) => tab.textContent === "On this Mac")!;
-    await act(async () => mac.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
-    await render();
-    expect(getSetting(`customize:github-placement:${ORG}`, null)).toBe("local");
-    expect(catalogKeys).toContain(`key:${ORG}:local`);
   });
 
   it("offers no placement where the cloud-workspaces feature is off, and keeps the Mac path", async () => {
@@ -317,7 +311,7 @@ describe("member choices and repository views in the redesign", () => {
       copy.querySelectorAll("[data-mcp-letter-tile]").forEach((tile) => tile.remove());
       return copy.textContent;
     };
-    const own = host.querySelector("[aria-label='acme/app']")!;
+    const own = host.querySelector("[aria-label='Only in this repository']")!;
     expect([...own.querySelectorAll("button[aria-haspopup='dialog']")].map(label)).toEqual(["repo-docsMyself · Needs connection"]);
     const also = host.querySelector("[aria-label='From your views']")!;
     expect([...also.querySelectorAll("button[aria-haspopup='dialog']")].map(label)).toEqual([

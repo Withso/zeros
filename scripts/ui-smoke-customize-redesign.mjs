@@ -206,7 +206,9 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await cloud.selectOrganization();
     await expect(page.getByRole("button", { name: "Customize scope" })).toHaveCount(0);
     await expect(page.getByRole("tab")).toHaveText(["MCP servers", "Skills"]);
-    await expect(page.getByText("in Acme", { exact: true })).toBeVisible();
+    // This computer serves every organization, so its scope line names none.
+    await expect(page.getByText("in Acme", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Only on this computer, in every organization. Cloud chats don’t get them.")).toBeVisible();
 
     // ── This computer: Needs attention, then the view's servers ──
     const attention = page.getByRole("region", { name: "Needs attention" });
