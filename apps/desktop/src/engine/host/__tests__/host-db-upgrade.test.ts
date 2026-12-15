@@ -133,6 +133,21 @@ describe("host.db upgrades from every schema version", () => {
     expect(() => db.prepare("DELETE FROM host_transcript").run()).toThrow(/cannot be removed/);
   });
 
+  it("admits a refusal row only for Edit, and leaves every other kind's body free", () => {
+    const db = openHostStateDb(file(), { bootId: randomUUID(), now: () => 1 });
+    handles.push(db);
+    const append = db.prepare(`INSERT INTO host_transcript (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at)
+      VALUES ('w1', 1, 'c1', ?, 't1', ?, ?, 1)`);
+    for (const body of ["run-agent", "terminal", "Edit", "edit ", ""]) expect(() => append.run(1, "refused", body), body).toThrow(/CHECK/);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM host_transcript").get()).toEqual({ n: 0 });
+    append.run(1, "refused", "edit");
+    append.run(2, "text", "run-agent");
+    append.run(3, "done", "end_turn");
+    expect(db.prepare("SELECT kind, body FROM host_transcript ORDER BY seq").all()).toEqual([
+      { kind: "refused", body: "edit" }, { kind: "text", body: "run-agent" }, { kind: "done", body: "end_turn" },
+    ]);
+  });
+
   it("gives the device key signer its intent table in the same migration that adds the device key", () => {
     // Whichever migration introduces host_device_key also introduces the
     // provisioning intent the signer writes first, so no merged revision has one without the other.
