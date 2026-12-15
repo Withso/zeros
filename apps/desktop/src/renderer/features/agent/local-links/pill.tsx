@@ -1,6 +1,6 @@
 import { memo, type MouseEvent } from "react";
-import { Folder } from "lucide-react";
-import { parseLocalLink } from "@zeros/protocol/local-orchestration";
+import { Building2, Folder, Lock } from "lucide-react";
+import { formatParsedLocalLink } from "@zeros/protocol/local-orchestration";
 import type { LocalMessageChatRef } from "@zeros/protocol/agent-messages";
 import { Button } from "../../../shared/ui/primitives/button";
 import { Tooltip } from "../../../shared/ui/primitives/tooltip";
@@ -13,6 +13,8 @@ import {
   PILL_SHELL,
 } from "../composer-editor/pill-views";
 import { useLocalLinks } from "./context";
+import { useCloudLinkLabel } from "./cloud";
+import { chipLink, chipLinkInScope, isCloudChipLink } from "./model";
 
 const TINTS = {
   chat: "hover:border-(--pill-hover-border) hover:bg-(--pill-hover-bg) hover:text-fg1",
@@ -57,16 +59,20 @@ export const LocalLinkPill = memo(function LocalLinkPill({
   className?: string;
 }) {
   const context = useLocalLinks();
-  const link = parseLocalLink(href);
-  if (!context.enabled || !link || link.scheme !== context.scheme)
-    return <>{href}</>;
-  const target = (
+  const parsed = chipLink(href, context.scheme);
+  const link = parsed && chipLinkInScope(parsed, context) ? parsed : null;
+  const cloud = link !== null && isCloudChipLink(link);
+  const cloudTarget = useCloudLinkLabel(cloud ? link : null);
+  if (!link) return <>{href}</>;
+  const target = cloudTarget ?? (
     link.kind === "chat" ? context.index?.chats : context.index?.workspaces
   )?.get(link.id);
   const available = target?.available === true;
   const label =
-    (available ? target.label : fallback?.title) ||
+    (available || cloudTarget ? target?.label : fallback?.title) ||
     (link.kind === "chat" ? "Chat" : "Workspace");
+  const organization = available ? cloudTarget?.organizationName : null;
+  const locked = available && cloudTarget?.private === true;
   const agentId = available ? target.agentId : fallback?.agentId;
   const tone = !available
     ? "muted"
@@ -77,7 +83,8 @@ export const LocalLinkPill = memo(function LocalLinkPill({
     if (event.type === "auxclick" && event.button !== 1) return;
     event.preventDefault();
     event.stopPropagation();
-    context.navigate(href);
+    // A copied page opens through the same numbered link as the desktop's.
+    context.navigate(cloud ? formatParsedLocalLink(link) : href);
   };
   const sender = appearance === "sender";
   const glyphSize = sender ? 16 : 13;
@@ -88,6 +95,10 @@ export const LocalLinkPill = memo(function LocalLinkPill({
     >
       {link.kind === "chat" ? (
         <AgentIcon agentId={agentId} iconUrl={null} size={glyphSize} />
+      ) : cloudTarget?.available && cloudTarget.organizationLogo ? (
+        <img src={cloudTarget.organizationLogo} alt="" draggable={false} className="size-[13px] rounded-sm object-cover" />
+      ) : cloud ? (
+        <Building2 size={glyphSize} />
       ) : link.id.startsWith("folder:") ? (
         <Folder size={glyphSize} />
       ) : (
@@ -110,10 +121,15 @@ export const LocalLinkPill = memo(function LocalLinkPill({
       {label}
     </span>
   );
+  const lock = locked ? (
+    <Lock aria-hidden="true" data-local-link-private="" className="shrink-0" />
+  ) : null;
   return (
     <Tooltip
       label={
-        available ? `${label} — ${href}` : `Unavailable ${link.kind} — ${href}`
+        available
+          ? `${[label, organization, locked && "Private"].filter(Boolean).join(" · ")} — ${href}`
+          : `Unavailable ${link.kind} — ${href}`
       }
     >
       <Button
@@ -124,7 +140,7 @@ export const LocalLinkPill = memo(function LocalLinkPill({
         data-local-link-appearance={sender ? "sender" : undefined}
         data-local-link-agent={agentId ?? undefined}
         data-local-link-available={available}
-        aria-label={`Open ${link.kind}: ${label}`}
+        aria-label={`Open ${link.kind}: ${label}${locked ? ", private" : ""}`}
         onMouseDown={(event) => event.preventDefault()}
         onClick={navigate}
         onAuxClick={navigate}
@@ -155,6 +171,7 @@ export const LocalLinkPill = memo(function LocalLinkPill({
           <>
             {glyph}
             {name}
+            {lock}
           </>
         )}
       </Button>

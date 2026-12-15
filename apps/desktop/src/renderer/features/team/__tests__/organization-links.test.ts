@@ -3,6 +3,7 @@ import {
   cloudWorkspacePageUrl,
   numberedCloudWorkspacePageUrl,
   organizationDashboardUrl,
+  parseNumberedCloudWorkspacePageUrl,
   previewRouterPath,
 } from "../organization-links";
 
@@ -94,5 +95,27 @@ describe("Zeros Dev preview links", () => {
     for (const url of ["https://api.zeros.build", "https://api.zeros.build/p/zd-0/8d1f98a36f53",
       "https://dev-api.zeros.build/p/zd-1/short", "https://dev-api.zeros.build/x/p/zd-1/8d1f98a36f53", undefined, "not a url"])
       expect(previewRouterPath(url)).toBe("");
+  });
+
+  it("reads back only this channel's numbered pages and their chat", () => {
+    const address = { owner: "acme-labs", number: 310 };
+    const parse = (url: string, routerPath = "") => parseNumberedCloudWorkspacePageUrl(undefined, url, routerPath);
+    expect(parse("https://app.zeros.build/acme-labs/w/310")).toEqual({ address, session: null });
+    expect(parse("https://APP.zeros.build/Acme-Labs/w/310?session=chat%3A1")).toEqual({ address, session: "chat:1" });
+    expect(parse(numberedCloudWorkspacePageUrl(undefined, address, "c1", "/p/zd-1/0123456789ab"), "/p/zd-1/0123456789ab"))
+      .toEqual({ address, session: "c1" });
+    for (const url of [
+      "https://app-alpha.zeros.build/acme-labs/w/310",
+      "http://app.zeros.build/acme-labs/w/310",
+      "https://app.zeros.build/acme-labs/w/310/files",
+      "https://app.zeros.build/acme-labs/w/310?session=c1&x=1",
+      "https://app.zeros.build/acme-labs/w/310?x=1",
+      "https://app.zeros.build/acme-labs/w/310?session=a%2Fb",
+      "https://app.zeros.build/acme-labs/w/310#top",
+      "https://user@app.zeros.build/acme-labs/w/310",
+      "https://app.zeros.build/local/w/3",
+      "https://app.zeros.build/workspace/6dfb8df2-a31d-42e1-b95f-c37a90f24955",
+      "not a url",
+    ]) expect(parse(url)).toBeNull();
   });
 });

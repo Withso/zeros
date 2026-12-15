@@ -822,7 +822,7 @@ export function useComposerEditor(
           queueMicrotask(() => { if (!view.isDestroyed) view.dispatch(closeHistory(view.state.tr)); });
           const links = localLinksRef.current;
           const text = event.clipboardData?.getData("text/plain");
-          const slice = text ? localLinkPasteSlice(text, view.state.schema, links.enabled ? links.scheme : undefined, true) : null;
+          const slice = text ? localLinkPasteSlice(text, view.state.schema, links.enabled || links.cloud ? links.scheme : undefined, true, links) : null;
           if (!slice) return false;
           event.preventDefault();
           view.dispatch(view.state.tr.replaceSelection(slice).setMeta("uiEvent", "paste").scrollIntoView());

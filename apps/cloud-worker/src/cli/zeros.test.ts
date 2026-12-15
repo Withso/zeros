@@ -80,7 +80,7 @@ describe("zeros cloud", () => {
 
   it("creates a workspace with a first message and an idempotency key, and lists with filters", async () => {
     const api = await fakeApi({ "POST /api/v0/workspaces": () => ({ status: 201, body: { workspace: { id: WORKSPACE }, session: { id: "s" } } }),
-      "GET /api/v0/workspaces": () => ({ body: { data: [{ id: WORKSPACE, number: 3, status: "ready", name: "n", repository: "o/r", branch: "b" }], offset: 0, hasMore: true } }) });
+      "GET /api/v0/workspaces": () => ({ body: { data: [{ id: WORKSPACE, number: 3, status: "ready", name: "n", repository: "o/r", branch: "b", link: "https://app.test/acme/w/3" }], offset: 0, hasMore: true } }) });
     const env = { ZEROS_API_URL: api.url, ZEROS_API_KEY: KEY };
     expect(await run(["cloud", "workspace", "create", "--repository", "o/r", "--message", "Fix it"], io(env).io)).toBe(2);
     const t = io(env);
@@ -90,7 +90,7 @@ describe("zeros cloud", () => {
     expect(api.seen[0]).toMatchObject({ method: "POST", path: "/api/v0/workspaces", body: { repository: "o/r", agent: "codex", message: "Fix it", sessionName: "First chat" } });
     expect(api.seen[0].headers["idempotency-key"]).toBe("k1");
     expect(api.seen[1].path).toBe("/api/v0/workspaces?state=running&name=fix&includeArchived=true");
-    expect(list.out()).toBe(`${WORKSPACE}  #3  ready  n  o/r  b\n(more: use --offset)\n`);
+    expect(list.out()).toBe(`${WORKSPACE}  #3  ready  n  o/r  b  https://app.test/acme/w/3\n(more: use --offset)\n`);
   });
 
   it("passes repeatable --env KEY=VALUE pairs on workspace create and refuses malformed or repeated names", async () => {
