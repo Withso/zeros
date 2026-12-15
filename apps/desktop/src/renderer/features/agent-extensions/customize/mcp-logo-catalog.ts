@@ -152,6 +152,17 @@ export function mcpLogoIdentity(server: RawServer): McpLogoIdentity {
   return { key: catalog ? `catalog:${catalog.id}` : host ? `host:${origin}#${pathKey(path)}` : null, catalog, host, letter };
 }
 
+/** The name to show: a known product's own name ("Linear") when the server
+ * kept the catalog's id as its name ("linear"); otherwise the name as typed,
+ * so a renamed server ("linear-dev") keeps its name. */
+export function mcpDisplayName(server: RawServer): string {
+  const name = asString(server.name).trim();
+  const { catalog } = mcpLogoIdentity(server);
+  if (!catalog || !name) return name;
+  const typed = name.toLowerCase();
+  return typed === catalog.id || typed === catalog.name.toLowerCase() ? catalog.name : name;
+}
+
 /** A short FNV-1a digest of a URL path, so cache keys never hold the path. */
 function pathKey(path: string): string {
   let hash = 0x811c9dc5;

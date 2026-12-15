@@ -65,12 +65,12 @@ describe("sideDrawerMode", () => {
 });
 
 describe("a side drawer", () => {
-  it("is a non-modal 520px dialog named by its title, which takes focus on open", () => {
+  it("is a non-modal dialog half the host wide, named by its title, which takes focus on open", () => {
     render("side");
     click(row("alpha"));
     const drawer = dialog()!;
     expect(drawer.hasAttribute("aria-modal")).toBe(false);
-    expect(drawer.classList).toContain("w-130");
+    expect(drawer.classList).toContain("w-1/2");
     expect(drawer.classList).toContain("absolute");
     expect(drawer.className).not.toMatch(/scrim|z-modal|fixed/);
     expect(document.getElementById(drawer.getAttribute("aria-labelledby")!)!.textContent).toBe("alpha");
@@ -174,7 +174,7 @@ describe("a side drawer", () => {
     expect(document.activeElement).toBe(row("alpha"));
   });
 
-  it("switching to full mode keeps the same item open, with Back instead of ×", () => {
+  it("switching to full mode keeps the same item open, with ← before the title and × kept", () => {
     render("side");
     click(row("beta"));
     const drawer = dialog();
@@ -182,9 +182,10 @@ describe("a side drawer", () => {
     expect(dialog()).toBe(drawer);
     expect(drawer!.dataset.sideDrawer).toBe("full");
     expect(drawer!.classList).toContain("inset-0");
-    expect(drawer!.classList).not.toContain("w-130");
+    expect(drawer!.classList).not.toContain("w-1/2");
     expect(host.querySelector("[data-content]")!.getAttribute("data-content")).toBe("beta");
-    expect(button("Close")).toBeUndefined();
+    expect(button("Back")).toBeDefined();
+    expect(button("Close")).toBeDefined();
     expect(host.querySelector("[data-list]")!.hasAttribute("inert")).toBe(true);
     render("side");
     expect(dialog()).toBe(drawer);
@@ -224,13 +225,13 @@ describe("SideDrawerHeader status", () => {
 });
 
 describe("SideDrawerHeader onBack", () => {
-  it.each([["side", "Close"], ["full", null]] as const)("goes back a step in %s mode and keeps the drawer open", (mode, close) => {
+  it.each(["side", "full"] as const)("goes back a step in %s mode and keeps the drawer open", (mode) => {
     const steps: string[] = [];
     act(() => root.render(createElement(SideDrawer, { open: true, mode, onClose: () => steps.push("closed") },
       createElement(SideDrawerHeader, { title: "Custom server", onBack: () => steps.push("back") }))));
     act(() => button("Back")!.click());
     expect(steps).toEqual(["back"]);
-    expect(!!(close && button(close))).toBe(!!close);
+    expect(button("Close")).toBeDefined();
     expect(host.querySelector("h2")!.textContent).toBe("Custom server");
   });
 });

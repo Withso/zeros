@@ -36,7 +36,18 @@ const menu = async (item: string) => {
     trigger.focus();
     trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
-  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent === item)!.click());
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent === item || node.textContent?.startsWith(`${item} `))!.click());
+};
+/** The ··· menu's items, opened and closed again. */
+const menuItems = async () => {
+  const trigger = host.querySelector<HTMLButtonElement>("button[aria-label^='More for']")!;
+  await act(async () => {
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((node) => node.textContent);
+  await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  return items;
 };
 /** Opens Used in's repository list; its boxes sit in a popover. */
 const openUsedIn = () => act(async () => section("Repositories")!.querySelector<HTMLButtonElement>("button[aria-label^='Used in']")!.click());
@@ -135,7 +146,8 @@ describe("the server drawer", () => {
       secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: false, updatedAt: "2026-01-01T00:00:00Z", oauth: { status: "needs-auth" },
     }], { editable: true })[0]!;
     await render(row, { tools: ["read"] });
-    expect(host.querySelector("button[aria-label^='More for']")).toBeNull();
+    // A member only copies its configuration: no Edit or Remove.
+    expect(await menuItems()).toEqual(["Copy configuration"]);
     expect(host.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
     expect(host.querySelector<HTMLButtonElement>('[role="radio"]')!.disabled).toBe(true);
     // Members still sign in with their own account.
@@ -152,7 +164,7 @@ describe("the server drawer", () => {
     }], { editable: true })[0]!;
     await render(row, { locked: "Offline · using saved settings" });
     expect(host.textContent).toContain("Offline · using saved settings");
-    expect(host.querySelector("button[aria-label^='More for']")).toBeNull();
+    expect(await menuItems()).toEqual(["Copy configuration"]);
     expect(host.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
   });
 
@@ -399,5 +411,21 @@ describe("the server drawer", () => {
       await render(shared({ accounts }), { repositories });
       expect(section("Account")!.querySelector('[aria-label="Account in acme/app"]')).toBeNull();
     });
+  });
+
+  it("offers Edit, Reconnect, Copy configuration and Remove <name>, and copies no secret values", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    vi.stubGlobal("isSecureContext", true);
+    await render(localRow({ name: "linear", transport: "http", url: "https://mcp.linear.app/mcp", auth: "header", headers: { Authorization: "Bearer s3cret" } }));
+    // A catalog server keeps its product name when it wasn't renamed.
+    expect(host.querySelector("h2 .truncate")!.textContent).toBe("Linear");
+    expect(await menuItems()).toEqual(["Edit", "Reconnect", "Copy configuration", "Remove Linear"]);
+    await menu("Reconnect");
+    expect(actions.onRetry).toHaveBeenCalledOnce();
+    await menu("Copy configuration");
+    expect(writeText).toHaveBeenCalledOnce();
+    const copied = (writeText.mock.calls[0] as unknown as [string])[0];
+    expect(JSON.parse(copied)).toEqual({ mcpServers: { linear: { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "" } } } });
   });
 });

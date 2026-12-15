@@ -2,7 +2,6 @@ import * as React from "react";
 import { ArrowLeft, X } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
-import { Button } from "./button";
 import { IconButton } from "./icon-button";
 import { PanelHeader, PanelHeaderActions } from "./panel-header";
 
@@ -125,7 +124,8 @@ export function SideDrawer({
         data-side-drawer={mode}
         className={cn(
           "bg-bg1 absolute z-2 flex min-h-0 flex-col",
-          mode === "side" ? "border-border1 inset-y-0 right-0 w-130 max-w-full border-l" : "inset-0",
+          // Half the island at the side (Arun, 15 Dec): never wider or narrower.
+          mode === "side" ? "border-border1 inset-y-0 right-0 w-1/2 border-l" : "inset-0",
           "animate-in fade-in-0 slide-in-from-right-3 duration-base ease-standard motion-reduce:animate-none",
           className,
         )}
@@ -136,23 +136,17 @@ export function SideDrawer({
   );
 }
 
-/** The drawer's 40px header: its title (focused on open), an optional
- * status right after it (outside the title, so it never joins the dialog's
- * name), the caller's actions, and × at the side or Back when it fills the
- * host. A second step inside the drawer passes `onBack`: a ← before the title
- * at the side, and the full mode's Back returns to the first step instead of
- * closing. */
+/** The drawer's 40px header: ← when it fills the host or shows a second
+ * step, its title (focused on open), an optional status right after it
+ * (outside the title, so it never joins the dialog's name), the caller's
+ * actions, and ×. A second step passes `onBack`, so ← returns to the first
+ * step; otherwise ← closes, like ×. */
 export function SideDrawerHeader({ title, status, actions, onBack }: { title: React.ReactNode; status?: React.ReactNode; actions?: React.ReactNode; onBack?: () => void }) {
   const { mode, titleId, onClose } = useSideDrawer();
   return (
     <PanelHeader as="header" size="panel" className={mode === "full" || onBack ? "pl-1.5" : undefined}>
-      {mode === "full" ? (
-        <Button variant="ghost" size="compact" onClick={onBack ?? onClose}>
-          <ArrowLeft aria-hidden="true" />
-          Back
-        </Button>
-      ) : onBack ? (
-        <IconButton label="Back" onClick={onBack}>
+      {mode === "full" || onBack ? (
+        <IconButton label="Back" onClick={onBack ?? onClose}>
           <ArrowLeft />
         </IconButton>
       ) : null}
@@ -162,11 +156,9 @@ export function SideDrawerHeader({ title, status, actions, onBack }: { title: Re
       {status ? <div data-side-drawer-status="" className="flex min-w-0 flex-1 items-center">{status}</div> : null}
       <PanelHeaderActions>
         {actions}
-        {mode === "side" ? (
-          <IconButton label="Close" onClick={onClose}>
-            <X />
-          </IconButton>
-        ) : null}
+        <IconButton label="Close" onClick={onClose}>
+          <X />
+        </IconButton>
       </PanelHeaderActions>
     </PanelHeader>
   );

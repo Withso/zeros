@@ -91,10 +91,15 @@ async function runSkillsTabSmoke(page, check, url) {
   check("Edit here opens a SKILL.md with unclosed front matter, its warning and whole text", true);
 
   // Read-only: a lock pill naming the source; another tool's skill copies to mine.
+  // The drawer covers half the island, so close it before picking another row.
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await row(page, "zeros-design").click();
   const builtin = page.getByRole("dialog", { name: "zeros-design", exact: true });
   await expect(builtin.locator("[data-skill-source]")).toHaveText("Built in");
   await expect(builtin.getByRole("button", { name: "Copy to mine", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await row(page, "pdf-reader").click();
   const other = page.getByRole("dialog", { name: "pdf-reader", exact: true });
   await expect(other.locator("[data-skill-source]")).toHaveText("Claude Code");
@@ -225,9 +230,10 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(drawer).toBeVisible();
     await settled(drawer);
     await expect(drawer).not.toHaveAttribute("aria-modal", /.*/);
-    expect((await drawer.boundingBox()).width).toBe(520);
     const host = await page.locator("[data-customize-redesign]").boundingBox();
     const box = await drawer.boundingBox();
+    // Half the island (Arun, 15 Dec), at its right edge.
+    expect(Math.abs(box.width - host.width / 2)).toBeLessThanOrEqual(1);
     expect(Math.round(box.x + box.width)).toBe(Math.round(host.x + host.width));
     expect(await docs.boundingBox()).toEqual(before);
     await expect(docs).toHaveAttribute("data-selected", "true");
@@ -237,7 +243,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(drawer.locator("dl")).toContainText("Streamable HTTP");
     await expect(drawer.locator("dl")).toContainText("This computer");
     await shot(page, "drawer");
-    check("A row opens a non-modal 520px drawer at the island's edge without moving the list", true);
+    check("A row opens a non-modal drawer half the island wide at its edge without moving the list", true);
 
     // Edit is its own step from the ··· menu (Cust-MCP-Edit-flows); Save returns to the details.
     await expect(drawer.getByLabel("URL", { exact: true })).toHaveCount(0);
@@ -321,7 +327,10 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await row(page, "shared-docs").click();
     const shared = page.getByRole("dialog", { name: "shared-docs", exact: true });
     await expect(shared.getByRole("switch", { name: "Use shared-docs" })).toBeDisabled();
-    await expect(shared.getByRole("button", { name: "More for shared-docs", exact: true })).toHaveCount(0);
+    // A member signs in again or copies the configuration: no Edit or Remove.
+    await shared.getByRole("button", { name: "More for shared-docs", exact: true }).click();
+    await expect(page.getByRole("menuitem")).toHaveText(["Reconnect", "Copy configuration"]);
+    await page.keyboard.press("Escape");
     await expect(shared.getByText("Connection", { exact: true })).toHaveCount(0);
     await expect(shared.getByRole("radiogroup", { name: "search" })).toBeVisible();
     await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio")).toHaveText(["Off", "Allow"]);
@@ -374,7 +383,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     // ── Remove ──
     await row(page, "shared").click();
     await page.getByRole("dialog", { name: "shared", exact: true }).getByRole("button", { name: "More for shared", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Remove", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Remove shared", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(row(page, "shared")).toHaveCount(0);
     await expect(page.locator("[data-sonner-toast]").filter({ hasText: "MCP server removed" })).toBeVisible();
@@ -441,7 +450,8 @@ export async function runCustomizeRedesignNarrowSmoke({ page, check, harnessBase
   const host = await page.locator("[data-customize-redesign]").boundingBox();
   expect(await drawer.boundingBox()).toEqual(host);
   await expect(list).toHaveAttribute("inert", "");
-  await expect(drawer.getByRole("button", { name: "Close", exact: true })).toHaveCount(0);
+  // ← and × both stay in the full mode (Cust-MCP-Drawer-sizes).
+  await expect(drawer.getByRole("button", { name: "Close", exact: true })).toBeVisible();
   await shot(page, "narrow-drawer");
   check("A narrow island shows the drawer as a page and makes the list inert", true);
 
