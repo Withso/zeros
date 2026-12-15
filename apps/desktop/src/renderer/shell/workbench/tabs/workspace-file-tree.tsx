@@ -40,6 +40,9 @@ import { prefetchWorkspaceFileRead } from "../../workspace-file-data-cache";
 import { useWorkbenchStatusSource } from "../tab-status";
 import { FileItemMenuItems } from "../file-item-menu";
 import { tagWorkspaceRowDrag } from "@/renderer/features/agent/composer-editor/folder-drop";
+import { canDownloadWorkspaceFile, downloadWorkspaceFile } from "../file-download";
+import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
 import {
   FILE_ICON_PALETTE_CSS,
@@ -977,6 +980,18 @@ function TreeMenu({
         {isFile && onOpenNewTab && (
           <ContextMenuItem className={TREE_MENU_ITEM_CLASS} onSelect={onOpenNewTab}>
             Open in new tab
+          </ContextMenuItem>
+        )}
+        {/* A cloud file has no Finder copy on this Mac unless synced. */}
+        {isFile && isCloudWorkspace(owner) && canDownloadWorkspaceFile(owner) && (
+          <ContextMenuItem
+            className={TREE_MENU_ITEM_CLASS}
+            onSelect={() => {
+              void downloadWorkspaceFile(owner, path).catch(() =>
+                toast.error("Couldn't download this file."));
+            }}
+          >
+            Download
           </ContextMenuItem>
         )}
         <FileItemMenuItems cwd={owner} path={path} onCopyPath={onCopyPath} itemClassName={TREE_MENU_ITEM_CLASS} />

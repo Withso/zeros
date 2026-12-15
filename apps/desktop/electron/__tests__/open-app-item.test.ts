@@ -1,15 +1,15 @@
 import { EventEmitter } from "node:events";
 import { shell } from "electron";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, expect, it, vi } from "vitest";
 import { openInApp } from "../ipc/commands/open-apps";
-import { openInTerminal, resolveOpenItem, revealInFinder, setCloudItemFolderResolver } from "../ipc/commands/shell";
+import { openInTerminal, openItemDefault, resolveOpenItem, revealInFinder, setCloudItemFolderResolver } from "../ipc/commands/shell";
 
-vi.mock("electron", () => ({ shell: { showItemInFolder: vi.fn() } }));
+vi.mock("electron", () => ({ shell: { showItemInFolder: vi.fn(), openPath: vi.fn(async () => "") } }));
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
   return {
@@ -170,5 +170,31 @@ it("resolves the active Cloud replica by workspace id at probe and launch", asyn
   } finally {
     setCloudItemFolderResolver(undefined);
     rmSync(replica, { recursive: true, force: true });
+  }
+});
+
+it("opens a workspace document in its default app, never code that can run", async () => {
+  const root = mkdtempSync(join(tmpdir(), "open-default-"));
+  const open = (path: string) => openItemDefault({ root: localRoot(root), path }, {} as never);
+  try {
+    writeFileSync(join(root, "build.zip"), "zip");
+    await open("build.zip");
+    expect(shell.openPath).toHaveBeenCalledWith(realpathSync(join(root, "build.zip")));
+    vi.mocked(shell.openPath).mockClear();
+    for (const name of ["run.command", "Installer.pkg", "link.webloc", "tool.sh"]) {
+      writeFileSync(join(root, name), "");
+      await expect(open(name)).rejects.toThrow(/can run code/);
+    }
+    writeFileSync(join(root, "binary"), "");
+    chmodSync(join(root, "binary"), 0o755);
+    await expect(open("binary")).rejects.toThrow(/can run code/);
+    mkdirSync(join(root, "Thing.app"));
+    await expect(open("Thing.app")).rejects.toThrow();
+    await expect(open("../outside.zip")).rejects.toThrow();
+    expect(shell.openPath).not.toHaveBeenCalled();
+    vi.mocked(shell.openPath).mockResolvedValueOnce("No application knows how to open this file.");
+    await expect(open("build.zip")).rejects.toThrow(/No application/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

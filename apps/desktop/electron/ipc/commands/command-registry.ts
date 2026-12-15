@@ -40,6 +40,7 @@ import {
   openAgentConfig,
   openInstallTerminal,
   openInTerminal,
+  openItemDefault,
   resolveOpenItem,
   revealInFinder,
   openMediaDefault,
@@ -187,6 +188,7 @@ export function registerAllCommands(): void {
   setCommand("shell_open_url", shellOpenUrl);
   setCommand("resolve_open_item", resolveOpenItem);
   setCommand("reveal_in_finder", revealInFinder);
+  setCommand("open_item_default", openItemDefault);
   setCommand("open_in_terminal", openInTerminal);
   setCommand("open_agent_config", openAgentConfig);
   setCommand("open_install_terminal", openInstallTerminal);

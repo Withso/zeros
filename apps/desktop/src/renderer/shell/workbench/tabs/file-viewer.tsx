@@ -87,6 +87,7 @@ import {
 import { cn } from "@/renderer/shared/ui/cn";
 import { useInstantViewSwitch } from "@/renderer/shared/ui/use-instant-view-switch";
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
+import { FileNoPreviewActions } from "./file-no-preview-actions";
 import { useWorkspaceDispatch } from "@/renderer/state/workspace-store";
 import {
   useOpenFileInWorkbench,
@@ -965,6 +966,7 @@ export function FileViewer({
               <Placeholder
                 Icon={FileX2}
                 text="Binary file — preview not available"
+                action={<FileNoPreviewActions cwd={cwd} path={path} />}
               />
             )}
             {isDocument && result && ["binary", "text"].includes(result.kind) && !diffShown && (
@@ -978,6 +980,7 @@ export function FileViewer({
               <Placeholder
                 Icon={FileX2}
                 text={`File too large to preview (${(result.bytes / 1_000_000).toFixed(1)} MB)`}
+                action={<FileNoPreviewActions cwd={cwd} path={path} />}
               />
             )}
             {result?.kind === "error" && !fileMissing && !diffShown && (
@@ -1220,9 +1223,11 @@ function SourceSkeleton() {
 function Placeholder({
   Icon,
   text,
+  action,
 }: {
   Icon: React.ComponentType<{ className?: string }>;
   text: string;
+  action?: React.ReactNode;
 }) {
-  return <EmptyState icon={Icon}>{text}</EmptyState>;
+  return <EmptyState icon={Icon} action={action}>{text}</EmptyState>;
 }
