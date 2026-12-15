@@ -235,6 +235,30 @@ export async function runContextGaugeSmoke({ page, harnessBase }) {
   await page.getByRole("button", { name: /^Context ·/ }).click();
   await expect(panel).toBeVisible();
   await expect(panel.locator("[data-plan-usage]")).toHaveCount(0);
+  // Account switch (Chat-Prop-account-switch): accounts with their 5-hour
+  // usage; a pick switches with Undo and the popup stays open on the new plan.
+  plan = await openPlan("plan=claude");
+  await expect(plan.locator("[data-plan-account-switch]")).toHaveCount(0);
+  plan = await openPlan("plan=claude&accounts");
+  await plan.locator("[data-plan-account-switch]").click();
+  const accountMenu = page.getByRole("menu");
+  await expect(accountMenu).toContainText("ada@acme.dev");
+  await expect(accountMenu).toContainText("Claude Team");
+  await expect(accountMenu).toContainText("91%");
+  await expect(accountMenu.locator('[aria-current="true"]')).toContainText("ada@studio.dev");
+  await expect(accountMenu).toContainText("Percent is each account's 5-hour limit. Switching applies to every Claude Code chat on this Mac.");
+  await accountMenu.getByRole("menuitem", { name: /ada@acme\.dev/ }).click();
+  await expect(plan).toContainText("Claude Team");
+  await expect(plan.locator("[data-plan-account-switch]")).toContainText("ada@acme.dev");
+  // Undo sits in the toast, outside the popup, so it closes the popup.
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.planAccountSelections)).toEqual(["ada@acme.dev", "ada@studio.dev"]);
+  await page.getByRole("button", { name: /^Context ·/ }).click();
+  await expect(panel.locator("[data-plan-account-switch]")).toContainText("ada@studio.dev");
+  plan = await openPlan("plan=apikey&accounts");
+  await expect(plan.locator("[data-plan-account-switch]")).toHaveCount(0);
+  console.log("  [ok] account switch: per-account 5-hour usage, current marked, footnote, pick switches and redraws, Undo, none for one account or an API key");
+
   console.log("  [ok] plan usage: header, 5-hour/weekly and Cursor monthly meters, 80%/100% tones, limit copy, API key line, before the first message, none without a plan");
 
   expect(errors).toEqual([]);
