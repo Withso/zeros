@@ -10,12 +10,16 @@ import {
   type ContextGaugeProps,
 } from "../features/agent/context-gauge";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
+import { Toaster } from "../shared/ui/primitives/elements";
+import { providerUsageCache, providerUsageKey } from "../features/settings/provider-usage";
+import { providerAuthRevision } from "../platform/provider-auth-state";
 
 declare global {
   interface Window {
     setContextFixture: (props: Omit<ContextGaugeProps, "onCompactNow">) => void;
     contextCompactions: number;
     planUsageReads: number;
+    planAccountSelections: string[];
   }
 }
 window.contextCompactions = 0;
@@ -30,7 +34,16 @@ window.planUsageReads = 0;
 if (planProvider) {
   const used = (query.get("used") ?? "64,42").split(",").map(Number);
   const resets = (query.get("reset") ?? "130,5940").split(",").map(Number);
-  const status = {
+  const multi = query.has("accounts");
+  const ids = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"];
+  const fixtureAccounts = multi
+    ? [
+      { id: ids[0], email: "ada@studio.dev", plan: "max", state: "connected" },
+      { id: ids[1], email: "ada@acme.dev", plan: "team", state: "connected" },
+      { id: ids[2], email: "ada@home.dev", plan: "pro", state: "connected" },
+    ]
+    : [{ id: ids[0], email: "ada@studio.dev", plan: "max", state: "connected" }];
+  const status: Record<string, unknown> & { activeAccountId: string; email: string; plan: string } = {
     provider: planProvider,
     state: "connected",
     revision: 1,
@@ -38,12 +51,29 @@ if (planProvider) {
     email: "ada@studio.dev",
     plan: planProvider === "codex" ? "pro" : planProvider === "cursor" ? "pro" : "max",
     activeAccountId: "00000000-0000-4000-8000-000000000001",
-    accounts: [{ id: "00000000-0000-4000-8000-000000000001", email: "ada@studio.dev", plan: "max", state: "connected" }],
+    accounts: fixtureAccounts,
   };
+  window.planAccountSelections = [];
+  // Last-known 5-hour readings for the other accounts, as Zeros keeps them.
+  if (multi) {
+    for (const [account, percent] of [[fixtureAccounts[1]!, 12], [fixtureAccounts[2]!, 91]] as const) {
+      providerUsageCache.setData(
+        providerUsageKey("claude", "account", account.id, providerAuthRevision(), JSON.stringify([account.email, undefined])),
+        { provider: "claude", method: "account", accountId: account.id, identity: JSON.stringify([account.email, null]), plan: account.plan,
+          windows: [{ id: "five-hour", usedPercent: percent, resetsAt: Date.now() + 3_600_000 }], fetchedAt: Date.now() },
+      );
+    }
+  }
   window.__ZEROS_NATIVE__ = {
     async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
       if (command !== "provider_subscription" || args?.provider !== planProvider) return undefined as T;
-      if (args?.action !== "usage") return status as T;
+      if (args?.action === "select-account") {
+        const account = fixtureAccounts.find((entry) => entry.id === args.accountId)!;
+        window.planAccountSelections.push(account.email);
+        Object.assign(status, { activeAccountId: account.id, email: account.email, plan: account.plan, revision: (status.revision as number) + 1 });
+        return { ...status } as T;
+      }
+      if (args?.action !== "usage") return { ...status } as T;
       window.planUsageReads++;
       return {
         provider: planProvider,
@@ -96,5 +126,6 @@ function Harness() {
 createRoot(document.getElementById("root")!).render(
   <TooltipProvider>
     <Harness />
+    <Toaster />
   </TooltipProvider>,
 );
