@@ -1,4 +1,4 @@
-import { addChildSession, canAddChildSession } from "./add-child-session";
+import { implementPlanInNewChat, loadLatestPlan, planAttachment } from "./plan-handoff";
 import { latestCodexPlan, dismissCodexPlan, implementCodexPlanHere, isCodexPlanDismissed } from "./codex-plan-review";
 import { subscribeProjectCatalogChanges } from "../../state/use-projects";
 import { localWorkspaceOrganizationId } from "../../state/workspace-store";
@@ -940,6 +940,9 @@ function AgentChatBody({
     setModeForCtx?.(modeId);
   });
   const setModeAvailable = setModeForCtx !== null;
+  // A plan row's hand-off; handPlanToNewChat is declared with the plan review.
+  const implementPlanThroughRef = useLatestCallback((planText: string) => { handPlanToNewChat(planText); });
+  const planHandoffAvailable = interactive && !readOnly && !transcriptReadOnly && !!chatThread;
   // Turns read this context; each TurnEventList derives its own isStreaming
   // and lastMessageId, so those two never re-render settled turns.
   const transcriptCtx: RendererContext = useMemo(
@@ -975,9 +978,12 @@ function AgentChatBody({
       openPreviewUrl: readOnly ? undefined : openPreviewUrlThroughRef,
       openBrowserSettings: interactive ? openBrowserSettings : undefined,
       openMcpConnection,
+      implementPlanInNewChat: planHandoffAvailable ? implementPlanThroughRef : undefined,
     }),
     [
       openChild,
+      planHandoffAvailable,
+      implementPlanThroughRef,
       openBrowserSettings,
       openMcpConnection,
       interactive,
@@ -2383,6 +2389,31 @@ function AgentChatBody({
     [composerEditor, stageTextAttachment],
   );
 
+  const attachPlan = useCallback(
+    (summary: ChatSummaryWire) => {
+      const mayFocus = captureDeferredFocus(composerEditor?.view.dom ?? null);
+      const run = (async () => {
+        try {
+          const plan = await loadLatestPlan(summary.chatId);
+          if (!plan) {
+            toast.info("That chat has no plan yet.");
+            return;
+          }
+          const staged = stageTextAttachment(planAttachment(summary.chatId, plan), { focus: surfaceActiveRef.current && mayFocus() });
+          if (staged && !staged.ok) {
+            toast.warning(`Attached the plan, but it won't be sent — ${staged.reason ?? "it exceeds this model's attachment budget"}.`);
+          }
+        } catch (err) {
+          console.error("[Zeros] plan attach failed:", err);
+          toast.error("Couldn't read that chat's plan — try again in a moment.");
+        }
+      })();
+      transcriptAttachesRef.current.add(run);
+      void run.finally(() => transcriptAttachesRef.current.delete(run));
+    },
+    [composerEditor, stageTextAttachment],
+  );
+
   const removeTranscript = useCallback(
     (sourceChatId: string) => {
       unstageAttachment(transcriptSourceKey(sourceChatId));
@@ -3504,10 +3535,24 @@ function AgentChatBody({
   const codexPlanKey = planMessage && chatThread ? JSON.stringify([chatThread.folder, chatThread.id, planMessage.messageId]) : null;
   const codexPlan = codexPlanKey && dismissedPlanReview !== codexPlanKey && !isCodexPlanDismissed(codexPlanKey) ? planMessage : null;
   const planAction = useRef<string | null>(null);
+  const claudeReviewPlan = parkedPlanReview?.text ?? readPlan(planReview?.request.toolCall.rawInput);
   const dismissPlan = (key: string) => {
     dismissCodexPlan(key);
     setDismissedPlanReview(key);
   };
+  // The new chat implements, so it starts in the mode Plan was entered from.
+  const handPlanToNewChat = useLatestCallback((planText: string) => {
+    if (!chatThread || !interactive || transcriptReadOnly) return null;
+    const mode = isPlanMode ? chatThread.prePlanModeId ?? autoAgentModeId : chatThread.lastModeId;
+    const parent = { ...chatThread, ...(mode ? { lastModeId: mode, permissionMode: permissionForAgentMode(mode, chatThread.agentId) } : {}), prePlanModeId: undefined };
+    return implementPlanInNewChat(parent, planText, {
+      publishChat: (chat, draft) => {
+        dispatch({ type: "SET_CHAT_DRAFT", chatId: chat.id, draft: { text: draft, attachments: [] } });
+        dispatch({ type: "ADD_CHAT", chat });
+      },
+      send: chatId => dispatch({ type: "REQUEST_AUTO_SEND", chatId }),
+    });
+  });
 
   // Approve the plan → allow the gate, then leave Plan mode (else the Plan pill
   // stays stuck on and the next turn re-plans instead of executing).
@@ -3543,6 +3588,23 @@ function AgentChatBody({
         : { outcome: { outcome: "cancelled" } },
     );
   }, [planReview, respondToPermission]);
+
+  // Approve with note: the composer's text goes out as the first follow-up
+  // once this exact review has left the chat, so the send never reads as a
+  // revision of the plan it just approved.
+  const [noteAfterPlan, setNoteAfterPlan] = useState<string | null>(null);
+  const reviewId = parkedPlanReview?.id ?? planReview?.permissionId ?? null;
+  const approvePlanWithNote = useCallback(() => {
+    if (!interactive || transcriptReadOnly) return;
+    if (!composerEmpty && reviewId) setNoteAfterPlan(reviewId);
+    approvePlan();
+  }, [approvePlan, composerEmpty, interactive, reviewId, transcriptReadOnly]);
+  const sendPlanNote = useLatestCallback(() => { void handleSend(); });
+  useEffect(() => {
+    if (!noteAfterPlan || noteAfterPlan === reviewId) return;
+    setNoteAfterPlan(null);
+    sendPlanNote();
+  }, [noteAfterPlan, reviewId, sendPlanNote]);
 
   const rejectPlan = useCallback(() => {
     if (!interactive || transcriptReadOnly) return;
@@ -5311,6 +5373,7 @@ function AgentChatBody({
                     attachedChatIds={attachedTranscriptChatIds}
                     pendingChatIds={pendingTranscriptIds}
                     onAttach={attachTranscript}
+                    onAttachPlan={attachPlan}
                     onRemove={removeTranscript}
                     onCancel={cancelTranscriptAttach}
                     onOpenChat={openTranscriptChat}
@@ -5557,7 +5620,7 @@ function AgentChatBody({
             handleSend's plan-review branch). */}
           {!childActive && interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !pendingQuestion &&
             codexPlan && codexPlanKey && chatThread && agentFamily(chatThread.agentId) === "codex" && (
-              <PlanReviewCard codex planText={codexPlan.text}
+              <PlanReviewCard codex planText={codexPlan.text} withNote={!composerEmpty}
                 onReject={() => dismissPlan(codexPlanKey)}
                 onApprove={async () => {
                   if (planAction.current === codexPlanKey) return;
@@ -5566,32 +5629,29 @@ function AgentChatBody({
                     await implementCodexPlanHere({
                       exitPlanMode,
                       stillActive: () => useWorkspaceStore.getState().activeChatId === chatThread.id,
-                      send: () => handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) }),
+                      // With a note, the composer is the message and the
+                      // instruction leads it on the wire.
+                      send: () => composerEmpty
+                        ? handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) })
+                        : handleSend(undefined, { handoffContext: "Implement the approved plan.\n\n", onCommitted: () => dismissPlan(codexPlanKey) }),
                       failed: message => toast.error(message),
                     });
                   } finally { planAction.current = null; }
                 }}
-                onImplementInChild={canAddChildSession(chatThread) ? () => {
+                onImplementInNewChat={() => {
                   if (planAction.current === codexPlanKey) return;
                   planAction.current = codexPlanKey;
-                  const mode = isPlanMode ? chatThread.prePlanModeId ?? autoAgentModeId : chatThread.lastModeId;
-                  const parent = { ...chatThread, ...(mode ? { lastModeId: mode, permissionMode: permissionForAgentMode(mode, chatThread.agentId) } : {}), prePlanModeId: undefined };
-                  const child = addChildSession(parent, {
-                    publishChat: chat => {
-                      dispatch({ type: "SET_CHAT_DRAFT", chatId: chat.id, draft: { text: "Implement the attached approved plan.", attachments: [] } });
-                      dispatch({ type: "ADD_CHAT", chat });
-                    },
-                    approvedPlan: { text: codexPlan.text, send: chatId => dispatch({ type: "REQUEST_AUTO_SEND", chatId }) },
-                  });
-                  if (child) dismissPlan(codexPlanKey);
+                  if (handPlanToNewChat(codexPlan.text)) dismissPlan(codexPlanKey);
                   planAction.current = null;
-                } : undefined} />
+                }} />
             )}
           {!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && (
             <PlanReviewCard
-              planText={parkedPlanReview?.text ?? readPlan(planReview?.request.toolCall.rawInput)}
-              onApprove={approvePlan}
+              planText={claudeReviewPlan}
+              withNote={!composerEmpty}
+              onApprove={approvePlanWithNote}
               onReject={rejectPlan}
+              onImplementInNewChat={claudeReviewPlan ? () => handPlanToNewChat(claudeReviewPlan) : undefined}
             />
           )}
           {/* Provider (not a DOM wrapper): tells popover-bearing pills inside

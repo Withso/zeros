@@ -748,6 +748,8 @@ function AgentMessageHover({ message, ctx, wrap, enabled, children }: {
         timeLabel="Received"
         onSideChat={ctx.openSideChat ? () => ctx.openSideChat?.(from) : undefined}
         onSideChatIntent={ctx.warmSideChat ? () => ctx.warmSideChat?.(from) : undefined}
+        onImplementPlan={message.codexPlanReady && !message.retracted && ctx.implementPlanInNewChat
+          ? () => ctx.implementPlanInNewChat?.(message.text) : undefined}
         revealClassName="group-focus-within/agentmsg:pointer-events-auto group-focus-within/agentmsg:opacity-100 group-hover/agentmsg:pointer-events-auto group-hover/agentmsg:opacity-100"
       />}
       </div>
