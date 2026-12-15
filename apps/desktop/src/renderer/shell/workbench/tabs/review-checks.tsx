@@ -69,6 +69,7 @@ export function ReviewChecksSection({
   onRetry,
   onRerunFailed,
   checkAnnotations,
+  fixInstructions,
 }: {
   data: PrChecksResult | null;
   loading: boolean;
@@ -77,6 +78,8 @@ export function ReviewChecksSection({
   branch: string;
   onAddToChat: (text: string) => void;
   onRetry: () => void;
+  /** The repository's Fix errors prompt, appended to each fix brief. */
+  fixInstructions?: string;
   /** Present when the provider can start failed runs again. Reports its own
    *  failure and resolves once the write settles. */
   onRerunFailed?: () => Promise<void>;
@@ -163,6 +166,7 @@ export function ReviewChecksSection({
       prNumber,
       branch,
       detailsUrl: checks[0]?.detailsUrl ?? null,
+      instructions: fixInstructions,
     });
 
   const row = (c: PrCheck, i: number, failed = false) => {

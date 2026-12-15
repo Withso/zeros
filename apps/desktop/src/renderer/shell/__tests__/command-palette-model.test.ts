@@ -300,6 +300,18 @@ describe("supported command availability", () => {
     ).toMatchObject({ label: "Copy chat as Markdown", shortcut: "⌥⌘C" });
   });
 
+  it("offers Review changes for an active chat in an editable Local or cloud code workspace", () => {
+    const ids = (change: Partial<Parameters<typeof paletteCapabilities>[0]>) =>
+      actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...change })).map((entry) => entry.id);
+    expect(ids({})).not.toContain("action:review-changes");
+    expect(ids({ activeChat: true })).toContain("action:review-changes");
+    expect(ids({ activeChat: true, workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "ready" }))
+      .toContain("action:review-changes");
+    expect(ids({ activeChat: true, workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "stopped" }))
+      .not.toContain("action:review-changes");
+    expect(ids({ activeChat: true, workspace: { ...local, archivedAt: 100 } })).not.toContain("action:review-changes");
+  });
+
   it("does not offer coding-chat actions in Design", () => {
     const capabilities = paletteCapabilities({
       ...capabilityInput,

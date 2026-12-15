@@ -199,6 +199,7 @@ export function ReviewView({
   sub,
   onSubChange,
   gitStatus,
+  fixInstructions,
 }: {
   provider: ReviewProvider;
   workspaceId: string;
@@ -222,6 +223,8 @@ export function ReviewView({
   /** Overview's Git status card: the shared PR status island in its
    *  git-status presentation, owned by the surface that knows the workspace. */
   gitStatus?: React.ReactNode;
+  /** The repository's Fix errors prompt, appended to failing-check briefs. */
+  fixInstructions?: string;
 }) {
   const repositoryLabel = reviewRepositoryLabel(workspaceId, repoSlug);
   const filesKey = reviewFilesKey(provider.cacheKey, workspaceId, prNumber, baseBranch);
@@ -571,11 +574,11 @@ export function ReviewView({
   const statusStabilityKey = `${workspaceId}#${provider.cacheKey}#${prNumber}@${snap.pr?.baseBranch ?? baseBranch}:${snap.pr?.headSha ?? "unknown"}`;
   const statusResolution = useMemo(() => {
     if (!snap.pr) return { view: null, coldChecking: false, mergeabilityChecking: false };
-    const derived = derivePrStatusView({ pr: snap.pr, branch, checks: snap.checks, timeline: snap.timeline });
+    const derived = derivePrStatusView({ pr: snap.pr, branch, checks: snap.checks, timeline: snap.timeline, fixInstructions });
     const mergeabilityChecking = isPrStatusViewChecking(derived);
     const stable = stabilizeReviewPrStatusView(statusStabilityKey, derived);
     return { view: stable ?? derived, coldChecking: stable === null, mergeabilityChecking };
-  }, [statusStabilityKey, snap.pr, branch, snap.checks, snap.timeline]);
+  }, [statusStabilityKey, snap.pr, branch, snap.checks, snap.timeline, fixInstructions]);
   const statusView = statusResolution.view;
   const statusUnavailable = savedCopy ? !!snap.error : reviewStatusUnavailable(snap);
   const statusLoading = savedCopy
@@ -852,6 +855,7 @@ export function ReviewView({
               onRetry={() => void refresh()}
               onRerunFailed={rerunFailedChecks && !savedCopy ? runRerunFailed : undefined}
               checkAnnotations={checkAnnotations}
+              fixInstructions={fixInstructions}
             />
           </div>
         )}

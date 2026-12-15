@@ -67,6 +67,7 @@ import {
   type PrIslandTone,
 } from "./pr-status";
 import { buildActionPrompt, promptActionBubble } from "./pr-action-prompts";
+import { useRepositoryPrompts, withRepositoryInstructions } from "./repository-prompts";
 import {
   clearPrIslandStability,
   stabilizeGitStatusState,
@@ -293,6 +294,7 @@ export function PrStatusIsland({
   // The repo's configured push/PR remote — action prompts must name the same
   // remote the engine's own git ops use.
   const remote = useGitRemote(workspace.repoRoot);
+  const conflictInstructions = useRepositoryPrompts(workspace, foreground).resolve_merge_conflicts;
   const refreshKey = useGitRefreshKey(workspace.path, workspace.id, observing);
   const refsVersion = cloudPrRefVersion(workspace.id);
   // Focus workbench's pinned Review tab — shared by the View-PR chip and the
@@ -743,13 +745,16 @@ export function PrStatusIsland({
           const owner = claimAction(action.kind, action.behavior);
           if (!owner) return;
           const pushed = data?.status;
-          const text = buildActionPrompt(action.kind, {
+          const brief = buildActionPrompt(action.kind, {
             baseBranch: workspace.baseBranch,
             remote,
             publish: pushed?.pushBranch && pushed.pushRemote
               ? { remote: pushed.pushRemote, branch: pushed.pushBranch } : null,
             fork: pushed?.forkSource ?? null,
           });
+          const text = brief && (action.kind === "resolve" || action.kind === "update-from-base")
+            ? withRepositoryInstructions(brief, conflictInstructions)
+            : brief;
           if (!text) {
             finishAction(owner);
             return;
@@ -778,6 +783,7 @@ export function PrStatusIsland({
       finishAction,
       workspace.baseBranch,
       remote,
+      conflictInstructions,
       data?.status,
       sendToChat,
       runDirect,

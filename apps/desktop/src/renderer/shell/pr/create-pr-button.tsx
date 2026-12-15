@@ -42,6 +42,7 @@ import { githubCompareUrl, isGithubDotComRemote, parseRemote } from "./github-ur
 import { useGitRemote } from "../../features/settings/use-git-remote";
 import { useRepositoryRemote } from "../../features/repositories/use-repository-remote";
 import { useSendToActiveChat } from "./use-send-to-active-chat";
+import { useRepositoryPrompts, withRepositoryInstructions } from "./repository-prompts";
 import {
   AGENT_WORKING_REASON,
   useWorkspaceAgentWorking,
@@ -134,6 +135,7 @@ function GithubCreatePrButton({
   // The repo's configured push/PR remote — the brief must name the same
   // remote the engine's own git ops use.
   const remote = useGitRemote(workspace.repoRoot);
+  const createPrInstructions = useRepositoryPrompts(workspace, active).create_pr;
   // Parked while the agent has a turn in flight: the prompt would queue
   // behind the very turn still reshaping the branch, and the PR brief's
   // uncommitted/upstream counts would describe a half-done tree.
@@ -281,7 +283,7 @@ function GithubCreatePrButton({
           showBlockToast(CLOUD_PR_REFRESH_MESSAGE);
           return;
         }
-        const text = buildPrInstructions({
+        const text = withRepositoryInstructions(buildPrInstructions({
           branch: workspace.branch,
           ...(pushBranch ? { pushBranch } : {}),
           baseBranch: workspace.baseBranch,
@@ -294,7 +296,7 @@ function GithubCreatePrButton({
           hasUpstream,
           draft,
           placement: isCloudWorkspace(workspace.id) ? "cloud" : "local",
-        });
+        }), createPrInstructions);
         // Auto-sent treatment (2026-07-19): a tidy "Create a PR" bubble with
         // the button's own icon on the blue "sent by Zeros" surface — no
         // attachment pill; the agent still receives the full brief.
@@ -326,6 +328,7 @@ function GithubCreatePrButton({
       workspace.branch,
       workspace.baseBranch,
       remote,
+      createPrInstructions,
       sendToChat,
     ],
   );
