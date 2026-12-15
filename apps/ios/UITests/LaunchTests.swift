@@ -276,7 +276,18 @@ final class LaunchTests: XCTestCase {
 
     @MainActor
     func testSendQueuesBehindTheTurnAndStopKeepsTheQueue() throws {
+        try sendQueuesBehindTheTurn(bisect: "")
+    }
+
+    // TEMPORARY: each switches off one suspect of the pull-to-refresh freeze, to find it in one CI run.
+    @MainActor func testBisectFreezeWithoutFooter() throws { try sendQueuesBehindTheTurn(bisect: "nofooter") }
+    @MainActor func testBisectFreezeWithoutMessageMenu() throws { try sendQueuesBehindTheTurn(bisect: "nomenu") }
+    @MainActor func testBisectFreezeWithoutSelectSheet() throws { try sendQueuesBehindTheTurn(bisect: "nosheet") }
+
+    @MainActor
+    private func sendQueuesBehindTheTurn(bisect: String) throws {
         let app = fixtureApp()
+        app.launchEnvironment["ZEROS_BISECT"] = bisect
         app.launch()
         app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
         app.buttons["Planning session"].tap()

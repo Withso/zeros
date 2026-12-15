@@ -269,7 +269,7 @@ struct TranscriptScreen: View {
         VStack(alignment: .leading, spacing: 0) {
             TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy).padding(.vertical, entry.tool == nil ? 6 : 0)
             // The newest turn shows its footer once the agent is done with it.
-            if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy) {
+            if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy), bisect != "nofooter" {
                 TurnFooterBar(footer: footer, copy: copy)
             }
         }
@@ -319,15 +319,15 @@ private struct TranscriptRow: View {
                         .padding(.horizontal, 14).padding(.vertical, 10)
                         .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
                         .contentShape(.contextMenuPreview, .rect(cornerRadius: 18))
-                        .contextMenu { messageMenu(text.full, formatted: false) }
-                        .sheet(isPresented: $selecting) { SelectTextSheet(text: text.full) }
+                        .bisectIf(bisect == "nomenu") { $0.contextMenu { messageMenu(text.full, formatted: false) } }
+                        .bisectIf(bisect == "nosheet" || bisect == "nomenu") { $0.sheet(isPresented: $selecting) { SelectTextSheet(text: text.full) } }
                 }
             }
             .padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
         case let .assistant(text, blocks):
             TranscriptMarkdown(blocks: blocks, copy: copy).frame(maxWidth: .infinity, alignment: .leading)
-                .contextMenu { messageMenu(text.full, formatted: true) }
-                .sheet(isPresented: $selecting) { SelectTextSheet(text: plainText(markdown: text.full)) }
+                .bisectIf(bisect == "nomenu") { $0.contextMenu { messageMenu(text.full, formatted: true) } }
+                .bisectIf(bisect == "nosheet" || bisect == "nomenu") { $0.sheet(isPresented: $selecting) { SelectTextSheet(text: plainText(markdown: text.full)) } }
             if text.truncated { truncation(text.full) }
         case .tool(let tool):
             disclosure(entry.id, expanded: $expanded) { ToolRow(face: tool.face) }
@@ -653,5 +653,14 @@ private struct SelectableText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         if view.text != text { view.text = text }
+    }
+}
+
+// TEMPORARY (freeze bisect in CI): a fixture run may switch off one suspect.
+private let bisect = ProcessInfo.processInfo.environment["ZEROS_BISECT"] ?? ""
+
+private extension View {
+    @ViewBuilder func bisectIf<Modified: View>(_ off: Bool, _ apply: (Self) -> Modified) -> some View {
+        if off { self } else { apply(self) }
     }
 }
