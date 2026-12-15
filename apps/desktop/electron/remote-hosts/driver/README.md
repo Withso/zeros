@@ -205,7 +205,7 @@ To prove refusal without Edit:
 1. Revoke the grant on the host: `node --import tsx apps/desktop/src/cli.ts host grants revoke <controller-id> --profile "$P/host"`.
 2. Quit the driver (`{"op":"quit"}`), then `zr forget <host-id> --profile "$P/controller"`.
 3. Pair again from the pairing command in section 6 (not `init`: the controller profile is still there, and `init` refuses it), granting `read create-workspace run-agent`.
-4. Repeat the steps above. The edit must be refused.
+4. Send ids 1 to 3 above and skip the answer (id 4): no `permission` event arrives, so there is nothing to answer. Expect exactly one event of kind `refused` with `"capability":"edit","reason":"capability-not-granted"` before `done`, no denial text, an empty `git.diff` (id 5), and the same `refused` entry in `messages.window` (id 6).
 
 ## 8. Exit checks
 
