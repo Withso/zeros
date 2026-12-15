@@ -300,6 +300,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
         prNumber: github ? github.prNumber : engine?.prNumber ?? null,
         prState: github ? github.prState : engine?.prState ?? null,
         prUrl: github ? github.prUrl : engine?.prUrl ?? null,
+        prTitle: github ? github.prTitle ?? null : engine?.prTitle ?? null,
         agentId: engine?.agentId ?? null,
         lastActiveAt: engine?.lastActiveAt ?? null,
         present: true,
@@ -307,7 +308,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
         ...(several ? { repositories: several.map((entry, index) => index === 0 ? { ...entry, branch: doc.github?.branch || engine?.branch || entry.branch,
           baseBranch: github?.baseBranch || engine?.baseBranch || entry.baseBranch,
           prNumber: github ? github.prNumber : engine?.prNumber ?? null, prState: github ? github.prState : engine?.prState ?? null,
-          prUrl: github ? github.prUrl : engine?.prUrl ?? null } : entry) } : {}),
+          prUrl: github ? github.prUrl : engine?.prUrl ?? null, prTitle: github ? github.prTitle ?? null : engine?.prTitle ?? null } : entry) } : {}),
         setupState:
           ["failed", "error"].includes(doc.status)
             ? "failed"
@@ -927,7 +928,8 @@ export function cloudWorkspaceRepositories(doc: CloudWorkspaceDocument, key: str
     const github = entry.github && entry.github.branch === branch ? entry.github : undefined;
     const environment = entry.environment?.state === "failed" || entry.environment?.state === "unavailable" ? entry.environment.state : undefined;
     return { repository: entry.repository, folder, target: `${key}/${folder}`, branch, baseBranch: entry.github?.baseBranch ?? entry.baseBranch,
-      prNumber: github?.prNumber ?? null, prState: github?.prState ?? null, prUrl: github?.prUrl ?? null, ...(environment ? { environment } : {}) };
+      prNumber: github?.prNumber ?? null, prState: github?.prState ?? null, prUrl: github?.prUrl ?? null, prTitle: github?.prTitle ?? null,
+      ...(environment ? { environment } : {}) };
   });
   return entries.every(entry => entry.folder && !entry.folder.includes("/")) && new Set(entries.map(entry => entry.folder)).size === entries.length
     ? entries : undefined;

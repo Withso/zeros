@@ -142,6 +142,25 @@ database("cloud GitHub checkout metadata", () => {
     await expect(github.checkout(token, boot, { ...initial, sequence: 3, upstreamSha: "c".repeat(40) }))
       .rejects.toMatchObject({ code: "github_checkout_conflict" });
   });
+  it("records the pull request's title, hints Macs on a rename alone and forgets it with the branch", async () => {
+    const { workspace, token, boot } = await fixture();
+    await github.checkout(token, boot, initial);
+    await github.repository(await github.context(workspace.id, creatorUserId), identity);
+    const context = await github.context(workspace.id, creatorUserId);
+    const pr = { number: 7, state: "ready", url: "https://github.com/new-owner/project/pull/7", title: "Fix login redirect loop" };
+    const hints = async () => Number((await pool.query<{ count: string }>(
+      `SELECT count(*) FROM security_events WHERE kind='organization.data_changed'
+        AND payload->>'workspaceId'=$1 AND payload->>'change'='pull_request'`, [workspace.id])).rows[0]!.count);
+    await github.recordPr(context, pr as never, "generation-1");
+    expect((await github.documents([workspace]))[0]?.github).toMatchObject({ prNumber: 7, prTitle: "Fix login redirect loop" });
+    const before = await hints();
+    await github.recordPr(context, { ...pr, title: "Fix the login redirect loop" } as never, "generation-1");
+    expect(await hints()).toBe(before + 1);
+    expect((await github.documents([workspace]))[0]?.github?.prTitle).toBe("Fix the login redirect loop");
+    await github.checkout(token, boot, { ...initial, sequence: 2, branch: "other", headSha: "b".repeat(40) });
+    expect((await github.documents([workspace]))[0]?.github).toMatchObject({ prNumber: null, prTitle: null });
+  });
+
   it("never rolls a canonical name back when an older successful permission refresh arrives late", async () => {
     const { workspace, token, boot } = await fixture();
     await github.checkout(token, boot, initial);

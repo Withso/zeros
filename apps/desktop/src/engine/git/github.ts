@@ -1551,6 +1551,7 @@ export async function createPr(
     prNumber: parsed.number,
     prState: parsed.state,
     prUrl: parsed.url,
+    prTitle: parsed.title,
   });
   // Opening a PR moves the workspace to "in-review" (unless it was manually
   // cancelled / is archived — advanceLifecycle guards that).
@@ -1677,12 +1678,14 @@ export async function syncWorkspacePr(workspaceId: string): Promise<PR | null> {
   if (
     ws.prNumber !== parsed.number ||
     ws.prState !== parsed.state ||
-    ws.prUrl !== parsed.url
+    ws.prUrl !== parsed.url ||
+    (ws.prTitle ?? null) !== parsed.title
   ) {
     updateWorkspace(workspaceId, {
       prNumber: parsed.number,
       prState: parsed.state,
       prUrl: parsed.url,
+      prTitle: parsed.title,
     });
   }
   // A merged PR → "done"; a live PR (draft/ready) → "in-review". A closed-unmerged
@@ -1993,7 +1996,12 @@ export async function updatePr(
     }),
   );
   const parsed = octoPrToPr(pr.data);
-  updateWorkspace(opts.workspaceId, { prState: parsed.state });
+  // A rename shows in the sidebar now; only the row's own PR records its title.
+  const ws = getWorkspace(opts.workspaceId);
+  updateWorkspace(opts.workspaceId, {
+    prState: parsed.state,
+    ...(ws.prNumber === parsed.number && ws.prUrl === parsed.url ? { prTitle: parsed.title } : {}),
+  });
   return parsed;
 }
 

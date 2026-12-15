@@ -125,6 +125,9 @@ export interface Workspace {
   prNumber: number | null;
   prState: PrState | null;
   prUrl: string | null;
+  /** The pull request's title as GitHub last returned it; null until a PR
+   *  read, create, sync or rename records it. */
+  prTitle?: string | null;
   agentId: string | null;
   lastActiveAt: number | null;
   /** Background setup-script state (see SetupState). Null when no setup is

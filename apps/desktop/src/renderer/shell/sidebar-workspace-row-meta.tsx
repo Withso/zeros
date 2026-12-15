@@ -9,6 +9,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Cloud, CloudOff, GitPullRequest, Laptop } from "lucide-react";
 import type { Workspace } from "../platform/git";
 import { shellOpenUrl } from "../platform/app";
+import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { formatCompactAge } from "../features/agent/format-age";
 import { useVisibleClockValue } from "../state/use-visible-clock";
 import { cn } from "../shared/ui/cn";
@@ -24,6 +25,7 @@ import { cloudMarkState } from "./sidebar-cloud-mark";
 import {
   prMarkGroups,
   prMarkLayout,
+  prMarkTooltip,
   prMarkWidth,
   type PrMarkDisplayTone,
   type PrMarkGroup,
@@ -179,21 +181,26 @@ function PrMark({ pulls, label, className, children }: { pulls: readonly Sidebar
     "pointer-events-auto h-4 shrink-0 gap-0.5 rounded-sm px-0.5 py-0 text-3xxs font-normal tabular-nums",
     className,
   );
+  const tooltip = prMarkTooltip(pulls);
   if (pulls.length === 1 && pulls[0]!.url) {
     return (
-      <Button type="button" variant="ghost" size="compact" className={cls} aria-label={label} data-pr-mark
-        onClick={(event) => { stop(event); openPull(pulls[0]!); }} onKeyDown={stop} onPointerDown={stop}>
-        {children}
-      </Button>
+      <Tooltip label={tooltip} className="whitespace-pre-line">
+        <Button type="button" variant="ghost" size="compact" className={cls} aria-label={label} data-pr-mark
+          onClick={(event) => { stop(event); openPull(pulls[0]!); }} onKeyDown={stop} onPointerDown={stop}>
+          {children}
+        </Button>
+      </Tooltip>
     );
   }
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" variant="ghost" size="compact" className={cls} aria-label={label} data-pr-mark onClick={stop} onKeyDown={stop} onPointerDown={stop}>
-          {children}
-        </Button>
-      </DropdownMenuTrigger>
+      <Tooltip label={tooltip} className="whitespace-pre-line">
+        <DropdownMenuTrigger asChild>
+          <Button type="button" variant="ghost" size="compact" className={cls} aria-label={label} data-pr-mark onClick={stop} onKeyDown={stop} onPointerDown={stop}>
+            {children}
+          </Button>
+        </DropdownMenuTrigger>
+      </Tooltip>
       <DropdownMenuContent align="start" className="w-56" onClick={stop}>
         <DropdownMenuLabel className="text-fg3 text-3xxs font-medium">Pull requests</DropdownMenuLabel>
         {pulls.map((pull) => (
