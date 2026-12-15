@@ -299,6 +299,14 @@ RuntimeClient.prototype.request = async function <
       type: "AGENT_INITIALIZED",
       initialize: { protocolVersion: 1, agentCapabilities: {} },
     };
+  } else if (request.op === "gh.prMerge" && params.has("mergeSignedOut")) {
+    response = {
+      type: "WORKSPACE_ERROR",
+      op: request.op,
+      code: "NOT_AUTHENTICATED",
+      message: "GitHub refused the request.",
+      remediation: "GitHub refused this operation. Check Settings → Integrations, and that the connected account can access this repository.",
+    };
   } else if (request.op === "gh.prMerge" && params.has("mergeRefused")) {
     response = {
       type: "WORKSPACE_ERROR",

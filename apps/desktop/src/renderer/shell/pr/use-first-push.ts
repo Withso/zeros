@@ -9,6 +9,8 @@ import { changeCountsForGeneration } from "../git-status-reads";
 import { AGENT_WORKING_REASON, useWorkspaceAgentWorking } from "./use-agent-working";
 import { useGitRemote } from "../../features/settings/use-git-remote";
 import { buildAutoCommitMessage, summarizePendingWork } from "./pr-auto-commit";
+import { githubSettingsToastAction } from "./pr-github-access";
+import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
 import { claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim } from "./workspace-git-action-claims";
 
 const statuses = new KeyedAsyncCache<NonNullable<StatusResult["firstPush"]> | null>(32);
@@ -46,6 +48,7 @@ export function useFirstPush(workspace: Workspace | null, active: boolean) {
   const action = useWorkspaceGitActionClaim(id ?? "");
   const agentWorking = useWorkspaceAgentWorking(workspace);
   const localRemote = useGitRemote(workspace?.repoRoot);
+  const openGithubSettings = useOpenGithubSettings();
   const current = useRef({ id, active, agentWorking });
   current.current = { id, active, agentWorking };
   const canAct = () => current.current.id === id && current.current.active && !current.current.agentWorking;
@@ -119,7 +122,7 @@ export function useFirstPush(workspace: Workspace | null, active: boolean) {
           },
         } });
       } else {
-        toast.error("Couldn't push the first commit", { description });
+        toast.error("Couldn't push the first commit", { description, ...githubSettingsToastAction(error, openGithubSettings) });
       }
     } finally {
       triggerGitRefresh(workspace.path);

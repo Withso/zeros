@@ -37,6 +37,12 @@ export async function runPrActionsSmoke({ page, check }) {
   await expect(refused).toContainText("Someone pushed to this PR after your last pull");
   await expect(refused.getByRole("button", { name: "Open on GitHub" })).toBeVisible();
   check("A merge refused because the PR moved explains why and offers Open on GitHub", true);
+  await page.goto(`${base}?action=merge&mergeSignedOut=1`);
+  await page.getByRole("button", { name: "Merge", exact: true }).click();
+  const signedOut = page.locator("[data-sonner-toast]").filter({ hasText: "Couldn't merge PR" });
+  await expect(signedOut).toContainText("GitHub refused this operation.");
+  await expect(signedOut.getByRole("button", { name: "Open GitHub settings" })).toBeVisible();
+  check("A merge refused on GitHub sign-in offers Open GitHub settings", true);
   for (const finishOffline of [false, true]) {
     await page.goto(`${base}?holdPrompt=1`);
     await page.getByRole("button", { name: "Create PR", exact: true }).click();

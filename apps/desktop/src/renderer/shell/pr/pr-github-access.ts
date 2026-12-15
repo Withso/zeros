@@ -57,6 +57,33 @@ export function needsGithubSettings(code: string | undefined): boolean {
   return code !== undefined && SETTINGS_CODES.has(code);
 }
 
+/** The cloud worker reports a refused Git transport as GIT_COMMAND_FAILED with
+ *  one of these closed details; they are its NOT_AUTHENTICATED family. */
+const SETTINGS_GIT_DETAILS = new Set([
+  "credential_missing",
+  "auth_rejected",
+  "permission_denied",
+  "repository_not_found",
+]);
+
+/** Did a push, pull, merge or ready fail because of the GitHub connection? */
+export function failedOnGithubAccess(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const { code, detail } = err as { code?: unknown; detail?: unknown };
+  if (typeof code === "string" && needsGithubSettings(code)) return true;
+  return code === "GIT_COMMAND_FAILED" && typeof detail === "string" && SETTINGS_GIT_DETAILS.has(detail);
+}
+
+/** Create PR's "Open GitHub settings" toast action, for any failure it fixes. */
+export function githubSettingsToastAction(
+  err: unknown,
+  openGithubSettings: () => void,
+): { action?: { label: string; onClick: () => void } } {
+  return failedOnGithubAccess(err)
+    ? { action: { label: "Open GitHub settings", onClick: openGithubSettings } }
+    : {};
+}
+
 function detail(facts: PrAccessFacts, fallback: string): string {
   return facts.remediation?.trim() || facts.message?.trim() || fallback;
 }
