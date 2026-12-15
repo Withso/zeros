@@ -46,6 +46,7 @@ import {
   effortLabel,
   effortLevelsFor,
   modelsForAgent,
+  type ModelOption,
 } from "../agent/model-catalog";
 import {
   resolveModelConfiguration,
@@ -100,7 +101,10 @@ function useDropTarget(onDrop: (payload: DragPayload) => void) {
 const sameEntry = (a: DockEntry, b: DockEntry) => a.agentId === b.agentId && a.model === b.model;
 
 /** A favorite keeps its name while its agent is signed out. */
-function modelLabel(providers: readonly ProviderModels[], entry: DockEntry): string {
+/** What the Agent and Model submenus need from a provider. */
+export type MenuProvider = { agent: { id: string; name: string; icon?: string | null }; models: readonly ModelOption[] };
+
+function modelLabel(providers: readonly MenuProvider[], entry: DockEntry): string {
   const listed = providers.find((p) => p.agent.id === entry.agentId)?.models ?? modelsForAgent(entry.agentId, null);
   const option = listed.find((m) => m.value === entry.model);
   return displayModelLabel(entry.agentId, option?.label ?? entry.model);
@@ -117,34 +121,49 @@ function accountCatalog(providers: readonly ProviderModels[], entry: DockEntry):
 /** Effort radio list and Fast switch for one favorite's model. */
 function ModelOptionsItems({ entry, catalog }: { entry: DockEntry; catalog: InitializeResponse | null }) {
   useModelPreferencesVersion();
-  const levels = effortLevelsFor(entry.agentId, entry.model, catalog);
   const { effort, fast } = resolveModelConfiguration(entry.agentId, entry.model, catalog);
-  const fastSupported = agentSupportsFast(entry.agentId, entry.model, catalog);
+  return (
+    <EffortFastItems agentId={entry.agentId} levels={effortLevelsFor(entry.agentId, entry.model, catalog)}
+      effort={effort} onEffort={(value) => setModelPreference(entry.agentId, entry.model, { effort: value as ChatEffort }, catalog)}
+      fast={agentSupportsFast(entry.agentId, entry.model, catalog) ? fast : undefined}
+      onFast={(on) => setModelPreference(entry.agentId, entry.model, { fast: on }, catalog)} />
+  );
+}
+
+/** Effort submenu and Fast switch row. `inheritLabel` adds a first effort that
+ *  defers to someone else's (empty value); `fast` undefined hides the row. */
+export function EffortFastItems({ agentId, levels, effort, onEffort, inheritLabel, fast, onFast }: {
+  agentId: string;
+  levels: readonly string[];
+  effort: string;
+  onEffort: (effort: string) => void;
+  inheritLabel?: string;
+  fast?: boolean;
+  onFast: (on: boolean) => void;
+}) {
   return (
     <>
       {levels.length > 0 && (
         <DropdownMenuSub>
           <DropdownMenuSubTrigger>
             <span className="flex-1">Effort</span>
-            <span className="text-fg3">{effortLabel(entry.agentId, effort)}</span>
+            <span className="text-fg3">{effort ? effortLabel(agentId, effort as ChatEffort) : inheritLabel}</span>
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent>
-            <DropdownMenuRadioGroup
-              value={effort}
-              onValueChange={(value) => setModelPreference(entry.agentId, entry.model, { effort: value as ChatEffort }, catalog)}
-            >
+            <DropdownMenuRadioGroup value={effort} onValueChange={onEffort}>
+              {inheritLabel !== undefined && <DropdownMenuRadioItem value="">{inheritLabel}</DropdownMenuRadioItem>}
               {levels.map((level) => (
-                <DropdownMenuRadioItem key={level} value={level}>{effortLabel(entry.agentId, level)}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem key={level} value={level}>{effortLabel(agentId, level as ChatEffort)}</DropdownMenuRadioItem>
               ))}
             </DropdownMenuRadioGroup>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       )}
-      {fastSupported && (
+      {fast !== undefined && (
         <DropdownMenuItem
           onSelect={(event) => {
             event.preventDefault();
-            setModelPreference(entry.agentId, entry.model, { fast: !fast }, catalog);
+            onFast(!fast);
           }}
         >
           <span className="flex-1">Fast</span>
@@ -157,38 +176,47 @@ function ModelOptionsItems({ entry, catalog }: { entry: DockEntry; catalog: Init
 
 /** Agent and Model submenus. Picking a model calls onPick; picking an agent
  *  either calls onAgent (tile: swap to its starter) or only moves the Model
- *  submenu to that agent (+ menu). */
-function AgentModelItems({
+ *  submenu to that agent (+ menu). `inheritLabel` adds a first agent, the empty
+ *  id, that defers to someone else's choice. */
+export function AgentModelItems({
   providers,
   agentId,
   model,
   onAgent,
   onPick,
   keepOpenOnAgent = false,
+  inheritLabel,
 }: {
-  providers: readonly ProviderModels[];
+  providers: readonly MenuProvider[];
   agentId: string;
   model: string | null;
   onAgent: (agentId: string) => void;
   onPick: (entry: DockEntry) => void;
   /** The + menu stays open after an agent is picked, so its model comes next. */
   keepOpenOnAgent?: boolean;
+  inheritLabel?: string;
 }) {
   const provider = providers.find((p) => p.agent.id === agentId);
+  const inherit = inheritLabel !== undefined && !agentId;
   return (
     <>
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
           <span className="flex-1">Agent</span>
           <span className="text-fg3 flex items-center gap-1.5">
-            <AgentIcon agentId={agentId} iconUrl={provider?.agent.icon ?? null} size={12} />
-            {provider?.agent.name ?? agentId}
+            {inherit ? inheritLabel : <>
+              <AgentIcon agentId={agentId} iconUrl={provider?.agent.icon ?? null} size={12} />
+              {provider?.agent.name ?? agentId}
+            </>}
           </span>
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent>
           <DropdownMenuRadioGroup value={agentId} onValueChange={onAgent}>
-            {providers.map(({ agent }) => (
+            {inheritLabel !== undefined && <DropdownMenuRadioItem value="">{inheritLabel}</DropdownMenuRadioItem>}
+            {providers.map(({ agent, models }) => (
               <DropdownMenuRadioItem key={agent.id} value={agent.id}
+                // An agent none of whose models can run here (signed out) cannot be picked.
+                disabled={models.length > 0 && models.every((option) => option.selectable === false)}
                 onSelect={keepOpenOnAgent ? (event) => event.preventDefault() : undefined}>
                 <AgentIcon agentId={agent.id} iconUrl={agent.icon ?? null} size={14} />
                 {agent.name}
@@ -201,13 +229,13 @@ function AgentModelItems({
         <DropdownMenuSubTrigger disabled={!provider || provider.models.length === 0}>
           <span className="flex-1">Model</span>
           <span className="text-fg3 max-w-32 truncate">
-            {model ? modelLabel(providers, { agentId, model }) : "Choose"}
+            {model ? modelLabel(providers, { agentId, model }) : inherit ? inheritLabel : "Choose"}
           </span>
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="max-h-80 overflow-y-auto">
           <DropdownMenuRadioGroup value={model ?? ""} onValueChange={(value) => onPick({ agentId, model: value })}>
             {(provider?.models ?? []).map((option) => (
-              <DropdownMenuRadioItem key={option.value} value={option.value}>
+              <DropdownMenuRadioItem key={option.value} value={option.value} disabled={option.selectable === false}>
                 {displayModelLabel(agentId, option.label)}
               </DropdownMenuRadioItem>
             ))}

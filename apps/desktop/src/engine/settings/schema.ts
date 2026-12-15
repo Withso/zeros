@@ -495,6 +495,8 @@ const modelsSchema = z
         "Agent the default model belongs to. Disambiguates a model id that's shared across agents or whose value embeds another family's name.",
       ),
     review: z.string().describe("Model used for code reviews."),
+    review_effort: z.string().describe("Effort for code reviews with the review model; absent = the chat's."),
+    review_fast: z.boolean().describe("Fast mode for code reviews with the review model."),
     default_fast_mode: z
       .boolean()
       .describe(
@@ -631,7 +633,7 @@ export const repoLocalSettingsSchema = userSettingsSchema
     github: true,
   })
   .extend({
-    models: modelsSchema.pick({ review: true }).strict().optional(),
+    models: modelsSchema.pick({ review: true, review_effort: true, review_fast: true }).strict().optional(),
     settings_version: z.literal(2).optional(),
     settings_migration_notes: z.array(z.string()).optional(),
   })

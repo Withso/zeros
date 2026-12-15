@@ -1640,11 +1640,20 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const runReview = async () => {
         const chatModel = model ?? session.threadModel ?? null;
         const configured = session.env?.ZEROS_REVIEW_MODEL?.trim();
-        const reviewModel = configured && !configured.startsWith("claude-") ? configured : chatModel;
+        const own = !!configured && !configured.startsWith("claude-");
+        const reviewModel = own ? configured : chatModel;
         const settings = { threadId: session.threadId, model: chatModel, effort: effort ?? null, serviceTier: fastTier };
-        await session.runtime.requestTyped("thread/settings/update", {
-          ...settings, model: reviewModel, serviceTier: reviewModel === chatModel ? fastTier : null,
-        });
+        // The repository's review effort and Fast ride with its review model; unset, the chat's apply.
+        const reviewEffort = own ? mapCodexEffortFromEnv(session.env?.ZEROS_REVIEW_EFFORT) : undefined;
+        const reviewFast = own && session.env?.ZEROS_REVIEW_FAST === "1"
+          ? serviceTierForSpeed(codexSpeedFromEnv("1", undefined),
+            session.modelState.models?.find(entry => entry.value === reviewModel)?.speedTiers)
+          : null;
+        const reviewSettings = {
+          ...settings, model: reviewModel, effort: reviewEffort ?? settings.effort,
+          serviceTier: reviewFast ?? (reviewModel === chatModel ? fastTier : null),
+        };
+        await session.runtime.requestTyped("thread/settings/update", reviewSettings);
         if (model) session.threadModel = model;
         try {
           return await session.runtime.runReview(
@@ -1652,7 +1661,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
             turnOptions,
           );
         } finally {
-          if (reviewModel !== chatModel) await session.runtime.requestTyped("thread/settings/update", settings);
+          if (reviewModel !== chatModel || reviewSettings.effort !== settings.effort || reviewSettings.serviceTier !== settings.serviceTier)
+            await session.runtime.requestTyped("thread/settings/update", settings);
         }
       };
       let result = await (nativeWorkingTreeReview ? runReview() : runTurn());

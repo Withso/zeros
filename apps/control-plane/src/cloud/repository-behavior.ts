@@ -5,7 +5,7 @@ import type pg from "pg";
 import { withSystemTx, type Tx } from "../db.js";
 import { HttpError } from "../authz.js";
 import { rateLimit } from "../ratelimit.js";
-import { RepositoryBehaviorSchema, type RepositoryBehavior } from "./contract.js";
+import { RepositoryBehaviorSchema, withoutReviewEffort, type RepositoryBehavior } from "./contract.js";
 import { requireCloudRepositoryMember, type CloudEnvironmentAdmission } from "./environment-store.js";
 
 /** Text the desktop appends to its Create PR, review, fix-errors and resolve-conflicts briefs. */
@@ -46,6 +46,8 @@ export function repositoryBehaviorRoutes(pool: pg.Pool, authorize: CloudEnvironm
       .safeParse({ organization: c.req.param("org"), repository: c.req.query("repository") });
     if (!target.success) throw new HttpError(422, "invalid_repository", "Choose a GitHub repository.");
     const { organization, repository } = target.data;
+    // Older desktops parse this document strictly; only one that asks for them sees the review effort fields.
+    const shown = (settings: RepositoryBehavior) => c.req.query("fields") === "review-effort" ? settings : withoutReviewEffort(settings);
     const user = c.get("user").id;
     const scope = { organizationId: organization, userId: user };
     await withSystemTx(pool, tx => requireCloudRepositoryMember(tx, scope));
@@ -55,10 +57,12 @@ export function repositoryBehaviorRoutes(pool: pg.Pool, authorize: CloudEnvironm
         await readRepositoryPrompts(tx, organization, user, proof.repositoryId)] as const);
       await proof.assertReadable();
       await withSystemTx(pool, tx => requireCloudRepositoryMember(tx, scope));
-      return c.json({ repositoryId: proof.repositoryId, settings: settings ?? {}, ...withPrompts(prompts) });
+      return c.json({ repositoryId: proof.repositoryId, settings: shown(settings ?? {}), ...withPrompts(prompts) });
     }
     const patch = z.object({ repositoryId: z.literal(proof.repositoryId), changes: RepositoryBehaviorSchema.extend({
       review: RepositoryBehaviorSchema.shape.review.nullable(),
+      review_effort: RepositoryBehaviorSchema.shape.review_effort.nullable(),
+      review_fast: RepositoryBehaviorSchema.shape.review_fast.nullable(),
     }).strict().optional(), prompts: PromptChangesSchema.optional() }).strict()
       .refine(body => body.changes !== undefined || body.prompts !== undefined).safeParse(await c.req.json().catch(() => null));
     if (!patch.success) throw new HttpError(422, "invalid_settings", "Choose a valid repository setting.");
@@ -85,7 +89,7 @@ export function repositoryBehaviorRoutes(pool: pg.Pool, authorize: CloudEnvironm
         [JSON.stringify({ organizationId: organization, ownerUserId: user })]);
       return result;
     });
-    return c.json({ repositoryId: proof.repositoryId, settings, ...withPrompts(prompts) });
+    return c.json({ repositoryId: proof.repositoryId, settings: shown(settings), ...withPrompts(prompts) });
   });
   return app;
 }
