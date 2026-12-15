@@ -303,9 +303,7 @@ final class LaunchTests: XCTestCase {
         // The transcript's Dynamic Type is audited in testExpandToolsAndSwitchReadOnlyTranscripts. Once the timeline has
         // scrolled, the audit flags varying transcript rows, so here only the composer area is judged for Dynamic Type.
         let composerTop = card.frame.minY
-        try app.performAccessibilityAudit { issue in
-            issue.auditType == .dynamicType && (issue.element?.frame.maxY ?? .infinity) < composerTop
-        }
+        try auditNamingIssues(app, dynamicTypeExcept: CGRect(x: 0, y: 0, width: app.frame.width, height: composerTop))
 
         app.buttons["stop"].tap()
         expect(card, label: "Paused after Stop")
@@ -451,15 +449,25 @@ final class LaunchTests: XCTestCase {
 
     /// The full audit. Each issue is named in the test log with its element; it still fails the test.
     /// The system navigation bar keeps its own fixed size (its title shows large in the Large Content Viewer instead),
-    /// so Dynamic Type findings inside it are always skipped.
+    /// so Dynamic Type findings inside it are always skipped. Its Liquid Glass and the scroll edge effect under it
+    /// deliberately fade whatever has scrolled beneath the bar, so Contrast there is the system's, and skipped too.
     @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept other: CGRect = .null) throws {
         let bar = app.navigationBars.firstMatch
-        let skipped = bar.exists ? other.union(bar.frame) : other
+        let underBar = bar.exists ? CGRect(x: 0, y: 0, width: app.frame.width, height: bar.frame.maxY) : .null
+        let skipped = other.union(underBar)
+        func systemOwned(_ issue: XCUIAccessibilityAuditIssue) -> Bool {
+            guard let element = issue.element else { return false }
+            switch issue.auditType {
+            case .dynamicType: return skipped.intersects(element.frame)
+            case .contrast: return underBar.intersects(element.frame)
+            default: return false
+            }
+        }
         // On a slow runner a push or reflow can still be fading in, which fails Contrast on every frame it touches.
         // A real issue is still there a second later, so only a finding that repeats fails the test.
         var found = false
         try app.performAccessibilityAudit { issue in
-            if issue.auditType == .dynamicType, let element = issue.element, skipped.intersects(element.frame) { return true }
+            if systemOwned(issue) { return true }
             found = true
             return true
         }
@@ -467,7 +475,7 @@ final class LaunchTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(1))
         try app.performAccessibilityAudit { issue in
             let element = issue.element
-            if issue.auditType == .dynamicType, let element, skipped.intersects(element.frame) { return true }
+            if systemOwned(issue) { return true }
             XCTContext.runActivity(named: "Audit issue: \(issue.compactDescription) on \(element?.elementType.rawValue ?? 0) "
                 + "'\(element?.identifier ?? "")' '\(element?.label ?? "")' \(element?.frame ?? .zero)") { _ in }
             return false

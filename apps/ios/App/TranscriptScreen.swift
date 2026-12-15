@@ -563,14 +563,17 @@ private struct TurnFooterBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            // Icon-only glass circles: the hidden icon leaves the label empty, so each names itself.
             Button { copy(plainText(markdown: footer.markdown)) } label: {
                 Label { Text("Copy answer") } icon: { icon("lucide-copy") }
             }
+            .accessibilityLabel("Copy answer")
             ShareLink(item: plainText(markdown: footer.markdown)) {
                 Label { Text("Share answer") } icon: { icon("lucide-share") }
             }
+            .accessibilityLabel("Share answer")
             if let summary = footer.summary {
-                Text(summary).font(.footnote).foregroundStyle(ZerosColor.secondary)
+                Text(summary).font(ZerosType.meta).foregroundStyle(ZerosColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 4)
             }
