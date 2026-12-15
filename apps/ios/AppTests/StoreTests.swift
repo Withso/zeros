@@ -677,6 +677,26 @@ struct StoreTests {
         #expect(plainText(markdown: "**Done.** See `x`") == "Done. See x")
     }
 
+    @Test func aChatEndingInAQuestionListensForTheLiveAsk() throws {
+        func page(_ payloads: [(String, String)]) throws -> TranscriptPage {
+            var rows: [Int: CloudIndexedMessage] = [:]
+            for (index, record) in payloads.enumerated() {
+                let data = try JSONSerialization.data(withJSONObject: ["index": index, "msgId": "m\(index)",
+                    "kind": record.0, "payload": record.1, "createdAt": index * 1000])
+                rows[index] = try JSONDecoder().decode(CloudIndexedMessage.self, from: data)
+            }
+            let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
+            let snapshot = TranscriptSnapshot(revision: 1, messageCount: rows.count, rows: rows, historyState: nil)
+            return TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)) { _, _ in [] }
+        }
+        let ask = ("text", #"{"role":"user","text":"Fix it"}"#)
+        let question = ("question", #"{"questions":[{"id":"q","prompt":"Which one?"}]}"#)
+        #expect(try page([ask, question]).asksQuestion)
+        #expect(try page([ask, question, ("thinking", #"{"text":"Waiting"}"#)]).asksQuestion)
+        #expect(try !page([ask, question, ("text", #"{"role":"agent","text":"Done."}"#)]).asksQuestion)
+        #expect(try !page([ask]).asksQuestion)
+    }
+
     @Test func largeToolBoundsPreviewAndLayoutButKeepsFullCopy() throws {
         let output = String(repeating: "x", count: 2 * 1024 * 1024) + "End"
         let payload = try JSONEncoder().encode(["toolCallId": "t", "title": "Read", "rawOutput": output])

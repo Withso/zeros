@@ -288,9 +288,39 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Edit plan"].exists)
         let approve = app.buttons["Approve and build"]
         XCTAssertTrue(approve.isEnabled)
-        try app.performAccessibilityAudit()
+        try auditNamingIssues(app)
         approve.tap()
         XCTAssertTrue(app.staticTexts["Approved the plan"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testLiveQuestionAndApprovalAreAnsweredFromThePhone() throws {
+        let app = fixtureApp()
+        app.launch()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        let session = app.buttons["Needs you"]
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        // The newest ask is in view: the exact command, Deny, Allow once and the quieter Always allow.
+        let approval = app.descendants(matching: .any)["approval-card"].firstMatch
+        XCTAssertTrue(approval.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Run this command?"].exists)
+        XCTAssertTrue(app.staticTexts["rm -rf scripts/old-runner && pnpm test:parity"].exists)
+        XCTAssertTrue(app.staticTexts["Deletes the old runner, then runs the parity tests."].exists)
+        XCTAssertTrue(app.buttons["Deny"].exists)
+        XCTAssertTrue(app.buttons["Always allow in this chat"].exists)
+        try auditNamingIssues(app)
+        app.buttons["Allow once"].tap()
+        XCTAssertTrue(approval.waitForNonExistence(timeout: 10))
+        // The question comes with the provider's pick already chosen, so it can be sent at once.
+        let question = app.descendants(matching: .any)["question-card"].firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Which runner should the parity tests use?"].exists)
+        XCTAssertTrue(app.buttons["Something else…"].exists)
+        let send = app.buttons["Send answer"]
+        XCTAssertTrue(send.isEnabled)
+        send.tap()
+        XCTAssertTrue(question.waitForNonExistence(timeout: 10))
     }
 
     @MainActor

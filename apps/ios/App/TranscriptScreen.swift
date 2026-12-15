@@ -90,6 +90,10 @@ struct TranscriptScreen: View {
         // The system bar: back, the session title as a dropdown, and the workspace ⋯ menu, all in Liquid Glass.
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        // Listens for live questions and approvals while a turn runs or the chat ends in a question.
+        .task(id: listening) {
+            if let agent = listening { await store.asks.run(store.key, agentId: agent) }
+        }
         .toolbar {
             ToolbarItem(placement: .principal) { switcher }
             if hasWorkspaceActions {
@@ -206,6 +210,9 @@ struct TranscriptScreen: View {
                         }
                     }
                 }
+                ForEach(store.asks.asks) { ask in
+                    LiveAskCard(ask: ask, connection: store.asks).id("ask-" + ask.id).padding(.vertical, 6)
+                }
                 ForEach(outgoing) { bubble($0).id("outgoing-" + $0.id) }
             }
             .scrollTargetLayout()
@@ -247,6 +254,14 @@ struct TranscriptScreen: View {
         }
         .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
             if atBottom, !refreshing { position.scrollTo(edge: .bottom) }
+        }
+        // A new question or approval comes into view, and VoiceOver says so.
+        .onChange(of: store.asks.asks.last?.id) { _, id in
+            guard let id else { return }
+            if !refreshing { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } }
+            let words = id.hasPrefix("p:") ? String(localized: "The agent needs your approval.")
+                                           : String(localized: "The agent has a question.")
+            AccessibilityNotification.Announcement(words).post()
         }
         // Your own new message always brings the chat to its end; one leaving the list once delivered does not.
         .onChange(of: outgoing.count) { old, new in
@@ -304,6 +319,13 @@ struct TranscriptScreen: View {
     private nonisolated struct TimelineEnd: Equatable {
         let near: Bool
         let height: CGFloat
+    }
+
+    /// The chat's agent while there may be something live to answer; nil when there is nothing to listen for.
+    private var listening: String? {
+        guard canAnswer, let agent = store.savedAgent else { return nil }
+        let running = store.sender.live == .working || store.sender.live == .waiting
+        return running || store.transcript.value?.asksQuestion == true ? agent : nil
     }
 
     /// Whether you can act in this workspace: the composer's own rule.
@@ -701,38 +723,17 @@ private struct PlanCard: View {
     let copy: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image("lucide-list-todo").foregroundStyle(Color("orange-text")).accessibilityHidden(true)
-                Text("Plan").font(.subheadline.weight(.semibold)).foregroundStyle(ZerosColor.ink)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                if review.pending {
-                    Text("Needs you").font(.caption.weight(.semibold)).foregroundStyle(Color("orange-text"))
-                }
-            }
+        NeedsYouCard(icon: "lucide-list-todo", title: "Plan", waiting: review.pending) {
             TranscriptMarkdown(blocks: review.blocks, copy: copy)
             if review.text.truncated {
                 Text("Plan truncated").font(.footnote).foregroundStyle(ZerosColor.secondary)
             }
             if let actions, review.pending, let id = review.reviewID {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { Spacer(minLength: 0); buttons(actions, id) }
-                    VStack(alignment: .trailing, spacing: 8) { buttons(actions, id) }
-                }
-                .disabled(actions.busy)
+                CardActions { buttons(actions, id) }.disabled(actions.busy)
             } else if review.pending {
                 Text("Answer this plan in Zeros on your Mac.").font(.footnote).foregroundStyle(ZerosColor.secondary)
             }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ZerosColor.surface, in: .rect(cornerRadius: 14))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(review.pending ? Color("orange-text").opacity(0.5) : Color("border2"))
-        }
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("plan-card")
     }
 

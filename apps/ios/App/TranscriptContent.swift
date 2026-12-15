@@ -251,6 +251,21 @@ nonisolated struct TranscriptPage: Sendable {
         }
         footers = Self.footers(groups.flatMap(\.entries))
         parkedPlan = Self.parkedPlan(groups.flatMap(\.entries))
+        asksQuestion = Self.asksQuestion(groups.flatMap(\.entries))
+    }
+
+    /// The chat's newest row is a question from the agent: open the live connection to answer it.
+    private(set) var asksQuestion = false
+
+    nonisolated static func asksQuestion(_ entries: [TranscriptEntry]) -> Bool {
+        for entry in entries.reversed() {
+            switch entry.content {
+            case .question: return true
+            case .hidden, .unsupported, .thinking: continue
+            default: return false
+            }
+        }
+        return false
     }
 
     /// The plan the phone can answer: the newest set-aside plan with no message from you after it, as the Mac reads it.

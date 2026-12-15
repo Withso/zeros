@@ -1,0 +1,297 @@
+import SwiftUI
+import ZerosCore
+
+/// The Chat board's "cards that need you": one card, an orange edge while it waits, a heading with "Needs you",
+/// and its actions bottom right.
+struct NeedsYouCard<Content: View>: View {
+    let icon: String
+    let title: LocalizedStringKey
+    let waiting: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(icon).foregroundStyle(Color("orange-text")).accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(ZerosColor.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if waiting {
+                    Text("Needs you").font(.caption.weight(.semibold)).foregroundStyle(Color("orange-text"))
+                }
+            }
+            content
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ZerosColor.surface, in: .rect(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14).strokeBorder(waiting ? Color("orange-text").opacity(0.5) : Color("border2"))
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Actions bottom right, stacked when they don't fit on one line.
+struct CardActions<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { Spacer(minLength: 0); content }
+            VStack(alignment: .trailing, spacing: 8) { content }
+        }
+    }
+}
+
+/// How an answer on its way is going, under the card's actions.
+struct AnswerStatus: View {
+    let state: LiveAskSession.AnswerState?
+
+    var body: some View {
+        switch state {
+        case .sending:
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text("Sending…")
+            }
+            .font(.footnote).foregroundStyle(ZerosColor.secondary)
+        case .unconfirmed:
+            Text("No reply from the workspace. Try again.").font(.footnote).foregroundStyle(ZerosColor.secondary)
+        case .expired:
+            Text("This ended before your answer arrived.").font(.footnote).foregroundStyle(ZerosColor.secondary)
+        case .refused(let message):
+            Text(verbatim: String(message.prefix(300))).font(.footnote).foregroundStyle(Color("red-text"))
+        case nil:
+            EmptyView()
+        }
+    }
+}
+
+/// A question the agent waits on: each question's options with the provider's pick preselected, a free answer when
+/// it allows one, then Skip or Send answer.
+struct QuestionCard: View {
+    let question: LiveQuestion
+    let state: LiveAskSession.AnswerState?
+    let answer: (BridgeClientFrame) -> Void
+    @State private var picked: [String: Set<String>]
+    @State private var writing: Set<String> = []
+    @State private var written: [String: String] = [:]
+
+    init(question: LiveQuestion, state: LiveAskSession.AnswerState?, answer: @escaping (BridgeClientFrame) -> Void) {
+        self.question = question
+        self.state = state
+        self.answer = answer
+        // The provider's own pick comes preselected, one at most where only one can be chosen.
+        _picked = State(initialValue: Dictionary(uniqueKeysWithValues: question.items.map { item in
+            let offered = item.defaults.filter { id in item.options.contains { $0.id == id } }
+            return (item.id, Set(offered.prefix(item.multiSelect ? offered.count : 1)))
+        }))
+    }
+
+    private var sending: Bool { state == .sending }
+
+    private var answers: [LiveAnswer]? {
+        var result: [LiveAnswer] = []
+        for item in question.items {
+            let text = writing.contains(item.id) ? written[item.id]?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            let options = (picked[item.id] ?? []).sorted()
+            guard !options.isEmpty || !(text ?? "").isEmpty else { return nil }
+            let free = text.flatMap { $0.isEmpty ? nil : $0 }
+            result.append(LiveAnswer(questionId: item.id, selectedOptionIds: options, freeText: free))
+        }
+        return result
+    }
+
+    var body: some View {
+        NeedsYouCard(icon: "lucide-circle-question-mark", title: "Question", waiting: true) {
+            ForEach(question.items) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    if let header = item.header, !header.isEmpty {
+                        Text(verbatim: header).font(.caption.weight(.semibold)).foregroundStyle(ZerosColor.secondary)
+                    }
+                    Text(verbatim: item.prompt).font(.body).foregroundStyle(ZerosColor.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(item.options) { option in
+                            choice(item, selected: picked[item.id]?.contains(option.id) == true, label: option.label,
+                                   detail: option.description, recommended: item.defaults.contains(option.id)) {
+                                toggle(item, option.id)
+                            }
+                        }
+                        if item.allowOther {
+                            choice(item, selected: writing.contains(item.id), label: String(localized: "Something else…"),
+                                   detail: nil) { toggleWriting(item) }
+                            if writing.contains(item.id) { field(item) }
+                        }
+                    }
+                }
+            }
+            CardActions {
+                Button("Send answer") { if let answers { answer(.answer(question, answers)) } }
+                    .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
+                    .disabled(answers == nil)
+            }
+            .disabled(sending)
+            AnswerStatus(state: state)
+        }
+        .sensoryFeedback(.selection, trigger: picked)
+        .accessibilityIdentifier("question-card")
+    }
+
+    private func choice(_ item: LiveQuestion.Item, selected: Bool, label: String, detail: String?,
+                        recommended: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(item.multiSelect ? (selected ? "lucide-square-check" : "lucide-square")
+                                       : (selected ? "lucide-circle-check" : "lucide-circle"))
+                    .foregroundStyle(selected ? ZerosColor.ink : ZerosColor.secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(verbatim: label).foregroundStyle(ZerosColor.ink)
+                        if recommended {
+                            Text("Recommended").font(.caption.weight(.medium)).foregroundStyle(ZerosColor.secondary)
+                        }
+                    }
+                    if let detail, !detail.isEmpty {
+                        Text(verbatim: detail).font(.footnote).foregroundStyle(ZerosColor.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(sending)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private func field(_ item: LiveQuestion.Item) -> some View {
+        let text = Binding(get: { written[item.id] ?? "" }, set: { written[item.id] = $0 })
+        Group {
+            if item.secret {
+                SecureField("Your answer", text: text)
+            } else {
+                TextField("Your answer", text: text, axis: .vertical).lineLimit(1...4)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(ZerosColor.canvas, in: .rect(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color("border2")) }
+        .disabled(sending)
+        .accessibilityIdentifier("question-other")
+    }
+
+    private func toggle(_ item: LiveQuestion.Item, _ id: String) {
+        var set = picked[item.id] ?? []
+        if item.multiSelect {
+            if !set.insert(id).inserted { set.remove(id) }
+        } else {
+            set = [id]
+            writing.remove(item.id)
+        }
+        picked[item.id] = set
+    }
+
+    private func toggleWriting(_ item: LiveQuestion.Item) {
+        if writing.contains(item.id) {
+            writing.remove(item.id)
+        } else {
+            writing.insert(item.id)
+            if !item.multiSelect { picked[item.id] = [] }
+        }
+    }
+}
+
+/// An approval the agent waits on, as the Chat board draws it: "Run this command?", the exact command and what it will
+/// do, Deny and Allow once side by side, and a quieter Always allow that asks first.
+struct ApprovalCard: View {
+    let approval: LiveApproval
+    let state: LiveAskSession.AnswerState?
+    let answer: (BridgeClientFrame) -> Void
+    @State private var confirmingAlways = false
+
+    private var heading: LocalizedStringKey {
+        approval.isCommand ? "Run this command?" : "Allow \(approval.title)?"
+    }
+
+    private var alwaysLabel: LocalizedStringKey {
+        approval.allowAlways?.kind == .allowAlwaysProject ? "Always allow in this workspace" : "Always allow in this chat"
+    }
+
+    var body: some View {
+        NeedsYouCard(icon: "lucide-shield", title: heading, waiting: true) {
+            if let detail = approval.detail {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if approval.isCommand {
+                        Text(verbatim: "$").foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
+                    }
+                    Text(verbatim: String(detail.prefix(2000))).foregroundStyle(ZerosColor.ink)
+                        .textSelection(.enabled).lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("approval-detail")
+                }
+                .font(ZerosType.toolTarget)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(ZerosColor.canvas, in: .rect(cornerRadius: 10))
+                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color("border2")) }
+            } else if !approval.isCommand {
+                Text(verbatim: approval.title).font(.subheadline).foregroundStyle(ZerosColor.ink)
+            }
+            if let summary = approval.summary {
+                Text(verbatim: summary).font(.footnote).foregroundStyle(ZerosColor.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            CardActions {
+                if let deny = approval.deny {
+                    Button("Deny", role: .destructive) { answer(.approve(approval, optionId: deny.id)) }
+                        .buttonStyle(.glass)
+                }
+                if let once = approval.allowOnce {
+                    Button("Allow once") { answer(.approve(approval, optionId: once.id)) }
+                        .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
+                }
+                // A provider with its own options and none of the usual kinds: offer them as it names them.
+                if approval.allowOnce == nil && approval.deny == nil && approval.allowAlways == nil {
+                    ForEach(approval.options) { option in
+                        Button(option.name) { answer(.approve(approval, optionId: option.id)) }
+                            .buttonStyle(.glass).foregroundStyle(ZerosColor.ink)
+                    }
+                }
+            }
+            if approval.allowAlways != nil {
+                Button(alwaysLabel) { confirmingAlways = true }
+                    .buttonStyle(.borderless).font(.footnote).foregroundStyle(ZerosColor.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                    .confirmationDialog(alwaysLabel, isPresented: $confirmingAlways, titleVisibility: .visible) {
+                        Button("Always allow") {
+                            if let always = approval.allowAlways { answer(.approve(approval, optionId: always.id)) }
+                        }
+                    } message: {
+                        Text("The agent won’t ask again before running this.")
+                    }
+            }
+            AnswerStatus(state: state)
+        }
+        .disabled(state == .sending)
+        .accessibilityIdentifier("approval-card")
+    }
+}
+
+/// One live ask as its card.
+struct LiveAskCard: View {
+    let ask: LiveAsk
+    let connection: LiveAskConnection
+
+    var body: some View {
+        switch ask {
+        case .question(let question):
+            QuestionCard(question: question, state: connection.state(of: ask), answer: connection.answer)
+        case .approval(let approval):
+            ApprovalCard(approval: approval, state: connection.state(of: ask), answer: connection.answer)
+        }
+    }
+}

@@ -134,6 +134,22 @@ final class ScreenTourTests: XCTestCase {
         }
     }
 
+    @MainActor func testLiveAsks() throws {
+        let app = launch()
+        try writable(app)
+        let session = app.buttons["Needs you"]
+        guard session.waitForExistence(timeout: 10) else { return }
+        session.tap()
+        let approval = app.descendants(matching: .any)["approval-card"].firstMatch
+        guard approval.waitForExistence(timeout: 10) else { return }
+        shoot(app, "chat-14-approval")
+        app.buttons["Allow once"].tap()
+        if app.descendants(matching: .any)["question-card"].firstMatch.waitForExistence(timeout: 10),
+           approval.waitForNonExistence(timeout: 10) {
+            shoot(app, "chat-15-question")
+        }
+    }
+
     @MainActor func testComposer() throws {
         let app = launch(["-fixture-attachments"])
         app.open(try XCTUnwrap(URL(string:

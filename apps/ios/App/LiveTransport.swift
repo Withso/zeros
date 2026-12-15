@@ -120,6 +120,19 @@ actor LiveTransport: ShellTransport {
         return reply
     }
 
+    /// Asks for a bridge ticket without waking the workspace, then opens the socket on it. A workspace that is asleep
+    /// or refuses the phone answers with a refusal, which ends the caller's retries.
+    func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
+        let request = try CloudBridge.connectRequest(workspace: workspace(key), idempotencyKey: UUID().uuidString.lowercased())
+        let ticket: CloudBridgeTicket
+        do { ticket = try await read(.connect, request, key.account) }
+        catch let error as AuthHTTPError where (400..<500).contains(error.status) && error.status != 429 {
+            throw CloudRefusal(status: error.status, code: error.code ?? "unavailable")
+        }
+        guard let url = ticket.socketURL else { throw ShellError.mismatchedOwner }
+        return WebSocketBridge(url: url, protocols: ticket.offeredProtocols)
+    }
+
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
         guard query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
         let request = try query.request(to: workspace(key.workspace).appending(component: "prompts"))
