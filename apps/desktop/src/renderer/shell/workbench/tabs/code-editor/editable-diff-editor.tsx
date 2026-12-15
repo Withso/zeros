@@ -1,4 +1,5 @@
 import {
+  useDeferredValue,
   useEffect,
   useId,
   useLayoutEffect,
@@ -19,10 +20,18 @@ import {
   type EditorFactory,
 } from "@pierre/diffs/edit";
 import { CodeView, EditProvider, type CodeViewHandle } from "@pierre/diffs/react";
+import { reviewContentRevision, type ReviewCodeSnapshot } from "@/renderer/features/code-review/review-anchors";
+import { reviewAnnotationVersion, type ReviewAnnotationPayload } from "@/renderer/features/code-review/review-annotations";
+import { reviewCodeViewVersion } from "@/renderer/features/code-review/review-code-view-items";
+import { ReviewFeedback } from "@/renderer/features/code-review/review-feedback";
+import { labelReviewGutter, REVIEW_GUTTER_CSS } from "@/renderer/features/code-review/review-pierre-options";
+import { useInlineReview } from "@/renderer/features/code-review/use-inline-review";
+import type { CodeReviewController } from "@/renderer/features/code-review/use-code-review";
 import { isNativeEditHistoryTarget, registerEditHistory } from "@/renderer/shared/ui/edit-history";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import {
   FILES_DIFF_GUTTER_CSS,
+  finishDiffRender,
   NEW_FILE_DIFF_CSS,
   zerosCodeViewOptions,
 } from "@/renderer/shared/theme/diff-theme";
@@ -58,7 +67,7 @@ const UNAVAILABLE: Record<
   partial: { icon: FileDiff, message: "Diff view needs the whole file to edit it." },
 };
 
-const createEditor: EditorFactory<undefined, undefined> = (
+const createEditor: EditorFactory<ReviewAnnotationPayload, undefined> = (
   type,
   options,
   key,
@@ -78,6 +87,9 @@ interface EditableDiffEditorProps {
   scrollMemoryKey: string;
   lineNumbers?: boolean;
   wordWrap?: boolean;
+  /** The shared unified/split preference. Split edits the new side. */
+  diffStyle?: "unified" | "split";
+  review: CodeReviewController;
 }
 
 export function EditableDiffEditor(props: EditableDiffEditorProps) {
@@ -177,10 +189,12 @@ function EditableDiffSession({
   scrollMemoryKey,
   lineNumbers = true,
   wordWrap = true,
+  diffStyle = "unified",
+  review,
 }: EditableDiffEditorProps & { oldFile: FileContents | null }) {
   const sessionKey = useId();
   const historyRoot = useRef<HTMLDivElement>(null);
-  const codeView = useRef<CodeViewHandle<undefined, undefined>>(null);
+  const codeView = useRef<CodeViewHandle<ReviewAnnotationPayload, undefined>>(null);
   useLayoutEffect(() => {
     if (!active || !historyRoot.current) return;
     return registerEditHistory(historyRoot.current, (direction, target) => {
@@ -194,7 +208,7 @@ function EditableDiffSession({
   const theme = useCodeTheme();
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   useScrollMemory(scroller, scrollMemoryKey);
-  const [item, setItem] = useState<CodeViewItem<undefined>>(() => {
+  const [item, setItem] = useState<CodeViewItem<ReviewAnnotationPayload>>(() => {
     const file = { name: query.path, contents: value };
     // An empty comparison has no diff rows to attach an editor to. Pierre's
     // file editor supplies the initial caret without inventing a saved line.
@@ -207,23 +221,69 @@ function EditableDiffSession({
           fileDiff: withEditableContext(parseDiffFromFile(oldFile, file)),
         };
   });
+  // Comments anchor to the draft on screen. Pierre moves placed annotations
+  // with each edit itself; the deferred snapshot only catches up for anchors.
+  const inline = useInlineReview(review, active, query.path);
+  const { annotationsForDiff } = inline;
+  const reviewedText = useDeferredValue(value);
+  const snapshot = useMemo<Extract<ReviewCodeSnapshot, { kind: "diff" }>>(
+    () => ({
+      kind: "diff",
+      path: query.path,
+      revision: reviewContentRevision(JSON.stringify([oldFile?.contents ?? null, reviewedText])),
+      fileDiff: parseDiffFromFile(oldFile, { name: query.path, contents: reviewedText }),
+    }),
+    [oldFile, query.path, reviewedText],
+  );
+  // An empty new file starts as a plain file item, which has no diff sides.
+  const commentable = item.type === "diff";
+  const annotations = useMemo(
+    () => (commentable ? annotationsForDiff(query.path, snapshot) : []),
+    [commentable, annotationsForDiff, query.path, snapshot],
+  );
   // Edit notifications go to the shared draft, not back into controlled items.
-  // Replacing input per keystroke destroys native selection/IME/undo state.
-  const items = useMemo(() => [{ ...item, edit: true }], [item]);
+  // Replacing input per keystroke destroys native selection/IME/undo state:
+  // keep the same fileDiff so only the annotations reach the live session.
+  const annotationVersion = reviewAnnotationVersion(annotations);
+  const stableAnnotations = useMemo(
+    () => annotations,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- equal annotation content keeps Pierre's session annotations untouched
+    [annotationVersion],
+  );
+  const items = useMemo(
+    () => [
+      {
+        ...item,
+        edit: true,
+        annotations: stableAnnotations,
+        version: reviewCodeViewVersion(`${item.version ?? 0}:${annotationVersion}`),
+      },
+    ],
+    [item, stableAnnotations, annotationVersion],
+  );
   // An empty base is a new or untracked file: no row wash, only bars and +.
   const newFile = oldFile === null;
   const options = useMemo(() => {
-    const base = zerosCodeViewOptions({
-      diffStyle: "unified",
+    const base = zerosCodeViewOptions<ReviewAnnotationPayload>({
+      diffStyle,
       codeThemeId: theme,
       disableFileHeader: true,
       surface: "bg1",
     });
     // Pierre leaves removed lines out of a drag across them and copies text
     // selected inside one; blocking selection there would lose the latter.
+    // Only the gutter +: dragging the line numbers keeps selecting text to edit.
+    const { enableGutterUtility, lineHoverHighlight, onGutterUtilityClick } = inline.options;
     return {
       ...base,
-      unsafeCSS: `${base.unsafeCSS}${FILES_DIFF_GUTTER_CSS}${newFile ? NEW_FILE_DIFF_CSS : ""}`,
+      enableGutterUtility: enableGutterUtility && commentable,
+      lineHoverHighlight,
+      onGutterUtilityClick,
+      onPostRender: (node: HTMLElement) => {
+        finishDiffRender(node);
+        labelReviewGutter(node);
+      },
+      unsafeCSS: `${base.unsafeCSS}${FILES_DIFF_GUTTER_CSS}${REVIEW_GUTTER_CSS}${newFile ? NEW_FILE_DIFF_CSS : ""}`,
       disableLineNumbers: !lineNumbers,
       overflow: wordWrap ? ("wrap" as const) : ("scroll" as const),
       // The plain editor's 12px above the first line and below the last.
@@ -235,7 +295,7 @@ function EditableDiffSession({
       },
       expandUnchanged: true,
     };
-  }, [theme, newFile, lineNumbers, wordWrap]);
+  }, [theme, newFile, lineNumbers, wordWrap, diffStyle, inline.options, commentable]);
   useEffect(
     () => () => {
       EditStateManager.clear("file-diff", sessionKey);
@@ -272,6 +332,17 @@ function EditableDiffSession({
             options={options}
             containerRef={setScroller}
             getEditStateKey={() => sessionKey}
+            renderAnnotation={inline.renderAnnotation}
+            renderCodeViewFooter={() => (
+              <>
+                {inline.issue && (
+                  <p role="status" className="text-fg3 px-3 py-2 font-sans text-xs">
+                    {inline.issue}
+                  </p>
+                )}
+                <ReviewFeedback review={review} />
+              </>
+            )}
             onItemEditChange={(event) => {
               if (active) {
                 currentValue.current = event.file.contents;

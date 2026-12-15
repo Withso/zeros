@@ -338,7 +338,8 @@ export function FileViewer({
     active: active && !skillSource,
     refreshKey,
     external: reviewExternal,
-    comments: reviewComments,
+    // Files hosts review only in its editable Diff view, as Changes does.
+    comments: reviewComments || editorDiffView,
   });
   const gitStatus = useWorkspaceReviewStatus({
     cwd,
@@ -748,6 +749,8 @@ export function FileViewer({
   // Design paths stay refused by the engine (assertNoDesignPathWrites).
   const designReadOnly = result?.designPath === true && isCloudWorkspace(cwd);
   const sourceReadOnly = readOnly || designReadOnly;
+  // The source editor shows Diff view in place (SourceEditor's diffQuery).
+  const editableDiffShown = sourceShown && editorDiffView && !!workspaceId && !sourceReadOnly && !isGitConflict;
   // A read-only view marks a Git conflict's blocks without actions and says
   // once where to resolve them (or which marker cannot be paired).
   const readOnlyConflicts = useMemo(() => {
@@ -862,8 +865,8 @@ export function FileViewer({
             </IconButton>
           </Tooltip>
         )}
-        {/* Unified ⇄ split — only in Diff mode. */}
-        {diffShown && !fileEditor && (
+        {/* Unified ⇄ split — in Diff mode and the editor's Diff view. */}
+        {((diffShown && !fileEditor) || editableDiffShown) && (
           <Tabs
             value={diffStyle}
             onValueChange={(value) => setDiffStyle(value as typeof diffStyle)}
@@ -1079,6 +1082,7 @@ export function FileViewer({
                   keybindings={fileEditor ? editorPreferences.keybindings : "default"}
                   gitBlameQuery={blameQuery}
                   editableDiffQuery={editorDiffView && workspaceId ? diffQuery : undefined}
+                  diffStyle={diffStyle}
                   isNewFile={liveNewFile}
                   refreshKey={refreshKey}
                   onControlsChange={fileEditor ? onEditorControls : undefined}
