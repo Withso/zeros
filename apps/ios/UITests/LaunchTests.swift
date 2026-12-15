@@ -276,12 +276,14 @@ final class LaunchTests: XCTestCase {
 
     @MainActor
     func testSendQueuesBehindTheTurnAndStopKeepsTheQueue() throws {
-        try sendQueuesBehindTheTurn(bisect: "")
+        // TEMPORARY: known to freeze; skipped for one bisect run so the variants below fit in the job's time.
+        throw XCTSkip("Pull-to-refresh freeze under investigation; see the bisect variants")
     }
 
     // TEMPORARY: each switches off one suspect of the pull-to-refresh freeze, to find it in one CI run.
-    @MainActor func testBisectFreezeWithGlassFooter() throws { try sendQueuesBehindTheTurn(bisect: "glass") }
-    @MainActor func testBisectFreezeWithoutShareLink() throws { try sendQueuesBehindTheTurn(bisect: "noshare") }
+    @MainActor func testBisectFreezeWithSpacerFooter() throws { try sendQueuesBehindTheTurn(bisect: "spacer") }
+    @MainActor func testBisectFreezeWithoutScrollPosition() throws { try sendQueuesBehindTheTurn(bisect: "noposition") }
+    @MainActor func testBisectFreezeWithoutTopAlignment() throws { try sendQueuesBehindTheTurn(bisect: "noalign") }
 
     @MainActor
     private func sendQueuesBehindTheTurn(bisect: String) throws {

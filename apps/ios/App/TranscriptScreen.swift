@@ -202,8 +202,8 @@ struct TranscriptScreen: View {
         .contentMargins(.horizontal, 20, for: .scrollContent)
         .contentMargins(.vertical, 12, for: .scrollContent)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.topLeading, for: .alignment)
-        .scrollPosition($position, anchor: .top)
+        .bisectIf(bisect == "noalign") { $0.defaultScrollAnchor(.topLeading, for: .alignment) }
+        .bisectIf(bisect == "noposition") { $0.scrollPosition($position, anchor: .top) }
         .onScrollGeometryChange(for: Bool?.self) { geometry in
             guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
             return geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom > geometry.containerSize.height
@@ -270,7 +270,11 @@ struct TranscriptScreen: View {
             TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy).padding(.vertical, entry.tool == nil ? 6 : 0)
             // The newest turn shows its footer once the agent is done with it.
             if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy), bisect != "nofooter" {
-                TurnFooterBar(footer: footer, copy: copy)
+                if bisect == "spacer" {
+                    Color.clear.frame(height: 46)
+                } else {
+                    TurnFooterBar(footer: footer, copy: copy)
+                }
             }
         }
     }
@@ -579,31 +583,27 @@ private struct TurnFooterBar: View {
     let copy: (String) -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
-            // Icon-only buttons: the hidden icon leaves the label empty, so each names itself.
+        HStack(spacing: 8) {
+            // Icon-only glass circles: the hidden icon leaves the label empty, so each names itself.
             Button { copy(plainText(markdown: footer.markdown)) } label: {
                 Label { Text("Copy answer") } icon: { icon("lucide-copy") }
             }
             .accessibilityLabel("Copy answer")
-            if bisect != "noshare" {
-                ShareLink(item: plainText(markdown: footer.markdown)) {
-                    Label { Text("Share answer") } icon: { icon("lucide-share") }
-                }
-                .accessibilityLabel("Share answer")
+            ShareLink(item: plainText(markdown: footer.markdown)) {
+                Label { Text("Share answer") } icon: { icon("lucide-share") }
             }
+            .accessibilityLabel("Share answer")
             if let summary = footer.summary {
                 Text(summary).font(ZerosType.meta).foregroundStyle(ZerosColor.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 6)
+                    .padding(.leading, 4)
             }
             Spacer(minLength: 0)
         }
         .labelStyle(.iconOnly)
-        // Plain, not Liquid Glass: glass is for controls floating over content, and glass buttons inside the
-        // scrolling timeline froze it during a pull to refresh.
-        .bisectIf(bisect == "glass") { $0.buttonStyle(.plain) }
-        .bisectIf(bisect != "glass") { $0.buttonStyle(.glass).buttonBorderShape(.circle) }
-        .padding(.leading, -12).padding(.bottom, 2)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .padding(.top, 2).padding(.bottom, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("turn-footer")
     }
@@ -611,8 +611,7 @@ private struct TurnFooterBar: View {
     private func icon(_ name: String) -> some View {
         Image(name).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary)
             .accessibilityHidden(true)
-            .frame(width: 44, height: 44)
-            .contentShape(.rect)
+            .frame(width: 30, height: 30)
     }
 }
 
