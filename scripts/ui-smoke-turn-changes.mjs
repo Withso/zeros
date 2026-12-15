@@ -25,14 +25,16 @@ export async function runTurnChangesSmoke({ page, check }) {
       check(`${owner}/${agent}: the footer's time and actions sit 2px apart`, footerGaps.length >= 2 && footerGaps.every((gap) => Math.abs(gap - 2) <= 0.5), JSON.stringify(footerGaps));
       if (owner === "cloud") expect(await page.evaluate(() => window.__turnChanges.requests().filter(request => request.op?.startsWith("turns.")).length)).toBe(0);
       await page.getByRole("button", { name: "Turn actions" }).click();
-      const reset = page.getByRole("menuitem", { name: "Reset changes", exact: true });
+      const reset = page.getByRole("menuitem", { name: "Reset chat", exact: true });
       await reset.click();
-      const dialog = page.getByRole("dialog", { name: "Reset changes?" });
+      const dialog = page.getByRole("dialog", { name: "Reset chat?" });
       await expect(dialog).toBeVisible();
       await expect(dialog.getByRole("button", { name: "Cancel", exact: true })).toBeFocused();
-      await expect(dialog.getByRole("button", { name: "Reset changes", exact: true })).toBeEnabled();
-      const description = dialog.locator("[id]").filter({ hasText: /^(Reset this chat and its changes to this point\.|Resets changes and removes this turn onward\.)/ }).last();
-      await expect(description).toHaveText("Resets changes and removes this turn onward. You can undo.");
+      await expect(dialog.getByRole("button", { name: "Reset chat", exact: true })).toBeEnabled();
+      // Files stay unless asked for; the count is this turn's distinct files and every later one's.
+      await expect(dialog.getByRole("checkbox", { name: "Also reset files (20)" })).not.toBeChecked();
+      const description = dialog.locator("[id]").filter({ hasText: /^Removes this turn onward\./ }).last();
+      await expect(description).toHaveText("Removes this turn onward. You can undo.");
       // The dialog opens with a 200 ms zoom from 97%. getBoundingClientRect
       // includes that transform, so measure the settled dialog.
       await dialog.evaluate(element => Promise.all(element.getAnimations({ subtree: true })
