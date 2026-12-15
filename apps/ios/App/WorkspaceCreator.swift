@@ -312,7 +312,9 @@ struct WorkspaceCreator: View {
     private func chip<Icon: View>(_ text: String, @ViewBuilder icon: () -> Icon) -> some View {
         HStack(spacing: 5) {
             icon()
-            Text(verbatim: text).font(.subheadline).foregroundStyle(ZerosColor.ink).lineLimit(1)
+            // Wraps rather than truncates: the accessibility audit counts a truncated chip as clipped text.
+            Text(verbatim: text).font(.subheadline).foregroundStyle(ZerosColor.ink)
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
         }
         .padding(.horizontal, 6).frame(minHeight: 44).contentShape(.rect)

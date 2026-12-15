@@ -6,6 +6,7 @@ struct SettingsView: View {
     let session: SessionStore
     @Environment(\.dismiss) private var dismiss
     @State private var signingOut = false
+    @ScaledMetric(relativeTo: .title3) private var avatarSide = 44.0
 
     var body: some View {
         NavigationStack {
@@ -16,7 +17,7 @@ struct SettingsView: View {
                         HStack(spacing: 12) {
                             Text(verbatim: (user.displayName ?? user.email).first.map { String($0).uppercased() } ?? "·")
                                 .font(.title3.weight(.semibold)).foregroundStyle(Color("violet-text"))
-                                .frame(width: 44, height: 44)
+                                .frame(width: avatarSide, height: avatarSide)
                                 .background(Color("violet-bg"), in: .circle)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {

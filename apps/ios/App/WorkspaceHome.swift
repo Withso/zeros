@@ -7,6 +7,7 @@ struct WorkspaceHome: View {
     let scope: OrganizationStores
     /// The cards share one list row, where navigation links would all fire on one tap, so they push directly.
     let open: (Route) -> Void
+    @ScaledMetric(relativeTo: .subheadline) private var avatarSide = 32.0
     @State private var settingsSheet = false
     @State private var query = ""
     #if DEBUG
@@ -163,7 +164,7 @@ struct WorkspaceHome: View {
         } label: {
             Text(verbatim: current.first.map { String($0).uppercased() } ?? "·")
                 .font(.subheadline.weight(.semibold)).foregroundStyle(Color("violet-text"))
-                .frame(width: 32, height: 32)
+                .frame(width: avatarSide, height: avatarSide)
                 .background(Color("violet-bg"), in: .circle)
         }
         .accessibilityLabel("Organization")

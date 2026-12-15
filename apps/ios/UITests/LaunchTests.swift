@@ -330,7 +330,11 @@ final class LaunchTests: XCTestCase {
         app.buttons["send"].tap()
         // The server creates the session with its first message; it is then read like any other.
         expect(switcher, label: "Untitled session")
-        XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
+        // The message shows in the new chat at once. The fixture finishes the turn as soon as it is read and keeps no
+        // transcript for a new chat, so the bubble may already have given way to the empty chat.
+        let sent = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                                          "outgoing-message", "Start the parity run")).firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 5) || app.staticTexts["No messages yet"].exists)
     }
 
     @MainActor

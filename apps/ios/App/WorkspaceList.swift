@@ -182,12 +182,13 @@ struct WorkspaceRowLink: View {
 /// as the Mac does for a repository without one.
 struct RepositoryLogo: View {
     let repository: String
+    @ScaledMetric(relativeTo: .caption) private var side = 20.0
 
     var body: some View {
         Text(verbatim: repository.repositoryName.first.map { String($0).lowercased() } ?? "·")
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .font(.system(.caption, design: .rounded, weight: .semibold))
             .foregroundStyle(ZerosColor.canvas)
-            .frame(width: 20, height: 20)
+            .frame(width: side, height: side)
             .background(ZerosColor.ink, in: .rect(cornerRadius: 5))
             .accessibilityHidden(true)
     }
