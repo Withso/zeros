@@ -1082,11 +1082,12 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   };
   const pageSelectionPoint = await designCanvasPoint(page, { empty: true });
   await page.mouse.click(pageSelectionPoint.x, pageSelectionPoint.y);
+  // The selection header sits above the tabs and is hidden under Layers.
+  await showPropertiesTab(page);
   await waitFor(
     async () => (await inspectorHeader.getAttribute("data-design-selection-type")) === "Page",
     "design-page-background-selection",
   );
-  await showPropertiesTab(page);
   const pageBackgroundEditor = inspector.locator(
     "[data-design-canvas-background]",
   );
