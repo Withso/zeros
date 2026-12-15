@@ -169,6 +169,8 @@ export interface RendererContext {
   /** Navigate to the owning account's Settings → Browser use. */
   openBrowserSettings?: () => void;
   openMcpConnection?: (failure: import("@zeros/protocol/cloud-v2-relay").CloudMcpFailure) => void;
+  /** Rows inside a folded run of one MCP server's calls name only the tool. */
+  foldedMcpServer?: string;
 }
 
 export type Renderer<M extends AgentMessage> = ComponentType<{

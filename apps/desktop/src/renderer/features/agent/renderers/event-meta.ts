@@ -7,6 +7,7 @@ import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
 import { designToolLabel } from "./design-tool-presentation";
 import { workspaceToolMeta } from "./workspace-tool-presentation";
 import { thoughtPreview } from "./thought-preview";
+import { mcpErrorLine, mcpToolCall, type McpToolCall } from "./mcp-tool-presentation";
 import { ChromeIcon } from "@/renderer/shared/ui/chrome-icon";
 import { formatWorkingElapsed } from "@/renderer/shared/ui/loading/live-duration";
 // ──────────────────────────────────────────────────────────
@@ -90,6 +91,8 @@ export interface EventMeta {
   expandable: boolean;
   /** Overrides the status tone, e.g. a local command's ending told in words on a neutral row. */
   tone?: "ok" | "fail" | "run" | "pending";
+  /** A generic MCP call: consecutive calls to one server fold together. */
+  mcp?: McpToolCall;
 }
 
 // Image extensions a Read can return — drives the "Read image" label (no line
@@ -449,6 +452,19 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
     const artwork = toolRecord(input._zerosToolArtwork);
     const appName = pickString(app.appName, artwork.name);
     const actionName = pickString(app.actionName);
+    const call = appName ? null : mcpToolCall(tool);
+    if (call) {
+      // A failed row reads "Error", so its target keeps the server and tool.
+      const failed = tool.status === "failed";
+      return {
+        Icon: Plug,
+        label: `${call.serverLabel} · ${call.toolLabel}`,
+        target: failed ? `${call.serverLabel} · ${call.toolLabel}` : call.description,
+        trailing: mcpErrorLine(tool) ?? undefined,
+        expandable: true,
+        mcp: call,
+      };
+    }
     return {
       Icon: Plug,
       label: appName ?? "MCP",
