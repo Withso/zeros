@@ -199,6 +199,29 @@ describe("syncWorkspacePr", () => {
     expect(row.status).toBe("in-review");
   });
 
+  it("carries the PR title on the row: create, a rename on GitHub, a rename in Review, and a cleared PR", async () => {
+    const created = await createPr({ workspaceId, title: "Add PR guide", body: "" });
+    expect(getWorkspace(workspaceId).prTitle).toBe("Add PR guide");
+
+    octokitMock.prs.get(created.number)!.title = "Add the PR guide";
+    await syncWorkspacePr(workspaceId);
+    expect(getWorkspace(workspaceId).prTitle).toBe("Add the PR guide");
+
+    Object.assign(octokitMock.octokit.pulls, {
+      async update(args: { pull_number: number; title?: string }) {
+        const pr = octokitMock.prs.get(args.pull_number)!;
+        if (args.title !== undefined) pr.title = args.title;
+        return { data: pr };
+      },
+    });
+    const service = new WorkspaceService(repoRoot);
+    await service.handle("gh.prUpdate", { workspaceId, prNumber: created.number, title: "Write the PR guide" });
+    expect(getWorkspace(workspaceId).prTitle).toBe("Write the PR guide");
+
+    updateWorkspace(workspaceId, { prNumber: null, prState: null, prUrl: null });
+    expect(getWorkspace(workspaceId).prTitle).toBeUndefined();
+  });
+
   it("is idempotent when the PR is already recorded", async () => {
     await createPr({ workspaceId, title: "t", body: "b" });
     const before = getWorkspace(workspaceId);

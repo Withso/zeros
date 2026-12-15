@@ -14,7 +14,7 @@ export function workspaceRepositories(workspace: Workspace): readonly WorkspaceR
     const folder = workspace.repoRoot.replace(/\/+$/, "").split("/").pop() || workspace.repoSlug;
     list = Object.freeze([Object.freeze({
       repository: workspace.repoSlug, folder, target: workspace.id, branch: workspace.branch, baseBranch: workspace.baseBranch,
-      prNumber: workspace.prNumber, prState: workspace.prState, prUrl: workspace.prUrl,
+      prNumber: workspace.prNumber, prState: workspace.prState, prUrl: workspace.prUrl, prTitle: workspace.prTitle ?? null,
     })]);
     single.set(workspace, list);
   }
@@ -42,7 +42,7 @@ export function repositoryWorkspace(workspace: Workspace, repository: WorkspaceR
     // One repository: without the workspace's list, so totals never count the others as its own.
     const { repositories: _repositories, ...one } = workspace;
     view = { ...one, id: repository.target, path: repository.target, branch: repository.branch, baseBranch: repository.baseBranch,
-      prNumber: repository.prNumber, prState: repository.prState, prUrl: repository.prUrl };
+      prNumber: repository.prNumber, prState: repository.prState, prUrl: repository.prUrl, prTitle: repository.prTitle ?? null };
     byRepository.set(repository, view);
   }
   return view;
@@ -58,14 +58,15 @@ export function repositoryWorkspace(workspace: Workspace, repository: WorkspaceR
  * The number and URL are the first repository's (in order) that has that state,
  * so opening the mark opens a pull request in that state.
  */
-export function combinedPullRequest(repositories: readonly Pick<WorkspaceRepository, "prNumber" | "prState" | "prUrl">[]):
-  Pick<WorkspaceRepository, "prNumber" | "prState" | "prUrl"> {
+export function combinedPullRequest(repositories: readonly Pick<WorkspaceRepository, "prNumber" | "prState" | "prUrl" | "prTitle">[]):
+  Pick<WorkspaceRepository, "prNumber" | "prState" | "prUrl" | "prTitle"> {
   const withPr = repositories.filter(entry => entry.prNumber != null && entry.prState);
   const open = withPr.filter(entry => entry.prState === "ready" || entry.prState === "draft");
   const state = open.some(entry => entry.prState === "ready") ? "ready" : open.length ? "draft"
     : withPr.length && withPr.every(entry => entry.prState === "merged") ? "merged" : withPr.length ? "closed" : null;
   const chosen = state ? withPr.find(entry => entry.prState === state) : undefined;
-  return chosen ? { prNumber: chosen.prNumber, prState: state, prUrl: chosen.prUrl } : { prNumber: null, prState: null, prUrl: null };
+  return chosen ? { prNumber: chosen.prNumber, prState: state, prUrl: chosen.prUrl, prTitle: chosen.prTitle ?? null }
+    : { prNumber: null, prState: null, prUrl: null, prTitle: null };
 }
 
 /** The repository holding a project-folder path (`<folder>/…`) of a workspace

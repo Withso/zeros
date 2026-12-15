@@ -47,6 +47,12 @@ function workspace(repoSlug: string, id = "workspace-1"): Workspace {
 beforeEach(installStorage);
 
 describe("workspace-list persistence", () => {
+  it("restores a pull request's title so a cold launch shows it before the engine answers", () => {
+    const titled = { ...workspace("owner/repo"), prNumber: 7, prState: "ready" as const, prUrl: "https://github.com/owner/repo/pull/7", prTitle: "Fix login" };
+    persistWorkspaceList("owner/repo", [titled]);
+    expect(loadPersistedWorkspaceLists().get("owner/repo")).toEqual([titled]);
+    expect(sanitizePersistedWorkspace({ ...titled, prTitle: 7 } as unknown as Workspace, "owner/repo")).toBeNull();
+  });
   it("keeps cloud rows out of the account-independent local workspace mirror", () => {
     const local = workspace("owner/repo");
     persistWorkspaceList("owner/repo", [local, { ...local, id: "cloud-row", placement: "cloud", path: "cloud://another-account" }]);

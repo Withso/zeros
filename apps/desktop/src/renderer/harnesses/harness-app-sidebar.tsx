@@ -150,10 +150,10 @@ if (hoverCards) {
     row.lastActiveAt = now - 29 * 60_000;
   }
   Object.assign(rows.find(row => row.id === "ws-boston")!, {
-    prNumber: 42, prState: "ready", prUrl: "https://github.com/example/zeros/pull/42",
+    prNumber: 42, prState: "ready", prUrl: "https://github.com/example/zeros/pull/42", prTitle: "Fix login redirect loop",
   });
   Object.assign(rows.find(row => row.id === "ws-seville")!, {
-    prNumber: 43, prState: "merged", prUrl: "https://github.com/example/ocolors/pull/43",
+    prNumber: 43, prState: "merged", prUrl: "https://github.com/example/ocolors/pull/43", prTitle: "Add palette contrast checks",
   });
   changeLines["ws-atlanta"] = { additions: 2318, deletions: 388 };
   changeLines["ws-boston"] = { additions: 3506, deletions: 839 };

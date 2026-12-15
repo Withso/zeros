@@ -99,6 +99,8 @@ export const PR_MARK_TONES: readonly PrMarkDisplayTone[] = ["ready", "open", "co
 export interface SidebarPullRequest {
   number: number;
   url: string | null;
+  /** Its title as last read from GitHub; absent until known. */
+  title?: string;
   repository: string | null;
   tone: PrMarkTone;
   /** An open pull request the island last saw ready to merge. */
@@ -114,19 +116,31 @@ export function workspacePullRequests(workspace: Workspace, islandKind: string |
     : 0;
   const rows = repositories
     ? repositories.map((repository, index) => ({
-        prNumber: repository.prNumber, prState: repository.prState, prUrl: repository.prUrl,
+        prNumber: repository.prNumber, prState: repository.prState, prUrl: repository.prUrl, prTitle: repository.prTitle ?? null,
         repository: repository.repository, island: index === primary ? islandKind : null,
       }))
-    : [{ prNumber: workspace.prNumber, prState: workspace.prState, prUrl: workspace.prUrl, repository: null, island: islandKind }];
+    : [{ prNumber: workspace.prNumber, prState: workspace.prState, prUrl: workspace.prUrl, prTitle: workspace.prTitle ?? null, repository: null, island: islandKind }];
   return rows.flatMap((row) => {
     if (row.prNumber == null) return [];
     const tone = row.prState === "draft" ? "draft" : workspacePrTone(row, row.island);
     if (!tone) return [];
     return [{
-      number: row.prNumber, url: row.prUrl, repository: row.repository,
+      number: row.prNumber, url: row.prUrl, ...(row.prTitle ? { title: row.prTitle } : {}), repository: row.repository,
       ...(tone === "ready" ? { tone: "open" as const, ready: true as const } : { tone }),
     }];
   });
+}
+
+/** A PR mark's tooltip: each pull request's number and title ("#42 · Fix
+ * login"), one per line; null while no title is known. */
+export function prMarkTooltip(pulls: readonly SidebarPullRequest[]): string | null {
+  if (!pulls.some((pull) => pull.title)) return null;
+  return pulls
+    .map((pull) => {
+      const name = pull.repository && pulls.length > 1 ? `${pull.repository} #${pull.number}` : `#${pull.number}`;
+      return pull.title ? `${name} · ${pull.title}` : name;
+    })
+    .join("\n");
 }
 
 export interface PrMarkGroup { tone: PrMarkDisplayTone; pulls: SidebarPullRequest[] }

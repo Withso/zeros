@@ -16,6 +16,7 @@ import {
   sidebarSignalMovedOn,
   sidebarWorkspaceComparator,
   workspacePullRequests,
+  prMarkTooltip,
   workspaceUpdatedAt,
   type SidebarWorkspaceSignal,
 } from "../sidebar-view-model";
@@ -121,6 +122,20 @@ describe("sidebar PR marks", () => {
       { repository: "c", prNumber: 3, prState: "closed", prUrl: null },
     ],
   } as unknown as Partial<Workspace>);
+
+  it("carries each pull request's title into the mark's tooltip", () => {
+    const one = ws("t", { prNumber: 42, prState: "ready", prUrl: "u", prTitle: "Fix login redirect loop" } as Partial<Workspace>);
+    expect(workspacePullRequests(one)[0]?.title).toBe("Fix login redirect loop");
+    expect(prMarkTooltip(workspacePullRequests(one))).toBe("#42 · Fix login redirect loop");
+    expect(prMarkTooltip(workspacePullRequests(ws("u", { prNumber: 42, prState: "ready", prUrl: "u" } as Partial<Workspace>)))).toBeNull();
+    const titled = ws("v", {
+      repositories: [
+        { repository: "acme/api", prNumber: 1, prState: "ready", prUrl: "u1", prTitle: "Add the endpoint" },
+        { repository: "acme/web", prNumber: 2, prState: "ready", prUrl: "u2", prTitle: null },
+      ],
+    } as unknown as Partial<Workspace>);
+    expect(prMarkTooltip(workspacePullRequests(titled))).toBe("acme/api #1 · Add the endpoint\nacme/web #2");
+  });
 
   it("lists one pull request per repository", () => {
     expect(workspacePullRequests(multi).map((pull) => [pull.number, pull.tone])).toEqual([[1, "draft"], [2, "merged"], [3, "closed"]]);

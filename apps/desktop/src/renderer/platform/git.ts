@@ -276,6 +276,9 @@ export interface Workspace {
   prNumber: number | null;
   prState: PrState | null;
   prUrl: string | null;
+  /** The pull request's title as last read from GitHub; older engines and
+   * control planes omit it. */
+  prTitle?: string | null;
   agentId: string | null;
   lastActiveAt: number | null;
   /** Stopped means the run ended without a result; null or omitted means no known run. */
@@ -309,6 +312,7 @@ export interface WorkspaceRepository {
   prNumber: number | null;
   prState: PrState | null;
   prUrl: string | null;
+  prTitle?: string | null;
   /** A later repository of a cloud workspace of several: whether its environment files could be added. */
   environment?: "failed" | "unavailable";
 }
