@@ -43,7 +43,13 @@ import {
   beginBrowserTabFaviconNavigation,
   resetBrowserTabFaviconsForTests,
 } from "../../../../features/browser/browser-tab-favicon-store";
-import { AgentBrowserStartPage, BrowserStartPage, localRowFolder, planServerPreviewOpen } from "../browser-start-page";
+import {
+  AgentBrowserStartPage,
+  BrowserStartPage,
+  localRowFolder,
+  planServerPreviewOpen,
+  type BrowserStartPageNav,
+} from "../browser-start-page";
 import type { WorkbenchTab } from "../../tab-model";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -244,6 +250,38 @@ describe("BrowserStartPage", () => {
     expect(document.activeElement).toBe(rows[2]);
     act(() => rows[1].click());
     expect(onOpen).toHaveBeenCalledWith("http://localhost:6006");
+  });
+
+  it("highlights the first row at rest, and the address field moves and opens it", async () => {
+    const scope = freshScope();
+    fixture.invoke.mockResolvedValue({ root: scope, servers: [server(scope, 5173), server(scope, 6006)] });
+    await localDevServers.refresh(scope, { force: true });
+    const onOpen = vi.fn();
+    const navRef: { current: BrowserStartPageNav | null } = { current: null };
+    const view = mount(page(scope, { onOpen, navRef }));
+    const highlighted = () =>
+      [...view.querySelectorAll<HTMLElement>("[data-server-row][data-highlighted]")].map(
+        (row) => row.dataset.serverUrl,
+      );
+    expect(highlighted()).toEqual(["http://localhost:5173"]);
+    act(() => void navRef.current!.move(1));
+    expect(highlighted()).toEqual(["http://localhost:6006"]);
+    act(() => void navRef.current!.move(1));
+    expect(highlighted()).toEqual(["http://localhost:6006"]);
+    act(() => void navRef.current!.move(-1));
+    expect(navRef.current!.openHighlighted()).toBe(true);
+    expect(onOpen).toHaveBeenCalledWith("http://localhost:5173");
+    // Keyboard focus carries the highlight.
+    act(() => view.querySelectorAll<HTMLButtonElement>("[data-server-row]")[1]!.focus());
+    expect(highlighted()).toEqual(["http://localhost:6006"]);
+  });
+
+  it("shows no highlight where no address field drives the list", async () => {
+    const scope = freshScope();
+    fixture.invoke.mockResolvedValue({ root: scope, servers: [server(scope, 5173)] });
+    await localDevServers.refresh(scope, { force: true });
+    const view = mount(page(scope));
+    expect(view.querySelector("[data-highlighted]")).toBeNull();
   });
 
   it("keeps keyboard focus on a row when the focused server leaves or changes group", async () => {
