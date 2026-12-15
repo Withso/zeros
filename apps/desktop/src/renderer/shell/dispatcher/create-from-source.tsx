@@ -64,6 +64,8 @@ import {
 } from "./dispatcher-source";
 import { rememberCreateSourceTab, rememberedCreateSourceTab } from "./create-source-tab";
 
+import { CreateTargetPicker } from "./create-target-picker";
+
 export type { DispatcherBase } from "./dispatcher-source";
 const NO_BRANCHES: Branch[] = [];
 const NO_PRS: PR[] = [];
@@ -778,5 +780,36 @@ export function BaseList({
         ) : rows.map((_, index) => renderRow(index))}
       </div>
     </div>
+  );
+}
+
+/** Create's "Merge into" for a Local repository: the branches of its listed
+ * remote, where a pull request merges. A repository without one has no choice. */
+export function LocalCreateTarget({ project, source, value, onChange, active, disabled }: {
+  project: Project;
+  source: DispatcherBase | null;
+  value: string | null;
+  /** The branch and its remote-tracking ref, which a fresh branch starts from. */
+  onChange(target: { branch: string; ref: string } | null): void;
+  active: boolean;
+  disabled: boolean;
+}) {
+  const connected = useBridgeStatus(project.repoRoot) === "connected";
+  const catalogKey = JSON.stringify([project.repoRoot, project.originUrl]);
+  const catalogRead = useRecoveringRead(createBranchCatalogCache, catalogKey, readCatalog,
+    { enabled: active, maxAgeMs: GIT_READ_MAX_AGE_MS, connected });
+  const remoteRead = useRecoveringRead(createRemoteCatalogCache, catalogKey, (key) => readCatalog(key, true),
+    { enabled: active, maxAgeMs: GITHUB_READ_MAX_AGE_MS, connected });
+  const catalog = remoteRead.data && remoteRead.updatedAt > catalogRead.updatedAt ? remoteRead.data : catalogRead.data;
+  const remote = catalog?.remotes.find((r) => r.name === catalog.listedRemote);
+  const names = useMemo(
+    () => catalog?.branchSource === "remote" ? catalog.branches.map((branch) => branch.name) : [],
+    [catalog],
+  );
+  if (catalog && (catalog.branchSource !== "remote" || !remote)) return null;
+  return (
+    <CreateTargetPicker branches={names} fallback={source?.localPullRequest?.targetBranch ?? catalog?.effectiveBase ?? null}
+      value={value} loading={!catalog && catalogRead.loading} active={active} disabled={disabled || !catalog}
+      onChange={(branch) => onChange(branch && remote ? { branch, ref: branchBase(branch, remote).branch } : null)} />
   );
 }

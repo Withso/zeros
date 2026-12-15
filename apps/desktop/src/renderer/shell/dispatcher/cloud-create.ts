@@ -19,6 +19,7 @@ import { useGithubLevels } from "../../features/settings/cloud-github-levels";
 import { warmCloudProject, type CloudProject } from "../../platform/cloud-github-levels";
 import { useCloudProjectSelection } from "./cloud-project-selection";
 import { useCloudBranchPrefix } from "../../features/settings/use-cloud-branch-prefix";
+import { cloudProjectDeniedRepository, noRepositoryAccessReason, recordCloudProjectAccess, useCloudProjectAccessVersion } from "./cloud-project-access";
 
 /** Create's branch control for a project works on its first repository, as it did on a repository. */
 export function projectFirstRepository(project: CloudProject): CloudComputerRepository {
@@ -117,8 +118,13 @@ export function useCloudCreate(
   const computerBase = computerSource?.owner === sourceOwner ? computerSource?.base ?? null : null;
   // cloudCreateRequest sends a pull request's base unless a project of several repositories.
   const source = cloudSourceBaseBranch(computerBase, { target: !project || project.repositories.length === 1 });
+  // Projects: the last intent check's named denial, until a later check passes. Unknown shows nothing.
+  useCloudProjectAccessVersion();
+  const organizationId = availability.organization?.id ?? null;
+  const deniedRepository = projectsMode ? cloudProjectDeniedRepository(organizationId, project?.id) : null;
   const reason = availability.reason ?? computer.reason ??
-    (!computerRepository ? projectsMode ? NO_PROJECT_REASON : ADD_CLOUD_REPOSITORY_REASON : source.reason);
+    (!computerRepository ? projectsMode ? NO_PROJECT_REASON : ADD_CLOUD_REPOSITORY_REASON
+      : source.reason ?? (deniedRepository ? noRepositoryAccessReason(deniedRepository) : null));
   // Intent to create: the server checks GitHub access to this repository now,
   // so the create request reuses that check instead of waiting on GitHub.
   const warmAccess = (target: Pick<CloudComputerRepository, "owner" | "name"> | null) => {
@@ -130,7 +136,15 @@ export function useCloudCreate(
   const warmProject = (projectId: string) => {
     const organizationId = availability.organization?.id;
     if (active && organizationId && availability.reason === null && computer.reason === null)
-      warmCloudCreateAccess(organizationId, `project/${projectId}`, Date.now(), async () => { await warmCloudProject(organizationId, projectId); });
+      warmCloudCreateAccess(organizationId, `project/${projectId}`, Date.now(), async () => {
+        try {
+          await warmCloudProject(organizationId, projectId);
+          recordCloudProjectAccess(organizationId, projectId, { ok: true });
+        } catch (error) {
+          recordCloudProjectAccess(organizationId, projectId, { error });
+          throw error;
+        }
+      });
   };
   return {
     /** Projects: the list (null without projects), the chosen project, and its other repositories' branches. */
@@ -146,6 +160,8 @@ export function useCloudCreate(
     selectProject: projectSelection.select,
     rememberedProjectId: projectSelection.rememberedId,
     warmProject,
+    /** The repository a project's last access check could not read, if any. */
+    deniedRepositoryFor: (projectId: string) => projectsMode ? cloudProjectDeniedRepository(organizationId, projectId) : null,
     githubLevels: levels,
     reason,
     checking: availability.checking || computer.checking,

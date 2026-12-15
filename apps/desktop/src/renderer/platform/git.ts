@@ -458,6 +458,8 @@ export type CreateWorkspaceArgs = {
   /** A non-default `baseBranch` is continued: pushes go to it, the target is
    *  the repository default. */
   continueSource?: boolean;
+  /** Create's "Merge into": the target instead of the default or the PR's base. */
+  targetBranch?: string;
   prompt?: string;
   setupScript?: string;
   copyPaths?: string[];

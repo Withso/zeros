@@ -22,6 +22,7 @@ const s = vi.hoisted(() => ({
   toastInfo: vi.fn(),
   localSource: null as null | { openRequestId?: number | null },
   cloudSource: null as null | { openRequestId?: number | null },
+  cloudTarget: null as null | { value: string | null; onChange(branch: string | null): void },
   goBack: vi.fn(() => true),
   createCloud: vi.fn(),
   watchOutcome: vi.fn(),
@@ -85,12 +86,14 @@ vi.mock("../create-from-source", () => ({
     return null;
   },
   warmCreateSourceProject: () => {},
+  LocalCreateTarget: () => null,
 }));
 vi.mock("../cloud-computer-source", () => ({
   CloudComputerSourcePicker: (props: { openRequestId?: number | null }) => { s.cloudSource = props; return null; },
   computerSourceReadKey: () => "source",
   computerBranchBase: (name: string) => ({ kind: "branch", branch: `refs/heads/${name}`, label: name, source: "github" }),
   warmComputerSources: () => {},
+  CloudCreateTarget: (props: NonNullable<typeof s.cloudTarget>) => { s.cloudTarget = props; return null; },
 }));
 vi.mock("../dispatcher-composer", () => ({
   DispatcherComposer: (props: { draftKey: string | null; onOpenAttachment?: (attachment: { id: string; name: string }) => void } & NonNullable<typeof s.composerProps>) => {
@@ -209,6 +212,7 @@ beforeEach(() => {
   resetCreateLinkRequestForTests();
   s.localSource = null;
   s.cloudSource = null;
+  s.cloudTarget = null;
   resetCreateFromSourceRequestForTests();
   for (const key of [localDraft, cloudDraft()]) createComposerDrafts.delete(key);
 });
@@ -484,6 +488,17 @@ describe("Create in the cloud hands the prompt to the new workspace's chat", () 
     };
   };
   const actions = () => s.dispatch.mock.calls.map(([action]) => action as { type: string; chat?: { folder: string }; openWorkspace?: unknown; chats?: { folder: string }[] });
+
+  it("starts the workspace from the branch chosen in Merge into", async () => {
+    s.settings.set("create:placement:v1", "cloud");
+    render();
+    expect(s.cloudTarget?.value).toBeNull();
+    act(() => s.cloudTarget!.onChange("release"));
+    expect(s.cloudTarget?.value).toBe("release");
+    s.createCloud.mockReturnValue(new Promise(() => {}));
+    act(() => { void (s.composerProps as unknown as { onCreate: (payload?: DispatcherCreatePayload) => Promise<void> }).onCreate(); });
+    expect(s.createCloud).toHaveBeenCalledWith(expect.objectContaining({ repository: { owner: "withso", name: "zeros" }, baseBranch: "release" }), "code");
+  });
 
   it("opens the chat when the first workspace replaces the empty-home Create before the create confirms", async () => {
     const confirm = submit();

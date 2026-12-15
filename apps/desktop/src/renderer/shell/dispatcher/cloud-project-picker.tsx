@@ -29,10 +29,14 @@ export function cloudProjectGroups(projects: readonly CloudProject[], organizati
   ].filter(group => group.rows.length > 0);
 }
 
-export function CloudProjectPicker({ projects, selected, rememberedId, organizationName, personal = false, active, open, onOpenChange, disabled, onSelect, warm, onNewProject }: {
+export function CloudProjectPicker({ projects, selected, rememberedId, organizationName, personal = false, active, open, onOpenChange, disabled, onSelect, warm,
+  deniedRepositoryFor, onNewProject }: {
   projects: CloudProjects; selected: CloudProject | null; rememberedId: string | null; organizationName: string; personal?: boolean;
   active: boolean; open: boolean; onOpenChange(open: boolean): void; disabled: boolean;
-  onSelect(id: string): void; warm(projectId: string): void; onNewProject: (() => void) | null;
+  onSelect(id: string): void; warm(projectId: string): void;
+  /** The repository the project's last access check could not read; null when unknown or readable. */
+  deniedRepositoryFor?(projectId: string): string | null;
+  onNewProject: (() => void) | null;
 }) {
   const dispatch = useWorkspaceDispatch();
   const menuOpen = active && !disabled && open;
@@ -66,14 +70,22 @@ export function CloudProjectPicker({ projects, selected, rememberedId, organizat
           <div key={group.label} role="group" aria-label={group.label}>
             {index > 0 && <DropdownMenuSeparator />}
             <DropdownMenuLabel>{`${group.label} · ${group.rows.length}`}</DropdownMenuLabel>
-            {group.rows.map(project => (
+            {group.rows.map(project => {
+              const denied = deniedRepositoryFor?.(project.id) ?? null;
+              return (
               <DropdownMenuItem key={project.id} data-selected={project.id === selected?.id || undefined}
                 onPointerEnter={() => warm(project.id)} onFocus={() => warm(project.id)} onSelect={() => onSelect(project.id)}>
-                <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                {denied ? (
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate">{project.name}</span>
+                    <span className="text-fg3 truncate text-xs">{`No access to ${denied}`}</span>
+                  </span>
+                ) : <span className="min-w-0 flex-1 truncate">{project.name}</span>}
                 {project.repositories.length > 1 && <span className="text-fg3 text-xs">{`${project.repositories.length} repos`}</span>}
                 {project.id === selected?.id ? <Check className="text-fg1 size-3.5" aria-label="Selected" /> : <span className="size-3.5" />}
               </DropdownMenuItem>
-            ))}
+              );
+            })}
           </div>
         ))}
         {searchable && groups.length === 0 && <DropdownMenuEmpty>No projects match</DropdownMenuEmpty>}

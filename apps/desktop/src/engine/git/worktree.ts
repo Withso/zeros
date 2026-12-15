@@ -490,7 +490,10 @@ async function resolveWorktreeBase(
     return { baseRef: commit, baseBranch: commit };
   }
   if (input.basePullRequest) {
-    return resolvePullRequestBase(input.repoRoot, input.basePullRequest);
+    return resolvePullRequestBase(
+      input.repoRoot,
+      input.targetBranch ? { ...input.basePullRequest, targetBranch: input.targetBranch } : input.basePullRequest,
+    );
   }
   const unborn = !(await refExists(input.repoRoot, "HEAD"));
   const remote = resolveRepoGit(input.repoRoot).remote;
@@ -504,15 +507,18 @@ async function resolveWorktreeBase(
     const selected = await selectedSourceBranch(input.repoRoot, input.baseBranch);
     if (!selected) return { baseRef: input.baseBranch, baseBranch: input.baseBranch };
     if (input.continueSource) {
-      // Only the repository default starts a plain new branch. Any other
-      // source is continued: start from it, push to it, target the default.
-      // A repository whose default can't be resolved (e.g. a detached root
-      // with no remote) keeps the selected branch as its target, as before.
-      const fallback = await resolveDefaultWorktreeBase(input, unborn, remote).catch(() => null);
-      if (fallback && selected.branch !== fallback.baseBranch) {
+      // Only the target itself starts a plain new branch. Any other source is
+      // continued: start from it, push to it, target the chosen target branch
+      // or else the default. A repository whose default can't be resolved
+      // (e.g. a detached root with no remote) keeps the selected branch as its
+      // target, as before.
+      const target = input.targetBranch
+        ? assertSafeGitRef(input.targetBranch, "target branch")
+        : (await resolveDefaultWorktreeBase(input, unborn, remote).catch(() => null))?.baseBranch;
+      if (target && selected.branch !== target) {
         return {
           baseRef: input.baseBranch,
-          baseBranch: fallback.baseBranch,
+          baseBranch: target,
           push: { remote: selected.remote ?? remote, branch: selected.branch },
         };
       }
@@ -851,6 +857,9 @@ export interface CreateWorkspaceInput extends CreateWorkspaceOptions {
   /** With a `baseBranch` other than the repository default, start a fresh
    *  branch from it that pushes back to that branch and targets the default. */
   continueSource?: boolean;
+  /** Create's chosen target: replaces the default (with `continueSource`) or
+   *  the pull request's base (with `basePullRequest`) as the workspace target. */
+  targetBranch?: string;
   /** Run the repo's resolved `scripts.setup` after the worktree is created.
    *  Defaults to true (local desktop). The REMOTE create path sets this false:
    *  a relay client must not be able to trigger host shell execution from the

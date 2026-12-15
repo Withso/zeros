@@ -2951,6 +2951,7 @@ export class WorkspaceService {
           baseBranch: optStr(params, "baseBranch"),
           basePullRequest: localCreatePullRequest(params.basePullRequest),
           continueSource: params.continueSource === true,
+          targetBranch: optStr(params, "targetBranch"),
           prompt: optStr(params, "prompt"),
           setupScript: optStr(params, "setupScript"),
           copyPaths: optStrArr(params, "copyPaths"),

@@ -83,7 +83,7 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
   // With ready copies a save rebuilds just this repository's copy.
   const applyHint = data?.readyCopies ? "Saving builds this repository's project again." : "Changes apply after the next build.";
   const branch = (
-    <SettingsGroup title="Branch" description={applyHint}>
+    <SettingsGroup title="Start from" description={`New workspaces start from this branch. ${applyHint}`}>
       <Input aria-label={`${repository} branch`} placeholder={`Branch or tag (default: ${liveBranch ?? "the repository's default"})`}
         value={row?.ref ?? ""} onChange={event => update({ ref: event.target.value })} disabled={locked || !row} />
     </SettingsGroup>
