@@ -238,7 +238,8 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     expect(await docs.boundingBox()).toEqual(before);
     await expect(docs).toHaveAttribute("data-selected", "true");
     await expect(page.locator(".bg-scrim")).toHaveCount(0);
-    await expect(drawer.getByRole("heading", { name: "docs" })).toBeFocused();
+    // Focus lands on the drawer's Use switch (Cust-Keyboard #2).
+    await expect(drawer.getByRole("switch", { name: "Use docs" })).toBeFocused();
     await expect(drawer.locator("section").last()).toContainText("Metadata");
     await expect(drawer.locator("dl")).toContainText("Streamable HTTP");
     await expect(drawer.locator("dl")).toContainText("This computer");
