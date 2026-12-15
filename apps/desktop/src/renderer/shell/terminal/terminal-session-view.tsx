@@ -32,6 +32,9 @@ import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
 import { terminalExitPolicy } from "./terminal-exit-policy";
 import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
 import { startLocalTerminalOutput } from "./local-terminal-output";
+import { trackTerminalOutput } from "./terminal-chat-output";
+import { addTerminalSelectionToChat } from "./terminal-chat-attach";
+import { TerminalAddToChat } from "./terminal-add-to-chat";
 import { WheelLineAccumulator } from "./wheel-scroll";
 import {
   TERMINAL_FONT_FAMILY,
@@ -185,6 +188,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const restartOnKeyRef = useRef(restartOnKey);
   restartOnKeyRef.current = restartOnKey;
   const xtermRef = useRef<XTerm | null>(null);
+  /** The terminal a chat can take output from; ephemeral and sign-in
+   *  terminals offer none. */
+  const [chatTerm, setChatTerm] = useState<XTerm | null>(null);
   const keyboardRef = useRef<ReturnType<typeof registerTerminalKeyboard>>(undefined);
   const fitRef = useRef<FitAddon | null>(null);
   const trySpawnRef = useRef<((allowFallback?: boolean) => void) | null>(null);
@@ -313,6 +319,8 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       term.textarea?.setAttribute("aria-label", "Sign-in terminal");
     xtermRef.current = term;
     fitRef.current = fit;
+    const chatOutput = ephemeral || loginProvider ? undefined : trackTerminalOutput(sessionId, term);
+    if (chatOutput) setChatTerm(term);
     const writeToPty = (data: string, inputSource: PtyWriteMessage["inputSource"]) => {
       void ptyWrite({ sessionId, data, inputSource }).catch(() => {
         /* drop — pty likely exited */
@@ -392,6 +400,12 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         // paste handler, which adds bracketed-paste markers, so calling it pasted a
         // second copy. Returning false only stops xterm from also sending Ctrl+V (0x16)
         // to the PTY; it does not preventDefault, so exactly one paste happens.
+        return false;
+      }
+      // With a selection, ⌘L adds it to the chat; without one it reaches the
+      // shell (Ctrl+L clears the screen).
+      if (key === "l" && !evt.shiftKey && chatOutput && term.hasSelection()) {
+        addTerminalSelectionToChat(sessionId, term);
         return false;
       }
       if (key === "c" && term.hasSelection()) {
@@ -601,6 +615,8 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       localOutputRef.current?.dispose();
       localOutputRef.current = undefined;
       stopScrollback();
+      chatOutput?.();
+      setChatTerm(null);
       term.dispose();
       xtermRef.current = null;
       fitRef.current = null;
@@ -1147,6 +1163,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   return (
     <div className="relative size-full min-h-0 min-w-0" onMouseLeave={() => setLinkDestination(null)}>
       <div ref={hostRef} className="size-full overflow-hidden" />
+      <TerminalAddToChat term={chatTerm} sessionId={sessionId} active={visible} />
       {visible && linkDestination && (
         <div
           role="status"

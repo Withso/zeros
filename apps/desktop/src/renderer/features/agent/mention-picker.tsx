@@ -15,7 +15,7 @@ import type { SuggestionStatus } from "./composer-editor/suggestion";
 import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { normalizeWorkspacePathQuery, workspacePathMatch } from "@zeros/protocol/workspace-paths";
 import { Button } from "../../shared/ui";
-import { Bot } from "lucide-react";
+import { Bot, SquareTerminal } from "lucide-react";
 import { MatchedText } from "../../shared/ui/matched-text";
 
 interface MentionPickerProps {
@@ -37,6 +37,8 @@ const KIND_LABEL: Record<MentionKind, string> = {
   file: "File",
   folder: "Folder",
   agent: "Agent",
+  terminal: "Terminal",
+  "terminal-command": "Command",
 };
 
 export function MentionPicker({
@@ -64,7 +66,7 @@ export function MentionPicker({
   const normalized = normalizeWorkspacePathQuery(query);
   // A row's path is `${hint}/${label}`, so one set of path indexes covers both.
   const matches = (item: MentionItem): ReadonlySet<number> =>
-    item.kind === "selection" || item.kind === "agent" ? NO_MATCH
+    item.kind !== "file" && item.kind !== "folder" ? NO_MATCH
       : new Set(workspacePathMatch(normalized, { path: item.query, kind: item.kind }) ?? []);
 
   if (items.length === 0) {
@@ -113,7 +115,9 @@ export function MentionPicker({
             >
               {/* Single-line row like the slash picker: the Files-tab colored
                   file-type glyph, name, dir hint inline, kind label trailing. */}
-              {item.kind === "agent" ? <Bot aria-hidden="true" className="text-fg2 size-3.5 shrink-0" /> : <FileTypeIcon
+              {item.kind === "agent" ? <Bot aria-hidden="true" className="text-fg2 size-3.5 shrink-0" />
+                : item.kind === "terminal" || item.kind === "terminal-command" ? <SquareTerminal aria-hidden="true" className="text-fg2 size-3.5 shrink-0" />
+                : <FileTypeIcon
                 name={item.query}
                 kind={item.kind}
                 size={14}

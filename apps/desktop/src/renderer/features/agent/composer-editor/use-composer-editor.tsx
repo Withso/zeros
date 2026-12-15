@@ -91,6 +91,9 @@ import {
   type MentionItem,
 } from "../mentions";
 import { MentionFileSearch } from "../mention-files-cache";
+import { buildTerminalMentions } from "../terminal-mentions";
+import { terminalAttachmentName, terminalTitle } from "../../../shell/terminal/terminal-chat-attach";
+import { TERMINAL_OUTPUT_SOURCE, terminalOutputText } from "../../../shell/terminal/terminal-chat-output";
 import { workspacePathScore } from "@zeros/protocol/workspace-paths";
 import { ComposerPrSearch } from "../composer-pr-search";
 import { filterSlashCommands } from "../slash-command-filter";
@@ -545,7 +548,8 @@ export function useComposerEditor(
       const paths = buildPathMentions(matching, query, 8);
       const agents = optsRef.current.agentId === "claude" && !trailingSpace
         ? buildAgentMentions(optsRef.current.availableSubagents ?? [], query) : [];
-      return [...sel, ...agents, ...paths].slice(0, 10);
+      const terminals = buildTerminalMentions(dir, query);
+      return [...sel, ...agents, ...terminals, ...paths].slice(0, 10);
     },
     [filesSearch],
   );
@@ -615,11 +619,30 @@ export function useComposerEditor(
   }, [store, getMentionItems, getSlashItems, getFilesStatus, getPrItems, getPrStatus]);
   refreshRef.current = refreshActiveSuggestion;
 
+  // Defined below; a picked terminal stages its output through it.
+  const insertTextAttachmentRef = useRef<ComposerEditorApi["insertTextAttachment"]>(() => null);
   const onPickMention = useCallback(
     (editor: Editor, range: Range, item: MentionItem) => {
       if (item.kind === "agent") {
         editor.chain().insertContentAt(range, [{ type: "text", text: `${item.token} ` }]).scrollIntoView().run();
         editor.view.focus();
+        return;
+      }
+      if (item.kind === "terminal" || item.kind === "terminal-command") {
+        // Read when picked, so the pill holds what the terminal shows now.
+        const text = item.kind === "terminal" ? terminalOutputText(item.query) : item.expansion;
+        editor.chain().deleteRange(range).run();
+        if (!text) {
+          toast.info("No output to attach yet.");
+          editor.view.focus();
+          return;
+        }
+        insertTextAttachmentRef.current({
+          sourceKey: `${TERMINAL_OUTPUT_SOURCE}${crypto.randomUUID()}`,
+          name: terminalAttachmentName(terminalTitle(item.query)),
+          text,
+          label: item.label,
+        });
         return;
       }
       editor
@@ -1236,6 +1259,7 @@ export function useComposerEditor(
     },
     [syncSourceKeys],
   );
+  insertTextAttachmentRef.current = insertTextAttachment;
 
   const removeAttachmentBySourceKey = useCallback(
     (sourceKey: string) => {

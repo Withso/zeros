@@ -5,6 +5,8 @@
 // Mention families sharing the @-picker:
 //   • selection — the live Design-mode browser selection (sync, 0/1 item).
 //   • agent — a Claude session's subagents, inserted as plain words.
+//   • terminal — open terminals and recent commands, attached as text pills
+//     (terminal-mentions.ts).
 //   • file/folder — inclusive filesystem search through git_list_files/file.tree
 //     (async, shared per cwd/query; ignored and hidden paths are mentionable).
 //
@@ -25,7 +27,7 @@ import {
 } from "@zeros/protocol/workspace-paths";
 export type { WorkspaceEntry } from "@zeros/protocol/workspace-paths";
 
-export type MentionKind = "selection" | "file" | "folder" | "agent";
+export type MentionKind = "selection" | "file" | "folder" | "agent" | "terminal" | "terminal-command";
 
 export interface MentionItem {
   id: string;

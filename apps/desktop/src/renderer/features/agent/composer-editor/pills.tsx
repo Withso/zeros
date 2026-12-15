@@ -24,7 +24,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Book, Download, Files, Film, MessageSquare, MoreHorizontal, TextQuote } from "lucide-react";
+import { Book, Download, Files, Film, MessageSquare, MoreHorizontal, SquareTerminal, TextQuote } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { FileTypeIcon } from "./file-type-icon";
@@ -78,6 +78,7 @@ import {
 } from "../file-attachment-transfer";
 import { CHAT_REPLY_SOURCE, CHAT_SELECTION_SOURCE } from "../chat-selection";
 import { skillFileName } from "../mentions";
+import { TERMINAL_OUTPUT_SOURCE } from "../../../shell/terminal/terminal-chat-output";
 
 function removePill(props: NodeViewProps): void {
   if (!props.editor.isEditable) return;
@@ -324,7 +325,8 @@ function SingleAttachmentPill(props: NodeViewProps) {
   const ctx = useComposerEditorContext();
   const att = ctx.getAttachment(attrs.attachmentId);
   const chatQuote = attrs.sourceKey?.startsWith(CHAT_SELECTION_SOURCE) ? "selection"
-    : attrs.sourceKey?.startsWith(CHAT_REPLY_SOURCE) ? "reply" : null;
+    : attrs.sourceKey?.startsWith(CHAT_REPLY_SOURCE) ? "reply"
+      : attrs.sourceKey?.startsWith(TERMINAL_OUTPUT_SOURCE) ? "terminal" : null;
   const download = useRef<AbortController | null>(null);
   const [downloading, setDownloading] = useState(false);
   useEffect(() => () => { download.current?.abort(); download.current = null; setDownloading(false); }, [ctx.cwd, ctx.attachmentImagesActive, att]);
@@ -414,6 +416,7 @@ function SingleAttachmentPill(props: NodeViewProps) {
       >
         {chatQuote === "selection" ? <TextQuote size={13} aria-hidden="true" />
           : chatQuote === "reply" ? <MessageSquare size={13} aria-hidden="true" />
+          : chatQuote === "terminal" ? <SquareTerminal size={13} aria-hidden="true" />
             : <FileTypeIcon
               name={attrs.name}
               kind={isImage ? "image" : "file"}
