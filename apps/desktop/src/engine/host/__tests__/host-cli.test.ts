@@ -746,9 +746,6 @@ describe("zeros host pairing review and repositories", () => {
     expect(await cli("repositories", "approve", "docs", other, "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok });
     const offline = JSON.parse((await cli("repositories", "list", "--profile", profile, "--json")).out) as { repositories: Array<{ repositoryId: string; retired: boolean }> };
     expect(offline.repositories.map(row => [row.repositoryId, row.retired])).toEqual([["docs", false], ["web", false]]);
-    // Confirming a checkout that still reads as approved changes nothing; an unknown id is refused.
-    expect(await cli("repositories", "confirm", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok, out: "Confirmed repository docs." });
-    expect(await cli("repositories", "confirm", "nope", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed });
     // The list checks every folder again: a moved one reads as unavailable, not approved.
     fs.renameSync(other, `${other}-moved`);
     expect((await cli("repositories", "list", "--profile", profile)).out).toMatch(/docs\s+unavailable/);
@@ -756,8 +753,6 @@ describe("zeros host pairing review and repositories", () => {
     expect((await cli("repositories", "list", "--profile", profile)).out).toMatch(/docs\s+approved/);
 
     await startHost(profile);
-    expect(await cli("repositories", "confirm", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok, out: "Confirmed repository docs." });
-    expect(await cli("repositories", "confirm", "nope", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed, err: "No approved repository nope is on this host." });
     expect(await cli("repositories", "retire", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok });
     expect(await cli("repositories", "retire", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed });
     const reused = await cli("repositories", "approve", "docs", other, "--profile", profile);
@@ -766,8 +761,6 @@ describe("zeros host pairing review and repositories", () => {
     expect((await cli("repositories", "list", "--profile", profile)).out).toMatch(/docs\s+retired/);
     expect(() => parseHostArgs(["repositories", "approve", "../x", "/tmp", "--profile", "/p"])).toThrow(/repository id/);
     expect(() => parseHostArgs(["repositories", "approve", "docs", "--profile", "/p"])).toThrow(/Unknown command/);
-    expect(await cli("repositories", "confirm", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed });
-    expect(parseHostArgs(["repositories", "confirm", "docs", "--profile", "/p"])).toEqual({ kind: "repositories-confirm", profile: "/p", repositoryId: "docs" });
-    expect(() => parseHostArgs(["repositories", "confirm", "docs", "extra", "--profile", "/p"])).toThrow(/Unknown command/);
+    expect(() => parseHostArgs(["repositories", "confirm", "docs", "--profile", "/p"])).toThrow(/Unknown command/);
   });
 });

@@ -26,28 +26,26 @@ export interface IdentityPlatform {
 
 const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
 const DEVICE_NODE = /^disk[0-9]+(s[0-9]+)*$/;
-const cache = new Map<string, string>();
 
 /**
  * The volume's own UUID, through the system tools (no network): `stat` names
  * the device behind the path and must report the same device number the
- * caller saw, then `diskutil` reads that device's volume UUID. Cached by
- * device number, which can't change while the volume stays mounted.
+ * caller saw, then `diskutil` reads that device's volume UUID. Read again at
+ * every check, never cached: a device number freed by an unmount can be
+ * handed to another volume.
  */
 export const darwinVolumeUuid: VolumeUuidReader = (path, dev) => {
   const key = dev.toString();
-  const known = cache.get(key);
-  if (known) return known;
   const env = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LANG: "C", LC_ALL: "C" };
+  const device = () => execFileSync("/usr/bin/stat", ["-f", "%d %Sd", "--", path], { encoding: "utf8", env, timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
   try {
-    const [number, node] = execFileSync("/usr/bin/stat", ["-f", "%d %Sd", "--", path], { encoding: "utf8", env, timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] })
-      .trim().split(" ");
+    const before = device();
+    const [number, node] = before.split(" ");
     if (number !== key || !node || !DEVICE_NODE.test(node)) return null;
     const plist = execFileSync("/usr/sbin/diskutil", ["info", "-plist", node], { encoding: "utf8", env, timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
     const uuid = /<key>VolumeUUID<\/key>\s*<string>([^<]+)<\/string>/.exec(plist)?.[1]?.toUpperCase();
-    if (!uuid || !UUID.test(uuid)) return null;
-    cache.set(key, uuid);
-    return uuid;
+    // The same device still holds the path: no remount happened while diskutil ran.
+    return uuid && UUID.test(uuid) && device() === before ? uuid : null;
   } catch {
     return null;
   }

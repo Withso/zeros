@@ -5,8 +5,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { matchRecordedFolder, persistentIdentityOf, type IdentityPlatform } from "../persistent-identity";
+import { HostControllers } from "../controllers";
+import { ensureHostIdentity } from "../host-db";
 import { HostRepositories, HostRepositoryError, RepositoryNeedsReapprovalError } from "../repositories";
 import { openHostProfile, type OpenHostProfile } from "../start";
+import { downgradeHostDbToVersion6 } from "./host-db-fixtures";
 
 const VOLUME = "3F9B2366-0000-4000-8000-000000000001";
 const OTHER_VOLUME = "3F9B2366-0000-4000-8000-000000000002";
@@ -37,10 +40,29 @@ function world(identity: IdentityPlatform) {
   const repo = path.join(t, "repo");
   fs.mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
-  host = openHostProfile({ root: path.join(t, "profile") });
-  const db = host.hostDb;
-  const repositories = new HostRepositories(db, { profileRoot: host.layout.root, desktopRoots: host.desktopRoots }, Date.now, identity);
-  return { t, repo, db, repositories };
+  const open = () => {
+    host = openHostProfile({ root: path.join(t, "profile") });
+    const db = host.hostDb;
+    return { db, repositories: new HostRepositories(db, { profileRoot: host.layout.root, desktopRoots: host.desktopRoots }, Date.now, identity) };
+  };
+  const w = { t, repo, ...open(), reopen: () => {
+    host?.release();
+    Object.assign(w, open());
+  } };
+  return w;
+}
+
+/**
+ * Approves `ids` the way a host before schema 7 did: approved, then the
+ * database taken back to schema 6 (no persistent identity columns at all),
+ * then opened again by this host, which upgrades it.
+ */
+function approvedBySchema6(w: ReturnType<typeof world>, ids: Record<string, string>) {
+  for (const [id, folder] of Object.entries(ids)) w.repositories.approve(id, folder);
+  downgradeHostDbToVersion6(w.db);
+  expect(w.db.prepare("SELECT name FROM pragma_table_info('host_repositories') WHERE name IN ('volume_uuid', 'git_birth')").all()).toEqual([]);
+  w.reopen();
+  for (const id of Object.keys(ids)) expect(row(w.db, id)).toMatchObject({ volume_uuid: null, git_birth: null });
 }
 
 type Row = { git_dev: string; git_ino: string; volume_uuid: string | null; git_birth: string | null; retired_at: number | null };
@@ -61,8 +83,6 @@ function rewrite(db: Database.Database, sql: string, ...params: unknown[]) {
 }
 /** The Mac restarted: the volume holding the checkout mounted under another device number. */
 const reboot = (db: Database.Database, id: string) => rewrite(db, "UPDATE host_repositories SET git_dev = '1' WHERE repository_id = ?", id);
-/** A row approved by a host before schema 7. */
-const legacy = (db: Database.Database, id: string) => rewrite(db, "UPDATE host_repositories SET volume_uuid = NULL, git_birth = NULL WHERE repository_id = ?", id);
 
 describe("approved repositories across a macOS restart", () => {
   it("records the volume UUID and birth time at approval and stays approved after a restart", () => {
@@ -91,8 +111,6 @@ describe("approved repositories across a macOS restart", () => {
     expect(w.repositories.isActive("a")).toBe(false);
     expect(w.repositories.recordedRoot("a")).toBeNull();
     expect(w.repositories.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false, state: "unavailable" }]);
-    // A volume UUID that no longer matches is never confirmed into a new identity.
-    expect(() => w.repositories.confirm("a")).toThrow(/no longer the approved checkout/);
 
     mac.state.volume = VOLUME;
     rewrite(w.db, "UPDATE host_repositories SET git_birth = '1' WHERE repository_id = 'a'");
@@ -116,65 +134,66 @@ describe("approved repositories across a macOS restart", () => {
     expect(w.repositories.list()).toEqual([]);
   });
 
-  it("gives an older row its persistent identity only while its original device and inode still match", () => {
+  it("gives a schema 6 row its persistent identity once, only while its original device and inode still match", () => {
     const mac = fakeMac();
     const w = world(mac.identity);
-    w.repositories.approve("a", w.repo);
-    legacy(w.db, "a");
+    approvedBySchema6(w, { a: w.repo });
     // The volume can't be read right now: the row stays as it was and works for this boot.
     mac.state.volume = null;
     expect(w.repositories.root("a")).toBe(w.repo);
     expect(row(w.db, "a").volume_uuid).toBeNull();
     mac.state.volume = VOLUME;
     expect(w.repositories.root("a")).toBe(w.repo);
-    expect(row(w.db, "a").volume_uuid).toBe(VOLUME);
+    const upgraded = row(w.db, "a");
+    expect(upgraded.volume_uuid).toBe(VOLUME);
+    // Recorded once: a later check never records it again.
+    mac.state.volume = OTHER_VOLUME;
+    expect(w.repositories.isActive("a")).toBe(false);
+    expect(row(w.db, "a")).toEqual(upgraded);
+    mac.state.volume = VOLUME;
     reboot(w.db, "a");
     expect(w.repositories.isActive("a")).toBe(true);
   });
 
-  it("asks for reapproval of an older row after a restart and lets the owner confirm the same checkout", () => {
+  it("never carries a schema 6 row across a restart: it needs reapproval under a new id, with new grants", () => {
     const mac = fakeMac();
     const w = world(mac.identity);
-    w.repositories.approve("a", w.repo);
-    legacy(w.db, "a");
+    approvedBySchema6(w, { a: w.repo });
     reboot(w.db, "a");
-    expect(() => w.repositories.root("a")).toThrow(RepositoryNeedsReapprovalError);
-    expect(() => w.repositories.root("a")).toThrow(/repositories confirm/);
-    expect(w.repositories.isActive("a")).toBe(false);
-    expect(w.repositories.recordedRoot("a")).toBeNull();
-    expect(w.repositories.state("a")).toBe("needs-reapproval");
-    expect(w.repositories.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false, state: "needs-reapproval" }]);
-    // Never adopted silently: nothing changed until the owner confirms.
-    expect(row(w.db, "a")).toMatchObject({ git_dev: "1", volume_uuid: null });
-
-    expect(w.repositories.confirm("a")).toBe(true);
-    const confirmed = row(w.db, "a");
-    expect(confirmed.git_dev).toBe(fs.statSync(path.join(w.repo, ".git"), { bigint: true }).dev.toString());
-    expect(confirmed.volume_uuid).toBe(VOLUME);
-    expect(w.repositories.state("a")).toBe("approved");
-    expect(w.repositories.root("a")).toBe(w.repo);
-    // Confirming again changes nothing.
-    expect(w.repositories.confirm("a")).toBe(true);
-    expect(row(w.db, "a")).toEqual(confirmed);
+    const before = row(w.db, "a");
+    for (const volume of [VOLUME, OTHER_VOLUME]) {
+      // Whether or not the volume is the same one, the same path and inode prove nothing.
+      mac.state.volume = volume;
+      expect(() => w.repositories.root("a")).toThrow(RepositoryNeedsReapprovalError);
+      expect(() => w.repositories.root("a")).toThrow(/approve the folder again under a new id/);
+      expect(w.repositories.isActive("a")).toBe(false);
+      expect(w.repositories.recordedRoot("a")).toBeNull();
+      expect(w.repositories.state("a")).toBe("needs-reapproval");
+      expect(w.repositories.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false, state: "needs-reapproval" }]);
+      expect(row(w.db, "a")).toEqual(before);
+    }
+    // Its grants can't name it, and the same folder can't be approved again while it holds the id.
+    const controllers = new HostControllers(w.db, ensureHostIdentity(w.db), { repositoryActive: id => w.repositories.isActive(id) });
+    expect(() => controllers.issue({ repositories: { a: ["read"] } })).toThrow();
+    expect(() => w.repositories.approve("b", w.repo)).toThrow(/already approved/);
+    expect(w.repositories.retire("a")).toBe(true);
+    expect(w.repositories.approve("b", w.repo)).toBe(w.repo);
+    expect(row(w.db, "b").volume_uuid).toBe(OTHER_VOLUME);
+    expect(w.repositories.isActive("b")).toBe(true);
+    expect(() => controllers.issue({ repositories: { b: ["read"] } })).not.toThrow();
   });
 
-  it("refuses to confirm a checkout that replaced the approved one, an unknown id or a retired one", () => {
+  it("reads a replaced checkout as unavailable, never as needing reapproval", () => {
     const mac = fakeMac();
     const w = world(mac.identity);
-    w.repositories.approve("a", w.repo);
-    legacy(w.db, "a");
+    approvedBySchema6(w, { a: w.repo });
     reboot(w.db, "a");
     fs.renameSync(w.repo, `${w.repo}-old`);
     fs.mkdirSync(w.repo);
     git(w.repo, "init", "-q", "-b", "main");
-    expect(() => w.repositories.confirm("a")).toThrow(/no longer the approved checkout/);
-    expect(row(w.db, "a").volume_uuid).toBeNull();
-    // Replaced, it no longer reads as only needing reapproval.
     expect(w.repositories.state("a")).toBe("unavailable");
-    expect(w.repositories.confirm("missing")).toBe(false);
-    expect(w.repositories.retire("a")).toBe(true);
-    expect(w.repositories.confirm("a")).toBe(false);
-    expect(w.repositories.state("a")).toBe("retired");
+    expect(w.repositories.isActive("a")).toBe(false);
+    expect(row(w.db, "a").volume_uuid).toBeNull();
   });
 
   it("keeps the recorded persistent identity fixed once set", () => {
@@ -199,7 +218,6 @@ describe("approved repositories on other platforms", () => {
     rewrite(w.db, "UPDATE host_repositories SET git_dev = '1' WHERE repository_id = 'a'");
     expect(() => w.repositories.root("a")).toThrow(HostRepositoryError);
     expect(() => w.repositories.root("a")).not.toThrow(RepositoryNeedsReapprovalError);
-    expect(() => w.repositories.confirm("a")).toThrow(/no longer the approved checkout/);
     expect(w.repositories.list()[0]?.state).toBe("unavailable");
     expect(reads).toBe(0);
   });

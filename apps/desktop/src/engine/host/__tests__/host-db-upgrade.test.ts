@@ -79,11 +79,15 @@ describe("host.db upgrades from every schema version", () => {
     handles.push(db);
     expect(db.prepare("SELECT git_dev, volume_uuid, git_birth, retired_at FROM host_repositories").get())
       .toEqual({ git_dev: "5", volume_uuid: null, git_birth: null, retired_at: null });
-    // A new device number alone is refused: only with a persistent identity, recorded once.
+    // The device number never changes; the persistent identity is recorded once, both parts together, well formed.
     expect(() => db.prepare("UPDATE host_repositories SET git_dev = '6'").run()).toThrow(/only changes by being retired/);
-    db.prepare("UPDATE host_repositories SET git_dev = '6', volume_uuid = '3F9B2366-0000-4000-8000-000000000001', git_birth = '7'").run();
+    expect(() => db.prepare("UPDATE host_repositories SET volume_uuid = '3F9B2366-0000-4000-8000-000000000001'").run()).toThrow(/CHECK/);
+    expect(() => db.prepare("UPDATE host_repositories SET volume_uuid = '3f9b2366-0000-4000-8000-000000000001', git_birth = '7'").run()).toThrow(/CHECK/);
+    expect(() => db.prepare("UPDATE host_repositories SET volume_uuid = '3F9B2366-0000-4000-8000-000000000001', git_birth = '7a'").run()).toThrow(/CHECK/);
+    expect(() => db.prepare("UPDATE host_repositories SET volume_uuid = '3F9B2366-0000-4000-8000-000000000001', git_birth = ''").run()).toThrow(/CHECK/);
+    db.prepare("UPDATE host_repositories SET volume_uuid = '3F9B2366-0000-4000-8000-000000000001', git_birth = '7'").run();
     expect(() => db.prepare("UPDATE host_repositories SET volume_uuid = '3F9B2366-0000-4000-8000-000000000002'").run()).toThrow(/only changes by being retired/);
-    expect(() => db.prepare("UPDATE host_repositories SET volume_uuid = 'short'").run()).toThrow();
+    expect(() => db.prepare("UPDATE host_repositories SET git_birth = '8'").run()).toThrow(/only changes by being retired/);
     db.prepare("UPDATE host_repositories SET retired_at = 2").run();
     expect(() => db.prepare("UPDATE host_repositories SET retired_at = NULL").run()).toThrow(/only changes by being retired/);
   });

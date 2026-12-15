@@ -13,8 +13,9 @@ export class HostRepositoryError extends Error {
 /**
  * The approved folder is still at its path, but this host can't show it is
  * the checkout that was approved (on macOS: a row approved before volume
- * UUIDs were recorded, read after a reboot). Never adopted on its own: the
- * host's owner confirms it (`repositories confirm`) or retires the id.
+ * UUIDs were recorded, read after a reboot). Another volume can hold the
+ * same path and inode, so the id is never carried over: the host's owner
+ * retires it and approves the folder under a new id, with new grants.
  */
 export class RepositoryNeedsReapprovalError extends HostRepositoryError {}
 
@@ -102,7 +103,7 @@ export class HostRepositories {
     if (this.matches(row, current.stat) !== "same") {
       // Same folder, Git directory and inode, but a device number from another boot and no volume UUID to prove it.
       if (current.gitDev !== row.git_dev && !row.volume_uuid && this.identity.platform === "darwin")
-        throw new RepositoryNeedsReapprovalError("This repository needs reapproval: the Mac restarted since it was approved, and the folder can't be shown to be the same checkout. Confirm it with `zeros host repositories confirm`, or retire it.");
+        throw new RepositoryNeedsReapprovalError("This repository needs reapproval: the Mac restarted since it was approved, and the folder can't be shown to be the same checkout. Retire it, approve the folder again under a new id, and grant it again.");
       throw new HostRepositoryError("The approved repository folder moved or changed; approve it again under a new id.");
     }
     if (!row.volume_uuid) this.recordPersistentIdentity(row, current);
@@ -123,36 +124,6 @@ export class HostRepositories {
     } catch {
       return null;
     }
-  }
-
-  /**
-   * Host administration only: the owner confirms that a repository reading
-   * "needs reapproval" is still the checkout they approved. Only the same
-   * folder, Git directory and inode qualify; its identity is recorded again
-   * for this boot. A replaced checkout is refused: retire the id and approve
-   * the new one under a new id, so it never inherits grants or receipts.
-   */
-  confirm(repositoryId: string): boolean {
-    const row = this.row(repositoryId);
-    if (!row || row.retired_at !== null) return false;
-    const current = this.verifiedCheckout(row.root);
-    if (current.root !== row.root || current.gitDir !== row.git_dir || current.gitIno !== row.git_ino)
-      throw new HostRepositoryError("That folder is no longer the approved checkout; retire the id and approve the new checkout under a new id.");
-    if (this.matches(row, current.stat) === "same") {
-      if (!row.volume_uuid) this.recordPersistentIdentity(row, current);
-      return true;
-    }
-    // Only a row that never recorded a volume UUID can be confirmed: one that did and no longer matches is another checkout.
-    if (this.identity.platform !== "darwin" || row.volume_uuid)
-      throw new HostRepositoryError("That folder is no longer the approved checkout; retire the id and approve the new checkout under a new id.");
-    const persistent = this.persistentOf(current)!;
-    withImmediate(this.db, () => {
-      this.db.prepare(`
-        UPDATE host_repositories SET git_dev = ?, volume_uuid = ?, git_birth = ?
-        WHERE repository_id = ? AND retired_at IS NULL AND git_dev = ? AND git_ino = ?
-      `).run(current.gitDev, persistent.volumeUuid, persistent.birthtimeNs, row.repository_id, row.git_dev, row.git_ino);
-    });
-    return true;
   }
 
   state(repositoryId: string): RepositoryState | null {

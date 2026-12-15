@@ -114,7 +114,7 @@ describe("remote host transport: admission", () => {
 
   it("never lets a controller reach administration: admin frames close the connection and change nothing", async () => {
     const h = await host();
-    const admin = createHostAdmin({ controllers: h.controllers, repositories: { approve: () => "", retire: () => false, confirm: () => false, list: () => [] } });
+    const admin = createHostAdmin({ controllers: h.controllers, repositories: { approve: () => "", retire: () => false, list: () => [] } });
     const a = admin.issueController({ repositories: { web: FULL } });
     const b = admin.issueController({ repositories: { api: FULL } });
     const before = admin.listControllers();

@@ -344,6 +344,34 @@ describe("approved repositories", () => {
     expect(port.repositoryApproved("a")).toBe(true);
   });
 
+  it("keeps an existing workspace readable after a macOS restart gives the volume a new device number", async () => {
+    const w = world();
+    const volume = { uuid: "3F9B2366-0000-4000-8000-000000000001" };
+    const mac = new HostRepositories(host!.hostDb, { profileRoot: host!.layout.root, desktopRoots: host!.desktopRoots }, Date.now,
+      { platform: "darwin", volumeUuid: () => volume.uuid });
+    mac.approve("a", w.repo);
+    const port = new RealHostEnginePort(mac, () => {});
+    const reserved = port.allocateNativeWorkspaceId("task");
+    const reservation = { operationId: randomUUID(), workspaceId: randomUUID(), nativeWorkspaceId: reserved, repositoryId: "a", reservedAt: Date.now() };
+    await port.createWorkspace({ operationId: reservation.operationId, workspaceId: reservation.workspaceId, nativeWorkspaceId: reserved, repositoryId: "a" });
+    fs.writeFileSync(path.join(getWorkspaceById(reserved)!.path, "README.md"), "changed before the restart\n");
+
+    // The restart: the same folder and inode, read under another device number.
+    const db = host!.hostDb;
+    const trigger = (db.prepare("SELECT sql FROM sqlite_master WHERE name = 'host_repositories_fixed'").get() as { sql: string }).sql;
+    db.exec("DROP TRIGGER host_repositories_fixed");
+    db.prepare("UPDATE host_repositories SET git_dev = '1' WHERE repository_id = 'a'").run();
+    db.exec(trigger);
+
+    expect(port.repositoryApproved("a")).toBe(true);
+    expect(await port.workspaceCreation(reservation)).toBe("complete");
+    expect((await port.diff(reserved, "a", HOST_DIFF_LIMITS))!.patch).toContain("+changed before the restart");
+    // Another volume at the same path: nothing is readable any more.
+    volume.uuid = "3F9B2366-0000-4000-8000-000000000002";
+    expect(port.repositoryApproved("a")).toBe(false);
+    expect(await port.diff(reserved, "a", HOST_DIFF_LIMITS)).toBeNull();
+  });
+
   it("keeps an approved row fixed", () => {
     const w = world();
     w.repositories.approve("a", w.repo);

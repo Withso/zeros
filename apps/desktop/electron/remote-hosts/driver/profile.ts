@@ -134,7 +134,17 @@ function readMarker(root: string, uid: number | undefined, name = DRIVER_MARKER)
 }
 
 /** The folder itself: a private directory of this user, not a link, and the one its marker names. */
-function assertProfileFolder(root: string, marker: DriverMarker | null, uid: number | undefined, checks: DriverProfileChecks = {}): { dev: string; ino: string; stat: BigIntStats } {
+type LiveIdentity = { dev: string; ino: string };
+
+/**
+ * `live`: the exact device and inode this process saw when it first checked
+ * the folder. Once a profile is made or opened, every later check needs
+ * them unchanged; the persistent identity only carries a profile across a
+ * restart, never across a change while it is in use.
+ */
+function assertProfileFolder(
+  root: string, marker: DriverMarker | null, uid: number | undefined, checks: DriverProfileChecks = {}, live?: LiveIdentity,
+): { dev: string; ino: string; stat: BigIntStats } {
   let stat;
   try {
     stat = lstatSync(root, { bigint: true });
@@ -144,6 +154,8 @@ function assertProfileFolder(root: string, marker: DriverMarker | null, uid: num
   if (!stat.isDirectory() || (Number(stat.mode) & 0o077) !== 0 || (uid !== undefined && Number(stat.uid) !== uid))
     refuse(`The driver profile ${root} is not a private folder of this user.`);
   const identity = { dev: stat.dev.toString(), ino: stat.ino.toString(), stat };
+  if (live && (live.dev !== identity.dev || live.ino !== identity.ino))
+    refuse(`The driver profile ${root} changed while it was in use.`);
   if (marker && !isMarkedFolder(marker, root, stat, checks)) {
     if (identity.ino === marker.ino && identity.dev !== marker.dev && !marker.volumeUuid && (checks.identity ?? systemIdentityPlatform).platform === "darwin")
       refuse(`The driver profile ${root} can't be shown to be the folder its marker was made for: the Mac restarted since, and the marker predates reboot-safe identities. ` +
@@ -221,7 +233,19 @@ export function initDriverProfile(given: string, sealer: DriverSealer, provision
   }
   syncDirectory(path.dirname(root));
   const { stat, ...identity } = assertProfileFolder(root, null, uid, checks);
-  const persistent = persistentFields(root, stat, checks);
+  let persistent: ReturnType<typeof persistentFields>;
+  try {
+    persistent = persistentFields(root, stat, checks);
+  } catch (error) {
+    // Nothing is in the new folder yet: take it back, so no unusable profile is left behind.
+    try {
+      rmdirSync(root);
+      syncDirectory(path.dirname(root));
+    } catch {
+      refuse(`${(error as Error).message} ${root} was left in place; remove it yourself.`);
+    }
+    throw error;
+  }
   checks.onStep?.("made");
   const release = lockDriverProfile(root);
   try {
@@ -231,7 +255,7 @@ export function initDriverProfile(given: string, sealer: DriverSealer, provision
       ...(sealer === "keychain" ? { keychainAccount: randomUUID(), keychainKeyDigest: provisioning.keychainKeyDigest ?? refuse("A Keychain profile needs its key's digest.") } : {}),
     };
     // The folder this process made is still the one at this path, and holds only its lock.
-    assertProfileFolder(root, marker, uid, checks);
+    assertProfileFolder(root, marker, uid, checks, identity);
     assertOnlyOwnEntries(root, new Set([DRIVER_LOCK]));
     writePrivateFile(path.join(root, DRIVER_PROVISIONING), marker);
     syncDirectory(root);
@@ -239,7 +263,7 @@ export function initDriverProfile(given: string, sealer: DriverSealer, provision
     try {
       provisioning.provision(root, marker);
     } catch (error) {
-      if (undoProvisioning(root, marker, provisioning, uid, checks)) {
+      if (undoProvisioning(root, marker, provisioning, uid, checks, identity)) {
         release();
         // Removed without recursion, so anything that appeared meanwhile keeps it in place. Such a folder is no
         // profile (no marker, no record) that `cleanup` could open: the person is told where it is instead.
@@ -258,7 +282,7 @@ export function initDriverProfile(given: string, sealer: DriverSealer, provision
       }
       throw error;
     }
-    assertProfileFolder(root, marker, uid, checks);
+    assertProfileFolder(root, marker, uid, checks, identity);
     writePrivateFile(path.join(root, DRIVER_MARKER), marker);
     unlinkSync(path.join(root, DRIVER_PROVISIONING));
     syncDirectory(root);
@@ -269,10 +293,12 @@ export function initDriverProfile(given: string, sealer: DriverSealer, provision
 }
 
 /** Takes back a failed `init`: only once the key is surely gone, and only the files `init` itself wrote. False leaves the record for `cleanup`. */
-function undoProvisioning(root: string, marker: DriverMarker, provisioning: DriverProvisioning, uid: number | undefined, checks: DriverProfileChecks): boolean {
+function undoProvisioning(
+  root: string, marker: DriverMarker, provisioning: DriverProvisioning, uid: number | undefined, checks: DriverProfileChecks, live: LiveIdentity,
+): boolean {
   try {
     // Still the folder this `init` made: nothing is taken back in a folder put in its place.
-    assertProfileFolder(root, marker, uid, checks);
+    assertProfileFolder(root, marker, uid, checks, live);
     provisioning.unprovision(root, marker);
     unlinkSync(path.join(root, DRIVER_PROVISIONING));
     syncDirectory(root);
@@ -283,11 +309,14 @@ function undoProvisioning(root: string, marker: DriverMarker, provisioning: Driv
 }
 
 /** Checks an existing driver profile: isolation, the folder, and its marker (or, for `cleanup` only, an unfinished `init`'s record). */
-export function readDriverProfile(given: string, checks: DriverProfileChecks = {}, options: { unfinished?: boolean } = {}): { root: string; marker: DriverMarker; ready: boolean } {
+export function readDriverProfile(
+  given: string, checks: DriverProfileChecks = {}, options: { unfinished?: boolean } = {},
+): { root: string; marker: DriverMarker; ready: boolean; live: LiveIdentity } {
   const root = canonicalRoot(given);
   assertIsolated(root, checks);
   const uid = checks.uid ?? process.getuid?.();
-  assertProfileFolder(root, null, uid, checks);
+  const { dev, ino } = assertProfileFolder(root, null, uid, checks);
+  const live = { dev, ino };
   let ready = true;
   let marker: DriverMarker;
   try {
@@ -297,14 +326,16 @@ export function readDriverProfile(given: string, checks: DriverProfileChecks = {
     marker = readMarker(root, uid, DRIVER_PROVISIONING);
     ready = false;
   }
-  assertProfileFolder(root, marker, uid, checks);
-  return { root, marker, ready };
+  assertProfileFolder(root, marker, uid, checks, live);
+  return { root, marker, ready, live };
 }
 
 export interface OwnedDriverProfile {
   root: string;
   marker: DriverMarker;
   ready: boolean;
+  /** The folder's exact device and inode when it was opened: required unchanged until it is released or removed. */
+  live: LiveIdentity;
   release(): void;
 }
 
@@ -319,9 +350,9 @@ export function ownDriverProfile(given: string, checks: DriverProfileChecks = {}
   try {
     checks.onStep?.("locked");
     const again = readDriverProfile(given, checks, options);
-    if (again.ready !== first.ready || !sameMarker(again.marker, first.marker))
+    if (again.ready !== first.ready || !sameMarker(again.marker, first.marker) || again.live.dev !== first.live.dev || again.live.ino !== first.live.ino)
       refuse(`The driver profile ${first.root} changed while it was being opened.`);
-    return { ...first, marker: upgradeMarker(first.root, first.marker, first.ready, checks), release };
+    return { ...first, marker: upgradeMarker(first.root, first.marker, first.ready, first.live, checks), release };
   } catch (error) {
     release();
     throw error;
@@ -334,10 +365,12 @@ export function ownDriverProfile(given: string, checks: DriverProfileChecks = {}
  * outlasts the next reboot. Replaced in one rename; if the volume can't be
  * read now, the marker stays as it is and is tried again next time.
  */
-function upgradeMarker(root: string, marker: DriverMarker, ready: boolean, checks: DriverProfileChecks): DriverMarker {
+function upgradeMarker(root: string, marker: DriverMarker, ready: boolean, live: LiveIdentity, checks: DriverProfileChecks): DriverMarker {
   if (!ready || marker.volumeUuid) return marker;
   const stat = lstatSync(root, { bigint: true });
-  if (stat.dev.toString() !== marker.dev || stat.ino.toString() !== marker.ino) return marker;
+  // A version 1 marker opened only because its device and inode matched; anything else now is a change while opening.
+  if (stat.dev.toString() !== live.dev || stat.ino.toString() !== live.ino || live.dev !== marker.dev || live.ino !== marker.ino)
+    refuse(`The driver profile ${root} changed while it was being opened.`);
   let persistent: PersistentFolderIdentity | null;
   try {
     persistent = persistentIdentityOf(root, stat, checks.identity ?? systemIdentityPlatform);
@@ -389,14 +422,14 @@ export function lockDriverProfile(root: string): () => void {
  * and `cleanup` can be run again.
  */
 export function removeDriverProfile(owned: OwnedDriverProfile, checks: DriverProfileChecks = {}, retireKey: () => void = () => undefined): void {
-  const { root, marker } = owned;
+  const { root, marker, live } = owned;
   assertOnlyOwnEntries(root);
   checks.onStep?.("removing");
   const parent = path.dirname(root);
   const aside = path.join(parent, `.${path.basename(root)}.removing-${randomUUID()}`);
   (checks.rename ?? renameSync)(root, aside);
   const moved = lstatSync(aside, { bigint: true });
-  if (!moved.isDirectory() || !isMarkedFolder(marker, aside, moved, checks))
+  if (!moved.isDirectory() || moved.dev.toString() !== live.dev || moved.ino.toString() !== live.ino || !isMarkedFolder(marker, aside, moved, checks))
     refuse(`The folder at ${root} was not the driver profile it was checked as; it was moved to ${aside} and not removed.`);
   try {
     assertOnlyOwnEntries(aside);

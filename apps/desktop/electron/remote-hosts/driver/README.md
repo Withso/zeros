@@ -217,7 +217,7 @@ After a driver restart, a send from before reads `may-have-run`. It can only be 
 
 A restart ends the host, the `ssh-agent` key and the shell's variables. Start the host again on the same profile and `ssh-add` the key again. The approved repository and the driver profile stay valid, because on macOS both also record their volume's UUID and their folder's birth time.
 
-A repository approved by an older host build has no volume UUID until the host uses it once. After a restart before that, `host repositories list` shows it as `needs reapproval`, and controllers can't use it. If the folder is still the checkout you approved, run `node --import tsx apps/desktop/src/cli.ts host repositories confirm <repository-id> --profile "$P/host"`. A checkout put in its place is refused: retire the id and approve the new checkout under a new id.
+A repository approved by an older host build has no volume UUID until the host uses it once. After a restart before that, `host repositories list` shows it as `needs reapproval`, and controllers can't use it. Retire it (`host repositories retire <repository-id>`), approve the folder again under a new id, and grant it to controllers again. A moved or replaced checkout shows as `unavailable`.
 
 A driver profile made by an older driver is refused after a restart. Delete its Keychain item yourself with the command the refusal prints, then remove the folder and run `init` again.
 

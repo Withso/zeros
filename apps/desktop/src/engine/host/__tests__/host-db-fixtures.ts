@@ -19,8 +19,8 @@ export function downgradeHostDbToVersion6(db: Database.Database): void {
   db.exec(`
     BEGIN IMMEDIATE;
     DROP TRIGGER host_repositories_fixed;
-    ALTER TABLE host_repositories DROP COLUMN volume_uuid;
     ALTER TABLE host_repositories DROP COLUMN git_birth;
+    ALTER TABLE host_repositories DROP COLUMN volume_uuid;
     CREATE TRIGGER host_repositories_fixed
       BEFORE UPDATE ON host_repositories
       WHEN OLD.retired_at IS NOT NULL OR NEW.retired_at IS NULL

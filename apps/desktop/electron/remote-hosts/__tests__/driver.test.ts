@@ -10,7 +10,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { tempDir as madeTempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { DRIVER_EXIT, parseDriverArgs, runRemoteDriver, type DriverDeps } from "../driver/driver";
-import { DRIVER_MARKER, DRIVER_PROVISIONING, lockDriverProfile, ownDriverProfile, readDriverProfile, type DriverProfileChecks } from "../driver/profile";
+import { DRIVER_MARKER, DRIVER_PROVISIONING, lockDriverProfile, ownDriverProfile, readDriverProfile, removeDriverProfile, type DriverProfileChecks } from "../driver/profile";
 import { aesSealing, createKeychainKey, DRIVER_KEYCHAIN_SERVICE, keychainKeyDigest, keychainSealing, newKeychainKey, type KeychainOwnership, type SecurityRunner } from "../driver/sealing";
 import { testHostKey } from "./ssh-keys";
 
@@ -668,5 +668,21 @@ describe("a driver profile across a macOS restart (review 37)", () => {
     const root = path.join(tempDir("zrd-"), "mac profile");
     expect(await m.run(["init", "--profile", root])).toMatchObject({ code: DRIVER_EXIT.refused });
     expect(m.security.items.size).toBe(0);
+    // The folder init made is taken back: nothing unusable is left behind, and init can run again.
+    expect(existsSync(root)).toBe(false);
+    m.volume.uuid = VOLUME;
+    expect((await m.run(["init", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
+  });
+
+  it("cleanup removes only the exact folder it opened, even one carrying the same marker identity", async () => {
+    const m = mac();
+    const root = path.join(tempDir("zrd-"), "mac profile");
+    expect((await m.run(["init", "--profile", root])).code).toBe(DRIVER_EXIT.ok);
+    const owned = ownDriverProfile(root, m.checks);
+    releases.push(owned.release);
+    expect(owned.live).toEqual({ dev: expect.stringMatching(/^\d+$/), ino: expect.stringMatching(/^\d+$/) });
+    // Say the volume was swapped under the same marker identity while the profile was open.
+    expect(() => removeDriverProfile({ ...owned, live: { ...owned.live, ino: "1" } }, m.checks)).toThrow(/not the driver profile it was checked as/);
+    expect(m.security.items.size).toBe(1);
   });
 });

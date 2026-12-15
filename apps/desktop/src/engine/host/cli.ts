@@ -35,8 +35,7 @@ const USAGE = `Usage:
   zeros host pairing review --profile <dir>
   zeros host repositories list --profile <dir> [--json]
   zeros host repositories approve <repository-id> <folder> --profile <dir>
-  zeros host repositories retire <repository-id> --profile <dir>
-  zeros host repositories confirm <repository-id> --profile <dir>`;
+  zeros host repositories retire <repository-id> --profile <dir>`;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -51,8 +50,7 @@ type Command =
   | { kind: "pairing-review"; profile: string }
   | { kind: "repositories-list"; profile: string; json: boolean }
   | { kind: "repositories-approve"; profile: string; repositoryId: string; root: string }
-  | { kind: "repositories-retire"; profile: string; repositoryId: string }
-  | { kind: "repositories-confirm"; profile: string; repositoryId: string };
+  | { kind: "repositories-retire"; profile: string; repositoryId: string };
 
 const REPOSITORY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 
@@ -95,10 +93,9 @@ export function parseHostArgs(args: readonly string[]): Command {
   }
   if (verb === "pairing" && sub === "review" && positional.length === 2 && !json) return { kind: "pairing-review", profile: needProfile() };
   if (verb === "repositories" && sub === "list" && positional.length === 2) return { kind: "repositories-list", profile: needProfile(), json };
-  if (verb === "repositories" && (sub === "approve" || sub === "retire" || sub === "confirm") && target && !json) {
+  if (verb === "repositories" && (sub === "approve" || sub === "retire") && target && !json) {
     if (!REPOSITORY_ID.test(target)) throw new UsageError("A repository id is 1 to 256 letters, digits, dots, dashes or underscores.");
     if (sub === "retire" && rest.length === 0) return { kind: "repositories-retire", profile: needProfile(), repositoryId: target };
-    if (sub === "confirm" && rest.length === 0) return { kind: "repositories-confirm", profile: needProfile(), repositoryId: target };
     if (sub === "approve" && rest.length === 1) return { kind: "repositories-approve", profile: needProfile(), repositoryId: target, root: path.resolve(rest[0]) };
   }
   throw new UsageError(`Unknown command: zeros host ${positional.join(" ")}`);
@@ -151,8 +148,6 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
         return await repositoriesApprove(command.profile, command.repositoryId, command.root, io);
       case "repositories-retire":
         return await repositoriesRetire(command.profile, command.repositoryId, io);
-      case "repositories-confirm":
-        return await repositoriesConfirm(command.profile, command.repositoryId, io);
     }
   } catch (error) {
     io.err(error instanceof HostProfileBusyError
@@ -185,7 +180,7 @@ async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise
       adminSocket: channel?.socketPath ?? null,
       services: HOST_SERVICES,
       controllers: { active: grants.length - revoked.length - expired.length, expired: expired.length, revoked: revoked.length },
-      repositories: { approved: repositories.filter(row => !row.retired).length, retired: repositories.filter(row => row.retired).length },
+      repositories: { approved: repositories.filter(row => row.state === "approved").length, retired: repositories.filter(row => row.retired).length },
     };
   };
   const admitting = new HostAdminChannel({
@@ -462,24 +457,6 @@ async function repositoriesApprove(profile: string, repositoryId: string, root: 
     return HOST_CLI_EXIT.failed;
   }
   io.out(`Approved repository ${repositoryId}.`);
-  return HOST_CLI_EXIT.ok;
-}
-
-async function repositoriesConfirm(profile: string, repositoryId: string, io: HostCliIo): Promise<number> {
-  const outcome = await withRepositories(profile,
-    dir => callHostAdmin(dir, { op: "repositories.confirm", repositoryId }),
-    repositories => repositories.confirm(repositoryId));
-  if ("online" in outcome && !outcome.online.ok) {
-    io.err(outcome.online.reason === "unknown-repository"
-      ? `No approved repository ${repositoryId} is on this host.`
-      : `Not confirmed: ${outcome.online.message ?? outcome.online.reason}`);
-    return HOST_CLI_EXIT.failed;
-  }
-  if ("offline" in outcome && !outcome.offline) {
-    io.err(`No approved repository ${repositoryId} is on this host.`);
-    return HOST_CLI_EXIT.failed;
-  }
-  io.out(`Confirmed repository ${repositoryId}.`);
   return HOST_CLI_EXIT.ok;
 }
 
