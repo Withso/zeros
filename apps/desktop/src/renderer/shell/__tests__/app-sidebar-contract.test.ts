@@ -445,9 +445,10 @@ describe("sidebar typography and colour", () => {
       '<ChevronDown className="size-3!" strokeWidth={1.5} />',
     );
     expect(switcher).not.toContain("ExternalLink");
+    // Create organization, Manage and Upgrade to Pro open the web dashboard.
     expect(
       switcher.match(/<ArrowUpRight className="text-fg3 ml-auto" \/>/g),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
 });
 
