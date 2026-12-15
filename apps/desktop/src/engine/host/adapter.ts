@@ -198,15 +198,31 @@ export interface HostDiagnostic {
   operationId: string;
   operation: "workspace.create";
   stage: "engine-create" | "bind";
-  /** The failing error's own code (e.g. a GitError code), or UNEXPECTED. */
+  /** The failing error's code when it is one of DIAGNOSTIC_CATEGORIES, else UNEXPECTED. */
   category: string;
   /** What the controller was told: failed (nothing kept) or unknown (reconciled at the next start). */
   outcome: "failed" | "unknown";
 }
 
+/** The only error codes a diagnostic may name: a code is data the error's maker chose, so anything else is UNEXPECTED. */
+const DIAGNOSTIC_CATEGORIES: ReadonlySet<string> = new Set([
+  // The engine's Git errors a create can raise.
+  "NOT_A_REPO", "VALIDATION_FAILED", "WORKSPACE_ALREADY_EXISTS", "GIT_COMMAND_FAILED", "WORKTREE_NOT_FOUND", "WORKTREE_MISSING",
+  "BRANCH_IN_USE", "MERGE_IN_PROGRESS", "REBASE_IN_PROGRESS", "CONTAINMENT_TEARDOWN_FAILED",
+  // The host's own refusals.
+  "HOST_ENGINE_PORT", "HOST_REPOSITORY_REFUSED",
+  // File system.
+  "ENOENT", "EACCES", "EPERM", "EEXIST", "ENOTDIR", "EISDIR", "ENOTEMPTY", "EROFS", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE",
+  "ENAMETOOLONG", "ELOOP", "EIO", "EBUSY", "ETIMEDOUT",
+  // SQLite (extended codes count as their primary code).
+  "SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_FULL", "SQLITE_IOERR", "SQLITE_CONSTRAINT", "SQLITE_CORRUPT", "SQLITE_READONLY", "SQLITE_CANTOPEN",
+]);
+
 export function hostDiagnosticCategory(error: unknown): string {
   const code = error !== null && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
-  return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : "UNEXPECTED";
+  if (typeof code !== "string") return "UNEXPECTED";
+  const primary = /^SQLITE_[A-Z]+/.exec(code)?.[0] ?? code;
+  return DIAGNOSTIC_CATEGORIES.has(primary) ? primary : "UNEXPECTED";
 }
 
 export interface HostAdapterDeps {

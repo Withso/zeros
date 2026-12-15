@@ -1016,6 +1016,10 @@ describe("host adapter status", () => {
 
     // A code that isn't a plain constant is not passed through, and a log that throws changes nothing.
     expect(hostDiagnosticCategory(Object.assign(new Error("x"), { code: "/Users/me" }))).toBe("UNEXPECTED");
+    // A well-formed code that isn't a known one carries data too: refused.
+    expect(hostDiagnosticCategory(Object.assign(new Error("x"), { code: "MY_SECRET_REPO_NAME" }))).toBe("UNEXPECTED");
+    expect(hostDiagnosticCategory(Object.assign(new Error("x"), { code: "SQLITE_CONSTRAINT_TRIGGER" }))).toBe("SQLITE_CONSTRAINT");
+    expect(hostDiagnosticCategory(Object.assign(new Error("x"), { code: "ENOSPC" }))).toBe("ENOSPC");
     expect(hostDiagnosticCategory("text")).toBe("UNEXPECTED");
     const throwing = setup();
     (throwing.adapter as unknown as { deps: { diagnostic: () => void } }).deps.diagnostic = () => { throw new Error("log full"); };
