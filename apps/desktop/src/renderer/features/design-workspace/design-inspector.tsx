@@ -3783,13 +3783,18 @@ export const DesignInspector = React.memo(function DesignInspector({
     styleNodeIds.length <= 1 && frame.kind !== "text" ? frame : null;
   // S4: the header offers Create component for a frame or a layer that is not
   // a component yet. Zeros cannot make one itself, so it asks the agent.
+  // The selection's kind, not the header's derived flags, which wait on the
+  // panel being active and visible.
   const componentCandidate = onAskAgent && workspaceId && frame && !playing && (frameSelected || selectedNodeId) &&
-    styleNodeIds.length <= 1 && !componentHeader && optionsTarget?.kind !== "main" && !missingComponent && !frame.component
+    styleNodeIds.length <= 1 && selectionKind === "ordinary" && frame.kind !== "text" &&
+    !frameComponentPresentation && !frame.component && !missingComponent
     ? {
         directory: designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directory ?? "",
         file: frame.file,
         title: frame.title,
-        ...(selectedNodeId && !frameSelected ? { layer: { id: selectedNodeId, name: selectionTitle ?? selectionName } } : {}),
+        ...(selectedNodeId && !frameSelected
+          ? { layer: { id: selectedNodeId, name: selectionTitle ?? (namedDetails ? selectionName : "the selected layer") } }
+          : {}),
       }
     : null;
   const playbackButton = (file: string, label: string, stop: boolean) => (

@@ -1403,6 +1403,9 @@ function OwnedDesignWorkspaceSidebarPanels({
           {expanded ? (
             <IconButton
               type="button"
+              // A portal keeps this tree's context, not the tab row's: name
+              // the tab row's 28px size.
+              size="standard"
               label="Collapse all layers"
               // Anything open anywhere counts, including containers inside a
               // frame the user has since folded — one click closes the whole
