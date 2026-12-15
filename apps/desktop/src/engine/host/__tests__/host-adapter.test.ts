@@ -1228,6 +1228,70 @@ describe("host adapter step 2.2b proof operations", () => {
     expectRefusedWithoutPrompt(host, turnId);
   });
 
+  /** Starts an edit turn without Edit, running `meanwhile` while the provider's first prompt is still held. */
+  async function heldEditTurn(host: ReturnType<typeof setup>, meanwhile: () => void) {
+    const started = deferred();
+    host.port.hold.startTurn = started.promise;
+    const workspaceId = await createWorkspace(host);
+    const chatId = await createChat(host, workspaceId);
+    const prompt = request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" });
+    const operating = host.adapter.operate(me, prompt.input, prompt.params);
+    await flush();
+    meanwhile();
+    started.release();
+    const operated = await operating;
+    await flush();
+    // The operation's own last check may refuse it after the turn started; the turn's events name it either way.
+    const turnId = host.events[0]!.event.turnId;
+    return { workspaceId, chatId, turnId, operated };
+  }
+  /** Not a refusal: the permission is offered as it was before refusals existed, and the existing checks decide what happens to it. */
+  function expectOfferedAsBefore(host: ReturnType<typeof setup>, { turnId, chatId }: { turnId: string; chatId: string }) {
+    expect(kinds(host)).not.toContain("refused");
+    expect(host.port.capabilityRefusals).toEqual([]);
+    expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript WHERE kind = 'refused'").get()).toEqual({ n: 0 });
+    expect(host.events.filter(entry => entry.event.kind === "permission").map(entry => entry.event.turnId)).toEqual([turnId]);
+    // The provider still waits on the prompt: nothing answered or skipped it.
+    expect(host.port.provider.running(chatId)).toBe(true);
+    expect(host.port.writes).toEqual([]);
+  }
+
+  it("does not count a grant that expires during the prompt's repository verification as missing Edit", async () => {
+    const expiresAt = NOW + 60_000;
+    const host = setup({ [ME]: grantFor(ME, { web: ALL }, { expiresAt }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const turn = await heldEditTurn(host, () => {
+      // Verifying the repository (Git, in the real port) takes long enough for the grant to lapse.
+      host.port.onApproval = () => {
+        clock.now = expiresAt;
+      };
+    });
+    expect(clock.now).toBe(expiresAt);
+    expect(turn.operated).toEqual({ ok: false, reason: "expired" });
+    expectOfferedAsBefore(host, turn);
+    // The grant's own expiry refuses the answer, as it did before.
+    const { requestId, resolverEpoch } = permissionOf(host, turn.turnId);
+    expect(await host.adapter.answer(me, {
+      principal: me, answer: { destination: { hostId: HOST, workspaceId: turn.workspaceId }, requestId, resolverEpoch, turnId: turn.turnId, kind: "permission" },
+      response: { decision: "allow" },
+    })).toEqual({ ok: false, reason: "expired" });
+    expect(host.port.writes).toEqual([]);
+  });
+
+  it("does not count a revoked grant, or a retired repository, at the prompt as missing Edit", async () => {
+    const revoked = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const first = await heldEditTurn(revoked, () => {
+      revoked.grants[ME] = grantFor(ME, { web: ALL }, { revokedAt: NOW - 1 });
+    });
+    expect(first.operated).toEqual({ ok: false, reason: "revoked" });
+    expectOfferedAsBefore(revoked, first);
+
+    const retired = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
+    const second = await heldEditTurn(retired, () => {
+      retired.port.retired.add("web");
+    });
+    expectOfferedAsBefore(retired, second);
+  });
+
   it("refuses at the write an edit after a permission that declares no capability, without Edit or with Edit added late", async () => {
     // Defence in depth: the write checks Edit itself, whatever the permission before it declared.
     const UNDECLARED: readonly FixtureStep[] = EDIT_FIXTURE_SCRIPT.map(step => step.kind === "permission" ? { kind: "permission", title: step.title } : step);

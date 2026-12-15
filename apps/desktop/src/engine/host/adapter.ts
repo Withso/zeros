@@ -625,7 +625,7 @@ export class HostAdapter {
         const offer = () => {
           // A turn that ended while its start was in flight leaves no prompt behind.
           if (this.turns.get(turn.turnId) !== turn) return;
-          if (event.kind === "permission" && event.needs === "edit" && !this.editStillGranted(turn)) {
+          if (event.kind === "permission" && event.needs === "edit" && this.editStanding(turn) === "missing") {
             // Never offered: no prompt, nothing pending, no write. The refusal
             // is recorded first, because the provider may finish the turn
             // synchronously once it hears it.
@@ -667,15 +667,25 @@ export class HostAdapter {
     }
   }
 
-  /** Edit was granted to the turn's owner when the turn started, and still is, under the turn's own grant epoch and binding. */
-  private editStillGranted(turn: Turn): boolean {
+  /**
+   * `missing` only when the owner's authority otherwise stands (grant, epoch,
+   * binding and repository, for Run agent) and Edit alone is absent, now or at
+   * the turn's start. Any other failure is not a refusal: the prompt is offered
+   * as before and the existing delivery, answer and write checks decide it.
+   */
+  private editStanding(turn: Turn): "granted" | "missing" | "other" {
     const owner: RemotePrincipal = {
       hostId: this.deps.hostId, profileId: this.deps.profileId, controllerId: turn.ownerId, grantEpoch: turn.grantEpoch,
     };
     const target: RemoteResolvedTarget = {
       kind: "workspace", repositoryId: turn.repositoryId, nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
     };
-    return turn.editAtStart && this.recheck(owner, "edit", target, turn.workspaceId).ok;
+    if (!this.recheck(owner, "run-agent", target, turn.workspaceId).ok) return "other";
+    if (!turn.editAtStart) return "missing";
+    // Repository approval was just verified; the grant and clock are read again last.
+    const edit = this.finalCheck(owner, "edit", target, turn.workspaceId);
+    if (edit.ok) return "granted";
+    return edit.reason === "capability-not-granted" ? "missing" : "other";
   }
 
   /**
