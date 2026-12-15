@@ -441,7 +441,7 @@ struct ChatSendQueueTests {
         var queue = ChatSendQueue()
         queue.enqueue(try send("a", "Run the tests"))
         #expect(SendCardStatus(queue, online: true, live: nil, inChat: false, held: false) == nil)
-        #expect(SendCardStatus.outgoing(queue, held: false) == [OutgoingMessage(id: "a", text: "Run the tests")])
+        #expect(SendCardStatus.outgoing(queue, held: false) == [OutgoingMessage(id: "a", text: "Run the tests", sending: true)])
         queue.begin("a")
         queue.enqueue(try send("b"))
         #expect(SendCardStatus(queue, online: true, live: nil, inChat: false, held: false) == .queued(count: 1))

@@ -351,6 +351,14 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 public struct OutgoingMessage: Sendable, Equatable, Identifiable {
     public let id: String
     public let text: String
+    /// Not yet answered by the server: the bubble says "Sending…" under it, as on the board.
+    public var sending = false
+
+    public init(id: String, text: String, sending: Bool = false) {
+        self.id = id
+        self.text = text
+        self.sending = sending
+    }
 }
 
 /// What the queue card above the composer says, most urgent first.
@@ -388,7 +396,7 @@ public enum SendCardStatus: Sendable, Equatable {
         var shown: [OutgoingMessage] = []
         if let delivered = queue.delivered { shown.append(.init(id: delivered.id, text: delivered.text)) }
         if !held, let head = queue.entries.first, head.state == .waiting || head.state == .sending {
-            shown.append(.init(id: head.id, text: head.text))
+            shown.append(.init(id: head.id, text: head.text, sending: true))
         }
         return shown
     }

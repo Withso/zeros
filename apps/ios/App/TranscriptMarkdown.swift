@@ -96,9 +96,10 @@ struct TranscriptMarkdown: View {
                                 GridRow {
                                     ForEach(rows[row].indices, id: \.self) { column in
                                         Text(Self.styled(rows[row][column]))
-                                            .font(row == 0 ? .footnote.weight(.medium) : .body)
+                                            .font(row == 0 ? .subheadline.weight(.medium) : .body)
                                             .foregroundStyle(row == 0 ? ZerosColor.secondary : ZerosColor.ink)
                                             .padding(.horizontal, 14).padding(.vertical, 10)
+                                            .frame(minHeight: 44)
                                     }
                                 }
                                 if row < rows.count - 1 { Divider().overlay(Color("border2")).gridCellUnsizedAxes(.horizontal) }
@@ -118,12 +119,12 @@ struct TranscriptMarkdown: View {
         })
     }
 
-    /// Inline code in Geist Mono on a quiet fill, as on the Mac; links in the accent colour.
+    /// Inline code in Geist Mono, as on the Mac; links in the accent colour. A fill behind it fails the contrast audit,
+    /// which measures the text against the line around it.
     static func styled(_ text: AttributedString) -> AttributedString {
         var styled = text
         for (intent, range) in text.runs[\.inlinePresentationIntent] where intent?.contains(.code) == true {
             styled[range].font = ZerosType.inlineCode
-            styled[range].backgroundColor = Color("bg3")
         }
         return styled
     }
@@ -140,6 +141,7 @@ private struct CodeBlock: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(verbatim: language ?? "code").font(ZerosType.codeLabel).foregroundStyle(ZerosColor.secondary)
+                    .textSelection(.disabled).accessibilityHidden(true)
                 Spacer()
                 Button {
                     copy(text)
@@ -155,11 +157,11 @@ private struct CodeBlock: View {
             Divider().overlay(Color("border2"))
             ScrollView(.horizontal) {
                 Text(verbatim: text).font(ZerosType.code).foregroundStyle(ZerosColor.ink)
-                    .lineSpacing(4).padding(14)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(verbatim: text))
+                    .lineSpacing(4).padding(14).frame(minHeight: 44)
             }
             .scrollIndicators(.hidden)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: (language.map { $0 + " code: " } ?? "Code: ") + text))
         }
         .background(ZerosColor.surface, in: .rect(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color("border2")) }

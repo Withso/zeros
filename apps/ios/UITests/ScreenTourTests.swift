@@ -80,7 +80,7 @@ final class ScreenTourTests: XCTestCase {
         app.buttons["session-switcher"].tap()
         XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 5))
         shoot(app, "chat-06-sessions-sheet")
-        app.buttons["Planning session"].tap()
+        app.buttons["session-choice-chat-1"].tap()
         XCTAssertTrue(app.buttons["Workspace menu"].waitForExistence(timeout: 10))
         shoot(app, "chat-07-planning")
         app.buttons["Workspace menu"].tap()

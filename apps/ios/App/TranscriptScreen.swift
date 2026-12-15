@@ -28,14 +28,24 @@ struct TranscriptScreen: View {
             .filter { item in !(rows?.contains { $0.msgId == item.id } ?? false) && !item.text.isEmpty }
     }
 
-    private func bubble(_ text: String) -> some View {
-        Text(verbatim: text).font(.body).foregroundStyle(ZerosColor.ink)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
-            .padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.vertical, 6)
-            .accessibilityIdentifier("outgoing-message")
+    private func bubble(_ message: OutgoingMessage) -> some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            Text(verbatim: message.text).font(.body).foregroundStyle(ZerosColor.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(ZerosColor.surface, in: .rect(cornerRadius: 18))
+                .accessibilityIdentifier("outgoing-message")
+            if message.sending {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text("Sending…").font(.caption).foregroundStyle(ZerosColor.secondary)
+                }
+                .transition(.opacity)
+            }
+        }
+        .padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.vertical, 6)
+        .animation(.snappy, value: message.sending)
     }
 
     var body: some View {
@@ -50,7 +60,7 @@ struct TranscriptScreen: View {
             if isNew && store.created {
                 // On the server already: its summary is unknown, not missing.
                 if !outgoing.isEmpty {
-                    VStack(spacing: 0) { ForEach(outgoing) { bubble($0.text) } }
+                    VStack(spacing: 0) { ForEach(outgoing) { bubble($0) } }
                         .padding(.horizontal, 20).padding(.top, 12)
                         .frame(maxHeight: .infinity, alignment: .top)
                 } else if workspaces.sessions(in: key)?.loading == true {
@@ -103,8 +113,13 @@ struct TranscriptScreen: View {
                         .accessibilityAddTraits(chat.id == store.key.chatID ? .isSelected : [])
                         .accessibilityIdentifier("session-choice-" + chat.id)
                     }
+                }
+                .tint(ZerosColor.ink)
+                .navigationTitle("Sessions")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
                     if let page = store.transcript.value, !page.groups.isEmpty {
-                        Section {
+                        ToolbarItem(placement: .topBarLeading) {
                             Button {
                                 guard store.metadata != nil, let current = store.transcript.value else { return }
                                 copy(current.copyText)
@@ -113,15 +128,11 @@ struct TranscriptScreen: View {
                                 Label {
                                     Text(page.read.nextRangeRequest == nil ? "Copy transcript" : "Copy loaded transcript")
                                 } icon: { Image("lucide-copy") }
-                                .foregroundStyle(ZerosColor.ink).frame(minHeight: 44)
                             }
                         }
                     }
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { switching = false } }
                 }
-                .tint(ZerosColor.ink)
-                .navigationTitle("Sessions")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("Done") { switching = false } }
             }
             .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         }
@@ -145,8 +156,10 @@ struct TranscriptScreen: View {
     /// A 44 pt glass circle, as iOS 26 draws a navigation bar's buttons.
     private func circle(_ systemName: String) -> some View {
         Image(systemName: systemName).font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
+            .accessibilityHidden(true)
             .frame(width: 44, height: 44)
-            .glassEffect(.regular.interactive(), in: .circle)
+            .glassEffect(.regular, in: .circle)
+            .contentShape(.circle)
     }
 
     private var back: some View {
@@ -227,7 +240,7 @@ struct TranscriptScreen: View {
                         }
                     }
                 }
-                ForEach(outgoing) { bubble($0.text).id("outgoing-" + $0.id) }
+                ForEach(outgoing) { bubble($0).id("outgoing-" + $0.id) }
             }
             .scrollTargetLayout()
         }
@@ -258,8 +271,10 @@ struct TranscriptScreen: View {
             if !atBottom {
                 Button { position.scrollTo(edge: .bottom) } label: {
                     Image("lucide-arrow-down").font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
+                        .accessibilityHidden(true)
                         .frame(width: 44, height: 44)
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .glassEffect(.regular, in: .circle)
+                        .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Latest messages")

@@ -95,7 +95,7 @@ struct WorkspaceHome: View {
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 8).frame(minHeight: 52)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .glassEffect(.regular, in: .capsule)
                     .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
