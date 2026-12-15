@@ -2,8 +2,9 @@
 // Mentions — @-picker data model, collectors, expansion
 // ──────────────────────────────────────────────────────────
 //
-// Two mention families share the @-picker:
+// Mention families sharing the @-picker:
 //   • selection — the live Design-mode browser selection (sync, 0/1 item).
+//   • agent — a Claude session's subagents, inserted as plain words.
 //   • file/folder — inclusive filesystem search through git_list_files/file.tree
 //     (async, shared per cwd/query; ignored and hidden paths are mentionable).
 //
@@ -24,7 +25,7 @@ import {
 } from "@zeros/protocol/workspace-paths";
 export type { WorkspaceEntry } from "@zeros/protocol/workspace-paths";
 
-export type MentionKind = "selection" | "file" | "folder";
+export type MentionKind = "selection" | "file" | "folder" | "agent";
 
 export interface MentionItem {
   id: string;
@@ -57,6 +58,39 @@ export function collectMentions(
       expansion: `the currently-selected element (<${sel.tag}>, selector ${sel.selector})`,
     },
   ];
+}
+
+/** The session's agents (Claude's custom and built-in subagents) whose name
+ *  contains the typed query. Picking one asks for it in plain words, so the
+ *  prompt reads the same to the agent and in the sent bubble. */
+export function buildAgentMentions(
+  agents: readonly { name: string; description: string }[],
+  query: string,
+  limit = 3,
+): MentionItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  return agents
+    .map(agent => ({ agent, at: agent.name.toLowerCase().indexOf(q) }))
+    .filter(({ at }) => at >= 0)
+    .sort((a, b) => a.at - b.at || a.agent.name.localeCompare(b.agent.name))
+    .slice(0, limit)
+    .map(({ agent }) => ({
+      id: `agent:${agent.name}`,
+      kind: "agent",
+      query: agent.name,
+      label: agent.name,
+      hint: agent.description.split("\n")[0]?.trim() || undefined,
+      token: `use the ${agent.name} agent`,
+      expansion: `use the ${agent.name} agent`,
+    }));
+}
+
+/** A skill's SKILL.md reads as its skill: the folder that holds it. */
+export function skillFileName(path: string): string | null {
+  const parts = path.split("/");
+  if (parts.length < 2 || parts.at(-1)?.toLowerCase() !== "skill.md") return null;
+  return parts.at(-2) || null;
 }
 
 export function filterMentions(

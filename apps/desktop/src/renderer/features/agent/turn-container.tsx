@@ -35,7 +35,7 @@ import {
   type ComposerInitialContent,
   type ComposerSegment,
 } from "./composer-editor";
-import type { AvailableCommand } from "../../platform/bridge/agent-events";
+import type { AvailableCommand, AvailableSubagent } from "../../platform/bridge/agent-events";
 import {
   PromptInput,
   PromptInputBody,
@@ -200,6 +200,7 @@ export interface EditAgentContext {
   /** Picker inputs, so the edit composer has the same pickers as the chat
    *  composer. */
   availableCommands?: AvailableCommand[];
+  availableSubagents?: readonly AvailableSubagent[];
   cwd?: string | null;
   originUrl?: string | null;
 }
@@ -511,6 +512,7 @@ function TurnPromptEditor({
     attachmentImagesActive: surfaceActive,
     originUrl: agentContext?.originUrl ?? null,
     availableCommands: agentContext?.availableCommands ?? [],
+    availableSubagents: agentContext?.availableSubagents,
     placeholder: "Edit your message…",
     suggestionPlacement: "caret",
     onSubmit: () => submitRef.current(),

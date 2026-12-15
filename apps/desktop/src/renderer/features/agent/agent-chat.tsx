@@ -205,6 +205,7 @@ import {
   slashCommandKind,
 } from "../../platform/bridge/agent-events";
 import type { ContentBlock } from "../../platform/bridge/agent-events";
+import { useSlashCommands } from "./composer-editor/use-slash-commands";
 import {
   isRecoverable,
   isTransportShaped,
@@ -952,6 +953,12 @@ function AgentChatBody({
   const setModeAvailable = setModeForCtx !== null;
   // Turns read this context; each TurnEventList derives its own isStreaming
   // and lastMessageId, so those two never re-render settled turns.
+  const { slashCommands: sentSlashCommands } = useSlashCommands({
+    cwd: readOnly ? null : session.cwd ?? chatThread?.folder ?? null,
+    agentId: session.agentId ?? chatThread?.agentId ?? null,
+    availableCommands: session.availableCommands,
+    active: surfaceActive,
+  });
   const transcriptCtx: RendererContext = useMemo(
     () => ({
       transcriptReadOnly,
@@ -978,6 +985,7 @@ function AgentChatBody({
       previewImage: previewImageThroughRef,
       previewImages: readOnly ? undefined : previewImagesThroughRef,
       attachmentCwd: chatThread?.folder ?? session.cwd ?? null,
+      slashCommands: sentSlashCommands,
       attachmentImagesActive: surfaceActive,
       liveTextSource,
       openFile: openFileThroughRef,
@@ -1012,6 +1020,7 @@ function AgentChatBody({
       previewImagesThroughRef,
       chatThread?.folder,
       session.cwd,
+      sentSlashCommands,
       surfaceActive,
       liveTextSource,
       readOnly,
@@ -2133,6 +2142,7 @@ function AgentChatBody({
     attachmentImagesActive: interactive,
     originUrl: composerOriginUrl,
     availableCommands: session.availableCommands,
+    availableSubagents: session.availableSubagents,
     placeholder: resolveComposerPlaceholder(conversationStarted),
     onSubmit: () => submitRef.current(),
     onEscape: () => queueKeysRef.current.escape(),
@@ -5354,6 +5364,7 @@ function AgentChatBody({
                               ?.promptCapabilities?.image !== false,
                           modelId: chatThread.model,
                           availableCommands: session.availableCommands,
+                          availableSubagents: session.availableSubagents,
                           cwd: session.cwd ?? chatThread.folder ?? null,
                           originUrl: composerOriginUrl,
                         }

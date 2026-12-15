@@ -77,6 +77,7 @@ import {
   subscribeFileAttachmentProgress,
 } from "../file-attachment-transfer";
 import { CHAT_REPLY_SOURCE, CHAT_SELECTION_SOURCE } from "../chat-selection";
+import { skillFileName } from "../mentions";
 
 function removePill(props: NodeViewProps): void {
   if (!props.editor.isEditable) return;
@@ -96,6 +97,8 @@ export function MentionPill(props: NodeViewProps) {
     kind: "file" | "folder" | "selection";
   };
   const canOpen = attrs.kind !== "folder" && ctx.sourceFilesOpen !== false && ctx.attachmentImagesActive && !!filePillPath(ctx.cwd, attrs.path);
+  const skill = attrs.kind === "file" ? skillFileName(attrs.path) : null;
+  const label = skill ?? attrs.label;
   const shell = (
       <NodeViewWrapper
         as="span"
@@ -108,25 +111,25 @@ export function MentionPill(props: NodeViewProps) {
         contentEditable={false}
       >
         <PillRemoveButton
-          label={attrs.label}
+          label={label}
           disabled={!ctx.editable}
           onRemove={() => {
             removePill(props);
           }}
         >
-          <FileTypeIcon
+          {skill ? <Book className="size-3" /> : <FileTypeIcon
             name={attrs.path || attrs.label}
             kind={attrs.kind}
             size={13}
-          />
+          />}
         </PillRemoveButton>
-        <Button type="button" variant="ghost" aria-label={`Open ${attrs.label}`} disabled={!canOpen}
+        <Button type="button" variant="ghost" aria-label={`Open ${label}`} disabled={!canOpen}
           onMouseDown={(event) => event.preventDefault()}
           onPointerEnter={() => { if (canOpen) warmFilePill(ctx.cwd, attrs.path); }}
           onFocus={() => { if (canOpen) warmFilePill(ctx.cwd, attrs.path); }}
           onClick={() => { if (canOpen) openFilePill(ctx.cwd, attrs.path); }}
           className="m-0 min-w-0 border-0 bg-transparent p-0 text-inherit hover:bg-transparent disabled:opacity-100">
-          <span className="max-w-[18rem] truncate">{attrs.label}</span>
+          <span className="max-w-[18rem] truncate">{label}</span>
         </Button>
       </NodeViewWrapper>
   );

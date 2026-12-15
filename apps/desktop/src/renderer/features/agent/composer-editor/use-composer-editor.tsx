@@ -74,6 +74,7 @@ import {
 } from "./context-graph-staging";
 import type { AttachmentValidation } from "../agent-attachments";
 import {
+  buildAgentMentions,
   buildPathMentions,
   collectMentions,
   filterMentions,
@@ -83,19 +84,11 @@ import { MentionFileSearch } from "../mention-files-cache";
 import { workspacePathScore } from "@zeros/protocol/workspace-paths";
 import { ComposerPrSearch } from "../composer-pr-search";
 import { filterSlashCommands } from "../slash-command-filter";
-import {filterCloudNativeCommands} from "../cloud-native-ui";
-import { mergeCodexCommands, slashCommandRunsOnPick } from "@zeros/protocol/builtin-commands";
+import { slashCommandRunsOnPick } from "@zeros/protocol/builtin-commands";
 import { filterPrs, type PrPickerItem } from "../pr-picker";
-import {
-  composerCommandsFor,
-  mergeCommands,
-} from "../../../platform/bridge/agent-events";
-import type { AvailableCommand } from "../../../platform/bridge/agent-events";
-import type { Skill } from "../../../platform/app";
-import { skillCatalog, skillCatalogKey, fetchSkillCatalog, loadSkillCatalog } from "../../../platform/skill-catalog";
-import { useCachedRead } from "../../../state/use-cached-read";
-import { canBackgroundSyncCloudWorkspace, subscribeCloudWorkspaces } from "../../../state/cloud-workspace-catalog";
-import { parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+import type { AvailableCommand, AvailableSubagent } from "../../../platform/bridge/agent-events";
+import { loadSkillCatalog } from "../../../platform/skill-catalog";
+import { useSlashCommands } from "./use-slash-commands";
 import { filePillPath } from "../../../shell/workbench/file-pill-navigation";
 import { validSkillSource } from "../../../platform/skill-source";
 import { useBrowserPickerSelection } from "../../../state/workspace-store";
@@ -114,7 +107,6 @@ import type {
 // scroll cap below. Keep the entire empty area editable and clickable.
 const EDITOR_MIN_HEIGHT_CLASS = "min-h-[40px]";
 const COMPOSER_FALLBACK_MIN_HEIGHT = 44;
-const EMPTY_SKILLS: Skill[] = [];
 
 // The cap and its overflow must live on the same element, the .composer-pm
 // contenteditable, or a long paste grows past the composer card. The cap is
@@ -159,6 +151,8 @@ export interface UseComposerEditorOpts {
   originUrl: string | null;
   /** Session-discovered slash commands (merged under the curated floor). */
   availableCommands: AvailableCommand[];
+  /** The session's subagents; Claude's appear under @. */
+  availableSubagents?: readonly AvailableSubagent[];
   placeholder: string;
   /** Plain Enter / ⌘Enter. */
   onSubmit: () => void;
@@ -458,32 +452,11 @@ export function useComposerEditor(
   const browserSelectionRef = useRef(browserSelection);
   browserSelectionRef.current = browserSelection;
 
-  // Project skills (<cwd>/skills/*.md) populate the picker the moment "/" opens,
-  // with no live session, and are Cursor's only skill source.
-  const skillKey = opts.discoverSkills === false ? null : skillCatalogKey(cwd, agentId);
-  const skillDiscoveryReady = useSyncExternalStore(subscribeCloudWorkspaces, () => {
-    const target = parseCloudWorkspaceKey(cwd);
-    return !target || canBackgroundSyncCloudWorkspace(target);
+  const { slashCommands, skillSources } = useSlashCommands({
+    cwd, agentId, availableCommands, active: attachmentImagesActive, discoverSkills: opts.discoverSkills !== false,
   });
-  const skillSnapshot = useCachedRead(skillCatalog, skillKey, fetchSkillCatalog, {
-    maxAgeMs: 10_000, enabled: attachmentImagesActive && skillDiscoveryReady,
-  });
-  const skillSources = skillSnapshot.data ?? EMPTY_SKILLS;
   const skillSourcesRef = useRef(skillSources);
   skillSourcesRef.current = skillSources;
-  const projectSkills = useMemo<AvailableCommand[]>(() => skillSources.map(skill => ({
-    name: skill.id, description: skill.description || skill.name, kind: "skill",
-  })), [skillSources]);
-
-  const slashCommands = useMemo(
-    // Runtime entries take precedence over project skills of the same kind in Codex.
-    () =>
-      filterCloudNativeCommands(composerCommandsFor(
-        agentId,
-        (agentId === "codex" ? mergeCodexCommands : mergeCommands)(projectSkills, availableCommands),
-      ),cwd,agentId),
-    [agentId, availableCommands, projectSkills,cwd],
-  );
   const slashCommandsRef = useRef(slashCommands);
   slashCommandsRef.current = slashCommands;
   useEffect(() => { store.dismiss(); }, [store, cwd, agentId, attachmentImagesActive]);
@@ -555,7 +528,9 @@ export function useComposerEditor(
         ? entries.filter(entry => workspacePathScore(untrimmed, entry) !== null)
         : entries;
       const paths = buildPathMentions(matching, query, 8);
-      return [...sel, ...paths].slice(0, 10);
+      const agents = optsRef.current.agentId === "claude" && !trailingSpace
+        ? buildAgentMentions(optsRef.current.availableSubagents ?? [], query) : [];
+      return [...sel, ...agents, ...paths].slice(0, 10);
     },
     [filesSearch],
   );
@@ -627,6 +602,11 @@ export function useComposerEditor(
 
   const onPickMention = useCallback(
     (editor: Editor, range: Range, item: MentionItem) => {
+      if (item.kind === "agent") {
+        editor.chain().insertContentAt(range, [{ type: "text", text: `${item.token} ` }]).scrollIntoView().run();
+        editor.view.focus();
+        return;
+      }
       editor
         .chain()
         .insertContentAt(range, [

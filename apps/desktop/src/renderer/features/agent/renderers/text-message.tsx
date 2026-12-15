@@ -47,7 +47,10 @@ import { iconForFile } from "../agent-attachments";
 import {
   MentionPillView,
   AttachmentPillView,
+  SkillPillView,
 } from "../composer-editor/pill-views";
+import { SLASH_COMMAND_ACCENT, sentCommandRuns } from "../composer-editor/slash-command-match";
+import type { AvailableCommand } from "../../../platform/bridge/agent-events";
 import {
   Message,
   MessageContent,
@@ -332,6 +335,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                     onOpenPreview={onOpenPreview}
                     attachmentCwd={ctx.attachmentCwd}
                     attachmentImagesActive={ctx.attachmentImagesActive}
+                    commands={message.autoAction ? undefined : ctx.slashCommands}
                   />
                 ))}
               </div>
@@ -404,9 +408,9 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                   // wrap-anywhere: see the segments branch above.
                   reply ? <ReplyMessageText quote={reply.quote} reply={reply.reply} active={ctx.attachmentImagesActive !== false} onOpenPreview={onOpenPreview} /> : (
                     <div className={cn(message.role === "system" ? "leading-5" : "text-reading", "wrap-anywhere whitespace-pre-wrap")}>
-                      <LocalLinkText text={message.role === "user"
-                        ? text.trimEnd()
-                        : text} webLinks={message.role === "user"} onOpenPreview={onOpenPreview} />
+                      {message.role === "user"
+                        ? <SentText text={text.trimEnd()} commands={message.autoAction ? undefined : ctx.slashCommands} onOpenPreview={onOpenPreview} />
+                        : <LocalLinkText text={text} webLinks={false} onOpenPreview={onOpenPreview} />}
                     </div>
                   )
                 )}
@@ -583,6 +587,20 @@ const MSG_CHIP_ICON =
   "inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-fg2";
 const MSG_CHIP_LABEL = "overflow-hidden text-ellipsis whitespace-nowrap";
 
+/** A sent prompt's text with its commands tinted and skills as chips, as the
+ *  composer showed them. The text itself is what was sent. */
+function SentText({ text, commands, onOpenPreview }: {
+  text: string;
+  commands?: readonly AvailableCommand[];
+  onOpenPreview?: RendererContext["openPreviewUrl"];
+}) {
+  const runs = useMemo(() => commands?.length ? sentCommandRuns(text, commands) : null, [text, commands]);
+  if (!runs) return <LocalLinkText text={text} webLinks onOpenPreview={onOpenPreview} />;
+  return runs.map((run, index) => run.type === "skill" ? <SkillPillView key={index} name={run.name} />
+    : run.type === "command" ? <span key={index} data-slash-command="" className={SLASH_COMMAND_ACCENT}>{run.text}</span>
+    : <LocalLinkText key={index} text={run.text} webLinks onOpenPreview={onOpenPreview} />);
+}
+
 /** One inline piece of a sent user message — plain text, a mention pill, or
  *  an attachment pill — rendered with the same components the composer uses. */
 function MessageSegmentView({
@@ -591,14 +609,16 @@ function MessageSegmentView({
   onOpenPreview,
   attachmentCwd,
   attachmentImagesActive,
+  commands,
 }: {
   seg: DisplaySegment;
   onPreviewImage?: (src: string) => void;
   onOpenPreview?: RendererContext["openPreviewUrl"];
   attachmentCwd?: string | null;
   attachmentImagesActive?: boolean;
+  commands?: readonly AvailableCommand[];
 }) {
-  if (seg.type === "text") return <LocalLinkText text={seg.text} webLinks onOpenPreview={onOpenPreview} />;
+  if (seg.type === "text") return <SentText text={seg.text} commands={commands} onOpenPreview={onOpenPreview} />;
   if (seg.type === "design-frames") return <DesignFramePill items={seg.items} cwd={attachmentImagesActive === false ? null : attachmentCwd} />;
   if (seg.type === "attachment-group") {
     const available = !!attachmentCwd && attachmentImagesActive !== false && seg.files.every(file => !!file.diskPath);

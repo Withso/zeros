@@ -3,7 +3,7 @@ import { lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
-import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
+import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import type { SessionToolInventoryEntry, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { providerBindingForResume } from "@zeros/protocol/identities";
@@ -32,6 +32,7 @@ interface NativeQuery extends AsyncIterable<unknown> {
   setPermissionMode?: Query["setPermissionMode"];
   getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
   supportedCommands?: () => Promise<unknown[]>;
+  supportedAgents?: () => Promise<unknown[]>;
   mcpServerStatus?: Query["mcpServerStatus"];
 }
 /** The SDK's 1.3 MB entry and its dependencies load once, on first use. */
@@ -619,6 +620,12 @@ export class ClaudeDriver implements Driver {
     // Best-effort metadata; provider errors can contain account information.
     try { commands = await process.query.supportedCommands(); } catch { return; }
     if (Array.isArray(commands) && process.commandRevision === revision) this.publishCommands(process, commands);
+    if (!process.query.supportedAgents) return;
+    let agents: unknown[];
+    try { agents = await process.query.supportedAgents(); } catch { return; }
+    if (!Array.isArray(agents) || this.process !== process || this.disposed) return;
+    this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "available_subagents_update",
+      availableSubagents: claudeAvailableSubagents(agents) } });
   }
   private publishCommands(process: Process, commands: unknown[]): void {
     if (this.process !== process || this.disposed) return;
