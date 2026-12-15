@@ -344,15 +344,22 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     // ── Add on This computer: paste a URL, duplicate warning ──
     await chooseView(page, "This computer");
     await page.getByRole("button", { name: "Add server", exact: true }).click();
-    const add = page.getByRole("dialog", { name: "Add to This computer", exact: true });
-    await expect(add).toBeVisible();
-    const paste = add.getByLabel("Paste a URL or command", { exact: true });
+    // Two steps (Cust-MCP-Add): the paste box and Custom server, then the form.
+    const pick = page.getByRole("dialog", { name: "Add MCP server", exact: true });
+    await expect(pick).toBeVisible();
+    await expect(pick.getByRole("button", { name: /^Custom server/ })).toBeVisible();
+    await expect(pick.getByRole("button", { name: /^Import from other tools/ })).toBeVisible();
+    await expect(pick).toContainText("Adds to This computer: only on this computer, in every organization.");
+    await settled(pick);
+    await shot(page, "add-drawer");
+    const paste = pick.getByLabel("Paste a URL or a config", { exact: true });
     await paste.fill("https://shared.example.test/mcp");
     await paste.press("Enter");
+    const add = page.getByRole("dialog", { name: "Custom server", exact: true });
     await expect(add.getByLabel("Name", { exact: true })).toHaveValue("shared");
     await expect(add.getByLabel("URL", { exact: true })).toHaveValue("https://shared.example.test/mcp");
     await settled(add);
-    await shot(page, "add-drawer");
+    await shot(page, "add-custom");
     await add.getByRole("button", { name: "Add server", exact: true }).click();
     await expect(add.getByRole("alert")).toContainText("Already in Acme as shared-docs.");
     await add.getByRole("button", { name: "Cancel", exact: true }).first().click();
@@ -454,12 +461,17 @@ export async function runCustomizeRedesignNarrowSmoke({ page, check, harnessBase
 
   // The Add drawer fills a narrow island too, and Cancel returns to Add.
   await page.getByRole("button", { name: "Add server", exact: true }).click();
-  const add = page.getByRole("dialog", { name: "Add to This computer", exact: true });
+  const add = page.getByRole("dialog", { name: "Add MCP server", exact: true });
   await expect(add).toHaveAttribute("data-side-drawer", "full");
-  await add.getByRole("button", { name: "Cancel", exact: true }).click();
+  // Custom server's Back returns to the first step; the first step's Back closes.
+  await add.getByRole("button", { name: /^Custom server/ }).click();
+  const custom = page.getByRole("dialog", { name: "Custom server", exact: true });
+  await custom.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(add).toBeVisible();
+  await add.getByRole("button", { name: "Back", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeFocused();
-  check("The Add drawer fills a narrow island and Cancel returns focus to Add", true);
+  check("The Add drawer fills a narrow island; Back steps back, then returns focus to Add", true);
 
   // A skill drawer fills a narrow island too, and Back returns to its row.
   await page.getByRole("tab", { name: "Skills", exact: true }).click();
