@@ -296,6 +296,6 @@ describe("stopping the driver process (SIGTERM, stdin still open)", () => {
     relay.slow(false);
     const again = await inProcess(["recover", alias, controllerId]);
     expect(again.exit).toBe(DRIVER_EXIT.ok);
-    expect(again.out.at(-1)).toMatchObject({ type: "paired" });
+    expect(again.out.at(-1)).toMatchObject({ type: "paired", readScope: expect.stringMatching(/^Read access includes all existing and future remote workspaces/) });
   }, 120_000);
 });

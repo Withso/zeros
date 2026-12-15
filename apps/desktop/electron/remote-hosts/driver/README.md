@@ -162,6 +162,8 @@ Then, on the host Mac:
 3. Grant `read create-workspace run-agent edit`.
 4. Answer `yes`.
 
+Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices. The review prints this right after the capability list, and the driver's `paired` line carries it as `readScope`.
+
 The controller prints `paired` with the host id. `zr hosts --profile "$P/controller"` lists it.
 
 ## 7. Controller Mac: one long connection

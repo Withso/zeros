@@ -29,6 +29,12 @@ export const REMOTE_DEVICE_KEY_VERSION = 2;
 /** The device-key versions this code implements: the only ones either side may negotiate. */
 export const REMOTE_DEVICE_KEY_VERSIONS: readonly number[] = Object.freeze([REMOTE_DEVICE_KEY_VERSION]);
 const implemented = (value: number) => REMOTE_DEVICE_KEY_VERSIONS.includes(value);
+/**
+ * What Read covers, told wherever capabilities are chosen or shown: a grant
+ * is per repository, not per workspace or per controller.
+ */
+export const REMOTE_READ_SCOPE_NOTICE =
+  'Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices.';
 /** An introduction larger than this is not answered. Hosts enforce it from the frame header, before buffering the body. */
 export const MAX_REMOTE_INTRODUCTION_BYTES = 1024;
 /** How long a connection may take to send its introduction. */

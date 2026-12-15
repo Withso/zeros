@@ -17,6 +17,7 @@
 // Nothing a host sends is written to the profile.
 
 import { z } from "zod";
+import { REMOTE_READ_SCOPE_NOTICE } from "@zeros/protocol/remote-pairing";
 import { deviceKeyFingerprint } from "../../../src/engine/host/device-key-fingerprint";
 import { controllerProfile, sealedPairingKeys, type DeviceKeySealing } from "../controller-identity";
 import {
@@ -400,7 +401,7 @@ async function run(command: DriverCommand, deps: DriverDeps, env: Record<string,
           io.out({ type: "recover-failed", reason: outcome.reason, ...(outcome.pending === undefined ? {} : { pending: outcome.pending }) });
           return DRIVER_EXIT.failed;
         }
-        io.out({ type: "paired", host: hostView(controller, outcome.host) });
+        io.out({ type: "paired", host: hostView(controller, outcome.host), readScope: REMOTE_READ_SCOPE_NOTICE });
         return DRIVER_EXIT.ok;
       }
       case "abandon":
@@ -473,7 +474,7 @@ async function pair(opened: Opened, flags: Record<string, string>, deps: DriverD
     io.out({ type: "pair-failed", reason: outcome.reason, ...(outcome.pending === undefined ? {} : { pending: outcome.pending }) });
     return DRIVER_EXIT.failed;
   }
-  io.out({ type: "paired", host: hostView(opened.controller, outcome.host) });
+  io.out({ type: "paired", host: hostView(opened.controller, outcome.host), readScope: REMOTE_READ_SCOPE_NOTICE });
   return DRIVER_EXIT.ok;
 }
 
