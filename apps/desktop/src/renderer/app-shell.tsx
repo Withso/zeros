@@ -97,6 +97,8 @@ import { QuitConfirmController } from "./features/settings/quit-confirm-setting"
 import { AppSidebar } from "./shell/app-sidebar";
 import { toggleSidebarCollapsed, useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { useMenuAppCommands } from "./shell/menu-app-commands";
+import { useGitShortcutKeys } from "./shell/use-git-shortcut-keys";
+import { repositoryOriginUrl } from "./shell/workbench/repository-switcher";
 import { ShellFrame } from "./shell/shell-frame";
 import { ShellTabStrip } from "./shell/shell-tab-strip";
 import { recordShellTabWorkbench } from "./shell/shell-tabs-store";
@@ -722,6 +724,21 @@ function ShellRouter() {
     toggleSidebar: toggleSidebarCollapsed,
     toggleRightPanel: toggleWorkbench,
   });
+
+  // Git keys (⇧⌘P, ⇧⌘K, ⌥⌘L, ⇧⌘M, ⇧⌘X, ⇧⌘G, ⇧⌘C) act on the repository the
+  // side panel's PR row shows.
+  const gitShortcutWorkspace = active.repositoryWorkspace;
+  const gitShortcutTarget = React.useMemo(
+    () =>
+      workspaceToolsAvailable && gitShortcutWorkspace && gitShortcutWorkspace.kind !== "design"
+        ? {
+            workspace: gitShortcutWorkspace,
+            originUrl: repositoryOriginUrl(active.workspace, gitShortcutWorkspace, active.project?.originUrl ?? null),
+          }
+        : null,
+    [workspaceToolsAvailable, gitShortcutWorkspace, active.workspace, active.project?.originUrl],
+  );
+  useGitShortcutKeys(gitShortcutTarget);
 
   // ⇧⌥⌘T flips the resolved variant, not the stored mode: with the OS in dark
   // mode, "system" and "dark" look identical, so cycling modes could look dead.

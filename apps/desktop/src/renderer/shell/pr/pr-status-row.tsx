@@ -39,6 +39,10 @@ import { useRepositoryRemote } from "../../features/repositories/use-repository-
 import { useCloudGithubPrDocument } from "../../platform/use-cloud-github-pr";
 import type { CloudGithubUnavailableReason } from "@zeros/protocol/cloud-github-connection";
 import { useFirstPush } from "./use-first-push";
+import { GIT_SHORTCUTS, useGitShortcutRequests, type SurfaceGitShortcut } from "./git-shortcuts";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
+
+const CREATE_PR_SHORTCUT: readonly SurfaceGitShortcut[] = ["create-pr"];
 
 const cloudUnavailableCopy: Record<CloudGithubUnavailableReason, string> = {
   "connection-required": "Connect GitHub in Settings → Integrations to use pull requests.",
@@ -76,13 +80,24 @@ export function PrStatusRow({
   const document = useCloudGithubPrDocument(prWorkspace?.id);
   const cloudReady = document?.status === "ready" || document?.status === "busy";
   const supported = document?.capabilities.githubPullRequests === 1;
-  const hasChanges = useWorkspaceHasChanges(prWorkspace, active && (!cloud || cloudReady)) ?? false;
+  const changesKnown = useWorkspaceHasChanges(prWorkspace, active && (!cloud || cloudReady));
+  const hasChanges = changesKnown ?? false;
   const { remoteUrl } = useRepositoryRemote(prWorkspace?.repoRoot, originUrl, active && !cloud);
   const canPush = cloud ? cloudReady && supported : nativeReady;
   const firstPush = useFirstPush(prWorkspace?.prNumber == null ? prWorkspace : null, active && canPush);
   const [confirmation, setConfirmation] = useState<{ id: string; branch: string; count: number } | null>(null);
   const pending = active && canPush && confirmation?.id === prWorkspace?.id &&
     confirmation?.branch === firstPush.data?.branch ? confirmation : null;
+  // ⇧⌘P where this row shows no Create PR button says why.
+  const unsupported = !!prWorkspace && cloud && !supported;
+  useGitShortcutRequests(CREATE_PR_SHORTCUT, active && (unsupported || !!firstPush.data), () => {
+    const description = unsupported
+      ? (document?.githubUnavailableReason ? cloudUnavailableCopy[document.githubUnavailableReason] : undefined)
+      : firstPush.data
+        ? `Push the first commit to ${firstPush.data.branch} first.`
+        : undefined;
+    toast.error(`${GIT_SHORTCUTS["create-pr"].label} isn't available`, description ? { description } : undefined);
+  });
 
   if (prWorkspace && cloud && !supported) {
     // Only a reason the person can act on earns a line; otherwise the row
@@ -170,6 +185,7 @@ export function PrStatusRow({
               originUrl={cloud ? originUrl : remoteUrl}
               active={active}
               disabled={!hasChanges || cloud && !cloudReady}
+              takesShortcut={changesKnown !== undefined || (cloud && !cloudReady)}
               disabledReason={cloud && !cloudReady ? "Start this workspace to publish its branch" : "Nothing to PR yet — this branch has no changes"}
             />
           )}

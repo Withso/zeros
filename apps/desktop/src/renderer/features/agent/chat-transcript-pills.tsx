@@ -20,6 +20,7 @@ import {
 import {
   Check,
   ChevronDown,
+  ClipboardList,
   MessageSquareText,
   Paperclip,
 } from "lucide-react";
@@ -69,6 +70,8 @@ export interface ChatTranscriptPillsProps {
   /** Stage (or replace) this chat's transcript. Rejects nothing — a failed
    *  read is reported by the caller's toast. */
   onAttach: (summary: ChatSummaryWire, mode: TranscriptMode) => void;
+  /** Stage this chat's latest plan as plan.md. */
+  onAttachPlan?: (summary: ChatSummaryWire) => void;
   /** Un-stage whatever this chat contributed. */
   onRemove: (chatId: string) => void;
   /** Source chats whose read is in flight. Usually empty — the hover that
@@ -86,6 +89,7 @@ interface PillProps {
   attached: boolean;
   pending: boolean;
   onAttach: ChatTranscriptPillsProps["onAttach"];
+  onAttachPlan?: ChatTranscriptPillsProps["onAttachPlan"];
   onRemove: ChatTranscriptPillsProps["onRemove"];
   onCancel: (chatId: string) => void;
   onOpenChat: ChatTranscriptPillsProps["onOpenChat"];
@@ -129,6 +133,7 @@ function TranscriptPill({
   attached,
   pending,
   onAttach,
+  onAttachPlan,
   onRemove,
   onCancel,
   onOpenChat,
@@ -280,6 +285,12 @@ function TranscriptPill({
             <Paperclip />
             <span>Attach full transcript</span>
           </ContextMenuItem>
+          {onAttachPlan && (
+            <ContextMenuItem onSelect={() => onAttachPlan(summary)}>
+              <ClipboardList />
+              <span>Attach plan</span>
+            </ContextMenuItem>
+          )}
           {/* Under a separator because it unmounts this whole row by switching
               tabs — it must not sit adjacent to the two attach verbs. */}
           <ContextMenuSeparator className="bg-border3" />
@@ -452,6 +463,7 @@ export function ChatTranscriptPills({
   summaries,
   attachedChatIds,
   onAttach,
+  onAttachPlan,
   onRemove,
   onOpenChat,
   pendingChatIds = NO_PENDING,
@@ -496,6 +508,7 @@ export function ChatTranscriptPills({
             attached={attachedChatIds.has(s.chatId)}
             pending={pendingChatIds.has(s.chatId)}
             onAttach={onAttach}
+            onAttachPlan={onAttachPlan}
             onRemove={onRemove}
             onCancel={onCancel}
             onOpenChat={onOpenChat}

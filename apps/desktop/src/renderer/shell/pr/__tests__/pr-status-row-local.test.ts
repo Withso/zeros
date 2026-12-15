@@ -12,7 +12,10 @@ vi.mock("../use-first-push", () => ({
     ...empty, data: active ? empty.data : null, push: vi.fn(),
   }),
 }));
-vi.mock("../../../platform/runtime", () => ({ useNativeRuntime: () => ({ ready: fixture.ready }) }));
+vi.mock("../../../platform/runtime", async importOriginal => ({
+  ...await importOriginal<typeof import("../../../platform/runtime")>(),
+  useNativeRuntime: () => ({ ready: fixture.ready }),
+}));
 vi.mock("../use-workspace-has-changes", () => ({ useWorkspaceHasChanges: (...args: unknown[]) => { fixture.changesProbe(...args); return fixture.changes; } }));
 vi.mock("../../../platform/use-cloud-github-pr", () => ({ useCloudGithubPrDocument: () => fixture.document }));
 vi.mock("../cloud-history-notice", () => ({ CloudHistoryNotice: fixture.notice }));

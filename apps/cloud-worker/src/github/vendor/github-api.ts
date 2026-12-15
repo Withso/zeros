@@ -791,7 +791,7 @@ export class CloudGithubApi {
       ),
       this.http.pages(
         `${path}/issues/${number}/comments`,
-        z.object({ ...common, created_at: githubDate }),
+        z.object({ ...common, created_at: githubDate, updated_at: githubDate.optional() }),
       ),
     ]);
     await this.sameRevision(target, repo, pull);
@@ -807,6 +807,8 @@ export class CloudGithubApi {
           body: row.body ?? "",
           url: row.html_url,
           createdAt: Date.parse(row.submitted_at!),
+          // REST reports no edit time for a review.
+          editedAt: null,
         })),
       ...comments.map((row) => ({
         kind: "comment" as const,
@@ -817,6 +819,11 @@ export class CloudGithubApi {
         body: row.body ?? "",
         url: row.html_url,
         createdAt: Date.parse(row.created_at),
+        // `updated_at` moves only when the comment is edited.
+        editedAt:
+          row.updated_at && Date.parse(row.updated_at) > Date.parse(row.created_at)
+            ? Date.parse(row.updated_at)
+            : null,
       })),
     ].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
   }

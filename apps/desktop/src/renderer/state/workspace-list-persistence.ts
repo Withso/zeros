@@ -111,8 +111,9 @@ export function sanitizePersistedWorkspace(
   const placement = optional("placement", value => value === "local" ? value : undefined);
   const number = optional("number", nullableNumber);
   const title = optional("title", nullableString);
+  const prTitle = optional("prTitle", nullableString);
   const parentWorkspaceId = optional("parentWorkspaceId", nullableString);
-  if (![kind, organizationId, placement, number, title, parentWorkspaceId].every(field => field.ok)) return null;
+  if (![kind, organizationId, placement, number, title, prTitle, parentWorkspaceId].every(field => field.ok)) return null;
   if (
     !id ||
     rowRepoSlug !== repoSlug ||
@@ -165,6 +166,7 @@ export function sanitizePersistedWorkspace(
     prNumber,
     prState: prState as PrState | null,
     prUrl,
+    ...(prTitle.value !== undefined ? { prTitle: prTitle.value } : {}),
     agentId,
     lastActiveAt,
     ...(raw.setupState !== undefined

@@ -8,6 +8,8 @@ import type {
  *  engine already sanitised: a person's photo or a review app's logo. */
 export type CodeReviewThreadComment = Omit<CodeReviewComment, "author"> & {
   author: CodeReviewComment["author"] & { avatarUrl?: string };
+  /** When the body was last edited, if it was. */
+  editedAt?: number;
 };
 
 export interface CodeReviewThreadItem {

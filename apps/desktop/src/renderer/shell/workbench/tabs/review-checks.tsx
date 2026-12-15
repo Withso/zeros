@@ -40,7 +40,9 @@ import {
 } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { buildFixCheckPrompt } from "../../pr/pr-action-prompts";
+import { GIT_SHORTCUTS, useGitShortcutRequests, type SurfaceGitShortcut } from "../../pr/git-shortcuts";
 import { bucketChecks, checkOutcome, deploymentState, formatDuration } from "./review-model";
+import { toast } from "../../../shared/ui/primitives/elements";
 import {
   CheckGlyph,
   ErrorCallout,
@@ -51,6 +53,8 @@ import { REVIEW_CARD, ReviewSection } from "./review-overview";
 import type { CheckAnnotationsReader } from "./review-check-annotations";
 import { checkRunExplained } from "../../../../../shared/check-run-reason";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+
+const FIX_CHECKS_SHORTCUT: readonly SurfaceGitShortcut[] = ["fix-checks"];
 
 function checkDuration(c: PrCheck, now = Date.now()): string {
   if (checkOutcome(c) === "waiting") return "Waiting for approval";
@@ -70,6 +74,7 @@ export function ReviewChecksSection({
   onRerunFailed,
   checkAnnotations,
   fixInstructions,
+  active = false,
 }: {
   data: PrChecksResult | null;
   loading: boolean;
@@ -85,6 +90,8 @@ export function ReviewChecksSection({
   onRerunFailed?: () => Promise<void>;
   /** Reads a failed check run's annotations when it opens without a reason. */
   checkAnnotations?: CheckAnnotationsReader;
+  /** Visible: ⇧⌘X adds the failures to the chat, as Add failures to chat does. */
+  active?: boolean;
 }) {
   // Groups with failures open failed+running and tuck passed away; an
   // all-green run shows everything.
@@ -121,6 +128,24 @@ export function ReviewChecksSection({
     if (!unreadOpen || !checkAnnotations) return;
     for (const id of unreadOpen.split(",")) checkAnnotations.load(Number(id));
   }, [unreadOpen, checkAnnotations]);
+
+  const fixPrompt = (checks: PrCheck[]) =>
+    buildFixCheckPrompt({
+      checkName: checks.map((c) => c.name).join("`, `"),
+      prNumber,
+      branch,
+      detailsUrl: checks[0]?.detailsUrl ?? null,
+      instructions: fixInstructions,
+    });
+  // ⇧⌘X adds the failures to the chat, as Add failures to chat does.
+  useGitShortcutRequests(FIX_CHECKS_SHORTCUT, active && !!data, () => {
+    const failed = bucketChecks(data?.checks ?? []).failed;
+    if (failed.length === 0) {
+      toast.error(`${GIT_SHORTCUTS["fix-checks"].label} isn't available`, { description: "No checks are failing." });
+      return;
+    }
+    onAddToChat(fixPrompt(failed));
+  });
 
   if (loading && !data) return <div className="min-h-24" aria-busy="true" />;
   if (error && !data) return <ErrorCallout text={error} onRetry={onRetry} />;
@@ -160,14 +185,6 @@ export function ReviewChecksSection({
     buckets.failed.length > 0 || buckets.waiting.length > 0 || buckets.pending.length > 0 || expected.length > 0;
   const isOpen = (id: string, defaultClosed = false) =>
     defaultClosed ? closedGroups.has(id) : !closedGroups.has(id);
-  const fixPrompt = (checks: PrCheck[]) =>
-    buildFixCheckPrompt({
-      checkName: checks.map((c) => c.name).join("`, `"),
-      prNumber,
-      branch,
-      detailsUrl: checks[0]?.detailsUrl ?? null,
-      instructions: fixInstructions,
-    });
 
   const row = (c: PrCheck, i: number, failed = false) => {
     const key = `${c.name}-${i}`;

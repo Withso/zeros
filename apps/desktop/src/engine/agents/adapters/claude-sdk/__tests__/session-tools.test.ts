@@ -95,6 +95,23 @@ describe("Claude session tool connections", () => {
     expect(local(await read(false))).toEqual([]);
   });
 
+  it("counts each connected server's tools in the grouped rows only", async () => {
+    const result = await readClaudeSessionTools(
+      {
+        mcpServerStatus: vi.fn().mockResolvedValue([
+          { name: "linear", status: "connected", tools: [{ name: "create_issue" }, { name: "list_issues" }] },
+          { name: "empty", status: "connected", tools: [] },
+          { name: "older-cli", status: "connected" },
+          { name: "expired", status: "needs-auth", tools: [{ name: "stale" }] },
+        ]),
+      },
+      { includeInventory: true, accountConnectorsEnabled: false },
+    );
+    const counts = Object.fromEntries(result.groups!.find((group) => group.kind === "mcp")!.entries.map((entry) => [entry.name, entry.toolCount]));
+    expect(counts).toEqual({ linear: 2, empty: 0, "older-cli": undefined, expired: undefined });
+    expect(result.entries.some((entry) => "toolCount" in entry)).toBe(false);
+  });
+
   it("does not turn a missing plugin receipt into an empty loaded-plugin inventory", () => {
     expect(claudeSessionPluginGroup(undefined).state).toBe("unsupported");
     expect(claudeSessionPluginGroup([])).toEqual({

@@ -236,7 +236,8 @@ export class ClaudeDriver implements Driver {
       return mcpInventory(servers.filter(server => server.status !== "disabled").map((server): SessionToolInventoryEntry => ({
         ...mcpRowIdentity(server.name),
         // Upstream error text can carry private configuration; never show it.
-        ...(server.status === "connected" ? { status: "connected" } : server.status === "pending" ? { status: "connecting" }
+        ...(server.status === "connected" ? { status: "connected", ...(Array.isArray(server.tools) ? { toolCount: Math.min(server.tools.length, 100_000) } : {}) }
+          : server.status === "pending" ? { status: "connecting" }
           : server.status === "needs-auth" ? { status: "needs-auth", detail: "This server needs sign-in." }
           : { status: "error", detail: "Claude could not connect to this server." }),
       })), "ready");

@@ -38,7 +38,6 @@ import {
   gitPull,
   gitPush,
   isGitErrorShape,
-  workspaceContinueOnNewBranch,
   type PR,
   type ChangeCounts,
   type PrChecksResult,
@@ -105,9 +104,18 @@ import { cloudPrRefVersion } from "../../platform/cloud-github-pr";
 import { documentIsForeground } from "../../shared/lib/element-activity";
 import { CloudPrStatusReads } from "./cloud-pr-status-reads";
 import {
+  canContinueOnNewBranch,
+  continueWorkspaceOnNewBranch,
+  stageContinueNote,
+  toastContinued,
+} from "./continue-on-new-branch";
+import {
   claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim,
   type WorkspaceGitActionClaim,
 } from "./workspace-git-action-claims";
+import { GIT_SHORTCUTS, useGitShortcutRequests, type SurfaceGitShortcut } from "./git-shortcuts";
+
+const ISLAND_SHORTCUTS: readonly SurfaceGitShortcut[] = ["commit-and-push", "pull", "merge"];
 
 interface PrStatusIslandProps {
   workspace: Workspace;
@@ -647,25 +655,23 @@ export function PrStatusIsland({
           }
           case "continue": {
             if (!localDesktop) break;
-            // Same worktree + chats, fresh branch: the engine creates and
-            // checks it out from the target generation, then clears the PR
-            // fields. GitHub's merge SHA is the exact offline fallback.
-            const res = await workspaceContinueOnNewBranch({
-              workspaceId: workspace.id,
-              baseBranch: data?.pr?.baseBranch ?? workspace.baseBranch,
+            // Same worktree + chats, fresh branch from the target generation;
+            // GitHub's merge SHA is the exact offline fallback for Local.
+            const baseBranch = data?.pr?.baseBranch ?? workspace.baseBranch;
+            const res = await continueWorkspaceOnNewBranch(workspace, {
+              baseBranch,
               mergedSha: data?.pr?.mergeCommitSha ?? undefined,
             });
             notifyWorkspacesChanged(workspace.repoSlug);
-            // Uncommitted edits are carried; ones the target also changed
-            // can come back as conflicts (older engines omit the list).
-            const conflicts = res.conflicts ?? [];
-            if (conflicts.length > 0) {
-              toast.warning(`Continuing on ${res.branch} with conflicts`, {
-                description: `${conflicts.length} file(s) have conflict markers — resolve them in the worktree. Your previous edits are also in the Git stash list.`,
-              });
-            } else {
-              toast.success(`Continuing on ${res.branch}`);
-            }
+            const noted = stageContinueNote(workspace, {
+              previousBranch: workspace.branch,
+              branch: res.branch,
+              baseBranch,
+              mergedPr: prNumber,
+              startCommit: res.startCommit,
+              conflicts: res.conflicts,
+            });
+            toastContinued(res, noted);
             break;
           }
         }
@@ -706,9 +712,7 @@ export function PrStatusIsland({
       data?.pr,
       stabilityKey,
       localDesktop,
-      workspace.id,
-      workspace.baseBranch,
-      workspace.repoSlug,
+      workspace,
       prNumber,
       applyOptimistic,
       actionErrorToast,
@@ -816,7 +820,7 @@ export function PrStatusIsland({
           checks,
       }
     : null;
-  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, { allowContinue: localDesktop && local }) : null;
+  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, { allowContinue: localDesktop && nativeReads && canContinueOnNewBranch(workspace) }) : null;
   // A raw "checking" derivation (GitHub recomputing mergeability) is masked by
   // the generation's last definitive state, so a resume never flaps the row
   // (pr-status-stability.ts). Before the first settled batch, render the durable
@@ -877,6 +881,37 @@ export function PrStatusIsland({
       publishPrIslandKind(workspace.id, prNumber, islandKind);
     }
   }, [workspace.id, prNumber, islandKind]);
+
+  // ⇧⌘K, ⌥⌘L and ⇧⌘M run the button this row shows, under its own gates.
+  // Commit and push falls back to Push when there is nothing to commit.
+  useGitShortcutRequests(
+    ISLAND_SHORTCUTS,
+    active && derived !== null && island !== null,
+    (kind) => {
+      const actions = island?.actions ?? [];
+      const action =
+        actions.find((candidate) => candidate.kind === kind) ??
+        (kind === "commit-and-push" ? actions.find((candidate) => candidate.kind === "push") : undefined);
+      const title = `${GIT_SHORTCUTS[kind].label} isn't available`;
+      if (!action) {
+        toast.error(title, island ? { description: island.label } : undefined);
+        return;
+      }
+      const gated = agentWorking && isActionGatedWhileAgentWorking(action);
+      const claimBlocked = isActionDisabledByIslandClaim(
+        acting?.behavior === "create" ? "push" : acting?.behavior ?? null,
+        action,
+      );
+      const reason = gated
+        ? AGENT_WORKING_REASON
+        : action.disabledReason ?? (claimBlocked ? "Another Git action is running." : null);
+      if (reason) {
+        toast.error(title, { description: reason });
+        return;
+      }
+      runAction(action);
+    },
+  );
 
   if (prNumber == null) return null;
 

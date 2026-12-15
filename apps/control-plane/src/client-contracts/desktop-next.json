@@ -249,6 +249,12 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "prTitle": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -378,6 +384,12 @@
                               {
                                 "type": "null"
                               }
+                            ]
+                          },
+                          "prTitle": {
+                            "type": [
+                              "string",
+                              "null"
                             ]
                           }
                         },
@@ -672,6 +684,12 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "prTitle": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 },
                 "required": [
@@ -801,6 +819,12 @@
                             {
                               "type": "null"
                             }
+                          ]
+                        },
+                        "prTitle": {
+                          "type": [
+                            "string",
+                            "null"
                           ]
                         }
                       },

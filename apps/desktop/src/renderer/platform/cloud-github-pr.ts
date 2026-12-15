@@ -496,12 +496,14 @@ function prepareFromView(target: CloudWorkspaceTarget, op: string, input: Record
 }
 
 /** Treat an unknown catalog or result as needing revalidation. */
-function prSyncChangesDocument(github: { prNumber: number | null; prState: string | null; prUrl: string | null } | undefined, result: unknown): boolean {
+function prSyncChangesDocument(github: { prNumber: number | null; prState: string | null; prUrl: string | null; prTitle?: string | null } | undefined, result: unknown): boolean {
   if (!github) return true;
   if (result === null || result === undefined) return github.prNumber !== null;
   if (typeof result !== "object") return true;
-  const pr = result as { number?: unknown; url?: unknown; state?: unknown };
-  return pr.number !== github.prNumber || pr.url !== github.prUrl || pr.state !== github.prState;
+  const pr = result as { number?: unknown; url?: unknown; state?: unknown; title?: unknown };
+  // A control plane that records titles reports a rename too; an older one never names one.
+  return pr.number !== github.prNumber || pr.url !== github.prUrl || pr.state !== github.prState ||
+    (github.prTitle !== undefined && pr.title !== github.prTitle);
 }
 
 /** The pull request the document shows for this request's repository: its own entry for one of several. */

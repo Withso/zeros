@@ -79,6 +79,23 @@ function tableColumnsForTest(
 }
 
 describe("Zeros DB — migration ladder data safety (forward-only)", () => {
+  it("v52 adds an empty workspaces.pr_title and keeps existing rows", () => {
+    const db = new Database(":memory:");
+    try {
+      applyUpTo(db, 51);
+      db.prepare(`INSERT INTO workspaces (id, repo_slug, repo_root, branch, base_branch, path, status, created_at, pr_number, pr_state, pr_url)
+        VALUES ('ws-1', 'acme/web', '/r', 'b', 'main', '/w', 'in-review', 1, 7, 'ready', 'https://github.com/acme/web/pull/7')`).run();
+      runMigrations(db);
+      expect(appliedVersions(db)).toContain(52);
+      expect(tableColumnsForTest(db, "workspaces").has("pr_title")).toBe(true);
+      expect(db.prepare("SELECT pr_number, pr_url, pr_title FROM workspaces WHERE id = 'ws-1'").get()).toEqual({
+        pr_number: 7, pr_url: "https://github.com/acme/web/pull/7", pr_title: null,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   it("v51 adds the This computer MCP tables without touching existing rows or cascading from repos", () => {
     const db = new Database(":memory:");
     try {

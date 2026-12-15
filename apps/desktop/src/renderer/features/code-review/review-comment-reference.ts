@@ -10,6 +10,8 @@ export interface ReviewCommentReference {
   prNumber: number;
   author: { name: string; avatarUrl: string | null; bot: boolean };
   createdAt: number;
+  /** When the comment was last edited, if it was. */
+  editedAt?: number;
   url: string | null;
   title: string;
   /** Line comments only. Paths are repository-relative. */
@@ -154,6 +156,11 @@ function fallbackTitle(body: string): string | null {
   return head.includes("<img") || head.includes("![") ? "Image" : "Comment";
 }
 
+/** An edit time no later than the comment itself is not an edit. */
+export function reviewCommentEdited(createdAt: number, editedAt: number | null | undefined): boolean {
+  return typeof editedAt === "number" && Number.isFinite(editedAt) && editedAt > createdAt;
+}
+
 export function reviewCommentLocation(
   reference: Pick<ReviewCommentReference, "path" | "startLine" | "line">,
   full = false,
@@ -187,6 +194,7 @@ export function timelineCommentItems(
     body: string;
     url: string | null;
     createdAt: number;
+    editedAt?: number | null;
     optimistic?: boolean;
   }[],
   prNumber: number,
@@ -210,6 +218,7 @@ export function timelineCommentItems(
             bot: isBot(item.author),
           },
           createdAt: item.createdAt,
+          ...(reviewCommentEdited(item.createdAt, item.editedAt) ? { editedAt: item.editedAt! } : {}),
           url: item.url,
           title,
           body: bounded(item.body),
@@ -246,6 +255,7 @@ export function threadCommentItems(
             bot: thread.source !== "workspace" && isBot(first.author.name, first.author.kind),
           },
           createdAt: first.createdAt,
+          ...(reviewCommentEdited(first.createdAt, first.editedAt) ? { editedAt: first.editedAt! } : {}),
           url: thread.url ?? null,
           title: reviewCommentTitle(first.body) || fallbackTitle(first.body) || "Comment",
           path: anchor.path,

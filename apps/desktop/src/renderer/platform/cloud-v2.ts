@@ -55,7 +55,8 @@ export const CloudV2WorkspaceSchema = z.object({
   capabilities: CloudV2CapabilitiesSchema,
   githubUnavailableReason: CloudGithubUnavailableReasonSchema.optional(),
   github: z.object({ repositoryId: z.string().regex(/^[1-9][0-9]*$/), branch: z.string().nullable(), baseBranch: z.string(), headSha: z.string().nullable(),
-    prNumber: z.number().int().positive().nullable(), prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(), prUrl: z.string().url().nullable() }).optional(),
+    prNumber: z.number().int().positive().nullable(), prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(), prUrl: z.string().url().nullable(),
+    prTitle: z.string().nullable().optional().catch(undefined) }).optional(),
   checkoutPath: z.string().optional(),
   /** Keep chat-edit opt-in at the top level for older strict capability decoders. */
   chatEdits: z.literal(1).optional().catch(undefined),
@@ -68,7 +69,8 @@ export const CloudV2WorkspaceSchema = z.object({
   repositories: z.array(z.object({
     repository: z.string().regex(/^[^/]+\/[^/]+$/), checkoutPath: z.string(), branch: z.string().min(1).max(255), baseBranch: z.string().min(1).max(255),
     github: z.object({ repositoryId: z.string().regex(/^[1-9][0-9]*$/), branch: z.string().nullable(), baseBranch: z.string(), headSha: z.string().nullable(),
-      prNumber: z.number().int().positive().nullable(), prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(), prUrl: z.string().url().nullable() }).optional(),
+      prNumber: z.number().int().positive().nullable(), prState: z.enum(["draft", "ready", "merged", "closed"]).nullable(), prUrl: z.string().url().nullable(),
+    prTitle: z.string().nullable().optional().catch(undefined) }).optional(),
   })).min(2).max(10).optional().catch(undefined),
 }).passthrough()
   // A missing Creator is never accepted without well-formed team ownership and a known creator of record.

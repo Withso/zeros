@@ -65,6 +65,7 @@ const routed: Record<string, Call> = {
   gitListBranches: id => git.gitListBranches(id),
   gitListRemoteBranches: id => git.gitListRemoteBranches(id),
   gitRenameBranch: id => git.gitRenameBranch({ workspaceId: id, newName: "next" }),
+  gitCreateBranchFrom: id => git.gitCreateBranchFrom({ workspaceId: id, sourceBranch: sha("d"), newBranchName: "next" }),
   gitStage: id => git.gitStage({ workspaceId: id, paths: ["a.ts"] }),
   gitUnstage: id => git.gitUnstage({ workspaceId: id, paths: ["a.ts"] }),
   gitCommit: id => git.gitCommit({ workspaceId: id, message: "m" }),

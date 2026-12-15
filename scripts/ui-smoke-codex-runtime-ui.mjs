@@ -23,9 +23,11 @@ export async function runCodexRuntimeUiSmoke({ page, check, harnessBase }) {
         await expect(cards).toHaveAttribute("data-action", "settings");
       } else await expect(spend).toContainText("Ask your organization admin");
       const plan = cards.locator('[data-shot="plan"]');
-      await expect(plan.getByRole("button")).toHaveCount(placement === "cloud" ? 2 : 3);
-      await plan.getByRole("button", { name: placement === "cloud" ? "Implement here" : "Implement in child session" }).click();
-      await expect(cards).toHaveAttribute("data-action", placement === "cloud" ? "here" : "child");
+      await expect(plan.getByRole("button")).toHaveCount(4);
+      await plan.getByRole("button", { name: "Implement in new chat" }).click();
+      await expect(cards).toHaveAttribute("data-action", placement === "cloud" ? "new-chat" : "child");
+      await plan.getByRole("button", { name: "Implement here" }).click();
+      await expect(cards).toHaveAttribute("data-action", "here");
       await plan.getByRole("button", { name: "Keep planning" }).click();
       await expect(cards).toHaveAttribute("data-action", "keep");
       const approval = cards.locator('[data-shot="approval"]');

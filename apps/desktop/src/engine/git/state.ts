@@ -203,6 +203,7 @@ interface WorkspaceRow {
   pr_number: number | null;
   pr_state: string | null;
   pr_url: string | null;
+  pr_title: string | null;
   agent_id: string | null;
   last_active_at: number | null;
   setup_state: string | null;
@@ -232,6 +233,8 @@ function rowToWorkspace(r: WorkspaceRow): Workspace {
     prNumber: r.pr_number,
     prState: r.pr_state as PrState | null,
     prUrl: r.pr_url,
+    // Only a recorded title: rows without one keep their pre-title shape.
+    ...(r.pr_title != null ? { prTitle: r.pr_title } : {}),
     agentId: r.agent_id,
     lastActiveAt: r.last_active_at,
     setupState: (r.setup_state as Workspace["setupState"]) ?? null,
@@ -457,6 +460,7 @@ export type WorkspacePatch = Partial<{
   prNumber: number | null;
   prState: PrState | null;
   prUrl: string | null;
+  prTitle: string | null;
   agentId: string | null;
   lastActiveAt: number | null;
   branch: string;
@@ -477,6 +481,7 @@ const PATCH_COLUMN_MAP: Record<keyof WorkspacePatch, string> = {
   prNumber: "pr_number",
   prState: "pr_state",
   prUrl: "pr_url",
+  prTitle: "pr_title",
   agentId: "agent_id",
   lastActiveAt: "last_active_at",
   branch: "branch",
@@ -490,6 +495,9 @@ export function updateWorkspace(id: string, patch: WorkspacePatch): void {
   // rolling-upgrade projection. Normalize either spelling into one atomic
   // update so callers and SQLite recovery tools never observe a split value.
   const normalized: WorkspacePatch = { ...patch };
+  // A title describes one pull request: recording another number (or none)
+  // without its title forgets the old one until the next PR read fills it.
+  if (patch.prNumber !== undefined && patch.prTitle === undefined) normalized.prTitle = null;
   if (patch.viewMode !== undefined || patch.kind !== undefined) {
     const mode = patch.viewMode ?? patch.kind!;
     normalized.viewMode = mode;

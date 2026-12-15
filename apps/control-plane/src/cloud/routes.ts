@@ -67,7 +67,9 @@ export type CloudGithubWorkspaceDocument = CloudV2Workspace & {
   project?: { id: string; name: string };
 };
 export type CloudGithubRepositoryState = { repositoryId: string; branch: string | null; baseBranch: string; headSha: string | null;
-  prNumber: number | null; prState: "draft" | "ready" | "merged" | "closed" | null; prUrl: string | null };
+  prNumber: number | null; prState: "draft" | "ready" | "merged" | "closed" | null; prUrl: string | null;
+  /** Added with the PR title column; older clients ignore it. */
+  prTitle?: string | null };
 
 const CONNECT_TICKET_TTL_MS = 60_000;
 /** A released desktop shows this as its open failure's description. */

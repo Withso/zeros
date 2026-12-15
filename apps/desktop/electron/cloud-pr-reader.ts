@@ -173,11 +173,11 @@ const contexts = (inline: boolean) => `totalCount pageInfo{hasNextPage} nodes{__
 const COMMITS = `allCommits: commits(first:100){totalCount nodes{commit{oid message author{name email date user{login avatarUrl}}
   committer{date} statusCheckRollup{state}}}}`;
 const TIMELINE = `reviews(first:100){totalCount nodes{databaseId state body url submittedAt author{__typename login avatarUrl}}}
-  comments(first:100){totalCount nodes{databaseId body url createdAt author{__typename login avatarUrl}}}`;
+  comments(first:100){totalCount nodes{databaseId body url createdAt updatedAt author{__typename login avatarUrl}}}`;
 /** The control plane's review-thread fields, one page of up to 100 threads. */
 const THREADS = `reviewThreads(first:100){pageInfo{hasNextPage} nodes{
   id path diffSide startLine line originalStartLine originalLine isResolved isOutdated viewerCanResolve viewerCanUnresolve
-  comments(first:50){pageInfo{hasNextPage} nodes{id databaseId body url createdAt updatedAt diffHunk
+  comments(first:50){pageInfo{hasNextPage} nodes{id databaseId body url createdAt updatedAt lastEditedAt diffHunk
     author{login avatarUrl __typename} originalCommit{oid}}}}}`;
 /** One GraphQL query for every part the views asking together need. */
 function queryFor(parts: ReadonlySet<CloudPrPart>): string {
@@ -445,7 +445,7 @@ export function projectCloudPrCommits(data: unknown): CloudPrCommit[] {
 }
 
 export type CloudPrTimelineItem = { kind: "review" | "comment"; id: number; author: string; authorAvatarUrl: string | null;
-  state: string; body: string; url: string; createdAt: number };
+  state: string; body: string; url: string; createdAt: number; editedAt: number | null };
 /** The REST login and avatar of a review or comment author. */
 function restActor(value: unknown): { login: string; avatarUrl: string | null } {
   const actor = record(value);
@@ -465,12 +465,15 @@ export function projectCloudPrTimeline(data: unknown): CloudPrTimelineItem[] {
     .map(row => {
       const actor = restActor(row.author);
       return { kind: "review" as const, id: id(row.databaseId), author: actor.login, authorAvatarUrl: actor.avatarUrl,
-        state: bounded(row.state, 64).toLowerCase(), body: bounded(row.body ?? "", 100_000), url: url(row.url), createdAt: restDate(row.submittedAt) };
+        state: bounded(row.state, 64).toLowerCase(), body: bounded(row.body ?? "", 100_000), url: url(row.url), createdAt: restDate(row.submittedAt), editedAt: null };
     });
   const comments = complete<Record<string, unknown>>(pr?.comments).map(row => {
     const actor = restActor(row.author);
+    // REST's `updated_at`, which the control plane reads, moves only on an edit.
+    const createdAt = restDate(row.createdAt), updatedAt = time(row.updatedAt);
     return { kind: "comment" as const, id: id(row.databaseId), author: actor.login, authorAvatarUrl: actor.avatarUrl,
-      state: "commented", body: bounded(row.body ?? "", 100_000), url: url(row.url), createdAt: restDate(row.createdAt) };
+      state: "commented", body: bounded(row.body ?? "", 100_000), url: url(row.url), createdAt,
+      editedAt: updatedAt !== null && updatedAt > createdAt ? updatedAt : null };
   });
   return [...reviews, ...comments].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
 }
@@ -496,7 +499,7 @@ const ThreadSchema = z.object({
   comments: z.object({ pageInfo: z.object({ hasNextPage: z.boolean() }), nodes: z.array(z.object({
     id: z.string().min(1).max(256), databaseId: z.number().int().positive().safe().nullable(), body: z.string().max(100_000), url: z.string(),
     author: z.object({ login: z.string().max(100), avatarUrl: z.string(), __typename: z.string().max(100) }).nullable(),
-    createdAt: dateSchema, updatedAt: dateSchema, originalCommit: z.object({ oid: shaSchema }).nullable(),
+    createdAt: dateSchema, updatedAt: dateSchema, lastEditedAt: dateSchema.nullable().optional(), originalCommit: z.object({ oid: shaSchema }).nullable(),
     diffHunk: z.string().max(100_000).optional(),
   })).max(50) }),
 });
@@ -525,7 +528,7 @@ function projectThread(thread: Thread): PrReviewThread {
     author: { login: row.author?.login ?? "Deleted account", avatarUrl: safeUrl(row.author?.avatarUrl),
       kind: row.author?.__typename === "Bot" ? "bot" as const : "human" as const },
     body: row.body.slice(0, 60_000), url: safeUrl(row.url), createdAt: Date.parse(row.createdAt), updatedAt: Date.parse(row.updatedAt),
-    commitSha: row.originalCommit?.oid ?? null,
+    editedAt: row.lastEditedAt ? Date.parse(row.lastEditedAt) : null, commitSha: row.originalCommit?.oid ?? null,
   })).filter(row => { bytes += Buffer.byteLength(JSON.stringify(row)); return bytes <= 256 * 1024; });
   const source = threadContext(thread);
   return { id: thread.id, path: thread.path, side: thread.diffSide, startLine: thread.startLine, line: thread.line,

@@ -51,6 +51,7 @@ interface ThreadNode {
       url: string;
       createdAt: string;
       updatedAt: string;
+      lastEditedAt?: string | null;
       originalCommit: { oid: string } | null;
       diffHunk?: string;
     }>;
@@ -80,7 +81,7 @@ const THREADS_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $af
           comments(first: 50) {
             pageInfo { hasNextPage endCursor }
             nodes {
-              id databaseId body url createdAt updatedAt diffHunk
+              id databaseId body url createdAt updatedAt lastEditedAt diffHunk
               author { login avatarUrl __typename }
               originalCommit { oid }
             }
@@ -191,6 +192,7 @@ function threadFromNode(node: ThreadNode): PrReviewThread {
       url: safeUrl(comment.url),
       createdAt: timestamp(comment.createdAt),
       updatedAt: timestamp(comment.updatedAt),
+      editedAt: comment.lastEditedAt ? timestamp(comment.lastEditedAt) : null,
       commitSha: comment.originalCommit?.oid ?? null,
     })),
   };

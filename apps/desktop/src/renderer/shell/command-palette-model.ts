@@ -16,6 +16,7 @@ import { workspaceIsReadOnly } from "../state/workspace-history";
 import { workspaceLabel } from "./workspace-tabs";
 import { workspaceNumberName } from "../shared/lib/workspace-name";
 import { searchWorkspaceFiles } from "./workbench/quick-open";
+import { GIT_SHORTCUTS, type GitShortcut } from "./pr/git-shortcuts";
 
 export const PALETTE_CATEGORIES = [
   {
@@ -74,6 +75,13 @@ export interface PaletteCapabilities {
   activeChat: boolean;
   revealFolder: boolean;
   feedback: boolean;
+  gitCreatePr: boolean;
+  gitCommitAndPush: boolean;
+  gitPull: boolean;
+  gitMerge: boolean;
+  gitFixChecks: boolean;
+  gitOpenOnGithub: boolean;
+  gitShowUncommitted: boolean;
 }
 
 export function paletteCapabilities(input: {
@@ -92,6 +100,8 @@ export function paletteCapabilities(input: {
   activeChat: boolean;
   feedback: boolean;
   chatSteps: boolean;
+  /** Git steps the side panel's PR row and Changes can take (git-shortcuts.ts). */
+  gitShortcuts?: ReadonlySet<GitShortcut>;
 }): PaletteCapabilities {
   const cloud = isCloudWorkspace(input.folder ?? undefined);
   const workspace =
@@ -104,6 +114,7 @@ export function paletteCapabilities(input: {
       (input.cloudCanEdit &&
         ["ready", "busy"].includes(input.cloudStatus ?? "")));
   const codeWorkspace = workspace && input.workspace?.kind !== "design";
+  const git = (shortcut: GitShortcut) => codeWorkspace && !!input.gitShortcuts?.has(shortcut);
   return {
     createWorkspace: input.createWorkspace,
     localOwner: input.localOwner,
@@ -119,6 +130,13 @@ export function paletteCapabilities(input: {
     activeChat: input.onWorkspacePage && input.activeChat,
     revealFolder: workspace && !cloud && input.native,
     feedback: input.feedback,
+    gitCreatePr: git("create-pr"),
+    gitCommitAndPush: git("commit-and-push"),
+    gitPull: git("pull"),
+    gitMerge: git("merge"),
+    gitFixChecks: git("fix-checks"),
+    gitOpenOnGithub: git("open-on-github"),
+    gitShowUncommitted: git("show-uncommitted"),
   };
 }
 
@@ -292,6 +310,69 @@ const ACTIONS = [
     group: "Workspace actions",
     icon: "folder",
     when: "revealFolder",
+  },
+  {
+    id: "git-show-uncommitted",
+    label: GIT_SHORTCUTS["show-uncommitted"].label,
+    group: "Git",
+    icon: "changes",
+    shortcut: GIT_SHORTCUTS["show-uncommitted"].keys,
+    when: "gitShowUncommitted",
+    keywords: ["changes", "diff", "working tree", "status"],
+  },
+  {
+    id: "git-create-pr",
+    label: GIT_SHORTCUTS["create-pr"].label,
+    group: "Git",
+    icon: "review",
+    shortcut: GIT_SHORTCUTS["create-pr"].keys,
+    when: "gitCreatePr",
+    keywords: ["pr", "open", "new"],
+  },
+  {
+    id: "git-commit-and-push",
+    label: GIT_SHORTCUTS["commit-and-push"].label,
+    group: "Git",
+    icon: "changes",
+    shortcut: GIT_SHORTCUTS["commit-and-push"].keys,
+    when: "gitCommitAndPush",
+    keywords: ["commit", "push", "publish"],
+  },
+  {
+    id: "git-pull",
+    label: GIT_SHORTCUTS.pull.label,
+    group: "Git",
+    icon: "changes",
+    shortcut: GIT_SHORTCUTS.pull.keys,
+    when: "gitPull",
+    keywords: ["fetch", "update", "latest", "rebase"],
+  },
+  {
+    id: "git-merge",
+    label: GIT_SHORTCUTS.merge.label,
+    group: "Git",
+    icon: "review",
+    shortcut: GIT_SHORTCUTS.merge.keys,
+    when: "gitMerge",
+    keywords: ["pr", "squash", "land"],
+  },
+  {
+    id: "git-fix-checks",
+    label: GIT_SHORTCUTS["fix-checks"].label,
+    group: "Git",
+    icon: "review",
+    shortcut: GIT_SHORTCUTS["fix-checks"].keys,
+    when: "gitFixChecks",
+    keywords: ["ci", "failing", "errors", "tests"],
+  },
+  {
+    id: "git-open-on-github",
+    label: GIT_SHORTCUTS["open-on-github"].label,
+    group: "Git",
+    icon: "browser",
+    shortcut: GIT_SHORTCUTS["open-on-github"].keys,
+    when: "gitOpenOnGithub",
+    keywords: ["pr", "repository", "browser", "web"],
   },
   {
     id: "toggle-all-steps",

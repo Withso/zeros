@@ -213,6 +213,11 @@ function ToolRows({
           <Tooltip label={name}>
             <div className="text-fg1 min-w-0 flex-1 truncate">{entry.name}{scope && <span className="text-fg2"> ({scope})</span>}</div>
           </Tooltip>
+          {entry.status === "connected" && entry.toolCount !== undefined && (
+            <span className="text-fg2 shrink-0 tabular-nums" data-tool-count="">
+              {entry.toolCount}<span className="sr-only">{entry.toolCount === 1 ? " tool" : " tools"}</span>
+            </span>
+          )}
           <ToolStatus
             entry={entry}
             name={name}

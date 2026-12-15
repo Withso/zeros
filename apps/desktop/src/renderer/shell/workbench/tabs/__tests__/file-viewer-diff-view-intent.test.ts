@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileDiffQuery } from "../../../workspace-file-data-cache";
 import { FileViewer } from "../file-viewer";
 import { getFileEditorPreferences } from "../code-editor/editor-preferences";
+import { getDiffStyle, setDiffStyle } from "../diff-style-store";
 
 const ready = { loading: false, refreshing: false, error: null, updatedAt: 1 };
 vi.mock("../../../workspace-file-data-cache", async (importOriginal) => ({
@@ -18,17 +19,23 @@ vi.mock("../../../workspace-file-data-cache", async (importOriginal) => ({
 vi.mock("@/renderer/features/code-review/use-workspace-review-status", () => ({
   useWorkspaceReviewStatus: () => ({ data: undefined }),
 }));
+const reviewOptions = vi.hoisted(() => [] as { comments?: boolean }[]);
 vi.mock("@/renderer/features/code-review/use-code-review", () => ({
-  useCodeReview: () => ({ threads: [] }),
+  useCodeReview: (options: { comments?: boolean }) => {
+    reviewOptions.push(options);
+    return { threads: [] };
+  },
 }));
 vi.mock("../code-editor/source-editor", () => ({
-  SourceEditor: ({ editableDiffQuery }: { editableDiffQuery?: WorkspaceFileDiffQuery }) =>
-    h("pre", { "data-testid": "source", "data-diff": editableDiffQuery ? JSON.stringify(editableDiffQuery) : "" }),
+  SourceEditor: ({ editableDiffQuery, diffStyle }: { editableDiffQuery?: WorkspaceFileDiffQuery; diffStyle?: string }) =>
+    h("pre", { "data-testid": "source", "data-diff": editableDiffQuery ? JSON.stringify(editableDiffQuery) : "", "data-diff-style": diffStyle }),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root | undefined;
 afterEach(() => {
+  setDiffStyle("unified");
+  reviewOptions.length = 0;
   if (root) flushSync(() => root!.unmount());
   root = undefined;
   document.body.innerHTML = "";
@@ -67,5 +74,35 @@ describe("a File tab's own Diff view request", () => {
     await act(async () => toggle.click());
     expect(cleared).toHaveBeenCalledTimes(1);
     expect(getFileEditorPreferences().diffView).toBe(false);
+  });
+});
+
+describe("the editable Diff view's layout and comments", () => {
+  const layoutTabs = () => document.querySelector("[aria-label='Diff layout']");
+  const sourceStyle = () => document.querySelector("[data-testid='source']")!.getAttribute("data-diff-style");
+
+  it.each([
+    ["Local", "/tmp/zeros"],
+    ["cloud", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
+  ])("offers the shared unified/split switch only in %s Diff view", async (_placement, cwd) => {
+    editableDiff(cwd, false);
+    expect(layoutTabs()).toBeNull();
+    editableDiff(cwd, true);
+    expect(layoutTabs()).not.toBeNull();
+    expect(sourceStyle()).toBe("unified");
+    await act(async () => {
+      const split = document.querySelector<HTMLElement>("[role='tab'][aria-label='Split view']")!;
+      split.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+      split.click();
+    });
+    expect(getDiffStyle()).toBe("split");
+    expect(sourceStyle()).toBe("split");
+  });
+
+  it("hosts review comments in Files only while Diff view is on", () => {
+    editableDiff("/tmp/zeros", false);
+    expect(reviewOptions.at(-1)?.comments).toBe(false);
+    editableDiff("/tmp/zeros", true);
+    expect(reviewOptions.at(-1)?.comments).toBe(true);
   });
 });

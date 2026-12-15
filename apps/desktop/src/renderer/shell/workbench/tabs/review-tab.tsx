@@ -856,6 +856,7 @@ export function ReviewView({
               onRerunFailed={rerunFailedChecks && !savedCopy ? runRerunFailed : undefined}
               checkAnnotations={checkAnnotations}
               fixInstructions={fixInstructions}
+              active={active}
             />
           </div>
         )}

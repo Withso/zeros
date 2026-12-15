@@ -197,6 +197,17 @@ it.each(["capability", "branch", "repository"])("retires protected PR presentati
   expect(githubReviewCache.peekSnapshot(reviewKey).data).toBeUndefined();
 });
 
+it("carries the PR title from the cloud document, and none from an older control plane", () => {
+  const initial = doc(1);
+  initial.github = { repositoryId: "42", branch: "feature", baseBranch: "main", headSha: "a".repeat(40), prNumber: 7, prState: "ready",
+    prUrl: "https://github.com/example/fixture/pull/7", prTitle: "Fix login redirect loop" };
+  acceptCloudWorkspaceDocument(initial);
+  expect(getCloudWorkspaceRows()[0]).toMatchObject({ prNumber: 7, prTitle: "Fix login redirect loop" });
+  const { prTitle: _prTitle, ...older } = initial.github;
+  acceptCloudWorkspaceDocument({ ...initial, version: 2, github: older });
+  expect(getCloudWorkspaceRows()[0]).toMatchObject({ prNumber: 7, prTitle: null });
+});
+
 it("retains unchanged PR context but retires it across a branch round trip", () => {
   const initial = doc(1);
   initial.capabilities.githubPullRequests = 1;
@@ -996,7 +1007,7 @@ describe("a workspace of several repositories", () => {
         { repository: "withso/api", checkoutPath: "/home/user/zeros-app/api", branch: "zeros/app-1", baseBranch: "main" },
         { repository: "withso/web", checkoutPath: "/home/user/zeros-app/web", branch: "zeros/app-1", baseBranch: "next",
           github: { repositoryId: "44", branch: "zeros/app-1", baseBranch: "release", headSha: "b".repeat(40), prNumber: 9, prState: "draft",
-            prUrl: "https://github.com/withso/web/pull/9" } },
+            prUrl: "https://github.com/withso/web/pull/9", prTitle: "Show the new dashboard" } },
       ] };
   }
   beforeEach(() => clearCloudWorkspaceCatalog());
@@ -1008,9 +1019,9 @@ describe("a workspace of several repositories", () => {
     expect(row!.repositories).toEqual([
       expect.objectContaining({ repository: "withso/api", folder: "api", target: `${key}/api`, branch: "zeros/app-1", baseBranch: "main", prNumber: null }),
       { repository: "withso/web", folder: "web", target: `${key}/web`, branch: "zeros/app-1", baseBranch: "release", prNumber: 9, prState: "draft",
-        prUrl: "https://github.com/withso/web/pull/9" }]);
-    // Its one mark: web's open draft, whichever repository is current.
-    expect(row).toMatchObject({ prNumber: 9, prState: "draft", prUrl: "https://github.com/withso/web/pull/9" });
+        prUrl: "https://github.com/withso/web/pull/9", prTitle: "Show the new dashboard" }]);
+    // Its one mark: web's open draft, whichever repository is current, with its title.
+    expect(row).toMatchObject({ prNumber: 9, prState: "draft", prUrl: "https://github.com/withso/web/pull/9", prTitle: "Show the new dashboard" });
     const [group] = getCloudProjects();
     // Its project, never a repository: no remote, so it joins no Mac folder.
     expect(group).toMatchObject({ id: `cloud-project:${target.organizationId}:project:${project.id}`, name: "Zeros App", originUrl: null });
