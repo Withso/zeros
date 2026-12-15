@@ -82,7 +82,11 @@ import {
   useBrowserTabFavicon,
 } from "../../features/browser/browser-tab-favicon-store";
 import { useBrowserTabLoading } from "../../features/browser/browser-tab-loading-store";
-import { browserTabPillMark, useBrowserAgentDone } from "./browser-tab-pill";
+import {
+  browserSessionAwaitingApproval,
+  browserTabPillMark,
+  useBrowserAgentDone,
+} from "./browser-tab-pill";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
@@ -312,10 +316,13 @@ function TabPill({
   const browserAgentDone = useBrowserAgentDone(
     tab.type === "browser" ? browserActivity : null,
   );
+  const browserWaiting =
+    tab.type === "browser" && browserSessionAwaitingApproval(browserActivity);
   const browserMark =
     tab.type === "browser"
       ? browserTabPillMark({
           agentWorking: browserWorking,
+          agentWaiting: browserWaiting,
           loading:
             ordinaryBrowserLoading ||
             (browserActivity?.status !== "closed" &&
@@ -408,6 +415,13 @@ function TabPill({
               )}
             />
           )
+        ) : browserMark === "waiting" ? (
+          // The same yellow "needs you" dot as the agent's PiP and deck cards.
+          <span
+            role="img"
+            aria-label="Waiting for approval"
+            className="bg-yellow-text size-1.5 shrink-0 rounded-full"
+          />
         ) : browserMark === "agent" ? (
           <MousePointer2
             className="text-accent-text size-3.5 shrink-0 fill-current"
@@ -436,7 +450,7 @@ function TabPill({
         <span
           className={[
             "truncate",
-            browserWorking ? "zeros-browser-tab-working" : "",
+            browserWorking && !browserWaiting ? "zeros-browser-tab-working" : "",
           ].join(" ")}
         >
           {label}
