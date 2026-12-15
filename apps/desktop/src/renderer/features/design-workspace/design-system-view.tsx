@@ -4,7 +4,8 @@
 //          design-system folder and shows its overview, token scales with a
 //          value per theme and a usage note, type styles, component cards
 //          (README and a static preview) and files. Changes go through the
-//          agent; with no folder yet it offers "Set up from this repo".
+//          agent; with no folder yet it offers "Set up from this repo" and
+//          shows the setup's progress section by section.
 // USED IN: DesignWorkspaceColumn
 // ============================================
 
@@ -15,7 +16,7 @@ import {
 } from "lucide-react";
 
 import { renderMarkdown } from "../agent/markdown";
-import { Button, IconButton, Input, ListRow, Tooltip } from "../../shared/ui/primitives";
+import { Button, IconButton, Input, ListRow, Tooltip, toast } from "../../shared/ui/primitives";
 import { EmptyState, EmptyStateError } from "../../shared/ui/layout/empty-state";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { cn } from "../../shared/ui/cn";
@@ -31,7 +32,21 @@ import { DesignSystemTokenTable, designSystemSwatch, type DesignSystemApplyEdit 
 
 export { designSystemSwatch };
 import { DesignSystemFilesView } from "./design-system-files-view";
-import { useDesignSystem, useDesignSystemComponent, useDesignSystemEdits, useDesignSystemFolderListing } from "./use-design-system";
+import { designSystemFileMissing, useDesignSystem, useDesignSystemComponent, useDesignSystemEdits, useDesignSystemFolderListing } from "./use-design-system";
+import { useOptionalAgentSessions } from "../agent/sessions-hooks";
+import type { DesignAskAgentHooks } from "./design-agent-sync";
+import {
+  DesignSystemSetupProgress,
+  DesignSystemSetupStart,
+  designSystemSetupKey,
+  designSystemSetupRuns,
+  designSystemSetupSteps,
+  useDesignSystemSetup,
+} from "./design-system-setup";
+import { readWorkspaceFile, writeWorkspaceFile } from "../../platform/files";
+
+/** The list a folder with no design system yet shows: every section empty. */
+const EMPTY_TOKENS: DesignSystemTokens = { name: null, description: null, sections: [], typography: null, components: [], sourcePaths: [] };
 
 /** A row of the section list. An empty one names a section the system has
  * nothing in yet: a muted 0, and Add asks the agent for it. */
@@ -117,6 +132,12 @@ export function designSystemViewSections(tokens: DesignSystemTokens, fileCount: 
   ];
 }
 
+/** A blank system's name: the Design directory's, less its " - Design". */
+export function designSystemBlankName(directory: string): string {
+  const base = directory.replace(/\/+$/, "").split("/").pop() ?? "";
+  return base.replace(/\s+-\s+Design$/i, "").trim() || "Design system";
+}
+
 /** "just now", "4m ago", "2h ago", "3d ago". */
 export function designSystemReadAgo(readAt: number, now: number): string {
   const minutes = Math.floor(Math.max(0, now - readAt) / 60_000);
@@ -155,7 +176,7 @@ export function DesignSystemView({
   /** Changes when the directory's files change on disk. */
   revision: unknown;
   onClose: () => void;
-  onAskAgent: (brief: DesignAgentBrief) => void;
+  onAskAgent: (brief: DesignAgentBrief, hooks?: DesignAskAgentHooks) => void;
   onOpenFile?: (path: string) => void;
 }) {
   const system = useDesignSystem(folder, directory, active, revision);
@@ -171,6 +192,28 @@ export function DesignSystemView({
   const rootRef = useRef<HTMLDivElement>(null);
   const read = system.read;
   const tokens = read.status === "ready" ? read.tokens : null;
+  const setupKey = designSystemSetupKey(folder, directory);
+  const setup = useDesignSystemSetup(setupKey);
+  const sessions = useOptionalAgentSessions();
+  // A half-written tokens.json reads as invalid for a moment; the steps keep
+  // the last good read until the next one lands.
+  const [lastReady, setLastReady] = useState<typeof read | null>(null);
+  if (read.status === "ready" && read !== lastReady) setLastReady(read);
+  const stepsFrom = read.status === "ready" ? read : read.status === "missing" ? null : lastReady;
+  const setupSteps = useMemo(
+    () => designSystemSetupSteps(stepsFrom?.status === "ready" ? stepsFrom.tokens : null, stepsFrom?.status === "ready" ? stepsFrom.readme : null),
+    [stepsFrom],
+  );
+  // The run ended: read what it wrote last.
+  const wasRunning = useRef(setup.running);
+  useEffect(() => {
+    if (wasRunning.current && !setup.running) system.reload();
+    wasRunning.current = setup.running;
+  }, [setup.running, system]);
+  const [startingBlank, setStartingBlank] = useState(false);
+  // A folder with no system yet keeps the list, every section empty (DS-06).
+  const listTokens = tokens ?? (read.status === "missing" || (setup.running && read.status !== "loading") ? EMPTY_TOKENS : null);
+
   const folderFiles = useDesignSystemFolderListing(folder, directory, revision, active && read.status === "ready");
   const guessed = useMemo(() => (tokens && directory ? designSystemFileList(tokens, directory) : []), [directory, tokens]);
   // The repo's own listing once it lands; until then the files tokens.json
@@ -182,19 +225,19 @@ export function DesignSystemView({
     const known = [paths.tokens, ...(read.status === "ready" && read.readme !== null ? [paths.readme] : [])];
     return [...new Set([...folderFiles, ...known])];
   }, [directory, folderFiles, guessed, read]);
-  const sections = useMemo(() => (tokens ? designSystemViewSections(tokens, files.length) : []), [files.length, tokens]);
+  const sections = useMemo(() => (listTokens ? designSystemViewSections(listTokens, tokens ? files.length : 0) : []), [files.length, listTokens, tokens]);
   const shown = sections.find((section) => section.id === sectionId) ?? sections[0] ?? null;
   const shownSection = shown?.id ?? "overview";
   const listed = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle || !tokens) return sections;
+    if (!needle || !listTokens) return sections;
     // A section matches by its name or by a token in it.
     return sections.filter((section) =>
       section.label.toLowerCase().includes(needle) ||
-      tokens.sections.some((candidate) => candidate.id === section.id && candidate.tokens.some((token) => token.name.toLowerCase().includes(needle))) ||
-      (section.id === "typography" && (tokens.typography?.styles ?? []).some((style) => style.name.toLowerCase().includes(needle))) ||
-      (section.id === "components" && tokens.components.some((component) => component.name.toLowerCase().includes(needle))));
-  }, [query, sections, tokens]);
+      listTokens.sections.some((candidate) => candidate.id === section.id && candidate.tokens.some((token) => token.name.toLowerCase().includes(needle))) ||
+      (section.id === "typography" && (listTokens.typography?.styles ?? []).some((style) => style.name.toLowerCase().includes(needle))) ||
+      (section.id === "components" && listTokens.components.some((component) => component.name.toLowerCase().includes(needle))));
+  }, [query, sections, listTokens]);
   const readAt = useReadTime(read.status === "ready" && !system.refreshing ? read : null);
   const now = useMinuteClock(active && readAt !== null);
 
@@ -203,7 +246,42 @@ export function DesignSystemView({
   }, [active]);
 
   const ask = (brief: DesignAgentBrief) => onAskAgent(brief);
-  const setUp = (existing: boolean) => directory && ask(designSystemSetupBrief(directory, existing));
+  const setUp = (existing: boolean) => {
+    if (!directory) return;
+    const brief = designSystemSetupBrief(directory, existing);
+    // A first setup shows its progress until the agent's turn ends.
+    if (existing || !setupKey) return ask(brief);
+    const run = designSystemSetupRuns.start(setupKey);
+    onAskAgent(brief, {
+      // Stopped or replaced before the brief went out: nothing shows this
+      // chat's progress, so it does not run.
+      onSent: (chatId) => {
+        if (!designSystemSetupRuns.sent(setupKey, run, chatId)) void sessions?.cancel(chatId).catch(() => {});
+      },
+      onFailed: () => designSystemSetupRuns.end(setupKey, run),
+    });
+  };
+  // Start blank writes a tokens.json with nothing in it yet; every section
+  // then offers Add. A file that appeared meanwhile is read, never replaced.
+  const startBlank = async () => {
+    if (!folder || !directory || startingBlank) return;
+    setStartingBlank(true);
+    try {
+      const target = designSystemPaths(directory).tokens;
+      const existing = await readWorkspaceFile(folder, target);
+      if (existing?.kind !== "text") {
+        // A file that is there but unreadable is the person's: never replace it.
+        if (!designSystemFileMissing(existing)) throw new Error(existing?.kind === "error" && existing.error ? existing.error : "tokens.json is already there.");
+        const result = await writeWorkspaceFile(folder, target, `${JSON.stringify({ name: designSystemBlankName(directory), version: 1 }, null, 2)}\n`);
+        if (result?.kind !== "success") throw new Error(result?.error ?? "The file could not be written.");
+      }
+      system.reload();
+    } catch (error) {
+      toast.error("Couldn’t start the design system", { description: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setStartingBlank(false);
+    }
+  };
   const paths = directory ? designSystemPaths(directory) : null;
 
   let body: React.ReactNode;
@@ -215,15 +293,17 @@ export function DesignSystemView({
         <SkeletonLine className="w-56" />
       </div>
     );
+  } else if (setup.running) {
+    body = <DesignSystemSetupProgress steps={setupSteps} active={active} onStop={setup.stop} />;
   } else if (read.status === "missing") {
     body = (
-      <EmptyState
-        icon={BookOpen}
-        title="No design system yet"
-        action={<Button variant="primary" onClick={() => setUp(false)} disabled={!active}><Sparkles aria-hidden />Set up from this repo</Button>}
-      >
-        An agent reads your tokens and components.
-      </EmptyState>
+      <DesignSystemSetupStart
+        directory={directory}
+        active={active && Boolean(folder)}
+        starting={startingBlank}
+        onSetUp={() => setUp(false)}
+        onStartBlank={() => void startBlank()}
+      />
     );
   } else if (read.status === "invalid" || read.status === "error") {
     body = (
@@ -297,7 +377,7 @@ export function DesignSystemView({
         else onClose();
       }}
     >
-      {tokens && directory ? (
+      {listTokens && directory ? (
         <nav aria-label="Design system sections" className="border-border1 flex w-44 shrink-0 flex-col border-r">
           <div className="relative shrink-0 px-2 pt-2 pb-1">
             <Search className="text-fg3 pointer-events-none absolute top-1/2 left-4 size-3.5 -translate-y-1/4" aria-hidden />
@@ -342,12 +422,15 @@ export function DesignSystemView({
           </div>
           <div className="border-border1 flex h-9 shrink-0 items-center gap-1 border-t pr-1 pl-3" data-design-system-foot="">
             <span className="text-fg3 min-w-0 flex-1 truncate text-xs">
-              {system.refreshing ? "Reading…" : readAt !== null ? `Read ${designSystemReadAgo(readAt, now)}` : ""}
+              {setup.running
+                ? `Setting up, ${setupSteps.filter((step) => step.state === "done").length} of ${setupSteps.length}`
+                : read.status === "missing" ? "Not set up"
+                : system.refreshing ? "Reading…" : readAt !== null ? `Read ${designSystemReadAgo(readAt, now)}` : ""}
             </span>
             {/* Announce the read, not the clock ticking. */}
             <span className="sr-only" aria-live="polite">{system.refreshing ? "Reading the design system" : ""}</span>
             <Tooltip label="Update from this repo" side="top">
-              <IconButton label="Update from this repo" size="compact" disabled={!active} onClick={() => setUp(true)}>
+              <IconButton label="Update from this repo" size="compact" disabled={!active || setup.running} onClick={() => setUp(read.status === "ready")}>
                 <RefreshCw aria-hidden />
               </IconButton>
             </Tooltip>
