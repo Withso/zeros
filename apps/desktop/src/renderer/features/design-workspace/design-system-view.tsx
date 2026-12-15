@@ -227,7 +227,7 @@ export function DesignSystemView({
         {paths?.tokens}
       </EmptyState>
     );
-  } else if (tokens && directory && shown) {
+  } else if (tokens && shown) {
     body = shown.empty ? (
       <EmptyState
         icon={SECTION_ICONS[shown.id] ?? Hash}
