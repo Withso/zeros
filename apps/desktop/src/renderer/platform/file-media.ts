@@ -5,7 +5,8 @@ import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 export interface FileMediaLease {
   url: string;
   release(): void;
-  download(filename: string): Promise<boolean>;
+  /** The saved path, or null when the person cancels. */
+  download(filename: string): Promise<string | null>;
 }
 interface RangeRequest { sourceId: string; requestId: string; offset: number; length: number }
 type Reader = (request: RangeRequest) => Promise<string>;
@@ -53,8 +54,16 @@ export async function openWorkspaceMedia(input: { cwd: string; path: string; byt
     download: async filename => {
       if (released) throw new Error("The preview is closed");
       leases++;
-      try { return await nativeInvoke<boolean>("file_media_download", { url, filename }); }
+      try { return await nativeInvoke<string | null>("file_media_download", { url, filename }); }
       finally { release(); }
     },
   };
+}
+
+/** Open a workspace image or video, or a copy just saved from this window, in
+ * the Mac's default app for it. */
+export async function openMediaInDefaultApp(
+  target: { path: string; root: { kind: "local"; folder: string } | { kind: "cloud"; workspaceId: string; relativePath: string } } | { saved: string },
+): Promise<void> {
+  await nativeInvoke<void>("open_media_default", "saved" in target ? { saved: target.saved } : { ...target, item: true });
 }
