@@ -1014,7 +1014,7 @@
   height: 14px;
 }
 
-.zd-canvas-tool:hover:not(:disabled) {
+.zd-canvas-tool:hover:not(:disabled, [aria-disabled="true"]) {
   background-color: var(--selected-bg);
   color: var(--fg1);
 }
@@ -1046,7 +1046,9 @@
   outline-offset: -1px;
 }
 
-.zd-canvas-tool:disabled {
+/* An inert tool keeps its pointer events so its tooltip can say why. */
+.zd-canvas-tool:disabled,
+.zd-canvas-tool[aria-disabled="true"] {
   opacity: 0.5;
 }
 
@@ -1410,6 +1412,22 @@
     [data-design-resize-handle]
   ) {
   cursor: var(--design-tool-cursor, crosshair) !important;
+}
+
+/* While the canvas pans (Hand tool or a held Space), handles show the hand
+ * and a selected live page lets the drag through to the canvas. */
+[data-design-canvas-viewport].cursor-grab
+  :where(
+    [data-design-element-overlay],
+    [data-design-resize-edge],
+    [data-design-resize-handle],
+    [data-design-canvas-item-handle]
+  ) {
+  cursor: grab !important;
+}
+
+[data-design-canvas-viewport].cursor-grab .zd-canvas-live-body iframe {
+  pointer-events: none !important;
 }
 
 .zd-design-inline-spacing-handle,
