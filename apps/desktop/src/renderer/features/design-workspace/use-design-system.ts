@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { readWorkspaceFile, writeWorkspaceFile, type ReadFileResult } from "../../platform/files";
+import { listWorkspaceFiles } from "../../platform/git";
 import { applyDesignSystemTokenEdit, designSystemTokenEntry, type DesignSystemTokenEdit } from "./design-system-edit";
 import { designSystemPaths, parseDesignSystemTokens, type DesignSystemTokens } from "./design-system-files";
 
@@ -272,4 +273,32 @@ export function useDesignSystemEdits(
     undo,
     dismissDeleted: useCallback(() => setDeleted(null), []),
   };
+}
+
+/** The last confirmed listing of each design-system folder. */
+const folderListings = new Map<string, readonly string[]>();
+
+/** Every file in the design-system folder, as the repo lists them (tracked
+ * and untracked, not ignored). Null until the first listing lands. */
+export function useDesignSystemFolderListing(
+  folder: string | null,
+  directory: string | null,
+  revision: unknown,
+  enabled: boolean,
+): readonly string[] | null {
+  const key = folder && directory ? `${folder}\u0000${directory}` : null;
+  const [state, setState] = useState<{ key: string; files: readonly string[] } | null>(null);
+  useEffect(() => {
+    if (!enabled || !key || !folder || !directory) return;
+    let current = true;
+    const root = `${designSystemPaths(directory).root}/`;
+    listWorkspaceFiles(folder).then((all) => {
+      const files = all.filter((path) => path.startsWith(root));
+      folderListings.set(key, files);
+      if (current) setState({ key, files });
+    }, () => { /* The guessed list stays; the Files tab reports listing errors. */ });
+    return () => { current = false; };
+  }, [enabled, key, folder, directory, revision]);
+  if (state && state.key === key) return state.files;
+  return key ? folderListings.get(key) ?? null : null;
 }

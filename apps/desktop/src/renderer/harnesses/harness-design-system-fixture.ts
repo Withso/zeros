@@ -29,6 +29,7 @@ const FILES: Record<string, string> = {
   [`${ROOT}/README.md`]: "North One is quiet and dense.\n\n## Principles\n\n- Tokens only.",
   [`${ROOT}/preview.css`]: ".n1-btn{font:13px system-ui;padding:4px 8px;border-radius:6px}",
   [`${ROOT}/components/Button/README.md`]: "# Button\n\nThe one button for every text action.\n\n## Sizes\n\nStandard 28, compact 24.",
+  [`${ROOT}/assets/logo.svg`]: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\"><circle cx=\"4\" cy=\"4\" r=\"4\"/></svg>",
   [`${ROOT}/components/Button/preview.html`]: "<!-- @dsCard height=120 -->\n<!doctype html><button class=\"n1-btn\">Create pull request</button>",
 };
 
@@ -39,6 +40,11 @@ export function harnessDesignSystemRead(path: unknown, present: boolean) {
   return content === undefined
     ? { kind: "error", path: rel, bytes: 0, error: "file no longer exists on disk" }
     : { kind: "text", path: rel, bytes: content.length, content };
+}
+
+/** file.tree: the folder's files, as the repo would list them. */
+export function harnessDesignSystemListing(): string[] {
+  return Object.keys(FILES);
 }
 
 /** file.write for the design-system folder: refuses a stale expectedContent

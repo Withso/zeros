@@ -10,7 +10,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft, ArrowUpRight, Bold, BookOpen, CircleAlert, Box, FileText, Folder, Hash, Layers, Layers2, Palette, Plus,
+  ArrowLeft, ArrowUpRight, Bold, BookOpen, CircleAlert, Box, Folder, Hash, Layers, Layers2, Palette, Plus,
   RectangleHorizontal, RefreshCw, Ruler, Search, Sparkles, SquareRoundCorner, StickyNote, Timer, Type, X, type LucideIcon,
 } from "lucide-react";
 
@@ -30,7 +30,8 @@ import {
 import { DesignSystemTokenTable, designSystemSwatch, type DesignSystemApplyEdit } from "./design-system-token-table";
 
 export { designSystemSwatch };
-import { useDesignSystem, useDesignSystemComponent, useDesignSystemEdits } from "./use-design-system";
+import { DesignSystemFilesView } from "./design-system-files-view";
+import { useDesignSystem, useDesignSystemComponent, useDesignSystemEdits, useDesignSystemFolderListing } from "./use-design-system";
 
 /** A row of the section list. An empty one names a section the system has
  * nothing in yet: a muted 0, and Add asks the agent for it. */
@@ -170,7 +171,10 @@ export function DesignSystemView({
   const rootRef = useRef<HTMLDivElement>(null);
   const read = system.read;
   const tokens = read.status === "ready" ? read.tokens : null;
-  const files = useMemo(() => (tokens && directory ? designSystemFileList(tokens, directory) : []), [directory, tokens]);
+  const folderFiles = useDesignSystemFolderListing(folder, directory, revision, active && read.status === "ready");
+  const guessed = useMemo(() => (tokens && directory ? designSystemFileList(tokens, directory) : []), [directory, tokens]);
+  // The repo's own listing once it lands; until then the files tokens.json implies.
+  const files = folderFiles ?? guessed;
   const sections = useMemo(() => (tokens ? designSystemViewSections(tokens, files.length) : []), [files.length, tokens]);
   const shown = sections.find((section) => section.id === sectionId) ?? sections[0] ?? null;
   const shownSection = shown?.id ?? "overview";
@@ -240,7 +244,7 @@ export function DesignSystemView({
       </EmptyState>
     ) : (
       <>
-        {shown.id === "overview" || shown.id === "components" || tokens.sections.some((section) => section.id === shown.id) ? null : (
+        {shown.id === "overview" || shown.id === "components" || shown.id === "files" || tokens.sections.some((section) => section.id === shown.id) ? null : (
           <h2 className="text-fg1 m-0 px-6 pt-5 text-sm font-medium" data-design-system-title="">{shown.label}</h2>
         )}
         <DesignSystemSectionBody
@@ -257,6 +261,10 @@ export function DesignSystemView({
           editable={active && Boolean(folder)}
           onEdit={edits.apply}
           onAddComponent={() => ask(designSystemAddBrief({ directory, section: "Components" }))}
+          onGoTo={(section) => {
+            setSectionId(section);
+            setComponentName(null);
+          }}
         />
       </>
     );
@@ -352,7 +360,7 @@ export function DesignSystemView({
             <IconButton label="Dismiss" size="compact" onClick={edits.dismissDeleted}><X aria-hidden /></IconButton>
           </div>
         ) : null}
-        <div className="min-h-0 flex-1 overflow-y-auto pb-12" aria-busy={system.refreshing || undefined}>{body}</div>
+        <div className={cn("min-h-0 flex-1 overflow-y-auto", shownSection !== "files" && "pb-12")} aria-busy={system.refreshing || undefined}>{body}</div>
         {tokens && directory && shown ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
             <Button
@@ -450,6 +458,7 @@ function DesignSystemSectionBody({
   editable,
   onEdit,
   onAddComponent,
+  onGoTo,
 }: {
   sectionId: string;
   tokens: DesignSystemTokens;
@@ -464,6 +473,7 @@ function DesignSystemSectionBody({
   editable: boolean;
   onEdit: DesignSystemApplyEdit;
   onAddComponent: () => void;
+  onGoTo: (section: string) => void;
 }) {
   if (sectionId === "overview")
     return <DesignSystemOverview tokens={tokens} readme={readme} base={designSystemPaths(directory).root} onOpenFile={onOpenFile} />;
@@ -502,7 +512,8 @@ function DesignSystemSectionBody({
       </section>
     );
   }
-  if (sectionId === "files") return <DesignSystemFiles files={files} directory={directory} onOpenFile={onOpenFile} />;
+  if (sectionId === "files")
+    return <DesignSystemFilesView files={files} root={designSystemPaths(directory).root} folder={folder} revision={revision} onOpenFile={onOpenFile} onGoTo={onGoTo} />;
   const section = tokens.sections.find((candidate) => candidate.id === sectionId);
   return section ? <DesignSystemTokenTable key={section.id} section={section} editable={editable} onEdit={onEdit} /> : null;
 }
@@ -846,30 +857,3 @@ function DesignSystemComponentDetail({
   );
 }
 
-function DesignSystemFiles({
-  files,
-  directory,
-  onOpenFile,
-}: {
-  files: readonly string[];
-  directory: string;
-  onOpenFile?: (path: string) => void;
-}) {
-  const paths = designSystemPaths(directory);
-  return (
-    <div className="flex flex-col py-2">
-      {files.map((path) => (
-        <ListRow
-          key={path}
-          variant="panel"
-          data-design-system-file={path}
-          disabled={!onOpenFile}
-          onClick={() => onOpenFile?.(path)}
-        >
-          <FileText className="text-fg3 size-3.5 shrink-0" aria-hidden />
-          <span className="min-w-0 truncate font-mono">{path.slice(paths.root.length + 1)}</span>
-        </ListRow>
-      ))}
-    </div>
-  );
-}

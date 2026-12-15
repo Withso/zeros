@@ -7,7 +7,7 @@
 // persists fixture mutations while rendering, selection, and editing use the
 // production components.
 
-import { harnessDesignSystemRead, harnessDesignSystemWrite } from "./harness-design-system-fixture";
+import { harnessDesignSystemListing, harnessDesignSystemRead, harnessDesignSystemWrite } from "./harness-design-system-fixture";
 import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY } from "@zeros/protocol/design-catalog";
 import "../../../../../styles/zeros-tokens.css";
@@ -1554,6 +1554,8 @@ async function main() {
         const written = harnessDesignSystemWrite(params.path, params.content, params.expectedContent, new URLSearchParams(location.search).has("designSystem"));
         if (written) return { type: "WORKSPACE_RESPONSE", result: written };
       }
+      if (message.op === "file.tree" && new URLSearchParams(location.search).has("designSystem"))
+        return { type: "WORKSPACE_RESPONSE", result: { files: harnessDesignSystemListing(), truncated: false, designDirectories: ["North One - Design"] } };
       if (workbenchHarness && message.op === "file.tree") return { type: "WORKSPACE_RESPONSE", result: { files: [], truncated: false, designDirectories: ["North One - Design"] } };
       if (workbenchHarness && message.op === "file.ignored") return { type: "WORKSPACE_RESPONSE", result: { files: [], truncated: false } };
       if (workbenchHarness && message.op === "settings.resolve") return { type: "WORKSPACE_RESPONSE", result: { effective: { scripts: {}, design: {} }, sources: {}, warnings: [] } };

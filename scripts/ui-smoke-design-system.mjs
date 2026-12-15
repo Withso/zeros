@@ -211,6 +211,26 @@ export async function runDesignSystemSmoke({ page, check }) {
   await view.press("Escape");
   check("Escape leaves a component before it leaves the view", await view.locator('[data-design-system-component="Button"]').isVisible());
 
+  await view.locator('[data-design-system-section="files"]').click();
+  const filesView = view.locator("[data-design-system-files]");
+  await expect(filesView).toBeVisible();
+  check("Files counts the folder's files as the repo lists them",
+    (await view.locator('[data-design-system-section="files"]').innerText()).includes("6"));
+  const groupNames = await filesView.locator('[role="group"]').evaluateAll((groups) => groups.map((group) => group.getAttribute("aria-label")));
+  check("Files groups folders, documents, data and styles", JSON.stringify(groupNames) === JSON.stringify(["Folders", "Documents", "Data", "Styles"]), JSON.stringify(groupNames));
+  const readmeRow = filesView.locator('[data-design-system-file="North One - Design/design-system/README.md"]');
+  check("a file says what it is and where the view shows it", (await readmeRow.innerText()).includes("Document · Shown in Overview"));
+  await filesView.locator('[data-design-system-folder="North One - Design/design-system/components"]').click();
+  await filesView.locator('[data-design-system-folder="North One - Design/design-system/components/Button"]').click();
+  await filesView.locator('[data-design-system-file="North One - Design/design-system/components/Button/README.md"]').click();
+  const filePreview = view.locator("[data-design-system-file-preview]");
+  await expect(filePreview.locator("pre")).toContainText("The one button for every text action.");
+  await shot(page, "files");
+  check("a folder opens to its files and the preview shows the picked file",
+    (await filePreview.getAttribute("data-design-system-file-preview")) === "North One - Design/design-system/components/Button/README.md");
+  await filePreview.locator("[data-design-system-go-to]").click();
+  check("Go to opens the section that shows the file", (await view.locator('[data-design-system-section][aria-pressed="true"]').getAttribute("data-design-system-section")) === "components");
+
   await page.getByRole("button", { name: "Toggle properties panel" }).click();
   await expect(view).toHaveCount(0);
   check(
