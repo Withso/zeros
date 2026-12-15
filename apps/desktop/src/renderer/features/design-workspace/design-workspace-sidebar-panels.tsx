@@ -1149,7 +1149,7 @@ function OwnedDesignWorkspaceSidebarPanels({
     if (!workspaceId) return;
     void selectDesignFrame(workspaceId, frame, { selected: true, additive, reveal: true }).catch(
       (error) => {
-        toast.error("Couldn't select the design frame", {
+        toast.error("Couldn’t select the design frame", {
           description: errorMessage(error),
         });
       },
@@ -1178,7 +1178,7 @@ function OwnedDesignWorkspaceSidebarPanels({
           nodeId: layer.node.oid,
         });
     void selection.catch((error) => {
-      toast.error("Couldn't select the design layer", {
+      toast.error("Couldn’t select the design layer", {
         description: errorMessage(error),
       });
     });
@@ -1197,7 +1197,7 @@ function OwnedDesignWorkspaceSidebarPanels({
       nodeId: layer.node.oid,
       visible: !layer.node.visible,
     }).catch((error) => {
-      toast.error("Couldn't change layer visibility", {
+      toast.error("Couldn’t change layer visibility", {
         description: errorMessage(error),
       });
     });
@@ -1250,7 +1250,7 @@ function OwnedDesignWorkspaceSidebarPanels({
       : renameDesignFrameAndRefresh(workspaceId, edit.frame.file, name);
     savedEditing?.retain(mutation);
     void mutation.catch((error) => {
-      toast.error("Couldn't rename the design layer", {
+      toast.error("Couldn’t rename the design layer", {
         description: errorMessage(error),
       });
     });

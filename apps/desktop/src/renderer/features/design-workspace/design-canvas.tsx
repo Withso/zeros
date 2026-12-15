@@ -433,6 +433,8 @@ type FrameGeometryPreview = {
 };
 type DesignCanvasTool = "select" | "hand" | "frame" | "rectangle" | "text" | DesignCanvasItemTool;
 
+/** Both copy paths say the same thing; one toast id keeps a double attempt to one toast. */
+const DESIGN_COPY_PREPARING = "This frame is still preparing. Copy it again when it’s ready.";
 const DESIGN_RADIUS_CURSOR = designResizeCursor(45);
 const DESIGN_RADIUS_NESW_CURSOR = designResizeCursor(135);
 
@@ -1364,7 +1366,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (current?.id !== sessionId) return;
     currentPlaybackRef.current = null;
     setPlaybackSession(null);
-    if (error) toast.error("Couldn't play this frame", { description: errorMessage(error) });
+    if (error) toast.error("Couldn’t play this frame", { description: errorMessage(error) });
   }, []);
   useEffect(() => {
     if (!currentPlayback) return;
@@ -1672,7 +1674,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       void selectDesignFrame(workspaceId, frame, { ...selection, owner: canvasPageOwner }).catch(
         (selectionError) => {
           onError?.();
-          toast.error("Couldn't update the design selection", {
+          toast.error("Couldn’t update the design selection", {
             description: errorMessage(selectionError),
           });
         },
@@ -2127,7 +2129,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         ) ?? null;
         if (canvasPageOwner && !isCurrentDesignPageOwner(canvasPageOwner)) return null;
       } catch (createError) {
-        toast.error("Couldn't create a design frame", {
+        toast.error("Couldn’t create the Design frame", {
           description: errorMessage(createError),
         });
         return null;
@@ -2180,7 +2182,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       try {
         await renameDesignFrameAndRefresh(workspaceId, frame.file, title);
       } catch (renameError) {
-        toast.error("Couldn't rename the design frame", {
+        toast.error("Couldn’t rename the design frame", {
           description: errorMessage(renameError),
         });
       }
@@ -2466,7 +2468,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         setInlineTextEdit((current) =>
           current?.id === edit.id ? { ...edit, status: "editing" } : current,
         );
-        toast.error("Couldn't edit the design text", {
+        toast.error("Couldn’t edit the design text", {
           description: errorMessage(textError),
         });
       } finally {
@@ -2676,7 +2678,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           y: point.y,
         });
       } catch (assetError) {
-        toast.error("Couldn't insert the design asset", {
+        toast.error("Couldn’t insert the design asset", {
           description: errorMessage(assetError),
         });
       }
@@ -2692,7 +2694,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         savedEditingSession?.retain(save);
         await save;
       } catch (error) {
-        toast.error(duplicateMode === "copy" ? "Couldn't copy the element" : "Couldn't duplicate the element", { description: errorMessage(error) });
+        toast.error(duplicateMode === "copy" ? "Couldn’t copy the element" : "Couldn’t duplicate the element", { description: errorMessage(error) });
       }
     },
     [workspaceId, folder, savedEditingSession],
@@ -2712,11 +2714,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const capture = duplicateMode === "independent" ? null : captureDesignFrameComponentCopy(workspaceId, frameView);
       const frame = capture?.frame ?? (duplicateMode === "independent" ? frameView : designPresentedFrame(frameView));
       if (!frame) {
-        toast.error("This frame is still preparing. Try the copy again when it is ready.");
+        toast.error(DESIGN_COPY_PREPARING, { id: DESIGN_COPY_PREPARING });
         return;
       }
       if (capture?.identityUnknown && duplicateMode !== "independent") {
-        toast.error("Couldn't safely duplicate this frame", {
+        toast.error("Couldn’t safely duplicate this frame", {
           description: "Component identity is unavailable. Update the Local engine or choose Duplicate as independent frame.",
         });
         return;
@@ -2773,7 +2775,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }
       } catch (error) {
         provisional?.retire();
-        toast.error(duplicateMode === "copy" ? "Couldn't copy the frame" : "Couldn't duplicate the frame", { description: errorMessage(error) });
+        toast.error(duplicateMode === "copy" ? "Couldn’t copy the frame" : "Couldn’t duplicate the frame", { description: errorMessage(error) });
       } finally {
         if (provisional) provisionalCopiesRef.current.delete(provisional.retire);
         pendingFrameCopySlotsRef.current.delete(intent);
@@ -2830,7 +2832,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       savedEditingSession?.retain(save);
       await save;
     } catch (error) {
-      toast.error("Couldn't delete the element", { description: errorMessage(error) });
+      toast.error("Couldn’t delete the element", { description: errorMessage(error) });
     }
   }, [workspaceId, folder, boundDeleteConfirmable, askBoundDelete, deleteSelectedFrame, savedEditingSession]);
 
@@ -2843,7 +2845,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         frame: selectedFrame,
         nodeId,
       }).catch((selectionError) => {
-        toast.error("Couldn't navigate to that design layer", {
+        toast.error("Couldn’t navigate to that design layer", {
           description: errorMessage(selectionError),
         });
       });
@@ -3170,7 +3172,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     })().catch(async (error) => {
       queuedNudgeRef.current = null;
       await restore();
-      if (isCurrent()) toast.error("Couldn't move the selection", { description: errorMessage(error) });
+      if (isCurrent()) toast.error("Couldn’t move the selection", { description: errorMessage(error) });
     }).finally(() => {
       if (nudgeCommitRef.current === pending) nudgeCommitRef.current = null;
       if (!nudgeGestureRef.current) setSelectionOverlaySuppressed(false);
@@ -3371,7 +3373,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           .catch((moveError) => {
             restore();
             if (ownerIsCurrent())
-              toast.error("Couldn't move the frames", { description: errorMessage(moveError) });
+              toast.error("Couldn’t move the frames", { description: errorMessage(moveError) });
           });
       };
       gestureCancelRef.current?.();
@@ -3475,8 +3477,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             return () => provisionalCopiesRef.current.delete(retire);
           },
           statePreviewed: () => toast.info("State-preview copies use Default."),
-          unprepared: () => toast.error("This frame is still preparing. Try the copy again when it's ready."),
-          failed: error => toast.error("Couldn't copy the frame", { description: errorMessage(error) }),
+          unprepared: () => toast.error(DESIGN_COPY_PREPARING, { id: DESIGN_COPY_PREPARING }),
+          failed: error => toast.error("Couldn’t copy the frame", { description: errorMessage(error) }),
         });
         return;
       }
@@ -3858,7 +3860,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               // A move never fails because nesting could not: the frame stays
               // where it was dropped, and the reason is shown.
               if (ownerIsCurrent())
-                toast.error("Couldn't nest the frame", {
+                toast.error("Couldn’t nest the frame", {
                   description: `${errorMessage(nestError)} It stays where you dropped it.`,
                 });
             } finally {
@@ -3955,7 +3957,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               badge,
               designSizeBadgeText(restored.w, restored.h, rootModes),
             );
-            toast.error("Couldn't update the frame geometry", {
+            toast.error("Couldn’t update the frame geometry", {
               description: errorMessage(geometryError),
             });
           });
@@ -4238,7 +4240,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           styles: { transform: latestTransform },
         }).catch((rotationError) => {
           restore();
-          toast.error("Couldn't rotate the design element", {
+          toast.error("Couldn’t rotate the design element", {
             description: errorMessage(rotationError),
           });
         });
@@ -4408,7 +4410,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           styles: latestStyles,
         }).catch((originError) => {
           restore();
-          toast.error("Couldn't move the rotation origin", {
+          toast.error("Couldn’t move the rotation origin", {
             description: errorMessage(originError),
           });
         });
@@ -4450,7 +4452,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           ),
         });
       } catch (originError) {
-        toast.error("Couldn't center the rotation origin", {
+        toast.error("Couldn’t center the rotation origin", {
           description: errorMessage(originError),
         });
       }
@@ -4783,7 +4785,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           styles: latest.commit,
         }).catch((spacingError: unknown) => {
           restore();
-          toast.error("Couldn't update canvas spacing", {
+          toast.error("Couldn’t update canvas spacing", {
             description: errorMessage(spacingError),
           });
         });
@@ -4872,7 +4874,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         nodeId: details.oid,
         styles,
       }).catch((sizingError: unknown) => {
-        toast.error("Couldn't resize to content", {
+        toast.error("Couldn’t resize to content", {
           description: errorMessage(sizingError),
         });
       });
@@ -4918,7 +4920,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           sourceVersion: frame.sourceVersion,
           nodeId: details.oid,
         }).catch(() => {});
-        toast.error("Couldn't update canvas spacing", {
+        toast.error("Couldn’t update canvas spacing", {
           description: errorMessage(spacingError),
         });
       });
@@ -5289,7 +5291,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             })
             .catch((error) => {
               restore();
-              toast.error("Couldn't move the layer", { description: errorMessage(error) });
+              toast.error("Couldn’t move the layer", { description: errorMessage(error) });
             });
           return;
         }
@@ -5333,7 +5335,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         savedEditingSession?.retain(save);
         void save.catch((error) => {
           restore();
-          toast.error("Couldn't move the selected elements", {
+          toast.error("Couldn’t move the selected elements", {
             description: errorMessage(error),
           });
         });
@@ -5680,7 +5682,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           });
         })().catch((error) => {
           restore();
-          toast.error("Couldn't resize the selected elements", {
+          toast.error("Couldn’t resize the selected elements", {
             description: errorMessage(error),
           });
         });
@@ -5893,7 +5895,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             },
             clicked: finishClickSelection,
             failed: (error) =>
-              toast.error("Couldn't move the layer", {
+              toast.error("Couldn’t move the layer", {
                 description: errorMessage(error),
               }),
           });
@@ -6310,7 +6312,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }).catch((gestureError) => {
           restorePreview();
           toast.error(
-            `Couldn't ${gestureMode === "move" ? "move" : "resize"} the design element`,
+            `Couldn’t ${gestureMode === "move" ? "move" : "resize"} the design element`,
             {
               description: errorMessage(gestureError),
             },
@@ -6587,21 +6589,21 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const [document, appearance] = await Promise.all([
         designFrame(workspaceId, clip.frame.file, 0).catch(() => null), clip.appearance]);
       if (!document || document.sourceVersion !== clip.frame.sourceVersion || (clip.nodeId && !appearance)) {
-        toast.error("Couldn't cut the selection", { description: "It changed while it was being cut. Try again." });
+        toast.error("Couldn’t cut the selection", { description: "It changed while it was being cut. Try again." });
         return false;
       }
       if (!designSelectionUnchangedSince(workspaceId, view)) return false;
       // Paste matches this token on the system clipboard: without it the cut
       // could not come back, so nothing is deleted.
       const written = await navigator.clipboard.writeText(`Zeros Design selection: ${clip.token}`).then(() => true, () => false);
-      if (!written) { toast.error("Couldn't cut the selection", { description: "The clipboard is unavailable." }); return false; }
+      if (!written) { toast.error("Couldn’t cut the selection", { description: "The clipboard is unavailable." }); return false; }
       // The system clipboard now names this token: keep its payload even
       // when the cut stops here, so paste still has what was captured.
       clipboardRef.current = { ...clip, cut: { source: document.source, sourceVersion: document.sourceVersion } };
       // A save that landed meanwhile would be deleted without being captured.
       const current = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(item => item.file === clip.frame.file);
       if (current?.sourceVersion !== document.sourceVersion || !designSelectionUnchangedSince(workspaceId, view)) {
-        toast.error("Couldn't cut the selection", { description: "It changed while it was being cut. Try again." });
+        toast.error("Couldn’t cut the selection", { description: "It changed while it was being cut. Try again." });
         return false;
       }
       return true;
@@ -6682,7 +6684,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }
       })();
       savedEditingSession?.retain(save);
-      void save.catch(error => { if (current()) toast.error(copied.cut && !copied.nodeId ? "Couldn't paste the frame" : "Couldn't paste the selection", { description: errorMessage(error) }); });
+      void save.catch(error => { if (current()) toast.error(copied.cut && !copied.nodeId ? "Couldn’t paste the frame" : "Couldn’t paste the selection", { description: errorMessage(error) }); });
     };
     window.addEventListener("copy", copy);
     window.addEventListener("paste", paste);
@@ -6827,7 +6829,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             void pending.ready.then(() => { if (pendingGroupRef.current === pending) pendingGroupRef.current = null; });
           }
           savedEditingSession?.retain(save);
-          void save.catch(error => { if (current()) toast.error(kind === "ungroup" ? "Couldn't ungroup selection" : "Couldn't group selection", { description: errorMessage(error) }); });
+          void save.catch(error => { if (current()) toast.error(kind === "ungroup" ? "Couldn’t ungroup selection" : "Couldn’t group selection", { description: errorMessage(error) }); });
         });
         if (event.defaultPrevented) return;
       }
@@ -6861,7 +6863,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (frame && current()) void selectDesignNode({ workspaceId, folder, frame, nodeId: id, owner }).catch(() => {});
         })();
         savedEditingSession?.retain(save);
-        void save.catch(error => { if (current()) toast.error("Couldn't wrap selection in flow", { description: errorMessage(error) }); });
+        void save.catch(error => { if (current()) toast.error("Couldn’t wrap selection in flow", { description: errorMessage(error) }); });
         return;
       }
       const selectionShortcut = resolveDesignSelectionShortcut(
@@ -7337,7 +7339,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         y: ((clientY - bounds.top) * frame.height) / bounds.height,
         intent: "descend",
       }).catch((selectionError) => {
-        toast.error("Couldn't inspect that nested element", {
+        toast.error("Couldn’t inspect that nested element", {
           description: errorMessage(selectionError),
         });
       });
@@ -7758,7 +7760,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             );
           }
         }
-        toast.error("Couldn't create the child frame", {
+        toast.error("Couldn’t create the child frame", {
           description: errorMessage(error),
         });
       } finally {
@@ -8415,7 +8417,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               );
             })
             .catch((insertError) => {
-              toast.error("Couldn't start text editing", { description: errorMessage(insertError) });
+              toast.error("Couldn’t start text editing", { description: errorMessage(insertError) });
             });
           return;
         }
@@ -8440,11 +8442,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               return;
             }
             void openNewText(start, undefined, details).catch((insertError) => {
-              toast.error("Couldn't start text editing", { description: errorMessage(insertError) });
+              toast.error("Couldn’t start text editing", { description: errorMessage(insertError) });
             });
           })
           .catch((selectionError) => {
-            toast.error("Couldn't start text editing", {
+            toast.error("Couldn’t start text editing", {
               description: errorMessage(selectionError),
             });
           });
@@ -8591,7 +8593,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           scopeNodeId,
         })
           .catch((selectionError) => {
-            toast.error("Couldn't select layers in that area", {
+            toast.error("Couldn’t select layers in that area", {
               description: errorMessage(selectionError),
             });
           });
@@ -8767,7 +8769,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         (selectionError) => {
           if (ended) return;
           end();
-          toast.error("Couldn't inspect that design element", { description: errorMessage(selectionError) });
+          toast.error("Couldn’t inspect that design element", { description: errorMessage(selectionError) });
         },
       );
       return true;
@@ -9318,7 +9320,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                         finishInlineTextTool(frame, details);
                       })
                       .catch((selectionError) => {
-                        toast.error("Couldn't inspect that design element", {
+                        toast.error("Couldn’t inspect that design element", {
                           description: errorMessage(selectionError),
                         });
                       });
@@ -10155,13 +10157,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
         {!snapshot && showColdBusy ? (
           <div className="text-fg3 pointer-events-none absolute inset-0 flex items-center justify-center text-sm">
-            Loading design…
+            Loading Design…
           </div>
         ) : null}
 
         {!workspaceId && !snapshot ? (
           <div className="text-fg3 pointer-events-none absolute inset-0 flex items-center justify-center text-sm">
-            Setting up design workspace…
+            Setting up Design…
           </div>
         ) : null}
 
@@ -10214,7 +10216,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                         frame: hitStackMenu.frame,
                         nodeId: layer.oid,
                       }).catch((selectionError) => {
-                        toast.error("Couldn't select that design layer", {
+                        toast.error("Couldn’t select that design layer", {
                           description: errorMessage(selectionError),
                         });
                       });
@@ -10253,7 +10255,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                   const frame = hitStackMenu.frame;
                   setHitStackMenu(null);
                   void duplicateSelectedFrame("independent", { frame, owner }).catch((error) => {
-                    toast.error("Couldn't duplicate the frame independently", { description: errorMessage(error) });
+                    toast.error("Couldn’t duplicate the frame independently", { description: errorMessage(error) });
                   });
                 }}
               >

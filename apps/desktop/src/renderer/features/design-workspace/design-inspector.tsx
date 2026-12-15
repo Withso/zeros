@@ -753,7 +753,7 @@ export function InspectorEditField({
         setPresentedDraft(baseline);
       if (!previewDirtyRef.current)
         void Promise.resolve(cancelPreviewRef.current?.()).catch(() => {});
-      toast.error(`Couldn't update ${label.toLowerCase()}`, {
+      toast.error(`Couldn’t update ${label.toLowerCase()}`, {
         description: errorMessage(fieldError),
       });
     }
@@ -1135,13 +1135,13 @@ export function InspectorEditField({
               // The token's resolved value, written as a plain value; an
               // empty reading would remove the declaration instead.
               if (!String(value).trim()) {
-                toast.error("Couldn't detach the token", {
+                toast.error("Couldn’t detach the token", {
                   description: "The layer has not reported its value yet.",
                 });
                 return;
               }
               void onCommit(String(value)).catch((fieldError) =>
-                toast.error(`Couldn't update ${label.toLowerCase()}`, {
+                toast.error(`Couldn’t update ${label.toLowerCase()}`, {
                   description: errorMessage(fieldError),
                 }),
               );
@@ -1422,11 +1422,11 @@ const InspectorStyleField = React.memo(function InspectorStyleField({
         cancel: () => void Promise.resolve(onCancelPreview()).catch(() => {}),
         commit: (styles, perNode) =>
           void onCommitStyles(styles, perNode, undefined, { gesture: true }).catch((error) =>
-            toast.error(`Couldn't update ${label.toLowerCase()}`, { description: errorMessage(error) }),
+            toast.error(`Couldn’t update ${label.toLowerCase()}`, { description: errorMessage(error) }),
           ),
         commitLayout: (action) =>
           void Promise.resolve(onLayoutAction?.(action, { gesture: true })).catch((error) =>
-            toast.error(`Couldn't update ${label.toLowerCase()}`, { description: errorMessage(error) }),
+            toast.error(`Couldn’t update ${label.toLowerCase()}`, { description: errorMessage(error) }),
           ),
       })
     : undefined;
@@ -1983,13 +1983,13 @@ export const DesignInspector = React.memo(function DesignInspector({
           void restoreDesignPageHistorySelection(workspaceId, owner, result, direction, (itemId, page) => {
             setDesignCanvasItemSelection(designCanvasItemOwner(workspaceId, owner.directoryId, page.id), itemId);
           }).catch((selectionError: unknown) => {
-            toast.error("Couldn't save the restored frame selection", {
+            toast.error("Couldn’t save the restored frame selection", {
               description: errorMessage(selectionError),
             });
           });
         })
         .catch((historyError: unknown) => {
-          toast.error(`Couldn't ${direction} the design edit`, {
+          toast.error(`Couldn’t ${direction} the design edit`, {
             description: errorMessage(historyError),
           });
         })
@@ -2041,7 +2041,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     void queueInspectorAction(() => saveDesigns(workspaceId))
       .then(() => toast.dismiss(`design-save:${workspaceId}`))
       .catch((saveError: unknown) => {
-        toast.error("Couldn't save design draft", {
+        toast.error("Couldn’t save design draft", {
           description: errorMessage(saveError),
           id: `design-save:${workspaceId}`,
           duration: Infinity,
@@ -2089,7 +2089,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           !designShiftAConvertsInPlace([context.elementDetails]))) return;
         event.preventDefault();
         void layoutShortcutRef.current({ type: "auto-layout", flow: "column", infer: true }).catch((error: unknown) =>
-          toast.error("Couldn't add auto layout", { description: errorMessage(error) }));
+          toast.error("Couldn’t add auto layout", { description: errorMessage(error) }));
         return;
       }
       dispatchDesignWorkspaceShortcut(event, editableTarget, {
@@ -2137,7 +2137,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           : frame.title,
       );
     } catch (exportError) {
-      toast.error("Couldn't export the design", {
+      toast.error("Couldn’t export the design", {
         description: errorMessage(exportError),
       });
     } finally {
@@ -2845,7 +2845,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         return details ? readDesignComputedStyle(details.styles, property) : undefined;
       });
       if (updates.length === 0) {
-        toast.error("Couldn't detach the token", {
+        toast.error("Couldn’t detach the token", {
           description: "The selected layers have not reported their values yet.",
         });
         return;
@@ -2856,7 +2856,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         (nodeId) => byNode.get(nodeId) ?? {},
         "detach",
       ).catch((error) =>
-        toast.error("Couldn't detach the token", { description: errorMessage(error) }),
+        toast.error("Couldn’t detach the token", { description: errorMessage(error) }),
       );
     },
     [commitSelectedStyles],
@@ -2873,7 +2873,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         ...companion,
         ...Object.fromEntries(properties.map((property) => [property, next])),
       }, undefined, "token").catch((error) =>
-        toast.error("Couldn't use the token", { description: errorMessage(error) }),
+        toast.error("Couldn’t use the token", { description: errorMessage(error) }),
       );
     },
     [commitSelectedStyles],
@@ -2895,7 +2895,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       // The canvas shows it at once, as a typed commit does, before the save.
       void previewSelectedStyles(styles, perNode).catch(() => {});
       void commitSelectedStyles(styles, perNode, "reset").catch((error) =>
-        toast.error("Couldn't reset the value", { description: errorMessage(error) }),
+        toast.error("Couldn’t reset the value", { description: errorMessage(error) }),
       );
     },
     [commitSelectedStyles, previewSelectedStyles],
@@ -3738,7 +3738,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     // A part's layer on the main has the id the part was made from.
     const nodeId = part ? part.replace(/#.*$/, "") : null;
     void selectDesignTargets({ workspaceId, folder, targets: [{ frame: file, ...(nodeId ? { nodeId } : {}) }] })
-      .catch((error) => toast.error("Couldn't open the main component", { description: errorMessage(error) }));
+      .catch((error) => toast.error("Couldn’t open the main component", { description: errorMessage(error) }));
   };
   // A components/ file is not on the canvas; moving it there makes it a main
   // frame like any other, which Edit main then opens.
@@ -3748,7 +3748,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     if (component.frame) return openMain(component.file, part);
     void moveDesignComponentCached(workspaceId, instanceHost.component, activePageId ?? undefined)
       .then((moved) => openMain(moved.frame.file, part, moved.frame.pageId))
-      .catch((error) => toast.error("Couldn't move the main to the canvas", { description: errorMessage(error) }));
+      .catch((error) => toast.error("Couldn’t move the main to the canvas", { description: errorMessage(error) }));
   };
   const SelectionGlyph =
     styleNodeIds.length > 1
@@ -3777,7 +3777,7 @@ export const DesignInspector = React.memo(function DesignInspector({
       nodeId: elementDetails.oid,
       visible: true,
     }).catch((error) => {
-      toast.error("Couldn't show the layer", { description: errorMessage(error) });
+      toast.error("Couldn’t show the layer", { description: errorMessage(error) });
     });
   };
   // Q3: a frame plays from here, not from its label. While it plays the
@@ -3938,7 +3938,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           violations={frameFindings}
           onSelectLayer={(nodeId) => {
             void selectDesignNode({ workspaceId, folder, frame, nodeId, owner: captureDesignPageOwner(workspaceId) }).catch((selectionError) => {
-              toast.error("Couldn't select that design layer", { description: errorMessage(selectionError) });
+              toast.error("Couldn’t select that design layer", { description: errorMessage(selectionError) });
             });
           }}
         />
@@ -4273,12 +4273,13 @@ export const DesignInspector = React.memo(function DesignInspector({
             ) : null}
 
             {styleTargetNodeId && errors.length > 0 ? (
-              <Tooltip label={`${firstBlockingReason}: ${errors[0]?.message}`}>
-                <section className="bg-red-bg text-red-on-bg flex min-h-9 shrink-0 items-center gap-2 px-3 py-1.5">
+              <Tooltip label={`${errors[0]?.message} ${firstBlockingReason}`}>
+                <section data-design-lint-blocking="" className="bg-red-bg text-red-on-bg flex min-h-9 shrink-0 items-center gap-2 px-3 py-1.5">
                   <AlertTriangle className="size-3.5 shrink-0" />
                   <span className="text-3xxs min-w-0 flex-1 truncate leading-4">
-                    {firstBlockingReason}
+                    {errors[0]?.message}
                   </span>
+                  <span className="text-3xxs shrink-0 leading-4 opacity-70">Line {errors[0]?.line}</span>
                 </section>
               </Tooltip>
             ) : null}

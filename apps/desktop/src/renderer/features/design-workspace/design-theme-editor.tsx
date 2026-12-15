@@ -235,7 +235,7 @@ function ThemeValueField({
       setDraft(next);
     } catch (error) {
       setDraft(baselineRef.current);
-      toast.error(`Couldn't update ${token.name}`, {
+      toast.error(`Couldn’t update ${token.name}`, {
         description: errorMessage(error),
       });
     } finally {
@@ -267,7 +267,7 @@ function ThemeValueField({
       baselineRef.current = "";
       setDraft("");
     } catch (error) {
-      toast.error(`Couldn't reset ${token.name}`, {
+      toast.error(`Couldn’t reset ${token.name}`, {
         description: errorMessage(error),
       });
     } finally {
@@ -525,7 +525,7 @@ export const DesignThemeEditor = React.memo(function DesignThemeEditor({
     setUpdatingStyles(true);
     void refreshDesignStylesCached(workspaceId)
       .catch((error: unknown) => {
-        toast.error("Couldn't update styles", { description: errorMessage(error) });
+        toast.error("Couldn’t update styles", { description: errorMessage(error) });
       })
       .finally(() => setUpdatingStyles(false));
   };
@@ -657,7 +657,7 @@ export const DesignThemeEditor = React.memo(function DesignThemeEditor({
       setPasteOpen(false);
       if (mayRestoreFocus()) pasteTriggerRef.current?.focus();
     } catch (error) {
-      toast.error("Couldn't import CSS variables", {
+      toast.error("Couldn’t import CSS variables", {
         description: errorMessage(error),
       });
     }
@@ -677,7 +677,7 @@ export const DesignThemeEditor = React.memo(function DesignThemeEditor({
       setNewVariableValue("");
       if (mayRestoreFocus()) newVariableTriggerRef.current?.focus();
     } catch (error) {
-      toast.error("Couldn't create the theme variable", {
+      toast.error("Couldn’t create the theme variable", {
         description: errorMessage(error),
       });
     }
@@ -709,7 +709,7 @@ export const DesignThemeEditor = React.memo(function DesignThemeEditor({
       setNewThemeOpen(false);
       onActiveThemeChange(theme);
     } catch (error) {
-      toast.error("Couldn't create the theme", {
+      toast.error("Couldn’t create the theme", {
         description: errorMessage(error),
       });
     }
@@ -729,7 +729,7 @@ export const DesignThemeEditor = React.memo(function DesignThemeEditor({
     if (!next || next === token.name) return;
     const issue = designThemeVariableNameIssue(next, tokens);
     if (issue !== null) {
-      toast.error(`Couldn't rename ${token.name}`, {
+      toast.error(`Couldn’t rename ${token.name}`, {
         description: issue === "taken" ? `${next} already exists` : "Names start with --",
       });
       return;
@@ -741,7 +741,7 @@ export const DesignThemeEditor = React.memo(function DesignThemeEditor({
         designThemeRenameOperations(token, next, operationId),
       );
     } catch (error) {
-      toast.error(`Couldn't rename ${token.name}`, {
+      toast.error(`Couldn’t rename ${token.name}`, {
         description: errorMessage(error),
       });
     }
@@ -755,7 +755,7 @@ export const DesignThemeEditor = React.memo(function DesignThemeEditor({
         designThemeDeleteOperations(token, operationId),
       );
     } catch (error) {
-      toast.error(`Couldn't delete ${token.name}`, {
+      toast.error(`Couldn’t delete ${token.name}`, {
         description: errorMessage(error),
       });
     }
@@ -805,13 +805,13 @@ export const DesignThemeEditor = React.memo(function DesignThemeEditor({
     // Naming the default theme gives `:root` an id frames carry.
     const id = theme ?? themeView.baseId ?? designThemeIdFromName(label);
     if (!id) {
-      toast.error("Couldn't rename the theme", {
+      toast.error("Couldn’t rename the theme", {
         description: "A theme name needs a letter.",
       });
       return;
     }
     if (theme === null && !themeView.baseId && themeView.others.includes(id)) {
-      toast.error("Couldn't rename the theme", {
+      toast.error("Couldn’t rename the theme", {
         description: `${themeView.label(id)} is already a theme.`,
       });
       return;
@@ -823,7 +823,7 @@ export const DesignThemeEditor = React.memo(function DesignThemeEditor({
         ...(theme === null ? { base: true } : {}),
       });
     } catch (error) {
-      toast.error("Couldn't rename the theme", {
+      toast.error("Couldn’t rename the theme", {
         description: errorMessage(error),
       });
     }

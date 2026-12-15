@@ -1932,8 +1932,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   check(
     "rapid property commits rebase in order and keep canvas, text, and inspector mounted",
     rapidStyleStable &&
-      (await page.getByText(/Couldn't update width/i).count()) === 0 &&
-      (await page.getByText(/Couldn't update height/i).count()) === 0,
+      (await page.getByText(/Couldn’t update width/i).count()) === 0 &&
+      (await page.getByText(/Couldn’t update height/i).count()) === 0,
   );
   const restoreMutationCount = await page.evaluate(
     () => window.__zerosHarnessStyleMutationSources?.length ?? 0,

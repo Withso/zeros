@@ -215,7 +215,7 @@ export function DesignStyleEditor({
     void onPreviewStyles?.(styles).catch(() => {});
     const task = onCommitStyles(styles);
     void task.catch((error) => {
-      toast.error(`Couldn't update ${label.toLocaleLowerCase()}`, {
+      toast.error(`Couldn’t update ${label.toLocaleLowerCase()}`, {
         description: errorMessage(error),
       });
     });
@@ -333,7 +333,7 @@ export function DesignStyleEditor({
 
   const layoutAction = (action: DesignLayoutAction) => {
     void onLayoutAction(action).catch((error) =>
-      toast.error("Couldn't update layout", {
+      toast.error("Couldn’t update layout", {
         description: errorMessage(error),
       }),
     );

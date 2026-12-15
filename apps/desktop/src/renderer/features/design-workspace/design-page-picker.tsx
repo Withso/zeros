@@ -9,7 +9,6 @@ import type { DesignCanvasFrameWire } from "../../platform/git";
 import {
   Button,
   Dialog,
-  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -112,7 +111,7 @@ export function DesignPagePicker({
       );
       switchPage(result.page.id);
     } catch (error) {
-      toast.error("Couldn't create the Design page", {
+      toast.error("Couldn’t create the Design page", {
         description: errorMessage(error),
       });
     } finally {
@@ -135,7 +134,7 @@ export function DesignPagePicker({
       return;
     const parsed = designPageTitleSchema.safeParse(rename.draft);
     if (!parsed.success) {
-      toast.error("Couldn't rename the Design page", {
+      toast.error("Couldn’t rename the Design page", {
         description: parsed.error.issues[0].message,
       });
       return;
@@ -153,7 +152,7 @@ export function DesignPagePicker({
         finishRename(mayRestoreFocus);
       }
     } catch (error) {
-      toast.error("Couldn't rename the Design page", {
+      toast.error("Couldn’t rename the Design page", {
         description: errorMessage(error),
       });
     } finally {
@@ -187,7 +186,7 @@ export function DesignPagePicker({
       );
       setDeletion(null);
     } catch (error) {
-      toast.error("Couldn't delete the Design page", {
+      toast.error("Couldn’t delete the Design page", {
         description: errorMessage(error),
       });
       setDeletion(null);
@@ -203,7 +202,7 @@ export function DesignPagePicker({
         (file) => frames.find((frame) => frame.file === file)?.frameId,
       );
     if (ids.some((id) => !id)) {
-      toast.error("Couldn't delete the Design page", {
+      toast.error("Couldn’t delete the Design page", {
         description:
           "Frame membership is unavailable. Refresh the Design directory before deleting this page.",
       });
@@ -320,22 +319,20 @@ export function DesignPagePicker({
         }}
       >
         <DialogContent
-          className="max-w-[440px]"
+          size="sm"
           onCloseAutoFocus={() => triggerRef.current?.focus()}
         >
           <DialogHeader>
             <DialogTitle>Delete page “{deletion?.page.title}”?</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
             <DialogDescription>
-              This deletes its {deletion?.ids.length}{" "}
+              Deletes its {deletion?.ids.length}{" "}
               {deletion?.ids.length === 1 ? "frame" : "frames"}. Other files in{" "}
-              <code>{deletion?.page.folder}/</code> are kept.
+              <code>{deletion?.page.folder}/</code> stay.
             </DialogDescription>
-          </DialogBody>
+          </DialogHeader>
           <DialogFooter>
             <Button
-              variant="secondary"
+              variant="ghost"
               disabled={pending}
               onClick={() => setDeletion(null)}
             >
