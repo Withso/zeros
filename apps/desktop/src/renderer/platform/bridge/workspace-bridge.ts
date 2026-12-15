@@ -968,15 +968,18 @@ export interface MessageSearchHit {
   createdAt: number;
 }
 
-/** Cross-chat and cross-agent full-text search over transcripts. */
+/** Cross-chat and cross-agent full-text search over transcripts. A cloud
+ *  workspace is searched by its folder, from the history mirror. */
 export async function bridgeMessageSearch(
   bridge: RuntimeClient,
   query: string,
   limit?: number,
+  folder?: string,
 ): Promise<MessageSearchHit[]> {
   const r = (await workspaceOp(bridge, "messages.search", {
     query,
     ...(limit !== undefined ? { limit } : {}),
+    ...(folder !== undefined ? { folder } : {}),
   })) as { hits?: MessageSearchHit[] } | undefined;
   return r?.hits ?? [];
 }
