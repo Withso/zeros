@@ -12,7 +12,9 @@ let host: HTMLDivElement;
 let root: Root;
 const ITEMS = ["alpha", "beta"];
 
-function List({ mode, active = true, tooltip = false }: { mode: SideDrawerMode; active?: boolean; tooltip?: boolean }) {
+interface ListProps { mode: SideDrawerMode; active?: boolean; tooltip?: boolean; initialFocus?: "title" | "first-control"; control?: boolean }
+
+function List({ mode, active = true, tooltip = false, initialFocus, control = false }: ListProps) {
   const [open, setOpen] = useState<string | null>(null);
   const last = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -29,14 +31,17 @@ function List({ mode, active = true, tooltip = false }: { mode: SideDrawerMode; 
       }, item))),
     createElement(SideDrawer, {
       open: open !== null, mode, active, onClose: () => setOpen(null), escapeScope: listRef,
+      ...(initialFocus ? { initialFocus } : {}),
       returnFocusTo: () => host.querySelector<HTMLElement>(`[data-row="${last.current}"]`),
     }, open ? [
       createElement(SideDrawerHeader, { key: "header", title: open }),
-      createElement(SideDrawerBody, { key: "body" }, createElement("p", { "data-content": open }, `${open} details`)),
+      createElement(SideDrawerBody, { key: "body" },
+        createElement("p", { "data-content": open }, `${open} details`),
+        control ? createElement("button", { type: "button", "data-control": "" }, "Use") : null),
     ] : null));
 }
 
-const render = (mode: SideDrawerMode, props: { active?: boolean; tooltip?: boolean } = {}) =>
+const render = (mode: SideDrawerMode, props: Omit<ListProps, "mode"> = {}) =>
   act(() => root.render(createElement(TooltipProvider, null, createElement(List, { mode, ...props }))));
 const row = (item: string) => host.querySelector<HTMLButtonElement>(`[data-row="${item}"]`)!;
 const dialog = () => host.querySelector<HTMLElement>('[role="dialog"]');
@@ -75,6 +80,17 @@ describe("a side drawer", () => {
     expect(drawer.className).not.toMatch(/scrim|z-modal|fixed/);
     expect(document.getElementById(drawer.getAttribute("aria-labelledby")!)!.textContent).toBe("alpha");
     expect(document.activeElement?.textContent).toBe("alpha");
+    expect(document.activeElement?.tagName).toBe("H2");
+  });
+
+  it("with first-control focus lands on the body's first control, else on its title", () => {
+    render("side", { initialFocus: "first-control", control: true });
+    click(row("alpha"));
+    expect(document.activeElement?.getAttribute("data-control")).toBe("");
+    act(() => root.unmount());
+    root = createRoot(host);
+    render("side", { initialFocus: "first-control" });
+    click(row("alpha"));
     expect(document.activeElement?.tagName).toBe("H2");
   });
 

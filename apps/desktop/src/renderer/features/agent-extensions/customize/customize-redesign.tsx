@@ -1002,6 +1002,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           : lastOpenKey.current === null ? addButton.current : rowButtons.current.get(lastOpenKey.current) ?? null}
         escapeScope={listRef}
         active={surfaceActive}
+        initialFocus={skillDrawerOpen ? "title" : "first-control"}
       >
         {skillDrawerOpen ? skills.drawer : openRow ? (
           <McpServerDrawerContent

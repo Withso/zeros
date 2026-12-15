@@ -36,7 +36,7 @@ function useSideDrawer(): SideDrawerContextValue {
 
 export interface SideDrawerProps extends Omit<React.HTMLAttributes<HTMLDivElement>, "role" | "title"> {
   open: boolean;
-  /** `side`: 520px against the host's right edge, the host's content stays
+  /** `side`: half the host's width against its right edge, the host's content stays
    * put and interactive. `full`: fills the host with a Back control; the
    * caller makes what it covers `inert`. */
   mode: SideDrawerMode;
@@ -49,7 +49,13 @@ export interface SideDrawerProps extends Omit<React.HTMLAttributes<HTMLDivElemen
   /** False while a retained surface is hidden: the drawer stays as it was
    * but takes no focus and handles no Escape. */
   active?: boolean;
+  /** Where focus lands on open: the title, or the body's first control
+   * (falling back to the title when the body has none). */
+  initialFocus?: "title" | "first-control";
 }
+
+const FIRST_CONTROL =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [role="switch"]:not([aria-disabled="true"]), [tabindex="0"]';
 
 /** A non-modal panel inside its positioned host, with no scrim: the content
  * behind it keeps its layout, and opening another item swaps the drawer's
@@ -61,6 +67,7 @@ export function SideDrawer({
   returnFocusTo,
   escapeScope,
   active = true,
+  initialFocus = "title",
   className,
   children,
   ...props
@@ -78,12 +85,17 @@ export function SideDrawer({
     const closed = !open && wasOpen.current;
     wasOpen.current = open;
     if (!active) return;
-    if (opened) document.getElementById(titleId)?.focus({ preventScroll: true });
+    if (opened) {
+      const control = initialFocus === "first-control"
+        ? drawerRef.current?.querySelector<HTMLElement>(`[data-side-drawer-body] :is(${FIRST_CONTROL})`)
+        : null;
+      (control ?? document.getElementById(titleId))?.focus({ preventScroll: true });
+    }
     // Closing from inside drops focus to the body; return it to the invoker
     // without stealing focus that has already moved elsewhere.
     if (closed && (!document.activeElement || document.activeElement === document.body))
       returnFocus.current?.()?.focus({ preventScroll: true });
-  }, [open, titleId, active]);
+  }, [open, titleId, active, initialFocus]);
 
   // The full mode covers what had focus, which the caller makes inert.
   React.useEffect(() => {
