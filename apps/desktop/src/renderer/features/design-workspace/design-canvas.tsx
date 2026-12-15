@@ -15,14 +15,15 @@ import {
 // --- IMPORTS ---
 
 import {
+  AppWindow,
   Component as ComponentGlyph,
   Diamond,
   Ellipsis,
   Frame,
+  Hand,
   Heading,
   Image as ImageIcon,
   Link2,
-  Globe,
   MousePointer2,
   Play,
   Square,
@@ -438,7 +439,7 @@ type FrameGeometryPreview = {
   settled: boolean;
   commit?: Promise<DesignCanvasFrameWire | undefined>;
 };
-type DesignCanvasTool = "select" | "frame" | "rectangle" | "text" | DesignCanvasItemTool;
+type DesignCanvasTool = "select" | "hand" | "frame" | "rectangle" | "text" | DesignCanvasItemTool;
 
 const DESIGN_RADIUS_CURSOR = designResizeCursor(45);
 const DESIGN_RADIUS_NESW_CURSOR = designResizeCursor(135);
@@ -1097,6 +1098,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const horizontalGuideRef = useRef<HTMLDivElement | null>(null);
   // Space state is mirrored in a ref so pointer handlers read the current key.
   const spacePressedRef = useRef(false);
+  /** The Hand tool pans with the primary button, as a held Space does. */
+  const handToolRef = useRef(false);
   /** A captured spacing edit freezes the camera: its coordinate system and
    * feedback must not move under the pointer mid-drag. */
   const spacingGestureRef = useRef(false);
@@ -1150,6 +1153,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const activateTool = useCallback((tool: DesignCanvasTool) => {
     setPlaybackSession(null);
     activeToolRef.current = tool;
+    handToolRef.current = tool === "hand";
     setActiveTool(tool);
   }, []);
   // Item painting may follow history's page, but mutation ownership stays on
@@ -1161,6 +1165,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const itemsHistoryPreview = historySelection?.selectedItemId !== undefined;
   const itemsWritable = !!workspaceId && !!folder && !isCloudWorkspace(workspaceId) &&
     getActiveBridge()?.supportsEngineCapability?.(DESIGN_CANVAS_ITEMS_CAPABILITY, workspaceId) === true;
+  const itemsUnavailable = itemsWritable ? null
+    : workspaceId && isCloudWorkspace(workspaceId) ? "Notes and live pages need a local workspace"
+    : !workspaceId || !folder ? "Open a Design folder to add notes and live pages"
+    : "Update Zeros on this computer to add notes and live pages";
   const itemsLayerRef = useRef<DesignCanvasItemsHandle | null>(null);
   const confirmedSelectedItemId = useDesignCanvasItemSelection(canvasDocumentOwner);
   const selectedItemId = itemsHistoryPreview ? historySelection.selectedItemId ?? null : confirmedSelectedItemId;
@@ -1709,7 +1717,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   const itemsView = useMemo(() => ({ zoom: view.zoom, panX: view.panX, panY: view.panY }), [view.panX, view.panY, view.zoom]);
   const paintedZoom = useCallback(() => (wheelViewportRef.current ?? designWorkspaceView(workspaceId)).zoom, [workspaceId]);
-  const spacePanning = useCallback(() => spacePressedRef.current, []);
+  const spacePanning = useCallback(() => spacePressedRef.current || handToolRef.current, []);
   const focusCanvas = useCallback(() => viewportRef.current?.focus({ preventScroll: true }), []);
 
   // Ask agent: the active chat's composer over the canvas (same chat, same
@@ -3400,6 +3408,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         !workspaceId ||
         !active ||
         spacePressedRef.current ||
+        handToolRef.current ||
         activeTool !== "select" ||
         !event.isPrimary ||
         event.button !== 0
@@ -4467,8 +4476,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (!workspaceId || !active || !event.isPrimary || event.button !== 0 || isDesignComponentPartNodeId(details.oid)) {
         return;
       }
-      // Space-drag pans the canvas, even over spacing chrome.
-      if (spacePressedRef.current) return;
+      // Space-drag or the Hand tool pans the canvas, even over spacing chrome.
+      if (spacePressedRef.current || handToolRef.current) return;
       event.preventDefault();
       event.stopPropagation();
       const pointerOwner = event.currentTarget;
@@ -4951,7 +4960,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           void commit(designRadiusDragValue(base, { x: step, y: step }, box.width, box.height), event.altKey);
         }}
         onPointerDown={event => {
-          if (!event.isPrimary || event.button !== 0 || spacePressedRef.current) return;
+          if (!event.isPrimary || event.button !== 0 || spacePressedRef.current || handToolRef.current) return;
           event.preventDefault(); event.stopPropagation();
           gestureCancelRef.current?.();
           const target = event.currentTarget, sx = event.clientX, sy = event.clientY;
@@ -6351,14 +6360,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     ],
   );
 
-  /** Space-drag pans by directly painting the world, then persists on release. */
+  /** Space-drag, or a drag with the Hand tool, pans by directly painting the
+   * world, then persists on release. */
   const startPan = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
       if (
         !workspaceId ||
         !active ||
         !event.isPrimary ||
-        (event.button !== 1 && !(event.button === 0 && spacePressedRef.current))
+        (event.button !== 1 && !(event.button === 0 && (spacePressedRef.current || handToolRef.current)))
       ) {
         return false;
       }
@@ -7104,6 +7114,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           activateTool("select");
           return;
         }
+        if (matchesShortcutLetter(event, "h")) {
+          event.preventDefault();
+          activateTool("hand");
+          return;
+        }
         if (matchesShortcutLetter(event, "t")) {
           event.preventDefault();
           activateTool("text");
@@ -7307,7 +7322,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         !workspaceId ||
         !folder ||
         activeTool !== "select" ||
-        spacePressedRef.current
+        spacePressedRef.current ||
+        handToolRef.current
       )
         return;
       const bounds = frameElement.getBoundingClientRect();
@@ -7373,7 +7389,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         !folder ||
         !active ||
         gestureCancelRef.current ||
-        spacePressedRef.current
+        spacePressedRef.current ||
+        handToolRef.current
       ) {
         return;
       }
@@ -7406,7 +7423,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const hoverSelectionKey = `${view.selectedFrame ?? ""}\u0000${view.frameSelected}\u0000${view.selectedNodeIds.join("\u0000")}`;
   useEffect(() => {
     const last = canvasHoverLastRef.current;
-    if (!last?.element.isConnected || gestureCancelRef.current || spacePressedRef.current) return;
+    if (!last?.element.isConnected || gestureCancelRef.current || spacePressedRef.current || handToolRef.current) return;
     const bounds = last.element.getBoundingClientRect();
     if (
       bounds.width <= 0 || bounds.height <= 0 ||
@@ -7741,7 +7758,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         creatingFrameRef.current ||
         !event.isPrimary ||
         event.button !== 0 ||
-        spacePressedRef.current
+        spacePressedRef.current ||
+        handToolRef.current
       ) {
         return false;
       }
@@ -7997,7 +8015,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         activeTool !== "text" ||
         !event.isPrimary ||
         event.button !== 0 ||
-        spacePressedRef.current
+        spacePressedRef.current ||
+        handToolRef.current
       ) {
         return false;
       }
@@ -8135,7 +8154,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         activeTool !== "text" ||
         !event.isPrimary ||
         event.button !== 0 ||
-        spacePressedRef.current
+        spacePressedRef.current ||
+        handToolRef.current
       ) {
         return false;
       }
@@ -8927,13 +8947,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         tabIndex={0}
         className={cn(
           "bg-bg2 relative size-full overflow-clip outline-none",
-          spacePressed && "cursor-grab",
+          (spacePressed || activeTool === "hand") && "cursor-grab",
         )}
         style={{
           // Runtime user color is an intentional canvas boundary.
           backgroundColor: canvasBackground,
-          cursor: spacePressed ? undefined : designToolCursor(activeTool),
-          "--design-tool-cursor": spacePressed ? "grab" : designToolCursor(activeTool),
+          cursor: spacePressed || activeTool === "hand" ? undefined : designToolCursor(activeTool),
+          "--design-tool-cursor": spacePressed || activeTool === "hand" ? "grab" : designToolCursor(activeTool),
           "--design-radius-cursor": DESIGN_RADIUS_CURSOR,
           "--design-radius-nesw-cursor": DESIGN_RADIUS_NESW_CURSOR,
         } as React.CSSProperties}
@@ -9176,7 +9196,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                     framePlaying ||
                     !event.isPrimary ||
                     event.button !== 0 ||
-                    spacePressedRef.current
+                    spacePressedRef.current ||
+                    handToolRef.current
                   ) {
                     return;
                   }
@@ -10230,7 +10251,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           >
             <DesignToolbarButton
               label="Select"
-              tooltip="Move"
               shortcut="V"
               tooltipSide="top"
               tool
@@ -10239,6 +10259,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               onClick={() => activateTool("select")}
             >
               <MousePointer2 />
+            </DesignToolbarButton>
+            <DesignToolbarButton
+              label="Hand tool"
+              tooltip="Hand"
+              shortcut="H"
+              tooltipSide="top"
+              tool
+              pressed={activeTool === "hand"}
+              disabled={!workspaceId}
+              aria-keyshortcuts="H"
+              onClick={() => activateTool("hand")}
+            >
+              <Hand />
             </DesignToolbarButton>
             <DesignToolbarButton
               label="Frame tool"
@@ -10254,13 +10287,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               <Frame />
             </DesignToolbarButton>
             <DesignToolbarButton
-              label="Rectangle tool" tooltip="Rectangle" shortcut="R" tooltipSide="top" tool
-              pressed={activeTool === "rectangle"} disabled={!workspaceId || creatingFrame} aria-keyshortcuts="R"
-              onClick={() => activateTool("rectangle")}
-            >
-              <Square />
-            </DesignToolbarButton>
-            <DesignToolbarButton
               label="Text tool"
               tooltip="Text"
               shortcut="T"
@@ -10273,53 +10299,69 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             >
               <Type />
             </DesignToolbarButton>
+            <DesignToolbarButton
+              label="Rectangle tool" tooltip="Rectangle" shortcut="R" tooltipSide="top" tool
+              pressed={activeTool === "rectangle"} disabled={!workspaceId || creatingFrame} aria-keyshortcuts="R"
+              onClick={() => activateTool("rectangle")}
+            >
+              <Square />
+            </DesignToolbarButton>
+            {/* Notes and live pages are canvas items. Where they can't be
+                written the tools stay, inert, and their tooltip says why. */}
+            <DesignToolbarButton
+              label="Note tool"
+              tooltip={itemsUnavailable ?? "Note"}
+              shortcut={itemsUnavailable ? undefined : "⇧N"}
+              tooltipSide="top"
+              tool
+              pressed={activeTool === "note"}
+              aria-disabled={itemsUnavailable ? true : undefined}
+              aria-keyshortcuts={itemsUnavailable ? undefined : "Shift+N"}
+              onClick={() => { if (!itemsUnavailable) activateTool("note"); }}
+            >
+              <StickyNote />
+            </DesignToolbarButton>
             {itemsWritable ? (
-              <>
-                <DesignToolbarButton
-                  label="Note tool"
-                  tooltip="Note"
-                  shortcut="⇧N"
-                  tooltipSide="top"
-                  tool
-                  pressed={activeTool === "note"}
-                  aria-keyshortcuts="Shift+N"
-                  onClick={() => activateTool("note")}
-                >
-                  <StickyNote />
-                </DesignToolbarButton>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <DesignToolbarButton
-                      label="More tools"
-                      tooltipSide="top"
-                      tool
-                      data-active={activeTool === "section" || activeTool === "link" || activeTool === "live" ? "" : undefined}
-                      onPointerEnter={() => warmWorkspaceFiles(folder ?? undefined)}
-                      onFocus={() => warmWorkspaceFiles(folder ?? undefined)}
-                    >
-                      <Ellipsis />
-                    </DesignToolbarButton>
-                  </DropdownMenuTrigger>
-                  {/* Portalled, but React still bubbles its events to the
-                      viewport, whose pointerdown would place the active tool. */}
-                  <DropdownMenuContent side="top" align="center" className="w-44" data-design-controls="" onPointerDown={(event) => event.stopPropagation()}>
-                    <DropdownMenuItem aria-label="Section tool" onSelect={() => activateTool("section")}>
-                      <Heading />
-                      <span>Section</span>
-                      <DropdownMenuShortcut>⇧S</DropdownMenuShortcut>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem aria-label="Link card tool" onSelect={() => activateTool("link")}>
-                      <Link2 />
-                      <span>Link card</span>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem aria-label="Live page tool" onSelect={() => activateTool("live")}>
-                      <Globe />
-                      <span>Live page</span>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <DesignToolbarButton
+                    label="More tools"
+                    tooltipSide="top"
+                    tool
+                    data-active={activeTool === "section" || activeTool === "link" ? "" : undefined}
+                    onPointerEnter={() => warmWorkspaceFiles(folder ?? undefined)}
+                    onFocus={() => warmWorkspaceFiles(folder ?? undefined)}
+                  >
+                    <Ellipsis />
+                  </DesignToolbarButton>
+                </DropdownMenuTrigger>
+                {/* Portalled, but React still bubbles its events to the
+                    viewport, whose pointerdown would place the active tool. */}
+                <DropdownMenuContent side="top" align="center" className="w-44" data-design-controls="" onPointerDown={(event) => event.stopPropagation()}>
+                  <DropdownMenuItem aria-label="Section tool" onSelect={() => activateTool("section")}>
+                    <Heading />
+                    <span>Section</span>
+                    <DropdownMenuShortcut>⇧S</DropdownMenuShortcut>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem aria-label="Link card tool" onSelect={() => activateTool("link")}>
+                    <Link2 />
+                    <span>Link card</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             ) : null}
+            <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
+            <DesignToolbarButton
+              label="Live page tool"
+              tooltip={itemsUnavailable ?? "Live page"}
+              tooltipSide="top"
+              tool
+              pressed={activeTool === "live"}
+              aria-disabled={itemsUnavailable ? true : undefined}
+              onClick={() => { if (!itemsUnavailable) activateTool("live"); }}
+            >
+              <AppWindow />
+            </DesignToolbarButton>
             <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
             <DesignToolbarButton
               label="Ask agent"

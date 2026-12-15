@@ -1014,7 +1014,7 @@
   height: 14px;
 }
 
-.zd-canvas-tool:hover:not(:disabled) {
+.zd-canvas-tool:hover:not(:disabled, [aria-disabled="true"]) {
   background-color: var(--selected-bg);
   color: var(--fg1);
 }
@@ -1046,7 +1046,9 @@
   outline-offset: -1px;
 }
 
-.zd-canvas-tool:disabled {
+/* An inert tool keeps its pointer events so its tooltip can say why. */
+.zd-canvas-tool:disabled,
+.zd-canvas-tool[aria-disabled="true"] {
   opacity: 0.5;
 }
 

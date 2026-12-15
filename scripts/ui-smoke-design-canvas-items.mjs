@@ -2,11 +2,22 @@
 import { expect } from "@playwright/test";
 
 // Section titles, notes and link cards (harness `?pages&pagesHistory`): the
-// tools sit beside Text; each create, text edit, move, resize and delete is
+// toolbar order and Hand tool; the item tools sit after Rectangle; each create, text edit, move, resize and delete is
 // one write and one Undo step; a drag paints locally and writes on release;
 // Escape cancels an edit or a drag; an item selection leaves the Style panel
 // empty and never reaches Layers; a link card opens only in Files and a
 // missing file shows quietly; items off screen are not mounted.
+
+const canvasToolsOf = (page) => page.getByRole("toolbar", { name: "Canvas tools" });
+
+async function tooltipFor(page, trigger) {
+  await trigger.hover();
+  const tip = page.getByRole("tooltip").first();
+  await expect(tip).toBeVisible();
+  const text = (await tip.innerText()).replace(/\s+/g, "");
+  await page.mouse.move(0, 0);
+  return text;
+}
 
 export async function runDesignCanvasItemsSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
@@ -49,8 +60,46 @@ async function exercise({ page, check }) {
 
   const rail = await page.locator("[data-design-canvas-tools-rail] [role=toolbar] > button").evaluateAll((buttons) =>
     buttons.map((button) => button.getAttribute("aria-label")));
-  check("Note sits in the toolbar beside Text, with Section and Link card under More tools",
-    JSON.stringify(rail.slice(0, 6)) === JSON.stringify(["Select", "Frame tool", "Rectangle tool", "Text tool", "Note tool", "More tools"]), JSON.stringify(rail));
+  check("the toolbar reads Select, Hand, Frame, Text, Rectangle, Note, then Live page and Ask agent",
+    JSON.stringify(rail) === JSON.stringify(["Select", "Hand tool", "Frame tool", "Text tool", "Rectangle tool", "Note tool", "More tools", "Live page tool", "Ask agent"]), JSON.stringify(rail));
+  const selectTip = await tooltipFor(page, canvasToolsOf(page).getByRole("button", { name: "Select", exact: true }));
+  check("the Select tool's tooltip names it Select, with V", selectTip === "SelectV", selectTip);
+
+  // The Hand tool pans with a plain drag, even over a frame, and selects nothing.
+  const cameraOf = () => page.evaluate(async () => {
+    const { designWorkspaceView } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+    const view = designWorkspaceView("ws_design_pages_harness");
+    return { zoom: view.zoom, panX: view.panX, panY: view.panY };
+  });
+  const cameraAtStart = await cameraOf();
+  await viewport.focus();
+  await page.keyboard.press("Shift+Digit1");
+  await page.waitForTimeout(400);
+  const handBefore = await cameraOf();
+  await viewport.focus();
+  await page.keyboard.press("h");
+  await expect(canvasToolsOf(page).getByRole("button", { name: "Hand tool", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(viewport).toHaveAttribute("data-design-active-tool", "hand");
+  const frameCenter = await center(page.locator('[data-design-frame="page-1/home.html"]'));
+  const underPress = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('[data-design-frame="page-1/home.html"]'), frameCenter);
+  check("the Hand press lands on the frame", underPress, JSON.stringify(frameCenter));
+  await page.mouse.move(frameCenter.x, frameCenter.y);
+  await page.mouse.down();
+  await page.mouse.move(frameCenter.x - 90, frameCenter.y - 50, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => {
+    const camera = await cameraOf();
+    return { panX: Math.round(camera.panX), panY: Math.round(camera.panY) };
+  }).toEqual({ panX: Math.round(handBefore.panX - 90), panY: Math.round(handBefore.panY - 50) });
+  const handSelection = await selection();
+  check("a drag with the Hand tool pans the canvas, even over a frame, and selects nothing",
+    !handSelection.frameSelected && handSelection.nodes === 0, JSON.stringify(handSelection));
+  await page.keyboard.press("v");
+  await expect(viewport).toHaveAttribute("data-design-active-tool", "select");
+  await page.evaluate(async (camera) => {
+    const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
+    useDesignWorkspaceUiStore.getState().setViewport("ws_design_pages_harness", camera);
+  }, cameraAtStart);
   const moreTool = async (name) => {
     await page.getByRole("button", { name: "More tools", exact: true }).click();
     await page.getByRole("menuitem", { name }).click();

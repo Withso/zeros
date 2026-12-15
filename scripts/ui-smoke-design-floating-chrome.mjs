@@ -51,6 +51,20 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     await expect.poll(() => toggle.locator("[data-design-page-findings]").count()).toBe(1);
     check("the Properties button marks a page with findings", true);
 
+    // Where canvas items can't be written, Note and Live page stay in the
+    // toolbar, inert, and their tooltip says why.
+    const tools = page.getByRole("toolbar", { name: "Canvas tools" });
+    for (const name of ["Note tool", "Live page tool"]) {
+      const tool = tools.getByRole("button", { name, exact: true });
+      await expect(tool).toHaveAttribute("aria-disabled", "true");
+      await tool.hover();
+      await expect(page.getByRole("tooltip").first()).toContainText("add notes and live pages");
+      await tool.click({ force: true });
+      await expect(canvas).toHaveAttribute("data-design-active-tool", "select");
+      await page.mouse.move(0, 0);
+    }
+    check("without canvas items, Note and Live page stay visible and inert, with a tooltip that says why", true);
+
     const geometry = () =>
       page.evaluate(() => {
         const rect = (selector) => {

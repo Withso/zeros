@@ -5,7 +5,7 @@ import { expect } from "@playwright/test";
 const shot = (page, name) =>
   process.env.DESIGN_LIVE_SHOTS ? page.screenshot({ path: `${process.env.DESIGN_LIVE_SHOTS}/${name}.png` }) : null;
 
-// Live pages (harness `?pages`): More tools → Live page asks for an address on
+// Live pages (harness `?pages`): the Live page tool asks for an address on
 // this computer, refuses any other host, and places the running page on the
 // canvas in one write. Selecting it shows Pick, Reload and Make frame; a page
 // read from the canvas file waits for Load page; Delete removes it. Make frame needs the Electron picker, so unit tests cover the
@@ -23,8 +23,7 @@ export async function runDesignLivePageSmoke({ page, check }) {
     const writes = () => page.evaluate(() => window.__zerosHarnessPages.calls.filter((call) => call.op === "design.canvas.item.put").length);
     const before = await writes();
 
-    await page.getByRole("button", { name: "More tools", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Live page tool" }).click();
+    await page.getByRole("toolbar", { name: "Canvas tools" }).getByRole("button", { name: "Live page tool", exact: true }).click();
     const box = await viewport.boundingBox();
     await page.mouse.click(box.x + 120, box.y + 120);
     const dialog = page.getByRole("dialog", { name: "Add a live page" });
@@ -76,8 +75,7 @@ export async function runDesignLivePageSmoke({ page, check }) {
     await expect(live).toHaveCount(0);
     check("Delete removes the live page", true);
 
-    await page.getByRole("button", { name: "More tools", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Live page tool" }).click();
+    await page.getByRole("toolbar", { name: "Canvas tools" }).getByRole("button", { name: "Live page tool", exact: true }).click();
     await page.mouse.click(box.x + 120, box.y + 120);
     const own = page.getByRole("dialog", { name: "Add a live page" }).getByRole("textbox", { name: "Page address" });
     await own.fill(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`);
