@@ -136,6 +136,7 @@ import {
 } from "./features/team/team-sync";
 import { refreshTeams } from "./features/team/team-store";
 import { useAuth } from "./features/auth";
+import { McpSignInNotifications } from "./features/agent-extensions/mcp-sign-in-notifications";
 import { nativeListen } from "./platform/runtime";
 import { listenForMediaSaves } from "./shell/media-saved-toast";
 import { rememberProject } from "./platform/recent-projects";
@@ -1138,6 +1139,7 @@ export function AppShellBody() {
           <CloudWorkspaceLifecycle />
           <ChatUnreadTracking />
           <ChatTitleBackfill />
+          <McpSignInNotifications />
           <BrowserConfirmationController />
           <AgentControlConfirmationController />
           <ComputerUseController />

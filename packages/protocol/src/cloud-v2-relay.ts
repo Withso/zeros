@@ -16,7 +16,7 @@ import { MAX_BRIDGE_FRAME_BYTES } from "./schemas";
 import { CloudV2ChatEditAckSchema, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptOutcomeSchema, CloudV2PromptStateSchema } from "./cloud-v2-prompts";
 import { RepositorySetupPathSchema } from "./repository-setup";
 export { RepositorySetupPathSchema, REPOSITORY_SETUP_MAX_BYTES } from "./repository-setup";
-export { CloudFailureSchema, CloudProviderFailureSchema, CloudMcpFailureSchema, cloudFailureMessage } from "./cloud-failure";
+export { CloudFailureSchema, CloudProviderFailureSchema, CloudMcpFailureSchema, cloudFailureMessage, mcpServerLabel } from "./cloud-failure";
 export type { CloudFailure, CloudProviderFailure, CloudMcpFailure } from "./cloud-failure";
 
 export const RepositoryBehaviorSchema = z.object({
