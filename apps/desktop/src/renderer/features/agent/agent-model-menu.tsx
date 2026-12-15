@@ -493,9 +493,10 @@ export function AgentModelMenu({
       ? { agent: group.agent, family: group.family, model, unavailable: rowUnavailable(group.agent, model) }
       : null;
     const provider = registry?.find((agent) => agent.id === entry.agentId);
-    const label = displayModelLabel(entry.agentId, model?.label ?? resolveModelOption(entry.agentId, entry.model, null)?.label ?? entry.model);
+    const fullLabel = model?.label ?? resolveModelOption(entry.agentId, entry.model, null)?.label ?? entry.model;
+    const label = displayModelLabel(entry.agentId, fullLabel);
     const active = !!row && currentFamily === row.family && activeModel === row.model.value;
-    return { entry, row, label, active, iconUrl: provider?.icon ?? null, agentName: provider?.name || familyTitle(agentFamily(entry.agentId)) || entry.agentId };
+    return { entry, row, label, fullLabel, active, iconUrl: provider?.icon ?? null, agentName: provider?.name || familyTitle(agentFamily(entry.agentId)) || entry.agentId };
   });
   const extraRow = activeRow && !favoriteRows.some((favorite) => favorite.active) ? activeRow : null;
 
@@ -815,6 +816,7 @@ export function AgentModelMenu({
                         agentId={favorite.entry.agentId}
                         iconUrl={favorite.iconUrl}
                         label={favorite.label}
+                        fullLabel={favorite.fullLabel}
                         metadata={metadata}
                         isActive={favorite.active}
                         favorite
@@ -986,6 +988,7 @@ function ListItem({
   agentId,
   iconUrl,
   label,
+  fullLabel,
   badge,
   metadata,
   isActive,
@@ -1003,6 +1006,8 @@ function ListItem({
   agentId: string;
   iconUrl: string | null;
   label: string;
+  /** The catalog's own name, shown when the shortened label is cut off. */
+  fullLabel?: string;
   badge?: string;
   metadata: string[];
   isActive: boolean;
@@ -1019,6 +1024,8 @@ function ListItem({
   showCmdkSelection: boolean;
   onPick: () => void;
 }) {
+  const nameRef = useRef<HTMLSpanElement>(null);
+  const [nameHint, setNameHint] = useState(false);
   return (
     <CommandItem
       value={value}
@@ -1038,7 +1045,16 @@ function ListItem({
     >
       {showIcon && <AgentIcon agentId={agentId} iconUrl={iconUrl} size={14} className="shrink-0" />}
       <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" data-model-row-details title={title}>
-        <span data-model-name className="max-w-full shrink-0 truncate text-xs">{label}</span>
+        <Tooltip
+          label={title ? undefined : fullLabel ?? label}
+          open={nameHint}
+          onOpenChange={(open) => {
+            const name = nameRef.current;
+            setNameHint(open && !!name && name.scrollWidth > name.clientWidth);
+          }}
+        >
+          <span ref={nameRef} data-model-name className="max-w-full shrink-0 truncate text-xs">{label}</span>
+        </Tooltip>
         {badge && <span className="text-fg3 text-2xxs">{badge}</span>}
         {metadata.length > 0 && (
           <span data-model-metadata className="text-fg2 min-w-0 truncate text-xs">
@@ -1081,6 +1097,7 @@ function ModelRowItem({
       agentId={row.agent.id}
       iconUrl={row.agent.icon ?? null}
       label={label}
+      fullLabel={row.model.label}
       badge={row.model.badge}
       metadata={rowMetadata(row, configuration)}
       isActive={isActive}

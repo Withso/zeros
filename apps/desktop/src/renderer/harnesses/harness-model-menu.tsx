@@ -43,6 +43,9 @@ const agents = [
   },
 ];
 const query = new URLSearchParams(location.search);
+// OpenCode lists whatever models its provider names, so labels can run long.
+if (query.has("longModel"))
+  agents.push({ id: "opencode", name: "OpenCode", version: "1.0.0", description: "", installed: true, authenticated: true });
 const policyCase = query.get("defaults");
 const policyConnections = query.get("connections") ?? ({
   claude: "claude,codex,cursor", codex: "codex", cursor: "cursor",
@@ -76,6 +79,12 @@ async function main() {
   const { resolveModelConfiguration } =
     await import("../features/agent/model-preferences");
   let registryOverride: BridgeRegistryAgent[] | undefined;
+  if (query.has("longModel")) {
+    const { setOpenCodeModelSelection } = await import("../features/agent/opencode-model-selection");
+    const { openCodeSettingsOwner } = await import("../features/settings/settings-navigation");
+    const models = [{ value: "fireworks/llama-4-maverick-instruct-basic", label: "Fireworks Llama 4 Maverick Instruct Basic 17B 128E Turbo Preview Long Context Edition" }];
+    setOpenCodeModelSelection(openCodeSettingsOwner(), models.map(model => model.value), models);
+  }
   const { newChatBornDefaults, hydrateModelsFromSettings } = await import("../features/agent/new-chat-defaults");
   const { getFavoriteSelection, setFavoriteModel } = await import("../features/agent/model-favorites");
   if (policyCase) {
