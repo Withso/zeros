@@ -86,16 +86,39 @@ export function designLivePageProblem(failure: IframeLoadFailure | null | undefi
 
 type LiveStatus = "running" | "down" | "waiting";
 
+/** Up to three compact controls and their gaps, plus a little air. */
+const LIVE_CHROME_WIDTH = 84;
+
+/** A state's words inside the page box, at screen size like the canvas chrome. */
+function DesignLivePageState({ width, children, ...rest }: React.HTMLAttributes<HTMLDivElement> & { width: number }) {
+  return (
+    <div {...rest} className={cn("absolute inset-0 flex items-center justify-center overflow-hidden", rest.className)}>
+      <div
+        className="flex shrink-0 flex-col items-center gap-1.5 p-3 text-center"
+        // As wide as the page looks on screen, up to a readable measure.
+        style={{ width: `min(18rem, calc(${width}px * var(--design-canvas-zoom)))`, transform: `scale(${DESIGN_CANVAS_INVERSE_ZOOM})` }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 /** "● Live host/path" above the page at screen size, like a frame's name.
  * It is the page's handle: a press here moves the item. */
-function DesignLivePageLabel({ item, status }: { item: DesignCanvasLiveItem; status: LiveStatus }) {
+function DesignLivePageLabel({ item, status, reserve = 0 }: {
+  item: DesignCanvasLiveItem;
+  status: LiveStatus;
+  /** Screen pixels kept free at the right for the selected page's controls. */
+  reserve?: number;
+}) {
   return (
     <div
       data-design-controls=""
       data-design-live-label=""
       className="text-2xxs absolute bottom-full left-0 flex h-4 origin-bottom-left items-center gap-1.5 leading-4 font-medium whitespace-nowrap"
       style={{
-        maxWidth: `calc(${item.width}px * var(--design-canvas-zoom))`,
+        maxWidth: `max(0px, calc(${item.width}px * var(--design-canvas-zoom) - ${reserve}px))`,
         transform: `translateY(${designCanvasScreenPixels(-4)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
       }}
     >
@@ -165,26 +188,28 @@ export const DesignCanvasLivePage = React.memo(function DesignCanvasLivePage(pro
   return (
     <>
       <DesignLivePageLabel item={item} status={appOrigin ? "down" : "waiting"} />
-      <div data-design-live-body="" className="zd-canvas-live-body flex flex-col items-center justify-center gap-2 p-4 text-center">
-        {appOrigin ? (
-          <p className="text-fg3 m-0 text-xs">Zeros can't show itself here.</p>
-        ) : (
-          <>
-            <p className="text-fg3 m-0 max-w-full truncate font-mono text-xs">{designLivePageAddress(item.url)}</p>
-            <span onPointerDown={(event) => event.stopPropagation()}>
-              <Button
-                size="compact"
-                variant="secondary"
-                data-design-live-load=""
-                disabled={!active}
-                onClick={() => markDesignLivePageLoaded(workspaceId, item.id, item.url)}
-              >
-                Load page
-              </Button>
-            </span>
-            <p className="text-fg3 m-0 max-w-64 text-xs">Pages from a shared canvas file load when you ask.</p>
-          </>
-        )}
+      <div data-design-live-body="" className="zd-canvas-live-body">
+        <DesignLivePageState width={item.width}>
+          {appOrigin ? (
+            <p className="text-fg3 m-0 text-xs">Zeros can't show itself here.</p>
+          ) : (
+            <>
+              <p className="text-fg3 m-0 max-w-full truncate font-mono text-xs">{designLivePageAddress(item.url)}</p>
+              <span onPointerDown={(event) => event.stopPropagation()}>
+                <Button
+                  size="compact"
+                  variant="secondary"
+                  data-design-live-load=""
+                  disabled={!active}
+                  onClick={() => markDesignLivePageLoaded(workspaceId, item.id, item.url)}
+                >
+                  Load page
+                </Button>
+              </span>
+              <p className="text-fg3 m-0 text-xs">Pages from a shared canvas file load when you ask.</p>
+            </>
+          )}
+        </DesignLivePageState>
       </div>
     </>
   );
@@ -253,7 +278,7 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
 
   return (
     <>
-      <DesignLivePageLabel item={item} status={problem ? "down" : "running"} />
+      <DesignLivePageLabel item={item} status={problem ? "down" : "running"} reserve={selected ? LIVE_CHROME_WIDTH : 0} />
       {selected ? (
         <DesignLivePageChrome>
           <Tooltip label={picking ? "Stop picking" : "Pick a part"} side="top">
@@ -305,15 +330,11 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
           {...(active ? {} : { inert: "" })}
         />
         {problem ? (
-          <div
-            data-design-live-problem=""
-            role="status"
-            className="bg-bg2 absolute inset-0 flex flex-col items-center justify-center gap-1.5 p-4 text-center"
-          >
+          <DesignLivePageState width={item.width} data-design-live-problem="" role="status" className="bg-bg2">
             <Unplug className="text-fg3 size-4" aria-hidden="true" />
             <p className="text-fg1 m-0 text-xs font-medium">{problem.title}</p>
             <p className="text-fg3 m-0 text-xs">{problem.detail}</p>
-            <span className="mt-1 flex items-center gap-1" onPointerDown={(event) => event.stopPropagation()}>
+            <span className="mt-1 flex flex-wrap items-center justify-center gap-1" onPointerDown={(event) => event.stopPropagation()}>
               <Button size="compact" variant="secondary" disabled={!active} onClick={webview.reload}>
                 <RotateCw />
                 Try again
@@ -322,14 +343,14 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
                 Edit address
               </Button>
             </span>
-          </div>
+          </DesignLivePageState>
         ) : null}
       </div>
       {picked && selected && !problem ? (
         <div
           data-design-controls=""
           data-design-live-picked=""
-          className="bg-bg2 border-border1 absolute flex origin-top-left items-center gap-0.5 rounded-md border p-0.5 shadow-sm"
+          className="bg-bg2 border-border1 absolute flex origin-top-left items-center gap-0.5 rounded-md border p-0.5 shadow-[var(--shadow-dropdown)]"
           style={{
             left: pickedBarLeft,
             top: pickedBarTop,

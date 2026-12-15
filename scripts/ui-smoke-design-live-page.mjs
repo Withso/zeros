@@ -79,6 +79,7 @@ export async function runDesignLivePageSmoke({ page, check }) {
     await expect(live).toBeVisible();
     const load = live.getByRole("button", { name: "Load page" });
     await expect(load).toBeVisible();
+    await shot(page, "live-page-shared");
     check("a live page from the canvas file waits for Load page", (await live.locator("iframe").count()) === 0);
     await load.click();
     await expect(live.locator("iframe[data-design-canvas-live-frame]")).toHaveAttribute("src", url);
