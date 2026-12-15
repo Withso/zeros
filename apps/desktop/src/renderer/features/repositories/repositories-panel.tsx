@@ -149,6 +149,7 @@ import { CloudBehaviorSettings } from "../settings/cloud-behavior-settings";
 import { parseRemote } from "../../shell/pr/github-url";
 import { parseCloudWorkspaceKey, isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { RepositoryBehaviorSettings } from "./repository-behavior-settings";
+import { ACTION_PROMPTS, type ActionPromptKey } from "./action-prompt-fields";
 import { FetchSubmodulesSetting } from "./fetch-submodules-setting";
 import { FilesToCopySection } from "./files-to-copy-section";
 import { AddEnvVariableDialog } from "./add-env-variable-dialog";
@@ -257,8 +258,10 @@ export function RepoDetail({
   const cloud = parseCloudWorkspaceKey(root);
   if (cloud && (section === "git" || section === "actions")) {
     const remote = parseRemote(project.originUrl);
-    return remote && remote.host === "github.com" ? <CloudBehaviorSettings repository={`${remote.owner}/${remote.repo}`}
-      expectedOrganization={cloud.organizationId} active={surfaceActive} part={section} /> : null;
+    if (!remote || remote.host !== "github.com") return null;
+    const settings = (part: "git" | "actions" | "prompts") => <CloudBehaviorSettings repository={`${remote.owner}/${remote.repo}`}
+      expectedOrganization={cloud.organizationId} active={surfaceActive} part={part} />;
+    return section === "git" ? settings("git") : <div className="flex flex-col gap-8">{settings("prompts")}{settings("actions")}</div>;
   }
   switch (section) {
     case "paths":
@@ -1492,25 +1495,6 @@ function ScriptsSection({
     </SettingsSection>
   );
 }
-
-type ActionPromptKey = "general" | "create_pr" | "code_review" | "fix_errors" | "resolve_merge_conflicts";
-
-// "General preferences" is the repo's `[prompts] general`; spawn-env passes it
-// as ZEROS_PROMPTS_GENERAL and the gateway folds it into the first-turn
-// <system_instruction> (system-instructions/). The others are appended to
-// their action's brief in the renderer (shell/pr/repository-prompts.ts).
-const ACTION_PROMPTS: readonly { key: ActionPromptKey; label: string; hint: string; placeholder: string; rows: number }[] = [
-  { key: "general", label: "General preferences", hint: "Custom instructions sent to the agent at the start of every new chat.",
-    placeholder: "Add custom instructions for all agents working in this repo.", rows: 6 },
-  { key: "create_pr", label: "Create PR", hint: "Added to the Create PR request.",
-    placeholder: "For example, use the template in .github/pull_request_template.md.", rows: 3 },
-  { key: "code_review", label: "Review", hint: "Added to Review changes requests.",
-    placeholder: "For example, check tests and error handling first.", rows: 3 },
-  { key: "fix_errors", label: "Fix errors", hint: "Added when you send a failing check to chat.",
-    placeholder: "For example, run the failing check locally before pushing.", rows: 3 },
-  { key: "resolve_merge_conflicts", label: "Resolve conflicts", hint: "Added to Resolve and Update branch requests.",
-    placeholder: "For example, keep both sides of lockfile changes and reinstall.", rows: 3 },
-];
 
 function ActionsSection({
   project,

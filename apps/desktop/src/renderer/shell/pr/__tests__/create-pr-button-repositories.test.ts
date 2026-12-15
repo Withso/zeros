@@ -26,6 +26,7 @@ vi.mock("../../../state/store", () => ({ useWorkspaceDispatch: () => vi.fn() }))
 vi.mock("../../../state/use-projects", () => ({ notifyWorkspacesChanged: fixture.notify }));
 vi.mock("../../use-git-refresh-key", () => ({ triggerGitRefresh: fixture.refresh }));
 vi.mock("../use-send-to-active-chat", () => ({ useSendToActiveChat: () => fixture.send }));
+vi.mock("../repository-prompts", () => ({ useRepositoryPrompts: () => ({}), withRepositoryInstructions: (brief: string) => brief }));
 vi.mock("../use-agent-working", () => ({ useWorkspaceAgentWorking: () => false, AGENT_WORKING_REASON: "Agent is working" }));
 vi.mock("../use-workspace-pr-sync", () => ({ retryWorkspacePrDiscovery: fixture.discover }));
 vi.mock("../pr-create-claim", () => ({ usePrCreateActionClaimed: () => false, claimPrCreateAction: fixture.claim, releasePrCreateAction: fixture.release }));
