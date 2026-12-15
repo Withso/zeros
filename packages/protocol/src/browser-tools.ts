@@ -451,7 +451,10 @@ export type BrowserSessionNotice =
   | { kind: "popup"; url: string }
   | { kind: "dialog"; dialog: "alert" | "confirm" | "prompt"; message: string }
   | { kind: "sign-in"; origin: string }
-  | { kind: "approval-timed-out"; confirmationId: string };
+  | { kind: "approval-timed-out"; confirmationId: string }
+  /** Main said no to an approval without asking, because too many were
+   * already waiting. The tab counts these on one card. */
+  | { kind: "approvals-denied" };
 
 export interface BrowserSessionNoticeEvent {
   browserSessionId: string;
@@ -573,6 +576,9 @@ export function parseBrowserSessionNoticeEvent(
           confirmationId: notice.confirmationId,
         };
       }
+      break;
+    case "approvals-denied":
+      parsed = { kind: "approvals-denied" };
       break;
   }
   return parsed

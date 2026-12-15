@@ -117,4 +117,20 @@ describe("agent page notices", () => {
       description: "Claude Code’s browser answered Cancel.",
     });
   });
+
+  it("counts denied requests on one card and starts over once it closes", () => {
+    present({ kind: "approvals-denied" });
+    expect(browserNotices(HOST)).toEqual([
+      expect.objectContaining({ id: "approvals-denied", title: "Denied 1 browser request", tone: "warn" }),
+    ]);
+    present({ kind: "approvals-denied" });
+    expect(browserNotices(HOST)).toHaveLength(1);
+    expect(browserNotices(HOST)[0]).toMatchObject({
+      title: "Denied 2 browser requests",
+      description: "Too many were waiting. Claude Code can ask again.",
+    });
+    closeBrowserNotice(HOST, "approvals-denied");
+    present({ kind: "approvals-denied" });
+    expect(browserNotices(HOST)[0]).toMatchObject({ title: "Denied 1 browser request" });
+  });
 });

@@ -577,6 +577,10 @@ export async function startZerosBrowserService(
       }
       options.onConfirmationRequest?.(request);
     },
+    onOverflow: (browserSessionId) => {
+      const record = records.get(browserSessionId);
+      if (record) emitSessionNotice(options, record, { kind: "approvals-denied" });
+    },
     onSettled: (confirmationId, settled) => {
       options.onConfirmationSettled?.(confirmationId);
       if (settled.reason !== "timeout") return;

@@ -37,7 +37,7 @@ describe("agent browser tab approval card (3A)", () => {
     ).toEqual({
       title: "Claude wants to click “Continue”",
       description:
-        "Submitting information to an external service · staging.example.dev",
+        "Submitting information to staging.example.dev",
     });
   });
 
@@ -59,7 +59,7 @@ describe("agent browser tab approval card (3A)", () => {
       ),
     ).toEqual({
       title: "Agent is waiting for your approval",
-      description: "Downloading a file from this site · not a url",
+      description: "Downloading a file from this site",
     });
   });
 

@@ -5,6 +5,7 @@ import {
   CHAT_UNAVAILABLE_COPY,
   ELEMENT_WITHOUT_CHAT_COPY,
   browserCardText,
+  browserStopFailedCopy,
   describeBrowserPopup,
   describeFramePermissionAsk,
   describeFramePermissionBlocked,
@@ -30,7 +31,10 @@ describe("Browser card copy", () => {
     });
     expect(
       describeBrowserFrameStatus({ tone: "pending", message: "Starting the Zeros engine…" }, false),
-    ).toEqual({ tone: "neutral", title: "Starting the Zeros engine…" });
+    ).toMatchObject({ tone: "neutral", title: "Starting the Zeros engine…" });
+    expect(
+      describeBrowserFrameStatus({ tone: "pending", message: "Starting the Zeros engine…" }, false).icon,
+    ).toBeDefined();
     expect(
       describeBrowserFrameStatus({ tone: "error", message: "Couldn’t load the preview." }, true).title,
     ).toBe("Couldn’t connect to the browser");
@@ -44,7 +48,7 @@ describe("Browser card copy", () => {
   });
 
   it("says why main closed an agent's page, and nothing when its chat went", () => {
-    expect(describeBrowserClose("idle", "Claude Code")).toEqual({
+    expect(describeBrowserClose("idle", "Claude Code")).toMatchObject({
       tone: "neutral",
       title: "Closed after 20 minutes in the background",
       description: "Reopen to pick up where Claude Code left off.",
@@ -181,5 +185,14 @@ describe("Element to chat card copy", () => {
     expect(describeElementAddedToChat("  \u202e ", "  ").title).toBe(
       "Added the element to the chat",
     );
+  });
+
+  it("names who couldn't stop, falling back to the agent", () => {
+    expect(browserStopFailedCopy("Claude Code")).toEqual({
+      tone: "error",
+      title: "Couldn’t stop Claude Code",
+      description: "Try again, or press esc in the page.",
+    });
+    expect(browserStopFailedCopy("  ").title).toBe("Couldn’t stop the agent");
   });
 });
