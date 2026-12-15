@@ -5,6 +5,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openUsedIn } from "./mcp-drawer-helpers";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const NOTION = "66666666-6666-4666-8666-666666666666", SENTRY = "77777777-7777-4777-8777-777777777777";
@@ -285,8 +286,7 @@ describe("D85: Used in for your own servers", () => {
     await render();
     await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => label(button).startsWith("linear"))!.click());
     await flush();
-    const usedIn = [...host.querySelectorAll('[role="dialog"] section')].find((node) => node.querySelector("h3")?.textContent === "Used in")!;
-    const boxes = [...usedIn.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    const boxes = await openUsedIn(host);
     expect(boxes.map((box) => [box.checked, box.disabled])).toEqual([[true, false], [true, false]]);
     await act(async () => boxes[1]!.click());
     await flush();

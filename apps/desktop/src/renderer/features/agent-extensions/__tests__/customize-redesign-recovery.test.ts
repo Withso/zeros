@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { drawerSection, openUsedIn } from "./mcp-drawer-helpers";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const SERVER = "66666666-6666-4666-8666-666666666666";
@@ -290,7 +291,6 @@ describe("member choices and repository views in the redesign", () => {
     use: true, usedIn: { excluded: [] }, accountRepositories: [], ...extra,
   });
   const rowButton = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => button.textContent?.includes(name))!;
-  const drawerSection = (title: string) => [...host.querySelectorAll('[role="dialog"] section')].find((node) => node.querySelector("h3")?.textContent === title);
   beforeEach(() => {
     setSetting("customize:selection", { category: "mcp", provider: "zeros" });
     fixture.repositories = async () => [{ value: "acme/app", label: "acme/app" }, { value: "acme/web", label: "acme/web" }];
@@ -324,12 +324,12 @@ describe("member choices and repository views in the redesign", () => {
     await render();
     await act(async () => rowButton("notion").click());
     await flush();
-    const use = drawerSection("Use")!;
+    const use = drawerSection(host, "Use")!;
     expect([...use.querySelectorAll('[role="switch"]')].map((node) => node.getAttribute("aria-label"))).toEqual(["Use notion"]);
     await act(async () => use.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
     await flush();
     expect(fixture.choices).toEqual([["use", KEY, SERVER, false]]);
-    expect([...drawerSection("Used in")!.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].map((box) => [box.checked, box.disabled]))
+    expect((await openUsedIn(host)).map((box) => [box.checked, box.disabled]))
       .toEqual([[true, true], [true, true]]);
   });
 
@@ -342,7 +342,8 @@ describe("member choices and repository views in the redesign", () => {
     await render();
     await act(async () => rowButton("notion").click());
     await flush();
-    await act(async () => drawerSection("Used in")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    const [first] = await openUsedIn(host);
+    await act(async () => first!.click());
     await flush();
     expect(fixture.choices).toEqual([["used-in", `key:${ORG}:cloud`, SERVER, "acme/app", false]]);
   });

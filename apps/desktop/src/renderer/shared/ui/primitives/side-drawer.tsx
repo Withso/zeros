@@ -136,9 +136,10 @@ export function SideDrawer({
   );
 }
 
-/** The drawer's 40px header: its title (focused on open), the caller's
- * actions, and × at the side or Back when it fills the host. */
-export function SideDrawerHeader({ title, actions }: { title: React.ReactNode; actions?: React.ReactNode }) {
+/** The drawer's 40px header: its title (focused on open), an optional
+ * status right after it (outside the title, so it never joins the dialog's
+ * name), the caller's actions, and × at the side or Back when it fills the host. */
+export function SideDrawerHeader({ title, status, actions }: { title: React.ReactNode; status?: React.ReactNode; actions?: React.ReactNode }) {
   const { mode, titleId, onClose } = useSideDrawer();
   return (
     <PanelHeader as="header" size="panel" className={mode === "full" ? "pl-1.5" : undefined}>
@@ -148,9 +149,10 @@ export function SideDrawerHeader({ title, actions }: { title: React.ReactNode; a
           Back
         </Button>
       ) : null}
-      <h2 id={titleId} tabIndex={-1} className="text-fg1 m-0 min-w-0 flex-1 truncate text-sm leading-5 font-semibold outline-none">
+      <h2 id={titleId} tabIndex={-1} className={cn("text-fg1 m-0 min-w-0 truncate text-sm leading-5 font-semibold outline-none", status ? "shrink" : "flex-1")}>
         {title}
       </h2>
+      {status ? <div data-side-drawer-status="" className="flex min-w-0 flex-1 items-center">{status}</div> : null}
       <PanelHeaderActions>
         {actions}
         {mode === "side" ? (

@@ -27,7 +27,20 @@ const render = (row: McpRow, extra: {
     })),
 ));
 const button = (name: string) => [...host.querySelectorAll("button")].find((node) => node.textContent?.trim() === name);
-const section = (title: string) => [...host.querySelectorAll("section")].find((node) => node.querySelector("h3")?.textContent === title);
+const section = (title: string) => [...host.querySelectorAll("section")]
+  .find((node) => node.getAttribute("aria-label") === title || node.querySelector("h3")?.firstChild?.textContent === title);
+/** Opens the header's ··· menu and picks an item (Edit, Remove). */
+const menu = async (item: string) => {
+  const trigger = host.querySelector<HTMLButtonElement>("button[aria-label^='More for']")!;
+  await act(async () => {
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent === item)!.click());
+};
+/** Opens Used in's repository list; its boxes sit in a popover. */
+const openUsedIn = () => act(async () => section("Repositories")!.querySelector<HTMLButtonElement>("button[aria-label^='Used in']")!.click());
+const usedInList = () => document.querySelector<HTMLElement>("[data-mcp-used-in]");
 const type = async (input: HTMLInputElement, value: string) => {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   await act(async () => { setter.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
@@ -55,25 +68,33 @@ afterEach(async () => {
 });
 
 describe("the server drawer", () => {
-  it("edits the connection and saves only on Save, with Discard restoring it", async () => {
+  it("edits the connection in its own step, saves only on Save, and Cancel drops the change", async () => {
     await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp" }));
+    // The details carry no form (Cust-MCP-Edit-flows): Edit is in the ··· menu.
+    expect(section("Connection")).toBeUndefined();
+    await menu("Edit");
     const url = section("Connection")!.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!;
     expect(url.value).toBe("https://docs.example/mcp");
-    expect(button("Save changes")).toBeUndefined();
+    expect(button("Save")!.disabled).toBe(true);
     await type(url, "https://docs.example/v2");
-    await act(async () => button("Discard")!.click());
+    await act(async () => button("Cancel")!.click());
+    expect(section("Connection")).toBeUndefined();
+    await menu("Edit");
     expect(section("Connection")!.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!.value).toBe("https://docs.example/mcp");
     await type(section("Connection")!.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://docs.example/v2");
-    await act(async () => button("Save changes")!.click());
+    await act(async () => button("Save")!.click());
     expect(actions.onSaveConnection).toHaveBeenCalledTimes(1);
     const draft = actions.onSaveConnection.mock.calls[0]![0] as Draft;
     expect(draft).toMatchObject({ name: "docs", transport: "http", url: "https://docs.example/v2" });
+    // A saved change returns to the details.
+    expect(section("Connection")).toBeUndefined();
   });
 
   it("checks the draft before saving", async () => {
     await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp" }));
+    await menu("Edit");
     await type(section("Connection")!.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "not a url");
-    await act(async () => button("Save changes")!.click());
+    await act(async () => button("Save")!.click());
     expect(actions.onSaveConnection).not.toHaveBeenCalled();
     expect(host.querySelector('[role="alert"]')!.textContent).toContain("valid HTTP or HTTPS");
   });
@@ -89,7 +110,7 @@ describe("the server drawer", () => {
     expect(groups[0]!.textContent).toBe("OffAllow");
     await act(async () => groups[0]!.querySelector<HTMLButtonElement>('[role="radio"]')!.click());
     expect(actions.onToolChange).toHaveBeenCalledWith("read", false);
-    await act(async () => button("Remove")!.click());
+    await menu("Remove");
     expect(actions.onRemove).toHaveBeenCalled();
     expect(host.querySelector("dl")!.textContent).toContain("This computer");
   });
@@ -104,7 +125,7 @@ describe("the server drawer", () => {
     expect([...tools.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["read", "write"]);
     expect(tools.querySelector('[role="radiogroup"]')).toBeNull();
     expect(tools.textContent).toContain("Tool limits aren’t supported here yet.");
-    expect(button("Remove")).toBeDefined();
+    expect(host.querySelector("button[aria-label='More for files'], button[aria-label='More for docs']")).not.toBeNull();
   });
 
   it("is read-only for a member viewing an organization server", async () => {
@@ -114,8 +135,7 @@ describe("the server drawer", () => {
       secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: false, updatedAt: "2026-01-01T00:00:00Z", oauth: { status: "needs-auth" },
     }], { editable: true })[0]!;
     await render(row, { tools: ["read"] });
-    expect(section("Connection")).toBeUndefined();
-    expect(button("Remove")).toBeUndefined();
+    expect(host.querySelector("button[aria-label^='More for']")).toBeNull();
     expect(host.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
     expect(host.querySelector<HTMLButtonElement>('[role="radio"]')!.disabled).toBe(true);
     // Members still sign in with their own account.
@@ -132,7 +152,7 @@ describe("the server drawer", () => {
     }], { editable: true })[0]!;
     await render(row, { locked: "Offline · using saved settings" });
     expect(host.textContent).toContain("Offline · using saved settings");
-    expect(section("Connection")).toBeUndefined();
+    expect(host.querySelector("button[aria-label^='More for']")).toBeNull();
     expect(host.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
   });
 
@@ -180,26 +200,27 @@ describe("the server drawer", () => {
 
   it("keeps a saved OAuth client secret unless it is removed", async () => {
     await render(localRow({ name: "crm", transport: "http", url: "https://crm.example/mcp", auth: "oauth", oauth_client_mode: "custom", oauth_client_id: "client" }));
+    await menu("Edit");
     const secret = host.querySelector<HTMLInputElement>("input[type='password'][placeholder^='Leave blank']");
     expect(secret).not.toBeNull();
     expect(secret!.value).toBe("");
     await act(async () => button("Remove saved client secret")!.click());
     expect(button("Keep saved client secret")).toBeDefined();
-    await act(async () => button("Save changes")!.click());
+    await act(async () => button("Save")!.click());
     expect((actions.onSaveConnection.mock.calls[0]![0] as Draft).clearOAuthClientSecret).toBe(true);
   });
 
   it("moves only after the inline confirm, and Cancel leaves it where it is", async () => {
     await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp" }), { placement: { checked: true, lock: null } });
-    const box = section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    const box = section("Use")!.querySelector<HTMLInputElement>("input[type=checkbox]")!;
     expect(box.checked).toBe(true);
     await act(async () => box.click());
-    expect(section("Storage")!.textContent).toContain("Its API keys are uploaded to Zeros");
+    expect(section("Use")!.textContent).toContain("Its API keys are uploaded to Zeros");
     expect(actions.onMove).not.toHaveBeenCalled();
     await act(async () => button("Cancel")!.click());
-    expect(section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(true);
+    expect(section("Use")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(true);
     expect(button("Move")).toBeUndefined();
-    await act(async () => section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    await act(async () => section("Use")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
     await act(async () => button("Move")!.click());
     expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(false, undefined);
     expect(button("Move")).toBeUndefined();
@@ -207,10 +228,10 @@ describe("the server drawer", () => {
 
   it("locks the choice with its reason, and hides it where it doesn't apply", async () => {
     await render(localRow({ name: "dev", transport: "http", url: "http://localhost:3000/mcp" }), { placement: { checked: true, lock: "Its address only works on this Mac." } });
-    expect(section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(true);
-    expect(section("Storage")!.textContent).toContain("Its address only works on this Mac.");
+    expect(section("Use")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(true);
+    expect(section("Use")!.textContent).toContain("Its address only works on this Mac.");
     await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp" }));
-    expect(section("Storage")).toBeUndefined();
+    expect(section("Use")!.querySelector("input[type=checkbox]")).toBeNull();
   });
 
   it("asks for a Myself server's keys again before moving it here, and Move waits for every one (D76)", async () => {
@@ -220,7 +241,7 @@ describe("the server drawer", () => {
       secrets: { env: ["TENANT"], headers: ["X-Key"], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
     }], { editable: true })[0]!;
     await render(row, { placement: { checked: false, lock: null } });
-    const storage = () => section("Storage")!;
+    const storage = () => section("Use")!;
     expect(storage().querySelector("input[type=password]")).toBeNull();
     await act(async () => storage().querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
     const confirm = storage().querySelector<HTMLElement>('[role="group"]')!;
@@ -250,19 +271,19 @@ describe("the server drawer", () => {
       secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
     }], { editable: true })[0]!;
     await render(row, { placement: { checked: false, lock: null } });
-    await act(async () => section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
-    expect(section("Storage")!.textContent).toContain("It moves out of Zeros and stops running in cloud chats.");
-    expect(section("Storage")!.querySelector("input[type=password]")).toBeNull();
+    await act(async () => section("Use")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    expect(section("Use")!.textContent).toContain("It moves out of Zeros and stops running in cloud chats.");
+    expect(section("Use")!.querySelector("input[type=password]")).toBeNull();
     await act(async () => button("Move")!.click());
     expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(true, undefined);
   });
 
   it("keeps a command server whose command is a file on this Mac here, ticked, with the reason (D77)", async () => {
     await render(localRow({ name: "fs", transport: "stdio", command: "/usr/local/bin/fs-mcp" }), { placement: { checked: true, lock: "Its command is a file on this Mac." } });
-    const box = section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    const box = section("Use")!.querySelector<HTMLInputElement>("input[type=checkbox]")!;
     expect(box.checked).toBe(true);
     expect(box.disabled).toBe(true);
-    expect(section("Storage")!.textContent).toContain("Its command is a file on this Mac.");
+    expect(section("Use")!.textContent).toContain("Its command is a file on this Mac.");
     await act(async () => box.click());
     expect(button("Move")).toBeUndefined();
   });
@@ -276,7 +297,7 @@ describe("the server drawer", () => {
     }], { editable: true })[0]!;
     const repositories = { data: [{ value: "acme/app", label: "acme/app" }, { value: "acme/old", label: "acme/old" }], error: null };
     const switches = () => [...section("Use")!.querySelectorAll<HTMLButtonElement>('[role="switch"]')];
-    const boxes = () => [...section("Used in")!.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    const boxes = () => [...usedInList()!.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
 
     it("gives a member their own Use switch and Used in to read", async () => {
       await render(shared(), { repositories });
@@ -284,7 +305,8 @@ describe("the server drawer", () => {
       await act(async () => switches()[0]!.click());
       expect(actions.onUse).toHaveBeenCalledExactlyOnceWith(false);
       expect(actions.onToggle).not.toHaveBeenCalled();
-      expect(section("Used in")!.textContent).toContain("All but acme/old");
+      expect(section("Repositories")!.textContent).toContain("All but acme/old");
+      await openUsedIn();
       expect(boxes().map((box) => [box.checked, box.disabled])).toEqual([[true, true], [false, true]]);
     });
 
@@ -302,6 +324,7 @@ describe("the server drawer", () => {
       expect(switches().map((node) => node.getAttribute("aria-label"))).toEqual(["Use notion", "Share notion with everyone"]);
       await act(async () => switches()[1]!.click());
       expect(actions.onToggle).toHaveBeenCalledExactlyOnceWith(false);
+      await openUsedIn();
       await act(async () => boxes()[0]!.click());
       await act(async () => boxes()[1]!.click());
       expect(actions.onUsedIn.mock.calls).toEqual([["acme/app", false], ["acme/old", true]]);
@@ -311,7 +334,6 @@ describe("the server drawer", () => {
       await render(shared({ required: true }), { repositories });
       expect(switches().map((node) => [node.getAttribute("aria-label"), node.getAttribute("aria-checked"), node.disabled])).toEqual([["Use notion", "true", true]]);
       expect(section("Use")!.textContent).toContain("Required by Acme admins");
-      expect(section("Use")!.textContent).toContain("On for your agents");
       await render(shared({ required: false }), { repositories });
       expect(switches()[0]!.disabled).toBe(false);
       expect(section("Use")!.textContent).not.toContain("Required by");
@@ -335,9 +357,10 @@ describe("the server drawer", () => {
 
     it("waits for the repositories quietly, and says when they can't load", async () => {
       await render(shared(), { repositories: { data: undefined, error: null } });
-      expect(section("Used in")!.querySelector('[aria-busy="true"]')).not.toBeNull();
+      await openUsedIn();
+      expect(usedInList()!.querySelector('[aria-busy="true"]')).not.toBeNull();
       await render(shared(), { repositories: { data: undefined, error: "Couldn’t load repositories." } });
-      expect(section("Used in")!.querySelector('[role="alert"]')!.textContent).toBe("Couldn’t load repositories.");
+      expect(usedInList()!.querySelector('[role="alert"]')!.textContent).toBe("Couldn’t load repositories.");
     });
 
     it("keeps the single switch for a control plane without member choices, and no Used in for a repository server", async () => {
@@ -345,9 +368,9 @@ describe("the server drawer", () => {
       expect(switches().map((node) => node.getAttribute("aria-label"))).toEqual(["Use notion"]);
       await act(async () => switches()[0]!.click());
       expect(actions.onToggle).toHaveBeenCalledExactlyOnceWith(false);
-      expect(section("Used in")).toBeUndefined();
+      expect(section("Repositories")).toBeUndefined();
       await render(shared({ repository: "acme/app" }));
-      expect(section("Used in")).toBeUndefined();
+      expect(section("Repositories")).toBeUndefined();
     });
 
     it("gives your own server the same Used in, which you change (D85)", async () => {
@@ -355,15 +378,17 @@ describe("the server drawer", () => {
       await render(mine(), { repositories });
       // Your own server has one Use switch: no member turn-off, no share.
       expect(switches().map((node) => node.getAttribute("aria-label"))).toEqual(["Use notion"]);
-      expect(section("Used in")!.textContent).toContain("All but acme/old");
+      expect(section("Repositories")!.textContent).toContain("All but acme/old");
+      await openUsedIn();
       expect(boxes().map((box) => [box.checked, box.disabled])).toEqual([[true, false], [false, false]]);
       await act(async () => boxes()[0]!.click());
       expect(actions.onUsedIn).toHaveBeenCalledExactlyOnceWith("acme/app", false);
       // Offline reads it; a repository server has none.
       await render(mine(), { repositories, locked: "Offline · using saved settings" });
+      expect(boxes().length).toBe(2);
       expect(boxes().every((box) => box.disabled)).toBe(true);
       await render(mine({ repository: "acme/app" }), { repositories });
-      expect(section("Used in")).toBeUndefined();
+      expect(section("Repositories")).toBeUndefined();
     });
 
     it("shows the account a repository signs in with in a repository view", async () => {
