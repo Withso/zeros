@@ -1,6 +1,7 @@
 // Words for every Browser tab card, kept apart from the stack so each one
 // can be tested on its own.
 
+import { Unplug, type LucideIcon } from "lucide-react";
 import type {
   BrowserSessionCloseReason,
   BrowserSessionNotice,
@@ -13,6 +14,8 @@ export interface BrowserCardCopy {
   tone: BrowserBottomCardTone;
   title: string;
   description?: string;
+  /** A glyph of its own instead of the tone's (frames 4, 5 and 12). */
+  icon?: LucideIcon;
 }
 
 function trimSentence(message: string): string {
@@ -27,6 +30,7 @@ function typographic(text: string): string {
 export function describeBrowserFrameStatus(
   status: WorkbenchStatus,
   agentTab: boolean,
+  agentName?: string,
 ): BrowserCardCopy {
   const tone: BrowserBottomCardTone =
     status.tone === "error" ? "error" : "neutral";
@@ -36,6 +40,7 @@ export function describeBrowserFrameStatus(
       tone,
       title: message,
       description: "Local previews pause until it’s back.",
+      icon: Unplug,
     };
   }
   if (message === "Couldn’t load the preview") {
@@ -43,7 +48,8 @@ export function describeBrowserFrameStatus(
       ? {
           tone,
           title: "Couldn’t connect to the browser",
-          description: "Try again, or ask the agent to open the page again.",
+          icon: Unplug,
+          description: `Try again, or ask ${agentName?.trim() || "the agent"} to open the page again.`,
         }
       : { tone, title: message, description: "Try again in a moment." };
   }

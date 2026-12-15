@@ -1,3 +1,4 @@
+import { Unplug } from "lucide-react";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -25,6 +26,7 @@ describe("Browser card copy", () => {
       tone: "error",
       title: "Can’t reach the Zeros engine",
       description: "Local previews pause until it’s back.",
+      icon: Unplug,
     });
     expect(
       describeBrowserFrameStatus({ tone: "pending", message: "Starting the Zeros engine…" }, false),
@@ -32,6 +34,13 @@ describe("Browser card copy", () => {
     expect(
       describeBrowserFrameStatus({ tone: "error", message: "Couldn’t load the preview." }, true).title,
     ).toBe("Couldn’t connect to the browser");
+    expect(
+      describeBrowserFrameStatus({ tone: "error", message: "Couldn’t load the preview." }, true, "Claude Code")
+        .description,
+    ).toBe("Try again, or ask Claude Code to open the page again.");
+    expect(
+      describeBrowserFrameStatus({ tone: "error", message: "Couldn’t load the preview." }, true).description,
+    ).toBe("Try again, or ask the agent to open the page again.");
   });
 
   it("says why main closed an agent's page, and nothing when its chat went", () => {

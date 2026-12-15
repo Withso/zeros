@@ -9,6 +9,7 @@ import { Globe } from "lucide-react";
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import { Button } from "@/renderer/shared/ui/primitives/button";
 import type { WorkbenchTab } from "../../shell/workbench/tab-model";
+import { useWorkspaceStore } from "../../state/store";
 import type { WorkbenchStatus } from "../../shell/workbench/tab-status-model";
 import { describeBrowserFrameStatus } from "./browser-notice-copy";
 import { BrowserNoticeStack } from "./browser-notice-stack";
@@ -53,8 +54,14 @@ export function BrowserFrameStatusCard({
   const conversationHost = tab.browserConversationId
     ? browserNoticeConversationHost(tab.browserConversationId)
     : null;
+  const conversationId = tab.browserConversationId;
+  const agentName = useWorkspaceStore((state) =>
+    conversationId
+      ? state.chats.find((chat) => chat.id === conversationId)?.agentName
+      : undefined,
+  );
   const copy = status
-    ? describeBrowserFrameStatus(status, Boolean(tab.browserConversationId))
+    ? describeBrowserFrameStatus(status, Boolean(conversationId), agentName ?? undefined)
     : null;
   const pending = status?.tone === "pending";
   // Closing hides this status until it says something else.
@@ -66,6 +73,7 @@ export function BrowserFrameStatusCard({
           tone: copy.tone,
           title: copy.title,
           description: copy.description,
+          icon: copy.icon,
           closable: !pending,
           onClose: () => setDismissed(copy.title),
           actions: action
@@ -86,7 +94,7 @@ export function BrowserFrameStatusCard({
       {blocked && copy ? (
         <div className="bg-bg1 absolute inset-0 flex min-h-0 flex-col" data-workbench-empty="">
           <EmptyState
-            icon={Globe}
+            icon={copy.icon ?? Globe}
             title={copy.title}
             action={
               action ? (

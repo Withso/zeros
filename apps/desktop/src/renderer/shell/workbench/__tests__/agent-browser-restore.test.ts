@@ -779,7 +779,7 @@ describe("an agent's Browser tab while the agent works", () => {
     ).toBe("");
   });
 
-  it("offers Close tab instead of reopening an archived chat's page (11A)", async () => {
+  it("keeps an archived chat's browser: it offers to reopen the page (D11 A)", async () => {
     const conversation = conversationId();
     const tab = agentTab(conversation);
     await seedConversation(conversation, tab);
@@ -796,7 +796,19 @@ describe("an agent's Browser tab while the agent works", () => {
     });
 
     await render(tab, true);
-    expect(host.textContent).toContain("This chat was archived");
+    expect(host.textContent).toContain("Reopen cursor.com?");
+    expect(host.textContent).not.toContain("This chat isn’t available");
+  });
+
+  it("offers Close tab when the chat can't be found (D11 A)", async () => {
+    const conversation = conversationId();
+    const tab = agentTab(conversation);
+    await seedConversation(conversation, tab);
+    const { useWorkspaceStore } = await import("../../../state/store");
+    useWorkspaceStore.setState({ chats: [] });
+
+    await render(tab, true);
+    expect(host.textContent).toContain("This chat isn’t available");
     expect(host.textContent).not.toContain("Reopen cursor.com?");
     expect(restoreCalls()).toEqual([]);
     const close = [...host.querySelectorAll<HTMLButtonElement>("button")].find(

@@ -196,9 +196,10 @@ import {
 import {
   AgentBrowserReopenPrompt,
   AgentBrowserTabCards,
-  AgentBrowserArchivedChat,
-  agentBrowserChatArchived,
+  AgentBrowserUnavailableChat,
+  agentBrowserChatUnavailable,
 } from "@/renderer/features/browser/agent-browser-tab-chrome";
+import { cloudFolderForChatId } from "@/renderer/state/boot-active-chat";
 import {
   nativeBrowserOverlayCoversSurface,
   nativeBrowserOverlayShouldParkSurface,
@@ -289,17 +290,11 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       ? state.chats.find((chat) => chat.id === conversationId)?.folder
       : undefined,
   );
-  const conversationArchived = useWorkspaceStore((state) =>
-    conversationId
-      ? state.chats.find((chat) => chat.id === conversationId)?.archived === true
-      : false,
-  );
   // The tab persists across a closed window, reload or relaunch; its native
   // page does not. A Local conversation's tab reopens its last address so the
   // user can take over without the agent. Cloud workspaces have no browser.
   const restoreAvailable =
     conversationFolder !== undefined &&
-    !conversationArchived &&
     !isCloudWorkspace(conversationFolder) &&
     !isCloudWorkspace(scope ?? "");
   const restoreUrl = restoreAvailable ? canonicalBrowsableHttpUrl(tab.url) : "";
@@ -861,10 +856,14 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
                 : lostSessionId
                   ? "The live browser session is no longer available."
                   : null;
-  // 11A: an archived chat's browser can't open again; the tab says so.
-  const unavailableChat = agentBrowserChatArchived({
+  // D11 A: archived chats keep their browser; a chat that can't be found
+  // says so instead of offering servers it can't use.
+  const unavailableChat = agentBrowserChatUnavailable({
     hasPage: Boolean(browserSessionId) || !conversationId,
-    chat: { archived: conversationArchived },
+    chatFound: conversationFolder !== undefined,
+    cloudChat:
+      cloudFolderForChatId(conversationId ?? null) !== null ||
+      isCloudWorkspace(scope ?? ""),
   });
   const showReopenPrompt =
     askBeforeReopen && !restorePending && !visibleError && !unavailableChat;
@@ -1028,7 +1027,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
         ) : null}
         {unavailableChat ? (
           <div className="absolute inset-0 flex">
-            <AgentBrowserArchivedChat
+            <AgentBrowserUnavailableChat
               onClose={() =>
                 dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope })
               }

@@ -3,7 +3,7 @@
 // the live page is parked under an overlay (the native pill parks with it).
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { History, MessageSquareOff } from "lucide-react";
+import { History, MessageSquareX } from "lucide-react";
 import {
   agentControlName,
   browserControlBarCopy,
@@ -275,15 +275,16 @@ export function AgentBrowserReopenPrompt({
   );
 }
 
-/** 11A: the chat that owns this tab was archived, so its browser can't
- * open again. A deleted chat's tab closes with it (the chat list prunes it),
- * and a tab whose chat is still loading or lives in the cloud keeps its usual
- * start page. */
-export function AgentBrowserArchivedChat({ onClose }: { onClose: () => void }) {
+/** D11 A (frame 5, "Chat not available"): the chat that owns this tab
+ * can't be found, so its browser can't open again. Archived chats keep their
+ * browser and never show this. A deleted chat's tab usually closes with it
+ * once the chat list is confirmed; this covers a tab left behind before then,
+ * or a chat that didn't load. */
+export function AgentBrowserUnavailableChat({ onClose }: { onClose: () => void }) {
   return (
     <EmptyState
-      icon={MessageSquareOff}
-      title="This chat was archived"
+      icon={MessageSquareX}
+      title="This chat isn’t available"
       action={
         <Button size="compact" variant="secondary" onClick={onClose}>
           Close tab
@@ -295,10 +296,13 @@ export function AgentBrowserArchivedChat({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Whether the tab shows the archived-chat state: never over a live page. */
-export function agentBrowserChatArchived(input: {
+/** Whether the tab shows the chat-not-available state: never over a live
+ * page, never for a chat that is there (archived included), and never for a
+ * cloud chat, whose list may still be on its way. */
+export function agentBrowserChatUnavailable(input: {
   hasPage: boolean;
-  chat: { archived?: boolean } | undefined;
+  chatFound: boolean;
+  cloudChat: boolean;
 }): boolean {
-  return !input.hasPage && input.chat?.archived === true;
+  return !input.hasPage && !input.chatFound && !input.cloudChat;
 }
