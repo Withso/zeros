@@ -86,7 +86,8 @@ export async function runRepoSettingsSmoke({ page, check }) {
       await expect(archive).toBeChecked();
     }
     await expect(page.getByRole("combobox", { name: "Review model" })).toBeVisible();
-    await tab("Actions").click();
+    // Auto-run and Run mode sit with the run actions, on the Environment tab.
+    await tab("Environment").click();
     await expect(page.getByRole("switch", { name: "Auto-run after setup" })).toBeVisible();
     const mode = page.getByRole("combobox", { name: "Run mode" });
     await expect(mode).toHaveText("In parallel");
@@ -267,7 +268,7 @@ export async function runRepoSettingsSmoke({ page, check }) {
     const key = state === "cloud-only" ? "github:example/cloud-only" : "github:example/cloud-settings";
     await expect(projectPage).toHaveAttribute("data-project-page", key);
     await expect(projectPage.locator("h2")).toHaveText(state === "cloud-only"
-      ? ["Where it runs", "Scripts", "Git", "Environment", "Actions"]
+      ? ["Where it runs", "Scripts", "Git", "Environment", "Run actions"]
       : ["Where it runs", "Scripts", "Git", "Environment", "Run actions", "Actions", "Files to copy", "Folder"]);
     await expect(projectPage.getByRole("switch", { name: "Archive on merge" })).toHaveCount(state === "cloud-only" ? 1 : 2);
     await expect(projectPage.getByRole("combobox", { name: "Run mode" })).toHaveCount(state === "cloud-only" ? 0 : 1);
