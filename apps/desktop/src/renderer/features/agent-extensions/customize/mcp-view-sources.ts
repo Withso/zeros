@@ -91,8 +91,17 @@ function finishRow(row: Omit<McpRow, "tone" | "needsAttention">): McpRow {
 
 // ── Pure row builders ────────────────────────────────────
 
+/** A sign-in or API-key server while this computer's tool gateway is down. */
+export const GATEWAY_PAUSED: McpConnectionView = {
+  label: "Paused on this computer",
+  hint: "Zeros couldn’t start the tool gateway on this computer.",
+  tone: "neutral",
+};
+const isEnabledServer = (server: RawServer) => server.enabled !== false;
+
 /** Servers in one local settings layer, joined with the gateway status of
- * that exact layer. A gateway that cannot start fails its managed servers. */
+ * that exact layer. A gateway that cannot start pauses its managed servers;
+ * the page names the one problem (Cust-MCP-Page-states #3). */
 export function localRows(input: {
   servers: readonly RawServer[];
   gateway: McpGatewayStatusWire | undefined;
@@ -117,7 +126,7 @@ export function localRows(input: {
       ...(input.repositoryName ? { repositoryName: input.repositoryName } : {}),
       source: "Added by you",
       canEdit: input.canEdit,
-      status: mcpConnectionView(server, undefined, down ? "error" : status?.state),
+      status: down && isEnabledServer(server) ? GATEWAY_PAUSED : mcpConnectionView(server, undefined, status?.state),
       detail: (down ? input.gateway?.error : status?.detail) ?? undefined,
       ...(status?.state === "connected" ? { toolCount: status.tools?.length ?? status.toolCount, ...(status.tools ? { tools: status.tools } : {}) } : {}),
       ...(status?.icons?.length ? { icons: status.icons } : {}),
@@ -241,6 +250,8 @@ export interface LocalSource {
   gatewayLoaded: boolean;
   /** The gateway status of this layer couldn't be read and none is known. */
   gatewayFailed: boolean;
+  /** The gateway of this layer couldn't start: why, as it reported. */
+  gatewayError: string | null;
   refreshGateway: () => void;
 }
 
@@ -277,7 +288,8 @@ export function useLocalMcpSource(input: {
     bridge, execution, statusKey, servers, rows,
     loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true,
     gatewayUpdatedAt: gatewayRead.updatedAt, gatewayLoaded: gatewayRead.data !== undefined,
-    gatewayFailed: gatewayRead.data === undefined && gatewayRead.error !== null, refreshGateway,
+    gatewayFailed: gatewayRead.data === undefined && gatewayRead.error !== null,
+    gatewayError: gatewayRead.data?.error ?? null, refreshGateway,
   };
 }
 

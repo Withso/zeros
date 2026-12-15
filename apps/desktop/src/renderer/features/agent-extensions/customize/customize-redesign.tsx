@@ -10,7 +10,7 @@
 // organization (`customize:view:<orgId|local>`), bounded and pruned.
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type HTMLAttributes, type ReactNode } from "react";
-import { Lock, Plus } from "lucide-react";
+import { Download, Lock, Plus, RefreshCw } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { Button } from "../../../shared/ui/primitives/button";
@@ -74,11 +74,12 @@ import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
-import { thisComputerOnly } from "./mcp-drawer-model";
+import { attentionText, thisComputerOnly, toolText } from "./mcp-drawer-model";
 import {
   canSwitchUsedIn,
   deleteCloudServer,
   foundServerEntry,
+  GATEWAY_PAUSED,
   moveCloudServerToLocal,
   moveLocalServerToCloud,
   prepareLocalConnectionSave,
@@ -113,16 +114,30 @@ const STATUS_DOT: Record<McpRow["tone"], string | null> = {
   error: "bg-red-text",
 };
 
+/** The first-run offer: how many servers other tools have, and where. */
+export function importOfferText(found: readonly Pick<McpRow, "server" | "source">[]): { title: string; names: string } {
+  const tools = [...new Set(found.map((row) => row.source.replace(/^Found in /, "")))];
+  const where = tools.length > 2 ? `${tools.slice(0, -1).join(", ")} and ${tools.at(-1)}` : tools.join(" and ");
+  const names = [...new Set(found.map((row) => mcpDisplayName(row.server)))];
+  return {
+    title: `${found.length} ${found.length === 1 ? "server" : "servers"} found in ${where}`,
+    names: names.length > 4 ? `${names.slice(0, 4).join(", ")} and ${names.length - 4} more` : names.join(", "),
+  };
+}
+
 /** A row's one-line status: what it has when connected ("2 accounts · 24
  * tools"), else its state. */
 export function rowStatusText(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "cloud">): string {
   if (row.notUsedHere || (row.memberOff && isEnabled(row.server))) return statusLine(row);
   if (!isEnabled(row.server)) return "Off";
+  if (row.tone === "warning" || row.tone === "error") return attentionText(row);
+  // A command server starts with each chat; its last tool count, if known.
+  if (transportOf(row.server) === "stdio") return row.toolCount ? `${toolText(row.toolCount)} · starts with each chat` : "Starts with each chat";
   if (row.tone !== "success") return statusLine(row);
   const accounts = row.cloud?.accounts?.length ?? 0;
   const parts = [
     accounts > 1 ? `${accounts} accounts` : null,
-    row.toolCount ? `${row.toolCount} ${row.toolCount === 1 ? "tool" : "tools"}` : null,
+    row.toolCount ? toolText(row.toolCount) : null,
   ].filter((part): part is string => !!part);
   return parts.length ? parts.join(" · ") : row.status.label;
 }
@@ -317,7 +332,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const lists = useMemo((): { own: McpRow[]; groups: ListGroup[] } => {
     if (view === "local") return { own: local.rows, groups: [
       { title: "Managed", rows: extras.inherited, meta: "Read-only" },
-      { title: "Found in other tools", rows: extras.found, meta: "Read-only" },
+      { title: "Found in other tools", rows: local.rows.length === 0 ? [] : extras.found, meta: "Read-only" },
     ] };
     if (view === "user" || view === "org") return { own: cloudRows.filter((row) => row.views.includes(view)), groups: [] };
     if (githubRepo) {
@@ -342,8 +357,11 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   // Saved organization rows can't change offline, in any view that lists them.
   const cloudLocked = offline ? "Offline · using saved settings" : null;
   const locked = cloudView ? cloudLocked : null;
+  // This computer's gateway couldn't start: its sign-in servers are paused.
+  const gatewayDown = view === "local" && !!local.gatewayError && local.rows.some((row) => row.status === GATEWAY_PAUSED);
+  // Offline keeps Add in place, locked like every other edit (D9, D41).
   const canAdd = cloudView
-    ? !cloudBlocked && !locked && (view !== "org" || canAdmin) && !!cloud.data
+    ? !cloudBlocked && (view !== "org" || canAdmin) && !!cloud.data
     : view === "local" || !!repoProject;
 
   // ── Drawer, tied to its owner ──
@@ -797,7 +815,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       if (row.status.action === "connect" && target) {
         return <Button disabled={rowLocked || busy || signIn.busy} onClick={() => void signIn.signIn(target)}>Sign in</Button>;
       }
+      // A rejected key or wrong details: the drawer, where they change.
+      if (row.status.problem === "rejected" || row.status.problem === "details") {
+        return <Button aria-label={`Fix ${name}`} onClick={() => open(row)}>Fix</Button>;
+      }
       if (row.tone === "error" && target?.kind === "local") return <Button disabled={busy} onClick={() => void signIn.reconnect(target)}>Retry</Button>;
+      // A Zeros server checks again when its drawer opens.
+      if (row.tone === "error" && row.storage === "cloud") return <Button disabled={rowLocked} onClick={() => open(row)}>Retry</Button>;
       return null;
     }
     // A repository view switches only Used in (D83); turning a server on or
@@ -823,7 +847,11 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     const usedHere = viewRepository && canSwitchUsedIn(row)
       ? switching?.key === row.key ? switching.used : usedInRepository(row, viewRepository) : null;
     const waiting = signIn.signingIn === row.key;
-    const dot = waiting ? STATUS_DOT.warning : STATUS_DOT[row.tone];
+    // Offline, a Zeros server runs on what was saved (Cust-MCP-Page-states #2).
+    const saved = row.storage === "cloud" && !!cloudLocked;
+    const dot = waiting ? STATUS_DOT.warning : saved ? null : STATUS_DOT[row.tone];
+    // A repository's server, listed in Myself or the organization (Cust-MCP-Repos #2).
+    const usedInRepo = !viewRepository && row.repository ? ` · used in ${row.repository.split("/").pop()}` : "";
     return (
       <div key={row.key} className="flex items-center gap-4">
         <ListRow
@@ -846,7 +874,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             <span className="text-fg3 flex min-w-0 items-center gap-1.5 text-3xxs leading-4">
               {dot && row.storage !== "found" ? <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dot)} /> : null}
               <span className="truncate">
-                {waiting ? "Waiting for the browser…" : row.storage === "found" ? row.source : `${origin}${rowStatusText(row)}`}
+                {waiting ? "Waiting for the browser…" : row.storage === "found" ? row.source
+                  : saved ? "Offline · using saved settings" : `${origin}${rowStatusText(row)}${usedInRepo}`}
               </span>
             </span>
           </span>
@@ -856,16 +885,23 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     );
   };
 
+  // Rows in their final shape: logo, name, status (Cust-MCP-Page-states #1).
   const skeleton = (
-    ["46%", "34%"].map((skeletonWidth) => (
-      <div key={skeletonWidth} aria-hidden className="flex h-8 items-center">
-        <SkeletonLine style={{ width: skeletonWidth }} />
+    [["32%", "46%"], ["26%", "38%"], ["36%", "28%"]].map(([name, status]) => (
+      <div key={name} aria-hidden className="flex items-center gap-3 py-1.5">
+        <span className="bg-fg1/5 size-7 shrink-0 rounded-md" />
+        <span className="flex flex-1 flex-col gap-2">
+          <SkeletonLine style={{ width: name }} />
+          <SkeletonLine style={{ width: status }} />
+        </span>
       </div>
     ))
   );
   const ownLoading = cloudView ? !cloud.data && !cloud.error : view === "local" ? local.loading : repoLocal.loading;
   const ownError = cloudView ? (cloud.error && !cloud.data ? "Couldn’t load MCP servers." : null) : view === "local" ? local.error : repoLocal.error;
   const emptyText = view === "org" ? `${organizationName ?? "Your organization"} hasn’t shared any servers yet.` : "No servers yet.";
+  const importOffer = view === "local" && attentionRows.length === 0 && extras.found.length > 0
+    ? importOfferText(extras.found) : null;
   const ownTitle = repositoryView ? "Only in this repository" : "Servers";
   const ownMeta = view === "org" ? canAdmin ? "You manage these" : "Set by admins" : restRows.length ? String(restRows.length) : undefined;
   const skillsQuery = useMemo(() => repoProject ? { ...USER_SKILLS_QUERY, repoRoot: repoProject.repoRoot } : USER_SKILLS_QUERY, [repoProject]);
@@ -924,7 +960,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 <p className="text-fg3 m-0 text-xs leading-4.5">{viewDescription(view, organizationName)}</p>
                 </div>
                 {canAdd ? (
-                  <Button ref={addButton} variant="primary" className="shrink-0" disabled={busy}
+                  <Button ref={addButton} variant="primary" className="shrink-0" disabled={busy || !!locked}
                     onClick={openAdd}>
                     <Plus aria-hidden="true" />{view === "org" ? "Share a server" : "Add server"}
                   </Button>
@@ -955,7 +991,20 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 <p className="text-fg2 m-0 py-12 text-center text-xs leading-4.5">This organization has no cloud.</p>
               ) : (
                 <>
-                  {locked || (checkoutRepo && cloudLocked) ? <MessageRow tone="neutral" role="status" flush>{cloudLocked}</MessageRow> : null}
+                  {locked || (checkoutRepo && cloudLocked) ? (
+                    <MessageRow tone="warning" role="status" flush
+                      actions={<Button variant="secondary" size="compact" onClick={cloud.refresh}><RefreshCw aria-hidden="true" />Retry</Button>}>
+                      Can’t reach Zeros. Servers on this computer still work.
+                    </MessageRow>
+                  ) : null}
+                  {gatewayDown ? (
+                    <MessageRow tone="warning" role="alert" flush
+                      actions={<Button variant="secondary" size="compact" onClick={() => {
+                        if (local.bridge) void signIn.reconnect({ bridge: local.bridge, statusKey: local.statusKey });
+                      }}><RefreshCw aria-hidden="true" />Retry</Button>}>
+                      Zeros couldn’t start the tool gateway on this computer.
+                    </MessageRow>
+                  ) : null}
                   {githubRepo && repositories.data && githubRepos && !githubRepos.has(githubRepo.toLowerCase())
                     ? <MessageRow tone="warning" flush>This repository is no longer connected.</MessageRow> : null}
                   {attentionRows.length > 0 ? (
@@ -970,13 +1019,24 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                         </MessageRow>
                       ) : null}
                       {ownLoading && lists.own.length === 0 ? skeleton
-                        : restRows.length === 0 && !ownError ? (
-                          // One quiet row; only someone who can share gets the action (D31).
+                        : restRows.length === 0 && !ownError ? (<>
+                          {importOffer ? (
+                            // First run: an offer for what other tools have (D10, Cust-MCP-Page-states #4).
+                            <div className="flex items-center gap-3 py-1.5" data-customize-import-offer="">
+                              <span aria-hidden="true" className="bg-bg2 text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md"><Download className="size-3.5" /></span>
+                              <span className="flex min-w-0 flex-1 flex-col gap-px">
+                                <span className="text-fg1 truncate text-xs leading-4.5">{importOffer.title}</span>
+                                <span className="text-fg3 truncate text-3xxs leading-4">{importOffer.names}</span>
+                              </span>
+                              <Button onClick={() => setImporting(true)}>Import</Button>
+                            </div>
+                          ) : null}
+                          {/* One quiet row; only someone who can share gets the action (D31). */}
                           <div className="flex min-h-12 items-center justify-between gap-4" data-customize-empty="">
                             <p className="text-fg3 m-0 text-xs leading-4.5">{emptyText}</p>
                             {view === "org" && canAdd ? <Button variant="secondary" disabled={busy} onClick={openAdd}>Share a server</Button> : null}
                           </div>
-                        ) : restRows.map(renderRow)}
+                        </>) : restRows.map(renderRow)}
                     </ListSection>
                   )}
                   {lists.groups.map((group) => group.rows.length > 0 ? (
