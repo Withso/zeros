@@ -303,7 +303,7 @@ describe("approved repositories", () => {
     expect(r.approve("a", w.repo)).toBe(w.repo);
     expect(() => r.approve("a", w.repo)).toThrow(/already approved/);
     expect(() => r.approve("b", w.repo)).toThrow(/already approved/);
-    expect(r.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false, needsReapproval: false }]);
+    expect(r.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false, state: "approved" }]);
   });
 
   it("re-verifies the folder on every use and never reuses a retired id", () => {
@@ -313,6 +313,7 @@ describe("approved repositories", () => {
     fs.renameSync(w.repo, `${w.repo}-moved`);
     expect(() => w.repositories.root("a")).toThrow(HostRepositoryError);
     expect(w.repositories.isActive("a")).toBe(false);
+    expect(w.repositories.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false, state: "unavailable" }]);
     fs.renameSync(`${w.repo}-moved`, w.repo);
     expect(w.repositories.isActive("a")).toBe(true);
     expect(w.repositories.retire("a")).toBe(true);
@@ -323,8 +324,8 @@ describe("approved repositories", () => {
     expect(() => w.repositories.approve("a", w.repo)).toThrow(/already used/);
     expect(w.repositories.approve("b", w.repo)).toBe(w.repo);
     expect(w.repositories.list()).toEqual([
-      { repositoryId: "a", root: w.repo, retired: true, needsReapproval: false },
-      { repositoryId: "b", root: w.repo, retired: false, needsReapproval: false },
+      { repositoryId: "a", root: w.repo, retired: true, state: "retired" },
+      { repositoryId: "b", root: w.repo, retired: false, state: "approved" },
     ]);
   });
 

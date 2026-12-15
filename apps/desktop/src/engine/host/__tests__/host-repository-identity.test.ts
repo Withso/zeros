@@ -77,7 +77,7 @@ describe("approved repositories across a macOS restart", () => {
     expect(w.repositories.root("a")).toBe(w.repo);
     expect(w.repositories.isActive("a")).toBe(true);
     expect(w.repositories.recordedRoot("a")).toBe(w.repo);
-    expect(w.repositories.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false, needsReapproval: false }]);
+    expect(w.repositories.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false, state: "approved" }]);
   });
 
   it("refuses the folder after a restart when it sits on another volume or was born at another time", () => {
@@ -90,6 +90,7 @@ describe("approved repositories across a macOS restart", () => {
     expect(() => w.repositories.root("a")).not.toThrow(RepositoryNeedsReapprovalError);
     expect(w.repositories.isActive("a")).toBe(false);
     expect(w.repositories.recordedRoot("a")).toBeNull();
+    expect(w.repositories.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false, state: "unavailable" }]);
     // A volume UUID that no longer matches is never confirmed into a new identity.
     expect(() => w.repositories.confirm("a")).toThrow(/no longer the approved checkout/);
 
@@ -142,7 +143,7 @@ describe("approved repositories across a macOS restart", () => {
     expect(w.repositories.isActive("a")).toBe(false);
     expect(w.repositories.recordedRoot("a")).toBeNull();
     expect(w.repositories.state("a")).toBe("needs-reapproval");
-    expect(w.repositories.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false, needsReapproval: true }]);
+    expect(w.repositories.list()).toEqual([{ repositoryId: "a", root: w.repo, retired: false, state: "needs-reapproval" }]);
     // Never adopted silently: nothing changed until the owner confirms.
     expect(row(w.db, "a")).toMatchObject({ git_dev: "1", volume_uuid: null });
 
@@ -168,6 +169,8 @@ describe("approved repositories across a macOS restart", () => {
     git(w.repo, "init", "-q", "-b", "main");
     expect(() => w.repositories.confirm("a")).toThrow(/no longer the approved checkout/);
     expect(row(w.db, "a").volume_uuid).toBeNull();
+    // Replaced, it no longer reads as only needing reapproval.
+    expect(w.repositories.state("a")).toBe("unavailable");
     expect(w.repositories.confirm("missing")).toBe(false);
     expect(w.repositories.retire("a")).toBe(true);
     expect(w.repositories.confirm("a")).toBe(false);
@@ -197,7 +200,7 @@ describe("approved repositories on other platforms", () => {
     expect(() => w.repositories.root("a")).toThrow(HostRepositoryError);
     expect(() => w.repositories.root("a")).not.toThrow(RepositoryNeedsReapprovalError);
     expect(() => w.repositories.confirm("a")).toThrow(/no longer the approved checkout/);
-    expect(w.repositories.list()[0]?.needsReapproval).toBe(false);
+    expect(w.repositories.list()[0]?.state).toBe("unavailable");
     expect(reads).toBe(0);
   });
 });

@@ -18,7 +18,12 @@ export class HostRepositoryError extends Error {
  */
 export class RepositoryNeedsReapprovalError extends HostRepositoryError {}
 
-export type RepositoryState = "approved" | "needs-reapproval" | "retired";
+/**
+ * approved: usable now. needs-reapproval: see RepositoryNeedsReapprovalError.
+ * unavailable: approved, but its folder can't be shown to be the approved
+ * checkout right now (moved, replaced, unreadable). retired: never again.
+ */
+export type RepositoryState = "approved" | "needs-reapproval" | "unavailable" | "retired";
 
 type RepositoryRow = {
   repository_id: string;
@@ -158,7 +163,7 @@ export class HostRepositories {
       this.root(repositoryId);
       return "approved";
     } catch (error) {
-      return error instanceof RepositoryNeedsReapprovalError ? "needs-reapproval" : "approved";
+      return error instanceof RepositoryNeedsReapprovalError ? "needs-reapproval" : "unavailable";
     }
   }
 
@@ -206,11 +211,11 @@ export class HostRepositories {
     }
   }
 
-  list(): Array<{ repositoryId: string; root: string; retired: boolean; needsReapproval: boolean }> {
+  list(): Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }> {
     return (this.db.prepare("SELECT * FROM host_repositories ORDER BY repository_id").all() as RepositoryRow[])
       .map(row => ({
         repositoryId: row.repository_id, root: row.root, retired: row.retired_at !== null,
-        needsReapproval: row.retired_at === null && this.state(row.repository_id) === "needs-reapproval",
+        state: row.retired_at !== null ? "retired" : this.state(row.repository_id) ?? "unavailable",
       }));
   }
 

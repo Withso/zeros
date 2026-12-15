@@ -749,6 +749,11 @@ describe("zeros host pairing review and repositories", () => {
     // Confirming a checkout that still reads as approved changes nothing; an unknown id is refused.
     expect(await cli("repositories", "confirm", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok, out: "Confirmed repository docs." });
     expect(await cli("repositories", "confirm", "nope", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.failed });
+    // The list checks every folder again: a moved one reads as unavailable, not approved.
+    fs.renameSync(other, `${other}-moved`);
+    expect((await cli("repositories", "list", "--profile", profile)).out).toMatch(/docs\s+unavailable/);
+    fs.renameSync(`${other}-moved`, other);
+    expect((await cli("repositories", "list", "--profile", profile)).out).toMatch(/docs\s+approved/);
 
     await startHost(profile);
     expect(await cli("repositories", "confirm", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok, out: "Confirmed repository docs." });
