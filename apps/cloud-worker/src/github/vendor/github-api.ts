@@ -938,6 +938,15 @@ export class CloudGithubApi {
     return { reason: checkRunAnnotationsReason(rows) ?? null };
   }
 
+  /** A GitHub Actions job's log (its check run ID is the job's): its end, or null when too large to read. Read only
+   * while the PR is the workspace branch's own. */
+  async checkLog(target: CloudGithubPrTarget, number: number, checkRunId: number) {
+    if (!Number.isSafeInteger(checkRunId) || checkRunId <= 0)
+      throw new HttpError(422, "invalid_input", "Invalid check run.");
+    const { repo } = await this.readPull(target, number);
+    return this.http.log(`${repoPath(repo)}/actions/jobs/${checkRunId}/logs`);
+  }
+
   /** The head commit's GitHub deployments, read with the PR's GraphQL ID. Empty when they cannot be read (a token
    * without deployment access, say): they never fail the checks. */
   private async headDeployments(nodeId: string, sha: string): Promise<GithubDeploymentNode[]> {

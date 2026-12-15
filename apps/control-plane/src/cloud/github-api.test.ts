@@ -528,6 +528,35 @@ describe("cloud GitHub API", () => {
     await expect(api.checkAnnotations(target, 7, 0)).rejects.toMatchObject({ status: 422 });
   });
 
+  it("reads a job log through GitHub's redirect, keeping its end, and refuses an odd storage address", async () => {
+    const seen: Array<{ url: string; init: RequestInit }> = [];
+    let location = "https://logs.example.test/job/9001?sig=synthetic";
+    const respond = (url: string) => {
+      const parsed = new URL(url);
+      if (parsed.hostname === "logs.example.test") return new Response("line one\nline two\n");
+      if (parsed.pathname === "/repositories/42") return Response.json(repository);
+      if (parsed.pathname === "/repositories/42/actions/jobs/9001/logs") return new Response(null, { status: 302, headers: { location } });
+      if (parsed.pathname === "/repositories/42/actions/jobs/9002/logs") return new Response(null, { status: 404 });
+      return Response.json(pull);
+    };
+    const api = new CloudGithubApi({
+      apiBaseUrl: "https://api.github.com", token: "synthetic-user-token", assertCurrent: async () => {},
+      fetch: vi.fn(async (url: string | URL | Request, init?: RequestInit) => { seen.push({ url: String(url), init: init ?? {} }); return respond(String(url)); }),
+    });
+    await expect(api.checkLog(target, 7, 9001)).resolves.toEqual({ log: "line one\nline two\n", truncated: false });
+    const asked = seen.find(({ url }) => url.endsWith("/actions/jobs/9001/logs"))!;
+    expect(asked.init.redirect).toBe("manual");
+    const stored = seen.find(({ url }) => url.startsWith("https://logs.example.test/"))!;
+    expect(stored.init.redirect).toBe("error");
+    expect(new Headers(stored.init.headers).has("authorization")).toBe(false);
+    await expect(api.checkLog(target, 7, 9002)).rejects.toMatchObject({ status: 404 });
+    location = "http://logs.example.test/job/9001";
+    await expect(api.checkLog(target, 7, 9001)).rejects.toMatchObject({ code: "github_unavailable" });
+    location = "https://user:secret@logs.example.test/job/9001";
+    await expect(api.checkLog(target, 7, 9001)).rejects.toMatchObject({ code: "github_unavailable" });
+    await expect(api.checkLog(target, 7, 0)).rejects.toMatchObject({ status: 422 });
+  });
+
   it("reads no annotations for a PR that isn't the workspace branch's", async () => {
     const paths: string[] = [];
     const { api } = fixture((path) => {

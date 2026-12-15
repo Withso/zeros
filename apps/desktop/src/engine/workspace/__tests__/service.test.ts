@@ -4980,6 +4980,21 @@ describe("WorkspaceService", () => {
     expect(svc.remoteReadable("gh.prCheckAnnotations")).toBe(true);
   });
 
+  it.each([0, -1, 1.5, "7", Number.MAX_SAFE_INTEGER + 1])("refuses a job log for a check run that isn't a GitHub ID (%j)", async (checkRunId) => {
+    await expect(svc.handle("gh.prCheckLog", { workspaceId: LOCAL_MAIN_WORKSPACE_ID, checkRunId }))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  });
+
+  it("hands a check run to the GitHub job log read as a read", async () => {
+    const error = await svc
+      .handle("gh.prCheckLog", { workspaceId: LOCAL_MAIN_WORKSPACE_ID, checkRunId: 42 })
+      .catch((caught: unknown) => caught);
+    expect(error).not.toBeInstanceOf(TypeError);
+    expect(error).toMatchObject({ code: expect.any(String) });
+    expect(svc.isWriteOp("gh.prCheckLog")).toBe(false);
+    expect(svc.remoteReadable("gh.prCheckLog")).toBe(true);
+  });
+
   it("classifies read vs write ops (incl. GitHub PR mutations)", () => {
     expect(svc.isWriteOp("git.commit")).toBe(true);
     expect(svc.isWriteOp("git.push")).toBe(true);

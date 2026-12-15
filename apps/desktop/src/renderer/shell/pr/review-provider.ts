@@ -18,6 +18,7 @@ import {
   ghAuthStatus,
   ghPrChecks,
   ghPrCheckAnnotations,
+  ghPrCheckLog,
   ghPrComment,
   ghPrCommits,
   ghPrGet,
@@ -30,6 +31,7 @@ import {
   type PR,
   type PrChecksResult,
   type PrCheckAnnotations,
+  type PrCheckLog,
   type PrCommitSummary,
   type PrTimelineItem,
 } from "../../platform/git";
@@ -87,6 +89,8 @@ export interface ReviewProvider {
   getChecks(target: ReviewTarget): Promise<PrChecksResult>;
   /** A failed check run's annotations, read when someone opens a check without a reason. */
   getCheckAnnotations?(target: ReviewTarget, checkRunId: number): Promise<PrCheckAnnotations>;
+  /** A GitHub Actions job's log, read when someone opens its check. */
+  getCheckLog?(target: ReviewTarget, checkRunId: number): Promise<PrCheckLog>;
   getCommits(target: ReviewTarget): Promise<PrCommitSummary[]>;
   /** Reviews + conversation comments, oldest-first. */
   getTimeline(target: ReviewTarget): Promise<PrTimelineItem[]>;
@@ -147,6 +151,7 @@ const githubProvider: ReviewProvider = {
   getPr: (target) => ghPrGet(githubArgs(target)),
   getChecks: (target) => ghPrChecks(githubArgs(target)),
   getCheckAnnotations: (target, checkRunId) => ghPrCheckAnnotations({ ...githubArgs(target), checkRunId }),
+  getCheckLog: (target, checkRunId) => ghPrCheckLog({ ...githubArgs(target), checkRunId }),
   getCommits: (target) => ghPrCommits(githubArgs(target)),
   getTimeline: (target) => ghPrReviews(githubArgs(target)),
   getDiff: (target) => getPrReviewDiff(githubArgs(target)),

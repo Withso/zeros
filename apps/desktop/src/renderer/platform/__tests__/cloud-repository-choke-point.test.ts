@@ -89,6 +89,7 @@ const routed: Record<string, Call> = {
   ghPrChecks: id => git.ghPrChecks({ workspaceId: id, prNumber: 9 }),
   ghPrRerunFailed: id => git.ghPrRerunFailed({ workspaceId: id, prNumber: 9, headSha: sha("a") }),
   ghPrCheckAnnotations: id => git.ghPrCheckAnnotations({ workspaceId: id, prNumber: 9, checkRunId: 41 }),
+  ghPrCheckLog: id => git.ghPrCheckLog({ workspaceId: id, prNumber: 9, checkRunId: 41 }),
   ghPrCommits: id => git.ghPrCommits({ workspaceId: id, prNumber: 9 }),
   ghPrReviews: id => git.ghPrReviews({ workspaceId: id, prNumber: 9 }),
   ghPrComment: id => git.ghPrComment({ workspaceId: id, prNumber: 9, body: "b" }),

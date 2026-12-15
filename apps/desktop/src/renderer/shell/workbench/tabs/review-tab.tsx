@@ -86,7 +86,7 @@ import {
 } from "../tab-status";
 import { ReviewCommitsSection } from "./review-commits";
 import { ReviewChecksSection } from "./review-checks";
-import { useReviewCheckAnnotations } from "./review-check-annotations";
+import { useReviewCheckAnnotations, useReviewCheckLogs } from "./review-check-annotations";
 import { useReviewCommitChats } from "./review-commit-chats";
 import { ReviewTimelineSection } from "./review-timeline";
 import type { ReviewSubtab } from "../tab-model";
@@ -241,6 +241,7 @@ export function ReviewView({
     workspaceId,
     prNumber,
   });
+  const checkLogs = useReviewCheckLogs({ provider, workspaceId, prNumber });
   const islandKind = usePrIslandKind(workspaceId, prNumber);
   const acting = useWorkspaceGitActionClaim(workspaceId);
   const [busy, setBusy] = useState(false);
@@ -859,6 +860,7 @@ export function ReviewView({
               checkAnnotations={checkAnnotations}
               fixInstructions={fixInstructions}
               active={active}
+              checkLogs={checkLogs}
             />
           </div>
         )}

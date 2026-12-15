@@ -296,6 +296,7 @@ export {
   getPr,
   getPrChecks,
   getCheckRunAnnotations,
+  getCheckRunLog,
   rerunFailedPrChecks,
   getPrCommits,
   getPrReviews,

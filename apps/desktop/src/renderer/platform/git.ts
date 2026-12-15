@@ -11,7 +11,7 @@ import { getActiveBridge } from "./bridge/active-bridge";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
 import { refuseRemoteFile, refuseRemoteValues } from "./bridge/cloud-runtime-wire";
 import { requestCloudGithubPrFor } from "./cloud-github-pr";
-import { readCloudPr, readCloudPrCheckAnnotations } from "./cloud-pr-direct";
+import { readCloudPr, readCloudPrCheckAnnotations, readCloudPrCheckLog } from "./cloud-pr-direct";
 import { cloudGithubPrScope } from "./cloud-github-pr-scope";
 import { rememberPrMergeAccess } from "./pr-merge-access";
 import { defaultGithubMergeMethod, rememberPrMergeMethods } from "./pr-merge-method";
@@ -54,6 +54,7 @@ import {
   bridgeGhPrSync,
   bridgeGhPrChecks,
   bridgeGhPrCheckAnnotations,
+  bridgeGhPrCheckLog,
   bridgeGhPrRerunFailed,
   bridgeGhPrCommits,
   bridgeGhPrReviews,
@@ -2244,6 +2245,13 @@ export interface PrCheckAnnotations {
   reason: string | null;
 }
 
+/** The end of a GitHub Actions job's log: null when the log is too large to read; `truncated` when earlier lines were
+ *  left out. */
+export interface PrCheckLog {
+  log: string | null;
+  truncated: boolean;
+}
+
 /** A deploy-like commit status or a GitHub deployment of the head commit. */
 export interface PrDeployment {
   environment: string;
@@ -2333,6 +2341,21 @@ export async function ghPrCheckAnnotations(args: {
   const reason = (reply as { reason?: unknown } | null)?.reason;
   if (reason !== null && typeof reason !== "string") throw new Error("Check details are unavailable.");
   return { reason: reason || null };
+}
+
+/** A GitHub Actions job's log, read only when someone opens its check. A reader without this read (an older engine or
+ *  control plane) rejects. */
+export async function ghPrCheckLog(args: {
+  workspaceId: string;
+  prNumber: number;
+  checkRunId: number;
+}): Promise<PrCheckLog> {
+  const cloud = readCloudPrCheckLog(args.workspaceId, args.prNumber, args.checkRunId,
+    () => requestCloudGithubPrFor(args.workspaceId, "gh.prCheckLog", args));
+  const reply = (await (cloud ?? bridgeGhPrCheckLog(requireBridge("read a check's log"), args))) as
+    { log?: unknown; truncated?: unknown } | null;
+  if (!reply || (reply.log !== null && typeof reply.log !== "string")) throw new Error("The log is unavailable.");
+  return { log: reply.log, truncated: reply.truncated === true };
 }
 
 /** Refuse to rerun failures if the pull request no longer points at the displayed head. */
