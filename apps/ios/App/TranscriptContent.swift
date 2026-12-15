@@ -290,23 +290,37 @@ nonisolated struct TranscriptPage: Sendable {
     /// Turns start at each message from you; a turn's footer sits under its last answer, with the time from your
     /// message to that answer and the tools the agent used on the way.
     nonisolated static func footers(_ entries: [TranscriptEntry]) -> [String: TurnFooter] {
-        var turns: [(answer: TranscriptEntry, start: Int?, tools: Int, last: Bool)] = []
+        var turns: [(answer: TranscriptEntry, start: Int?, tools: Int, last: Bool, changes: [TurnChange])] = []
         var start: Int?
         var tools = 0
+        var changes: [TurnChange] = []
         var answer: TranscriptEntry?
         for entry in entries {
             switch entry.content {
             case .user:
-                if let answer { turns.append((answer, start, tools, false)) }
+                if let answer { turns.append((answer, start, tools, false, changes)) }
                 start = entry.createdAt
                 tools = 0
+                changes = []
                 answer = nil
-            case .tool: tools += 1
+            case .tool(let tool):
+                tools += 1
+                let face = tool.face
+                if face.activity == .edited, !face.failed, face.targetIsFile, let file = face.target {
+                    let deleted = tool.kind == "delete"
+                    if let index = changes.firstIndex(where: { $0.file == file }) {
+                        changes[index].added += face.added ?? 0
+                        changes[index].removed += face.removed ?? 0
+                        changes[index].deleted = deleted
+                    } else {
+                        changes.append(TurnChange(file: file, added: face.added ?? 0, removed: face.removed ?? 0, deleted: deleted))
+                    }
+                }
             case .assistant: answer = entry
             default: break
             }
         }
-        if let answer { turns.append((answer, start, tools, true)) }
+        if let answer { turns.append((answer, start, tools, true, changes)) }
         var result: [String: TurnFooter] = [:]
         for turn in turns {
             guard case .assistant(let text, _) = turn.answer.content else { continue }
@@ -318,7 +332,7 @@ nonisolated struct TranscriptPage: Sendable {
                 parts.append(turn.tools == 1 ? String(localized: "1 tool") : String(localized: "\(turn.tools) tools"))
             }
             result[turn.answer.id] = TurnFooter(markdown: text.full, summary: parts.isEmpty ? nil : parts.joined(separator: " · "),
-                                                isLast: turn.last)
+                                                isLast: turn.last, changes: turn.changes)
         }
         return result
     }
@@ -330,6 +344,16 @@ nonisolated struct TurnFooter: Equatable, Sendable {
     let summary: String?
     /// The newest turn on the page, with no message from you after it: it may still be running.
     let isLast: Bool
+    /// The files the turn edited, in the order it first touched them.
+    var changes: [TurnChange] = []
+}
+
+/// One file a turn changed, with its lines added and removed over every edit.
+nonisolated struct TurnChange: Equatable, Sendable {
+    let file: String
+    var added: Int
+    var removed: Int
+    var deleted: Bool
 }
 
 /// Markdown as the reader sees it: emphasis, links and code marks dropped, line breaks kept.

@@ -88,6 +88,7 @@ struct TranscriptScreen: View {
                 ProgressView("Loading chat").frame(maxHeight: .infinity)
             }
             Spacer(minLength: 0)
+            if let pullRequest { pullRequestBar(pullRequest) }
             // In the stack, not a safe-area inset over the timeline, so the timeline ends where the composer starts.
             ChatComposerArea(store: store, workspaces: workspaces)
         }
@@ -316,6 +317,8 @@ struct TranscriptScreen: View {
                 .padding(.vertical, entry.tool == nil ? 6 : 0)
             // The newest turn shows its footer once the agent is done with it.
             if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy) {
+                // The finished turn ends with what it changed.
+                if footer.isLast && !footer.changes.isEmpty { FinishedChanges(changes: footer.changes) }
                 TurnFooterBar(footer: footer, copy: copy)
             }
         }
@@ -337,6 +340,34 @@ struct TranscriptScreen: View {
     private nonisolated struct TimelineEnd: Equatable {
         let near: Bool
         let height: CGFloat
+    }
+
+    /// The workspace's pull request, shown above the composer once the newest turn has finished.
+    private var pullRequest: (number: Int, url: URL)? {
+        guard !store.sender.busy, outgoing.isEmpty, let page = store.transcript.value,
+              page.footers.values.contains(where: \.isLast),
+              let github = workspaces.document(key)?.github, let number = github.prNumber,
+              !["closed", "merged"].contains(github.prState?.lowercased() ?? ""),
+              let raw = github.prUrl, let url = URL(string: raw), url.scheme == "https", url.host != nil
+        else { return nil }
+        return (number, url)
+    }
+
+    private func pullRequestBar(_ pullRequest: (number: Int, url: URL)) -> some View {
+        HStack {
+            Spacer(minLength: 0)
+            Link(destination: pullRequest.url) {
+                HStack(spacing: 6) {
+                    Image("lucide-git-pull-request").accessibilityHidden(true)
+                    Text("View PR")
+                    Text(verbatim: "#\(pullRequest.number)").foregroundStyle(ZerosColor.secondary)
+                }
+                .font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
+            }
+            .buttonStyle(.glass)
+            .accessibilityIdentifier("view-pr")
+        }
+        .padding(.horizontal, 20).padding(.vertical, 6)
     }
 
     /// The chat's agent while there may be something live to answer; nil when there is nothing to listen for.
@@ -686,6 +717,53 @@ private struct TurnFooterBar: View {
         Image(name).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.secondary)
             .accessibilityHidden(true)
             .frame(width: 30, height: 30)
+    }
+}
+
+/// What the finished turn changed, as the Finished board draws it: "Changes" with a count, then each file with its tag,
+/// a letter for modified or deleted, and its lines added and removed.
+private struct FinishedChanges: View {
+    let changes: [TurnChange]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("Changes").font(.subheadline.weight(.semibold)).foregroundStyle(ZerosColor.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Text(verbatim: "\(changes.count)").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+            }
+            .padding(.bottom, 6)
+            ForEach(Array(changes.prefix(20).enumerated()), id: \.offset) { _, change in
+                HStack(spacing: 8) {
+                    Text(verbatim: change.deleted ? "D" : "M")
+                        .font(ZerosType.toolTarget.weight(.semibold))
+                        .foregroundStyle(change.deleted ? ZerosColor.deletionText : Color("yellow-text"))
+                        .frame(width: 14)
+                        .accessibilityLabel(change.deleted ? Text("Deleted") : Text("Modified"))
+                    FileTag(name: change.file)
+                    Spacer(minLength: 4)
+                    HStack(spacing: 4) {
+                        Text(verbatim: "+\(change.added)").foregroundStyle(ZerosColor.additionText)
+                        Text(verbatim: "−\(change.removed)").foregroundStyle(ZerosColor.deletionText)
+                    }
+                    .font(ZerosType.toolTarget).fixedSize()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text("\(change.added) lines added, \(change.removed) removed"))
+                }
+                .frame(minHeight: 32)
+                .accessibilityElement(children: .combine)
+            }
+            if changes.count > 20 {
+                Text("\(changes.count - 20) more files").font(.footnote).foregroundStyle(ZerosColor.secondary).padding(.top, 4)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ZerosColor.surface, in: .rect(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color("border2")) }
+        .padding(.top, 4).padding(.bottom, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("finished-changes")
     }
 }
 
