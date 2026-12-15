@@ -43,14 +43,19 @@ This shows that the host, the attach helper and every Git child they start make 
    In one tab, start a watch on network calls by command name, so short-lived Git children are covered from their first call:
 
    ```sh
-   sudo fs_usage -w -f network node git git-remote-https ssh > "$P/fs_usage.txt"
+   sudo fs_usage -w -f network node git git-remote-http git-remote-https ssh > "$P/fs_usage.txt"
    ```
 
-2. In a second tab, run the host process proof suite while the watch runs:
+   Git's HTTPS helper runs as `git-remote-http` (`git-remote-https` is a link to it), so both names are watched.
+
+2. In a second tab, while the watch runs, first run a suite that starts no host (the baseline: the test runner's own calls), then the host process proof suite. Run Vitest from `node_modules/.bin`, not through `npx` or `pnpm`, which make network calls of their own. Note the UTC time before and after each:
 
    ```sh
-   pnpm vitest run apps/desktop/src/engine/host/__tests__/host-network.test.ts apps/desktop/src/engine/host/__tests__/host-serve.test.ts apps/desktop/src/engine/host/__tests__/host-attach.test.ts
+   date -u +%T; ./node_modules/.bin/vitest run apps/desktop/src/engine/host/__tests__/host-pairing.test.ts; date -u +%T
+   date -u +%T; ./node_modules/.bin/vitest run apps/desktop/src/engine/host/__tests__/host-network.test.ts apps/desktop/src/engine/host/__tests__/host-serve.test.ts apps/desktop/src/engine/host/__tests__/host-attach.test.ts; date -u +%T
    ```
+
+   The runner itself makes one name lookup (to mDNSResponder) in each window. The host suite's window must show nothing beyond the baseline.
 
 3. Run the five positive controls in the same second tab. Each must show up in `fs_usage.txt`; if any does not, the watch can't see that kind of call and the evidence is **inconclusive**:
 
@@ -62,7 +67,7 @@ This shows that the host, the attach helper and every Git child they start make 
    git ls-remote https://example.com/none.git 2>/dev/null; true                                                                     # a Git child's connect
    ```
 
-4. Stop the watch (Ctrl-C), then save the listening sockets again and compare:
+4. Stop the watch (Ctrl-C in its tab; from another tab, `sudo pkill -INT -x fs_usage`), then save the listening sockets again and compare:
 
    ```sh
    sudo lsof -nP -iTCP -sTCP:LISTEN -iUDP > "$P/listeners-after.txt"
