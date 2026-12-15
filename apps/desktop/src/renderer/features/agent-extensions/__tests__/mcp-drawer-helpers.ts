@@ -16,7 +16,7 @@ export async function drawerMenu(root: ParentNode, item: string): Promise<void> 
     trigger.focus();
     trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
-  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent === item)!.click());
+  await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent === item || node.textContent?.startsWith(`${item} `))!.click());
 }
 
 /** Opens Used in and returns its repository boxes. */

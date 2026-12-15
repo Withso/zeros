@@ -5,6 +5,7 @@ import {
   cloudSecretFieldId,
   cloudSecretFields,
   macOnlyUrl,
+  mcpConfigurationText,
   mcpRowIds,
   mcpServerMetadata,
   moveConfirmText,
@@ -145,5 +146,19 @@ describe("Used in and the account per repository", () => {
     expect(repositoryAccountChoice({ accounts: [{ ...accounts[0]!, identity: null }] }, "acme/app")!.accounts).toEqual([{ id: "default", label: "Default" }]);
     expect(repositoryAccountChoice({}, "acme/app")).toBeNull();
     expect(repositoryAccountChoice(undefined, "acme/app")).toBeNull();
+  });
+});
+
+describe("mcpConfigurationText", () => {
+  it("copies a remote server as .mcp.json with header names but no values", () => {
+    const text = mcpConfigurationText({ name: "crm", transport: "http", url: "https://crm.example/mcp", headers: { "X-Key": "secret-1" } });
+    expect(JSON.parse(text)).toEqual({ mcpServers: { crm: { type: "http", url: "https://crm.example/mcp", headers: { "X-Key": "" } } } });
+    expect(text).not.toContain("secret-1");
+  });
+
+  it("copies a command server with its arguments and env names only", () => {
+    const text = mcpConfigurationText({ name: "fs", transport: "stdio", command: "npx", args: ["fs-mcp", "--root", "."], env: { TOKEN: "t0k3n" } });
+    expect(JSON.parse(text)).toEqual({ mcpServers: { fs: { command: "npx", args: ["fs-mcp", "--root", "."], env: { TOKEN: "" } } } });
+    expect(text).not.toContain("t0k3n");
   });
 });

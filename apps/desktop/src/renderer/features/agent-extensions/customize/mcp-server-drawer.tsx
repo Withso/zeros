@@ -23,12 +23,13 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Popover, PopoverContent, PopoverTrigger } from "../../../shared/ui/primitives/popover";
 import { SETTINGS_CARD_LIST_CLS, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { mcpDraftError, type McpSecretChanges } from "../mcp-form-save";
-import { asString, disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
+import { disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
 import {
   cloudSecretChanges,
   cloudSecretFieldId,
   cloudSecretFields,
+  mcpConfigurationText,
   mcpServerMetadata,
   moveConfirmText,
   repositoryAccountChoice,
@@ -38,13 +39,17 @@ import {
   type ThisComputerOnly,
 } from "./mcp-drawer-model";
 import { McpLogo } from "./mcp-logo";
+import { mcpDisplayName } from "./mcp-logo-catalog";
+import { copyToClipboardWithFallback } from "../../../shared/lib/clipboard";
+import { toast } from "../../../shared/ui/primitives/elements";
 import type { McpRow } from "./mcp-view-sources";
 
-const STATUS_BADGE: Record<McpRow["tone"], "neutral" | "success" | "warning" | "failure"> = {
-  neutral: "neutral",
-  success: "success",
-  warning: "warning",
-  error: "failure",
+/** The dot in the header's status pill: the same dot the list rows use. */
+const STATUS_DOT: Record<McpRow["tone"], string | null> = {
+  neutral: null,
+  success: "bg-green-text",
+  warning: "bg-yellow-text",
+  error: "bg-red-text",
 };
 const STATUS_TEXT: Record<McpRow["tone"], string | undefined> = {
   neutral: undefined,
@@ -140,7 +145,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   repositories?: McpDrawerRepositories;
   actions: McpServerDrawerActions;
 }) {
-  const name = asString(row.server.name) || "(unnamed)";
+  const name = mcpDisplayName(row.server) || "(unnamed)";
   const editable = row.canEdit && !locked;
   const oauth = transportOf(row.server) !== "stdio" && row.server.auth === "oauth";
   const enabled = isEnabled(row.server);
@@ -216,6 +221,13 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   );
 
   const readOnly = row.storage === "found" || row.storage === "inherited";
+  // Reconnect: signs in again for a sign-in server, otherwise asks the
+  // gateway to connect again (Cust-MCP-Accounts ··· menu).
+  const reconnect = locked ? undefined : oauth ? (row.status.label === "Connected" ? actions.onSignIn : undefined) : actions.onRetry;
+  const copyConfiguration = async () => {
+    if (await copyToClipboardWithFallback(mcpConfigurationText(row.server))) toast.success("Configuration copied");
+    else toast.error("Couldn’t copy the configuration.");
+  };
   const statusText = signingIn ? "Waiting for the browser…" : statusLine(row);
   const statusAction = actions.onCheck ? (
     <Button variant="secondary" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onCheck}>
@@ -231,9 +243,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   if (editing && editable) {
     return (
       <>
-        <SideDrawerHeader title={(
+        <SideDrawerHeader onBack={stopEditing} title={(
           <span className="flex min-w-0 items-center gap-2">
-            <McpLogo server={row.server} size="header" />
+            <McpLogo server={row.server} size="row" />
             <span className="min-w-0 truncate">{`Edit ${name}`}</span>
           </span>
         )} />
@@ -257,27 +269,34 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
       <SideDrawerHeader
         title={(
           <span className="flex min-w-0 items-center gap-2">
-            <McpLogo server={row.server} size="header" />
+            <McpLogo server={row.server} size="row" />
             <span className="min-w-0 truncate">{name}</span>
           </span>
         )}
         status={(
-          <Badge variant={STATUS_BADGE[signingIn ? "warning" : row.tone]} className="font-normal" data-mcp-status="">
+          <Badge variant="neutral" className="font-normal" data-mcp-status="">
+            {STATUS_DOT[signingIn ? "warning" : row.tone] ? <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[signingIn ? "warning" : row.tone])} /> : null}
             {signingIn ? "Signing in" : row.status.label}
           </Badge>
         )}
-        actions={editable ? (
+        actions={readOnly ? undefined : (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <IconButton label={`More for ${name}`}><Ellipsis /></IconButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem disabled={busy || signingIn} onSelect={() => setEditing(true)}>Edit</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" disabled={busy || signingIn} onSelect={actions.onRemove}>Remove</DropdownMenuItem>
+              {editable ? <DropdownMenuItem disabled={busy || signingIn} onSelect={() => setEditing(true)}>Edit</DropdownMenuItem> : null}
+              {reconnect ? <DropdownMenuItem disabled={busy || signingIn || signInWaiting || !enabled} onSelect={reconnect}>Reconnect</DropdownMenuItem> : null}
+              <DropdownMenuItem onSelect={() => void copyConfiguration()}>Copy configuration</DropdownMenuItem>
+              {editable ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" disabled={busy || signingIn} onSelect={actions.onRemove}>{`Remove ${name}`}</DropdownMenuItem>
+                </>
+              ) : null}
             </DropdownMenuContent>
           </DropdownMenu>
-        ) : undefined}
+        )}
       />
       <SideDrawerBody>
         {showStatus ? (
