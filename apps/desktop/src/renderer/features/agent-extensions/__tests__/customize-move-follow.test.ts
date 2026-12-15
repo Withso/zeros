@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { mcpComposedCache, mcpGatewayStatusCache } from "../../../state/read-caches";
+import { drawerSection } from "./mcp-drawer-helpers";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const MINE = "22222222-2222-4222-8222-222222222222";
@@ -75,7 +76,7 @@ const viewName = () => host.querySelector("button[aria-label^='Install MCPs for'
 const rowButton = (name: string) =>
   [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => button.textContent?.includes(name));
 const dialog = () => host.querySelector<HTMLElement>('[role="dialog"]');
-const storage = () => [...dialog()!.querySelectorAll("section")].find((node) => node.querySelector("h3")?.textContent === "Storage")!;
+const storage = () => drawerSection(dialog()!, "Use")!;
 const button = (name: string) => [...dialog()!.querySelectorAll("button")].find((node) => node.textContent?.trim() === name);
 const type = async (input: HTMLInputElement, value: string) => {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;

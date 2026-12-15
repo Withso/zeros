@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ComposedMcpServerWire } from "../../../platform/bridge/workspace-bridge";
 import { mcpComposedCache, mcpGatewayStatusCache } from "../../../state/read-caches";
+import { drawerMenu, drawerSection } from "./mcp-drawer-helpers";
 
 type Identity = { kind: "local" } | {
   kind: "cloud"; organizationId: string; workspaceId: string; generation: number; authorityEpoch: number; engineInstanceId: string;
@@ -191,8 +192,7 @@ describe("the Customize redesign", () => {
       op === "mcp.deleteServer" ? { path: "/settings.toml", doc: { mcp: { servers: [] } }, removedId: "docs-id" } : {});
     await render();
     await act(async () => rowButton("docs")!.click());
-    const removeButton = [...dialog()!.querySelectorAll("button")].find((node) => node.textContent === "Remove")!;
-    await act(async () => removeButton.click());
+    await drawerMenu(dialog()!, "Remove");
     await flush();
     expect(fixture.workspaceOp).toHaveBeenCalledWith(fixture.bridge, "mcp.deleteServer", expect.objectContaining({ layer: "user" }));
     expect(fixture.toast).toHaveBeenCalledWith("Removed docs", expect.objectContaining({ duration: 6000, action: expect.objectContaining({ label: "Undo" }) }));
@@ -208,8 +208,8 @@ describe("the Customize redesign", () => {
       op === "mcp.deleteServer" ? { path: "/settings.toml", doc: { mcp: { servers: [] } } } : {});
     await render();
     await act(async () => rowButton("docs")!.click());
-    expect([...dialog()!.querySelectorAll("h3")].map((node) => node.textContent)).not.toContain("Storage");
-    await act(async () => [...dialog()!.querySelectorAll("button")].find((node) => node.textContent === "Remove")!.click());
+    expect(drawerSection(dialog()!, "Use")!.querySelector("input[type=checkbox]")).toBeNull();
+    await drawerMenu(dialog()!, "Remove");
     await flush();
     expect(fixture.toast).not.toHaveBeenCalled();
     expect(fixture.toast.success).toHaveBeenCalledWith("MCP server removed");
@@ -219,7 +219,7 @@ describe("the Customize redesign", () => {
     fixture.inLocalStore = true;
     await render();
     await act(async () => rowButton("docs")!.click());
-    const storage = [...dialog()!.querySelectorAll("section")].find((node) => node.querySelector("h3")?.textContent === "Storage")!;
+    const storage = drawerSection(dialog()!, "Use")!;
     expect(storage.querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(true);
     expect(storage.querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(true);
     expect(storage.textContent).toContain("Sign in to Zeros to store it there.");
