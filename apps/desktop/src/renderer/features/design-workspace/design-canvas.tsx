@@ -363,9 +363,12 @@ import {
   DesignAgentActivityChip,
   DesignAgentDraftFrameOverlay,
   DesignAgentDraftGhosts,
+  designAgentGhostLayout,
   useDesignAgentDraftFrameFiles,
   type DesignAgentRevealTarget,
 } from "./design-agent-drafts";
+import { useDesignAgentDrafts } from "./state/design-agent-drafts";
+import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { errorMessage } from "./design-workspace-error";
 import {
   designSelectionParentId,
@@ -1140,7 +1143,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const itemsWritable = !!workspaceId && !!folder && !isCloudWorkspace(workspaceId) &&
     getActiveBridge()?.supportsEngineCapability?.(DESIGN_CANVAS_ITEMS_CAPABILITY, workspaceId) === true;
   const itemsUnavailable = itemsWritable ? null
-    : workspaceId && isCloudWorkspace(workspaceId) ? "Not in cloud workspaces yet"
+    : workspaceId && isCloudWorkspace(workspaceId) ? "Notes and live pages need a local workspace"
     : !workspaceId || !folder ? "Open a Design folder first"
     : getActiveBridge()?.status === "connected" ? "Needs a newer version of Zeros"
     : "Waiting for Zeros to reconnect";
@@ -1269,6 +1272,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // Inline text drafts are ephemeral and remain owned by their exact source key.
   const [inlineTextEdit, setInlineTextEdit] = useState<InlineTextEdit | null>(
     null,
+  );
+  const workspaceDrafts = useDesignAgentDrafts(workspaceId);
+  const blankPage = Boolean(snapshot) && frameViews.length === 0 && pageItems.length === 0 &&
+    !itemsPage?.itemsNotShown && !inlineTextEdit;
+  // Only drafts this page shows as ghosts count; an agent drafting on another
+  // page leaves this one empty.
+  const pageEmpty = useMemo(
+    () => blankPage && designAgentGhostLayout(
+      workspaceDrafts, snapshot?.directory, snapshot?.pages, view.activePageId, [],
+    ).length === 0,
+    [blankPage, workspaceDrafts, snapshot?.directory, snapshot?.pages, view.activePageId],
   );
   // The browser-owned contenteditable is intentionally uncontrolled. Drafts
   // and preview coalescing stay in refs so one keystroke cannot rerender every
@@ -9037,6 +9051,20 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }}
         aria-label="Design canvas"
       >
+        {pageEmpty && !creatingFrame ? (
+          // One quiet line under every canvas layer, so a frame being drawn
+          // paints over it; centred on the canvas the panel leaves visible.
+          <EmptyState
+            icon={Frame}
+            title="This page is empty"
+            data-design-canvas-empty=""
+            className="pointer-events-none absolute inset-y-0 left-0 right-[var(--zd-design-panel-inset,0px)]"
+          >
+            {itemsUnavailable
+              ? "Draw a frame (F) or ask the agent to start one."
+              : "Draw a frame (F), add a live page, or ask the agent to start one."}
+          </EmptyState>
+        ) : null}
         <div className="pointer-events-none absolute inset-0 isolate">
         <div
           ref={worldRef}

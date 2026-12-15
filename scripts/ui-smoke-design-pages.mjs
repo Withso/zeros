@@ -101,6 +101,12 @@ export async function runDesignPagesHistorySmoke({ page, check }) {
       await expect(page.locator("[data-design-selected-element]")).toHaveCount(
         0,
       );
+      // An empty page says so in one quiet line (frame 06).
+      const empty = page.locator("[data-design-canvas-empty]");
+      await expect(empty).toContainText("This page is empty");
+      await expect(empty).toContainText(
+        "Draw a frame (F), add a live page, or ask the agent to start one.",
+      );
     };
 
     await expect(picker).toHaveAccessibleName("Page: Page 1");
@@ -109,6 +115,7 @@ export async function runDesignPagesHistorySmoke({ page, check }) {
         '[data-design-frame="page-1/home.html"] iframe[data-design-document-ready]',
       ),
     ).toBeVisible();
+    await expect(page.locator("[data-design-canvas-empty]")).toHaveCount(0);
     await picker.click();
     await page.getByRole("menuitem", { name: "New page", exact: true }).click();
     await assertEmptyPage("Page 2");
