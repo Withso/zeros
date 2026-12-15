@@ -586,6 +586,29 @@ async function exercisePages({ page, check }) {
   await input.press("Escape");
   await expect(picker()).toHaveAccessibleName("Page: Landing screens");
   await expect(picker()).toBeFocused();
+  // The picker lives in the Design top bar ("directory / page"), not the panel.
+  const topBar = page.locator("[data-design-directory-header]");
+  check("the page picker sits in the top bar after the directory, and the panel header only names the page",
+    (await topBar.getByRole("button", { name: /^Page: / }).count()) === 1 &&
+      (await page.locator("[data-design-inspector-header]").getByRole("button", { name: /^Page: / }).count()) === 0);
+  // A long page name truncates; the right-hand buttons keep their place.
+  const toggle = topBar.getByRole("button", { name: "Toggle properties panel" });
+  const toggleBefore = await toggle.boundingBox();
+  const renameTo = async (value) => {
+    await picker().click();
+    await page.getByRole("menuitem", { name: "Rename page…", exact: true }).click();
+    await input.fill(value);
+    await input.press("Enter");
+    await expect(picker()).toHaveAccessibleName(`Page: ${value}`);
+  };
+  await renameTo("A very long page name ".repeat(5).trim());
+  const toggleAfter = await toggle.boundingBox();
+  const bar = await topBar.boundingBox();
+  const trigger = await picker().boundingBox();
+  check("a long page name truncates without moving the top bar's right-hand buttons",
+    toggleAfter.x === toggleBefore.x && trigger.x + trigger.width < toggleAfter.x && toggleAfter.x + toggleAfter.width <= bar.x + bar.width,
+    JSON.stringify({ toggleBefore, toggleAfter, trigger, bar }));
+  await renameTo("Landing screens");
   await switchTo("Page 2");
   await expect
     .poll(() =>
