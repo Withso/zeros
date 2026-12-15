@@ -167,6 +167,8 @@ export interface UseComposerEditorOpts {
   /** ⌘/Ctrl+Enter, tried before onSubmit — e.g. "send queued row now".
    *  Return false to fall through to the normal submit. */
   onModEnter?: () => boolean;
+  /** ⌥/Alt+Enter while no picker is open. Return false to do nothing. */
+  onAltEnter?: () => boolean;
   /** ArrowUp/ArrowDown/Backspace hooks for the queued-messages card's
    *  virtual selection. Return true to consume the key, false for the
    *  editor default (caret movement / character deletion). */
@@ -703,6 +705,10 @@ export function useComposerEditor(
     if (store.isOpen) return false;
     return optsRef.current.onModEnter?.() ?? false;
   }, [store]);
+  const handleAltEnter = useCallback(() => {
+    if (store.isOpen) return false;
+    return optsRef.current.onAltEnter?.() ?? false;
+  }, [store]);
   const handleArrowUp = useCallback(
     () => optsRef.current.onArrowUp?.() ?? false,
     [],
@@ -737,6 +743,7 @@ export function useComposerEditor(
         onSubmit: handleSubmit,
         onEscape: handleEscape,
         onModEnter: handleModEnter,
+        onAltEnter: handleAltEnter,
         onArrowUp: handleArrowUp,
         onArrowDown: handleArrowDown,
         onDeleteKey: handleDeleteKey,

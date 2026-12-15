@@ -29,6 +29,8 @@ export interface ComposerKeymapOptions {
   /** ⌘/Ctrl+Enter — tried BEFORE onSubmit (e.g. "send queued row now").
    *  Return false to fall through to onSubmit. */
   onModEnter?: () => boolean;
+  /** ⌥/Alt+Enter — e.g. Create without sending. Return false to do nothing. */
+  onAltEnter?: () => boolean;
   onArrowUp?: () => boolean;
   onArrowDown?: () => boolean;
   /** Backspace/Delete — e.g. delete the selected queued row. */
@@ -47,6 +49,7 @@ export const ComposerKeymap = Extension.create<ComposerKeymapOptions>({
       onSubmit: () => {},
       onEscape: undefined,
       onModEnter: undefined,
+      onAltEnter: undefined,
       onArrowUp: undefined,
       onArrowDown: undefined,
       onDeleteKey: undefined,
@@ -65,6 +68,7 @@ export const ComposerKeymap = Extension.create<ComposerKeymapOptions>({
         this.options.onSubmit();
         return true;
       },
+      "Alt-Enter": () => this.options.onAltEnter?.() ?? false,
       // Soft newline. No HardBreak node in the minimal set → split to a new
       // paragraph (CSS keeps paragraphs tight so it reads as one newline);
       // serializeComposer joins blocks with "\n".

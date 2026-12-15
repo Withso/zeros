@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 
 import { Button } from "../../shared/ui";
+import { Tooltip } from "../../shared/ui/primitives";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -146,6 +147,8 @@ export interface DispatcherCreatePayload {
   additionalDirectories: string[];
   /** Only a confirmed creation may consume this exact submitted draft. */
   draft?: { key: string; revision: number };
+  /** ⌥↵: the prompt waits unsent in the new chat's composer. */
+  holdPrompt?: boolean;
 }
 
 const NO_REPOSITORY_COMMANDS: AvailableCommand[] = [];
@@ -310,7 +313,7 @@ export function DispatcherComposer({
   // Enter / ⌘Enter route here through a ref (the editor is built once, so it
   // can't close over the latest handler directly). Declared before the editor
   // hook so the onSubmit closure resolves it; assigned below.
-  const submitRef = useRef<(afterReads?: boolean) => void>(() => {});
+  const submitRef = useRef<(afterReads?: boolean, holdPrompt?: boolean) => void>(() => {});
   const permissionCycleRef = useRef<(() => boolean) | null>(null);
 
   // No session exists yet, so read the chosen repository's file-based custom
@@ -334,6 +337,10 @@ export function DispatcherComposer({
     onSlashOpen: () => void loadAgentCommandCatalog(cwd, agentId).catch(() => {}),
     placeholder: "What do you want to work on?",
     onSubmit: () => submitRef.current(),
+    onAltEnter: () => {
+      submitRef.current(false, true);
+      return true;
+    },
     onShiftTab: () => permissionCycleRef.current?.() ?? false,
     onChange: () => draftChangedRef.current(),
     initialContent: initialDraft ? { json: initialDraft.json ?? textToDoc(initialDraft.text), attachments: initialDraft.attachments } : undefined,
@@ -472,7 +479,7 @@ export function DispatcherComposer({
     draftChangedRef.current();
   };
 
-  submitRef.current = (afterReads = false) => {
+  submitRef.current = (afterReads = false, holdPrompt = false) => {
     if (!activeRef.current || draftKey === null || busy || disabled || readingAttachmentsRef.current) return;
     if (designMode) {
       // Switched to Design while the frames were read: that was not a
@@ -488,7 +495,7 @@ export function DispatcherComposer({
         readingAttachmentsRef.current = false;
         if (!mountedRef.current) return;
         setReadingAttachments(false);
-        submitRef.current(true);
+        submitRef.current(true, holdPrompt);
       });
       return;
     }
@@ -508,6 +515,7 @@ export function DispatcherComposer({
       lastModeId: modeId,
       additionalDirectories: linkedDirs,
       ...(draftKey && saved ? { draft: { key: draftKey, revision: saved.revision } } : {}),
+      ...(holdPrompt && hasContent ? { holdPrompt: true } : {}),
     };
     readingAttachmentsRef.current = true;
     setReadingAttachments(true);
@@ -704,6 +712,7 @@ export function DispatcherComposer({
                 />
               )}
             </PromptInputTools>
+            <Tooltip label={designMode ? undefined : "Create without sending"} shortcut="⌥↵">
             <Button
               variant="primary"
               type="submit"
@@ -722,6 +731,7 @@ export function DispatcherComposer({
                 </>
               )}
             </Button>
+            </Tooltip>
           </PromptInputToolbar>
         </PromptInputBody>
       </PromptInput>

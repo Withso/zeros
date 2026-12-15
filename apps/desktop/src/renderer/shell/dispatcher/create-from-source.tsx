@@ -17,6 +17,7 @@ import {
   Laptop,
   RefreshCw,
   Search,
+  X,
 } from "lucide-react";
 import { Button, GithubIcon } from "../../shared/ui";
 import { cn } from "../../shared/ui/cn";
@@ -61,6 +62,7 @@ import {
   searchPullRequests,
   type DispatcherBase,
 } from "./dispatcher-source";
+import { rememberCreateSourceTab, rememberedCreateSourceTab } from "./create-source-tab";
 
 export type { DispatcherBase } from "./dispatcher-source";
 const NO_BRANCHES: Branch[] = [];
@@ -210,6 +212,8 @@ export function CreateFromSource({
         : remote
           ? "remote"
           : "local");
+  // A chosen source opens its own tab; otherwise the tab used last.
+  const openTab = () => (value ? null : rememberedCreateSourceTab("local"));
   const activeTab: Tab =
     (requestedTab === "remote" && !remote) ||
     (requestedTab === "prs" && !originUrl)
@@ -278,7 +282,7 @@ export function CreateFromSource({
     onOpenRequestHandled?.();
     if (!active || disabled || !project) return;
     setQuery("");
-    setTab(null);
+    setTab(openTab());
     warm();
     setOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -342,7 +346,7 @@ export function CreateFromSource({
         setOpen(next);
         if (next) {
           setQuery("");
-          setTab(null);
+          setTab(openTab());
         }
       }}
     >
@@ -385,6 +389,7 @@ export function CreateFromSource({
           </Button>
         </PopoverTrigger>
       </Tooltip>
+      {value && project && !disabled && <UseDefaultBranch onClick={() => onChange(null)} />}
       <PopoverContent
         align="start"
         sideOffset={6}
@@ -431,7 +436,10 @@ export function CreateFromSource({
         </div>
         <Tabs
           value={activeTab}
-          onValueChange={(next) => setTab(next as Tab)}
+          onValueChange={(next) => {
+            setTab(next as Tab);
+            rememberCreateSourceTab("local", next as Tab);
+          }}
           className="flex min-h-0 flex-col"
         >
           <TabsList
@@ -574,6 +582,17 @@ export function CreateFromSource({
         </Tabs>
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** Beside a chosen source: back to the repository's default branch. */
+export function UseDefaultBranch({ onClick }: { onClick: () => void }) {
+  return (
+    <Tooltip label="Use default branch">
+      <IconButton type="button" size="inline" label="Use default branch" data-create-source-clear="" className="-ml-1" onClick={onClick}>
+        <X aria-hidden="true" />
+      </IconButton>
+    </Tooltip>
   );
 }
 
