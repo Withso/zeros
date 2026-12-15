@@ -20,6 +20,7 @@ import { GithubConnectionGroups, PersonalProjectsSetting, evictCloudProject, pat
 import { projectForRepository, shareCloudProject, type CloudProject } from "../../platform/cloud-github-levels";
 import { EnvironmentPanel } from "./environment-panel";
 import { KeepAwakeSetting } from "./keep-awake-setting";
+import { QuitConfirmSetting } from "./quit-confirm-setting";
 import { AgentNotificationsSetting } from "./agent-notifications-setting";
 import { TerminalHistorySetting } from "./terminal-history-setting";
 
@@ -1080,6 +1081,7 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
         <ShowHiddenWorkspacesRow />
         <AgentNotificationsSetting />
         <RestartOnUpdateRow />
+        <QuitConfirmSetting surfaceActive={surfaceActive} />
         <TerminalHistorySetting surfaceActive={surfaceActive} />
       </SettingsGroup>
       <ComputerUseSettingsSection surfaceActive={surfaceActive} />
@@ -1104,6 +1106,7 @@ function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
         <KeepAwakeSetting />
         <AgentNotificationsSetting />
         <RestartOnUpdateRow />
+        <QuitConfirmSetting surfaceActive={surfaceActive} />
         <AnalyticsRow />
         <FullDiskAccessRow surfaceActive={surfaceActive} />
         <TerminalHistorySetting surfaceActive={surfaceActive} />

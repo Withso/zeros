@@ -60,6 +60,8 @@ import {
 } from "@zeros/protocol/computer-use-tools";
 import { registerIpcHandlers } from "./ipc/router";
 import { installKeepAwake } from "./keep-awake-runtime";
+import { installQuitConfirm } from "./quit-confirm-runtime";
+import { holdQuitForConfirm, skipQuitConfirm } from "./quit-confirm";
 import { installLocalCommands } from "./local-commands/install";
 import { installDirectTerminals } from "./cloud-terminal/install";
 import { installDirectReads } from "./cloud-reads/install";
@@ -1205,6 +1207,7 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   registerAllCommands();
   const keepAwake = installKeepAwake();
+  installQuitConfirm();
   const notifyUser = installNotifyUser();
   const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event) });
   // Running commands end with their process groups; the journal reports them as interrupted next start.
@@ -1984,7 +1987,10 @@ app.whenReady().then(async () => {
     enabled: isDev && !IS_PACKAGED,
     port: process,
     currentRoot,
-    quit: () => app.quit(),
+    quit: () => {
+      skipQuitConfirm();
+      app.quit();
+    },
   });
   app.on("will-quit", disposeDevMainRestart);
 
@@ -2110,6 +2116,7 @@ app.on("window-all-closed", () => {
 let subscriptionShutdown: Promise<void> | null = null;
 let subscriptionsStopped = false;
 app.on("before-quit", (event) => {
+  if (holdQuitForConfirm(event)) return;
   if (!subscriptionsStopped) {
     event.preventDefault();
     // Recordings are saved, then DeviceHub shuts down the simulators Zeros

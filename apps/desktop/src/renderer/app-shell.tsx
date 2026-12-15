@@ -91,6 +91,7 @@ import { SimulatorAgentController } from "./features/simulators/simulator-agent-
 import { BrowserSessionController } from "./features/browser/browser-session-controller";
 import { BrowserSessionNoticeController } from "./features/browser/browser-session-notices";
 import { KeepAwakeController } from "./features/settings/keep-awake-controller";
+import { QuitConfirmController } from "./features/settings/quit-confirm-setting";
 import { AppSidebar } from "./shell/app-sidebar";
 import { useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { ShellFrame } from "./shell/shell-frame";
@@ -1278,6 +1279,7 @@ export function AppShell() {
         <ReleaseCandidatesSync />
         <RemoteWorkspacesSync />
         <KeepAwakeController />
+        <QuitConfirmController />
         <InviteDeepLinkHandler />
         <AuthSecurityEventHandler />
         <ArchivedSyncCleanupNotifications />
