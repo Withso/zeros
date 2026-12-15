@@ -28,7 +28,7 @@ public struct CloudBridgeTicket: Decodable, Sendable, Equatable {
 
 public enum CloudBridge {
     public static let explicitWake = "zeros.cloud.v2.explicit-wake"
-    /// The bridge protocol version this client speaks (packages/protocol/src/version.ts).
+    /// The bridge protocol version this client speaks (the shared protocol package's version file).
     public static let protocolVersion = 22
     /// Without this the control plane refuses to connect a client to a workspace that holds several repositories.
     public static let connectFeatures = "workspace-title-code-points, workspace-repositories-v1"
