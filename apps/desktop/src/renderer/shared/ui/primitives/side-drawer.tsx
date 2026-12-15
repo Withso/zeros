@@ -138,16 +138,23 @@ export function SideDrawer({
 
 /** The drawer's 40px header: its title (focused on open), an optional
  * status right after it (outside the title, so it never joins the dialog's
- * name), the caller's actions, and × at the side or Back when it fills the host. */
-export function SideDrawerHeader({ title, status, actions }: { title: React.ReactNode; status?: React.ReactNode; actions?: React.ReactNode }) {
+ * name), the caller's actions, and × at the side or Back when it fills the
+ * host. A second step inside the drawer passes `onBack`: a ← before the title
+ * at the side, and the full mode's Back returns to the first step instead of
+ * closing. */
+export function SideDrawerHeader({ title, status, actions, onBack }: { title: React.ReactNode; status?: React.ReactNode; actions?: React.ReactNode; onBack?: () => void }) {
   const { mode, titleId, onClose } = useSideDrawer();
   return (
-    <PanelHeader as="header" size="panel" className={mode === "full" ? "pl-1.5" : undefined}>
+    <PanelHeader as="header" size="panel" className={mode === "full" || onBack ? "pl-1.5" : undefined}>
       {mode === "full" ? (
-        <Button variant="ghost" size="compact" onClick={onClose}>
+        <Button variant="ghost" size="compact" onClick={onBack ?? onClose}>
           <ArrowLeft aria-hidden="true" />
           Back
         </Button>
+      ) : onBack ? (
+        <IconButton label="Back" onClick={onBack}>
+          <ArrowLeft />
+        </IconButton>
       ) : null}
       <h2 id={titleId} tabIndex={-1} className={cn("text-fg1 m-0 min-w-0 truncate text-sm leading-5 font-semibold outline-none", status ? "shrink" : "flex-1")}>
         {title}

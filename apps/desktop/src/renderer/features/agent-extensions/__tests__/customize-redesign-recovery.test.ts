@@ -157,7 +157,7 @@ describe("cloud MCP failure recovery in the redesign", () => {
     expect([...host.querySelectorAll("button")].filter((button) => button.textContent === "Share a server")).toHaveLength(share ? 2 : 0);
     if (!share) return;
     await act(async () => [...empty.querySelectorAll("button")].find((button) => button.textContent === "Share a server")!.click());
-    expect(host.querySelector('[role="dialog"]')!.textContent).toContain("Add to Acme");
+    expect(host.querySelector('[role="dialog"]')!.textContent).toContain("Adds to Acme: everyone in Acme gets it.");
   });
 
   it("keeps the request while a retained list refreshes, and opens the server the refresh finds", async () => {
@@ -360,7 +360,7 @@ describe("member choices and repository views in the redesign", () => {
       expect(owner.querySelector('[aria-checked="true"]')!.textContent).toBe("Myself");
       await act(async () => [...owner.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((radio) => radio.textContent === "Acme")!.click());
     }
-    const paste = host.querySelector<HTMLInputElement>('[role="dialog"] input[placeholder="https://mcp.example.com/mcp"]')!;
+    const paste = host.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Paste a URL or a config"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(paste, "https://figma.example/mcp");
       paste.dispatchEvent(new Event("input", { bubbles: true }));
