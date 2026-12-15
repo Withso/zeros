@@ -55,6 +55,10 @@ describe("Customize view ids", () => {
       expect(resolveCustomizeView(view, context())).toEqual({ view, prune: false });
     expect(resolveCustomizeView("repo:gone", context())).toEqual({ view: "local", prune: true });
     expect(resolveCustomizeView("gh:acme/gone", context())).toEqual({ view: "local", prune: true });
+    // Lost access: a repository with servers stays open; unknown until the servers are read.
+    expect(resolveCustomizeView("gh:acme/gone", context({ serverRepos: new Set(["acme/gone"]) }))).toEqual({ view: "gh:acme/gone", prune: false });
+    expect(resolveCustomizeView("gh:acme/gone", context({ serverRepos: null }))).toEqual({ view: "gh:acme/gone", prune: false });
+    expect(resolveCustomizeView("gh:acme/gone", context({ serverRepos: new Set(["acme/other"]) }))).toEqual({ view: "local", prune: true });
     expect(resolveCustomizeView("bogus", context())).toEqual({ view: "local", prune: true });
     expect(resolveCustomizeView(42, context())).toEqual({ view: "local", prune: true });
     expect(resolveCustomizeView(null, context())).toEqual({ view: "local", prune: false });
