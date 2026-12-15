@@ -164,16 +164,27 @@ struct WorkspaceHome: View {
             if session.native != nil { Button("Request counts") { diagnosticsSheet = true } }
             #endif
         } label: {
-            Text(verbatim: current.first.map { String($0).uppercased() } ?? "·")
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Color("violet-text"))
-                .frame(width: avatarSide, height: avatarSide)
-                .background(Color("violet-bg"), in: .circle)
-                // The menu speaks "Organization" and its name; the letter is decoration. Bar items cap text size,
-                // so a readable letter here fails the Dynamic Type audit.
-                .accessibilityHidden(true)
+            // The board's violet letter avatar, drawn as the system's letter-in-a-circle symbol: a bar item caps
+            // text size, so a Text letter here fails the Dynamic Type audit, and an image scales with avatarSide.
+            Image(systemName: Self.avatarSymbol(current))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(Color("violet-text"), Color("violet-bg"))
+                .font(.system(size: avatarSide))
+                .frame(minWidth: 44, minHeight: 44)
         }
         .accessibilityLabel("Organization")
         .accessibilityValue(current)
+    }
+}
+
+extension WorkspaceHome {
+    /// "e.circle.fill" for "Example"; a person when the name doesn't start with a Latin letter.
+    static func avatarSymbol(_ name: String) -> String {
+        guard let first = name.first?.lowercased(), first.count == 1,
+              let scalar = first.unicodeScalars.first, ("a"..."z").contains(Character(scalar)) else {
+            return "person.crop.circle.fill"
+        }
+        return first + ".circle.fill"
     }
 }
 
