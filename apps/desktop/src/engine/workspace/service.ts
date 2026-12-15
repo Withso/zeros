@@ -250,6 +250,7 @@ import {
   proposeBranchRename,
   listPrs,
   listRepositoryBranches,
+  listUserRepositories,
   parseGitHubRemote,
   detachStart,
   detachStop,
@@ -5005,6 +5006,9 @@ export class WorkspaceService {
       case "gh.authStatus":
         // No workspaceId: probes the host's token, never leaks repo paths.
         return getAuthStatus();
+      case "gh.repoList":
+        // Local only: the Mac's GitHub account. Absent from REMOTE_READABLE, so a remote client is refused.
+        return listUserRepositories();
       case "gh.repoOwnerAvatar": {
         // Automatic repository-icon fallback. Resolve the origin from the
         // already-open checkout instead of trusting an arbitrary owner/repo

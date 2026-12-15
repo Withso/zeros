@@ -305,6 +305,7 @@ export {
   listGithubOwners,
   listPrs,
   listRepositoryBranches,
+  listUserRepositories,
   markPrReady,
   initRepoInPlace,
   mergePr,

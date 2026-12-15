@@ -1849,6 +1849,11 @@ export async function bridgeGhBranchList(
   return (await workspaceOp(bridge, "gh.branchList", { ...args })) as import("../git").GithubBranch[];
 }
 
+/** The Mac's GitHub account's repositories, most recently pushed first (Local only). */
+export async function bridgeGhRepoList(bridge: RuntimeClient): Promise<import("../git").GithubRepositoryRow[]> {
+  return (await workspaceOp(bridge, "gh.repoList", {})) as import("../git").GithubRepositoryRow[];
+}
+
 export async function bridgeGhPrList(
   bridge: RuntimeClient,
   args: {

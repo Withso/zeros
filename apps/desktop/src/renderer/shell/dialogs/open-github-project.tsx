@@ -50,6 +50,7 @@ import { spawnPreparedDefaultChat } from "../../state/spawn-default-chat";
 import { useOrganizationCloudPaused } from "../../features/team/cloud-workspace-pause";
 import { cloneErrorGuidance, sameRepository } from "./clone-error-guidance";
 import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
+import { LocalGithubRepositories } from "./local-github-repositories";
 
 interface OpenGithubProjectDialogProps {
   open: boolean;
@@ -307,6 +308,7 @@ function ScopedOpenGithubProjectDialog({
               setFixtureOnly(fixtureOnly === true);
               if (selected[0]) setUrl(`https://github.com/${selected[0].owner}/${selected[0].name}`);
             }} />}
+          {!cloud && <LocalGithubRepositories accountId={me?.user.id} active={open} selectedUrl={url} onPick={setUrl} />}
           {/* URL */}
           <div className="flex flex-col gap-1.5">
             <label htmlFor="og-url" className="text-fg1 text-sm font-medium">

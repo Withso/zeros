@@ -5690,6 +5690,16 @@ describe("WorkspaceService", () => {
       expect(list).not.toHaveBeenCalled();
     } finally { resolve.mockRestore(); list.mockRestore(); }
   });
+  it("lists the Mac's GitHub repositories locally and keeps them from remote clients", async () => {
+    const rows = [{ owner: "acme", name: "atlas", private: true, pushedAt: "2026-12-15T10:00:00Z" }];
+    const list = vi.spyOn(git, "listUserRepositories").mockResolvedValue(rows);
+    try {
+      expect(await svc.handle("gh.repoList", {})).toEqual(rows);
+      list.mockClear();
+      expect(svc.isRemoteAllowed("gh.repoList")).toBe(false);
+      expect(list).not.toHaveBeenCalled();
+    } finally { list.mockRestore(); }
+  });
   it("preserves the Local create-from repository PR discovery contract", async () => {
     const list = vi.spyOn(git, "listPrs").mockResolvedValue([]);
     try {

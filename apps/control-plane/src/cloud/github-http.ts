@@ -466,6 +466,8 @@ export const githubRepositorySchema = z.object({
   allow_squash_merge: z.boolean().optional(),
   allow_merge_commit: z.boolean().optional(),
   allow_rebase_merge: z.boolean().optional(),
+  /** Orders repository pickers, most recently pushed first. */
+  pushed_at: z.string().max(64).nullable().optional(),
   permissions: z
     .object({
       pull: z.boolean().optional(),

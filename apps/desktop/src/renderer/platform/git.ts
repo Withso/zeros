@@ -76,6 +76,7 @@ import {
   bridgeGhPrComment,
   bridgeGhPrList,
   bridgeGhBranchList,
+  bridgeGhRepoList,
   bridgeWorkspaceCreate,
   bridgeWorkspaceGet,
   bridgeWorkspaceRename,
@@ -2177,6 +2178,11 @@ export async function ghPrSync(workspaceId: string): Promise<PR | null> {
 }
 
 export interface GithubBranch { name: string; isDefault: boolean }
+export interface GithubRepositoryRow { owner: string; name: string; private: boolean; pushedAt: string | null }
+/** The Mac's GitHub account's own repositories, most recently pushed first. */
+export async function ghRepoList(): Promise<GithubRepositoryRow[]> {
+  return bridgeGhRepoList(requireBridge("list GitHub repositories"));
+}
 export async function ghBranchList(args: { owner: string; repo: string }): Promise<GithubBranch[]> {
   return bridgeGhBranchList(requireBridge("list GitHub branches"), args);
 }

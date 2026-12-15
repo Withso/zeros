@@ -245,6 +245,34 @@ describe("selected cloud GitHub credentials", () => {
     expect(page.repositories.map(row => row.name)).toEqual(["project", "public-elsewhere"]);
   });
 
+  it("lists an App's repositories most recently pushed first, then by name", async () => {
+    const { service, fetcher } = fixture("github-app");
+    const row = (id: number, name: string, pushed_at: string | null) => ({ ...repository, id, name, owner: { login: "owner" }, pushed_at });
+    fetcher.mockImplementation(async (url: string | URL | Request) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/user") return Response.json({ id: 12, login: "contributor" });
+      if (path === "/user/installations") return Response.json({ total_count: 1, installations: [
+        { id: 7, app_id: 99, account: { login: "owner" }, suspended_at: null },
+      ] });
+      if (path === "/user/installations/7/repositories") return Response.json({ total_count: 4, repositories: [
+        row(1, "alpha", "2026-12-01T00:00:00Z"), row(2, "never", null), row(3, "zeta", "2026-12-15T00:00:00Z"), row(4, "beta", "2026-12-01T00:00:00Z"),
+      ] });
+      return Response.json({ message: "Not Found" }, { status: 404 });
+    });
+    const page = await service.repositories(scope, 1);
+    expect(page.repositories.map(row => row.name)).toEqual(["zeta", "alpha", "beta", "never"]);
+  });
+
+  it("asks GitHub for a personal access token's repositories most recently pushed first", async () => {
+    const { service, fetcher } = fixture("pat");
+    fetcher.mockImplementation(async (url: string | URL | Request) =>
+      Response.json(new URL(String(url)).pathname === "/user" ? { id: 12, login: "contributor" } : [repository]));
+    await service.repositories(scope, 1);
+    const listed = fetcher.mock.calls.map(([url]) => new URL(String(url))).find(url => url.pathname === "/user/repos");
+    expect(listed?.searchParams.get("sort")).toBe("pushed");
+    expect(listed?.searchParams.get("direction")).toBe("desc");
+  });
+
   it("rejects requested writes for a read-only human", async () => {
     const { service, fetcher } = fixture();
     fetcher.mockImplementation(async (url) =>
