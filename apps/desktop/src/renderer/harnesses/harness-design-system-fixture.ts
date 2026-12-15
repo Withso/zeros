@@ -69,7 +69,7 @@ export function harnessDesignSystemRead(path: unknown, present: boolean) {
   if (content.startsWith("data:image/")) return { kind: "image", path: rel, bytes: content.length, dataUrl: content };
   // The engine reads an SVG as an image: a base64 data URL, not text.
   if (rel.endsWith(".svg")) return { kind: "image", path: rel, bytes: content.length, dataUrl: `data:image/svg+xml;base64,${btoa(content)}` };
-  if (rel.endsWith(".woff2")) return { kind: "binary", path: rel, bytes: 312_000 };
+  if (rel.endsWith(".woff2")) return { kind: "binary", path: rel, bytes: 312 * 1024 };
   return { kind: "text", path: rel, bytes: content.length, content };
 }
 

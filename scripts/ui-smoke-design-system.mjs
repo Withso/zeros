@@ -443,6 +443,7 @@ export async function runDesignSystemSmoke({ page, check }) {
   await expect(assetsView.locator("[data-design-system-asset]")).toHaveCount(3);
   await expect(assetsView.locator('[data-design-system-asset$="logo.svg"] [data-design-system-asset-meta]')).toHaveText(/^SVG · \d+ B · 64 × 64$/);
   await expect(assetsView.locator('[data-design-system-asset$="app-icon.png"] [data-design-system-asset-meta]')).toHaveText(/^PNG · \d+ B · 64 × 64$/);
+  await expect(assetsView.locator('[data-design-system-asset$="Inter-Variable.woff2"] [data-design-system-asset-meta]')).toHaveText("Font · 312 KB");
   check(
     "Assets shows each file as a tile with its kind, size and pixel size, in name order, and counts them",
     JSON.stringify(await assetsView.locator("[data-design-system-asset]").evaluateAll((tiles) => tiles.map((tile) => tile.getAttribute("aria-label")))) ===

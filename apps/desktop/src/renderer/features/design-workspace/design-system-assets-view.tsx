@@ -97,12 +97,9 @@ function useDesignSystemAsset(folder: string | null, path: string, revision: unk
   const [read, setRead] = useState<AssetRead | null>(null);
   useEffect(() => {
     if (!folder || !wanted) return;
-    if (!IMAGE.test(path)) {
-      setRead({ src: null, bytes: null, error: null });
-      return;
-    }
     let current = true;
-    const load = whole
+    // A font or other file has no picture; the read only gives its size.
+    const load = whole || !IMAGE.test(path)
       ? readWorkspaceFile(folder, path)
       : readWorkspaceImageThumbnail(folder, path, 256).then((thumbnail) => thumbnail ?? readWorkspaceFile(folder, path));
     load.then(
