@@ -1243,20 +1243,31 @@ describe("host adapter step 2.2b proof operations", () => {
     await flush();
     // The operation's own last check may refuse it after the turn started; the turn's events name it either way.
     const turnId = host.events[0]!.event.turnId;
-    return { workspaceId, chatId, turnId, operated };
+    return { workspaceId, chatId, turnId, operated, prompt };
   }
-  /** Not a refusal: the permission is offered as it was before refusals existed, and the existing checks decide what happens to it. */
-  function expectOfferedAsBefore(host: ReturnType<typeof setup>, { turnId, chatId }: { turnId: string; chatId: string }) {
+  /**
+   * Authority that can't be established is not a refusal, and never a prompt:
+   * the turn ends as one whose prompt expired does, with nothing pending,
+   * answered or written.
+   */
+  async function expectEndedUnoffered(host: ReturnType<typeof setup>, { turnId, chatId, workspaceId }: { turnId: string; chatId: string; workspaceId: string }) {
+    expect(kinds(host)).not.toContain("permission");
     expect(kinds(host)).not.toContain("refused");
     expect(host.port.capabilityRefusals).toEqual([]);
     expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_transcript WHERE kind = 'refused'").get()).toEqual({ n: 0 });
-    expect(host.events.filter(entry => entry.event.kind === "permission").map(entry => entry.event.turnId)).toEqual([turnId]);
-    // The provider still waits on the prompt: nothing answered or skipped it.
-    expect(host.port.provider.running(chatId)).toBe(true);
+    expect(host.events.filter(entry => entry.event.kind === "done").map(entry => entry.event)).toEqual([
+      { kind: "done", workspaceId, chatId, turnId, stopReason: "cancelled" },
+    ]);
+    expect(host.port.provider.running(chatId)).toBe(false);
+    expect(host.port.provider.received).toEqual([]);
+    expect(host.port.calls).not.toContain("answer");
+    expect(host.port.calls).not.toContain("writeFixtureFile");
     expect(host.port.writes).toEqual([]);
+    const pending = await host.adapter.pendingRequests(me);
+    if (pending.ok) expect((pending.result as { requests: unknown[] }).requests).toEqual([]);
   }
 
-  it("does not count a grant that expires during the prompt's repository verification as missing Edit", async () => {
+  it("ends the turn, without a prompt or a refusal, when the grant expires during the prompt's repository verification", async () => {
     const expiresAt = NOW + 60_000;
     const host = setup({ [ME]: grantFor(ME, { web: ALL }, { expiresAt }) }, undefined, EDIT_FIXTURE_SCRIPT);
     const turn = await heldEditTurn(host, () => {
@@ -1267,29 +1278,48 @@ describe("host adapter step 2.2b proof operations", () => {
     });
     expect(clock.now).toBe(expiresAt);
     expect(turn.operated).toEqual({ ok: false, reason: "expired" });
-    expectOfferedAsBefore(host, turn);
-    // The grant's own expiry refuses the answer, as it did before.
-    const { requestId, resolverEpoch } = permissionOf(host, turn.turnId);
-    expect(await host.adapter.answer(me, {
-      principal: me, answer: { destination: { hostId: HOST, workspaceId: turn.workspaceId }, requestId, resolverEpoch, turnId: turn.turnId, kind: "permission" },
-      response: { decision: "allow" },
-    })).toEqual({ ok: false, reason: "expired" });
-    expect(host.port.writes).toEqual([]);
+    await expectEndedUnoffered(host, turn);
   });
 
-  it("does not count a revoked grant, or a retired repository, at the prompt as missing Edit", async () => {
+  it("ends the turn, without a prompt or a refusal, for a revoked grant or a retired repository at the prompt", async () => {
     const revoked = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
     const first = await heldEditTurn(revoked, () => {
       revoked.grants[ME] = grantFor(ME, { web: ALL }, { revokedAt: NOW - 1 });
     });
     expect(first.operated).toEqual({ ok: false, reason: "revoked" });
-    expectOfferedAsBefore(revoked, first);
+    await expectEndedUnoffered(revoked, first);
 
     const retired = setup({ [ME]: grantFor(ME, { web: ALL }) }, undefined, EDIT_FIXTURE_SCRIPT);
     const second = await heldEditTurn(retired, () => {
       retired.port.retired.add("web");
     });
-    expectOfferedAsBefore(retired, second);
+    await expectEndedUnoffered(retired, second);
+  });
+
+  it("never offers the edit's permission after a repository verification that failed once and then succeeds", async () => {
+    for (const capabilities of [ALL, EDITOR]) {
+      clock.now = NOW;
+      const host = setup({ [ME]: grantFor(ME, { web: capabilities }) }, undefined, EDIT_FIXTURE_SCRIPT);
+      let failures = 1;
+      const turn = await heldEditTurn(host, () => {
+        // The prompt's own verification fails; every one after it succeeds.
+        host.port.onApproval = () => {
+          if (failures-- > 0) host.port.retired.add("web");
+          else host.port.retired.delete("web");
+        };
+      });
+      expect(failures).toBeLessThan(0);
+      expect(turn.operated).toMatchObject({ ok: true, result: { turnId: turn.turnId } });
+      await expectEndedUnoffered(host, turn);
+      // Verification succeeds now, and still nothing is offered or answerable.
+      expect(host.port.repositoryApproved("web")).toBe(true);
+      expect(await host.adapter.pendingRequests(me)).toEqual({ ok: true, result: { requests: [] } });
+      const prepared = await host.adapter.prepareSnapshot(me);
+      const snapshot = (prepared as { capture: () => { result: { requests: unknown[]; transcripts: Array<{ entries: Array<{ kind: string }> }> } } }).capture();
+      expect(snapshot.result.requests).toEqual([]);
+      expect(snapshot.result.transcripts.flatMap(window => window.entries.map(entry => entry.kind))).not.toContain("refused");
+      expect(host.edits.get(turn.prompt.input.operationId)).toBeUndefined();
+    }
   });
 
   it("refuses at the write an edit after a permission that declares no capability, without Edit or with Edit added late", async () => {

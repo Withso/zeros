@@ -625,7 +625,8 @@ export class HostAdapter {
         const offer = () => {
           // A turn that ended while its start was in flight leaves no prompt behind.
           if (this.turns.get(turn.turnId) !== turn) return;
-          if (event.kind === "permission" && event.needs === "edit" && this.editStanding(turn) === "missing") {
+          const standing = event.kind === "permission" && event.needs === "edit" ? this.editStanding(turn) : "granted";
+          if (standing === "missing") {
             // Never offered: no prompt, nothing pending, no write. The refusal
             // is recorded first, because the provider may finish the turn
             // synchronously once it hears it.
@@ -634,8 +635,15 @@ export class HostAdapter {
               this.deps.port.refuseForCapability(event.providerRequestId);
             } catch {
               // The provider can't hear the refusal, so nothing could ever answer it: end the turn.
-              void this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId).then(() => this.forgetTurn(turn.turnId));
+              this.abandonTurn(turn);
             }
+            return;
+          }
+          // The owner's authority can't be established, so Edit can't be
+          // either: never offered, and not a refusal. The turn ends as one
+          // whose prompt expired does; a later successful check can't revive it.
+          if (standing === "unestablished") {
+            this.abandonTurn(turn);
             return;
           }
           this.pending.set(requestId, pending);
@@ -670,22 +678,22 @@ export class HostAdapter {
   /**
    * `missing` only when the owner's authority otherwise stands (grant, epoch,
    * binding and repository, for Run agent) and Edit alone is absent, now or at
-   * the turn's start. Any other failure is not a refusal: the prompt is offered
-   * as before and the existing delivery, answer and write checks decide it.
+   * the turn's start. Any other failure, a repository that can't be verified
+   * included, is `unestablished`: not a refusal, and never a prompt.
    */
-  private editStanding(turn: Turn): "granted" | "missing" | "other" {
+  private editStanding(turn: Turn): "granted" | "missing" | "unestablished" {
     const owner: RemotePrincipal = {
       hostId: this.deps.hostId, profileId: this.deps.profileId, controllerId: turn.ownerId, grantEpoch: turn.grantEpoch,
     };
     const target: RemoteResolvedTarget = {
       kind: "workspace", repositoryId: turn.repositoryId, nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
     };
-    if (!this.recheck(owner, "run-agent", target, turn.workspaceId).ok) return "other";
+    if (!this.recheck(owner, "run-agent", target, turn.workspaceId).ok) return "unestablished";
     if (!turn.editAtStart) return "missing";
     // Repository approval was just verified; the grant and clock are read again last.
     const edit = this.finalCheck(owner, "edit", target, turn.workspaceId);
     if (edit.ok) return "granted";
-    return edit.reason === "capability-not-granted" ? "missing" : "other";
+    return edit.reason === "capability-not-granted" ? "missing" : "unestablished";
   }
 
   /**
@@ -1139,6 +1147,11 @@ export class HostAdapter {
     } catch {
       // Nothing more the host can do; the caller drops the turn's state either way.
     }
+  }
+
+  /** Ends a turn nothing can answer for, without waiting: its `done` arrives before it is forgotten. */
+  private abandonTurn(turn: Pick<Turn, "turnId" | "chatId" | "nativeWorkspaceId">): void {
+    void this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId).then(() => this.forgetTurn(turn.turnId));
   }
 
   private forgetTurn(turnId: string): void {
