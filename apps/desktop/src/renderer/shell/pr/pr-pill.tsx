@@ -3,6 +3,7 @@ import type { MouseEvent } from "react";
 import { cn } from "../../shared/ui/cn";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import type { WorkspacePrTone } from "../workspace-glyph";
+import { PrBadgeMenu } from "./pr-badge-menu";
 
 // --- CONSTANTS ---
 
@@ -25,32 +26,36 @@ export const PR_PILL_CLS =
 
 /** A workspace's PR number, opening the PR on GitHub. One anatomy for Home
  * cards, Home list rows, the repository page and the workspace hover card:
- * no link icon, the state is the colour. */
+ * no link icon, the state is the colour. Right-click for the PR badge menu. */
 export function PrPill({
   number,
   url,
   tone,
   className,
+  onMenuOpenChange,
 }: {
   number: number;
   url: string;
   tone: WorkspacePrTone;
   className?: string;
+  onMenuOpenChange?: (open: boolean) => void;
 }) {
   return (
     <Tooltip label="Open PR">
-      <a
-        href={url}
-        target="_blank"
-        rel="noreferrer"
-        aria-label={`Open PR #${number}`}
-        data-pr-tone={tone}
-        // Cards and rows open their workspace on click; the pill opens the PR.
-        onClick={(event: MouseEvent) => event.stopPropagation()}
-        className={cn(PR_PILL_CLS, PR_PILL_TONE[tone], className)}
-      >
-        #{number}
-      </a>
+      <PrBadgeMenu pulls={[{ number, url }]} onOpenChange={onMenuOpenChange}>
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          aria-label={`Open PR #${number}`}
+          data-pr-tone={tone}
+          // Cards and rows open their workspace on click; the pill opens the PR.
+          onClick={(event: MouseEvent) => event.stopPropagation()}
+          className={cn(PR_PILL_CLS, PR_PILL_TONE[tone], className)}
+        >
+          #{number}
+        </a>
+      </PrBadgeMenu>
     </Tooltip>
   );
 }

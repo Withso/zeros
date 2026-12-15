@@ -2109,7 +2109,8 @@ export async function ghPrMarkReady(args: {
 export async function ghPrUpdate(args: {
   workspaceId: string;
   prNumber: number;
-  body: string;
+  title?: string;
+  body?: string;
   revision?: PrViewRevision;
 }): Promise<PR> {
   const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prUpdate", args);

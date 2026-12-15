@@ -8,7 +8,7 @@
 // code scanning), with the rail beside them. Below the rail's container width it
 // folds into Details after PR status.
 
-import React, { useMemo, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -55,8 +55,10 @@ import {
 } from "@/renderer/shared/ui/primitives";
 import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
-import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
+import { copyWithToast } from "../../pr/copy-with-toast";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { humanGitError } from "./review-data";
 import { GitStatusCard, STATUS_CARD } from "../../pr/git-status-card";
 import { prMergeDisabledReason } from "../../pr/pr-status";
 import type { WorkspaceGitActionClaim } from "../../pr/workspace-git-action-claims";
@@ -90,14 +92,6 @@ export interface ReviewChangeCounts {
   files: number;
   additions: number;
   deletions: number;
-}
-
-/** Copy text and say so, or say why not. */
-export function copyWithToast(text: string, what: string) {
-  void navigator.clipboard
-    .writeText(text)
-    .then(() => toast.success(`Copied ${what}`))
-    .catch(() => toast.error(`Couldn’t copy the ${what}`));
 }
 
 function DiffStat({ additions, deletions }: { additions: number; deletions: number }) {
@@ -164,6 +158,107 @@ function ViewDeployment({ deployments }: { deployments: readonly PrDeployment[] 
   );
 }
 
+/** A typed or pasted title as GitHub keeps it: one line, no outer spaces. */
+export function normalizePrTitle(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** The title, renamed in place: double-click makes the heading itself
+ * editable, so only the caret and selection change. Enter or leaving it saves;
+ * Escape restores. A failed save keeps the text and says why. */
+function ReviewTitle({ title, onSave }: { title: string; onSave: ((title: string) => Promise<void>) | null }) {
+  const ref = useRef<HTMLHeadingElement>(null);
+  const [editing, setEditing] = useState(false);
+  const editingRef = useRef(false);
+  const savingRef = useRef(false);
+  const startEditing = () => {
+    if (!onSave || editingRef.current) return;
+    editingRef.current = true;
+    setEditing(true);
+  };
+  const stopEditing = () => {
+    editingRef.current = false;
+    setEditing(false);
+  };
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!editing || !node) return;
+    // The editable heading owns its text while editing; React never writes it.
+    node.textContent = title;
+    node.focus();
+    const selection = window.getSelection();
+    if (selection) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    // Seeded once per edit: a refresh while editing must not replace the draft.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing]);
+  const commit = async () => {
+    const node = ref.current;
+    if (!onSave || !node || !editingRef.current || savingRef.current) return;
+    const next = normalizePrTitle(node.textContent ?? "");
+    if (!next || next === title) {
+      stopEditing();
+      return;
+    }
+    savingRef.current = true;
+    node.setAttribute("aria-busy", "true");
+    try {
+      await onSave(next);
+      stopEditing();
+    } catch (error) {
+      toast.error("Couldn’t rename the pull request", { description: humanGitError(error) });
+    } finally {
+      savingRef.current = false;
+      node.removeAttribute("aria-busy");
+    }
+  };
+  const cls = "text-fg1 m-0 mt-0.5 min-h-7 text-lg leading-7 font-semibold [overflow-wrap:anywhere]";
+  if (!editing) {
+    return (
+      <h2 key="title" data-review-title="" className={cls} onDoubleClick={onSave ? startEditing : undefined}>
+        {title}
+      </h2>
+    );
+  }
+  return (
+    <h2
+      key="editing"
+      ref={ref}
+      data-review-title=""
+      data-editing=""
+      role="textbox"
+      aria-label="Pull request title"
+      aria-multiline="false"
+      contentEditable="plaintext-only"
+      suppressContentEditableWarning
+      spellCheck
+      className={cn(cls, "cursor-text outline-none")}
+      onBeforeInput={(event) => {
+        if (savingRef.current) event.preventDefault();
+      }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          void commit();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!savingRef.current) stopEditing();
+        }
+      }}
+      // Leaving the window is not leaving the title: it keeps editing until the window returns.
+      onBlur={() => {
+        if (document.hasFocus()) void commit();
+      }}
+    />
+  );
+}
+
 /** State; repo and number; title; author and branches; age and size. Only
  * View deployment, Open on the host and More stay in the header: Merge,
  * Ready for review and Archive live in PR status. */
@@ -176,6 +271,7 @@ export function ReviewHeader({
   deployments,
   savedAt = null,
   onRefresh,
+  onSaveTitle = null,
 }: {
   pr: PR;
   repoSlug: string | null;
@@ -187,6 +283,8 @@ export function ReviewHeader({
   /** When the shown copy was saved, if GitHub could not confirm it this launch. */
   savedAt?: number | null;
   onRefresh: () => void;
+  /** Renames the pull request; absent when it can't be renamed here. */
+  onSaveTitle?: ((title: string) => Promise<void>) | null;
 }) {
   const chip = STATE_CHIP[pr.state];
   const StateIcon = chip.icon;
@@ -235,7 +333,7 @@ export function ReviewHeader({
       <p className="text-fg3 m-0 mt-3 text-xs tabular-nums">
         {repoSlug ? `${repoSlug} · ` : ""}#{pr.number}
       </p>
-      <h2 className="text-fg1 m-0 mt-0.5 text-lg leading-7 font-semibold [overflow-wrap:anywhere]">{pr.title}</h2>
+      <ReviewTitle key={pr.number} title={pr.title} onSave={onSaveTitle} />
       <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
         <span className="text-fg2 inline-flex min-w-0 items-center gap-2 text-xs">
           <AuthorAvatar login={pr.authorLogin} avatarUrl={pr.authorAvatarUrl ?? null} />

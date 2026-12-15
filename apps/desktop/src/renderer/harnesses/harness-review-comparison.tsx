@@ -75,6 +75,8 @@ const commitDate = (hoursAgo: number, daysAgo: number) => {
 /** Bodies the description editor saved, in order (read by the smoke). */
 const descriptionWrites: string[] = [];
 (window as unknown as { __descriptionWrites: string[] }).__descriptionWrites = descriptionWrites;
+const titleWrites: string[] = [];
+(window as unknown as { __titleWrites: string[] }).__titleWrites = titleWrites;
 
 function prFor(prNumber: number): PR {
   return {
@@ -94,7 +96,7 @@ function prFor(prNumber: number): PR {
     mergedAt: null,
     ...(rich
       ? {
-          title: "Fix login redirect loop",
+          title: titleWrites.at(-1) ?? "Fix login redirect loop",
           body: descriptionWrites.at(-1) ?? "Keeps `returnTo` through the OAuth state.\n\nFixes #31",
           authorLogin: "alex-morgan",
           headBranch: "alex/fix-login",
@@ -199,6 +201,10 @@ const provider: ReviewProvider = {
   },
   updateBody: async ({ reviewRef }, body) => {
     descriptionWrites.push(body);
+    return prFor(Number(reviewRef));
+  },
+  updateTitle: async ({ reviewRef }, title) => {
+    titleWrites.push(title);
     return prFor(Number(reviewRef));
   },
 };
