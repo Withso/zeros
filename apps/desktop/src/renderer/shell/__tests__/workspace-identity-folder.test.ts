@@ -8,6 +8,10 @@ vi.mock("../../shared/ui/primitives", async (importOriginal) => ({
     createElement(Fragment, null, createElement("span", { "data-tooltip": label }), children),
 }));
 vi.mock("../../state/workspace-store", () => ({ useWorkspaceStore: () => true }));
+vi.mock("../conversation/workspace-link-actions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../conversation/workspace-link-actions")>()),
+  useWorkspaceLinkActions: () => ({}),
+}));
 vi.mock("../conversation/workspace-branch-label", () => ({
   useCheckedOutBranch: () => undefined,
   renameCheckedOutBranch: vi.fn(),
