@@ -18,6 +18,22 @@ final class ScreenTourTests: XCTestCase {
         add(shot)
     }
 
+    /// Types once the field has focus; a busy simulator can drop the first tap. The tour only records screens, so it
+    /// never fails on a step the behaviour tests already cover.
+    @MainActor private func type(_ text: String, into field: XCUIElement) {
+        func focused() -> Bool { field.value(forKey: "hasKeyboardFocus") as? Bool == true }
+        for _ in 0..<2 where !focused() {
+            field.tap()
+            for _ in 0..<20 where !focused() { RunLoop.current.run(until: Date().addingTimeInterval(0.25)) }
+        }
+        field.typeText(text)
+    }
+
+    @MainActor private func writable(_ app: XCUIApplication) throws {
+        app.open(try XCTUnwrap(URL(string:
+            "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+    }
+
     @MainActor func testHomeAndSettings() {
         let app = launch()
         XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
@@ -105,5 +121,148 @@ final class ScreenTourTests: XCTestCase {
             chip.tap()
             shoot(app, "send-03-agent-sheet")
         }
+    }
+
+    @MainActor func testSendStates() throws {
+        let app = launch()
+        try writable(app)
+        let planning = app.buttons["Planning session"]
+        XCTAssertTrue(planning.waitForExistence(timeout: 10))
+        planning.tap()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        type("Run the parity tests", into: composer)
+        app.buttons["send"].tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        shoot(app, "send-04-sent")
+        type("Then open a PR", into: composer)
+        app.buttons["send"].tap()
+        let card = app.buttons["queue-card"]
+        guard card.waitForExistence(timeout: 5) else { return }
+        shoot(app, "send-05-queued")
+        app.scrollViews["transcript-timeline"].swipeUp()
+        card.tap()
+        shoot(app, "send-06-queue-opened")
+        if app.buttons["Send now"].exists { app.swipeDown(velocity: .fast) }
+        if app.buttons["stop"].waitForExistence(timeout: 3) {
+            app.buttons["stop"].tap()
+            shoot(app, "send-07-paused-after-stop")
+        }
+    }
+
+    @MainActor func testNewSession() throws {
+        let app = launch()
+        try writable(app)
+        let start = app.buttons["new-session"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        shoot(app, "send-08-new-session")
+        type("Start the parity run", into: composer)
+        app.buttons["send"].tap()
+        shoot(app, "send-09-new-session-sent")
+    }
+
+    @MainActor func testArchivedSession() throws {
+        let app = launch()
+        app.open(try XCTUnwrap(URL(string:
+            "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/22222222-aaaa-4222-8222-222222222222")))
+        let planning = app.buttons["Planning session"]
+        XCTAssertTrue(planning.waitForExistence(timeout: 10))
+        planning.tap()
+        shoot(app, "send-10-archived")
+        app.buttons["Workspace menu"].tap()
+        if app.buttons["Workspace status"].waitForExistence(timeout: 5) {
+            app.buttons["Workspace status"].tap()
+            shoot(app, "chat-09-workspace-status")
+        }
+    }
+
+    @MainActor func testHomeStates() {
+        let offline = launch(["-fixture-offline"])
+        XCTAssertTrue(offline.buttons["list-all"].waitForExistence(timeout: 10))
+        shoot(offline, "home-06-offline")
+        offline.terminate()
+
+        let app = launch()
+        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
+        let search = app.searchFields.firstMatch
+        if !search.exists { app.swipeDown() }
+        if search.waitForExistence(timeout: 3) {
+            type("parity", into: search)
+            shoot(app, "home-07-search")
+            search.typeText("zzzz")
+            shoot(app, "home-08-search-nothing-found")
+            if app.buttons["Cancel"].exists { app.buttons["Cancel"].tap() }
+        }
+        let archived = app.buttons["archived-list"]
+        for _ in 0..<6 where !archived.exists { app.swipeUp() }
+        if archived.exists {
+            archived.tap()
+            shoot(app, "home-09-archived")
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
+        app.buttons["Organization"].tap()
+        if app.buttons["Local-only organization"].waitForExistence(timeout: 5) {
+            app.buttons["Local-only organization"].tap()
+            _ = app.descendants(matching: .any)["cloud-off"].firstMatch.waitForExistence(timeout: 5)
+            shoot(app, "home-10-cloud-off")
+        }
+    }
+
+    @MainActor func testNewWorkspaceSteps() {
+        let app = launch()
+        XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
+        app.buttons["list-all"].tap()
+        if app.buttons["Load more"].waitForExistence(timeout: 10) { app.buttons["Load more"].tap() }
+        _ = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 5)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["New Workspace"].tap()
+        let entry = app.descendants(matching: .any)["workspace-draft"].firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        _ = app.buttons["agent-chip"].waitForExistence(timeout: 5)
+        type("Plan the next change", into: entry)
+        shoot(app, "new-02-typing")
+        app.buttons["repository-chip"].tap()
+        shoot(app, "new-03-pick-repository")
+        if app.buttons["repo-example/project"].waitForExistence(timeout: 5) { app.buttons["repo-example/project"].tap() }
+        let branch = app.buttons["branch-chip"]
+        if branch.waitForExistence(timeout: 5) {
+            branch.tap()
+            shoot(app, "new-04-pick-branch")
+            if app.buttons["branch-trunk"].waitForExistence(timeout: 5) { app.buttons["branch-trunk"].tap() }
+        }
+        if app.buttons["agent-chip"].exists {
+            app.buttons["agent-chip"].tap()
+            shoot(app, "new-05-pick-agent")
+        }
+    }
+
+    @MainActor func testAccessScreens() {
+        let unconfigured = XCUIApplication()
+        unconfigured.launch()
+        _ = unconfigured.staticTexts["Sign-in isn't available in this build"].waitForExistence(timeout: 10)
+        shoot(unconfigured, "access-01-unconfigured")
+        unconfigured.terminate()
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-scripted-sign-in"]
+        app.launch()
+        let signIn = app.buttons["continue"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
+        shoot(app, "access-02-welcome")
+        signIn.tap()
+        signIn.tap()
+        _ = app.staticTexts["Sign-in was cancelled or refused"].waitForExistence(timeout: 5)
+        shoot(app, "access-03-sign-in-refused")
+        app.terminate()
+
+        let upgrade = XCUIApplication()
+        upgrade.launchArguments = ["-scripted-sign-in", "-scripted-upgrade"]
+        upgrade.launch()
+        upgrade.buttons["continue"].tap()
+        _ = upgrade.staticTexts["Update required"].waitForExistence(timeout: 5)
+        shoot(upgrade, "access-04-update-required")
     }
 }
