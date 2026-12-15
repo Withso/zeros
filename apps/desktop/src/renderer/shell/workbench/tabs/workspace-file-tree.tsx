@@ -39,6 +39,7 @@ import { useWorkspaceFileListScope } from "../../use-workspace-file-list-scope";
 import { prefetchWorkspaceFileRead } from "../../workspace-file-data-cache";
 import { useWorkbenchStatusSource } from "../tab-status";
 import { FileItemMenuItems } from "../file-item-menu";
+import { tagWorkspaceRowDrag } from "@/renderer/features/agent/composer-editor/folder-drop";
 import { cn } from "@/renderer/shared/ui/cn";
 import {
   FILE_ICON_PALETTE_CSS,
@@ -522,6 +523,8 @@ const WorkspaceFileTreeForScope = React.forwardRef<
           return { text: letter, title: label };
         },
         composition: { contextMenu: { enabled: true } },
+        // Rows drag out to the composer as mentions; the tree never moves files.
+        dragAndDrop: { canDrop: () => false },
         ...(initialPathRef.current
           ? { initialSelectedPaths: [initialPathRef.current] }
           : {}),
@@ -843,6 +846,7 @@ const WorkspaceFileTreeForScope = React.forwardRef<
   return (
     <div
       ref={treeRootRef}
+      onDragStart={(event) => { tagWorkspaceRowDrag(cwd, event.nativeEvent.composedPath(), event.dataTransfer); }}
       className={cn(
         "bg-bg1 relative h-full min-h-0 overflow-hidden",
         className,
