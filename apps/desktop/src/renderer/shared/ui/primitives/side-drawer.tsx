@@ -164,12 +164,12 @@ export function SideDrawerHeader({ title, status, actions, onBack }: { title: Re
   );
 }
 
-/** The scrolling content. In full mode it keeps the page's 640px column. */
+/** The scrolling content. In full mode it fills the island, as the frames show. */
 export function SideDrawerBody({ className, children, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   const { mode } = useSideDrawer();
   return (
     <div {...props} data-side-drawer-body="" className="min-h-0 flex-1 overflow-y-auto">
-      <div className={cn("flex flex-col gap-6 px-4 py-4", mode === "full" && "mx-auto w-full max-w-160 px-6", className)}>
+      <div className={cn("flex flex-col gap-6 px-4 py-4", mode === "full" && "px-6", className)}>
         {children}
       </div>
     </div>
