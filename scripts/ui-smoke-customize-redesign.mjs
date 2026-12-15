@@ -425,6 +425,27 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(row(page, "docs")).toBeVisible();
     check("Signed out, Myself shows Sign in while This computer keeps working", true);
 
+    // ── First run and a gateway that can't start (Cust-MCP-Page-states #3, #4) ──
+    const base = HARNESS.split("?")[0];
+    await page.goto(new URL(`${base}?servers=empty`, parent.url()).href);
+    await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
+    await chooseView(page, "This computer");
+    const offer = page.locator("[data-customize-import-offer]");
+    await expect(offer).toContainText("4 servers found in Cursor and Claude Code");
+    await expect(offer).toContainText("figma, postgres, sentry, context7");
+    await expect(page.locator("[data-customize-empty]")).toContainText("No servers yet.");
+    await expect(page.getByRole("region", { name: "Found in other tools" })).toHaveCount(0);
+    await shot(page, "first-run");
+    check("A first run offers to import what other tools have, above No servers yet", true);
+    await page.goto(new URL(`${base}?gateway=down`, parent.url()).href);
+    await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
+    await chooseView(page, "This computer");
+    await expect(page.getByRole("alert").filter({ hasText: "Zeros couldn’t start the tool gateway on this computer." })).toBeVisible();
+    await expect(row(page, "gateway-error")).toContainText("Paused on this computer");
+    await expect(page.getByRole("region", { name: "Needs attention" })).toHaveCount(0);
+    await shot(page, "gateway-down");
+    check("A gateway that can't start pauses its servers under one warning with Retry", true);
+
     await runSkillsTabSmoke(page, check, new URL(HARNESS, parent.url()).href);
 
     // The legacy page stays reachable with the flag pinned off.
