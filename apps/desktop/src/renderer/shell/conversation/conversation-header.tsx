@@ -40,6 +40,7 @@ import {
   FINDER_APP_ID,
   TERMINAL_APP_ID,
   detectedIdeApps,
+  ensureDetectedOpenApps,
   findOpenApp,
   getDetectedOpenApps,
   openItemWithApp,
@@ -135,11 +136,10 @@ function useOpenInMenu(path: string) {
   const detected = useDetectedOpenApps();
   const defaultId = useOpenInDefaultId();
 
-  // Cold cache (first run after this feature ships / fresh profile):
-  // detection normally runs at workspace creation, so probe once here
-  // for workspaces that predate the feature.
+  // Detection normally runs at workspace creation; probe here on a cold
+  // cache or one detected before the app registry last grew.
   useEffect(() => {
-    if (getDetectedOpenApps() === null) void refreshDetectedOpenApps();
+    void ensureDetectedOpenApps();
   }, []);
 
   const ides = detectedIdeApps(detected);
