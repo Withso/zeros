@@ -91,8 +91,6 @@ function paintFrameChromeRoots(frame: HTMLElement, zoom: number | null, gesture 
   if (entry.scale !== scale) {
     entry.scale = scale;
     for (const root of entry.roots) {
-      // A held frame has no selection, playback or focus, so its Play is clipped.
-      if (root.hasAttribute("data-design-frame-play-chrome")) continue;
       if (scale === 1) root.style.removeProperty("scale");
       else root.style.setProperty("scale", String(scale));
     }

@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, innerWidth, innerHeight */
+/* global document, getComputedStyle, innerWidth, innerHeight, window */
 export async function designFrameElementBox(iframe, element) {
   // Playwright's cross-frame boundingBox applies iframe CSS zoom twice. Map
   // the authored viewport into the actual outer rectangle, including the
@@ -214,14 +214,35 @@ export async function designLayoutMenuState(page, name) {
 /** A frame's Play shows only while the frame has a selection or plays.
  * Select inside the frame below Play first, as a pointer does; its name may
  * lie outside the view. */
-export async function clickFramePlay(play) {
-  const shown = () => play.evaluate(button => getComputedStyle(button.parentElement).clip === "auto");
-  if (!(await shown())) {
-    const box = await play.locator("xpath=ancestor::article[@data-design-frame][1]").boundingBox();
-    await play.page().mouse.click(box.x + box.width - 12, box.y + 12);
-    await play.page().waitForFunction(button => getComputedStyle(button.parentElement).clip === "auto", await play.elementHandle());
+/** The Play or Stop toggle of a frame in the Properties panel header (Q3:
+ * frame labels carry the name only). */
+export function framePlayToggle(page, file) {
+  return page.locator(`[data-design-inspector-header] [data-design-frame-play="${file}"]`);
+}
+
+/** Toggles a frame's playback from the panel header. To play, it selects the
+ * frame and opens the Properties panel first, as a person would. */
+export async function clickFramePlay(page, file) {
+  const toggle = framePlayToggle(page, file);
+  if ((await toggle.count()) && (await toggle.getAttribute("aria-pressed")) === "true") {
+    await toggle.click();
+    return;
   }
-  await play.click();
+  // Open the panel and select the frame, as its label would.
+  await page.evaluate((file) => {
+    const { ui } = window.__zerosHarnessDesignSurface;
+    // The pages fixture runs under its own workspace id.
+    const workspaceId = Object.keys(ui.getState().byWorkspace).find((id) => id.startsWith("ws_design"));
+    ui.getState().setPanels(workspaceId, { propertiesOpen: true });
+    const view = ui.getState().byWorkspace[workspaceId];
+    if (view.selectedFrame !== file || !view.frameSelected || view.selectedNodeId) {
+      ui.getState().setSelection(workspaceId, file, null, undefined, { frameSelected: true });
+    }
+  }, file);
+  if (!(await toggle.waitFor({ state: "visible", timeout: 2_000 }).then(() => true, () => false))) {
+    await page.locator(`[data-design-frame="${file}"] [data-design-frame-label]`).click();
+  }
+  await toggle.click();
 }
 
 // Press an inspector "Scrub …" label and prove its gesture began. hover() waits

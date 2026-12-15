@@ -22,7 +22,6 @@ import {
   Hand,
   Image as ImageIcon,
   MousePointer2,
-  Play,
   Square,
   StickyNote,
   Sparkles,
@@ -353,6 +352,7 @@ import { useDesignFoundation } from "./state/use-design-foundation";
 
 import { DesignFrameCover, DesignFrameRenderSurface } from "./design-frame-render-surface";
 import { DesignFrameLoadError, DesignFrameProblemLabel, DesignFrameProblemMark } from "./design-frame-load-error";
+import { publishDesignFramePlayback } from "./state/design-frame-playback";
 import { designGpuRuntime, useDesignFrameColorScheme, useDesignGpuCanvas, useDesignGpuCanvasEnabled, useDesignGpuFailedFrames,
   useDesignGpuSceneFrames } from "./gpu/design-gpu-canvas";
 import { hasAsyncCanvasWheel } from "../../platform/runtime";
@@ -625,39 +625,6 @@ function useDelayedColdBusy(loading: boolean): boolean {
   }, [loading]);
   return visible;
 }
-
-const stopDesignControlEvent = (event: React.SyntheticEvent) => event.stopPropagation();
-
-/** A frame's Play control. The canvas re-renders a page of up to a thousand
- * frames as pictures arrive and selection changes; with a stable toggle each
- * control and its tooltip re-render only when its own frame's state does. */
-const DesignFramePlayControl = React.memo(function DesignFramePlayControl({ file, title, playing, disabled, onToggle }: {
-  file: string;
-  title: string;
-  playing: boolean;
-  disabled: boolean;
-  onToggle(file: string): void;
-}) {
-  return (
-    <DesignToolbarButton
-      data-design-frame-play={file}
-      label={`Play ${title}`}
-      tooltip={playing ? "Stop playback (Esc)" : "Play frame"}
-      className="zd-frame-play"
-      tool
-      pressed={playing}
-      disabled={disabled}
-      onPointerDown={stopDesignControlEvent}
-      onDoubleClick={stopDesignControlEvent}
-      onClick={(event) => {
-        event.stopPropagation();
-        onToggle(file);
-      }}
-    >
-      {playing ? <Square /> : <Play />}
-    </DesignToolbarButton>
-  );
-});
 
 /** A frame label's hint: its full name, which the label may cut, and its size. */
 const designFrameLabelTooltip = (name: string, frame: { width: number; height: number }) =>
@@ -1396,9 +1363,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (current?.id !== sessionId) return;
     currentPlaybackRef.current = null;
     setPlaybackSession(null);
-    if (!document.hidden) viewportRef.current?.querySelector<HTMLButtonElement>(
-      `[data-design-frame-play="${CSS.escape(current.file)}"]`,
-    )?.focus({ preventScroll: true });
     if (error) toast.error("Couldn't play this frame", { description: errorMessage(error) });
   }, []);
   useEffect(() => {
@@ -1409,6 +1373,21 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     document.addEventListener("visibilitychange", hide);
     return () => document.removeEventListener("visibilitychange", hide);
   }, [currentPlayback, stopFramePlayback]);
+  // Play and Stop live in the Properties panel header (Q3), which reads them here.
+  const playbackDisabled = !active || !folder || Boolean(inlineTextEdit || renamingFrame);
+  const playingFile = currentPlayback?.file ?? null;
+  const playingTitle = currentPlayback ? playbackFrame?.title ?? currentPlayback.file : null;
+  useLayoutEffect(() => {
+    if (!workspaceId) return;
+    publishDesignFramePlayback(workspaceId, {
+      playing: playingFile !== null ? { file: playingFile, title: playingTitle ?? playingFile } : null,
+      disabled: playbackDisabled,
+      toggle: toggleFramePlayback,
+    });
+  }, [playbackDisabled, playingFile, playingTitle, toggleFramePlayback, workspaceId]);
+  useLayoutEffect(() => () => {
+    if (workspaceId) publishDesignFramePlayback(workspaceId, null);
+  }, [workspaceId]);
   const liveFrameOwner = `${canvasDocumentOwner}\0${folder ?? ""}`;
   const subscribeEdits = useCallback((listener: () => void) => workspaceId
     ? subscribePendingDesignEdits(workspaceId, listener) : () => {}, [workspaceId]);
@@ -8962,6 +8941,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (!frame) return;
     if (currentPlayback?.file === frame.file) {
       stopFramePlayback(currentPlayback.id);
+      // Stop in the panel header returns to the frame it played, so its
+      // header, and Play, come back where the person pressed Stop.
+      if (workspaceId && canvasPageOwner) {
+        void selectDesignFrame(workspaceId, frame, { selected: true, owner: canvasPageOwner }).catch(() => {});
+      }
       return;
     }
     if (!workspaceId || !canvasPageOwner) return;
@@ -9404,16 +9388,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                       data-design-controls
                       data-design-frame-chrome=""
                       className="absolute bottom-full left-0 flex h-4 origin-bottom-left items-center"
-                      style={
-                        {
-                          // Reserve the 16px Play control and its 8px gap in screen space.
-                          "--design-frame-label-max-width": `max(0px, calc(${frame.width}px * var(--design-canvas-zoom) - 24px))`,
-                          // While Play waits for intent, the name takes the whole width.
-                          "--design-frame-label-full-width": `calc(${frame.width}px * var(--design-canvas-zoom))`,
-                          maxWidth: "var(--design-frame-label-max-width)",
-                          transform: `translateY(${designCanvasScreenPixels(-4)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
-                        } as React.CSSProperties
-                      }
+                      style={{
+                        // The name only: Play is in the Properties panel header (Q3).
+                        maxWidth: `calc(${frame.width}px * var(--design-canvas-zoom))`,
+                        transform: `translateY(${designCanvasScreenPixels(-4)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
+                      }}
                     >
                       {renamingFrame === frame.file ? (
                         <Input
@@ -9486,24 +9465,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                         </button>
                         </Tooltip>
                       )}
-                    </div>
-                    <div
-                      data-design-controls
-                      data-design-frame-chrome=""
-                      data-design-frame-play-chrome=""
-                      className="absolute right-0 bottom-full flex origin-bottom-right"
-                      // The 4px gap is padding, not a translation: a pointer
-                      // moving from the frame up to Play keeps the frame
-                      // hovered, so Play does not hide on the way.
-                      style={{ paddingBottom: 4, transform: `scale(${DESIGN_CANVAS_INVERSE_ZOOM})` }}
-                    >
-                      <DesignFramePlayControl
-                        file={frame.file}
-                        title={frame.title}
-                        playing={framePlaying}
-                        disabled={!active || !workspaceId || !folder || Boolean(inlineTextEdit || renamingFrame)}
-                        onToggle={toggleFramePlayback}
-                      />
                     </div>
                   </>
                 ) : null}

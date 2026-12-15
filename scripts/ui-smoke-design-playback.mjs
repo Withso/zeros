@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { clickFramePlay, designFrameElementBox, editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { clickFramePlay, designFrameElementBox, editLayer, framePlayToggle, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 import { runDesignSavedEditingRaceSmoke, runDesignSavedEditingRevisionSmoke } from "./ui-smoke-design-saved-editing.mjs";
 
 /* global window, getComputedStyle */
@@ -26,10 +26,8 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
   await openLayersDrawer(page);
   const canvas = page.locator("[data-design-canvas-viewport]");
   const frame = page.locator('[data-design-frame="home.html"]');
-  const play = frame.getByRole("button", {
-    name: "Play Launch home",
-    exact: true,
-  });
+  // Q3: Play and Stop live in the Properties panel header, not on the label.
+  const play = framePlayToggle(page, "home.html");
   const content = () =>
     page.frameLocator(
       '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]',
@@ -42,67 +40,39 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
         .some((animation) => animation.playState === "running"),
     );
   const stopped = async () => {
-    await expect(play).toHaveAttribute("aria-pressed", "false");
+    await expect(frame).not.toHaveAttribute("data-design-frame-playing", "");
     await expect(
       frame.locator("iframe[data-design-document-ready]"),
     ).toBeVisible();
     await expect.poll(running).toBe(false);
   };
 
-  await expect(page.locator("[data-design-frame-play]")).toHaveCount(2);
+  await expect(page.locator("[data-design-frame] [data-design-frame-play]")).toHaveCount(0);
   await stopped();
   await expect(frame.locator("iframe")).toHaveAttribute("inert", "");
   const frameRect = await frame.boundingBox();
-  const controlRect = await play.boundingBox();
-  expect(
-    Math.abs(
-      controlRect.x + controlRect.width - (frameRect.x + frameRect.width),
-    ),
-  ).toBeLessThan(2);
-  expect(controlRect.y + controlRect.height).toBeLessThan(frameRect.y);
-  check(
-    "every artboard has an accessible Play toggle above its top-right corner",
-    true,
-  );
-  // Figma's compact chrome: an 11px name and a 16px control, 4px above.
+  // Figma's compact chrome: an 11px name, 4px above the frame, and nothing else.
   const nameRect = await frame.locator("[data-design-frame-name]").boundingBox();
-  expect(controlRect.width).toBeCloseTo(16, 0);
-  expect(controlRect.height).toBeCloseTo(16, 0);
-  expect(frameRect.y - (controlRect.y + controlRect.height)).toBeCloseTo(4, 0);
   expect(frameRect.y - (nameRect.y + nameRect.height)).toBeCloseTo(4, 0);
   expect(await frame.locator("[data-design-frame-name]").evaluate((node) => getComputedStyle(node).fontSize)).toBe("11px");
-  check("a frame's name and Play are compact: 11px and 16px, 4px above the frame", true);
+  check("a frame label is its 11px name only, 4px above the frame, with no Play on the canvas", true);
 
-  // An empty selection keeps the last frame active for Layers; its Play
-  // must still hide, also under the pointer, and return only for a selection.
-  const playShown = () =>
-    play.evaluate((button) => getComputedStyle(button.parentElement).clip === "auto");
+  // The header offers Play for a selected frame only, never for the page.
   const emptyCanvas = { x: frameRect.x + 20, y: frameRect.y + frameRect.height + 60 };
   await page.mouse.click(emptyCanvas.x, emptyCanvas.y);
-  await expect.poll(playShown).toBe(false);
-  await expect(frame).toHaveAttribute("data-design-frame-controls", "automatic");
-  await page.mouse.move(frameRect.x + frameRect.width / 2, frameRect.y + frameRect.height / 2);
-  await expect.poll(() => frame.evaluate((node) => node.matches(":hover") || node.hasAttribute("data-design-frame-pointer"))).toBe(true);
-  await page.waitForTimeout(100);
-  expect(await playShown()).toBe(false);
-  await frame.locator("[data-design-frame-label]").click();
-  await expect.poll(playShown).toBe(true);
-  await page.mouse.click(emptyCanvas.x, emptyCanvas.y);
-  await expect.poll(playShown).toBe(false);
-  check("Play hides after an empty-canvas click, stays hidden under the pointer and returns with a selection", true);
-
+  await expect(page.locator("[data-design-inspector-header] [data-design-frame-play]")).toHaveCount(0);
   await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
-  await clickFramePlay(play);
+  await expect(play).toHaveAttribute("aria-pressed", "false");
+  await expect(play).toHaveAccessibleName("Play Launch home");
+  check("the Properties header offers Play for a selected frame and none for the page", true);
+
+  await clickFramePlay(page, "home.html");
   await expect(play).toHaveAttribute("aria-pressed", "true");
+  await expect(play).toHaveAccessibleName("Stop Launch home");
+  await expect(page.locator("[data-design-inspector-header] [data-design-inspector-title]")).toHaveText("Launch home");
+  await expect(page.locator("[data-design-frame-playing-status]")).toHaveText("Playing");
   await expect.poll(running).toBe(true);
-  // Stop is filled: blue under the pointer, grey once the pointer leaves.
-  const stopFill = () => play.evaluate((button) => getComputedStyle(button).backgroundColor);
-  await expect.poll(stopFill).not.toBe("rgba(0, 0, 0, 0)");
-  const hoveredFill = await stopFill();
-  await page.mouse.move(emptyCanvas.x, emptyCanvas.y);
-  await expect.poll(stopFill).not.toBe(hoveredFill);
-  expect(await stopFill()).not.toBe("rgba(0, 0, 0, 0)");
-  check("a playing frame's Stop is filled, blue under the pointer and grey without it", true);
+  check("while a frame plays the header names it with Playing and Stop", true);
   await expect(frame.locator("iframe")).not.toHaveAttribute("inert", "");
   await expect(
     frame.locator(
@@ -145,23 +115,29 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
   await page.keyboard.press("Escape");
   await stopped();
   await expect(content().getByLabel("Try this control")).not.toBeChecked();
-  await expect(play).toBeFocused();
   check(
     "native HTML controls and hover transitions work; Escape restores the saved editing document",
     true,
   );
 
-  // Native keyboard activation must not be swallowed by the canvas's Space pan.
-  await play.press("Space");
+  // Native keyboard activation must not be swallowed by the canvas's Space pan,
+  // and focus follows the toggle from Play to Stop and back.
+  await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
+  await play.focus();
+  await page.keyboard.press("Space");
   await expect.poll(running).toBe(true);
-  await play.press("Enter");
+  await expect(play).toHaveAttribute("aria-pressed", "true");
+  await expect(play).toBeFocused();
+  await page.keyboard.press("Enter");
   await stopped();
+  await expect(play).toHaveAttribute("aria-pressed", "false");
+  await expect(play).toBeFocused();
   check(
-    "the Play toggle supports Space and Enter without starting a canvas gesture",
+    "the Play toggle supports Space and Enter without starting a canvas gesture, and Stop returns to the frame",
     true,
   );
 
-  await clickFramePlay(play);
+  await clickFramePlay(page, "home.html");
   await expect.poll(running).toBe(true);
   await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   await stopped();
@@ -173,30 +149,25 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
     true,
   );
 
-  await clickFramePlay(play);
+  await clickFramePlay(page, "home.html");
   await expect.poll(running).toBe(true);
   const pricing = page.locator('[data-design-frame="pricing.html"]');
-  const pricingPlay = pricing.getByRole("button", {
-    name: "Play Pricing",
-    exact: true,
-  });
-  await clickFramePlay(pricingPlay);
+  const pricingPlay = framePlayToggle(page, "pricing.html");
+  await clickFramePlay(page, "pricing.html");
   await expect(pricingPlay).toHaveAttribute("aria-pressed", "true");
   await expect(pricing.locator("iframe[data-design-frame-live]")).toBeVisible();
   await stopped();
   await expect(page.locator("[data-design-frame-playing]")).toHaveCount(1);
-  await clickFramePlay(pricingPlay);
+  await clickFramePlay(page, "pricing.html");
   check(
     "playing another frame retires the first, including frames without authored motion",
     true,
   );
 
-  await clickFramePlay(play);
+  await clickFramePlay(page, "home.html");
   await expect.poll(running).toBe(true);
   await page.evaluate(() => window.__zerosHarnessDesignSurface.active(false));
-  const hiddenPlay = frame.locator("[data-design-frame-play]");
-  await expect(hiddenPlay).toHaveAttribute("aria-pressed", "false");
-  await expect(hiddenPlay).toBeHidden();
+  await expect(page.locator("[data-design-frame-playing]")).toHaveCount(0);
   await page.evaluate(() => window.__zerosHarnessDesignSurface.active(true));
   await stopped();
   check(
@@ -204,11 +175,11 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
     true,
   );
 
-  await clickFramePlay(play);
+  await clickFramePlay(page, "home.html");
   await expect.poll(running).toBe(true);
   await editLayer(page, page.locator('[data-design-frame-row="pricing.html"]'));
   await stopped();
-  await clickFramePlay(play);
+  await clickFramePlay(page, "home.html");
   await expect.poll(running).toBe(true);
   await page.evaluate(() =>
     window.__zerosHarnessDesignSurface.owner("playback-org-local"),
@@ -222,21 +193,21 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
     true,
   );
 
-  await clickFramePlay(play);
+  await clickFramePlay(page, "home.html");
   await expect.poll(running).toBe(true);
   await page.evaluate(() => {
     window.__zerosHarnessDesignSurface.ui
       .getState()
       .setViewport("ws_design_harness", { panX: -10_000, panY: -10_000 });
   });
-  await expect(play).toHaveAttribute("aria-pressed", "false");
+  await expect(frame).not.toHaveAttribute("data-design-frame-playing", "");
   await canvas.focus();
   await page.keyboard.press("Shift+1");
   await stopped();
   check("panning a playing frame out of view stops background animation", true);
 
-  // Exercise both sides of the high-resolution cutoff and a label long enough
-  // to overlap the control without the reserved screen-space width.
+  // Exercise both sides of the high-resolution cutoff and a label long
+  // enough to need the whole width the frame gives it.
   await page.evaluate(() => {
     const { snapshots } = window.__zerosHarnessDesignSurface;
     const snapshot = snapshots.getSnapshot("ws_design_harness").data;
@@ -247,14 +218,12 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
           ? {
               ...item,
               title:
-                "Launch home with a very long title that must leave room for playback",
+                "Launch home with a very long title that runs past the frame's width",
             }
           : item,
       ),
     });
   });
-  const renamedPlay = frame.locator("[data-design-frame-play]");
-  // Play, and the room the name leaves for it, show only on a selected frame.
   await page.evaluate(() => {
     window.__zerosHarnessDesignSurface.ui
       .getState()
@@ -271,24 +240,19 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
           panY: 120,
         });
     }, zoom);
-    const button = await renamedPlay.boundingBox();
     const bounds = await frame.boundingBox();
     const label = await frame
       .locator("[data-design-frame-label]")
       .boundingBox();
-    expect(Math.abs(button.width - controlRect.width)).toBeLessThan(1);
-    expect(
-      Math.abs(button.x + button.width - bounds.x - bounds.width),
-    ).toBeLessThan(1);
-    expect(label.x + label.width).toBeLessThan(button.x);
+    expect(label.x + label.width).toBeLessThanOrEqual(bounds.x + bounds.width + 1);
   }
-  await clickFramePlay(renamedPlay);
+  await clickFramePlay(page, "home.html");
   await expect.poll(running).toBe(true);
   await expect(frame.locator("[data-design-high-resolution-tile]")).toHaveCount(
     0,
   );
   check(
-    "Play stays aligned and constant-size at small and large zooms, with no still tile covering playback",
+    "a long name stays within its frame at small and large zooms, and no still tile covers playback",
     true,
   );
 
@@ -325,7 +289,7 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
     true,
   );
 
-  await clickFramePlay(play);
+  await clickFramePlay(page, "home.html");
   await expect.poll(running).toBe(true);
   await page.evaluate(() => {
     const { snapshots } = window.__zerosHarnessDesignSurface;
@@ -364,7 +328,7 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
       );
     documents.setData(key, { ...document, srcDoc });
   });
-  await clickFramePlay(play);
+  await clickFramePlay(page, "home.html");
   await expect(
     page.getByText(/Frame playback needs an updated Design runtime/),
   ).toBeVisible();
@@ -381,11 +345,7 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
   );
   await openLayersDrawer(page);
   const pageFrame = page.locator('[data-design-frame="page-1/home.html"]');
-  const pagePlay = pageFrame.getByRole("button", {
-    name: "Play Launch home",
-    exact: true,
-  });
-  await clickFramePlay(pagePlay);
+  await clickFramePlay(page, "page-1/home.html");
   await expect(
     pageFrame.locator("iframe[data-design-frame-live]"),
   ).toBeVisible();
@@ -397,7 +357,7 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
   await page
     .getByRole("menuitemradio", { name: "Page 1", exact: true })
     .click();
-  await expect(pagePlay).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("[data-design-frame-playing]")).toHaveCount(0);
   await expect(
     pageFrame.locator("iframe[data-design-document-ready]"),
   ).toHaveAttribute("inert", "");

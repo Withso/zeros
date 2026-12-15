@@ -170,11 +170,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
     true,
   );
 
-  const play = frame.getByRole("button", {
-    name: "Play Launch home",
-    exact: true,
-  });
-  await clickFramePlay(play);
+  await clickFramePlay(page, "home.html");
   await expect
     .poll(() =>
       heading.evaluate((element) =>
@@ -184,7 +180,7 @@ export async function runDesignLayeredLayoutSmoke({ page, check }) {
       ),
     )
     .toBe(true);
-  await clickFramePlay(play);
+  await clickFramePlay(page, "home.html");
   await expect
     .poll(() =>
       heading.evaluate((element) => getComputedStyle(element).opacity),

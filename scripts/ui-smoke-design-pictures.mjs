@@ -239,30 +239,12 @@ export async function runDesignOverviewChromeSmoke({ page: parent, check }) {
     const frames = page.locator("[data-design-frame]");
     await expect(frames).toHaveCount(24);
     const frame = page.locator('[data-design-frame="overview-7.html"]');
-    const play = frame.locator("[data-design-frame-play]");
-    const chrome = () => play.evaluate(button => {
-      const style = getComputedStyle(button.parentElement);
-      return { clip: style.clip, pointerEvents: style.pointerEvents };
-    });
-    await expect.poll(() => frames.evaluateAll(frames => {
-      const active = window.__zerosHarnessDesignSurface.ui.getState().byWorkspace.ws_design_harness.selectedFrame;
-      return frames.filter(frame => frame.dataset.designFrame !== active).every(frame =>
-        getComputedStyle(frame.querySelector("[data-design-frame-play]").parentElement).clip === "rect(0px, 0px, 0px, 0px)");
-    })).toBe(true);
-    // The pointer alone does not reveal Play.
+    // Labels are names only (Q3): no frame carries a Play control.
+    await expect(page.locator("[data-design-frame] [data-design-frame-play]")).toHaveCount(0);
+    // The pointer reaches a small frame under its name row.
     await frame.hover({ position: { x: 30, y: 20 } });
-    await page.waitForTimeout(100);
-    expect(await chrome()).toEqual({ clip: "rect(0px, 0px, 0px, 0px)", pointerEvents: "none" });
-    await page.mouse.move(2, 2);
-    // Keyboard navigation reveals Play; a click's leftover focus does not.
-    await page.keyboard.press("Tab");
-    await play.focus();
-    await expect.poll(chrome).toEqual({ clip: "auto", pointerEvents: "auto" });
-    await play.press("Enter");
-    await expect(play).toHaveAttribute("aria-pressed", "true");
-    await page.keyboard.press("Escape");
-    await expect(play).toHaveAttribute("aria-pressed", "false");
-    check("overview chrome leaves frames visible, keeps Play hidden under the pointer and available by keyboard", true);
+    await expect.poll(() => frame.evaluate(element => element.matches(":hover"))).toBe(true);
+    check("overview chrome leaves frames visible and puts no Play on the canvas", true);
   } finally { await page.close(); }
 }
 

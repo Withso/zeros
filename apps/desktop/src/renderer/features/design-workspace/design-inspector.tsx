@@ -16,7 +16,9 @@ import {
   Frame as FrameIcon,
   Image as ImageIcon,
   Layers,
+  Play,
   Spline,
+  Square,
   Type,
 } from "lucide-react";
 import React, {
@@ -90,6 +92,7 @@ import {
 import { normalizeDesignCanvasBackground } from "./design-canvas-background";
 import { DesignCanvasBackgroundEditor } from "./design-canvas-background-editor";
 import { restoreDesignPageHistorySelection } from "./state/design-page-history";
+import { useDesignFramePlayback } from "./state/design-frame-playback";
 import { designCanvasItemOwner, setDesignCanvasItemSelection } from "./state/design-canvas-item-selection";
 import { DesignComputedCssEditor } from "./design-computed-css-editor";
 import {
@@ -1781,6 +1784,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   selectionSettlingRef,
 }: DesignInspectorProps) {
   const styleOriginLabel = useDesignStyleOriginLabel(workspaceId);
+  const playback = useDesignFramePlayback(workspaceId);
   const tokenCatalog = useDesignFrameTokenCatalog(workspaceId, frame?.file);
   // Cloud workspaces have no Design preview; the control stays visible and inert.
   const previewAllowed = !isCloudWorkspace(workspaceId);
@@ -3771,6 +3775,41 @@ export const DesignInspector = React.memo(function DesignInspector({
       toast.error("Couldn't show the layer", { description: errorMessage(error) });
     });
   };
+  // Q3: a frame plays from here, not from its label. While it plays the
+  // canvas has no selection, so the header names the playing frame with Stop.
+  const playing = playback?.playing ?? null;
+  const playableFrame = playback && !playing && frame && frameSelected && !selectedNodeId &&
+    styleNodeIds.length <= 1 && frame.kind !== "text" ? frame : null;
+  const playbackButton = (file: string, label: string, stop: boolean) => (
+    <Tooltip label={stop ? "Stop playback" : "Play frame"} shortcut={stop ? "Esc" : undefined}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-compact"
+        data-design-frame-play={file}
+        aria-label={label}
+        aria-pressed={stop}
+        disabled={!stop && playback?.disabled}
+        onClick={(event) => {
+          const focused = document.activeElement === event.currentTarget;
+          playback?.toggle(file);
+          // Play and Stop are different headers: the playing frame's, and the
+          // frame's again once Stop selects it. Keyboard focus follows the
+          // toggle to its other side once that header has rendered.
+          if (!focused) return;
+          const selector = `[data-design-inspector-header] [data-design-frame-play="${CSS.escape(file)}"][aria-pressed="${!stop}"]`;
+          const follow = (frames: number) => requestAnimationFrame(() => {
+            const next = document.querySelector<HTMLButtonElement>(selector);
+            if (next) next.focus({ preventScroll: true });
+            else if (frames > 1) follow(frames - 1);
+          });
+          follow(10);
+        }}
+      >
+        {stop ? <Square className="fill-current" /> : <Play />}
+      </Button>
+    </Tooltip>
+  );
   const inspectorSelectionHeader = (
     <section className="border-border1 shrink-0 border-b">
       <div
@@ -3779,7 +3818,16 @@ export const DesignInspector = React.memo(function DesignInspector({
         data-design-component-of={componentHeader ? componentHeader.slot !== null ? "slot" : componentHeader.part ? "part" : "instance" : undefined}
         className="flex h-10 min-w-0 items-center gap-2 pr-1.5 pl-3"
       >
-        {selectionName === "Page" && pages?.length ? (
+        {playing ? (
+          <>
+            <FrameIcon className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
+            <span data-design-inspector-title="" className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">
+              {playing.title}
+            </span>
+            <span data-design-frame-playing-status="" className="text-fg3 shrink-0 text-3xxs leading-4">Playing</span>
+            {playbackButton(playing.file, `Stop ${playing.title}`, true)}
+          </>
+        ) : selectionName === "Page" && pages?.length ? (
           // The page is picked in the top bar; the header only names it.
           <>
             <File className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
@@ -3856,6 +3904,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           ) : hiddenBy === "ancestor" ? (
             <span data-design-hidden="ancestor" className="text-fg3 shrink-0 text-3xxs leading-4">In a hidden layer</span>
           ) : null}
+          {playableFrame ? playbackButton(playableFrame.file, `Play ${playableFrame.title}`, false) : null}
         </>}
       </div>
       {missingComponent ? (
