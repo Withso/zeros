@@ -250,16 +250,20 @@ private struct WorkspaceSessions: View {
                         .accessibilityIdentifier(sessionTitle(chat))
                     }
                     .listRowBackground(ZerosColor.canvas)
-                    if resource?.failed == true {
-                        Button("Couldn’t load sessions. Try again") { Task { await scope.workspaces.loadSessions(in: key) } }
-                    } else if resource?.value == nil {
-                        ProgressView("Loading sessions")
-                    } else if resource?.value?.chats.isEmpty == true {
-                        Text("No sessions")
+                    Group {
+                        if resource?.failed == true {
+                            Button("Couldn’t load sessions. Try again") { Task { await scope.workspaces.loadSessions(in: key) } }
+                        } else if resource?.value == nil {
+                            ProgressView("Loading sessions")
+                        } else if resource?.value?.chats.isEmpty == true {
+                            Text("No sessions")
+                        }
                     }
+                    .listRowBackground(ZerosColor.canvas)
                 }
                 if case .available = scope.workspaces.detail(key)?.value {
                     Button("Workspace status", action: showStatus).foregroundStyle(ZerosColor.ink)
+                        .listRowBackground(ZerosColor.canvas)
                 }
             }
         }
