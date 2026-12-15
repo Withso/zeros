@@ -234,7 +234,12 @@ export function DesignSystemView({
     return [...new Set([...folderFiles, ...known])];
   }, [directory, folderFiles, guessed, read]);
   const sections = useMemo(() => (listTokens ? designSystemViewSections(listTokens, tokens || folderFiles ? files.length : 0) : []), [files.length, folderFiles, listTokens, tokens]);
-  const shown = sections.find((section) => section.id === sectionId) ?? sections[0] ?? null;
+  // A section picked from the names-only list maps onto the file's own id
+  // ("color" to "colors", "spacing" to "space").
+  const shown = sections.find((section) => section.id === sectionId) ??
+    (sectionId === "color" ? sections.find((section) => listTokens?.sections.some((candidate) => candidate.id === section.id && candidate.kind === "color")) : undefined) ??
+    sections.find((section) => section.id !== "overview" && designSystemScaleKey(section.id) === designSystemScaleKey(sectionId)) ??
+    sections[0] ?? null;
   const shownSection = shown?.id ?? "overview";
   const listed = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -258,11 +263,13 @@ export function DesignSystemView({
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root || typeof ResizeObserver === "undefined") return;
+    setNarrow(root.getBoundingClientRect().width < DESIGN_SYSTEM_COMPACT_WIDTH);
     const observer = new ResizeObserver(([entry]) => setNarrow((entry?.contentRect.width ?? Infinity) < DESIGN_SYSTEM_COMPACT_WIDTH));
     observer.observe(root);
     return () => observer.disconnect();
   }, []);
   const compact = narrow && !searchOpen && !query;
+  const navRef = useRef<HTMLElement>(null);
 
   const ask = (brief: DesignAgentBrief) => onAskAgent(brief);
   const setUp = (existing: boolean) => {
@@ -335,7 +342,7 @@ export function DesignSystemView({
         detail={paths ? <code className="bg-bg2 text-fg2 rounded-sm px-1.5 py-0.5 font-mono text-3xxs select-text">{paths.tokens}</code> : null}
         action={
           read.status === "error" ? (
-            <Button onClick={system.reload} disabled={!active}><RefreshCw aria-hidden />Try again</Button>
+            <Button onClick={system.reload} disabled={!active || system.refreshing}><RefreshCw aria-hidden />Try again</Button>
           ) : (
             <div className="flex items-center gap-2">
               <Button onClick={() => setUp(true)} disabled={!active}><Sparkles aria-hidden />Ask agent to fix</Button>
@@ -344,7 +351,7 @@ export function DesignSystemView({
           )
         }
       >
-        {read.status === "error" ? read.message : "tokens.json isn’t a design system file."}
+        <span role="alert">{read.status === "error" ? read.message : "tokens.json isn’t a design system file."}</span>
       </EmptyState>
     );
   } else if (tokens && shown) {
@@ -394,15 +401,22 @@ export function DesignSystemView({
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         event.preventDefault();
-        if (query) setQuery("");
-        else if (componentName) setComponentName(null);
+        if (query) {
+          setQuery("");
+          setSearchOpen(false);
+        } else if (componentName) setComponentName(null);
         else onClose();
       }}
     >
       {listTokens && directory ? (
         <nav
+          ref={navRef}
           aria-label="Design system sections"
           data-design-system-compact={compact ? "" : undefined}
+          onBlur={(event) => {
+            // Folds again once focus leaves the list with nothing searched.
+            if (!query && !navRef.current?.contains(event.relatedTarget as Node | null)) setSearchOpen(false);
+          }}
           className={cn("border-border1 flex shrink-0 flex-col border-r", compact ? "w-11" : "w-44")}
         >
           {compact ? (
@@ -423,9 +437,6 @@ export function DesignSystemView({
               data-design-system-search=""
               className="h-7 pl-7 text-xs"
               autoFocus={narrow && searchOpen}
-              onBlur={() => {
-                if (!query) setSearchOpen(false);
-              }}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && listed[0]) {
@@ -434,7 +445,15 @@ export function DesignSystemView({
                   setComponentName(null);
                   return;
                 }
-                if (event.key !== "Escape" || !query) return;
+                if (event.key !== "Escape") return;
+                if (!query) {
+                  // A narrow list opened for search folds back before Escape leaves the view.
+                  if (!narrow || !searchOpen) return;
+                  event.preventDefault();
+                  setSearchOpen(false);
+                  rootRef.current?.focus({ preventScroll: true });
+                  return;
+                }
                 // The first Escape clears the search; the next leaves the view.
                 event.preventDefault();
                 setQuery("");
@@ -455,6 +474,7 @@ export function DesignSystemView({
                   onOpen={() => {
                     setSectionId(section.id);
                     setComponentName(null);
+                    if (!query) setSearchOpen(false);
                   }}
                   onAdd={() => ask(designSystemAddBrief({ directory, section: section.label }))}
                 />
@@ -470,14 +490,19 @@ export function DesignSystemView({
               {setup.running
                 ? `Setting up, ${setupSteps.filter((step) => step.state === "done").length} of ${setupSteps.length}`
                 : read.status === "missing" ? "Not set up"
-                : read.status === "loading" ? "Reading…"
+                : read.status === "loading" || system.refreshing ? "Reading…"
                 : read.status === "error" || read.status === "invalid" ? "Not read"
-                : system.refreshing ? "Reading…" : readAt !== null ? `Read ${designSystemReadAgo(readAt, now)}` : ""}
+                : readAt !== null ? `Read ${designSystemReadAgo(readAt, now)}` : ""}
             </span>
             {/* Announce the read, not the clock ticking. */}
             <span className="sr-only" aria-live="polite">{system.refreshing ? "Reading the design system" : ""}</span>
             <Tooltip label="Update from this repo" side="top">
-              <IconButton label="Update from this repo" size="compact" disabled={!active || setup.running} onClick={() => setUp(read.status === "ready")}>
+              <IconButton
+                label="Update from this repo"
+                size="compact"
+                disabled={!active || setup.running || read.status === "loading"}
+                onClick={() => setUp(read.status !== "missing")}
+              >
                 <RefreshCw aria-hidden />
               </IconButton>
             </Tooltip>
@@ -569,7 +594,7 @@ function DesignSystemSectionRow({ section, selected, active, plain = false, comp
   section: DesignSystemViewSection;
   selected: boolean;
   active: boolean;
-  /** Names only: nothing has been read, so no counts and no Add. */
+  /** Nothing has been read: names, the Files count once listed, no Add. */
   plain?: boolean;
   /** Icon only, the name in a tooltip. */
   compact?: boolean;
@@ -577,58 +602,32 @@ function DesignSystemSectionRow({ section, selected, active, plain = false, comp
   onAdd: () => void;
 }) {
   const Icon = SECTION_ICONS[section.id] ?? Hash;
-  if (compact) {
-    return (
-      <Tooltip label={section.label} side="right">
+  // One structure in every mode, so the focused row survives the list
+  // folding or the first read landing.
+  const quiet = section.empty && !plain;
+  return (
+    <div className="group/ds-row relative">
+      <Tooltip label={section.label} side="right" disabled={!compact}>
         <ListRow
           variant="panel"
           data-design-system-section={section.id}
-          aria-label={section.label}
+          data-design-system-section-empty={quiet ? "" : undefined}
+          aria-label={compact ? section.label : undefined}
           aria-current={selected ? "page" : undefined}
           aria-pressed={selected}
-          className="justify-center"
+          className={cn(compact && "justify-center", quiet && !selected && "text-fg3")}
           onClick={onOpen}
         >
           <Icon className={cn("size-3.5 shrink-0", selected ? "text-fg1" : "text-fg3")} aria-hidden />
+          {compact ? null : <span className="min-w-0 flex-1 truncate">{section.label}</span>}
+          {compact ? null : quiet ? (
+            <span className="text-fg3 shrink-0 text-xs tabular-nums group-focus-within/ds-row:invisible group-hover/ds-row:invisible">0</span>
+          ) : section.count !== null && (section.count > 0 || !plain) ? (
+            <span className="text-fg3 shrink-0 text-xs tabular-nums">{section.count}</span>
+          ) : null}
         </ListRow>
       </Tooltip>
-    );
-  }
-  if (plain) {
-    return (
-      <ListRow
-        variant="panel"
-        data-design-system-section={section.id}
-        aria-current={selected ? "page" : undefined}
-        aria-pressed={selected}
-        onClick={onOpen}
-      >
-        <Icon className={cn("size-3.5 shrink-0", selected ? "text-fg1" : "text-fg3")} aria-hidden />
-        <span className="min-w-0 flex-1 truncate">{section.label}</span>
-        {section.count ? <span className="text-fg3 shrink-0 text-xs tabular-nums">{section.count}</span> : null}
-      </ListRow>
-    );
-  }
-  return (
-    <div className="group/ds-row relative">
-      <ListRow
-        variant="panel"
-        data-design-system-section={section.id}
-        data-design-system-section-empty={section.empty ? "" : undefined}
-        aria-current={selected ? "page" : undefined}
-        aria-pressed={selected}
-        className={cn(section.empty && !selected && "text-fg3")}
-        onClick={onOpen}
-      >
-        <Icon className={cn("size-3.5 shrink-0", selected ? "text-fg1" : "text-fg3")} aria-hidden />
-        <span className="min-w-0 flex-1 truncate">{section.label}</span>
-        {section.empty ? (
-          <span className="text-fg3 shrink-0 text-xs tabular-nums group-focus-within/ds-row:invisible group-hover/ds-row:invisible">0</span>
-        ) : section.count !== null ? (
-          <span className="text-fg3 shrink-0 text-xs tabular-nums">{section.count}</span>
-        ) : null}
-      </ListRow>
-      {section.empty ? (
+      {quiet && !compact ? (
         <Tooltip label={`Add ${section.label.toLowerCase()}`} side="right">
           <IconButton
             label={`Add ${section.label.toLowerCase()}`}

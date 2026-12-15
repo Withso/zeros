@@ -116,7 +116,8 @@ export async function runDesignSystemSmoke({ page, check }) {
     (await view.locator("[data-design-system-loading] [data-slot=skeleton]").count()) >= 20 &&
       (await view.locator("[data-design-system-section]").count()) === 12 &&
       (await view.locator("[data-design-system-section-empty]").count()) === 0 &&
-      (await foot.innerText()) === "Reading…",
+      (await foot.innerText()) === "Reading…" &&
+      (await foot.getByRole("button", { name: "Update from this repo" }).isDisabled()),
     await foot.innerText(),
   );
   await shot(page, "loading");
@@ -183,9 +184,21 @@ export async function runDesignSystemSmoke({ page, check }) {
   const narrowSearch = view.locator("[data-design-system-search]");
   await expect(narrowSearch).toBeFocused();
   check("Search opens the list at full width", (await nav.getAttribute("data-design-system-compact")) === null);
-  await narrowSearch.press("Tab");
+  await view.locator('[data-design-system-section="spacing"]').click();
   await expect(nav).toHaveAttribute("data-design-system-compact", "");
-  check("leaving an empty search folds the list again", true);
+  check(
+    "picking a section from the opened list selects it, folds the list and keeps focus on that row",
+    (await view.locator('[data-design-system-section="spacing"]').getAttribute("aria-current")) === "page" &&
+      (await view.locator('[data-design-system-section="spacing"]').evaluate((node) => node === document.activeElement)),
+  );
+  await view.getByRole("button", { name: "Search the design system" }).click();
+  await expect(narrowSearch).toBeFocused();
+  await narrowSearch.press("Escape");
+  await expect(nav).toHaveAttribute("data-design-system-compact", "");
+  check(
+    "Escape in an empty search folds the list and leaves the view open",
+    (await view.count()) === 1 && (await view.evaluate((node) => node.contains(document.activeElement))),
+  );
   await page.setViewportSize(wide);
   await view.press("Escape");
 
