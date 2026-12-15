@@ -163,7 +163,7 @@ export function foundRows(sources: readonly DiscoveredMcpSourceWire[] | undefine
         ? { name: found.name, transport: "stdio", command: found.command, ...(found.args?.length ? { args: found.args } : {}) }
         : { name: found.name, transport: found.transport, url: found.url };
       rows.push(finishRow({
-        key, server, found, views: ["local"], storage: "found", source: `Found in ${source.label}`, canEdit: false,
+        key, server, found, views: ["local"], storage: "found", source: `From ${source.label}`, canEdit: false,
         // Not added: it runs nowhere in Zeros, so it never needs attention.
         status: { label: "Not added", hint: "Add it to use it with your agents.", tone: "neutral" },
       }));

@@ -195,7 +195,7 @@ describe("the Customize redesign", () => {
     await drawerMenu(dialog()!, "Remove");
     await flush();
     expect(fixture.workspaceOp).toHaveBeenCalledWith(fixture.bridge, "mcp.deleteServer", expect.objectContaining({ layer: "user" }));
-    expect(fixture.toast).toHaveBeenCalledWith("Removed docs", expect.objectContaining({ duration: 6000, action: expect.objectContaining({ label: "Undo" }) }));
+    expect(fixture.toast).toHaveBeenCalledWith("docs removed from this computer", expect.objectContaining({ duration: 6000, action: expect.objectContaining({ label: "Undo" }) }));
     const [, options] = fixture.toast.mock.calls[0] as [string, { action: { onClick: () => void } }];
     await act(async () => options.action.onClick());
     await flush();
@@ -212,7 +212,7 @@ describe("the Customize redesign", () => {
     await drawerMenu(dialog()!, "Remove");
     await flush();
     expect(fixture.toast).not.toHaveBeenCalled();
-    expect(fixture.toast.success).toHaveBeenCalledWith("MCP server removed");
+    expect(fixture.toast.success).toHaveBeenCalledWith("docs removed from this computer");
   });
 
   it("shows This computer only, locked until signed in to Zeros", async () => {

@@ -175,7 +175,7 @@ describe("the server drawer", () => {
   });
 
   it("offers Add to mine for a server found in another tool", async () => {
-    const row: McpRow = { ...localRow({ name: "linear", transport: "http", url: "https://linear.example/mcp" }), storage: "found", canEdit: false, source: "Found in Cursor" };
+    const row: McpRow = { ...localRow({ name: "linear", transport: "http", url: "https://linear.example/mcp" }), storage: "found", canEdit: false, source: "From Cursor" };
     await render(row);
     expect(section("Use")).toBeUndefined();
     await act(async () => button("Add to mine")!.click());

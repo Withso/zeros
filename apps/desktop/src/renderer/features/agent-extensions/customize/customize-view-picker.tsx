@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "../../../shared/ui/primitives/dropdown-menu";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "../../../shared/ui/primitives/command";
+import { KbdKeys } from "../../../shared/ui/primitives/kbd";
 import type { Project } from "../../../state/projects-store";
 import { prefetchSettingsForRepo } from "../../settings/use-settings";
 import { githubRepositoryOfRemote, type CustomizeViewId } from "./customize-view-model";
@@ -169,6 +170,12 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
                   </CommandGroup>
                 ) : null}
               </CommandList>
+              {/* Keys the search owns (Cust-Keyboard #1). */}
+              <div data-customize-picker-keys="" className="border-border1 text-fg3 text-3xxs flex items-center gap-3 border-t px-3 py-2 leading-4">
+                <span className="inline-flex items-center gap-1"><KbdKeys keys="↑↓" />to move</span>
+                <span className="inline-flex items-center gap-1"><KbdKeys keys="↵" />to pick</span>
+                <span className="inline-flex items-center gap-1"><KbdKeys keys="←" />back</span>
+              </div>
               {noGithub ? (
                 // No GitHub connected to the organization (Cust-MCP-Repo-view #4).
                 <div className="border-border1 flex flex-col items-start gap-2 border-t px-3 py-2.5" data-customize-no-github="">
