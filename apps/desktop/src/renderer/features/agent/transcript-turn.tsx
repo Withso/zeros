@@ -300,6 +300,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               )}
               localFrom={prompt.localFrom}
               sender={sender}
+              pending={prompt.queued === true && prompt.queuedDelivery === "sending"}
               onEdit={editable ? onEdit : undefined}
               editToolbarPills={editToolbarPills}
               editAgentContext={editAgentContext}

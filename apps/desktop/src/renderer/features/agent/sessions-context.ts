@@ -214,6 +214,10 @@ export interface SessionsActions {
   /** Drop a still-pending queued send (by its placeholder message id) and
    *  remove its greyed bubble, before it flushes. */
   removeQueued(chatId: string, messageId: string): void;
+  /** Move a waiting follow-up before `beforeId` (null = last). The new order
+   *  is the send order, so Local saves and the cloud hand-off keep it. A row
+   *  that is already being delivered never moves. */
+  reorderQueued(chatId: string, messageId: string, beforeId: string | null): boolean;
   getQueuedDraft(chatId: string, messageId: string): CloudQueuedDraft | undefined;
   /** Replace a still-pending queued send's payload in place (before it
    *  flushes). Updates both the queued bubble and the prompt that will be

@@ -133,6 +133,7 @@ export function useChatSession(
     clearGoal: () => ctx.clearGoal(chatId),
     retrySafetyReview: (retryId) => ctx.retrySafetyReview(chatId, retryId),
     removeQueued: (messageId: string) => ctx.removeQueued(chatId, messageId),
+    reorderQueued: (messageId: string, beforeId: string | null) => ctx.reorderQueued(chatId, messageId, beforeId),
     getQueuedDraft: (messageId: string) => ctx.getQueuedDraft(chatId, messageId),
     editQueued: (messageId: string, payload: QueuedEditPayload) =>
       ctx.editQueued(chatId, messageId, payload),

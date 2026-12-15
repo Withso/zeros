@@ -2105,6 +2105,12 @@ function AgentChatBody({
   const [queueCollapsed, setQueueCollapsed] = useState(false);
   const [queueSelectedId, setQueueSelectedId] = useState<string | null>(null);
   const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null);
+  const [copiedQueuedId, setCopiedQueuedId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!copiedQueuedId) return;
+    const timer = window.setTimeout(() => setCopiedQueuedId(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copiedQueuedId]);
   const queueSelectedRef = useRef<string | null>(null);
   queueSelectedRef.current = queueSelectedId;
   const designFrameContext = useComposerDesignFrame({
@@ -2126,6 +2132,8 @@ function AgentChatBody({
     arrowUp: (): boolean => false,
     arrowDown: (): boolean => false,
     deleteKey: (): boolean => false,
+    move: (_direction: -1 | 1): boolean => false,
+    copy: (): boolean => false,
     modEnter: (): boolean => false,
     escape: (): boolean => false,
   });
@@ -2150,6 +2158,9 @@ function AgentChatBody({
     onArrowUp: () => queueKeysRef.current.arrowUp(),
     onArrowDown: () => queueKeysRef.current.arrowDown(),
     onDeleteKey: () => queueKeysRef.current.deleteKey(),
+    onMoveUp: () => queueKeysRef.current.move(-1),
+    onMoveDown: () => queueKeysRef.current.move(1),
+    onCopy: () => queueKeysRef.current.copy(),
     onShiftTab: () => permissionCycleRef.current?.() ?? false,
     onSlashCommand: runInlineSlashCommand,
     onSlashOpen: prepareSessionCommands,
@@ -4586,6 +4597,16 @@ function AgentChatBody({
     }
   };
 
+  /** Copies a queued row's full text, not its one-line preview. */
+  const copyQueued = (id: string) => {
+    const text = queuedMessages.find((m) => m.id === id)?.text;
+    if (text === undefined) return;
+    void navigator.clipboard.writeText(text.trimEnd()).then(
+      () => setCopiedQueuedId(id),
+      () => { /* clipboard may be blocked under some sandbox configs */ },
+    );
+  };
+
   /** Messages whose send failed never reached an agent, so they don't hold the agent where it is: an agent switch
    *  moves them, with their attachments, back into the composer and removes them from the queue. Sends nothing. */
   const returnNotSentToComposer = (): boolean => {
@@ -4689,6 +4710,26 @@ function AgentChatBody({
       const selected = queueSelectedRef.current;
       if (selected == null) return false;
       deleteQueued(selected);
+      return true;
+    },
+    move: (direction) => {
+      if (editingQueuedRef.current) return false;
+      const selected = queueSelectedRef.current;
+      const idx = queuedMessages.findIndex((m) => m.id === selected);
+      if (selected == null || idx === -1) return false;
+      // The selected row has the keyboard: consume the key even at an edge.
+      const neighbour = queuedMessages[idx + direction];
+      if (!queuedMessages[idx]!.queuedDelivery && neighbour && !neighbour.queuedDelivery) {
+        session.reorderQueued?.(selected, direction < 0 ? neighbour.id : queuedMessages[idx + 2]?.id ?? null);
+      }
+      return true;
+    },
+    copy: () => {
+      if (editingQueuedRef.current) return false;
+      const selected = queueSelectedRef.current;
+      // A text selection in the composer keeps the native copy.
+      if (selected == null || composerEditor?.state.selection.empty === false) return false;
+      copyQueued(selected);
       return true;
     },
     modEnter: () => {
@@ -5498,6 +5539,9 @@ function AgentChatBody({
             saveDisabled={!queuedEditHasContent}
             onDelete={deleteQueued}
             onSendNow={(id) => void sendNowQueued(id)}
+            onCopy={copyQueued}
+            copiedId={copiedQueuedId}
+            onMove={session.reorderQueued ? (id, beforeId) => { session.reorderQueued?.(id, beforeId); } : undefined}
             steeringSupported={steeringSupported}
             streaming={composerStreaming && (isCloudWorkspace(session.cwd) || session.status === "streaming" || pendingLocalTurnId !== null)}
             mayReplaceBackgroundProcess={!isCloudWorkspace(session.cwd) && session.status === "ready" &&
@@ -5505,6 +5549,7 @@ function AgentChatBody({
             paused={session.queuePaused}
             pauseReason={session.queuePauseReason}
             waiting={isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending"))}
+            waitingForWorkspace={!readOnly && pendingAutoSend && workspaceProvisioning}
             notSent={isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed"}
             statusMessage={isCloudWorkspace(session.cwd) ? session.cloudSendWait?.state === "failed"
               ? session.cloudSendWait.message

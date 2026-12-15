@@ -12,7 +12,7 @@ import { deliverReply } from "../chat-selection";
 import * as lifecycle from "../session-reload-lifecycle";
 import * as retention from "../transcript-retention";
 import { BLANK, useSessionsStore } from "../sessions-store";
-import { SendQueue } from "../send-queue";
+import { queuedMessagesInSendOrder, SendQueue } from "../send-queue";
 import { CloudSendWait, CloudSendWaitError } from "../cloud-send-wait";
 import { CloudSendPreparation } from "../cloud-send-preparation";
 import { cloudQueuedPrompt } from "../cloud-queued-prompt";
@@ -64,7 +64,7 @@ const pendingSubmissionCode = ts.transpileModule(`(${pendingSubmissionEffect.get
 const providerSource = readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8");
 const providerAst = ts.createSourceFile("provider.tsx", providerSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const providerCode = callbacks(providerAst, ["pauseQueue", "resumeQueue", "retryCloudQueuedPrompt", "markQueuedDelivery", "refreshQueuedAttachments", "flushQueuedPrompt", "drainNextQueued",
-  "sendPrompt", "beginCloudSendWait", "removeQueued", "editQueued", "getQueuedDraft", "holdQueue", "releaseQueue", "hydrateChat"]);
+  "sendPrompt", "beginCloudSendWait", "removeQueued", "syncQueuedOrder", "reorderQueued", "editQueued", "getQueuedDraft", "holdQueue", "releaseQueue", "hydrateChat"]);
 
 const waits: CloudSendWait[] = [];
 beforeEach(() => {
@@ -110,7 +110,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
   const connection = (status: string) => { connectionStatus = status; for (const changed of connectionListeners) changed(); };
 
   const provider: any = { ...lifecycle, ...retention, backgroundBlocksPrompt, takeQueuedPromptDispatch, Error, BLANK: {}, useCallback: (fn: unknown) => fn, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId,
-    providerFollowUpPolicy, sessionOptionsBlockSend,
+    providerFollowUpPolicy, sessionOptionsBlockSend, queuedMessagesInSendOrder,
     cloudPrompts: { available: () => false, send: vi.fn() }, migrateCloudSends: vi.fn(async () => {}),
     listAgents: vi.fn(),
     hasCloudWorkspaceAccountAccess: (organizationId: string) => cloudWorkspaceAccountAccess(account.me, organizationId),
@@ -727,6 +727,19 @@ describe("cloud composer readiness queue", () => {
     expect(h.delivered).toHaveBeenCalledExactlyOnceWith(first.bubbleId, expect.arrayContaining(["Edited"]));
     h.finish(); await vi.advanceTimersByTimeAsync(0);
     expect(h.delivered.mock.calls.map(([id]) => id)).toEqual([first.bubbleId, second.bubbleId]);
+    expect(h.toasts.error).not.toHaveBeenCalled();
+  });
+  it("sends a reordered message first, with one readiness wait for the new head", async () => {
+    const h = harness(); await h.send(); h.type("Second"); await h.send(); h.type("Third"); await h.send();
+    const [first, second, third] = h.queue.get("chat")!;
+    const startedAt = h.store.sessions.chat.cloudSendWait?.startedAt;
+    expect(h.provider.actions.reorderQueued("chat", third.bubbleId, first.bubbleId)).toBe(true);
+    expect(h.store.sessions.chat.cloudSendWait).toMatchObject({ state: "waiting", turnId: third.bubbleId, startedAt });
+    h.ready(); await vi.advanceTimersByTimeAsync(0);
+    expect(h.delivered).toHaveBeenCalledExactlyOnceWith(third.bubbleId, expect.arrayContaining(["Third"]));
+    h.finish(); await vi.advanceTimersByTimeAsync(0);
+    h.finish(); await vi.advanceTimersByTimeAsync(0);
+    expect(h.delivered.mock.calls.map(([id]) => id)).toEqual([third.bubbleId, first.bubbleId, second.bubbleId]);
     expect(h.toasts.error).not.toHaveBeenCalled();
   });
   it("removing the last message cancels readiness and fences a late upgraded admission", async () => {
