@@ -1,5 +1,6 @@
 import { ChangesScopeMenu } from "./changes-scope-menu";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+import { RequestReviewButton } from "../../pr/use-request-review";
 import { scopeIdentity } from "./changes-scope";
 import { WorkbenchTabToolbar, useWorkbenchStatusSource } from "../tab-status";
 import {
@@ -112,7 +113,8 @@ export const ChangesWorkbenchSurface = React.memo(
     // The same owner as useSourceTarget and the scope, not a lingering new-agent folder.
     const cwd = useWorkspaceStore(selectActiveFolder) ?? undefined;
     const { workspace, isLocalMain, changesTarget } = useSourceTarget();
-    const { project } = useActiveWorkspace();
+    // Review asks the chat's own workspace, which owns every repository of a workspace of several.
+    const { project, workspace: owner } = useActiveWorkspace();
     // The same live refresh bus as the File tabs: agent turn-end / git
     // writes / editor saves re-pull the list, the PR row, and the open diff.
     const gitRefresh = useGitRefreshKey(cwd, changesTarget, active);
@@ -157,6 +159,7 @@ export const ChangesWorkbenchSurface = React.memo(
             folder={workspace?.path ?? ""}
             refreshKey={gitRefresh}
             onChanged={handleChanged}
+            reviewAction={owner ? <RequestReviewButton workspace={owner} active={active} /> : null}
           />
         ) : (
           <EmptyState title="Open this folder as a workspace to review its changes" />
@@ -180,6 +183,8 @@ interface ChangesSurfaceProps {
   folder: string;
   refreshKey: number;
   onChanged: (changedCwd?: string) => void;
+  /** The toolbar's Review request, owned by the workspace surface. */
+  reviewAction?: React.ReactNode;
 }
 
 const MAX_RETAINED_CHANGE_FILE_VIEWS = 6;
@@ -295,6 +300,7 @@ export function ChangesSurface({
   folder,
   refreshKey,
   onChanged,
+  reviewAction,
 }: ChangesSurfaceProps) {
   const dispatch = useWorkspaceDispatch();
   const openInWorkbench = useOpenFileInWorkbench();
@@ -895,6 +901,7 @@ export function ChangesSurface({
           a first endpoint cannot dismiss the menu before the second click. */}
           {toolbar}
           <div ref={setHeaderContainer} className="h-full min-w-0 flex-1" />
+          {reviewAction}
           {sidebarToggle}
           {/* The last snapshot stays usable while it reloads; a cold load
               shows skeletons instead. */}

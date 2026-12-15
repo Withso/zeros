@@ -74,6 +74,7 @@ import { workbenchScopeForFolder } from "../state/workspace-store";
 import { useAddProject } from "./add-project-provider";
 import { chatToCopy, copyActiveChat } from "./use-copy-chat-hotkey";
 import { CommandPalette } from "./command-palette";
+import { useRequestReview } from "./pr/use-request-review";
 import { useCommandPaletteFiles } from "./command-palette-files";
 import {
   actionPaletteEntries,
@@ -240,6 +241,7 @@ function CommandPaletteSession({
     chatSteps,
   };
   const capabilities = paletteCapabilities(capabilityInput);
+  const review = useRequestReview(ownedActive, capabilities.requestReview);
   const category =
     chosenCategory ?? (capabilities.workspace ? "files" : "all");
   const unifiedSettings = isFeatureEnabled("unified-workspaces");
@@ -382,6 +384,9 @@ function CommandPaletteSession({
           if (!copied && current()) toast.error("Couldn't copy the file path");
         });
       }
+      case "review-changes":
+        if (review.disabledReason) return toast.error("Couldn't start a review", { description: review.disabledReason });
+        return review.request();
       case "copy-chat":
         return copyActiveChat();
       case "reveal-folder":

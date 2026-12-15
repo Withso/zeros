@@ -68,6 +68,7 @@ export interface PaletteCapabilities {
   terminalAgent: boolean;
   browser: boolean;
   review: boolean;
+  requestReview: boolean;
   activeFile: boolean;
   activeChat: boolean;
   revealFolder: boolean;
@@ -112,6 +113,7 @@ export function paletteCapabilities(input: {
     terminalAgent: codeWorkspace && input.terminalAgents,
     browser: workspace && !cloud,
     review: workspace && !!input.workspace?.prNumber,
+    requestReview: codeWorkspace && input.activeChat,
     activeFile: workspace && input.activeFile,
     activeChat: input.onWorkspacePage && input.activeChat,
     revealFolder: workspace && !cloud && input.native,
@@ -252,6 +254,14 @@ const ACTIONS = [
     group: "Workspace actions",
     icon: "review",
     when: "review",
+  },
+  {
+    id: "review-changes",
+    label: "Review changes",
+    group: "Workspace actions",
+    icon: "review",
+    when: "requestReview",
+    keywords: ["code review", "/review", "audit"],
   },
   {
     id: "new-terminal",

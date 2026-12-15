@@ -451,6 +451,8 @@ export function derivePrStatusView(args: {
   branch: string;
   checks: PrChecksResult | null;
   timeline: readonly PrTimelineItem[] | null;
+  /** The repository's Fix errors prompt, appended to each failing check's brief. */
+  fixInstructions?: string;
   now?: number;
 }): PrStatusView {
   const { pr, branch, checks, timeline } = args;
@@ -480,7 +482,7 @@ export function derivePrStatusView(args: {
     id: `check:${c.name}`,
     kind: "check",
     title: `${c.name} failed`,
-    chatText: buildFixCheckPrompt({ checkName: c.name, prNumber: pr.number, branch: branch || pr.headBranch, detailsUrl: c.detailsUrl }),
+    chatText: buildFixCheckPrompt({ checkName: c.name, prNumber: pr.number, branch: branch || pr.headBranch, detailsUrl: c.detailsUrl, instructions: args.fixInstructions }),
   }));
   const changesRequested = reviews.filter((r) => r.state === "CHANGES_REQUESTED");
   for (const r of changesRequested) {
