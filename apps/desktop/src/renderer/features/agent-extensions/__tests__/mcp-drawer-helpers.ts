@@ -21,7 +21,8 @@ export async function drawerMenu(root: ParentNode, item: string): Promise<void> 
 
 /** Opens Used in and returns its repository boxes. */
 export async function openUsedIn(root: ParentNode): Promise<HTMLInputElement[]> {
-  const trigger = drawerSection(root, "Repositories")!.querySelector<HTMLButtonElement>("button[aria-label^='Used in']")!;
+  // Its own Repositories card, or an admin's first card (Cust-MCP-Roles #1).
+  const trigger = (drawerSection(root, "Repositories") ?? drawerSection(root, "Use"))!.querySelector<HTMLButtonElement>("button[aria-label^='Used in']")!;
   if (trigger.getAttribute("aria-expanded") !== "true") await act(async () => trigger.click());
   return [...document.querySelectorAll<HTMLInputElement>("[data-mcp-used-in] input[type=checkbox]")];
 }

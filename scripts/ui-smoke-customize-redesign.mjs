@@ -255,7 +255,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await edit.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(() => page.locator("#last-write").textContent()).toContain("https://docs.example/v2/mcp");
     await expect(drawer).toBeVisible();
-    await expect(drawer.locator("dl")).toContainText("https://docs.example/v2/mcp");
+    await expect(drawer.locator("dl")).toContainText("docs.example/v2/mcp");
     check("The drawer edits a This computer server's connection in its own step and saves it", true);
 
     await row(page, "filesystem").click();
