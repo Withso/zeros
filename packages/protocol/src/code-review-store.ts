@@ -2,13 +2,14 @@ import { z } from "zod";
 import {
   codeReviewActorSchema, codeReviewAnchorSchema, codeReviewCreateInputSchema,
   codeReviewListInputSchema, codeReviewReplyInputSchema, codeReviewSetResolvedInputSchema, codeReviewDeleteCommentInputSchema,
-  CODE_REVIEW_PAGE_BYTE_LIMIT,
+  codeReviewEditCommentInputSchema, CODE_REVIEW_PAGE_BYTE_LIMIT, CODE_REVIEW_FILE_REVISION,
+  type CodeReviewAnchor, type CodeReviewEditCommentInput,
   type CodeReviewActor, type CodeReviewComment, type CodeReviewThread,
   type CodeReviewListInput, type CodeReviewListResult, type CodeReviewCreateInput,
   type CodeReviewReplyInput, type CodeReviewSetResolvedInput, type CodeReviewDeleteCommentInput, type CodeReviewDeleteCommentResult,
 } from "./code-review-contract";
 import { CodeReviewError, parseCodeReviewInput } from "./code-review-errors";
-import { CODE_REVIEW_DELETION_SCHEMA } from "./code-review-schema";
+import { CODE_REVIEW_DELETION_SCHEMA, CODE_REVIEW_EDIT_SCHEMA } from "./code-review-schema";
 
 export interface CodeReviewDatabase {
   prepare(sql: string): {
@@ -34,6 +35,7 @@ interface ThreadRow {
 }
 interface CommentRow {
   id: string; thread_id: string; seq: number; author_json: string; body: string; created_at: number;
+  edited_body?: string | null; edited_at?: number | null;
 }
 const COMMENT_ROW_LIMIT = 64;
 const THREAD_BYTE_LIMIT = 256 * 1_024;
@@ -43,6 +45,15 @@ const cursorSchema = z.object({
   after: z.number().int().safe().nonnegative(),
 }).strict();
 type ReviewCursor = z.infer<typeof cursorSchema>;
+/** Whole-file discussions are stored in the anchor shape older stores read. */
+function storedAnchor(anchor: CodeReviewAnchor): CodeReviewAnchor {
+  if (anchor.scope !== "file") return anchor;
+  return { path: anchor.path, side: anchor.side, startLine: 1, endLine: 1, revision: CODE_REVIEW_FILE_REVISION };
+}
+function readAnchor(json: string): CodeReviewAnchor {
+  const anchor = parseCodeReviewInput(codeReviewAnchorSchema, JSON.parse(json));
+  return anchor.revision === CODE_REVIEW_FILE_REVISION ? { ...anchor, scope: "file" } : anchor;
+}
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 const scopeFor = (input: CodeReviewListInput, runtime: CodeReviewStoreRuntime) => runtime.hash(JSON.stringify([
   input.workspaceId, input.path ?? null, input.includeResolved !== false, input.threadId ?? null,
@@ -87,6 +98,26 @@ export class CodeReviewStoreCore {
     if (!this.hasReviewMetadata(db)) db.prepare(CODE_REVIEW_DELETION_SCHEMA).run();
   }
 
+  // The edits table appears with the first edit, so neither store needs a
+  // migration and an older runtime simply ignores it.
+  private readonly editTables = new WeakSet<CodeReviewDatabase>();
+  private hasEditMetadata(db: CodeReviewDatabase): boolean {
+    if (this.editTables.has(db)) return true;
+    const exists = !!db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'code_review_comment_edits'",
+    ).get();
+    if (exists) this.editTables.add(db);
+    return exists;
+  }
+
+  /** Comment rows with their latest edit, once edits can exist. */
+  private commentRows(db: CodeReviewDatabase): string {
+    return this.hasEditMetadata(db)
+      ? `SELECT code_review_comments.*, code_review_comment_edits.body AS edited_body, code_review_comment_edits.edited_at
+        FROM code_review_comments LEFT JOIN code_review_comment_edits ON code_review_comment_edits.comment_id = code_review_comments.id`
+      : "SELECT * FROM code_review_comments";
+  }
+
   private initializeSequence(db: CodeReviewDatabase, threadId: string, deletionVersion: number, increment: number): number {
     // Seed from the stored cursor on first use or after an older runtime wrote replies.
     return (db.prepare(`INSERT INTO code_review_deletion_state (thread_id, version, last_sequence)
@@ -98,7 +129,8 @@ export class CodeReviewStoreCore {
   private comment(row: CommentRow, position: number): CodeReviewComment {
     return {
       id: row.id, author: parseCodeReviewInput(codeReviewActorSchema, JSON.parse(row.author_json)),
-      body: row.body, createdAt: row.created_at, sequence: row.seq,
+      body: row.edited_body ?? row.body, createdAt: row.created_at, sequence: row.seq,
+      ...(row.edited_at != null ? { editedAt: row.edited_at } : {}),
       ...(position !== row.seq ? { position } : {}),
     };
   }
@@ -108,7 +140,7 @@ export class CodeReviewStoreCore {
     const last = tail?.position ?? tail?.sequence ?? 0;
     return {
       id: row.id, workspaceId: row.workspace_id,
-      anchor: parseCodeReviewInput(codeReviewAnchorSchema, JSON.parse(row.anchor_json)),
+      anchor: readAnchor(row.anchor_json),
       comments, commentCount, commentsComplete: comments.length === commentCount,
       resolved: row.resolved === 1, version: row.version,
       ...(deletionVersion !== undefined ? { deletionVersion } : {}),
@@ -128,7 +160,7 @@ export class CodeReviewStoreCore {
     // A cursor retains the immutable database key. Display order is the
     // contiguous rank of the comments still present.
     const prefixCount = after === 0 ? 0 : this.count(db, row.id, after);
-    const rows = db.prepare("SELECT * FROM code_review_comments WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT ?")
+    const rows = db.prepare(`${this.commentRows(db)} WHERE thread_id = ? AND seq > ? ORDER BY seq LIMIT ?`)
       .all(row.id, after, COMMENT_ROW_LIMIT) as CommentRow[];
     let result: { thread: CodeReviewThread; after: number } | undefined;
     for (const entry of rows) {
@@ -146,7 +178,7 @@ export class CodeReviewStoreCore {
     if (!result) throw new CodeReviewError("CODE_REVIEW_NOT_FOUND", "Review thread was not found in this workspace.");
     if (!result.commentsComplete) {
       // Keep the root and newest reply, but resume history after the contiguous prefix, not the newest reply.
-      const latest = db.prepare("SELECT * FROM code_review_comments WHERE thread_id = ? ORDER BY seq DESC LIMIT 1").get(threadId) as CommentRow;
+      const latest = db.prepare(`${this.commentRows(db)} WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`).get(threadId) as CommentRow;
       result.comments.push(this.comment(latest, result.commentCount!));
       if (result.comments.length === result.commentCount) { result.commentsComplete = true; delete result.commentsCursor; delete result.commentsCursorAfter; }
     }
@@ -161,7 +193,7 @@ export class CodeReviewStoreCore {
 
   getPath(workspaceId: string, threadId: string): string {
     const row = this.row(this.database(), workspaceId, threadId);
-    return parseCodeReviewInput(codeReviewAnchorSchema, JSON.parse(row.anchor_json)).path;
+    return readAnchor(row.anchor_json).path;
   }
 
   list(raw: CodeReviewListInput): CodeReviewListResult {
@@ -239,7 +271,7 @@ export class CodeReviewStoreCore {
       const id = this.runtime.uuid();
       const now = Date.now();
       db.prepare("INSERT INTO code_review_threads (id, workspace_id, file_path, anchor_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(id, input.workspaceId, input.anchor.path, JSON.stringify(input.anchor), now, now);
+        .run(id, input.workspaceId, input.anchor.path, JSON.stringify(storedAnchor(input.anchor)), now, now);
       db.prepare("INSERT INTO code_review_comments (id, thread_id, seq, author_json, body, created_at) VALUES (?, ?, 1, ?, ?, ?)")
         .run(this.runtime.uuid(), id, JSON.stringify(author), input.body, now);
       return this.thread(db, input.workspaceId, id);
@@ -279,6 +311,32 @@ export class CodeReviewStoreCore {
     });
   }
 
+  /** A person changes only their own comment's text; the original row stays
+   * immutable and its newest text is kept beside it. */
+  editComment(raw: CodeReviewEditCommentInput, actor: CodeReviewActor, localActor?: CodeReviewActor): CodeReviewThread {
+    const input = parseCodeReviewInput(codeReviewEditCommentInputSchema, raw);
+    const db = this.database();
+    return db.transaction(() => {
+      const row = this.row(db, input.workspaceId, input.threadId);
+      const comment = db.prepare(`${this.commentRows(db)} WHERE thread_id = ? AND id = ?`)
+        .get(input.threadId, input.commentId) as CommentRow | undefined;
+      if (!comment) throw new CodeReviewError("CODE_REVIEW_NOT_FOUND", "This comment was deleted.");
+      const author = parseCodeReviewInput(codeReviewActorSchema, JSON.parse(comment.author_json));
+      if (actor.kind !== "human" || author.kind !== "human" || (author.id !== actor.id && author.id !== localActor?.id))
+        throw new CodeReviewError("CODE_REVIEW_AUTHORITY_REJECTED", "You can only edit your own review comments.");
+      if ((comment.edited_body ?? comment.body) !== input.body) {
+        if (!this.hasEditMetadata(db)) db.prepare(CODE_REVIEW_EDIT_SCHEMA).run();
+        const now = Math.max(Date.now(), row.updated_at);
+        db.prepare(`INSERT INTO code_review_comment_edits (comment_id, body, edited_at) VALUES (?, ?, ?)
+          ON CONFLICT(comment_id) DO UPDATE SET body = excluded.body, edited_at = excluded.edited_at`)
+          .run(input.commentId, input.body, now);
+        db.prepare("UPDATE code_review_threads SET version = version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?")
+          .run(now, input.workspaceId, input.threadId);
+      }
+      return this.thread(db, input.workspaceId, input.threadId);
+    }).immediate();
+  }
+
   deleteComment(raw: CodeReviewDeleteCommentInput, actor: CodeReviewActor, localActor?: CodeReviewActor): CodeReviewDeleteCommentResult {
     const input = parseCodeReviewInput(codeReviewDeleteCommentInputSchema, raw);
     const db = this.database();
@@ -299,7 +357,7 @@ export class CodeReviewStoreCore {
         db.prepare("UPDATE code_review_threads SET version = version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?")
           .run(Math.max(Date.now(), row.updated_at), input.workspaceId, input.threadId);
       }
-      const anchor = parseCodeReviewInput(codeReviewAnchorSchema, JSON.parse(row.anchor_json));
+      const anchor = readAnchor(row.anchor_json);
       // An empty thread retains its creation receipt so a retry cannot
       // recreate the deleted comment. Listings exclude it.
       const thread = this.count(db, row.id) === 0 ? null : this.thread(db, input.workspaceId, input.threadId);

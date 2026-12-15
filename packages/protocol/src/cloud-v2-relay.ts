@@ -572,7 +572,7 @@ export const CLOUD_V2_CLIENT_OPERATIONS = ["git.status", "git.prepareGithub", "g
   "git.renameBranch", "git.changeTarget", "git.merge", "git.cherryPick", "git.revert", "git.continue", "git.abort", "git.deleteBranch",
   "git.tagCreate", "git.tagDelete", "workspace.prepareGithub", "file.write", "attachment.write", "git.reset", "git.restore",
   "git.repoBranchCatalog", "codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "turns.reset", "turns.undoReset",
-  "messages.truncateFrom"] as const;
+  "messages.truncateFrom", "codeReview.editComment"] as const;
 export const CloudV2ClientOperationSchema = z.enum(CLOUD_V2_CLIENT_OPERATIONS);
 export const CloudV2ClientLeaseRequestSchema = z.object({ clientId: z.uuid(), requestId: CloudV2PromptIdSchema, operation: CloudV2ClientOperationSchema }).strict();
 export const CloudV2ClientLeaseSchema = z.object({ contextId: z.uuid(), userId: z.uuid(), expiresAt: epochMs, personName: CloudV2GitIdentitySchema.shape.name.optional(), gitIdentity: CloudV2GitIdentitySchema.nullable() }).strict();

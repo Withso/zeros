@@ -72,7 +72,7 @@ export function ReviewAnnotationView({
             <ReviewComposer
               store={review.drafts}
               draftKey={`new:${reviewSelectionKey(selection)}`}
-              label={`Comment on ${reviewRangeLabel(selection.anchor)}`}
+              label={selection.anchor.scope === "file" ? "Comment on file" : `Comment on ${reviewRangeLabel(selection.anchor)}`}
               submitLabel={selection.postToPr ? "Post to PR" : "Comment"}
               active={active}
               mentionCwd={review.cwd}

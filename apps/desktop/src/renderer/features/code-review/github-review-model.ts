@@ -38,6 +38,7 @@ export function githubLineCommentForAnchor(
 ): PrLineCommentInput {
   if (
     anchor.side === "file" ||
+    anchor.scope === "file" ||
     anchor.revision !== githubReviewRevision(target, snapshot)
   ) {
     throw new Error(

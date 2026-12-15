@@ -35,6 +35,7 @@ import {
   ChevronsUpDown,
   Eye,
   FileDiff,
+  MessageSquarePlus,
   Pencil,
 } from "lucide-react";
 import { Badge, Button, Checkbox, Tooltip } from "@/renderer/shared/ui/primitives";
@@ -1559,6 +1560,18 @@ export function ChangesDiffViewer({
       [workspaceId],
     ),
   });
+  const { commentOnFile: openFileComment } = inlineReview;
+  const commentOnFile = useCallback(
+    (path: string) => {
+      // The comment box opens at the top of the card's diff, so a folded card
+      // unfolds and a Markdown preview shows its diff.
+      if (collapsed(path)) toggle(path);
+      const file = files.find((entry) => entry.path === path);
+      if (file && previewShown(file)) togglePreview(file);
+      openFileComment(path);
+    },
+    [collapsed, toggle, files, previewShown, togglePreview, openFileComment],
+  );
   const allCollapsed =
     files.length > 0 && files.every((file) => collapsed(file.path));
   const renderHeader = useCallback(
@@ -1586,6 +1599,7 @@ export function ChangesDiffViewer({
           notice={entry?.value.notice}
           viewed={isFileViewed(workspaceId, file.path)}
           onEdit={canEditChangedFile(file) ? editFile : undefined}
+          onComment={review.fileCommentsAvailable ? commentOnFile : undefined}
           onWarmEdit={warmFile}
           preview={
             // A file whose new version can't be read keeps only its diff.
@@ -1636,6 +1650,8 @@ export function ChangesDiffViewer({
       togglePreview,
       publishPreviewText,
       previewSignature,
+      review.fileCommentsAvailable,
+      commentOnFile,
     ],
   );
 
@@ -1778,6 +1794,7 @@ function ChangesDiffHeader({
   viewed,
   onEdit,
   onWarmEdit,
+  onComment,
   conflicts,
   preview,
 }: {
@@ -1800,6 +1817,8 @@ function ChangesDiffHeader({
    *  File tab can't edit it. */
   onEdit?: (path: string) => void;
   onWarmEdit: (path: string) => void;
+  /** Opens a whole-file comment; absent when the workspace store can't keep one. */
+  onComment?: (path: string) => void;
   /** An expanded conflicted card's navigator. */
   conflicts?: {
     count: number;
@@ -2051,6 +2070,18 @@ function ChangesDiffHeader({
           {copied ? <Check /> : <Copy />}
         </IconButton>
       </Tooltip>
+      {onComment && (
+        <Tooltip label="Comment on file">
+          <IconButton
+            size="standard"
+            className={HEADER_HOVER_ACTION}
+            label={`Comment on ${file.path}`}
+            onClick={() => onComment(file.path)}
+          >
+            <MessageSquarePlus />
+          </IconButton>
+        </Tooltip>
+      )}
       {onEdit && (
         <Tooltip label="Edit file">
           <IconButton

@@ -238,7 +238,7 @@ export function threadCommentItems(
     // GitHub says the code changed under an outdated comment; Activity keeps it.
     if (!first || thread.outdated) return [];
     const anchor = thread.anchor;
-    const located = anchor.side !== "file";
+    const located = anchor.side !== "file" && anchor.scope !== "file";
     return [
       {
         source: thread.source,
