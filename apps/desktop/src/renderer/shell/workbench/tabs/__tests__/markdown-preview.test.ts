@@ -57,4 +57,23 @@ describe("Files tab markdown preview", () => {
     expect(html).toContain('<h1 data-markdown-heading="café--setup" tabindex="-1">');
     expect(html).toContain('<h2 data-markdown-heading="café--setup-1" tabindex="-1">');
   });
+
+  it("shows a YAML header as a property list above the page, not as a rule and a heading", () => {
+    const html = render("---\nname: notes\ntags: [a, b]\ndraft: true\n---\n# Notes\n", () => {});
+    expect(html).toContain('aria-label="Properties"');
+    expect(html).toMatch(/<dt[^>]*>.*name<\/span><\/dt><dd[^>]*><span[^>]*>notes<\/span><\/dd>/);
+    expect(html).toContain(">a</span>");
+    expect(html).toContain('type="checkbox"');
+    expect(html).not.toContain("<hr");
+    expect(html).not.toContain("<h2");
+    expect(html.indexOf("Properties")).toBeLessThan(html.indexOf('data-markdown-heading="notes"'));
+  });
+
+  it("shows a TOML header it can't read as a code card", () => {
+    const html = render("+++\nnot toml\n+++\nBody\n", () => {});
+    expect(html).toContain('aria-label="Properties"');
+    expect(html).toContain("zeros-md-codeblock");
+    expect(html).toContain("not toml");
+    expect(html).not.toContain("+++");
+  });
 });

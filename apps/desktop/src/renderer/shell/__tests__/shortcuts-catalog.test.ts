@@ -38,6 +38,12 @@ describe("SHORTCUT_CATEGORIES", () => {
     expect(matches.map(shortcut => shortcut.id)).toEqual(["command-palette"]);
   });
 
+  it("lists Command+E as the file viewer's preview and code switch", () => {
+    const matches = SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts)
+      .filter(shortcut => shortcut.keys.includes("⌘E"));
+    expect(matches.map(shortcut => shortcut.id)).toEqual(["toggle-file-preview"]);
+  });
+
   it("reserves Command+P for file search", () => {
     const matches = SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts)
       .filter(shortcut => shortcut.keys.includes("⌘P"));

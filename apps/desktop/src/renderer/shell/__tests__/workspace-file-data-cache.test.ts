@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { readWorkspaceFile } from "@/renderer/platform/files";
+import { createWorkspaceMediaReader, readWorkspaceFile } from "@/renderer/platform/files";
 import { gitBlame, gitDiff } from "@/renderer/platform/git";
 import { turnDiff } from "@/renderer/platform/turns";
 import { readSkillSource } from "@/renderer/platform/skill-source";
@@ -18,7 +18,7 @@ import {
   resetWorkspaceFileDataCacheForTests,
 } from "../workspace-file-data-cache";
 
-vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn() }));
+vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn(), createWorkspaceMediaReader: vi.fn() }));
 vi.mock("@/renderer/platform/git", () => ({ gitBlame: vi.fn(), gitDiff: vi.fn() }));
 vi.mock("@/renderer/platform/turns", () => ({ turnDiff: vi.fn() }));
 vi.mock("@/renderer/platform/skill-source", () => ({ readSkillSource: vi.fn() }));
@@ -712,5 +712,31 @@ describe("workspace file data cache", () => {
       mode: "worktree-vs-index",
       rawPatch: true,
     });
+  });
+
+  it.each(["/personal", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"])("reads an SVG's source text under its own key in %s", async cwd => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>';
+    readFile.mockResolvedValue({ kind: "image", path: "logo.svg", bytes: svg.length, dataUrl: `data:image/svg+xml;base64,${btoa(svg)}` });
+    const image = await loadWorkspaceFileRead({ cwd, path: "logo.svg" });
+    const source = await loadWorkspaceFileRead({ cwd, path: "logo.svg", source: true });
+    expect(image.kind).toBe("image");
+    expect(source).toEqual({ kind: "text", path: "logo.svg", bytes: svg.length, content: svg });
+    expect(peekWorkspaceFileRead({ cwd, path: "logo.svg" })).toBe(image);
+  });
+
+  it("reads a streamed SVG's source in ranges and refuses one over the text limit", async () => {
+    const svg = "<svg>é</svg>";
+    const bytes = new TextEncoder().encode(svg);
+    const range = vi.fn(async ({ offset, length }: { offset: number; length: number }) => ({
+      base64: btoa(String.fromCharCode(...bytes.subarray(offset, offset + length))), bytes: length,
+    }));
+    vi.mocked(createWorkspaceMediaReader).mockReturnValue(range);
+    readFile.mockResolvedValueOnce({ kind: "image", path: "a.svg", bytes: bytes.length, media: { mimeType: "image/svg+xml", version: "1:2:3:4:5" } });
+    expect(await loadWorkspaceFileRead({ cwd: "/personal", path: "a.svg", source: true }))
+      .toMatchObject({ kind: "text", content: svg });
+    expect(range).toHaveBeenCalledWith({ path: "a.svg", version: "1:2:3:4:5", offset: 0, length: bytes.length });
+    readFile.mockResolvedValueOnce({ kind: "image", path: "big.svg", bytes: 3_000_000, media: { mimeType: "image/svg+xml", version: "1" } });
+    expect(await loadWorkspaceFileRead({ cwd: "/personal", path: "big.svg", source: true }))
+      .toEqual({ kind: "too-large", path: "big.svg", bytes: 3_000_000 });
   });
 });
