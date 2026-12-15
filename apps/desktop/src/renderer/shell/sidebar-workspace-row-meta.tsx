@@ -254,6 +254,24 @@ export function SidebarPrMarks({ groups, layout }: { groups: readonly PrMarkGrou
   );
 }
 
+/** The sidebar's PR marks as plain text for rows that are one control (the
+ * command palette): one tone-coloured icon and number per pull request. */
+export function StaticPrMarks({ pulls, className }: { pulls: readonly SidebarPullRequest[]; className?: string }) {
+  if (pulls.length === 0) return null;
+  return (
+    <span className={cn("text-3xxs inline-flex shrink-0 items-center gap-1.5 tabular-nums", className)}>
+      {pulls.map((pull) => (
+        <span key={`${pull.repository ?? ""}#${pull.number}`} className={cn("inline-flex items-center gap-0.5", PR_TONE_CLS[pull.tone])}
+          title={`${pull.repository ? `${pull.repository} ` : ""}#${pull.number} · ${PR_TONE_LABEL[pull.tone]}`}>
+          <GitPullRequest strokeWidth={1.5} className="size-3" aria-hidden="true" />
+          <span className="sr-only">{PR_TONE_LABEL[pull.tone]} pull request</span>
+          <span>#{pull.number}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
 /** Measures a line's width so PR marks pick the step that fits. */
 function useWidth<T extends HTMLElement>() {
   const ref = useRef<T>(null);

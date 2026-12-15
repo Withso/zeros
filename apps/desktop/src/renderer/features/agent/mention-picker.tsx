@@ -16,6 +16,7 @@ import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { normalizeWorkspacePathQuery, workspacePathMatch } from "@zeros/protocol/workspace-paths";
 import { Button } from "../../shared/ui";
 import { Bot } from "lucide-react";
+import { MatchedText } from "../../shared/ui/matched-text";
 
 interface MentionPickerProps {
   items: MentionItem[];
@@ -136,18 +137,3 @@ export function MentionPicker({
 }
 
 const NO_MATCH: ReadonlySet<number> = new Set();
-
-/** `text` starts at path index `from`; matched letters render semibold fg1. */
-function MatchedText({ text, from, matches }: { text: string; from: number; matches: ReadonlySet<number> }) {
-  if (matches.size === 0) return text;
-  const runs: { text: string; matched: boolean }[] = [];
-  for (let i = 0; i < text.length; i++) {
-    const matched = matches.has(from + i);
-    const last = runs[runs.length - 1];
-    if (last && last.matched === matched) last.text += text[i];
-    else runs.push({ text: text[i], matched });
-  }
-  return runs.map((run, i) => run.matched
-    ? <span key={i} data-match className="text-fg1 font-semibold">{run.text}</span>
-    : run.text);
-}
