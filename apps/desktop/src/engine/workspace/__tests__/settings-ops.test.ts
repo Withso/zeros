@@ -648,6 +648,17 @@ describe("WorkspaceService settings ops", () => {
     ).toBe(true);
   });
 
+  it("turns a Zeros skill off and on; the Skills list shows it off and agents stop receiving it", async () => {
+    await svc.handle("skills.saveZeros", { name: "notes", description: "Take notes", body: "Write them down.", expectedRevision: null });
+    await svc.handle("skills.setZerosEnabled", { name: "notes", enabled: false });
+    const listed = (await svc.handle("extensions.list", { category: "skills", provider: "zeros" })) as { entries: { id: string; status: string }[] };
+    expect(listed.entries.find((entry) => entry.id === "notes")?.status).toBe("disabled");
+    expect(await svc.handle("skills.listZeros", {})).toEqual([]);
+    await svc.handle("skills.setZerosEnabled", { name: "notes", enabled: true });
+    expect((await svc.handle("skills.listZeros", {}) as { id: string }[]).map((skill) => skill.id)).toEqual(["notes"]);
+    await expect(svc.handle("skills.setZerosEnabled", { name: "notes", enabled: "no" })).rejects.toThrow();
+  });
+
   it("refuses every skill and local-only extension read from a paired device, and a local-only read starts no provider", async () => {
     let providerReads = 0;
     svc.setNativeExtensionReader(async () => {
@@ -660,6 +671,7 @@ describe("WorkspaceService settings ops", () => {
       ["skills.listZeros", {}],
       ["skills.saveZeros", { name: "x", description: "x", body: "x", expectedRevision: null }],
       ["skills.removeZeros", { name: "x", expectedRevision: "r" }],
+      ["skills.setZerosEnabled", { name: "x", enabled: false }],
     ] as const)
       await expect(svc.handle(op, params, { remote: true })).rejects.toThrow("only on this device");
     const home = process.env.HOME;
