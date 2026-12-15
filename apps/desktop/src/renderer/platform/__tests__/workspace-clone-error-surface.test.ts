@@ -88,7 +88,7 @@ describe("workspace clone error IPC surface", () => {
       expect(result.rendererError.message).toBe(
         "The repository host rejected the request.",
       );
-      const guidance = cloneErrorGuidance(result.rendererError, "local");
+      const guidance = cloneErrorGuidance(result.rendererError, "local")?.description;
       expect(guidance).toBe(
         "Check credentials for the repository host and confirm the account can access the repository, then try again.",
       );
@@ -114,7 +114,7 @@ describe("workspace clone error IPC surface", () => {
     expect(result.rendererError.message).toBe(
       "The repository host could not be reached.",
     );
-    const guidance = cloneErrorGuidance(result.rendererError, "local");
+    const guidance = cloneErrorGuidance(result.rendererError, "local")?.description;
     expect(guidance).toBe(
       "Couldn't reach the repository host. Check your connection, then try again.",
     );

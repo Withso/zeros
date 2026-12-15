@@ -49,6 +49,7 @@ import { useWorkspaceDispatch } from "../../state/store";
 import { spawnPreparedDefaultChat } from "../../state/spawn-default-chat";
 import { useOrganizationCloudPaused } from "../../features/team/cloud-workspace-pause";
 import { cloneErrorGuidance, sameRepository } from "./clone-error-guidance";
+import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
 
 interface OpenGithubProjectDialogProps {
   open: boolean;
@@ -147,6 +148,7 @@ function ScopedOpenGithubProjectDialog({
       (source?.host === "github.com" && computer.repositories && !installed ? "Add this repository to your Cloud Computer first." : null))
     : null;
   const dispatch = useWorkspaceDispatch();
+  const openGithubSettings = useOpenGithubSettings();
   const cloudIntent = useRef<{ fingerprint: string; key: string; repository: { owner: string; name: string }; branchPrefix: string | null | undefined } | null>(null);
 
   useEffect(() => {
@@ -232,9 +234,17 @@ function ScopedOpenGithubProjectDialog({
             return;
           }
         }
-        const guidance = cloneErrorGuidance(err, "local");
+        const guidance = cloneErrorGuidance(err, "local", url);
         if (!guidance) throw err;
-        toast.error("Couldn't clone repository", { description: guidance });
+        const fix = guidance.fix;
+        toast.error("Couldn't clone repository", {
+          description: guidance.description,
+          ...(fix?.kind === "use-https"
+            ? { action: { label: "Use HTTPS instead", onClick: () => { if (mounted.current) setUrl(fix.url); } } }
+            : fix?.kind === "open-github-settings"
+              ? { action: { label: "Open GitHub settings", onClick: () => { onOpenChange(false); openGithubSettings(); } } }
+              : {}),
+        });
         return;
       }
       upsertProject({
@@ -311,12 +321,14 @@ function ScopedOpenGithubProjectDialog({
               spellCheck={false}
               className="text-xs"
             />
-            {url.trim() && !urlIsValid && (
+            {url.trim() && !urlIsValid ? (
               <p className="text-red-text text-xs">
                 That doesn't look like a git URL — use https://… or
                 git@host:owner/repo.git
               </p>
-            )}
+            ) : !cloud ? (
+              <p className="text-fg3 text-xs">HTTPS uses your Zeros GitHub sign-in.</p>
+            ) : null}
           </div>
 
           {/* Parent folder */}
