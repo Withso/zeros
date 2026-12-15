@@ -1792,6 +1792,10 @@ export const DesignInspector = React.memo(function DesignInspector({
   const previewDirectoryId = useDesignWorkspaceUiStore(state =>
     workspaceId ? state.byWorkspace[workspaceId]?.directoryId : undefined,
   );
+  // The whole selection, across frames: Create component is for one target.
+  const selectedTargetCount = useDesignWorkspaceUiStore(state =>
+    workspaceId ? state.byWorkspace[workspaceId]?.selectedTargets?.length ?? 0 : 0,
+  );
   const pendingHistoryByOwnerRef = useRef(new Map<string, number>());
   const previewOwner = useMemo(() => ({
     active, workspaceId, directoryId: previewDirectoryId,
@@ -3786,7 +3790,7 @@ export const DesignInspector = React.memo(function DesignInspector({
   // The selection's kind, not the header's derived flags, which wait on the
   // panel being active and visible.
   const componentCandidate = onAskAgent && workspaceId && frame && !playing && (frameSelected || selectedNodeId) &&
-    styleNodeIds.length <= 1 && selectionKind === "ordinary" && frame.kind !== "text" &&
+    styleNodeIds.length <= 1 && selectedTargetCount <= 1 && selectionKind === "ordinary" && frame.kind !== "text" &&
     !frameComponentPresentation && !frame.component && !missingComponent
     ? {
         directory: designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.directory ?? "",

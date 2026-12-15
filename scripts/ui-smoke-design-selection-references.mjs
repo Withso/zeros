@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 export async function runDesignSelectionReferencesSmoke({ page, check }) {
   const previousViewport = page.viewportSize();
@@ -142,6 +142,14 @@ export async function runDesignSelectedFrameDeletionSmoke({ page, check }) {
     const pricing = page.locator('[data-design-frame-row="pricing.html"]');
     await pricing.click({ modifiers: ["Shift"] });
     await expect(page.locator("[data-composer-design-pill]")).toContainText("2 selected");
+    if (!scoped) {
+      // Create component makes one component: two frames get no offer.
+      await showPropertiesTab(page);
+      check("two selected frames offer no Create component",
+        (await page.locator("[data-design-create-component]").count()) === 0 &&
+          (await page.locator("[data-design-inspector-header]").isVisible()));
+      await openLayersDrawer(page);
+    }
     await pricing.press("Delete");
     await expect(page.locator('[data-design-frame="pricing.html"]')).toHaveCount(0);
     await expect(page.locator('[data-design-frame="home.html"]')).toHaveCount(1);
