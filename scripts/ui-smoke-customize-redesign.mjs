@@ -281,34 +281,30 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await menu.getByRole("menuitem", { name: /^Repositories/ }).hover();
     const search = page.getByRole("combobox", { name: "Search repositories" });
     await expect(search).toBeVisible();
+    // GitHub accounts first; Repo A is acme/app checked out here, so it joins that row (Cust-MCP-Repo-view #1).
     await expect(page.getByRole("option", { name: /acme\/app/ })).toBeVisible();
-    await expect(page.getByRole("option", { name: /Repo A/ })).toBeVisible();
+    await expect(page.getByRole("option", { name: /Repo A/ })).toHaveCount(0);
+    await expect(page.getByText("From the GitHub accounts connected to Acme and the repositories on this computer.")).toBeVisible();
     await search.fill("site");
     await expect(page.getByRole("option")).toHaveText(["acme/site"]);
     await search.fill("app");
     await shot(page, "dropdown-repositories");
     await page.getByRole("option", { name: /acme\/app/ }).click();
+    // D84: Repo A is acme/app checked out here: its view goes by the GitHub
+    // name and lists what the repository gets, plus This computer.
     await expect(page.getByRole("button", { name: /^Install MCPs for acme\/app/ })).toBeVisible();
-    await expect(row(page, "app-search")).toBeVisible();
-    await expect(page.getByRole("region", { name: "From your views" }).getByRole("button", { name: /^shared-docs/ })).toBeVisible();
     check("The picker shows a dot for Myself and searches repositories", true);
+    const here = page.getByRole("region", { name: "From your views" });
+    await expect(here.getByRole("button", { name: /^shared-docs\s*Acme · / })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Only in this repository" }).getByRole("button", { name: /^app-search\s*Acme · / })).toBeVisible();
+    await expect(here.getByRole("button", { name: /^docs\s*This computer · / })).toBeVisible();
+    await shot(page, "checkout-repository");
+    check("A checkout matched by its origin lists its organization repository's servers", true);
     // D83: a member switches Used in here only for their own servers.
     await expect(page.getByRole("switch", { name: "Use my-tracker in acme/app" })).toBeChecked();
     await expect(page.getByRole("switch", { name: "Use shared-docs in acme/app" })).toHaveCount(0);
     if (SHOTS) { await page.getByRole("switch", { name: "Use my-tracker in acme/app" }).scrollIntoViewIfNeeded(); await shot(page, "repository-switch"); }
     check("A repository list offers its Used in switch only where you may change it", true);
-
-    // D84: a checkout on this Mac lists what its GitHub repository gets.
-    await page.getByRole("button", { name: /^Install MCPs for/ }).click();
-    await page.getByRole("menuitem", { name: /^Repositories/ }).hover();
-    await page.getByRole("option", { name: /Repo A/ }).click();
-    await expect(page.getByRole("button", { name: /^Install MCPs for Repo A/ })).toBeVisible();
-    const here = page.getByRole("region", { name: "Also here" });
-    await expect(here.getByRole("button", { name: /^shared-docs\s*Acme · / })).toBeVisible();
-    await expect(here.getByRole("button", { name: /^app-search\s*Acme · / })).toBeVisible();
-    await expect(here.getByRole("button", { name: /^docs\s*This computer · / })).toBeVisible();
-    await shot(page, "checkout-repository");
-    check("A checkout matched by its origin lists its organization repository's servers", true);
 
     // ── Myself: one sign-in through the control plane ──
     await chooseView(page, "Myself");

@@ -99,6 +99,8 @@ import {
   writeLocalServer,
   type McpRow,
 } from "./mcp-view-sources";
+import { requestUserSettingsSection } from "../../settings/settings-navigation";
+import { useWorkspaceStore } from "../../../state/workspace-store";
 
 const CATEGORY_LABELS: Record<CustomizeCategory, string> = { mcp: "MCP servers", skills: "Skills" };
 const SELECTION_SETTING_KEY = "customize:selection";
@@ -265,8 +267,11 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   if (allProjects.length > 0) sawProjects.current = true;
   // No catalog key yet (account still settling at startup) is unknown, not
   // empty: a remembered repository view stays until its catalog is read.
+  const serverRepos = useMemo(() => cloud.data
+    ? new Set(cloud.rows.flatMap((row) => row.repository ? [row.repository.toLowerCase()] : []))
+    : null, [cloud.data, cloud.rows]);
   const { view, prune } = resolveCustomizeView(raw, {
-    localRepoIds, localReposConfirmed: sawProjects.current, githubRepos: cloud.repositoryKey ? githubRepos : null,
+    localRepoIds, localReposConfirmed: sawProjects.current, githubRepos: cloud.repositoryKey ? githubRepos : null, serverRepos,
   });
 
   const rememberOwner = useCallback(() => {
@@ -341,9 +346,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     }
     // This computer first: its rows are on the Mac at once, so the
     // organization's, read later, never move them (D84).
+    // A checkout of one of the organization's repositories reads as that
+    // repository: its own servers here, the rest from your views (Cust-MCP-Repo-view #2).
     const cloudHere = checkoutRepo ? repositoryViewRows(checkoutRepo, cloudRows, [], placedRows) : null;
-    const also = cloudHere ? [...local.rows, ...cloudHere.own, ...cloudHere.also] : local.rows;
-    return { own: repoProject ? repoLocal.rows : [], groups: [{ title: "Also here", rows: also }] };
+    const own = repoProject ? repoLocal.rows : [];
+    if (!cloudHere) return { own, groups: [{ title: "From your views", rows: local.rows }] };
+    return { own: [...own, ...cloudHere.own], groups: [{ title: "From your views", rows: [...local.rows, ...cloudHere.also], note: "Switches here only change this repository." }] };
   }, [view, local.rows, extras.inherited, extras.found, cloudRows, githubRepo, repoProject, repoLocal.rows, checkoutRepo, placedRows]);
   const attentionRows = lists.own.filter((row) => row.needsAttention);
   const restRows = lists.own.filter((row) => !row.needsAttention);
@@ -573,7 +581,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     setSwitching({ key: row.key, used });
     void run(async () => {
       await setServerUsedIn(repositoryKey, row, repository, used);
-      toast(`${name} ${used ? "on" : "off"} in ${repository}`, {
+      toast(`${mcpDisplayName(row.server) || name} is ${used ? "on" : "off"} in ${repository}.`, {
         duration: UNDO_TOAST_MS,
         action: {
           label: "Undo",
@@ -900,6 +908,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const ownLoading = cloudView ? !cloud.data && !cloud.error : view === "local" ? local.loading : repoLocal.loading;
   const ownError = cloudView ? (cloud.error && !cloud.data ? "Couldn’t load MCP servers." : null) : view === "local" ? local.error : repoLocal.error;
   const emptyText = view === "org" ? `${organizationName ?? "Your organization"} hasn’t shared any servers yet.` : "No servers yet.";
+  const openGithubSettings = () => {
+    requestUserSettingsSection("org-github");
+    useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  };
   const importOffer = view === "local" && attentionRows.length === 0 && extras.found.length > 0
     ? importOfferText(extras.found) : null;
   const ownTitle = repositoryView ? "Only in this repository" : "Servers";
@@ -907,7 +919,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const skillsQuery = useMemo(() => repoProject ? { ...USER_SKILLS_QUERY, repoRoot: repoProject.repoRoot } : USER_SKILLS_QUERY, [repoProject]);
   const currentLabel = viewLabel(view, {
     organization: organizationName,
-    repository: repoProject?.name ?? githubRepo ?? undefined,
+    // A checkout that is one of the organization's repositories goes by its
+    // GitHub name, as the picker lists it (Cust-MCP-Repo-view #2).
+    repository: viewRepository ?? repoProject?.name ?? undefined,
   });
 
   return (
@@ -954,6 +968,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                     attention={attention}
                     onChange={chooseView}
                     onWarmRepositories={() => { if (mcpActive) setWarmRepos(true); }}
+                    onOpenGithubSettings={openGithubSettings}
                   />
                   {organizationName && view !== "local" && view !== "org" ? <span className="text-fg3 min-w-0 truncate font-normal">in {organizationName}</span> : null}
                 </h2>
@@ -1006,7 +1021,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                     </MessageRow>
                   ) : null}
                   {githubRepo && repositories.data && githubRepos && !githubRepos.has(githubRepo.toLowerCase())
-                    ? <MessageRow tone="warning" flush>This repository is no longer connected.</MessageRow> : null}
+                    ? (
+                      // Lost access (Cust-MCP-Repo-view #5): the servers stay, cloud chats stop using them.
+                      <MessageRow tone="warning" flush
+                        actions={<Button variant="secondary" size="compact" onClick={openGithubSettings}>GitHub settings</Button>}>
+                        You no longer have access to {githubRepo} on GitHub. Its servers are kept but don’t run in cloud chats until access comes back.
+                      </MessageRow>
+                    ) : null}
                   {attentionRows.length > 0 ? (
                     <ListSection title="Needs attention" meta={String(attentionRows.length)}>{attentionRows.map(renderRow)}</ListSection>
                   ) : null}
