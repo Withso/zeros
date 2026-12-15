@@ -20,6 +20,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Field } from "../../../shared/ui/primitives/field";
 import { IconButton } from "../../../shared/ui/primitives/icon-button";
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
+import { Switch } from "../../../shared/ui/primitives/switch";
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
 import { SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { homeRelative, skillDraftError, skillMetadata, type SkillField, type SkillRow } from "./skills-view-model";
@@ -93,6 +94,8 @@ export interface SkillDrawerActions {
   onCancel: () => void;
   /** Shows the SKILL.md in Finder (native app only). */
   onShowFile?: (entry: ExtensionEntry) => void;
+  /** The Use switch: agents load the skill in new chats only while it's on. */
+  use?: { on: boolean; onChange: (on: boolean) => void };
 }
 
 /** One Zeros skill (`row`), or a new one when `row` is null. `row` is the
@@ -249,6 +252,13 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
           </section>
         ) : null}
 
+        {!creating && actions.use && live ? (
+          <SettingsList>
+            <SettingsRow label="Use this skill" hint="Agents load it in new chats">
+              <Switch aria-label={`Use ${row.entry.name}`} checked={actions.use.on} disabled={busy} onCheckedChange={actions.use.onChange} />
+            </SettingsRow>
+          </SettingsList>
+        ) : null}
         {repairable ? <section aria-label="Skill" className="flex flex-col gap-4">{fields}</section> : null}
 
         <Stored path={creating ? null : row.entry.sourcePath} />

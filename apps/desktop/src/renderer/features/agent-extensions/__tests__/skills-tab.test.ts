@@ -31,6 +31,11 @@ vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
       fixture.libraries.set(layer, [...(fixture.libraries.get(layer) ?? []).filter((skill) => skill.id !== saved.id), saved]);
       return saved;
     }
+    if (op === "skills.setZerosEnabled") {
+      fixture.libraries.set(layer, (fixture.libraries.get(layer) ?? []).map((skill) => skill.id === params.name
+        ? { ...skill, status: params.enabled ? "available" as const : "disabled" as const } : skill));
+      return { ok: true };
+    }
     if (op === "skills.removeZeros") {
       fixture.libraries.set(layer, (fixture.libraries.get(layer) ?? []).filter((skill) => skill.id !== params.name));
       return { ok: true };
@@ -142,6 +147,21 @@ describe("the Skills tab", () => {
     expect(fixture.calls.find((call) => call.op === "skills.removeZeros")?.params).toEqual({ name: "notes", repoRoot: "/repo/a", expectedRevision: "saved" });
     expect(host.querySelector("[role=dialog]")).toBeNull();
     expect(host.textContent).toContain("No skills yet.");
+  });
+
+  it("turns a skill off from its row and on again from its drawer", async () => {
+    await render();
+    const toggle = () => host.querySelector<HTMLButtonElement>("[aria-label='Use review'][role=switch]")!;
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await click(toggle());
+    expect(fixture.calls.find((call) => call.op === "skills.setZerosEnabled")?.params).toEqual({ name: "review", enabled: false });
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    await click(button(/^review/));
+    const card = host.querySelector<HTMLButtonElement>("[role=dialog] [aria-label='Use review'][role=switch]")!;
+    expect(card.getAttribute("aria-checked")).toBe("false");
+    await click(card);
+    expect(fixture.calls.filter((call) => call.op === "skills.setZerosEnabled").at(-1)?.params).toEqual({ name: "review", enabled: true });
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
   });
 
   it("closes the drawer when the layer changes", async () => {

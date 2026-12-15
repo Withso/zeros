@@ -24,6 +24,7 @@ import {
 
 import { cn } from "../../../shared/ui/cn";
 import { Button } from "../../../shared/ui/primitives/button";
+import { Switch } from "../../../shared/ui/primitives/switch";
 import { ListRow } from "../../../shared/ui/primitives/list-row";
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { SkeletonLine } from "../../../shared/ui/primitives/skeleton";
@@ -198,6 +199,22 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
     });
     return true;
   }, "Couldn’t remove this skill.").then((done) => done === true);
+  // The Use switch (Set-Prop-customize-skills): agents get a skill only while it's on.
+  const [switching, setSwitching] = useState<{ key: string; on: boolean } | null>(null);
+  const setEnabled = (row: SkillRow, enabled: boolean) => {
+    setSwitching({ key: row.key, on: enabled });
+    void run(async () => {
+      const startedFor = owner;
+      if (!bridge || !isLocal) throw new Error("Connect to the local engine to change skills.");
+      await workspaceOp(bridge, "skills.setZerosEnabled", { name: row.entry.id, enabled, ...(repoRoot ? { repoRoot } : {}) });
+      await reread(startedFor).catch(() => undefined);
+    }, "Couldn’t change this skill.").finally(() => { if (mounted.current) setSwitching(null); });
+  };
+  const isOn = (row: SkillRow) => switching?.key === row.key ? switching.on : row.entry.status !== "disabled";
+  const skillSwitch = (row: SkillRow) => (
+    <Switch aria-label={`Use ${row.entry.name}`} checked={isOn(row)} disabled={busy || offline} onCheckedChange={(on) => setEnabled(row, on)} />
+  );
+
   const reload = async (row: SkillRow): Promise<ExtensionEntry | null | undefined> => {
     try {
       const inventory = await reread(owner);
@@ -326,7 +343,7 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
           </div>
         ) : lists.mine.length === 0 && lists.attention.length > 0 ? (
           <p className="text-fg3 m-0 flex min-h-12 items-center text-xs leading-4.5" data-customize-empty="">Nothing else here.</p>
-        ) : lists.mine.map((row) => renderRow(row))}
+        ) : lists.mine.map((row) => renderRow(row, skillSwitch(row)))}
       </ListSection>
       {lists.other.length ? (
         <ListSection title="Also on this computer" meta="Read-only">{lists.other.map((row) => renderRow(row, readOnlyMark(row)))}</ListSection>
@@ -344,6 +361,7 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
     onRemove: remove,
     onCancel: close,
     ...(showFile ? { onShowFile: showFile } : {}),
+    ...(row && !row.invalid ? { use: { on: isOn(row), onChange: (on: boolean) => setEnabled(row, on) } } : {}),
   });
   let drawer: ReactNode = null;
   if (opened?.kind === "new" && opened.owner === owner)
