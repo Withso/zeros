@@ -133,11 +133,12 @@ struct TranscriptScreen: View {
                 if store.sender.busy || !outgoing.isEmpty {
                     ActivityLead(subject: .session(id: store.key.chatID), working: true)
                 }
-                Text(title).font(.headline).foregroundStyle(ZerosColor.ink).lineLimit(1)
+                Text(title).font(.headline).foregroundStyle(ZerosColor.ink).lineLimit(1).truncationMode(.tail)
                 Image("lucide-chevron-down").font(.caption).foregroundStyle(ZerosColor.secondary)
                     .accessibilityHidden(true)
             }
-            .frame(minHeight: 44).contentShape(.rect)
+            // A principal item isn't narrowed by the bar, so a long title would run under back and ⋯: keep it between them.
+            .frame(maxWidth: 220, minHeight: 44).contentShape(.rect)
             // Bar items don't grow with text size; a long press shows the title large instead.
             .accessibilityShowsLargeContentViewer { Text(title) }
         }
