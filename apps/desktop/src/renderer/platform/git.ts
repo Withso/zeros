@@ -14,12 +14,7 @@ import { requestCloudGithubPrFor } from "./cloud-github-pr";
 import { readCloudPr, readCloudPrCheckAnnotations } from "./cloud-pr-direct";
 import { cloudGithubPrScope } from "./cloud-github-pr-scope";
 import { rememberPrMergeAccess } from "./pr-merge-access";
-import {
-  GITHUB_MERGE_METHODS,
-  GITHUB_REVIEW_KEY,
-  readPreferredMergeMethod,
-  selectMergeMethod,
-} from "./pr-merge-method";
+import { defaultGithubMergeMethod, rememberPrMergeMethods } from "./pr-merge-method";
 import type { DesignCanvasItemInput } from "./bridge/design-bridge";
 import type {
   WorkingDirectoriesWire,
@@ -2138,8 +2133,10 @@ export async function ghPrGet(args: {
   if (cloud) {
     const scope = cloudGithubPrScope(args.workspaceId);
     const pr = await cloud as PR;
-    if (cloudGithubPrScope(args.workspaceId) === scope)
+    if (cloudGithubPrScope(args.workspaceId) === scope) {
       rememberPrMergeAccess(args.workspaceId, args.prNumber, pr.canMerge);
+      rememberPrMergeMethods(args.workspaceId, args.prNumber, pr.allowedMergeMethods);
+    }
     return pr;
   }
   const bridge = requireBridge("read the pull request");
@@ -2147,8 +2144,10 @@ export async function ghPrGet(args: {
   const pending = inflightPrGets.get(key);
   if (pending) return pending;
   const request = bridgeGhPrGet(bridge, args).then((pr) => {
-    if (getActiveBridge() === bridge)
+    if (getActiveBridge() === bridge) {
       rememberPrMergeAccess(args.workspaceId, args.prNumber, pr.canMerge);
+      rememberPrMergeMethods(args.workspaceId, args.prNumber, pr.allowedMergeMethods);
+    }
     return pr;
   }).finally(() => {
     if (inflightPrGets.get(key) === request) inflightPrGets.delete(key);
@@ -2217,11 +2216,7 @@ export async function ghPrMergeDefault(
     throw new Error("Your GitHub connection or workspace changed. Refresh before continuing.");
   if (pr.canMerge === false)
     throw new Error("Your GitHub connection needs write access to merge this pull request.");
-  const { allowedMergeMethods } = pr;
-  const method = selectMergeMethod(
-    GITHUB_MERGE_METHODS.filter((method) => allowedMergeMethods?.includes(method) ?? true),
-    readPreferredMergeMethod(GITHUB_REVIEW_KEY),
-  );
+  const method = defaultGithubMergeMethod(pr.allowedMergeMethods);
   if (!method)
     throw new Error("This repository has no merge method enabled.");
   return ghPrMerge({ ...args, method, revision: { headSha: pr.headSha, baseSha: pr.baseSha } });

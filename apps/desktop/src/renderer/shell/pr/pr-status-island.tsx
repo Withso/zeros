@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { announceMergedArchive } from "./merged-archive";
+import { mergeButtonTooltip } from "../../platform/pr-merge-method";
 import {
   Archive as ArchiveIcon,
   ArrowDown,
@@ -1016,7 +1017,8 @@ export function PrStatusIsland({
         return (
           <Tooltip
             key={action.kind}
-            label={gated ? AGENT_WORKING_REASON : action.disabledReason ?? action.label}
+            label={gated ? AGENT_WORKING_REASON : action.disabledReason ??
+              (action.kind === "merge" ? mergeButtonTooltip(data?.pr?.allowedMergeMethods) : action.label)}
           >
             {/* span keeps the tooltip live over a disabled button (disabled
                 elements receive no pointer events, so the wrapper triggers). */}

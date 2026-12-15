@@ -25,6 +25,12 @@ export async function runPrActionsSmoke({ page, check }) {
     await expect(button).toBeEnabled();
     check(`Summary ${label} sends the specific Git brief to its own chat`, true);
   }
+  await page.goto(`${base}?action=merge`);
+  const merge = page.getByRole("button", { name: "Merge", exact: true });
+  await merge.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Rebase and merge");
+  check("Merge's tooltip names the first method the repository allows", true);
+  await page.mouse.move(0, 0);
   for (const finishOffline of [false, true]) {
     await page.goto(`${base}?holdPrompt=1`);
     await page.getByRole("button", { name: "Create PR", exact: true }).click();
