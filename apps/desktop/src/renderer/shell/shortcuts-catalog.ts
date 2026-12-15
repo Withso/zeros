@@ -341,6 +341,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["new", "pull request", "existing", "tab"],
       },
       {
+        id: "create-workspace-without-sending",
+        label: "Create a workspace without sending the prompt",
+        keys: ["⌥↵"],
+        keywords: ["new", "draft", "unsent", "hold", "prompt"],
+      },
+      {
         id: "close-tab",
         label: "Close tab",
         keys: ["⌘W"],

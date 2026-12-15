@@ -441,7 +441,7 @@ function ActiveDispatcherPage({
         const chatId = createDispatcherChat({ dispatch, repoRoot, folder, payload: cloudDispatcherPayload(payload, folder), validationPending: true, open });
         watchCloudCreateOutcome({ ...outcome, chatId, payload });
         consumeDraft(payload);
-        if (!open) toast.success("Cloud workspace created", { description: "Your prompt is in its chat and sends when you open it." });
+        if (!open) toast.success("Cloud workspace created", { description: payload.holdPrompt ? "Your prompt is in its chat, unsent." : "Your prompt is in its chat and sends when you open it." });
       } else {
         const chat = spawnPreparedDefaultChat({ folder, repoRoot, dispatch });
         watchCloudCreateOutcome({ ...outcome, chatId: chat.id, ...(draftKey ? { emptyDraftKey: draftKey } : {}) });

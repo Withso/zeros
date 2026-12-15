@@ -17,7 +17,7 @@ export function cloudDispatcherPayload(
 
 /** Publish the selected chat configuration and its destination together. The
  * draft must exist before the chat mounts; AgentChat consumes the send intent
- * once its session is ready. Direct folder chats have no checkout to wait for. */
+ * once its session is ready, and a held prompt stays an unsent draft. Direct folder chats have no checkout to wait for. */
 export function createDispatcherChat({
   dispatch,
   repoRoot,
@@ -79,7 +79,7 @@ export function createDispatcherChat({
   } else {
     dispatch({ type: "MERGE_CHATS", chats: [chat] });
   }
-  if (payload.serialized) {
+  if (payload.serialized && !payload.holdPrompt) {
     dispatch({ type: "REQUEST_AUTO_SEND", chatId });
   }
 

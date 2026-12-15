@@ -22,7 +22,8 @@ import {
   GITHUB_READ_MAX_AGE_MS,
 } from "../../state/read-caches";
 import { useRecoveringRead } from "../../state/use-recovering-read";
-import { BaseList, ReadState, SourceIcon } from "./create-from-source";
+import { BaseList, ReadState, SourceIcon, UseDefaultBranch } from "./create-from-source";
+import { rememberCreateSourceTab, rememberedCreateSourceTab } from "./create-source-tab";
 import { searchBranches, searchPullRequests, type DispatcherBase } from "./dispatcher-source";
 
 export function computerSourceReadKey(
@@ -135,6 +136,8 @@ export function CloudComputerSourcePicker({
 }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState("branches");
+  // A chosen source opens its own tab; otherwise the tab used last.
+  const openTab = () => value ? (value.kind === "pr" ? "prs" : "branches") : rememberedCreateSourceTab("cloud") ?? "branches";
   const [query, setQuery] = useState("");
   const branches = useRecoveringRead(
     computerBranchesCache,
@@ -161,7 +164,7 @@ export function CloudComputerSourcePicker({
     onOpenRequestHandled?.();
     if (!active || disabled || !repository) return;
     setQuery("");
-    setTab(value?.kind === "pr" ? "prs" : "branches");
+    setTab(openTab());
     warm();
     setOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -189,7 +192,7 @@ export function CloudComputerSourcePicker({
         setOpen(next);
         if (next) {
           setQuery("");
-          setTab(value?.kind === "pr" ? "prs" : "branches");
+          setTab(openTab());
         }
       }}
     >
@@ -225,6 +228,7 @@ export function CloudComputerSourcePicker({
           </Button>
         </PopoverTrigger>
       </Tooltip>
+      {value && repository && !disabled && <UseDefaultBranch onClick={() => onChange(null)} />}
       <PopoverContent
         align="start"
         sideOffset={6}
@@ -263,7 +267,10 @@ export function CloudComputerSourcePicker({
         </div>
         <Tabs
           value={tab}
-          onValueChange={setTab}
+          onValueChange={(next) => {
+            setTab(next);
+            if (next === "branches" || next === "prs") rememberCreateSourceTab("cloud", next);
+          }}
           className="flex min-h-0 flex-col"
         >
           <TabsList

@@ -1,12 +1,17 @@
 import { ChevronDown, FolderOpen, Plus } from "lucide-react";
+import { useMemo } from "react";
 import { Button, GithubIcon } from "../../shared/ui";
+import { Tooltip } from "../../shared/ui/primitives";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuEmpty,
   DropdownMenuItem,
+  DropdownMenuSearch,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
+import { CREATE_PICKER_SEARCH_MIN, nameMatches, sortByName, useCreatePickerQuery } from "./create-picker-search";
 import { RepositoryIcon } from "../../features/repositories/repository-icon";
 import type { Project } from "../../state/projects-store";
 
@@ -33,8 +38,13 @@ export function LocalProjectPicker({
   onOpenGithubProject: () => void;
   onQuickStart: () => void;
 }) {
+  const [query, setQuery] = useCreatePickerQuery(open);
+  const sorted = useMemo(() => sortByName(projects, project => project.name), [projects]);
+  const searchable = projects.length >= CREATE_PICKER_SEARCH_MIN;
+  const rows = searchable ? sorted.filter(project => nameMatches(project.name, query)) : sorted;
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
+      <Tooltip label={selected?.name} disabled={open}>
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
@@ -49,10 +59,12 @@ export function LocalProjectPicker({
           <ChevronDown size={12} className="text-fg2 opacity-70" />
         </Button>
       </DropdownMenuTrigger>
+      </Tooltip>
       <DropdownMenuContent
         align="start"
         sideOffset={4}
         className="min-w-[220px]"
+        header={searchable ? <DropdownMenuSearch value={query} onValueChange={setQuery} placeholder="Search projects" aria-label="Search projects" /> : undefined}
         footer={
           <>
             <DropdownMenuItem onSelect={onOpenProject}>
@@ -71,7 +83,7 @@ export function LocalProjectPicker({
           </>
         }
       >
-        {projects.map((p) => (
+        {rows.map((p) => (
           <DropdownMenuItem
             key={p.id}
             data-selected={p.id === selected?.id || undefined}
@@ -85,6 +97,7 @@ export function LocalProjectPicker({
             <span className="truncate">{p.name}</span>
           </DropdownMenuItem>
         ))}
+        {searchable && rows.length === 0 && <DropdownMenuEmpty>No projects match</DropdownMenuEmpty>}
       </DropdownMenuContent>
     </DropdownMenu>
   );

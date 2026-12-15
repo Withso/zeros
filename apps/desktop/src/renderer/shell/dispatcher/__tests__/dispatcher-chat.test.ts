@@ -143,6 +143,30 @@ describe("dispatcher chat destination", () => {
     expect(state.chats[0].folder).toBe(folder);
   });
 
+  it("leaves a held prompt unsent in the new chat's draft", () => {
+    const actions: Action[] = [];
+    const serialized: NonNullable<DispatcherCreatePayload["serialized"]> = {
+      isEmpty: false,
+      segments: [{ type: "text", text: "Create a page" }],
+      displayText: "Create a page",
+      attachments: [],
+      json: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Create a page" }] }] },
+    };
+    const id = createDispatcherChat({
+      dispatch: (action) => {
+        actions.push(action);
+        useWorkspaceStore.getState().dispatch(action);
+      },
+      repoRoot: folder,
+      folder,
+      payload: { ...payload, serialized, holdPrompt: true },
+    });
+    expect(actions.map((action) => action.type)).toEqual(["SET_CHAT_DRAFT", "ADD_CHAT"]);
+    const state = useWorkspaceStore.getState();
+    expect(state.chatComposerDrafts[id]).toEqual({ text: "Create a page", attachments: [], json: serialized.json });
+    expect(state.pendingAutoSend).toEqual({});
+  });
+
   it("keeps prepared Git worktrees pending at their reserved path", () => {
     const path = `${folder}/.worktrees/task`;
     createDispatcherChat({

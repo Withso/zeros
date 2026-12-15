@@ -37,9 +37,9 @@ describe("Create from a cloud project", () => {
       .toEqual({ organizationId: org, repository: { owner: "withso", name: "okit" }, sourceBranch: "main" });
   });
 
-  it("lists the organization's projects, then Only you; a route from a project's workspace or a repository's group picks it", () => {
+  it("lists the organization's projects by name, then Only you; a route from a project's workspace or a repository's group picks it", () => {
     expect(cloudProjectGroups([mine, zeros, okit], "Withso").map(group => [group.label, group.rows.map(row => row.name)]))
-      .toEqual([["Withso", ["Zeros", "Okit"]], ["Only you", ["client-app"]]]);
+      .toEqual([["Withso", ["Okit", "Zeros"]], ["Only you", ["client-app"]]]);
     expect(cloudProjectIntent(`cloud-project:${org}:project:${zeros.id}`, [zeros, okit])).toBe(zeros.id);
     expect(cloudProjectIntent(`cloud-repository:${org}:github.com:withso/okit`, [zeros, okit])).toBe(okit.id);
     expect(cloudProjectIntent(`cloud-repository:${org}:github.com:withso/zeros`, [zeros, okit])).toBeNull();
