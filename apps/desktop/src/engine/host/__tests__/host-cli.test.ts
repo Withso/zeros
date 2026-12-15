@@ -532,7 +532,7 @@ describe("host controllers across the schema 5 rebuild", () => {
     await second.end();
     const after = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
     try {
-      expect((after.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(7);
+      expect((after.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(8);
       expect(after.prepare("SELECT grant_epoch, revoked_at IS NOT NULL AS revoked FROM host_controllers WHERE controller_id = ?").get(revokedId))
         .toEqual({ grant_epoch: 3, revoked: 1 });
       // Fixture admission never needed a device key, so none was created.
@@ -548,14 +548,17 @@ describe("zeros host pairing review and repositories", () => {
     const out: string[] = [];
     const err: string[] = [];
     const asked: string[] = [];
+    /** Printed lines and prompts, in the order the owner saw them. */
+    const seen: string[] = [];
     const code = await runHostCli(["pairing", "review", "--profile", profile], {
-      io: { out: line => out.push(line), err: line => err.push(line) },
+      io: { out: line => { out.push(line); seen.push(line); }, err: line => err.push(line) },
       prompt: async question => {
         asked.push(question);
+        seen.push(question);
         return answers.shift() ?? "";
       },
     });
-    return { code, out: out.join("\n"), err: err.join("\n"), asked };
+    return { code, out: out.join("\n"), err: err.join("\n"), asked, seen };
   }
 
   /** A controller asks to pair over the host's socket and confirms the offer, as the desktop would. */
@@ -597,6 +600,12 @@ describe("zeros host pairing review and repositories", () => {
     // The host never prints the code; every capability prompt starts empty.
     expect(approved.out).not.toContain(pairing.code);
     expect(approved.asked[1]).toMatch(/Capabilities for web \(Enter for none\)/);
+    // What Read covers is said right after the capability list, before any repository's capabilities are chosen.
+    const listed = approved.seen.findIndex(line => line.startsWith("Capabilities: "));
+    expect(approved.seen[listed + 1]).toBe(
+      "Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices.",
+    );
+    expect(approved.seen[listed + 2]).toMatch(/^Capabilities for web /);
     expect(await pairing.verdict()).toMatchObject({ ok: true, verdict: { kind: "approved", grant: { repositories: { web: ["read", "run-agent"] } } } });
     await pairing.client.close();
 

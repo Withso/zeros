@@ -49,7 +49,10 @@ export class RealHostEnginePort implements HostEnginePort {
       if (event.kind === "text") emit({ kind: "text", turnId: event.turnId, text: event.text });
       else if (event.kind === "done") emit({ kind: "done", turnId: event.turnId, stopReason: event.stopReason });
       else if (event.kind === "permission")
-        emit({ kind: "permission", turnId: event.turnId, providerRequestId: event.requestId, title: event.title });
+        emit({
+          kind: "permission", turnId: event.turnId, providerRequestId: event.requestId, title: event.title,
+          ...(event.needs ? { needs: event.needs } : {}),
+        });
       else if (event.kind === "edit") {
         this.edits.set(event.requestId, { chatId: event.sessionId, path: event.path, content: event.content });
         emit({ kind: "edit", turnId: event.turnId, providerRequestId: event.requestId, path: event.path });
@@ -344,6 +347,11 @@ export class RealHostEnginePort implements HostEnginePort {
     if (realpathSync(full) !== full) return false;
     const there = lstatSync(full);
     return there.dev === opened.dev && there.ino === opened.ino;
+  }
+
+  /** The host never offered this permission: its owner lacks the capability it needs. */
+  refuseForCapability(providerRequestId: string): void {
+    this.provider.refuseForCapability(providerRequestId);
   }
 
   /** Answers a pending edit request as refused without touching the checkout (the host is stopping). */

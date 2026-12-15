@@ -14,8 +14,48 @@ export function hostDbAtVersion1(file: string, ledgerId = randomUUID(), createdA
   return db;
 }
 
+/**
+ * Takes a host.db back to schema 7: host_transcript rebuilt with migration 6's
+ * definition, every row kept. A refusal cannot exist at schema 7, so it refuses them.
+ */
+export function downgradeHostDbToVersion7(db: Database.Database): void {
+  const refused = db.prepare("SELECT COUNT(*) AS n FROM host_transcript WHERE kind = 'refused'").get() as { n: number };
+  if (refused.n) throw new Error("A schema 7 host.db holds no transcript refusals.");
+  db.exec(`
+    BEGIN IMMEDIATE;
+    DROP TRIGGER host_transcript_appended; DROP TRIGGER host_transcript_fixed; DROP TRIGGER host_transcript_kept;
+    ALTER TABLE host_transcript RENAME TO host_transcript_v8_old;
+    CREATE TABLE host_transcript (
+      workspace_id       TEXT NOT NULL,
+      binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+      chat_id            TEXT NOT NULL,
+      seq                INTEGER NOT NULL CHECK (seq > 0),
+      turn_id            TEXT NOT NULL,
+      kind               TEXT NOT NULL CHECK (kind IN ('user', 'text', 'done', 'gap')),
+      body               TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 100000),
+      recorded_at        INTEGER NOT NULL,
+      PRIMARY KEY (workspace_id, chat_id, seq)
+    ) WITHOUT ROWID;
+    INSERT INTO host_transcript SELECT workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at FROM host_transcript_v8_old;
+    DROP TABLE host_transcript_v8_old;
+    CREATE TRIGGER host_transcript_appended
+      BEFORE INSERT ON host_transcript
+      WHEN EXISTS (SELECT 1 FROM host_transcript WHERE workspace_id = NEW.workspace_id AND chat_id = NEW.chat_id AND seq >= NEW.seq)
+      BEGIN SELECT RAISE(ABORT, 'A transcript only grows at its end'); END;
+    CREATE TRIGGER host_transcript_fixed
+      BEFORE UPDATE ON host_transcript
+      BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot change'); END;
+    CREATE TRIGGER host_transcript_kept
+      BEFORE DELETE ON host_transcript
+      BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot be removed'); END;
+    DELETE FROM schema_migrations WHERE version = 8;
+    COMMIT;
+  `);
+}
+
 /** Takes a host.db back to schema 6: approved repositories without a persistent identity, fixed except by retiring. */
 export function downgradeHostDbToVersion6(db: Database.Database): void {
+  if (db.prepare("SELECT 1 FROM schema_migrations WHERE version = 8").get()) downgradeHostDbToVersion7(db);
   db.exec(`
     BEGIN IMMEDIATE;
     DROP TRIGGER host_repositories_fixed;

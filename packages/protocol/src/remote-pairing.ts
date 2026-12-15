@@ -1,5 +1,5 @@
 /**
- * Device-key admission and pairing for `zeros.remote` (version 2).
+ * Device-key admission and pairing for `zeros.remote` (versions 2 and 3).
  *
  * The controller speaks first with a bounded introduction; the host answers
  * with a challenge held only by that connection. Every later signature covers
@@ -26,9 +26,24 @@ import {
 export const REMOTE_FIXTURE_VERSION = 1;
 /** Device-key admission and pairing. */
 export const REMOTE_DEVICE_KEY_VERSION = 2;
+/**
+ * Version 2's admission, pairing, signature contexts and transcript, plus
+ * structured `refused` events and transcript entries. A host sends a session
+ * negotiated at version 2 `REMOTE_REFUSAL_FALLBACK_TEXT` as agent text in
+ * place of each refusal, under the same sequence number.
+ */
+export const REMOTE_STRUCTURED_REFUSALS_VERSION = 3;
 /** The device-key versions this code implements: the only ones either side may negotiate. */
-export const REMOTE_DEVICE_KEY_VERSIONS: readonly number[] = Object.freeze([REMOTE_DEVICE_KEY_VERSION]);
+export const REMOTE_DEVICE_KEY_VERSIONS: readonly number[] = Object.freeze([REMOTE_DEVICE_KEY_VERSION, REMOTE_STRUCTURED_REFUSALS_VERSION]);
+/** What a version 2 controller is shown for a structured refusal. Fixed: it never carries host detail. */
+export const REMOTE_REFUSAL_FALLBACK_TEXT = 'Edit was not granted for this turn.';
 const implemented = (value: number) => REMOTE_DEVICE_KEY_VERSIONS.includes(value);
+/**
+ * What Read covers, told wherever capabilities are chosen or shown: a grant
+ * is per repository, not per workspace or per controller.
+ */
+export const REMOTE_READ_SCOPE_NOTICE =
+  'Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices.';
 /** An introduction larger than this is not answered. Hosts enforce it from the frame header, before buffering the body. */
 export const MAX_REMOTE_INTRODUCTION_BYTES = 1024;
 /** How long a connection may take to send its introduction. */
@@ -181,7 +196,7 @@ export type RemoteAccessEnded = z.infer<typeof RemoteAccessEndedSchema>;
 
 /**
  * The host's reading of a connection's first frame. Anything other than a
- * well-formed, small, version-2 introduction returns null and the host writes
+ * well-formed, small introduction returns null and the host writes
  * nothing: no error frame, no version list, no identity.
  */
 export function parseRemoteIntroduction(frame: unknown, frameBytes: number): RemoteIntroduction | null {
