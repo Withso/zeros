@@ -233,7 +233,7 @@ export function useDesignSystemEdits(
         setError(message);
         return message;
       };
-      if (!folder || !directory || current === null) return fail("The design system isn't loaded yet.");
+      if (!folder || !directory || current === null) return fail("The design system isn’t loaded yet.");
       const next = applyDesignSystemTokenEdit(current, edit);
       if (!next.ok) return fail(next.message);
       // Undo needs the entry exactly as this write removes it.

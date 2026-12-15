@@ -290,10 +290,10 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
         markDesignLivePageLoaded(propsRef.current.workspaceId, current.id, url);
         // The old page's title would name the wrong page.
         void write({ id: current.id, kind: "live", x: current.x, y: current.y, width: current.width, height: current.height, url },
-          "Couldn't change the live page address").catch(() => {});
+          "Couldn’t change the live page address").catch(() => {});
         return;
       }
-      void write({ kind: "live", x: at.x, y: at.y, width: NEW_SIZE.live.width, height: NEW_SIZE.live.height, url }, "Couldn't add the live page")
+      void write({ kind: "live", x: at.x, y: at.y, width: NEW_SIZE.live.width, height: NEW_SIZE.live.height, url }, "Couldn’t add the live page")
         .then((result) => {
           if (!result.itemId) return;
           // Placed here, so it loads without the click a shared canvas file needs.

@@ -310,7 +310,7 @@ export function DesignSystemView({
       <EmptyState
         icon={BookOpen}
         title="Couldn’t read the design system"
-        error={read.status === "error" ? read.message : "tokens.json isn't a design system file."}
+        error={read.status === "error" ? read.message : "tokens.json isn’t a design system file."}
         action={
           read.status === "error"
             ? <Button onClick={system.reload} disabled={!active}><RefreshCw aria-hidden />Try again</Button>

@@ -25,7 +25,7 @@ const floatingPanelSource = readFileSync(
 describe("design workspace inspector toolbar", () => {
   it("keeps successful saves silent and reports failures through a toast", () => {
     expect(source).not.toContain('toast.success("Design draft saved"');
-    expect(source).toContain('toast.error("Couldn\'t save design draft"');
+    expect(source).toContain('toast.error("Couldn’t save design draft"');
   });
   it("reports load errors without a canvas error card", () => {
     expect(source).not.toContain("<AlertTitle>Design unavailable</AlertTitle>");

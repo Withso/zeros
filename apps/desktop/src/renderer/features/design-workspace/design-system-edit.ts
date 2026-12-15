@@ -77,9 +77,9 @@ export function applyDesignSystemTokenEdit(source: string, edit: DesignSystemTok
   try {
     root = JSON.parse(source);
   } catch {
-    return { ok: false, message: "tokens.json changed and isn't valid JSON now." };
+    return { ok: false, message: "tokens.json changed and isn’t valid JSON now." };
   }
-  if (!isRecord(root)) return { ok: false, message: "tokens.json isn't a design system file." };
+  if (!isRecord(root)) return { ok: false, message: "tokens.json isn’t a design system file." };
   const raw = root[edit.section];
   // A section may be written as a bare list of tokens.
   const section = Array.isArray(raw) ? { tokens: raw } : raw;
@@ -112,7 +112,7 @@ export function applyDesignSystemTokenEdit(source: string, edit: DesignSystemTok
     return { ok: true, source: write(root, source) };
   }
 
-  if (index < 0) return { ok: false, message: `${name} isn't in tokens.json any more.` };
+  if (index < 0) return { ok: false, message: `${name} isn’t in tokens.json any more.` };
   const entry = tokens[index] as Record<string, unknown>;
 
   if (edit.kind === "delete") {
