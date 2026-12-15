@@ -193,7 +193,29 @@ async function exercise({ page, check }) {
   check("a Hand drag over a note pans the canvas, writes nothing and doesn't move the note on the canvas",
     (await itemWrites()) === writes && Math.abs(noteAfter.x - noteBefore.x - 50) < 2 && Math.abs(noteAfter.y - noteBefore.y - 30) < 2,
     JSON.stringify({ noteBefore, noteAfter }));
+  // Escape mid-drag belongs to the pan, even with an item selected: the camera
+  // goes back and the item stays selected.
   await page.keyboard.press("v");
+  await item("note").click();
+  await expect(item("note")).toHaveAttribute("data-selected", "");
+  await page.keyboard.press("h");
+  const cameraBeforeEscape = await cameraOf();
+  const noteBox = await item("note").boundingBox();
+  const noteNow = await center(item("note"));
+  await page.mouse.move(noteNow.x, noteNow.y);
+  await page.mouse.down();
+  await page.mouse.move(noteNow.x + 40, noteNow.y + 20, { steps: 4 });
+  // The pan paints before it commits: the note moves on screen first.
+  await expect.poll(async () => Math.round((await item("note").boundingBox()).x)).toBe(Math.round(noteBox.x + 40));
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect.poll(async () => Math.round((await item("note").boundingBox()).x)).toBe(Math.round(noteBox.x));
+  await expect.poll(async () => JSON.stringify(await cameraOf())).toBe(JSON.stringify(cameraBeforeEscape));
+  check("Escape during a Hand drag cancels the pan and keeps the selected item selected",
+    (await item("note").getAttribute("data-selected")) === "", await item("note").getAttribute("data-selected") ?? "not selected");
+  await page.keyboard.press("v");
+  await page.keyboard.press("Escape");
+  await expect(item("note")).not.toHaveAttribute("data-selected", "");
   await page.evaluate(async (camera) => {
     const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
     useDesignWorkspaceUiStore.getState().setViewport("ws_design_pages_harness", camera);

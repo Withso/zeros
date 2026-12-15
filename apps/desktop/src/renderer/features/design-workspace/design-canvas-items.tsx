@@ -116,6 +116,8 @@ export interface DesignCanvasItemsLayerProps {
   zoom: () => number;
   /** Space is held: the press pans instead. */
   panning: () => boolean;
+  /** A pan drag is under way; it owns Escape until it ends. */
+  panGesture?: () => boolean;
   focusCanvas: () => void;
   onOpenFile?: (path: string) => void;
   /** Make frame on a live page: the canvas creates the frame beside it. */
@@ -305,6 +307,8 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
       if (!active || !selectedId || editing) return;
       const keyDown = (event: KeyboardEvent) => {
         if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+        // Both listen on window in capture; this one was added first, so it yields.
+        if (propsRef.current.panGesture?.()) return;
         const target = event.target instanceof Element ? event.target : null;
         if (target?.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return;
         const viewport = propsRef.current.world.current?.closest("[data-design-canvas-viewport]");

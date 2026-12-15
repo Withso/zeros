@@ -1728,6 +1728,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const itemsView = useMemo(() => ({ zoom: view.zoom, panX: view.panX, panY: view.panY }), [view.panX, view.panY, view.zoom]);
   const paintedZoom = useCallback(() => (wheelViewportRef.current ?? designWorkspaceView(workspaceId)).zoom, [workspaceId]);
   const spacePanning = useCallback(() => spacePressedRef.current || handToolRef.current, []);
+  const panGestureActive = useCallback(() => panGestureRef.current, []);
   const focusCanvas = useCallback(() => viewportRef.current?.focus({ preventScroll: true }), []);
 
   // Ask agent: the active chat's composer over the canvas (same chat, same
@@ -10096,6 +10097,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               onSelect={selectCanvasItem}
               zoom={paintedZoom}
               panning={spacePanning}
+              panGesture={panGestureActive}
               focusCanvas={focusCanvas}
               onOpenFile={onOpenFile}
               onMakeFrame={makeLiveFrame}
