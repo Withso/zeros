@@ -105,9 +105,12 @@ export const EventRow = memo(function EventRow({
   const localCli = useMemo(() => links.enabled && message.kind === "tool" ? localCliPresentation(message, links.scheme) : null, [message, links.enabled, links.scheme]);
   const streaming = ctx.isStreaming && ctx.lastMessageId === message.id;
   const meta = useMemo(() => {
-    const original = metaOverride ?? metaForEvent(message, { streaming });
+    const computed = metaOverride ?? metaForEvent(message, { streaming });
+    const original = computed.mcp && computed.mcp.server === ctx.foldedMcpServer
+      ? { ...computed, label: computed.mcp.toolLabel, target: computed.target && computed.mcp.toolLabel }
+      : computed;
     return localCli ? { ...original, Icon: Terminal, label: localCli.label, target: localCli.preview, targetFile: false } : original;
-  }, [metaOverride, message, localCli, streaming]);
+  }, [metaOverride, message, localCli, streaming, ctx.foldedMcpServer]);
   const previewAppear = useSoftAppear(!!meta.target);
   const [localOpen, setLocalOpen] = useTurnDisclosure<boolean>(message.id, disclosureKey, defaultOpen ?? false);
   const open = controlledOpen ?? localOpen;
