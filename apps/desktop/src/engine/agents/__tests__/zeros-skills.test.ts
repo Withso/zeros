@@ -17,6 +17,7 @@ import {
   listZerosSkills,
   removeZerosSkill,
   saveZerosSkill,
+  setZerosSkillEnabled,
   zerosSkillInstructions,
   zerosSkillsRoot,
 } from "../zeros-skills";
@@ -197,6 +198,43 @@ describe("Zeros skill library", () => {
     writeFileSync(file, "z".repeat(129 * 1024));
     expect(listZerosSkills(repo)[0]).toMatchObject({ id: input.name, status: "invalid" });
     expect(effectiveZerosSkills(repo)).toEqual([user]);
+  });
+  it("turns a skill off for its library: listed as disabled, not delivered, and on again", () => {
+    saveZerosSkill(input, undefined, null);
+    saveZerosSkill({ ...input, name: "notes" }, undefined, null);
+    setZerosSkillEnabled("review-changes", undefined, false);
+    expect(listZerosSkills().map((skill) => [skill.id, skill.status])).toEqual([
+      ["notes", "available"],
+      ["review-changes", "disabled"],
+    ]);
+    expect(effectiveZerosSkills().map((skill) => skill.id)).toEqual(["notes"]);
+    expect(resolveSpawnEnv(repo).env.ZEROS_PROMPTS_GENERAL).not.toContain("zeros:review-changes");
+    // The state file is private and isn't listed as a skill.
+    const state = path.join(zerosSkillsRoot(), ".state.json");
+    expect(JSON.parse(readFileSync(state, "utf8"))).toEqual({ off: ["review-changes"] });
+    setZerosSkillEnabled("review-changes", undefined, true);
+    expect(effectiveZerosSkills().map((skill) => skill.id)).toEqual(["notes", "review-changes"]);
+    expect(JSON.parse(readFileSync(state, "utf8"))).toEqual({ off: [] });
+  });
+  it("keeps a repository's off override from falling back to the user skill", () => {
+    saveZerosSkill(input, undefined, null);
+    saveZerosSkill({ ...input, description: "Local review" }, repo, null);
+    setZerosSkillEnabled(input.name, repo, false);
+    expect(effectiveZerosSkills(repo)).toEqual([]);
+    // Off in the repository leaves the user library on.
+    expect(effectiveZerosSkills().map((skill) => skill.id)).toEqual([input.name]);
+  });
+  it("refuses an unknown or badly named skill, ignores a damaged state file, and forgets a removed skill", () => {
+    expect(() => setZerosSkillEnabled("missing", undefined, false)).toThrow(/isn’t in this library/);
+    expect(() => setZerosSkillEnabled("../x", undefined, false)).toThrow();
+    const skill = saveZerosSkill(input, undefined, null);
+    writeFileSync(path.join(zerosSkillsRoot(), ".state.json"), "{not json");
+    expect(listZerosSkills()[0]!.status).toBe("available");
+    setZerosSkillEnabled(input.name, undefined, false);
+    removeZerosSkill(input.name, undefined, skill.revision!);
+    // Undo writes it back, and it comes back on.
+    saveZerosSkill(input, undefined, null);
+    expect(listZerosSkills()[0]!.status).toBe("available");
   });
   it("lists the built-in skills read-only beside Zeros skills without delivering them as Zeros skills", () => {
     const design = path.join(root, "builtin", "zeros-design", "SKILL.md");
