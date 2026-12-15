@@ -12,6 +12,7 @@ import {
 } from "./state/cloud-workspace-catalog";
 import { parseCloudWorkspaceKey } from "./platform/bridge/cloud-workspace-key";
 import { TeamSharingAccessEnded, useWorkspaceAccessEnded } from "./shell/team-sharing-access-ended";
+import { WorkspaceErrorBoundary } from "./shell/workspace-error-boundary";
 import { cloudWorkspaceDocumentTitle, isNamedChatTitle } from "./shared/lib/workspace-name";
 import { isCloudWorkspace } from "./platform/bridge/cloud-workspace-key";
 import {
@@ -989,19 +990,24 @@ function MainShellBody({
               <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
                 {activeAccessEnded ? (
                   <TeamSharingAccessEnded name={activeWorkspace?.title?.trim() || "this workspace"} />
-                ) : <div className="absolute inset-0 flex min-h-0 min-w-0 overflow-hidden">
-                  <ConversationPane
-                    workbenchCollapsed={workbenchCollapsed}
-                    onToggleWorkbench={toggleWorkbench}
-                    workspace={activeWorkspace}
-                  />
-                  {workspaceToolsAvailable && <WorkbenchPane
-                    onToggleWorkbench={toggleWorkbench}
-                    surfaceActive={!isHome && !workbenchCollapsed}
-                    collapsed={workbenchCollapsed}
-                    workspaceActive={!isHome}
-                  />}
-                </div>}
+                ) : <WorkspaceErrorBoundary
+                  workspaceKey={activeWorkspace?.id ?? activeWorkspaceFolder ?? null}
+                  name={activeWorkspace?.title?.trim() || "This workspace"}
+                >
+                  <div className="absolute inset-0 flex min-h-0 min-w-0 overflow-hidden">
+                    <ConversationPane
+                      workbenchCollapsed={workbenchCollapsed}
+                      onToggleWorkbench={toggleWorkbench}
+                      workspace={activeWorkspace}
+                    />
+                    {workspaceToolsAvailable && <WorkbenchPane
+                      onToggleWorkbench={toggleWorkbench}
+                      surfaceActive={!isHome && !workbenchCollapsed}
+                      collapsed={workbenchCollapsed}
+                      workspaceActive={!isHome}
+                    />}
+                  </div>
+                </WorkspaceErrorBoundary>}
               </div>
             </div>
           )}
