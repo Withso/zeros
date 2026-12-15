@@ -55,6 +55,26 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
       (await position.locator("[data-design-layout-constraints]").count()) === 0,
   );
   await editLayer(page, row);
+  // A blocking lint error reads message first, then its line (decision D7).
+  await page.evaluate(async () => {
+    const { designWorkspaceSnapshotCache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    const snapshot = designWorkspaceSnapshotCache.peekSnapshot("ws_design_harness").data;
+    designWorkspaceSnapshotCache.setData("ws_design_harness", { ...snapshot, lint: { ...snapshot.lint, violations: [{
+      ruleId: "spacing-scale", severity: "error", message: "Spacing is off the 4px scale: marginLeft=2px.",
+      file: "home.html", line: 12, column: 1, oid: "home-main" }] } });
+  });
+  const blocking = page.locator("[data-design-lint-blocking]");
+  await blocking.waitFor({ state: "visible" });
+  check(
+    "a blocking lint row says the message first and the line after",
+    (await blocking.innerText()).replace(/\s+/g, " ").trim() === "Spacing is off the 4px scale: marginLeft=2px · Line 12",
+  );
+  await page.evaluate(async () => {
+    const { designWorkspaceSnapshotCache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    const snapshot = designWorkspaceSnapshotCache.peekSnapshot("ws_design_harness").data;
+    designWorkspaceSnapshotCache.setData("ws_design_harness", { ...snapshot, lint: { ...snapshot.lint, violations: [] } });
+  });
+  await blocking.waitFor({ state: "detached" });
   await openLayersDrawer(page);
   await row.press("ArrowRight");
   await childRow.waitFor({ state: "visible" });

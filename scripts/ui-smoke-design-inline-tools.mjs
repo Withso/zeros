@@ -2251,7 +2251,7 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
   const failedUpdates = () =>
     page
       .locator("[data-sonner-toast]")
-      .filter({ hasText: /Couldn't update/i })
+      .filter({ hasText: /Couldn’t update/i })
       .count();
 
   /** The frame root becomes a flex column that hugs the in-flow hero. */

@@ -451,7 +451,7 @@ async function runDesignCopyChecks({ page, check }) {
   await page.keyboard.press("Control+d");
   await expect(page.locator("[data-design-frame-copy-preview]")).toBeVisible();
   await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.release("design.frame.duplicate"));
-  await expect(page.getByText("Couldn't duplicate the frame", { exact: true })).toBeVisible();
+  await expect(page.getByText("Couldn’t duplicate the frame", { exact: true })).toBeVisible();
   await expect(page.locator("[data-design-frame-copy-preview]")).toHaveCount(0);
   await expect(page.locator('[data-design-frame^="copy-"]')).toHaveCount(0);
   await page.evaluate(() => { window.__zerosHarnessRejectFrameDuplicate = false; });

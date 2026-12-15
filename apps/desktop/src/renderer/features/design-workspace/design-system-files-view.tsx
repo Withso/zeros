@@ -238,7 +238,7 @@ function DesignSystemFilePreview({
         else if (result?.kind === "image" && result.dataUrl) setContent({ text: null, image: result.dataUrl, note: null, error: null, bytes });
         else if (result?.kind === "binary" || result?.kind === "image" || result?.kind === "video") setContent({ text: null, image: null, note: "No preview for this kind of file.", error: null, bytes });
         else if (result?.kind === "too-large") setContent({ text: null, image: null, note: "Too large to preview.", error: null, bytes });
-        else setContent({ text: null, image: null, note: null, error: result?.error ?? "Couldn't read this file.", bytes: null });
+        else setContent({ text: null, image: null, note: null, error: result?.error ?? "Couldn’t read this file.", bytes: null });
       },
       (error: unknown) => current && setContent({ text: null, image: null, note: null, error: error instanceof Error ? error.message : String(error), bytes: null }),
     );

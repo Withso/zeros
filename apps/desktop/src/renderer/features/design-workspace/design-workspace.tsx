@@ -359,7 +359,7 @@ export function DesignWorkspaceColumn({
           void selectDesignFrame(workspaceId, next.frames.find(frame => frame.pageId === owner.pageId) ?? null, { owner, explicit: false }).catch(() => {});
         }
       } catch (deleteError) {
-        toast.error("Couldn't delete the design frame", {
+        toast.error("Couldn’t delete the design frame", {
           description: errorMessage(deleteError),
         });
       } finally {

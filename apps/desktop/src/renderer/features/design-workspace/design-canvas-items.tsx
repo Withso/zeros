@@ -267,7 +267,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
       propsRef.current.focusCanvas();
       if (!at || designCanvasLinkTargetProblem(target)) return;
       const writeOwner = ownerRef.current;
-      void write({ kind: "link", x: at.x, y: at.y, width: NEW_SIZE.link.width, target }, "Couldn't add the link card")
+      void write({ kind: "link", x: at.x, y: at.y, width: NEW_SIZE.link.width, target }, "Couldn’t add the link card")
         .then((result) => { if (ownerRef.current === writeOwner && result.itemId) propsRef.current.onSelect(result.itemId); })
         .catch(() => {});
     }, [picking, write]);
@@ -290,10 +290,10 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
         markDesignLivePageLoaded(propsRef.current.workspaceId, current.id, url);
         // The old page's title would name the wrong page.
         void write({ id: current.id, kind: "live", x: current.x, y: current.y, width: current.width, height: current.height, url },
-          "Couldn't change the live page address").catch(() => {});
+          "Couldn’t change the live page address").catch(() => {});
         return;
       }
-      void write({ kind: "live", x: at.x, y: at.y, width: NEW_SIZE.live.width, height: NEW_SIZE.live.height, url }, "Couldn't add the live page")
+      void write({ kind: "live", x: at.x, y: at.y, width: NEW_SIZE.live.width, height: NEW_SIZE.live.height, url }, "Couldn’t add the live page")
         .then((result) => {
           if (!result.itemId) return;
           // Placed here, so it loads without the click a shared canvas file needs.
@@ -320,7 +320,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
     const remove = useCallback((id: string) => {
       const writeOwner = ownerRef.current;
       void deleteDesignCanvasItemCached(workspaceId, pageId, id).catch((error: unknown) => {
-        if (ownerRef.current === writeOwner) toast.error("Couldn't delete the item", { description: errorMessage(error) });
+        if (ownerRef.current === writeOwner) toast.error("Couldn’t delete the item", { description: errorMessage(error) });
       });
     }, [pageId, workspaceId]);
 
@@ -409,7 +409,7 @@ export const DesignCanvasItemsLayer = React.memo(React.forwardRef<DesignCanvasIt
         // Hold the released geometry in React before clearing the local paint.
         setPending({ id: item.id, geometry });
         paint(null);
-        void write(itemInput(item, geometry), mode === "move" ? "Couldn't move the item" : "Couldn't resize the item")
+        void write(itemInput(item, geometry), mode === "move" ? "Couldn’t move the item" : "Couldn’t resize the item")
           .catch(() => setPending((value) => (value?.id === item.id ? null : value)));
       };
       const move = (pointer: PointerEvent) => {

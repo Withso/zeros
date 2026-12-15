@@ -260,7 +260,7 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
       const snapshot = result.snapshot;
       if (!snapshot) {
         if (result.error === "cancelled" || result.error === "superseded") return;
-        toast.error("Couldn't make a frame", { description: FORK_ERRORS[result.error ?? ""] ?? "The page didn't send that part. Reload it and try again." });
+        toast.error("Couldn’t make a frame", { description: FORK_ERRORS[result.error ?? ""] ?? "The page didn't send that part. Reload it and try again." });
         return;
       }
       const title = `${snapshot.componentName || picked?.tag || webview.state.title || "Page"} — captured`.slice(0, 120);
@@ -276,7 +276,7 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
       setDesignMode(false);
       webview.clearSelectedElements();
     } catch (error) {
-      toast.error("Couldn't make a frame", { description: errorMessage(error) });
+      toast.error("Couldn’t make a frame", { description: errorMessage(error) });
     } finally {
       setMaking(false);
     }

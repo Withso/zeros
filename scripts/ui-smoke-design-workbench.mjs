@@ -163,6 +163,21 @@ async function exerciseDesignWorkbench({ page, check }) {
       (await pause.getByText("Design is paused", { exact: true }).isVisible()) &&
       (await row.textContent()) === "North One - Design/design.toml",
   );
+  // Cancelling discards conflict fixes: red confirm that names the operation (D6).
+  await page.getByRole("button", { name: "Cancel merge…" }).click();
+  const cancelDialog = page.getByRole("dialog", { name: "Cancel merge?" });
+  await cancelDialog.waitFor({ state: "visible" });
+  const confirm = cancelDialog.getByRole("button", { name: "Cancel merge", exact: true });
+  check(
+    "Cancel merge asks with a red Cancel merge beside Keep working",
+    (await confirm.isVisible()) &&
+      (await cancelDialog.getByRole("button", { name: "Keep working", exact: true }).isVisible()) &&
+      (await confirm.evaluate((node) => getComputedStyle(node).backgroundColor)) !==
+        (await cancelDialog.getByRole("button", { name: "Keep working", exact: true }).evaluate((node) => getComputedStyle(node).backgroundColor)) &&
+      (await cancelDialog.getByText("Git returns to the state before the merge. Conflict fixes made during it may be lost.").isVisible()),
+  );
+  await cancelDialog.getByRole("button", { name: "Keep working", exact: true }).click();
+  await cancelDialog.waitFor({ state: "detached" });
   await row.click();
   check(
     "a conflicted file opens in Changes",

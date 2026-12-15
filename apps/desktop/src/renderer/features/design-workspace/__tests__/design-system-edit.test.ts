@@ -66,7 +66,7 @@ describe("applyDesignSystemTokenEdit", () => {
   it("deletes a token and reports one that is gone", () => {
     expect(apply({ kind: "delete", section: "color", token: "scrim" }).json.color.tokens).toHaveLength(2);
     expect(applyDesignSystemTokenEdit(source, { kind: "delete", section: "color", token: "nope" }))
-      .toEqual({ ok: false, message: "nope isn't in tokens.json any more." });
+      .toEqual({ ok: false, message: "nope isn’t in tokens.json any more." });
   });
 
   it("puts a deleted token back where it was", () => {

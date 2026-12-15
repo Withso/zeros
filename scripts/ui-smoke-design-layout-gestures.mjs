@@ -570,7 +570,7 @@ export async function runDesignLayoutGesturesSmoke({ page, check }) {
   await expect(dragPaint).toBeVisible();
   await page.mouse.up();
   await expect(
-    page.getByText("Couldn't move the layer", { exact: true }),
+    page.getByText("Couldn’t move the layer", { exact: true }),
   ).toBeVisible();
   await expect(dragPaint).toHaveCount(0);
   await expect

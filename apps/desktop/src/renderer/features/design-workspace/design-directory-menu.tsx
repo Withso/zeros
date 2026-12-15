@@ -117,7 +117,7 @@ export function DesignDirectoryMenu({
       }}>
         {listing.error && (
           <DropdownMenuItem onSelect={listing.refresh}>
-            Couldn't load directories — Retry
+            Couldn’t load directories — Retry
           </DropdownMenuItem>
         )}
         {listing.loading && (
