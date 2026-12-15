@@ -46,7 +46,7 @@ design-system/
 - Every token has a `usage` note of one line: where it is used, not what it is.
 - A token may have a `group` ("Surfaces and text", "Status"); the view puts tokens under their group in file order, so keep a group's tokens together.
 - `description` is one sentence the Overview shows under the name.
-- `meta.paths` lists the files the system was read from; `meta.components` maps each component to its source file.
+- `meta.paths` lists the files the system was read from; `meta.components` maps each component to its source file, or to `{ "source": "…", "kind": "Actions" }` to give it a short kind the list shows beside its name.
 - A preview is HTML and CSS only. Scripts and network requests do not run, so inline SVG icons and keep shared styles in `preview.css`. `<!-- @dsCard height=150 -->` on its first line sets the card's height.
 
 ## Set up the design system

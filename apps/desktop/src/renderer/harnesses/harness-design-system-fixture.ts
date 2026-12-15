@@ -7,7 +7,7 @@ const TOKENS = {
   name: "North One",
   description: "A quiet, neutral-first system, read from this repo.",
   version: 1,
-  meta: { paths: { tokens: ["src/styles/tokens.css"] }, components: { Button: "src/ui/button.tsx", Badge: "src/ui/badge.tsx" } },
+  meta: { paths: { tokens: ["src/styles/tokens.css"] }, components: { Button: { source: "src/ui/button.tsx", kind: "Actions" }, Badge: "src/ui/badge.tsx" } },
   color: {
     themes: [{ id: "dark", name: "Dark" }, { id: "light", name: "Light" }],
     tokens: [
@@ -28,7 +28,7 @@ const FILES: Record<string, string> = {
   [`${ROOT}/tokens.json`]: `${JSON.stringify(TOKENS, null, 2)}\n`,
   [`${ROOT}/README.md`]: "North One is quiet and dense.\n\n## Principles\n\n- Tokens only.",
   [`${ROOT}/preview.css`]: ".n1-btn{font:13px system-ui;padding:4px 8px;border-radius:6px}",
-  [`${ROOT}/components/Button/README.md`]: "# Button\n\nThe one button for every text action.",
+  [`${ROOT}/components/Button/README.md`]: "# Button\n\nThe one button for every text action.\n\n## Sizes\n\nStandard 28, compact 24.",
   [`${ROOT}/components/Button/preview.html`]: "<!-- @dsCard height=120 -->\n<!doctype html><button class=\"n1-btn\">Create pull request</button>",
 };
 

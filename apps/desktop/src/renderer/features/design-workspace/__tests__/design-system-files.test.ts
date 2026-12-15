@@ -52,8 +52,19 @@ describe("parseDesignSystemTokens", () => {
     expect(system!.sections[1].note).toBe("4px steps.");
     expect(system!.sections[1].tokens[0].values).toEqual({ default: "4px" });
     expect(system?.typography?.styles[0]).toMatchObject({ name: "text-xs", group: "Chrome", family: "sans", fontWeight: "450" });
-    expect(system?.components).toEqual([{ name: "Button", source: "src/ui/button.tsx" }]);
+    expect(system?.components).toEqual([{ name: "Button", source: "src/ui/button.tsx", kind: null }]);
     expect(system?.sourcePaths).toEqual(["styles/tokens.css", "docs/design.md"]);
+  });
+
+  it("reads a component's kind from meta.components or the list, merging both", () => {
+    const system = parseDesignSystemTokens(JSON.stringify({
+      components: [{ name: "Badge", kind: "Status" }],
+      meta: { components: { Button: { source: "src/button.tsx", kind: "Actions" }, Badge: "src/badge.tsx" } },
+    }));
+    expect(system?.components).toEqual([
+      { name: "Badge", source: "src/badge.tsx", kind: "Status" },
+      { name: "Button", source: "src/button.tsx", kind: "Actions" },
+    ]);
   });
 
   it("returns null for text that is not a design system", () => {
