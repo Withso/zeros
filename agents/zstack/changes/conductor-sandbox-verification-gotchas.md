@@ -18,3 +18,9 @@ Target: `gotchas.md` (credentials entries).
   under `umask 022`, as CI does, before treating them as regressions.
 - **Never edit while a full suite runs.** A red-check edit made mid-run lands
   in that run's results; prove a regression red only between suite runs.
+- **Shared dev-server ports.** Sessions share one workspace, so a hand-started
+  `vite --port <fixed>` can silently serve another worktree. Bind port 0 for a
+  free port, pass `--strictPort`, and stop only the group you started.
+- **Control-plane modules.** `pnpm typecheck:app` covers `apps/control-plane`;
+  a fresh worktree reports `hono`/`pg` errors until
+  `pnpm --dir apps/control-plane install --frozen-lockfile` runs.

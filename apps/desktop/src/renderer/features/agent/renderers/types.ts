@@ -139,6 +139,9 @@ export interface RendererContext {
   /** Opens a side chat branched at a message; absent where the transcript
    *  is read-only or detached from a chat. */
   openSideChat?: (from: import("../side-chat").SideChatSource) => void;
+  /** Start a new chat that implements this plan; absent where the transcript
+   *  is read-only or detached from a chat. */
+  implementPlanInNewChat?: (planText: string) => void;
   warmSideChat?: (from: import("../side-chat").SideChatSource) => void;
   /** Opening prompt of the turn being rendered: a side chat's fallback cut
    *  when its exact message is outside the loaded history. */

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, MessageCircle, Pencil } from "lucide-react";
+import { Check, Copy, MessageCircle, Pencil, MessageSquarePlus } from "lucide-react";
 import { cn } from "@/renderer/shared/ui/cn";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
@@ -24,6 +24,8 @@ export interface MessageHoverActionsProps {
   onSideChat?: () => void;
   /** Pointer or focus intent on Side chat warms its transcript. */
   onSideChatIntent?: () => void;
+  /** A plan reply's hand-off to a new chat. */
+  onImplementPlan?: () => void;
   /** Complete hover/focus visibility classes for the owning group. */
   revealClassName: string;
 }
@@ -38,6 +40,7 @@ export function MessageHoverActions({
   onEdit,
   onSideChat,
   onSideChatIntent,
+  onImplementPlan,
   revealClassName,
 }: MessageHoverActionsProps) {
   const [copied, setCopied] = useState(false);
@@ -111,6 +114,13 @@ export function MessageHoverActions({
               label="Side chat from here"
             >
               <MessageCircle strokeWidth={2} />
+            </IconButton>
+          </Tooltip>
+        )}
+        {onImplementPlan && (
+          <Tooltip label="Implement in new chat">
+            <IconButton onClick={onImplementPlan} label="Implement in new chat">
+              <MessageSquarePlus strokeWidth={2} />
             </IconButton>
           </Tooltip>
         )}
