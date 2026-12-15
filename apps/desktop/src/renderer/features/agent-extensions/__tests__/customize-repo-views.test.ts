@@ -242,6 +242,14 @@ describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
     await render();
     expect(host.textContent).not.toContain("no longer have access");
   });
+
+  it("says so in a checkout view still matched through a repository server", async () => {
+    fixture.repositories = async () => [{ value: "acme/web", label: "acme/web" }];
+    fixture.projects = [{ id: "p1", name: "app", repoRoot: "/Users/me/app", repoSlug: "acme-app", originUrl: "git@github.com:acme/app.git", addedAt: 0 }];
+    setSetting(`customize:view:${ORG}`, "repo:p1");
+    await render();
+    expect(host.textContent).toContain("You no longer have access to acme/app on GitHub.");
+  });
 });
 
 describe("D84: a checkout on this Mac lists what its GitHub repository gets", () => {

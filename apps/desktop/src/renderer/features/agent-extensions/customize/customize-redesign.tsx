@@ -41,6 +41,7 @@ import { HeadlessAuthModal } from "../customize-mcp";
 import { saveMcpDraft, type McpSecretChanges } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
 import { cloudMcpCache, probeCloudMcp, readCloudMcp, setCloudMcpRequired } from "../mcp-cloud-api";
+import { GithubConnectionRequiredError } from "../github-connection-error";
 import { mcpConnectionView } from "../mcp-connection-view";
 import type { McpProbeResult } from "../mcp-server-editor";
 import { asString, isEnabled, transportOf, withToggled, withToolDisabled, type Draft, type RawServer } from "../mcp-server-model";
@@ -985,6 +986,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                     localRepos={projects}
                     githubRepos={repositories.data}
                     githubError={repositories.error?.message ?? null}
+                    githubDisconnected={repositories.readError instanceof GithubConnectionRequiredError}
                     attention={attention}
                     onChange={chooseView}
                     onWarmRepositories={() => { if (mcpActive) setWarmRepos(true); }}
@@ -1040,12 +1042,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                       Zeros couldn’t start the tool gateway on this computer.
                     </MessageRow>
                   ) : null}
-                  {githubRepo && repositories.data && githubRepos && !githubRepos.has(githubRepo.toLowerCase())
+                  {viewRepository && repositories.data && githubRepos && !githubRepos.has(viewRepository.toLowerCase())
                     ? (
                       // Lost access (Cust-MCP-Repo-view #5): the servers stay, cloud chats stop using them.
                       <MessageRow tone="warning" flush
                         actions={<Button variant="secondary" size="compact" onClick={openGithubSettings}>GitHub settings</Button>}>
-                        You no longer have access to {githubRepo} on GitHub. Its servers are kept but don’t run in cloud chats until access comes back.
+                        You no longer have access to {viewRepository} on GitHub. Its servers are kept but don’t run in cloud chats until access comes back.
                       </MessageRow>
                     ) : null}
                   {attentionRows.length > 0 ? (
