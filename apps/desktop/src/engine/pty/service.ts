@@ -81,6 +81,8 @@ export interface PtyCreateOptions {
   resolvedCwd?: string;
   cols?: number;
   rows?: number;
+  /** The client's scrollback size; a reattach updates the live mirror. */
+  scrollbackBytes?: number;
   scrubEnv?: boolean;
   command?: string;
   env?: Record<string, string>;
@@ -119,11 +121,12 @@ export interface PtyMirror {
   write(data: string): void;
   resize(cols: number, rows: number): void;
   snapshot(maxBytes?: number): Promise<PtyMirrorSnapshot>;
+  setScrollbackBytes?(bytes: number | undefined): void;
   historyText?(): Promise<string>;
   lines?(maxLines: number, maxBytes: number): Promise<{ lines: string[]; truncated: boolean }>;
   dispose(): void;
 }
-export type PtyMirrorFactory = (cols: number, rows: number) => PtyMirror;
+export type PtyMirrorFactory = (cols: number, rows: number, scrollbackBytes?: number) => PtyMirror;
 
 export interface PtyServiceOptions {
   now?: () => number;
@@ -313,6 +316,7 @@ export class PtyService {
           /* pty already exited — leave dims as-is */
         }
       }
+      if (opts.scrollbackBytes !== undefined) existing.mirror?.setScrollbackBytes?.(opts.scrollbackBytes);
       existing.mirror?.resize(existing.cols, existing.rows);
       return {
         sessionId: opts.sessionId,
@@ -341,7 +345,7 @@ export class PtyService {
       wrapSpawn: opts.wrapSpawn,
     };
     const proc = this.spawnFn(request);
-    const mirror = this.mirrorFactory?.(cols, rows);
+    const mirror = this.mirrorFactory?.(cols, rows, opts.scrollbackBytes);
     const session: Session = { proc, cwd, cols, rows, mirror, lastOutputAt: Date.now() };
     this.sessions.set(opts.sessionId, session);
     let finished = false;
