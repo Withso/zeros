@@ -165,7 +165,7 @@ import {
 } from "../../../shared/ui/primitives";
 import { toast } from "../../../shared/ui/primitives/elements";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
-import { AgentBrowserStartPage, BrowserStartPage } from "./browser-start-page";
+import { AgentBrowserStartPage, BrowserStartPage, type BrowserStartPageNav } from "./browser-start-page";
 import { requestWorkbenchCollapse } from "../workbench-visibility-controller";
 import {
   clearPreviewRuntimeForTab,
@@ -2296,6 +2296,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
 
   // In the app, the start page draws its own skeleton until the bridge is ready.
   const showStartPage = !hasUrl && (electron || isExpectedElectron());
+  const startPageNavRef = useRef<BrowserStartPageNav | null>(null);
   const viewportLayout = floating
     ? "float"
     : canvasMode
@@ -2404,6 +2405,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
           onOpenDevTools={openDevTools}
           appearance={tab.appearance}
           onAppearanceChange={(appearance) => updateTab({ appearance })}
+          startPageNav={showStartPage ? startPageNavRef : undefined}
           onRequestClear={setClearRequest}
         />
         )}
@@ -2454,6 +2456,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
             scope={scope ?? ""}
             active={active}
             onOpen={navigateAddress}
+            navRef={startPageNavRef}
           />
         )}
         {floating && (
@@ -2759,6 +2762,9 @@ interface BrowserChromeProps {
   onAppearanceChange: (appearance: BrowserAppearance | undefined) => void;
   /** Ask before clearing the shared session's cookies or cache. */
   onRequestClear: (kind: BrowserClearDataKind) => void;
+  /** While the start page shows, the empty address field's ↑ ↓ ↵ drive its
+   * server list (frame 02). */
+  startPageNav?: React.MutableRefObject<BrowserStartPageNav | null>;
 }
 
 function BrowserChrome({
@@ -2784,6 +2790,7 @@ function BrowserChrome({
   appearance,
   onAppearanceChange,
   onRequestClear,
+  startPageNav,
 }: BrowserChromeProps) {
   const {
     state,
@@ -2810,6 +2817,11 @@ function BrowserChrome({
   const handleSubmit = useCallback(
     (e: React.FormEvent<HTMLFormElement>) => {
       e.preventDefault();
+      // ↵ in the empty field opens the start page's highlighted server.
+      if (!address.trim() && startPageNav?.current?.openHighlighted()) {
+        inputRef.current?.blur();
+        return;
+      }
       const url = resolveBrowserAddressInput(address);
       if (!url) {
         feedback.error("Enter a web address or search");
@@ -2820,7 +2832,7 @@ function BrowserChrome({
       else onNavigate(url);
       inputRef.current?.blur();
     },
-    [address, displayUrl, feedback, onNavigate, reload, state.currentUrl],
+    [address, displayUrl, feedback, onNavigate, reload, startPageNav, state.currentUrl],
   );
 
   return (
@@ -2899,6 +2911,12 @@ function BrowserChrome({
             }}
             onBlur={() => {
               setFocused(false);
+            }}
+            onKeyDown={(e) => {
+              // ↑ ↓ move the start page's highlighted server (frame 02).
+              if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+              if (address.trim() || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+              if (startPageNav?.current?.move(e.key === "ArrowDown" ? 1 : -1)) e.preventDefault();
             }}
             placeholder={electron ? "Search or enter URL" : "Mac app only"}
             disabled={!electron}

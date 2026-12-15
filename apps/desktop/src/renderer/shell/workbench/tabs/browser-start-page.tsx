@@ -1,11 +1,13 @@
 import {
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
   useState,
   type FocusEvent,
   type KeyboardEvent,
+  type MutableRefObject,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -38,11 +40,22 @@ import {
 import { SkeletonLine } from "../../../shared/ui/primitives/skeleton";
 import { canonicalBrowsableHttpUrl, createBrowserTab, defaultScopeFor, type WorkbenchTab } from "../tab-model";
 
+/** The address field drives the server list while it is empty (frame 02):
+ * ↑ ↓ move the highlighted row and ↵ opens it. */
+export interface BrowserStartPageNav {
+  /** Moves the highlight; false when there is no row to move to. */
+  move: (delta: 1 | -1) => boolean;
+  /** Opens the highlighted row; false when there is none. */
+  openHighlighted: () => boolean;
+}
+
 export interface BrowserStartPageProps {
   /** Workbench scope: a local folder path or a `cloud://` workspace key. */
   scope: string;
   active: boolean;
   onOpen: (url: string) => void;
+  /** Filled while the server list shows, for the tab's address field. */
+  navRef?: MutableRefObject<BrowserStartPageNav | null>;
   /** The empty agent tab: its own intro, and rows that open elsewhere. */
   agent?: {
     /** The chat's agent, such as "Claude Code". */
@@ -53,7 +66,7 @@ export interface BrowserStartPageProps {
 }
 
 /** The empty state of every Browser tab: the workspace's local servers. */
-export function BrowserStartPage({ scope, active, onOpen, agent }: BrowserStartPageProps) {
+export function BrowserStartPage({ scope, active, onOpen, agent, navRef }: BrowserStartPageProps) {
   const cloud = isCloudWorkspace(scope);
   return (
     <div className="bg-bg1 absolute inset-0">
@@ -65,7 +78,7 @@ export function BrowserStartPage({ scope, active, onOpen, agent }: BrowserStartP
           />
         </StartPageColumn>
       ) : (
-        <LocalServers scope={scope} active={active} onOpen={onOpen} agent={agent} />
+        <LocalServers scope={scope} active={active} onOpen={onOpen} agent={agent} navRef={navRef} />
       )}
     </div>
   );
@@ -307,13 +320,18 @@ function ServerRow({
   root,
   dim,
   opensNewTab,
+  highlighted,
   onOpen,
+  onHighlight,
 }: {
   row: LocalDevServerRow;
   root: string | null;
   dim?: boolean;
   opensNewTab: boolean;
+  /** ↵ in the empty address field opens this row (frame 02). */
+  highlighted: boolean;
   onOpen: (url: string) => void;
+  onHighlight: (url: string) => void;
 }) {
   const host = `localhost:${row.port}`;
   const title = row.title || host;
@@ -326,9 +344,12 @@ function ServerRow({
         variant="card"
         data-server-row=""
         data-server-url={row.url}
-        className="group"
+        data-highlighted={highlighted || undefined}
+        className="group data-highlighted:bg-bg1-hover"
         aria-label={`Open ${title}${opensNewTab ? " in a new tab" : ""}, ${status.label}`}
         onClick={() => onOpen(row.url)}
+        // Keyboard focus carries the highlight, so ↵ and the mark agree.
+        onFocus={() => onHighlight(row.url)}
       >
         <span className="bg-bg2 text-fg3 flex size-5 shrink-0 items-center justify-center rounded-md">
           {favicon ? (
@@ -351,7 +372,7 @@ function ServerRow({
           <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} aria-hidden />
           {status.label}
         </span>
-        <Kbd aria-hidden className="hidden group-focus-visible:inline-flex">
+        <Kbd aria-hidden className="hidden group-focus-visible:inline-flex group-data-highlighted:inline-flex">
           ↵
         </Kbd>
       </ListRow>
@@ -376,7 +397,7 @@ function SkeletonRows() {
 const CHECK_FAILED_TITLE = "Couldn’t check for local servers";
 const CHECK_FAILED_DESCRIPTION = "Zeros will keep checking every few seconds.";
 
-function LocalServers({ scope, active, onOpen, agent }: BrowserStartPageProps) {
+function LocalServers({ scope, active, onOpen, agent, navRef }: BrowserStartPageProps) {
   const {
     available,
     nativeReady,
@@ -406,6 +427,38 @@ function LocalServers({ scope, active, onOpen, agent }: BrowserStartPageProps) {
   }, [checkNow]);
   const listRef = useRef<HTMLDivElement>(null);
   const keepFocus = useKeepStartPageFocus(listRef);
+  // The highlighted row, by address so a poll that reorders rows keeps it.
+  // It falls back to the first row, so ↵ opens the top server at rest.
+  const [highlightUrl, setHighlightUrl] = useState<string | null>(null);
+  const listed = !nativeReady || checking || !available ? [] : [...list.running, ...list.stopped];
+  // Only a tab whose address field drives the list shows the highlight.
+  const highlighted = navRef
+    ? (listed.find((row) => row.url === highlightUrl)?.url ?? listed[0]?.url ?? null)
+    : null;
+  const navState = useRef({ listed, highlighted, onOpen });
+  navState.current = { listed, highlighted, onOpen };
+  useEffect(() => {
+    if (!navRef) return;
+    navRef.current = {
+      move: (delta) => {
+        const { listed: rows, highlighted: current } = navState.current;
+        if (rows.length === 0) return false;
+        const index = rows.findIndex((row) => row.url === current);
+        const next = Math.min(rows.length - 1, Math.max(0, index + delta));
+        setHighlightUrl(rows[next]!.url);
+        return true;
+      },
+      openHighlighted: () => {
+        const { highlighted: current, onOpen: open } = navState.current;
+        if (!current) return false;
+        open(current);
+        return true;
+      },
+    };
+    return () => {
+      navRef.current = null;
+    };
+  }, [navRef]);
   const intro = <StartPageIntro agent={agent} />;
   const error = available && state.error && state.error !== dismissedError ? state.error : null;
   // In a Browser tab the failure joins the tab's card stack; elsewhere the
@@ -447,7 +500,9 @@ function LocalServers({ scope, active, onOpen, agent }: BrowserStartPageProps) {
           root={root}
           dim={dim}
           opensNewTab={agent !== undefined}
+          highlighted={row.url === highlighted}
           onOpen={onOpen}
+          onHighlight={setHighlightUrl}
         />
       ))}
     </ul>
