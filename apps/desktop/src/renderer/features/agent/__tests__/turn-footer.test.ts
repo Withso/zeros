@@ -168,6 +168,8 @@ describe("settledTurnFailurePresentation", () => {
     expect(settledTurnFailurePresentation(failure, false)).toEqual({ card: null, label: "CONNECTION LOST" });
     expect(settledTurnFailurePresentation({ ...failure, kind: "provider-refusal" }, false))
       .toEqual({ card: null, label: "AGENT STOPPED" });
+    expect(settledTurnFailurePresentation({ ...failure, kind: "protocol-error", contextFull: true }, false))
+      .toEqual({ card: null, label: "PROMPT TOO LONG" });
   });
   it("shows nothing for a turn without a failure", () => {
     expect(settledTurnFailurePresentation(null, false)).toEqual({ card: null, label: null });
@@ -542,6 +544,41 @@ describe("turn footer first paint after a reopen", () => {
     expect(html).not.toContain("Not logged in · Please run /login");
     expect(signIn?.[1]).toContain("bg-primary-button-bg");
     expect(retry?.[1]).not.toContain("bg-primary-button-bg");
+  });
+
+  describe("a full context", () => {
+    const codexNotice: AgentMessage = {
+      kind: "error_notice", id: "notice-full", severity: "error", code: "contextWindowExceeded", failureKind: "protocol-error",
+      message: "Codex: Codex ran out of room in the model's context window.", createdAt: 2_000,
+    } as AgentMessage;
+    const card = (html: string) => html.match(/<section[^>]*data-context-full-card[^>]*>.*?<\/section>/s)?.[0];
+
+    it.each([
+      ["claude", row({ agentId: "claude", status: "completed", stopReason: "prompt_too_long" }), []],
+      ["codex", row({ agentId: "codex", status: "failed", stopReason: "max_turn_requests" }), [codexNotice]],
+    ] as const)("ends the last %s turn with one Compact & retry card", (provider, turn, events) => {
+      turnRowCache.setData(turnRowKey("chat-1", "user-1"), turn);
+      const html = renderFooter({ provider, events: [...events], onRetry: vi.fn(), onCompactAndRetry: vi.fn() });
+      expect(card(html)).toContain("This chat is too long for the model&#x27;s context.");
+      expect(card(html)).toContain("Compact &amp; retry");
+      expect(html).not.toContain("PROMPT TOO LONG");
+      expect(html).not.toContain("data-turn-failure-card");
+      expect(html.indexOf("data-context-full-card")).toBeGreaterThan(html.indexOf("data-turn-footer-actions"));
+    });
+
+    it("offers Retry alone without compaction, and keeps the pill on history or read-only turns", () => {
+      turnRowCache.setData(turnRowKey("chat-1", "user-1"), row({ agentId: "claude", status: "completed", stopReason: "prompt_too_long" }));
+      const retryOnly = card(renderFooter({ provider: "cursor", onRetry: vi.fn() }));
+      expect(retryOnly).toContain(">Retry</button>");
+      expect(retryOnly).not.toContain("Compact");
+      for (const html of [
+        renderFooter({ isLastTurn: false, onRetry: vi.fn(), onCompactAndRetry: vi.fn() }),
+        renderFooter({ readOnly: true, onRetry: vi.fn(), onCompactAndRetry: vi.fn() }),
+      ]) {
+        expect(card(html)).toBeUndefined();
+        expect(html).toContain("PROMPT TOO LONG");
+      }
+    });
   });
 
   it("keeps cloud auth failure copy and action styling unchanged", () => {

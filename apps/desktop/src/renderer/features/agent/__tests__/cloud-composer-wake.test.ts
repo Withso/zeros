@@ -927,6 +927,18 @@ describe("cloud composer readiness queue", () => {
     expect(h.clear).not.toHaveBeenCalled(); expect(h.failureNotice).not.toHaveBeenCalled();
     expect(h.toasts.error).toHaveBeenCalledExactlyOnceWith("Message wasn't sent", expect.anything());
   });
+  it("offers Retry on a Local send error while the message is still in the composer", async () => {
+    const h = harness(false);
+    h.composer.sideChatHandoffFor = async () => { throw new Error("The agent is not installed."); };
+    h.composer.submitRef = { current: vi.fn() };
+    await h.send();
+    expect(h.clear).not.toHaveBeenCalled();
+    const [title, options] = h.toasts.error.mock.calls[0]!;
+    expect(title).toBe("Message wasn't sent");
+    expect(options).toMatchObject({ description: expect.stringContaining("The agent is not installed."), action: { label: "Retry" } });
+    options.action.onClick();
+    expect(h.composer.submitRef.current).toHaveBeenCalledOnce();
+  });
   it("keeps readiness failures out of generic agent toasts for every placement", () => {
     const effects: string[] = [];
     function collect(node: ts.Node) {
