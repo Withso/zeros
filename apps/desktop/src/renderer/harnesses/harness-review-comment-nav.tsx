@@ -1,5 +1,5 @@
 // The Changes diff with workspace review threads in two files: comment
-// navigation and @ file mentions in the review box.
+// navigation, file comments, editing and @ file mentions in the review box.
 // Only engine I/O is synthetic; no request reaches a workspace.
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
@@ -36,12 +36,18 @@ const patchFor = (path: string, contents: string) => [
 const VIEWER = "human:viewer";
 const now = Date.now();
 const lineOf = (contents: string, line: number) => contents.split("\n")[line - 1]!;
-const threads: CodeReviewThread[] = [
+let threads: CodeReviewThread[] = [
   thread("t1", longPath, 6, "Rename this constant before it spreads."),
   thread("t2", longPath, 90, "This value is used in three places; consider a shared helper."),
   thread("t3", longPath, 150, "Is this still needed?"),
   thread("t4", shortPath, 4, "Looks good, but add a test."),
 ];
+if (params.has("fileThread"))
+  threads.push({
+    ...thread("t5", shortPath, 1, "Split this file: it mixes parsing and rendering."),
+    anchor: { path: shortPath, side: "new", startLine: 1, endLine: 1, revision: "file", scope: "file" },
+  });
+if (params.has("edited")) threads[3]!.comments[0]!.editedAt = now - 3_600_000;
 
 function thread(id: string, path: string, line: number, body: string): CodeReviewThread {
   const contents = path === longPath ? longContents : shortContents;
@@ -70,6 +76,14 @@ class FixtureBridge extends WorkspaceRuntimeClient {
       result = { workspaceId: rootPath, threads, partial: false, viewerActorId: VIEWER };
     if (request.op === "file.tree")
       result = { files: ["src/review/long-file.ts", "src/review/short-file.ts", "src/app.ts", "src/app.test.ts", "README.md"] };
+    if (request.op === "codeReview.editComment") {
+      const input = request.params as { threadId: string; commentId: string; body: string };
+      threads = threads.map((entry) => entry.id !== input.threadId ? entry : {
+        ...entry, version: entry.version + 1,
+        comments: entry.comments.map((comment) => comment.id === input.commentId ? { ...comment, body: input.body, editedAt: Date.now() } : comment),
+      });
+      result = threads.find((entry) => entry.id === input.threadId);
+    }
     (window as unknown as { __requests: unknown[] }).__requests.push(request);
     return { type: "WORKSPACE_RESPONSE", result } as unknown as T;
   }

@@ -560,6 +560,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
                       variant="reply"
                       submitLabel="Save"
                       active={active}
+                      mentionCwd={mentionCwd}
                       onSubmit={(body) => operations.editComment!(thread, comment.id, body)}
                       onCancel={() => setEditing(null)}
                       onSubmitted={() => setEditing(null)}

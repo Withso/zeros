@@ -51,6 +51,17 @@ describe("review step targets", () => {
     ]);
   });
 
+  it("steps to a whole-file discussion at the top of its file", () => {
+    const targets = reviewStepTargets(
+      [thread("line", "a.ts", 3), thread("file", "a.ts", 1, {
+        anchor: { path: "a.ts", side: "new", startLine: 1, endLine: 1, revision: "r", scope: "file" },
+      })],
+      files,
+      none,
+    );
+    expect(targets.map((target) => [target.key, target.line])).toEqual([["workspace:file", 0], ["workspace:line", 3]]);
+  });
+
   it("keeps a pull request discussion that lost its code out of the stream", () => {
     const targets = reviewStepTargets(
       [thread("gone", "a.ts", 3, { source: "github", anchorMissing: true }), thread("note", "a.ts", 3, { anchorMissing: true })],
