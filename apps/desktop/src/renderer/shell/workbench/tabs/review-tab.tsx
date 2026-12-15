@@ -50,6 +50,7 @@ import {
   useReviewLiveData,
 } from "./review-data";
 import { useReviewGithubFailure } from "../../pr/review-github-failure";
+import { mergeFailureToast } from "../../pr/merge-failure-toast";
 import { useWaitForAllChecks } from "../../../features/settings/wait-for-all-checks";
 import { activityCount, composerChatFor, derivePrStatusView, isPrStatusViewChecking, reviewCommentViewer, summarizeChecks } from "./review-model";
 import {
@@ -647,15 +648,13 @@ export function ReviewView({
         notifyWorkspacesChanged(repoSlug ?? undefined);
         toast.success(`PR #${prNumber} merged`);
       } catch (e) {
-        toast.error(`Couldn’t merge PR #${prNumber}`, {
-          description: humanGitError(e),
-        });
+        mergeFailureToast(`Couldn’t merge PR #${prNumber}`, e, snap.pr?.url, humanGitError);
       } finally {
         setBusy(false);
         releaseWorkspaceGitAction(owner);
       }
     },
-    [agentWorking, merge, prNumber, repoSlug, savedCopy, statusResolution.mergeabilityChecking, statusStabilityKey, workspaceId],
+    [agentWorking, merge, prNumber, repoSlug, savedCopy, snap.pr?.url, statusResolution.mergeabilityChecking, statusStabilityKey, workspaceId],
   );
 
   const runRerunFailed = useCallback(async () => {

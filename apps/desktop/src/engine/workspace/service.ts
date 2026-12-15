@@ -5185,6 +5185,13 @@ export class WorkspaceService {
             message: `gh.prMerge: 'method' must be 'squash', 'merge', or 'rebase', got "${method}"`,
           });
         }
+        const expectedHeadSha = optStr(params, "expectedHeadSha");
+        if (expectedHeadSha !== undefined && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(expectedHeadSha)) {
+          throw new GitError({
+            code: "VALIDATION_FAILED",
+            message: "gh.prMerge: 'expectedHeadSha' must be a full commit ID",
+          });
+        }
         const workspaceId = reqStr(params, "workspaceId");
         const repository =
           await githubForgeAdapter.resolveRepository(workspaceId);
@@ -5193,6 +5200,7 @@ export class WorkspaceService {
           repository,
           number: reqNum(params, "prNumber"),
           method,
+          ...(expectedHeadSha !== undefined ? { expectedHeadSha } : {}),
           commitTitle: optStr(params, "commitTitle"),
           commitMessage: optStr(params, "commitMessage"),
         });

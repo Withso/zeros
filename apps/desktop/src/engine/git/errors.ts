@@ -26,6 +26,8 @@ export type GitErrorCode =
   | "DETACH_NOT_ACTIVE"
   | "GIT_COMMAND_FAILED"
   | "GITHUB_API_ERROR"
+  /** A pull request write was fenced on a head that GitHub no longer has. Cloud uses the same code. */
+  | "PR_CHANGED"
   | "GITHUB_RATE_LIMITED"
   | "GITHUB_SSO_REQUIRED"
   | "GITHUB_FORBIDDEN_SCOPE"

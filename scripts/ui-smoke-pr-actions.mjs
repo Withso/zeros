@@ -31,6 +31,12 @@ export async function runPrActionsSmoke({ page, check }) {
   await expect(page.getByRole("tooltip")).toHaveText("Rebase and merge");
   check("Merge's tooltip names the first method the repository allows", true);
   await page.mouse.move(0, 0);
+  await page.goto(`${base}?action=merge&mergeRefused=1`);
+  await page.getByRole("button", { name: "Merge", exact: true }).click();
+  const refused = page.locator("[data-sonner-toast]").filter({ hasText: "Couldn't merge PR" });
+  await expect(refused).toContainText("Someone pushed to this PR after your last pull");
+  await expect(refused.getByRole("button", { name: "Open on GitHub" })).toBeVisible();
+  check("A merge refused because the PR moved explains why and offers Open on GitHub", true);
   for (const finishOffline of [false, true]) {
     await page.goto(`${base}?holdPrompt=1`);
     await page.getByRole("button", { name: "Create PR", exact: true }).click();

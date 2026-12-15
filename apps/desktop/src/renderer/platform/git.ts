@@ -2201,7 +2201,11 @@ export async function ghPrMerge(args: {
 }): Promise<{ sha: string }> {
   const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prMerge", args);
   if (cloud) return cloud as Promise<{ sha: string }>;
-  return bridgeGhPrMerge(requireBridge("merge the pull request"), withoutRevision(args));
+  // GitHub's own head fence: a push since the reviewed head refuses the merge instead of merging unseen commits.
+  return bridgeGhPrMerge(requireBridge("merge the pull request"), {
+    ...withoutRevision(args),
+    ...(args.revision?.headSha ? { expectedHeadSha: args.revision.headSha } : {}),
+  });
 }
 
 export async function ghPrMergeDefault(
@@ -2399,6 +2403,13 @@ export function isGitErrorShape(err: unknown): err is GitErrorShape {
     "code" in err &&
     typeof (err as GitErrorShape).code === "string"
   );
+}
+
+/** GitHub (Local) or the control plane (cloud) refused a write because the PR moved past the reviewed head. */
+export function isPrChangedError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const { code } = err as { code?: unknown };
+  return code === "PR_CHANGED" || code === "github_pr_changed";
 }
 
 export function gitErrorDescription(err: unknown): string {
