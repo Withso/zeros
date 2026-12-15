@@ -176,6 +176,10 @@ export interface UseComposerEditorOpts {
   onArrowUp?: () => boolean;
   onArrowDown?: () => boolean;
   onDeleteKey?: () => boolean;
+  /** ⌥↑/⌥↓ and ⌘C for the selected queued row; false = editor default. */
+  onMoveUp?: () => boolean;
+  onMoveDown?: () => boolean;
+  onCopy?: () => boolean;
   /** Shift+Tab while no picker is open; return false to keep the browser's
    *  backward focus move. */
   onShiftTab?: () => boolean;
@@ -722,6 +726,18 @@ export function useComposerEditor(
     () => optsRef.current.onDeleteKey?.() ?? false,
     [],
   );
+  const handleMoveUp = useCallback(
+    () => !store.isOpen && (optsRef.current.onMoveUp?.() ?? false),
+    [store],
+  );
+  const handleMoveDown = useCallback(
+    () => !store.isOpen && (optsRef.current.onMoveDown?.() ?? false),
+    [store],
+  );
+  const handleCopy = useCallback(
+    () => optsRef.current.onCopy?.() ?? false,
+    [],
+  );
 
   const handleShiftTab = useCallback(() => {
     if (store.isOpen) return false;
@@ -748,6 +764,9 @@ export function useComposerEditor(
         onArrowUp: handleArrowUp,
         onArrowDown: handleArrowDown,
         onDeleteKey: handleDeleteKey,
+        onMoveUp: handleMoveUp,
+        onMoveDown: handleMoveDown,
+        onCopy: handleCopy,
         onShiftTab: handleShiftTab,
       }),
       ComposerSuggestions.configure({

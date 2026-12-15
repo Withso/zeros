@@ -47,6 +47,8 @@ const names = new Set([
   "resumeQueue",
   "markQueuedDelivery",
   "prioritizeQueued",
+  "syncQueuedOrder",
+  "reorderQueued",
   "cancel",
   "steerQueued",
   "drainNextQueued",
@@ -1084,6 +1086,56 @@ describe("ARCH receipt-owned optimistic steering", () => {
       expect(h.queue.get("chat")!.find(entry => entry.bubbleId === "C")!.steerRequest).toBeDefined();
       expect(h.queue.isPaused("chat")).toBe(true);
     }
+  });
+});
+
+describe("reordering queued follow-ups", () => {
+  it("moves an entry before another or to the end, and reports no-ops", () => {
+    const queue = new SendQueue<{ bubbleId: string }>();
+    queue.set("chat", ["B", "C", "D"].map(bubbleId => ({ bubbleId })));
+    const order = () => queue.get("chat")!.map(entry => entry.bubbleId);
+    expect(queue.move("chat", "D", "B")).toBe(true);
+    expect(order()).toEqual(["D", "B", "C"]);
+    expect(queue.move("chat", "D", null)).toBe(true);
+    expect(order()).toEqual(["B", "C", "D"]);
+    expect(queue.move("chat", "B", "C")).toBe(false);
+    expect(queue.move("chat", "B", "missing")).toBe(false);
+    expect(queue.move("chat", "missing", null)).toBe(false);
+    expect(order()).toEqual(["B", "C", "D"]);
+  });
+
+  it("sends in the order the user set and keeps the card rows in that order", async () => {
+    const h = setup("claude", "streaming");
+    expect(h.actions.reorderQueued("chat", "D", "B")).toBe(true);
+    expect(h.queue.get("chat")!.map(entry => entry.bubbleId)).toEqual(["D", "B", "C"]);
+    expect(h.store.sessions.chat.messages.map((message: { id: string }) => message.id)).toEqual(["D", "B", "C"]);
+    await h.finish();
+    expect(h.sent.map(args => args[1])).toEqual(["D"]);
+  });
+
+  it("never moves a row that is being delivered", () => {
+    const h = setup("claude", "streaming");
+    h.queue.claim("chat", "C");
+    expect(h.actions.reorderQueued("chat", "C", "B")).toBe(false);
+    h.queue.release("chat", "C");
+    h.queue.get("chat")![2]!.steerRequest = { attemptId: "attempt" };
+    expect(h.actions.reorderQueued("chat", "D", "B")).toBe(false);
+    expect(h.queue.get("chat")!.map(entry => entry.bubbleId)).toEqual(["B", "C", "D"]);
+  });
+
+  it("keeps the new order across a Local restart", async () => {
+    const journal = createMemoryLocalQueueJournal();
+    const before = setup("claude", "streaming", journal);
+    before.context.localQueueReadRef.current.add("chat");
+    before.actions.reorderQueued("chat", "D", "B");
+    before.actions.saveLocalQueue("chat");
+    await vi.waitFor(async () => expect((await journal.read("chat")).entries.map(entry => entry.text)).toEqual(["D", "B", "C"]));
+    const after = setup("claude", "ready", journal);
+    after.queue.delete("chat");
+    after.store.sessions.chat.transcriptState = "resident";
+    after.store.sessions.chat.messages = [];
+    await after.actions.restoreLocalQueue("chat");
+    expect(after.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual(["D", "B", "C"]);
   });
 });
 

@@ -5410,18 +5410,43 @@ export function AgentSessionsProvider({
     [drainNextQueued, evictUnretainedTranscripts],
   );
 
-  const prioritizeQueued = useCallback((chatId: string, messageId: string) => {
-    const queue = sendQueueRef.current;
-    queue.prioritize(chatId, messageId);
+  const syncQueuedOrder = useCallback((chatId: string) => {
     const slot = getStore().sessions[chatId];
     if (!slot) return;
-    const messages = queuedMessagesInSendOrder(slot.messages, queue.get(chatId) ?? []);
+    const messages = queuedMessagesInSendOrder(slot.messages, sendQueueRef.current.get(chatId) ?? []);
     if (messages !== slot.messages) getStore().patchSession(chatId, {
       messages,
       ...(isCloudWorkspace(slot.cwd) ? { transcriptState: slot.transcriptState,
         transcriptPresentation: slot.transcriptPresentation, transcriptDirty: slot.transcriptDirty } : {}),
     });
   }, [getStore]);
+
+  const prioritizeQueued = useCallback((chatId: string, messageId: string) => {
+    sendQueueRef.current.prioritize(chatId, messageId);
+    syncQueuedOrder(chatId);
+  }, [syncQueuedOrder]);
+
+  const reorderQueued = useCallback<SessionsActions["reorderQueued"]>((chatId, messageId, beforeId) => {
+    const queue = sendQueueRef.current;
+    const head = queue.get(chatId)?.[0];
+    const entry = queue.get(chatId)?.find(item => item.bubbleId === messageId);
+    if (!head || !entry || entry.steerRequest || queue.isSending(chatId, messageId) ||
+        !queue.move(chatId, messageId, beforeId)) return false;
+    syncQueuedOrder(chatId);
+    const next = queue.get(chatId)![0]!;
+    // A cloud readiness wait belongs to the head. Restart it for the message
+    // that now sends first, keeping its clock and budget continuous.
+    if (head.cloud && next !== head && next.cloud && getStore().sessions[chatId]?.cloudSendWait?.state === "waiting") {
+      cloudSendWaitRef.current.cancel(chatId); cloudSendPreparationRef.current.cancel(chatId);
+      next.waitStartedAt = head.waitStartedAt; next.waitDisplayStartedAt = head.waitDisplayStartedAt;
+      next.waitBudget = head.waitBudget; next.waitStopVersion = head.waitStopVersion; next.failureLogId = head.failureLogId;
+      head.waitStartedAt = undefined; head.waitDisplayStartedAt = undefined; head.waitBudget = undefined;
+      head.waitStopVersion = undefined; head.wakeIntent = undefined; head.failureLogId = undefined;
+      getStore().patchSession(chatId, { cloudSendWait: undefined });
+      beginCloudSendWaitRef.current?.(chatId);
+    }
+    return true;
+  }, [getStore, syncQueuedOrder]);
 
   const steerQueued = useCallback<SessionsActions["steerQueued"]>(
     async (chatId, messageId, explicit, prepareAttachments) => {
@@ -7164,6 +7189,7 @@ export function AgentSessionsProvider({
       readConfigurationProvenance,
       readProviderQuota,
       removeQueued,
+      reorderQueued,
       getQueuedDraft,
       editQueued,
       steerQueued,
@@ -7210,6 +7236,7 @@ export function AgentSessionsProvider({
       readConfigurationProvenance,
       readProviderQuota,
       removeQueued,
+      reorderQueued,
       getQueuedDraft,
       editQueued,
       steerQueued,

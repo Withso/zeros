@@ -311,6 +311,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["submit", "queue", "flush"],
       },
       {
+        id: "move-queued-message",
+        label: "Move queued message",
+        keys: ["⌥↑", "⌥↓"],
+        keywords: ["queue", "reorder", "order", "up", "down"],
+      },
+      {
         id: "stop-agent",
         label: "Stop agent",
         keys: ["⇧⌘⌫"],

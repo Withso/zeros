@@ -86,6 +86,19 @@ export class SendQueue<T extends { bubbleId: string }> extends Map<
     if (entries && entry && entries[0] !== entry)
       this.set(chatId, [entry, ...entries.filter((item) => item !== entry)]);
   }
+  /** Moves one entry before `beforeId`, or to the end when it is null. */
+  move(chatId: string, messageId: string, beforeId: string | null): boolean {
+    const entries = this.get(chatId);
+    const entry = entries?.find((item) => item.bubbleId === messageId);
+    if (!entries || !entry || beforeId === messageId) return false;
+    const next = entries.filter((item) => item !== entry);
+    const at = beforeId === null ? next.length : next.findIndex((item) => item.bubbleId === beforeId);
+    if (at < 0) return false;
+    next.splice(at, 0, entry);
+    if (next.every((item, index) => item === entries[index])) return false;
+    this.set(chatId, next);
+    return true;
+  }
   override delete(chatId: string): boolean {
     this.paused.delete(chatId);
     this.sending.delete(chatId);
