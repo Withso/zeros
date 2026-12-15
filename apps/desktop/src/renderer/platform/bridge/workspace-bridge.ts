@@ -2152,6 +2152,7 @@ export async function bridgeWorkspaceArchive(
   archivedAt: number;
   stashRef: string | null;
   workspace?: Workspace;
+  archiveScriptError?: string;
 }> {
   // Archive scripts and worktree removal need the same lifecycle budget as creation.
   return (await workspaceOp(
@@ -2163,6 +2164,7 @@ export async function bridgeWorkspaceArchive(
     archivedAt: number;
     stashRef: string | null;
     workspace?: Workspace;
+    archiveScriptError?: string;
   };
 }
 

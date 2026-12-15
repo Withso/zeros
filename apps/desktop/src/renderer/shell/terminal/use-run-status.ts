@@ -22,6 +22,7 @@ import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { isNativeRuntime } from "../../platform/runtime";
 import { useGitRefreshKey } from "../use-git-refresh-key";
 import { clearRunPending } from "./run-pending-store";
+import { observeRunStatuses } from "./run-failure-store";
 
 export type RunStatusMap = Record<string, WorkspaceRunActionStatus>;
 
@@ -149,6 +150,7 @@ export function useRunStatuses(
           if (res.actions[id]?.state !== "running")
             clearRunPending(sessionIds[index]!, "stopping");
         });
+        observeRunStatuses(folderKey, res.actions);
         if (!cancelled) {
           cacheRunStatuses(cacheKey, res.actions);
           failedKeysRef.current.delete(cacheKey);

@@ -366,6 +366,8 @@ export interface ArchiveResult {
   /** Authoritative row after the archive transaction commits. Renderer caches
    * use it to move the same object from Live to Archived without a refetch gap. */
   workspace: Workspace;
+  /** An optional archive script failed and the archive went ahead: its error. */
+  archiveScriptError?: string;
 }
 
 export interface RestoreResult {

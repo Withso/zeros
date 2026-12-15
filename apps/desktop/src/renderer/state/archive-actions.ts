@@ -745,6 +745,12 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
       present: false,
     };
     settleArchived(workspace, archivedWorkspace);
+    if (result.archiveScriptError) {
+      const detail = result.archiveScriptError;
+      toast.warning(`Archive script failed for "${opts?.label ?? workspaceDisplayLabel(workspace)}"`, {
+        action: { label: "Copy details", onClick: () => copyToClipboard(detail) },
+      });
+    }
   } catch (err) {
     if (opts?.mergedPullRequest && !isWorkspaceOpStillRunning(err)) {
       if (isGitErrorShape(err) && err.context?.archiveInUse === true) opts.onDeferred?.();

@@ -103,6 +103,7 @@ import { openWorkspaceInNewShellTab, shellTabForFolder } from "./shell-tabs-stor
 import { usePrIslandKind } from "./pr/pr-island-state-store";
 import { RepositoryIconDialog } from "./repository-icon-dialog";
 import { useAnyRunActionRunning } from "./terminal/run-activity-store";
+import { useRunFailureShown } from "./terminal/run-failure-store";
 import { useWorkspaceChangeLines } from "./use-workspace-change-lines";
 import { ActivityScope } from "../shared/ui/loading/activity-scope";
 import { workspaceLabel, workspaceTabDescription } from "./workspace-tabs";
@@ -332,11 +333,13 @@ export function SidebarWorkspaceRow({
   // An agent finished while its chat wasn't on screen (chat-unread.ts).
   const unread = useAnyChatUnread(chatIds);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace.id);
+  const runFailed = useRunFailureShown(workspace.path);
   const stopCloud = useCloudWorkspaceStop(cloudRow ? workspace.path : null);
   const restartCloud = useCloudWorkspaceRestart(cloudRow ? workspace.path : null);
   const rowStatus = sidebarRowStatus({
     archiving,
     setupFailed: setupFailureShown(workspace, setupAcknowledged),
+    runFailed,
     cloudStatus,
     awaiting: archiving ? null : awaitingKind,
     working,

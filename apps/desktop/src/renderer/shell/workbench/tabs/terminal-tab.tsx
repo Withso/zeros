@@ -99,6 +99,7 @@ import { useRunControl } from "../../terminal/use-run-control";
 import { useRunStatuses } from "../../terminal/use-run-status";
 import { useRunPending } from "../../terminal/run-pending-store";
 import { runSessionId } from "../../../platform/workspace-run-identity";
+import { acknowledgeRunFailure } from "../../terminal/run-failure-store";
 import { publishRunActivity } from "../../terminal/run-activity-store";
 import { SETUP_SUBTAB } from "../../terminal/use-setup-control";
 import { useRetainedViewKeys } from "../../use-retained-view-keys";
@@ -1392,6 +1393,10 @@ export function RunActionOverlay({
       ? `${outcome}:${status?.endedAt ?? 0}`
       : null;
   const badgeVisible = useAutoDismissRunBadge(slot, dismissKey, visible);
+  // A failure on screen has been seen: the workspace row stops saying so.
+  useEffect(() => {
+    if (visible && outcome === "failed") acknowledgeRunFailure(folderKey, action.id);
+  }, [visible, outcome, folderKey, action.id, status?.endedAt]);
 
   if (!session) {
     if (!runStatusesReady && !runStatusesFailed && !starting) {

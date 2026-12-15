@@ -1098,6 +1098,8 @@ export interface ArchiveResult {
   archiveSnapshot?: string | null;
   /** Older engines can omit the row; the caller updates its existing row from these fields. */
   workspace?: Workspace;
+  /** An optional archive script failed and the archive went ahead: its error. */
+  archiveScriptError?: string;
 }
 
 export interface RestoreResult {

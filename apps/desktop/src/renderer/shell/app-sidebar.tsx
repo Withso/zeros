@@ -196,6 +196,8 @@ import {
   TRAFFIC_LIGHT_RESERVE_CLS,
 } from "./sidebar-toggle";
 import { useWorkspaceRunActivitySync } from "./terminal/run-activity-store";
+import { setRunFailureNotifier } from "./terminal/run-failure-store";
+import { toastRunFailure } from "./run-failure-toast";
 import { useWorkspaceNavigationHotkeys } from "./use-workspace-navigation-hotkeys";
 import { requestCreateFromSource } from "./dispatcher/create-source-request";
 import { connectNextChatNeedingYou } from "./next-chat-needs-you";
@@ -537,6 +539,15 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     () => activePage === "workspace" && activeFolder ? (findWorkspaceForFolder(activeFolder, realWorkspaces)?.id ?? null) : null,
     [activeFolder, activePage, realWorkspaces],
   );
+  // A run that fails in a workspace that is not on screen says so once; its
+  // row keeps "Run failed" until the Run tab is seen.
+  useEffect(() => {
+    if (hidden) return;
+    setRunFailureNotifier((folder) => toastRunFailure({
+      folder, workspaces: realWorkspaces, onScreenWorkspaceId: keepWorkspaceId, open: openWorkspace,
+    }));
+    return () => setRunFailureNotifier(null);
+  }, [hidden, keepWorkspaceId, openWorkspace, realWorkspaces]);
   const viewArgs = useMemo(() => sidebarProjectionArgs({
     view,
     sort: preferences.sort,

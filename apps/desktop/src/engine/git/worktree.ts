@@ -3460,6 +3460,7 @@ async function archiveWorkspaceInner(
   // Required cleanup is journaled before execution and retried until success.
   // Pin its command and deadline so settings edits cannot skip pending cleanup.
   let archiveHookStarted = false;
+  let archiveScriptError: string | undefined;
   if (journal.phase === "prepared") {
     const hook = resolveArchiveScript(ws.path);
     if (!hook.command) {
@@ -3493,7 +3494,8 @@ async function archiveWorkspaceInner(
         });
       } catch (err) {
         if (hook.required || (isGitError(err) && err.code === "CONTAINMENT_TEARDOWN_FAILED")) throw err;
-        console.warn(`[archive] archive script failed for ${ws.id} (continuing): ${err instanceof Error ? err.message : String(err)}`);
+        archiveScriptError = err instanceof Error ? err.message : String(err);
+        console.warn(`[archive] archive script failed for ${ws.id} (continuing): ${archiveScriptError}`);
       } finally {
         hookMs += Date.now() - hookStartedAt;
       }
@@ -3679,6 +3681,7 @@ async function archiveWorkspaceInner(
     stashRef: null,
     archiveSnapshot: journal.archiveSnapshot,
     workspace: archived,
+    ...(archiveScriptError !== undefined ? { archiveScriptError } : {}),
   };
 }
 
