@@ -382,77 +382,6 @@ it("paints a protected frame's whole chrome at the exact scale during a gesture"
     expect((await paint(page, 2.1))[0].inverse).toBeCloseTo(1 / 2.1);
   } finally { await page.close(); }
 });
-it("shows Play only for a frame with a selection, with keyboard focus or playing, at rest and through a zoom", async () => {
-  // The frame an empty selection leaves active kept Play visible after a
-  // click on empty canvas, and so did the frame left under the pointer after
-  // a deselect, through every zoom; a click's leftover focus must not hold it.
-  const page = await open();
-  try {
-    await page.mouse.move(600, 400);
-    // The real token values come from the app's token sheets; any two distinct
-    // colors prove which one the control takes.
-    await page.addStyleTag({ content: ":root { --design-selection-stroke: blue; --design-selection-label-fg: white; --fg3: gray; }" });
-    const token = (color: string) => page.evaluate(color => {
-      const probe = document.body.appendChild(document.createElement("i"));
-      probe.style.color = color.startsWith("--") ? `var(${color})` : color;
-      const value = getComputedStyle(probe).color;
-      probe.remove();
-      return value;
-    }, color);
-    const blue = await token("--design-selection-stroke"), grey = await token("--fg3"), white = await token("--design-selection-label-fg"),
-      clear = await token("transparent");
-    const frame = page.locator('[data-design-frame="near"]');
-    await frame.evaluate(element => element.insertAdjacentHTML("beforeend",
-      '<div data-design-frame-chrome data-design-frame-play-chrome style="position:absolute;right:0;bottom:100%;height:28px"><button class="zd-canvas-tool zd-frame-play" style="height:28px">Play</button></div>'));
-    await paint(page, 2, 0, 500);
-    const shown = () => frame.evaluate(element => getComputedStyle(element.querySelector("[data-design-frame-play-chrome]")!).clip === "auto");
-    const color = () => frame.evaluate(element => getComputedStyle(element.querySelector(".zd-frame-play")!).color);
-    const fill = () => frame.evaluate(element => getComputedStyle(element.querySelector(".zd-frame-play")!).backgroundColor);
-    expect(await shown()).toBe(false);
-    await frame.evaluate(element => element.setAttribute("data-design-frame-selected", ""));
-    expect(await shown()).toBe(true);
-    expect(await color()).toBe(blue);
-    expect(await fill()).toBe(clear);
-    for (const zoom of [2.1, 2.3]) {
-      await paint(page, zoom);
-      expect(await shown()).toBe(true);
-    }
-    await paint(page, 2, 0, undefined, false);
-    await frame.evaluate(element => element.removeAttribute("data-design-frame-selected"));
-    expect(await shown()).toBe(false);
-    // Pointer intent as the canvas pointer marks it, and real hover.
-    await frame.evaluate(element => element.setAttribute("data-design-frame-pointer", ""));
-    await page.mouse.move(150, 200);
-    expect(await shown()).toBe(false);
-    for (const zoom of [2.1, 2.3]) {
-      await paint(page, zoom);
-      expect(await shown()).toBe(false);
-    }
-    await paint(page, 2, 0, undefined, false);
-    await frame.evaluate(element => element.removeAttribute("data-design-frame-pointer"));
-    await page.mouse.move(600, 400);
-    expect(await shown()).toBe(false);
-    const play = frame.locator(".zd-frame-play");
-    await play.evaluate(button => { button.setAttribute("data-zeros-focus-visible", "false"); (button as HTMLElement).focus(); });
-    expect(await shown()).toBe(false);
-    await play.evaluate(button => button.setAttribute("data-zeros-focus-visible", "true"));
-    expect(await shown()).toBe(true);
-    await play.evaluate(button => (button as HTMLElement).blur());
-    // Stop is a white glyph on a fill: grey while its frame plays unattended,
-    // blue under the pointer.
-    await frame.evaluate(element => {
-      element.setAttribute("data-design-frame-playing", "");
-      element.querySelector(".zd-frame-play")!.setAttribute("aria-pressed", "true");
-    });
-    expect(await shown()).toBe(true);
-    await expect.poll(fill).toBe(grey);
-    expect(await color()).toBe(white);
-    await page.mouse.move(80, 90);
-    await expect.poll(fill).toBe(blue);
-    expect(await color()).toBe(white);
-  } finally { await page.close(); }
-});
-
 it("draws a selected frame's edge at one screen pixel and two only while the pointer is inside the frame", async () => {
   const page = await open();
   try {
@@ -476,49 +405,37 @@ it("draws a selected frame's edge at one screen pixel and two only while the poi
     expect(await width()).toBe("1");
   } finally { await page.close(); }
 });
-it("keeps a small frame's name on an uncrowded page, hides only its Play control, and keeps crowded overviews compact", async () => {
+it("keeps a small frame's name on an uncrowded page and keeps crowded overviews compact", async () => {
   const page = await open();
   try {
     await page.mouse.move(600, 400);
     const frame = page.locator('[data-design-frame="near"]');
-    await frame.evaluate(element => {
-      element.setAttribute("data-design-frame-controls", "automatic");
-      element.insertAdjacentHTML("beforeend", '<div data-design-frame-chrome data-design-frame-play-chrome style="position:absolute;right:0;bottom:100%;height:28px"><button style="height:28px">Play</button></div>');
-    });
+    await frame.evaluate(element => element.setAttribute("data-design-frame-controls", "automatic"));
     const state = () => frame.evaluate(element => ({
       compact: element.hasAttribute("data-design-frame-compact-controls"),
-      play: element.hasAttribute("data-design-frame-compact-play"),
-      label: getComputedStyle(element.querySelector("[data-design-frame-chrome]:not([data-design-frame-play-chrome])")!).clip,
-      control: getComputedStyle(element.querySelector("[data-design-frame-play-chrome]")!).clip,
+      narrow: element.hasAttribute("data-design-frame-compact-play"),
+      label: getComputedStyle(element.querySelector("[data-design-frame-chrome]")!).clip,
     }));
-    // 60 px on screen: the name stays, the 16 px Play control waits for intent.
+    // 60 px on screen: the name stays.
     await paint(page, .5, 0, 500, false);
-    expect(await state()).toEqual({ compact: false, play: true, label: "auto", control: "rect(0px, 0px, 0px, 0px)" });
+    expect(await state()).toEqual({ compact: false, narrow: true, label: "auto" });
     // The name row can lie over the frame above: only the name takes the pointer.
     expect(await frame.evaluate(element => {
-      const row = element.querySelector("[data-design-frame-chrome]:not([data-design-frame-play-chrome])")!;
+      const row = element.querySelector("[data-design-frame-chrome]")!;
       return [getComputedStyle(row).pointerEvents, getComputedStyle(row.querySelector("button")!).pointerEvents];
     })).toEqual(["none", "auto"]);
-    // The pointer alone does not reveal Play; a selection does.
-    await page.mouse.move(40, 40);
-    expect((await state()).control).toBe("rect(0px, 0px, 0px, 0px)");
-    await frame.evaluate(element => element.setAttribute("data-design-frame-selected", ""));
-    expect((await state()).control).toBe("auto");
-    await frame.evaluate(element => element.removeAttribute("data-design-frame-selected"));
-    await page.mouse.move(600, 400);
     // 18 px: too small for a name.
     await paint(page, .15, 0, undefined, false);
-    expect(await state()).toMatchObject({ compact: true, play: false });
-    // Wide enough for both; Play still waits for intent.
+    expect(await state()).toMatchObject({ compact: true, narrow: false });
     await paint(page, 2, 0, undefined, false);
-    expect(await state()).toEqual({ compact: false, play: false, label: "auto", control: "rect(0px, 0px, 0px, 0px)" });
+    expect(await state()).toEqual({ compact: false, narrow: false, label: "auto" });
     // A crowded page keeps the cheap overview path at the old threshold.
     await page.locator("#world").evaluate(world => {
       for (let index = 0; index < 70; index++) world.insertAdjacentHTML("beforeend",
         `<article data-design-frame="extra-${index}" data-design-frame-controls="automatic" style="position:absolute;left:${3000 + index * 200}px;top:40px;width:120px;height:80px"><div data-design-frame-chrome style="height:28px"><button style="height:28px">Extra</button></div></article>`);
     });
     await paint(page, .5, 0, undefined, false);
-    expect(await state()).toMatchObject({ compact: true, play: false });
+    expect(await state()).toMatchObject({ compact: true, narrow: false });
   } finally { await page.close(); }
 });
 
@@ -545,7 +462,6 @@ it("shows only a moving frame's name, in the selection color, and leaves an Opti
       // Ready pixels reveal a frame's chrome.
       element.insertAdjacentHTML("beforeend", [
         "<div data-design-frame-pixels-ready></div>",
-        '<div data-design-frame-chrome data-design-frame-play-chrome style="position:absolute;right:0;bottom:100%;height:28px"><button style="height:28px">Play</button></div>',
         '<span data-design-frame-size-badge>120 × 80</span>',
         '<div data-design-frame-layout-owner></div>',
         '<div data-design-resize-handles><button data-design-resize-handle="se"></button></div>',
@@ -558,25 +474,24 @@ it("shows only a moving frame's name, in the selection color, and leaves an Opti
         name: getComputedStyle(element.querySelector("[data-design-frame-label]")!).color,
         nameShown: shown("[data-design-frame-label]"),
         edge: getComputedStyle(element).boxShadow,
-        play: shown("[data-design-frame-play-chrome]"),
         size: shown("[data-design-frame-size-badge]"),
         spacing: shown("[data-design-frame-layout-owner]"),
         handles: shown("[data-design-resize-handle]"),
       };
     });
     const resting = await state();
-    expect(resting).toMatchObject({ name: blue, nameShown: true, play: true, size: true, spacing: true, handles: true });
+    expect(resting).toMatchObject({ name: blue, nameShown: true, size: true, spacing: true, handles: true });
     expect(resting.edge).toContain(blue);
     await frame.evaluate(element => element.setAttribute("data-design-frame-gesture", "move"));
     const moving = await state();
-    expect(moving).toMatchObject({ name: blue, nameShown: true, play: false, size: false, spacing: false, handles: false });
+    expect(moving).toMatchObject({ name: blue, nameShown: true, size: false, spacing: false, handles: false });
     expect(moving.edge).toContain(edge);
-    // A resize keeps its box and live size; only Play leaves.
+    // A resize keeps its box and live size.
     await frame.evaluate(element => element.setAttribute("data-design-frame-gesture", "resize"));
-    expect(await state()).toMatchObject({ name: blue, play: false, size: true, spacing: true, handles: true });
+    expect(await state()).toMatchObject({ name: blue, size: true, spacing: true, handles: true });
     await frame.evaluate(element => element.setAttribute("data-design-frame-gesture", "copy-source"));
     const source = await state();
-    expect(source).toMatchObject({ name: grey, nameShown: true, play: false, size: false, spacing: false, handles: false });
+    expect(source).toMatchObject({ name: grey, nameShown: true, size: false, spacing: false, handles: false });
     expect(source.edge).toContain(edge);
     // A component keeps its own color.
     await frame.evaluate(element => element.setAttribute("data-design-frame-component", ""));

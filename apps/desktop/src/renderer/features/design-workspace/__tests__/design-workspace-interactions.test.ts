@@ -442,7 +442,7 @@ describe("design workspace interaction wiring", () => {
       "[data-design-camera-gesture] [data-design-inline-spacing-root]",
     );
     expect(source).toContain('data-design-frame-name=""');
-    expect(source).toContain('"--design-frame-label-max-width"');
+    expect(source).toContain("maxWidth: `calc(${frame.width}px * var(--design-canvas-zoom))`");
     // The frame's dimensions sit in the size badge below it, never beside
     // the name competing for the label's width.
     expect(source).not.toContain('data-design-frame-size=""');
