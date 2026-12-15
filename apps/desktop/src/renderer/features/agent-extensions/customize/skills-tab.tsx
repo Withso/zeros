@@ -224,8 +224,18 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
       return undefined;
     }
   };
-  const create = async (input: ZerosSkillInput) => {
+  /** Creates a skill and opens it; one switched off in New skill is created
+   * off (Cust-Skills-Drawer #2). */
+  const create = async (input: ZerosSkillInput, enabled = true) => {
     const saved = await save(input, null);
+    if (saved && !enabled) {
+      const startedFor = owner;
+      await run(async () => {
+        if (!bridge || !isLocal) throw new Error("Connect to the local engine to change skills.");
+        await workspaceOp(bridge, "skills.setZerosEnabled", { name: saved.id, enabled: false, ...(repoRoot ? { repoRoot } : {}) });
+        await reread(startedFor).catch(() => undefined);
+      }, `Created ${saved.id}, but couldn’t turn it off.`);
+    }
     if (saved && mounted.current) {
       lastOpened.current = mineKey(saved.id);
       setOpened({ kind: "skill", owner: ownerNow.current, key: mineKey(saved.id) });
@@ -295,7 +305,7 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
   );
   // One action for a skill agents skip: Fix opens it (Cust-Skills-More #3).
   const fixAction = (row: SkillRow) => (
-    <Button variant="secondary" size="compact" className="shrink-0" onClick={() => open(row)}>Fix</Button>
+    <Button variant="secondary" size="compact" className="shrink-0" aria-label={`Fix ${row.entry.name}`} onClick={() => open(row)}>Fix</Button>
   );
 
   const loading = read.loading && !read.data;
@@ -356,7 +366,8 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
 
   // ── The drawer ──
   const drawerActions = (row: SkillRow | null) => ({
-    onSave: (input: ZerosSkillInput, expectedRevision: string | null) => row ? save(input, expectedRevision) : create(input),
+    onSave: (input: ZerosSkillInput, expectedRevision: string | null, enabled?: boolean) =>
+      row ? save(input, expectedRevision) : create(input, enabled),
     onReload: () => row ? reload(row) : Promise.resolve(undefined),
     onRemove: remove,
     onCancel: close,
@@ -365,16 +376,16 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
   });
   let drawer: ReactNode = null;
   if (opened?.kind === "new" && opened.owner === owner)
-    drawer = <SkillDrawerContent key={`new:${owner}`} row={null} busy={busy} repositoryName={repositoryName} actions={drawerActions(null)} />;
+    drawer = <SkillDrawerContent key={`new:${owner}`} row={null} busy={busy} actions={drawerActions(null)} />;
   else if (openRow && openRow.readOnly) {
     const blocked = openRow.group === "other" ? copyInput(openRow, new Set()) : null;
     drawer = <ReadOnlySkillDrawerContent key={openRow.key} row={openRow} busy={busy}
       copyBlocked={blocked && "error" in blocked ? blocked.error : null}
       {...(openRow.group === "other" ? { onCopy: () => { void copy(openRow); } } : {})} />;
   } else if (openRow)
-    drawer = <SkillDrawerContent key={openRow.key} row={openRow} busy={busy} repositoryName={repositoryName} actions={drawerActions(openRow)} />;
+    drawer = <SkillDrawerContent key={openRow.key} row={openRow} busy={busy} actions={drawerActions(openRow)} />;
   else if (gone)
-    drawer = <SkillDrawerContent key={gone.key} row={gone} gone busy={busy} repositoryName={repositoryName} actions={drawerActions(gone)} />;
+    drawer = <SkillDrawerContent key={gone.key} row={gone} gone busy={busy} actions={drawerActions(gone)} />;
 
   return { list, drawer, close, returnFocus };
 }

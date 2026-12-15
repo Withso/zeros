@@ -26,7 +26,8 @@ async function runSkillsTabSmoke(page, check, url) {
   await expect(skills.getByRole("heading", { name: "Skills on this computer" })).toBeVisible();
   const attention = page.getByRole("region", { name: "Needs attention" });
   await expect(attention.getByRole("button", { name: /^release-notes/ })).toContainText("Front matter isn’t closed.");
-  await expect(attention.getByRole("button", { name: "Fix", exact: true })).toBeVisible();
+  await expect(attention.getByRole("button", { name: "Fix release-notes", exact: true })).toBeVisible();
+  await expect(attention.getByRole("button", { name: /^changelog/ })).toContainText("SKILL.md can’t be read");
   await expect(page.getByRole("region", { name: "Built into Zeros" }).getByRole("button", { name: /^zeros-design/ })).toBeVisible();
   await expect(page.getByRole("region", { name: "Also on this computer" }).getByRole("button", { name: /^pdf-reader/ })).toContainText("From Claude Code");
   const providers = JSON.parse(await page.locator("#inventory-providers").textContent());
@@ -62,14 +63,18 @@ async function runSkillsTabSmoke(page, check, url) {
   await menu("Remove review-changes");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(row(page, "review-changes")).toHaveCount(0);
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "review-changes removed" }).getByRole("button", { name: "Undo" })).toBeVisible();
+  await skillShot(page, "removed-undo");
   await page.locator("[data-sonner-toast]").filter({ hasText: "review-changes removed" }).getByRole("button", { name: "Undo" }).click();
   await expect(row(page, "review-changes")).toBeVisible();
   check("Remove takes the skill out and Undo puts it back", true);
 
-  // New skill: the drawer in create mode; the name is fixed once created.
+  // New skill: the drawer in create mode, the Use switch first; the name is fixed once created.
   await page.getByRole("button", { name: "New skill", exact: true }).click();
   const create = page.getByRole("dialog", { name: "New skill", exact: true });
   await settled(create);
+  await expect(create.getByRole("switch", { name: "Use this skill", exact: true })).toBeChecked();
+  await expect(create).not.toContainText("on this computer");
   await create.getByLabel("Name", { exact: true }).fill("triage-issues");
   await create.getByLabel("When to use it", { exact: true }).fill("Triage new issues by area and urgency");
   await create.getByLabel("Instructions", { exact: true }).fill("Label each issue, then summarize.");
@@ -84,14 +89,29 @@ async function runSkillsTabSmoke(page, check, url) {
   await expect(row(page, "triage-issues")).toBeFocused();
   check("New skill creates in the drawer and opens the saved skill", true);
 
-  // Unclosed front matter: Fix opens its whole text with the warning.
-  await attention.getByRole("button", { name: "Fix", exact: true }).click();
+  // Unclosed front matter: Fix opens a card with the front matter; Edit here, its whole text.
+  await attention.getByRole("button", { name: "Fix release-notes", exact: true }).click();
   const broken = page.getByRole("dialog", { name: "release-notes", exact: true });
-  await expect(broken.getByRole("status").first()).toContainText("Front matter isn’t closed.");
-  await expect(broken.getByLabel("Instructions", { exact: true })).toHaveValue(/^---\nname: release-notes/);
+  const problem = broken.locator("[data-skill-problem]");
+  await expect(problem).toContainText("SKILL.md needs a fix");
+  await expect(problem).toContainText("Front matter isn’t closed.");
+  await expect(problem.locator("pre")).toHaveText("---\nname: release-notes\ndescription: Draft release notes");
   await settled(broken);
   await skillShot(page, "needs-attention");
-  check("Fix opens a SKILL.md with unclosed front matter, its warning and whole text", true);
+  await broken.getByRole("button", { name: "Edit here", exact: true }).click();
+  await expect(broken.getByLabel("Instructions", { exact: true })).toHaveValue(/^---\nname: release-notes/);
+  await expect(broken.getByLabel("Instructions", { exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  // Unreadable: an Error pill and why, and nothing to edit here.
+  await attention.getByRole("button", { name: "Fix changelog", exact: true }).click();
+  const unreadable = page.getByRole("dialog", { name: "changelog", exact: true });
+  await expect(unreadable.locator("header")).toContainText("Error");
+  await expect(unreadable.locator("[data-skill-problem]")).toContainText("SKILL.md can’t be read");
+  await expect(unreadable.getByRole("button", { name: "Edit here", exact: true })).toHaveCount(0);
+  await settled(unreadable);
+  await skillShot(page, "unreadable");
+  check("Fix opens a SKILL.md's problem on a card; Edit here opens unclosed front matter's whole text", true);
 
   // Read-only: a lock pill naming the source; another tool's skill copies to mine.
   // The drawer covers half the island, so close it before picking another row.
@@ -101,6 +121,10 @@ async function runSkillsTabSmoke(page, check, url) {
   const builtin = page.getByRole("dialog", { name: "zeros-design", exact: true });
   await expect(builtin.locator("[data-skill-source]")).toHaveText("Built into Zeros");
   await expect(builtin.getByRole("button", { name: "Copy to mine", exact: true })).toHaveCount(0);
+  await expect(builtin.getByRole("switch", { name: "Use zeros-design", exact: true })).toBeChecked();
+  await expect(builtin).toContainText(/Stored at\s*Inside the app/);
+  await settled(builtin);
+  await skillShot(page, "builtin-drawer");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await row(page, "pdf-reader").click();

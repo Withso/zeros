@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ExtensionEntry } from "@zeros/protocol/agent-extensions";
 
-import { copyInput, copyName, skillDraftError, skillLists, skillMetadata, skillLocation, skillRowLine } from "../customize/skills-view-model";
+import { copyInput, copyName, frontMatter, skillDraftError, skillLists, skillMetadata, skillLocation, skillRowLine } from "../customize/skills-view-model";
 
 const entry = (id: string, extra: Partial<ExtensionEntry> = {}): ExtensionEntry => ({
   id, name: id, description: `${id} description`, sourcePath: `/Users/me/.zeros/skills/${id}/SKILL.md`, status: "available", ...extra,
@@ -32,14 +32,27 @@ describe("the Skills tab view model", () => {
     expect(skillRowLine(lists.other[0]!)).toBe(`From Claude Code · ${skillLocation(lists.other[0]!.entry.sourcePath)}`);
   });
 
-  it("puts Metadata in order: Source, Stored at, Identifier", () => {
+  it("puts Metadata in order: Source for a read-only skill, Stored at, Identifier", () => {
     const lists = skillLists(zeros, []);
+    // Yours: where it's stored, with ~ for home, and what agents call it (Cust-Skills-More #3).
     expect(skillMetadata(lists.mine[1]!)).toEqual([
-      { label: "Source", value: "Added by you" },
-      { label: "Stored at", value: "/Users/me/.zeros/skills/review/SKILL.md", mono: true },
+      { label: "Stored at", value: "~/.zeros/skills/review/SKILL.md", mono: true, title: "/Users/me/.zeros/skills/review/SKILL.md" },
       { label: "Identifier", value: "zeros:review", mono: true },
     ]);
-    expect(skillMetadata(lists.builtIn[0]!)[2]).toEqual({ label: "Identifier", value: "zeros-design", mono: true });
+    // Built in: inside the app (Cust-Skills-More #1).
+    expect(skillMetadata(lists.builtIn[0]!)).toEqual([
+      { label: "Source", value: "Built into Zeros" },
+      { label: "Stored at", value: "Inside the app", mono: true, title: "/App/zeros-design/SKILL.md" },
+      { label: "Identifier", value: "zeros-design", mono: true },
+    ]);
+  });
+
+  it("picks the front matter out of a SKILL.md's text, closed or not", () => {
+    expect(frontMatter("---\nname: x\ndescription: y\n---\n\nBody")).toBe("---\nname: x\ndescription: y\n---");
+    expect(frontMatter("---\nname: release-notes\ndescription: Draft\n\nSummarize.")).toBe("---\nname: release-notes\ndescription: Draft");
+    expect(frontMatter("No front matter")).toBeNull();
+    expect(frontMatter(undefined)).toBeNull();
+    expect(frontMatter(`---\n${Array.from({ length: 20 }, (_, i) => `k${i}: v`).join("\n")}`)?.split("\n")).toHaveLength(8);
   });
 
   it("names a copy within the Zeros rules and away from taken names", () => {
