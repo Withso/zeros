@@ -8,7 +8,10 @@ import { useWorkspaceDispatch, useWorkspaceStore } from "@/renderer/state/store"
 import { formatLineReference, readCodeSelection, type CodeSelection } from "./code-selection";
 
 let appendCounter = 0;
-const OFF_SCREEN = new DOMRect(-10_000, -10_000, 0, 0);
+let offScreen: DOMRect | undefined;
+/** The anchor for a selection scrolled out of view. Built on first use: views
+ *  that import this load in tests without a DOM. */
+export const offScreenRect = () => (offScreen ??= new DOMRect(-10_000, -10_000, 0, 0));
 
 const sameLines = (a: CodeSelection | null, b: CodeSelection | null) =>
   a === b || (!!a && !!b && a.start === b.start && a.end === b.end && a.removed === b.removed);
@@ -112,7 +115,7 @@ export function AddToChatPopup({
       rect.bottom > bounds.top && rect.top < bounds.bottom &&
       rect.right > bounds.left && rect.left < bounds.right
       ? rect
-      : OFF_SCREEN;
+      : offScreenRect();
   }, []);
 
   // Capture so the editors' own Mod-L (CodeMirror selects a line) never runs.
@@ -120,7 +123,7 @@ export function AddToChatPopup({
     if (!active || !root || !shown) return;
     const keydown = (event: KeyboardEvent) => {
       // A selection scrolled out of view leaves ⌘L to the editor.
-      if (!isAddToChatKey(event) || anchorRect() === OFF_SCREEN) return;
+      if (!isAddToChatKey(event) || anchorRect() === offScreenRect()) return;
       event.preventDefault();
       event.stopPropagation();
       add();

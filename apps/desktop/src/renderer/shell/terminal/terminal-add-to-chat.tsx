@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Terminal } from "@xterm/xterm";
-import { AddToChatPopover } from "../workbench/tabs/add-to-chat-popup";
+import { AddToChatPopover, offScreenRect } from "../workbench/tabs/add-to-chat-popup";
 import { addTerminalSelectionToChat } from "./terminal-chat-attach";
-
-const OFF_SCREEN = new DOMRect(-10_000, -10_000, 0, 0);
 
 /** The selection's first visible cell, or null once it scrolls out of view. */
 export function terminalSelectionRect(term: Terminal): DOMRect | null {
@@ -57,7 +55,7 @@ export function TerminalAddToChat({ term, sessionId, active }: {
     };
   }, [term, active]);
 
-  const anchorRect = useCallback(() => (term && terminalSelectionRect(term)) ?? OFF_SCREEN, [term]);
+  const anchorRect = useCallback(() => (term && terminalSelectionRect(term)) ?? offScreenRect(), [term]);
   const add = useCallback(() => {
     if (term && addTerminalSelectionToChat(sessionId, term)) setShown(false);
   }, [sessionId, term]);
