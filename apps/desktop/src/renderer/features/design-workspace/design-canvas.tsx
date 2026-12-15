@@ -366,6 +366,8 @@ import {
   useDesignAgentDraftFrameFiles,
   type DesignAgentRevealTarget,
 } from "./design-agent-drafts";
+import { useDesignAgentDrafts } from "./state/design-agent-drafts";
+import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { errorMessage } from "./design-workspace-error";
 import {
   designSelectionParentId,
@@ -1140,7 +1142,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const itemsWritable = !!workspaceId && !!folder && !isCloudWorkspace(workspaceId) &&
     getActiveBridge()?.supportsEngineCapability?.(DESIGN_CANVAS_ITEMS_CAPABILITY, workspaceId) === true;
   const itemsUnavailable = itemsWritable ? null
-    : workspaceId && isCloudWorkspace(workspaceId) ? "Not in cloud workspaces yet"
+    : workspaceId && isCloudWorkspace(workspaceId) ? "Notes and live pages need a local workspace"
     : !workspaceId || !folder ? "Open a Design folder first"
     : getActiveBridge()?.status === "connected" ? "Needs a newer version of Zeros"
     : "Waiting for Zeros to reconnect";
@@ -1270,6 +1272,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   const [inlineTextEdit, setInlineTextEdit] = useState<InlineTextEdit | null>(
     null,
   );
+  const workspaceDrafts = useDesignAgentDrafts(workspaceId);
+  const pageEmpty = Boolean(snapshot) && frameViews.length === 0 && pageItems.length === 0 &&
+    !inlineTextEdit && Object.keys(workspaceDrafts).length === 0;
   // The browser-owned contenteditable is intentionally uncontrolled. Drafts
   // and preview coalescing stay in refs so one keystroke cannot rerender every
   // frame, selection overlay, Layers row, and inspector field.
@@ -8991,6 +8996,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     // panel. `isolate` keeps every canvas layer (overlays, guides)
     // beneath that chrome without a global z-index.
     <div className="relative isolate min-h-0 min-w-0 flex-1 overflow-hidden">
+      {pageEmpty ? (
+        // One quiet line; the toolbar is the way in (frame 06).
+        <EmptyState
+          icon={Frame}
+          title="This page is empty"
+          data-design-canvas-empty=""
+          className="pointer-events-none absolute inset-0 z-1"
+        >
+          Draw a frame (F), add a live page, or ask the agent to start one.
+        </EmptyState>
+      ) : null}
       <div
         ref={viewportRef}
         data-design-canvas-viewport=""
