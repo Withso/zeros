@@ -406,6 +406,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keys: ["⌥⌘V"],
         keywords: ["changes", "diff", "review", "reviewed", "checkbox"],
       },
+      {
+        id: "toggle-file-preview",
+        label: "Switch between preview and code",
+        keys: ["⌘E"],
+        keywords: ["files", "markdown", "svg", "html", "source", "rendered", "view"],
+      },
     ],
   },
 ];
