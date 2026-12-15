@@ -9,6 +9,8 @@ struct TranscriptScreen: View {
     @State private var position = ScrollPosition(idType: String.self)
     @State private var placedTimeline = false
     @State private var atBottom = true
+    /// A pull to refresh holds the top of the timeline open; a programmatic scroll then fights it, so none runs.
+    @State private var refreshing = false
     @State private var expanded: Set<String> = []
     @State private var expandedRuns: Set<String> = []
     /// You have moved the chat yourself, so opening it no longer pulls it to the end.
@@ -221,15 +223,23 @@ struct TranscriptScreen: View {
         .onScrollPhaseChange { _, phase in
             if phase == .interacting { userScrolled = true }
         }
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.visibleRect.maxY >= geometry.contentSize.height - 16
-        } action: { _, nearEnd in atBottom = nearEnd }
-        .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
-            if atBottom { position.scrollTo(edge: .bottom) }
+        .onScrollGeometryChange(for: TimelineEnd.self) { geometry in
+            TimelineEnd(near: geometry.visibleRect.maxY >= geometry.contentSize.height - 16,
+                        height: geometry.containerSize.height)
+        } action: { old, new in
+            // When the composer grows (photos, the keyboard) the chat that was at its end stays at its end.
+            if new.height < old.height, old.near, !new.near, !refreshing {
+                position.scrollTo(edge: .bottom)
+            } else {
+                atBottom = new.near
+            }
         }
-        // Your own message always brings the chat to its end.
-        .onChange(of: outgoing.last?.id) { _, id in
-            if id != nil { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } }
+        .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
+            if atBottom, !refreshing { position.scrollTo(edge: .bottom) }
+        }
+        // Your own new message always brings the chat to its end; one leaving the list once delivered does not.
+        .onChange(of: outgoing.count) { old, new in
+            if new > old, !refreshing { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } }
         }
         .overlay(alignment: .bottom) {
             if !atBottom {
@@ -247,6 +257,8 @@ struct TranscriptScreen: View {
         }
         .scrollDismissesKeyboard(.immediately)
         .refreshable {
+            refreshing = true
+            defer { refreshing = false }
             await store.open()
             await store.sender.refreshDelivered()
         }
@@ -274,6 +286,11 @@ struct TranscriptScreen: View {
                 position.scrollTo(edge: .bottom)
             }
         }
+    }
+
+    private nonisolated struct TimelineEnd: Equatable {
+        let near: Bool
+        let height: CGFloat
     }
 
     private func copy(_ text: String) {
