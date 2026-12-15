@@ -123,6 +123,17 @@ final class ScreenTourTests: XCTestCase {
         if app.textViews["select-text"].waitForExistence(timeout: 5) { shoot(app, "chat-12-select-text") }
     }
 
+    @MainActor func testPlanReview() throws {
+        let app = launch()
+        try writable(app)
+        let session = app.buttons["Plan review"]
+        guard session.waitForExistence(timeout: 10) else { return }
+        session.tap()
+        if app.descendants(matching: .any)["plan-card"].firstMatch.waitForExistence(timeout: 10) {
+            shoot(app, "chat-13-plan-review")
+        }
+    }
+
     @MainActor func testComposer() throws {
         let app = launch(["-fixture-attachments"])
         app.open(try XCTUnwrap(URL(string:

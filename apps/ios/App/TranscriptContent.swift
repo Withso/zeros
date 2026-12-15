@@ -35,6 +35,15 @@ nonisolated struct TranscriptTool: Equatable, Sendable {
     let face: ToolFace
 }
 
+/// A plan the agent wrote in Plan mode, waiting for approval while `pending`. A plan the workspace set aside (its
+/// turn ended before an answer) carries the review id the answer names.
+nonisolated struct TranscriptPlan: Equatable, Sendable {
+    let text: TranscriptText
+    let blocks: [MarkdownBlock]
+    let reviewID: String?
+    let pending: Bool
+}
+
 /// A photo or file sent with a message. History keeps only its name, never the bytes.
 nonisolated struct TranscriptAttachment: Equatable, Sendable {
     /// The full name, for Copy.
@@ -47,7 +56,7 @@ nonisolated struct TranscriptAttachment: Equatable, Sendable {
 nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
     enum Content: Equatable, Sendable {
         case user(TranscriptText, [TranscriptAttachment]), assistant(TranscriptText, [MarkdownBlock]), system(TranscriptText)
-        case tool(TranscriptTool), thinking(TranscriptText?), question(TranscriptText)
+        case tool(TranscriptTool), thinking(TranscriptText?), question(TranscriptText), plan(TranscriptPlan)
         case notice(TranscriptText, error: Bool), mode(String, TranscriptText?)
         case unsupported, hidden
     }
@@ -88,6 +97,16 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
             }
         case "tool":
             guard let title = f["title"]?.string, let callID = f["toolCallId"]?.string else { content = .unsupported; return }
+            // Claude's ExitPlanMode with a plan body is a plan to review, drawn as its own card.
+            if title.caseInsensitiveCompare("ExitPlanMode") == .orderedSame,
+               let body = f["rawInput"]?.objectValue?["plan"]?.string,
+               !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let text = TranscriptText(body)
+                content = .plan(.init(text: text, blocks: markdown(id, text.visible),
+                                      reviewID: f["rawOutput"]?.objectValue?["zerosPlanReview"]?.string,
+                                      pending: f["status"] == .string("pending")))
+                return
+            }
             let input = f["rawInput"]?.toolText
             let output = [f["rawOutput"]?.toolText, f["content"]?.toolText].compactMap { $0 }.joined(separator: "\n")
             let detail = TranscriptText([input, output].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
@@ -125,6 +144,7 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
         case .user(let t, let attachments):
             ([t.full] + attachments.map(\.name)).filter { !$0.isEmpty }.joined(separator: "\n")
         case .assistant(let t, _), .system(let t), .question(let t), .notice(let t, _): t.full
+        case .plan(let plan): plan.text.full
         case .tool(let t): [t.title, t.detail.full].filter { !$0.isEmpty }.joined(separator: "\n")
         case .thinking(let text): text?.full ?? String(localized: "Thinking (redacted)")
         case let .mode(label, reason): [label, reason?.full].compactMap { $0 }.joined(separator: "\n")
@@ -230,7 +250,24 @@ nonisolated struct TranscriptPage: Sendable {
             }
         }
         footers = Self.footers(groups.flatMap(\.entries))
+        parkedPlan = Self.parkedPlan(groups.flatMap(\.entries))
     }
+
+    /// The plan the phone can answer: the newest set-aside plan with no message from you after it, as the Mac reads it.
+    private(set) var parkedPlan: String?
+
+    nonisolated static func parkedPlan(_ entries: [TranscriptEntry]) -> String? {
+        for entry in entries.reversed() {
+            switch entry.content {
+            case .user: return nil
+            case .plan(let plan) where plan.pending && plan.reviewID.map(isReviewID) == true: return entry.id
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func isReviewID(_ id: String) -> Bool { id.utf8.count == 36 && UUID(uuidString: id) != nil }
 
     /// A footer under the last answer of each turn, keyed by that answer's entry.
     private(set) var footers: [String: TurnFooter] = [:]

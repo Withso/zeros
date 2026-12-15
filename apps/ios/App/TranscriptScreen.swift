@@ -278,7 +278,9 @@ struct TranscriptScreen: View {
 
     private func row(_ entry: TranscriptEntry, page: TranscriptPage) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy).padding(.vertical, entry.tool == nil ? 6 : 0)
+            TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy,
+                          plan: page.parkedPlan == entry.id && canAnswer ? planActions : nil)
+                .padding(.vertical, entry.tool == nil ? 6 : 0)
             // The newest turn shows its footer once the agent is done with it.
             if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy) {
                 TurnFooterBar(footer: footer, copy: copy)
@@ -304,6 +306,19 @@ struct TranscriptScreen: View {
         let height: CGFloat
     }
 
+    /// Whether you can act in this workspace: the composer's own rule.
+    private var canAnswer: Bool {
+        guard let row = workspaces.document(key), row.archivedAt == nil else { return false }
+        return row.access(for: key.account.accountID).allowsExecution
+    }
+
+    private var planActions: PlanActions {
+        PlanActions(busy: !outgoing.isEmpty || store.sender.submitting) { id, decision in
+            let text = decision == .approve ? String(localized: "Approved the plan") : String(localized: "Rejected the plan")
+            Task { try? await store.sender.send(text, options: .plan(id, decision)) }
+        }
+    }
+
     private func copy(_ text: String) {
         guard store.metadata != nil else { return }
         UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
@@ -315,6 +330,8 @@ private struct TranscriptRow: View {
     let page: TranscriptPage
     @Binding var expanded: Set<String>
     let copy: (String) -> Void
+    /// Set on the one plan you can answer from here.
+    var plan: PlanActions?
     var ancestors: Set<String> = []
     @State private var showingPrevious = false
     @State private var selecting = false
@@ -409,6 +426,8 @@ private struct TranscriptRow: View {
             } else {
                 ToolRow(face: ToolFace(icon: .mode, label: label)).frame(minHeight: 44)
             }
+        case .plan(let review):
+            PlanCard(review: review, actions: plan, copy: copy)
         case .unsupported:
             Text("This message isn’t supported in this version").font(.subheadline).foregroundStyle(ZerosColor.secondary)
         case .hidden: EmptyView()
@@ -664,5 +683,64 @@ private struct SelectableText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         if view.text != text { view.text = text }
+    }
+}
+
+/// What the plan card can do: answer the set-aside plan through the send queue, once.
+struct PlanActions {
+    /// A message of yours is still on its way, so the card waits rather than answer twice.
+    let busy: Bool
+    let answer: (String, CloudPromptPlanDecision) -> Void
+}
+
+/// A plan from Plan mode, as drawn on the Chat board: one card with an orange edge, the numbered plan, and its
+/// actions bottom right when the phone can answer it.
+private struct PlanCard: View {
+    let review: TranscriptPlan
+    let actions: PlanActions?
+    let copy: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image("lucide-list-todo").foregroundStyle(Color("orange-text")).accessibilityHidden(true)
+                Text("Plan").font(.subheadline.weight(.semibold)).foregroundStyle(ZerosColor.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if review.pending {
+                    Text("Needs you").font(.caption.weight(.semibold)).foregroundStyle(Color("orange-text"))
+                }
+            }
+            TranscriptMarkdown(blocks: review.blocks, copy: copy)
+            if review.text.truncated {
+                Text("Plan truncated").font(.footnote).foregroundStyle(ZerosColor.secondary)
+            }
+            if let actions, review.pending, let id = review.reviewID {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { Spacer(minLength: 0); buttons(actions, id) }
+                    VStack(alignment: .trailing, spacing: 8) { buttons(actions, id) }
+                }
+                .disabled(actions.busy)
+            } else if review.pending {
+                Text("Answer this plan in Zeros on your Mac.").font(.footnote).foregroundStyle(ZerosColor.secondary)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ZerosColor.surface, in: .rect(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(review.pending ? Color("orange-text").opacity(0.5) : Color("border2"))
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("plan-card")
+    }
+
+    @ViewBuilder private func buttons(_ actions: PlanActions, _ id: String) -> some View {
+        Button("Edit plan") { actions.answer(id, .reject) }
+            .buttonStyle(.glass).foregroundStyle(ZerosColor.ink)
+            .accessibilityHint("Keeps the agent in Plan mode so you can ask for changes")
+        Button("Approve and build") { actions.answer(id, .approve) }
+            .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
     }
 }

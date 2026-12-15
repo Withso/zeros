@@ -629,6 +629,54 @@ struct StoreTests {
         #expect(page.copyText == "Agent\n\nOld\n\nRoot\n\nNew\n\nChild error")
     }
 
+    @Test func setAsidePlanIsAnswerableUntilYouWriteAgain() throws {
+        let review = "5f0c8a2e-3b7d-4c1e-9a6f-2d8e4b1c7a90"
+        func page(_ payloads: [(String, String, String)]) throws -> TranscriptPage {
+            var rows: [Int: CloudIndexedMessage] = [:]
+            for (index, record) in payloads.enumerated() {
+                let data = try JSONSerialization.data(withJSONObject: ["index": index, "msgId": record.0,
+                    "kind": record.1, "payload": record.2, "createdAt": index * 1000])
+                rows[index] = try JSONDecoder().decode(CloudIndexedMessage.self, from: data)
+            }
+            let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
+            let snapshot = TranscriptSnapshot(revision: 1, messageCount: rows.count, rows: rows, historyState: nil)
+            return TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)) { _, _ in [] }
+        }
+        let ask = ("ask", "text", #"{"role":"user","text":"Plan it"}"#)
+        let plan = ("plan", "tool", #"{"title":"ExitPlanMode","toolCallId":"x","status":"pending","rawInput":{"plan":"1. Do it"},"rawOutput":{"zerosPlanReview":""# + review + #""}}"#)
+        let parked = try page([ask, plan])
+        #expect(parked.parkedPlan == "plan")
+        guard case .plan(let body)? = parked.groups.last?.entries.last?.content else { Issue.record("not a plan"); return }
+        #expect(body.reviewID == review && body.pending && body.text.full == "1. Do it")
+        #expect(try page([ask, plan, ("later", "text", #"{"role":"user","text":"Change step 1"}"#)]).parkedPlan == nil)
+        let live = ("plan", "tool", #"{"title":"ExitPlanMode","toolCallId":"x","status":"pending","rawInput":{"plan":"1. Do it"}}"#)
+        #expect(try page([ask, live]).parkedPlan == nil)
+        let done = ("plan", "tool", #"{"title":"ExitPlanMode","toolCallId":"x","status":"completed","rawInput":{"plan":"1. Do it"},"rawOutput":{"zerosPlanReview":""# + review + #""}}"#)
+        #expect(try page([ask, done]).parkedPlan == nil)
+    }
+
+    @Test func turnFooterSitsUnderTheLastAnswerWithTimeAndTools() throws {
+        let rows: [(String, String, String, Int)] = [
+            ("ask", "text", #"{"role":"user","text":"Check it"}"#, 0),
+            ("first", "text", #"{"role":"agent","text":"Looking."}"#, 1000),
+            ("t1", "tool", #"{"title":"Read","toolCallId":"a"}"#, 2000),
+            ("t2", "tool", #"{"title":"Read","toolCallId":"b"}"#, 3000),
+            ("answer", "text", #"{"role":"agent","text":"**Done.**"}"#, 12000),
+        ]
+        var indexed: [Int: CloudIndexedMessage] = [:]
+        for (index, record) in rows.enumerated() {
+            let data = try JSONSerialization.data(withJSONObject: ["index": index, "msgId": record.0,
+                "kind": record.1, "payload": record.2, "createdAt": record.3])
+            indexed[index] = try JSONDecoder().decode(CloudIndexedMessage.self, from: data)
+        }
+        let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
+        let snapshot = TranscriptSnapshot(revision: 1, messageCount: indexed.count, rows: indexed, historyState: nil)
+        let page = TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)) { _, _ in [] }
+        #expect(page.footers.keys.sorted() == ["answer"])
+        #expect(page.footers["answer"] == TurnFooter(markdown: "**Done.**", summary: "Worked for 12s · 2 tools", isLast: true))
+        #expect(plainText(markdown: "**Done.** See `x`") == "Done. See x")
+    }
+
     @Test func largeToolBoundsPreviewAndLayoutButKeepsFullCopy() throws {
         let output = String(repeating: "x", count: 2 * 1024 * 1024) + "End"
         let payload = try JSONEncoder().encode(["toolCallId": "t", "title": "Read", "rawOutput": output])

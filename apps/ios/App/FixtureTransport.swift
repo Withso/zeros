@@ -181,7 +181,8 @@ actor FixtureTransport: ShellTransport {
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
         let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
-        let sample: [CloudMessageRow] = try decode(key.chatID == "chat-5" ? "FixtureAgentRun" : "FixtureTranscript")
+        let sample: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview"][key.chatID]
+            ?? "FixtureTranscript")
         func row(_ index: Int) throws -> [String: Any] {
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
@@ -189,7 +190,7 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
-            if key.chatID == "chat-1" || key.chatID == "chat-5" {
+            if ["chat-1", "chat-5", "chat-6"].contains(key.chatID) {
                 guard sample.indices.contains(index) else { throw ShellError.missingFixture }
                 let item = sample[index]
                 return ["index": index, "msgId": item.msgId, "kind": item.kind,

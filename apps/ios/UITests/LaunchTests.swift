@@ -275,6 +275,38 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
+    func testSetAsidePlanIsApprovedThroughTheSendQueue() throws {
+        let app = fixtureApp()
+        app.launch()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        let session = app.buttons["Plan review"]
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        let card = app.descendants(matching: .any)["plan-card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Needs you"].exists)
+        XCTAssertTrue(app.buttons["Edit plan"].exists)
+        let approve = app.buttons["Approve and build"]
+        XCTAssertTrue(approve.isEnabled)
+        try app.performAccessibilityAudit()
+        approve.tap()
+        XCTAssertTrue(app.staticTexts["Approved the plan"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testViewOnlyPlanPointsToTheMac() {
+        let app = fixtureApp()
+        app.launch()
+        openAllAgents(app)
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        let session = app.buttons["Plan review"]
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        XCTAssertTrue(app.staticTexts["Answer this plan in Zeros on your Mac."].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Approve and build"].exists)
+    }
+
+    @MainActor
     func testSendQueuesBehindTheTurnAndStopKeepsTheQueue() throws {
         let app = fixtureApp()
         app.launch()

@@ -9,13 +9,21 @@ nonisolated struct SendOptions: Equatable, Sendable {
     var model: String?
     var effort: String?
     var permissionMode: CloudPromptPermissionMode?
+    /// An answer to a plan the workspace set aside; such a message names no model, effort or mode.
+    var planReview: CloudPromptPlanReview?
 
     init(agent: CloudAgentID = .claude, model: String? = nil, effort: String? = nil,
-         permissionMode: CloudPromptPermissionMode? = nil) {
+         permissionMode: CloudPromptPermissionMode? = nil, planReview: CloudPromptPlanReview? = nil) {
         self.agent = agent
         self.model = model
         self.effort = effort
         self.permissionMode = permissionMode
+        self.planReview = planReview
+    }
+
+    /// The answer to a parked plan, as the Mac sends it: Claude, one text part, nothing else chosen.
+    static func plan(_ id: String, _ decision: CloudPromptPlanDecision) -> SendOptions {
+        SendOptions(agent: .claude, planReview: CloudPromptPlanReview(id: id, decision: decision))
     }
 
     /// A choice from the workspace's agent options. Nil for an agent this version can't send; an unknown mode is left out.
@@ -161,6 +169,7 @@ final class ChatSender {
         let created = now()
         let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
                                          effort: options.effort, permissionMode: options.permissionMode,
+                                         planReview: options.planReview,
                                          prompt: PromptAttachment.prompt(text: trimmed, attachments: attachments),
                                          startedAt: Int((created.timeIntervalSince1970 * 1000).rounded(.down)),
                                          bubble: PromptAttachment.bubble(text: trimmed, attachments: attachments))
