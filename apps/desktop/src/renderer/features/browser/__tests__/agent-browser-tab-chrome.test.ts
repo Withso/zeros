@@ -5,7 +5,7 @@ import {
 } from "@zeros/protocol/browser-tools";
 
 import {
-  agentBrowserChatArchived,
+  agentBrowserChatUnavailable,
   browserAgentChromeVisible,
   browserAgentDisplayName,
   browserApprovalCardCopy,
@@ -88,17 +88,12 @@ describe("agent browser tab pill while parked", () => {
   });
 });
 
-describe("agent browser tab archived chat (11A)", () => {
-  it("shows for an archived chat without a live page only", () => {
-    expect(
-      agentBrowserChatArchived({ hasPage: false, chat: { archived: true } }),
-    ).toBe(true);
-    expect(
-      agentBrowserChatArchived({ hasPage: true, chat: { archived: true } }),
-    ).toBe(false);
-    expect(agentBrowserChatArchived({ hasPage: false, chat: {} })).toBe(false);
-    expect(agentBrowserChatArchived({ hasPage: false, chat: undefined })).toBe(
-      false,
-    );
+describe("agent browser tab chat not available (D11 A)", () => {
+  it("shows only when a Local chat can't be found and no page is live", () => {
+    const base = { hasPage: false, chatFound: false, cloudChat: false };
+    expect(agentBrowserChatUnavailable(base)).toBe(true);
+    expect(agentBrowserChatUnavailable({ ...base, chatFound: true })).toBe(false);
+    expect(agentBrowserChatUnavailable({ ...base, hasPage: true })).toBe(false);
+    expect(agentBrowserChatUnavailable({ ...base, cloudChat: true })).toBe(false);
   });
 });

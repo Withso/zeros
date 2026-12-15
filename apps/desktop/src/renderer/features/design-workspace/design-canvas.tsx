@@ -659,6 +659,10 @@ const DesignFramePlayControl = React.memo(function DesignFramePlayControl({ file
   );
 });
 
+/** A frame label's hint: its full name, which the label may cut, and its size. */
+const designFrameLabelTooltip = (name: string, frame: { width: number; height: number }) =>
+  `${name} · ${Math.round(frame.width)} × ${Math.round(frame.height)}`;
+
 const designMissingComponentsLabel = (components: readonly string[]) =>
   `${components.length === 1 ? "Missing component" : "Missing components"} ${components.map((name) => `zd-${name}`).join(", ")}`;
 
@@ -9432,15 +9436,18 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                           }}
                         />
                       ) : (
-                        <>
-                        <button
-                          type="button"
-                          data-design-frame-label=""
-                          title={preparationProblem !== null ? `${frame.title}: ${preparationProblem}`
+                        <Tooltip
+                          side="top"
+                          align="start"
+                          label={preparationProblem !== null ? `${frame.title}: ${preparationProblem}`
                             : missingComponents.length
                             ? `${frame.title}: ${designMissingComponentsLabel(missingComponents)}`
                             : optionsProblem !== null ? `${frame.title}: ${optionsProblem}`
-                            : componentIdentity ?? frame.title}
+                            : designFrameLabelTooltip(componentIdentity ?? frame.title, frame)}
+                        >
+                        <button
+                          type="button"
+                          data-design-frame-label=""
                           className={cn(
                             "text-2xxs block max-w-full min-w-0 overflow-hidden border-0 bg-transparent p-0 text-left leading-4 font-medium whitespace-nowrap outline-none",
                             (frameComponentPresentation || missingComponents.length > 0 || optionsProblem !== null || preparationProblem !== null) && "flex items-center gap-1",
@@ -9477,7 +9484,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
                             {componentIdentity ?? frame.title}
                           </span>
                         </button>
-                        </>
+                        </Tooltip>
                       )}
                     </div>
                     <div

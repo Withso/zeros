@@ -28,13 +28,16 @@ export function BrowserAppearanceMenu({
   onAppearanceChange: (appearance: BrowserAppearance | undefined) => void;
 }) {
   const current = appearance ?? "system";
-  // One thing on the right of a row: here the chevron. The submenu checks
-  // the current choice.
+  const currentLabel =
+    BROWSER_APPEARANCE_OPTIONS.find((option) => option.value === current)
+      ?.label ?? "System";
+  // The current choice shows dim before the chevron; the submenu checks it.
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>
         <SunMoon aria-hidden="true" />
         <span className="flex-1">Appearance</span>
+        <span className="text-fg3">{currentLabel}</span>
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="min-w-[140px]">
         <DropdownMenuRadioGroup

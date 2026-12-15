@@ -1,8 +1,9 @@
 import { TriangleAlert } from "lucide-react";
+import { useState } from "react";
 import type React from "react";
 import type { DesignLintViolationWire } from "../../platform/git";
 import { cn } from "../../shared/ui/cn";
-import { Button, Popover, PopoverContent, PopoverTrigger } from "../../shared/ui/primitives";
+import { Button, Popover, PopoverContent, PopoverTrigger, Tooltip } from "../../shared/ui/primitives";
 import { designFrameLintBadgeLabel, groupDesignLintViolations } from "./design-lint-summary";
 
 /** Runtime audits report one finding per layer; a frame can carry hundreds. */
@@ -15,11 +16,13 @@ export function DesignFrameLintBadge({ title, violations, onSelectLayer }: {
   violations: readonly DesignLintViolationWire[];
   onSelectLayer: (oid: string) => void;
 }) {
+  const [open, setOpen] = useState(false);
   if (violations.length === 0) return null;
   const errors = violations.some((violation) => violation.severity === "error");
   const label = designFrameLintBadgeLabel(violations);
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
+      <Tooltip label={label} disabled={open}>
       <PopoverTrigger asChild>
         <Button
           type="button"
@@ -28,7 +31,6 @@ export function DesignFrameLintBadge({ title, violations, onSelectLayer }: {
           data-design-frame-lint=""
           data-severity={errors ? "error" : "warning"}
           aria-label={`${label} in ${title}`}
-          title={label}
           className={cn(
             "text-3xxs shrink-0 gap-0.5 px-1.5 tabular-nums",
             errors ? "text-red-text hover:text-red-text" : "text-yellow-text hover:text-yellow-text",
@@ -40,6 +42,7 @@ export function DesignFrameLintBadge({ title, violations, onSelectLayer }: {
           <span>{violations.length}</span>
         </Button>
       </PopoverTrigger>
+      </Tooltip>
       <PopoverContent
         aria-label={`Findings in ${title}`}
         align="start"

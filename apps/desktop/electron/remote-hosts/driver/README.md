@@ -92,6 +92,11 @@ Start the host in its own tab and leave it running. A fresh profile can only app
 ZEROS_HOST_DEVICE_ADMISSION=1 node --import tsx apps/desktop/src/cli.ts host start --profile "$P/host"
 ```
 
+No `origin` remote is required. When a workspace create fails, the host prints one `host-diagnostic` JSON line to its error output with the operation id, the stage, a known error code (or `UNEXPECTED`, never the error's text) and the outcome. The controller sees one of two outcomes:
+
+- `host-operation-failed`: nothing was created.
+- `outcome-unknown`: the create or its record could not be confirmed. The host settles it at its next start.
+
 In another tab, approve the repository:
 
 ```sh

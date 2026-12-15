@@ -47,6 +47,8 @@ interface ImportResult {
   secrets: McpSecretChanges;
 }
 
+export { keyOf as importKeyOf };
+
 /** One discovered server as a settings entry plus its write-only secrets. */
 export function importToSettings(srv: DiscoveredMcpServerWire, credentialId: string = crypto.randomUUID()): ImportResult {
   const oauth = srv.transport !== "stdio" ? srv.oauth : undefined;
@@ -100,7 +102,9 @@ function savedServersUnreadable(read: Pick<SettingsReadWire, "fileError" | "mcpS
   return !!read?.fileError && !read.mcpServersInLocalStore;
 }
 
-export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+/** Scanning other tools and importing what they hold onto This computer:
+ * the state behind the Import dialog and the Add drawer's Import step. */
+export function useMcpImport({ open, onClose }: { open: boolean; onClose: () => void }) {
   const bridge = useBridge();
   const { projects } = useProjects();
   const {
@@ -290,7 +294,19 @@ export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () 
       setBusy(false);
     }
   };
+  const canImport = !loading && connected && !scanError && !!layer && !settingsLoading && !settingsReadError && !layer.error
+    && !savedServersUnreadable(layer) && selectedCount > 0 && nameErrors.size === 0;
+  return {
+    sources, hasAny, importError, recovery, retry, refreshSettings, selected, toggle, imported, existingNames,
+    nameErrors, names, setNames, busy, loading, selectedCount, canImport, handleImport,
+  };
+}
 
+export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const {
+    sources, hasAny, importError, recovery, retry, refreshSettings, selected, toggle, imported, existingNames,
+    nameErrors, names, setNames, busy, selectedCount, canImport, handleImport,
+  } = useMcpImport({ open, onClose });
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
       <DialogContent className="max-w-lg">
@@ -394,7 +410,7 @@ export function McpImportDialog({ open, onClose }: { open: boolean; onClose: () 
           <Button
             variant="primary"
             loading={busy}
-            disabled={loading || !connected || !!scanError || !layer || settingsLoading || !!settingsReadError || !!layer.error || savedServersUnreadable(layer) || selectedCount === 0 || nameErrors.size > 0}
+            disabled={!canImport}
             onClick={() => void handleImport()}
           >
             {selectedCount > 0 ? `Import ${selectedCount}` : "Import"}
