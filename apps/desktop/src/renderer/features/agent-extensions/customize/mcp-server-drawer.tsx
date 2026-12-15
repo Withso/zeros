@@ -5,7 +5,7 @@
 // Changes save as you go; Edit is its own step with Cancel and Save.
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { ChevronDown, Ellipsis } from "lucide-react";
+import { ChevronDown, Ellipsis, RefreshCw } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { Input } from "../../../shared/ui";
@@ -36,6 +36,7 @@ import {
   repositoryAccountChoice,
   statusPill,
   toolAccessEnforced,
+  toolLabel,
   toolText,
   usedInChoices,
   usedInSummary,
@@ -61,7 +62,9 @@ const STATUS_TEXT: Record<McpRow["tone"], string | undefined> = {
   error: "text-red-text",
 };
 const TOOL_SEARCH_FROM = 12;
-/** Long catalogs show this many tools at a time, as today's editor pages them. */
+/** The drawer opens on this many tools, then "Show N more" (Cust-MCP-States #1). */
+export const TOOL_FIRST = 6;
+/** Long catalogs show this many more at a time. */
 export const TOOL_PAGE = 50;
 const TOOL_OPTIONS = [
   { value: "off", label: "Off" },
@@ -109,6 +112,8 @@ export interface McpServerDrawerActions {
   /** Check the saved connection now and list its tools (This computer
    * servers that don't report through the gateway). */
   onCheck?: () => void;
+  /** Read the server's tools again (Cust-MCP-States #1 Refresh). */
+  onRefreshTools?: () => void;
   onSignOut?: () => void;
   onAddToMine?: () => void;
   /** Move between This computer and Myself, after the inline confirm. A
@@ -167,9 +172,12 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const disabled = new Set(disabledToolsOf(row.server));
   const toolControls = toolAccessEnforced(row);
   const toolList = tools ?? [];
-  const [toolLimit, setToolLimit] = useState(TOOL_PAGE);
-  const matchingTools = toolQuery.trim() ? toolList.filter((tool) => tool.toLowerCase().includes(toolQuery.trim().toLowerCase())) : toolList;
+  const [toolLimit, setToolLimit] = useState(TOOL_FIRST);
+  const toolNeedle = toolQuery.trim().toLowerCase();
+  const matchingTools = toolNeedle ? toolList.filter((tool) => tool.toLowerCase().includes(toolNeedle) || toolLabel(tool).toLowerCase().includes(toolNeedle)) : toolList;
   const shownTools = matchingTools.slice(0, toolLimit);
+  // Tools from a check stay hidden while the server needs sign-in.
+  const toolsShown = toolList.length > 0 && row.status.action !== "connect";
   // An organization server: each member's own Use (D5). Used in (D45) for
   // shared servers and your own (D85), which only those who can edit it
   // change. Control planes before these choices send neither.
@@ -422,7 +430,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         {usedIn ? (
           <Section title="Repositories">
             <SettingsList>
-              <SettingsRow label="Used in" hint={usedInEditable ? "Turn it off for single repositories" : "Set by whoever manages it"}>
+              <SettingsRow label="Used in" hint={usedInEditable ? shared ? "Shared for these repositories" : "Turn it off for single repositories" : "Set by whoever manages it"}>
                 <Popover>
                   <PopoverTrigger asChild>
                     <Button variant="secondary" size="compact" aria-label={`Used in: ${usedInSummary(usedIn)}`} className="max-w-56">
@@ -469,44 +477,65 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Section>
         ) : null}
 
-        {toolList.length > 0 && !readOnly ? (
-          <Section title="Tools" meta={`${toolList.length} ${toolList.length === 1 ? "tool" : "tools"}`}>
-            {!toolControls ? <p className="text-fg3 m-0 -mt-1 px-0.5 text-3xxs leading-4">Tool limits aren’t supported here yet.</p> : null}
-            {toolList.length >= TOOL_SEARCH_FROM ? (
-              <Input aria-label="Search tools" placeholder="Search tools" value={toolQuery} onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_PAGE); }}
-                className="text-fg1 font-sans text-xs" spellCheck={false} />
-            ) : null}
-            <ul className={cn("m-0 flex list-none flex-col divide-y p-0", SETTINGS_CARD_LIST_CLS)}>
-              {shownTools.map((tool) => (
-                <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
-                  <span className="text-fg1 min-w-0 truncate text-xs leading-4.5">{tool}</span>
-                  {toolControls ? (
-                    <SegmentedControl
-                      aria-label={tool}
-                      value={disabled.has(tool) ? "off" : "allow"}
-                      options={TOOL_OPTIONS}
-                      disabled={!editable || busy}
-                      onValueChange={(value) => actions.onToolChange(tool, value === "allow")}
-                    />
-                  ) : null}
-                </li>
-              ))}
-              {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
-            </ul>
-            {matchingTools.length > shownTools.length ? (
-              <Button variant="ghost" size="compact" className="self-start" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
-                {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
-              </Button>
-            ) : null}
+        {!readOnly ? (
+          // Tools (Cust-MCP-States #1): what it offers once connected; until
+          // then the section says when they appear. A server that needs
+          // sign-in shows none, even from an earlier check.
+          <Section title="Tools" meta={toolsShown ? `${toolList.length} ${toolList.length === 1 ? "tool" : "tools"}` : undefined}>
+            {!toolsShown ? (
+              <SettingsList>
+                <SettingsRow label={<span className="text-fg3">{enabled ? "Tools appear after it connects." : "Tools appear when it’s on and connected."}</span>} />
+              </SettingsList>
+            ) : (
+              <>
+                {!toolControls ? <p className="text-fg3 m-0 -mt-1 px-0.5 text-3xxs leading-4">Tool limits aren’t supported here yet.</p> : null}
+                {toolList.length > TOOL_FIRST || actions.onRefreshTools ? (
+                  <div className="flex items-center gap-2">
+                    {toolList.length > TOOL_FIRST ? (
+                      <Input aria-label="Search tools" placeholder={`Search ${toolList.length} tools`} value={toolQuery}
+                        onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_FIRST); }}
+                        className="text-fg1 min-w-0 flex-1 font-sans text-xs" spellCheck={false} />
+                    ) : <span className="flex-1" />}
+                    {actions.onRefreshTools ? (
+                      <Button variant="secondary" loading={checking} disabled={busy || !enabled} onClick={actions.onRefreshTools}>
+                        <RefreshCw aria-hidden="true" />Refresh
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+                <ul className={cn("m-0 flex list-none flex-col divide-y p-0", SETTINGS_CARD_LIST_CLS)}>
+                  {shownTools.map((tool) => (
+                    <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
+                      <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
+                      {toolControls ? (
+                        <SegmentedControl
+                          aria-label={toolLabel(tool)}
+                          value={disabled.has(tool) ? "off" : "allow"}
+                          options={TOOL_OPTIONS}
+                          disabled={!editable || busy}
+                          onValueChange={(value) => actions.onToolChange(tool, value === "allow")}
+                        />
+                      ) : null}
+                    </li>
+                  ))}
+                  {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
+                </ul>
+                {matchingTools.length > shownTools.length ? (
+                  <Button variant="ghost" size="compact" className="self-start" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
+                    {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
+                  </Button>
+                ) : null}
+              </>
+            )}
           </Section>
         ) : null}
 
         <Section title="Metadata">
           <dl className={cn("m-0 flex flex-col divide-y", SETTINGS_CARD_LIST_CLS)}>
             {mcpServerMetadata(row.server, row.source, row, organizationName).map((fact) => (
-              <div key={fact.label} className="flex min-w-0 items-baseline justify-between gap-4">
-                <dt className="text-fg3 shrink-0 text-3xxs leading-4">{fact.label}</dt>
-                <dd className={cn("text-fg2 m-0 min-w-0 text-right text-3xxs leading-4 break-all", fact.mono && "font-mono")}>{fact.value}</dd>
+              <div key={fact.label} className="flex min-h-10 min-w-0 items-center justify-between gap-4">
+                <dt className="text-fg3 shrink-0 text-xs leading-4.5">{fact.label}</dt>
+                <dd className={cn("text-fg2 m-0 min-w-0 text-right text-xs leading-4.5 break-all", fact.mono && "font-mono")}>{fact.value}</dd>
               </div>
             ))}
           </dl>

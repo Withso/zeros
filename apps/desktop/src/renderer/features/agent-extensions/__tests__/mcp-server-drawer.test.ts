@@ -65,7 +65,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   actions = {
     onToggle: vi.fn(), onToolChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
-    onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onSignOut: vi.fn(), onAddToMine: vi.fn(),
+    onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onRefreshTools: vi.fn(), onSignOut: vi.fn(), onAddToMine: vi.fn(),
     onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onRepositoryAccount: vi.fn(),
   };
   host = document.createElement("div");
@@ -133,7 +133,7 @@ describe("the server drawer", () => {
     // Direct registrations do not carry disabled_tools, so Off would not apply.
     await render(localRow(server), { tools: ["read", "write"] });
     const tools = section("Tools")!;
-    expect([...tools.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["read", "write"]);
+    expect([...tools.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["Read", "Write"]);
     expect(tools.querySelector('[role="radiogroup"]')).toBeNull();
     expect(tools.textContent).toContain("Tool limits aren’t supported here yet.");
     expect(host.querySelector("button[aria-label='More for files'], button[aria-label='More for docs']")).not.toBeNull();
@@ -149,7 +149,9 @@ describe("the server drawer", () => {
     // A member only copies its configuration: no Edit or Remove.
     expect(await menuItems()).toEqual(["Copy configuration"]);
     expect(host.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
-    expect(host.querySelector<HTMLButtonElement>('[role="radio"]')!.disabled).toBe(true);
+    // Not signed in yet: tools from an earlier check stay hidden.
+    expect(host.querySelector('[role="radio"]')).toBeNull();
+    expect(section("Tools")!.textContent).toContain("Tools appear after it connects.");
     // Members still sign in with their own account.
     await act(async () => button("Sign in")!.click());
     expect(actions.onSignIn).toHaveBeenCalled();
@@ -195,19 +197,37 @@ describe("the server drawer", () => {
     expect(actions.onRetry).toHaveBeenCalled();
   });
 
-  it("pages a long tool catalog 50 at a time, and search starts over", async () => {
+  it("opens on 6 tools, pages 50 more at a time, and search starts over (Cust-MCP-States #1)", async () => {
     const tools = Array.from({ length: 120 }, (_, index) => `tool_${String(index).padStart(3, "0")}`);
     await render(localRow({ name: "big", transport: "http", url: "https://big.example/mcp" }), { tools });
     const listed = () => section("Tools")!.querySelectorAll("li").length;
-    expect(listed()).toBe(50);
+    expect(listed()).toBe(6);
+    expect(host.querySelector<HTMLInputElement>("input[aria-label='Search tools']")!.placeholder).toBe("Search 120 tools");
     await act(async () => button("Show 50 more")!.click());
-    expect(listed()).toBe(100);
-    await act(async () => button("Show 20 more")!.click());
+    expect(listed()).toBe(56);
+    await act(async () => button("Show 50 more")!.click());
+    expect(listed()).toBe(106);
+    await act(async () => button("Show 14 more")!.click());
     expect(listed()).toBe(120);
-    expect(button("Show 20 more")).toBeUndefined();
+    expect(button("Show 14 more")).toBeUndefined();
     await type(host.querySelector<HTMLInputElement>("input[aria-label='Search tools']")!, "tool_0");
-    expect(listed()).toBe(50);
+    expect(listed()).toBe(6);
     expect(button("Show 50 more")).toBeDefined();
+  });
+
+  it("reads tool names as words, searches both forms, and refreshes", async () => {
+    await render(localRow({ name: "big", transport: "http", url: "https://big.example/mcp" }), { tools: ["list_issues", "getIssue", "a", "b", "c", "d", "e"] });
+    const tools = section("Tools")!;
+    expect([...tools.querySelectorAll("li > span")].slice(0, 2).map((item) => item.textContent)).toEqual(["List issues", "Get issue"]);
+    await type(host.querySelector<HTMLInputElement>("input[aria-label='Search tools']")!, "list is");
+    expect([...section("Tools")!.querySelectorAll("li > span")].map((item) => item.textContent)).toEqual(["List issues"]);
+    await act(async () => button("Refresh")!.click());
+    expect(actions.onRefreshTools).toHaveBeenCalledTimes(1);
+  });
+
+  it("says when tools appear for a server with none yet", async () => {
+    await render(localRow({ name: "fresh", transport: "http", url: "https://fresh.example/mcp" }));
+    expect(section("Tools")!.textContent).toBe("ToolsTools appear after it connects.");
   });
 
   it("keeps a saved OAuth client secret unless it is removed", async () => {

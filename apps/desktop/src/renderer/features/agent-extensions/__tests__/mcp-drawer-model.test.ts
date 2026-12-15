@@ -21,7 +21,7 @@ describe("the MCP drawer's metadata", () => {
     expect(mcpServerMetadata({ name: "docs", transport: "http", url: "https://docs.example/mcp" }, "Added by you")).toEqual([
       { label: "Source", value: "Added by you" },
       { label: "Transport", value: "Streamable HTTP" },
-      { label: "URL", value: "https://docs.example/mcp", mono: true },
+      { label: "URL", value: "docs.example/mcp", mono: true },
       { label: "Available to", value: "This computer" },
       { label: "Identifier", value: "docs", mono: true },
     ]);

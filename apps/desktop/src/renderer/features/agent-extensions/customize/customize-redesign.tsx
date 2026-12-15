@@ -1117,6 +1117,11 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               } : { onRetry: () => { if (cloudToolsKey) mcpConnectionCache.forget(cloudToolsKey); cloud.refresh(); } }),
               onCancelSignIn: signIn.cancel,
               ...(localCheckable ? { onCheck: () => void checkLocal(openRow) } : {}),
+              ...(localCheckable ? { onRefreshTools: () => void checkLocal(openRow) }
+                : checkRow && cloudToolsKey ? { onRefreshTools: () => mcpConnectionCache.forget(cloudToolsKey) }
+                  : openRow.storage === "local" && signInTarget(openRow)?.kind === "local" ? {
+                    onRefreshTools: () => { const target = signInTarget(openRow); if (target?.kind === "local") void signIn.reconnect(target); },
+                  } : {}),
               ...(openRow.storage === "found" || openRow.storage === "inherited" ? { onAddToMine: () => addToMine(openRow) } : {}),
               onMove: (toThisComputer, secrets) => move(openRow, toThisComputer, secrets),
               ...(openRow.storage === "cloud" && openRow.owner === "organization" ? {

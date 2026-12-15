@@ -269,7 +269,7 @@ describe("tool checks in the redesign", () => {
     await act(async () => rememberMcpConnection(KEY, oauthServer.config, { status: "connected", stages: [] }, oauthServer));
     await flush();
     expect(probe).toHaveBeenCalledTimes(2);
-    expect([...host.querySelectorAll('[role="dialog"] li > span')].map((item) => item.textContent)).toEqual(["create_issue"]);
+    expect([...host.querySelectorAll('[role="dialog"] li > span')].map((item) => item.textContent)).toEqual(["Create issue"]);
     await flush();
     expect(probe).toHaveBeenCalledTimes(2);
   });

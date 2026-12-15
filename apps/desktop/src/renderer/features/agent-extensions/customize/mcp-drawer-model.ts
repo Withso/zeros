@@ -28,7 +28,7 @@ export function mcpServerMetadata(
     { label: "Transport", value: TRANSPORT_LABEL[transport] },
     transport === "stdio"
       ? { label: "Command", value: endpointSummary(server), mono: true }
-      : { label: "URL", value: endpointSummary(server), mono: true },
+      : { label: "URL", value: urlWithoutScheme(endpointSummary(server)), mono: true },
     { label: "Available to", value: availableToLabel(availability, organizationName) },
     { label: "Identifier", value: asString(server.name) || "(unnamed)", mono: true },
   ];
@@ -251,14 +251,15 @@ export function mcpConfigurationText(server: RawServer): string {
 export const toolText = (count: number) => `${count} ${count === 1 ? "tool" : "tools"}`;
 
 /** What a row that needs attention says, one kind each (Cust-MCP-Signin #3). */
-export function attentionText(row: Pick<McpRow, "status" | "tone">): string {
+export function attentionText(row: Pick<McpRow, "status" | "tone"> & { server?: RawServer }): string {
   if (row.status.action === "connect") return "Sign-in needed";
   switch (row.status.problem) {
     case "rejected": return "API key rejected";
     case "tools": return "Connected, but tools didn’t load";
     case "protocol": return "Didn’t accept the connection";
     case "details": return "Check its details";
-    default: return row.tone === "error" ? "Couldn’t reach the server" : row.status.label;
+    // A command that exits is a start failure, not an unreachable host (Cust-MCP-States #4).
+    default: return row.tone !== "error" ? row.status.label : row.server && transportOf(row.server) === "stdio" ? "Couldn’t start" : "Couldn’t reach the server";
   }
 }
 
@@ -270,4 +271,19 @@ export function statusPill(row: Pick<McpRow, "status" | "tone" | "server">): str
   if (row.server.enabled === false) return "Off";
   if (transportOf(row.server) === "stdio") return "Starts with each chat";
   return row.status.label;
+}
+
+/** A tool's name as people read it (Cust-MCP-States #1): "list_issues" and
+ * "listIssues" read "List issues". Names with spaces stay as they are. */
+export function toolLabel(name: string): string {
+  if (/\s/.test(name)) return name;
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[_\-.]+|\s+/).filter(Boolean);
+  if (!words.length) return name;
+  const text = words.map((word) => /^[A-Z0-9]+$/.test(word) && word.length > 1 ? word : word.toLowerCase()).join(" ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** A URL as the drawer shows it: host and path, no scheme (Cust-MCP-Drawer). */
+export function urlWithoutScheme(url: string): string {
+  return url.replace(/^https?:\/\//i, "").replace(/\/$/, "");
 }
