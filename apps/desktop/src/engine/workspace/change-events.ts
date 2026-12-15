@@ -29,6 +29,7 @@ const SETTINGS_MUTATIONS = new Set([
   "settings.syncAgentPreferences",
   "skills.saveZeros",
   "skills.removeZeros",
+  "skills.setZerosEnabled",
   "settings.write",
   "settings.writeRaw",
   "settings.migrateLegacy",

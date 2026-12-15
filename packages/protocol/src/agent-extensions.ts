@@ -109,6 +109,12 @@ export const removeZerosSkillSchema = z.object({
   name: zerosSkillSchema.shape.name,
   expectedRevision: z.string(),
 });
+/** Customize's Use switch: agents receive a skill of this library only while it is on. */
+export const setZerosSkillEnabledSchema = z.object({
+  repoRoot: z.string().min(1).optional(),
+  name: zerosSkillSchema.shape.name,
+  enabled: z.boolean(),
+});
 export type ZerosSkillInput = z.infer<typeof zerosSkillSchema>;
 
 /** Credential-free view of connections in one admitted agent execution. */
