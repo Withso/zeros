@@ -65,6 +65,9 @@ const { useRunControl } = await import("../use-run-control");
 const { useRunShortcut } = await import("../use-run-shortcut");
 const { peekLastRunAction, recordLastRunAction, forgetLastRunActions } =
   await import("../last-run-action");
+const { getRunPending, clearRunPending } = await import("../run-pending-store");
+const { runSessionId } = await import("../../../platform/workspace-run-identity");
+const git = await import("../../../platform/git");
 
 type Control = ReturnType<typeof useRunControl>;
 let control!: Control;
@@ -127,4 +130,33 @@ it.each([
   await act(async () => control.startRun("test"));
   expect(started()).toEqual(["test"]);
   expect(peekLastRunAction(fx.workspace.id)).toBeNull();
+});
+
+it.each([
+  ["the engine starts it", (fail: (e: Error) => void, done: (v: unknown) => void) => done({ hasCommand: true })],
+  ["the engine asks to confirm", (_fail: (e: Error) => void, done: (v: unknown) => void) => done({ hasCommand: true, confirmation: "token" })],
+  ["the start fails", (fail: (e: Error) => void) => fail(new Error("engine down"))],
+])("shows Starting from the click until %s", async (_label, answer) => {
+  let done!: (value: unknown) => void;
+  let fail!: (error: Error) => void;
+  fx.startRun.mockReturnValue(new Promise((resolve, reject) => { done = resolve; fail = reject; }));
+  const id = runSessionId("/w/run", "test");
+  act(() => control.startRun("test"));
+  expect(getRunPending(id)).toBe("starting");
+  await act(async () => answer(fail, done));
+  expect(getRunPending(id)).toBeNull();
+});
+
+it("keeps Stop pending after the kill is sent, and clears it when the stop fails", async () => {
+  const stop = vi.mocked(git.workspaceStopRun);
+  const id = runSessionId("/w/run", "dev");
+  stop.mockResolvedValueOnce(undefined as never);
+  await act(async () => control.stopRun("dev"));
+  // Only a status read that no longer shows the run live ends it.
+  expect(getRunPending(id)).toBe("stopping");
+  clearRunPending(id);
+  stop.mockRejectedValueOnce(new Error("engine down"));
+  await act(async () => control.stopRun("dev"));
+  expect(getRunPending(id)).toBeNull();
+  expect(fx.toast.error).toHaveBeenCalledWith("Couldn't stop the run: engine down");
 });

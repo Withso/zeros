@@ -137,6 +137,7 @@ import {
   SettingsActions,
   SettingsEmptyCard,
   SettingsField,
+  SettingsGroup,
   SettingsList,
   SettingsRow,
   SettingsSection,
@@ -282,7 +283,11 @@ export function RepoDetail({
           {project.isGitRepository !== false && (
             <ScriptsSection project={project} layer="repo-local" root={root} />
           )}
-          <RunActionsSection project={project} layer="repo-local" root={root} />
+          <RunActionsSection project={project} layer="repo-local" root={root}>
+            <SettingsGroup>
+              <RepositoryBehaviorSettings part="actions" root={root} active={surfaceActive} />
+            </SettingsGroup>
+          </RunActionsSection>
         </div>
       );
     case "git":
@@ -321,7 +326,13 @@ export function ProjectLocalPart({
     case "environment":
       return <EnvironmentSection project={project} layer="repo-local" root={root} />;
     case "run-actions":
-      return <RunActionsSection project={project} layer="repo-local" root={root} />;
+      return (
+        <RunActionsSection project={project} layer="repo-local" root={root}>
+          <SettingsGroup>
+            <RepositoryBehaviorSettings part="actions" root={root} active={surfaceActive} />
+          </SettingsGroup>
+        </RunActionsSection>
+      );
     case "actions":
       return <ActionsSection project={project} layer="repo-local" root={root} surfaceActive={surfaceActive} />;
     case "files":
@@ -1568,7 +1579,6 @@ function ActionsSection({
             className="font-mono"
           />
         </SettingsField>
-        <RepositoryBehaviorSettings part="actions" root={root} active={surfaceActive} />
       </SettingsList>
       <SettingsActions>
         <Button

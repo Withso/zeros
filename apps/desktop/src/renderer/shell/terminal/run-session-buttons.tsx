@@ -7,12 +7,15 @@ import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/
 import { useCloudWorkspaceAccountAccess } from "../../features/team/cloud-workspace-account-access";
 import { useCloudWorkspaceCanEdit } from "../../state/use-cloud-workspace-can-edit";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
+import { runSessionId } from "../../platform/workspace-run-identity";
+import { useRunPending } from "./run-pending-store";
 
 /** Headers show labels while their own container has room; sidebar rows always
  * use compact icons. Both placements share the same actions and accessible names. */
 export function RunSessionButtons({
   title,
   folderKey,
+  runActionId,
   previewUrl,
   showLabels = false,
   compact = false,
@@ -21,6 +24,8 @@ export function RunSessionButtons({
 }: {
   title: string;
   folderKey?: string;
+  /** Joins the shared pending store, so Stop turns busy at once everywhere. */
+  runActionId?: string;
   previewUrl?: string | null;
   showLabels?: boolean;
   /** Row actions in a session list: the 24px size of a row's trailing action
@@ -32,6 +37,8 @@ export function RunSessionButtons({
   const cloudPreviews = useCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(folderKey)?.organizationId);
   const canEdit = useCloudWorkspaceCanEdit(folderKey);
   const previewAvailable = workspacePreviewAvailable(folderKey ?? "") && (!isCloudWorkspace(folderKey) || (cloudPreviews && canEdit));
+  const stopping =
+    useRunPending(folderKey && runActionId ? runSessionId(folderKey, runActionId) : "") === "stopping";
   const warmPreview = () => {
   };
   // The cache supplies normalized HTTP(S) URLs; display their effective port.
@@ -86,16 +93,21 @@ export function RunSessionButtons({
           </Button>
         </span>
       </Tooltip>}
-      <Tooltip label={`Stop ${title}`}>
+      <Tooltip label={stopping ? `Stopping ${title}…` : `Stop ${title}`}>
         <Button
           variant="secondary"
           size={compact ? "icon-compact" : "icon"}
           aria-label={`Stop ${title}`}
+          loading={stopping}
           onClick={onStop}
           className={buttonClass}
         >
-          <Square className="text-fg1 size-3.5 fill-current" aria-hidden />
-          {showLabels && <span className={labelClass}>Stop</span>}
+          {!stopping && (
+            <Square className="text-fg1 size-3.5 fill-current" aria-hidden />
+          )}
+          {showLabels && (
+            <span className={labelClass}>{stopping ? "Stopping…" : "Stop"}</span>
+          )}
         </Button>
       </Tooltip>
     </Inline>
