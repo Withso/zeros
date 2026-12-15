@@ -164,6 +164,33 @@
 [data-Zeros-root] .zeros-agent-md.zeros-agent-md--panel {
   --agent-md-text: 14px;
 }
+/* Short prose inside a card (an agent's question): the card's 13/18 text with
+   tight paragraph and list spacing. */
+[data-Zeros-root] .zeros-agent-md.zeros-agent-md--compact {
+  --agent-md-text: 13px;
+}
+[data-Zeros-root] .zeros-agent-md.zeros-agent-md--compact :is(p, li) {
+  line-height: 18px;
+}
+[data-Zeros-root] .zeros-agent-md.zeros-agent-md--compact :is(p, ul, ol, pre) {
+  margin: 0 0 6px;
+}
+[data-Zeros-root] .zeros-agent-md.zeros-agent-md--compact :is(ul, ol) {
+  padding-left: 16px;
+}
+[data-Zeros-root] .zeros-agent-md.zeros-agent-md--compact li {
+  margin: 2px 0;
+}
+[data-Zeros-root] .zeros-agent-md.zeros-agent-md--compact code {
+  font-size: 12px;
+}
+/* A question's text is medium weight, so its bold steps up one more. */
+[data-Zeros-root] .zeros-agent-md.zeros-agent-md--compact strong {
+  font-weight: var(--weight-bold);
+}
+[data-Zeros-root] .zeros-agent-md.zeros-agent-md--compact > :last-child {
+  margin-bottom: 0;
+}
 [data-Zeros-root] .zeros-agent-md > *:first-child {
   margin-top: 0;
 }

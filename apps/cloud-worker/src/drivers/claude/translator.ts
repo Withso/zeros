@@ -533,10 +533,6 @@ export class ClaudeStreamTranslator {
     return toolCallId;
   }
 
-  /** Tools routed to canonical plan notifications must not later emit orphan
-   * tool-result updates. */
-  private readonly suppressedToolUseIds = new Set<string>();
-
   private readonly transcript = new ClaudeTranscriptState((update) => {
     this.emit({ sessionId: this.sessionId, update });
   });
@@ -2689,9 +2685,6 @@ export class ClaudeStreamTranslator {
       resultCount === 1 ? readStructuredPatch(event.tool_use_result) : null;
 
     // Tool results — emit as tool_call_update with completed status.
-    // Suppressed tool_use_ids (currently TodoWrite — its tool_use was
-    // already routed to a canonical `plan` notification) get skipped so
-    // we don't leave an orphan tool message in the UI.
     for (const b of blocks) {
       if (b.type !== "tool_result") continue;
       const tool = b as unknown as ClaudeToolResultBlock;
@@ -2722,10 +2715,6 @@ export class ClaudeStreamTranslator {
           }
         }
         this.toolInputs.delete(tool.tool_use_id);
-      }
-      if (this.suppressedToolUseIds.has(tool.tool_use_id)) {
-        this.suppressedToolUseIds.delete(tool.tool_use_id);
-        continue;
       }
       const key = JSON.stringify([event.parent_tool_use_id ?? "", tool.tool_use_id]);
       if (this.retractedTools.has(key)) continue;

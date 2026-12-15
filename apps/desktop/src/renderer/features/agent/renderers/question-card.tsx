@@ -32,6 +32,7 @@ import { CircleX, Clock, MessageSquare, SkipForward } from "lucide-react";
 import { Badge } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { DETAIL_BODY_CLS } from "./tool-detail-surface";
+import { QuestionMarkdown } from "../question-markdown";
 
 import type { AgentToolMessage } from "../use-agent-session";
 import type { Renderer } from "./types";
@@ -125,7 +126,7 @@ export const QuestionRecordCard: Renderer<AgentToolMessage> = memo(
             : questions.map((q) => ({ prompt: q.question, value: "" }))
           ).map((a, i) => (
             <div key={i} className="flex flex-col gap-0.5">
-              <div className="text-fg1">{a.prompt}</div>
+              <QuestionMarkdown text={a.prompt} className="text-fg1" workspaceCwd={ctx.attachmentCwd} />
               {a.value ? (
                 <div className="text-fg2">
                   <span className="text-fg3">Answered: </span>
@@ -143,7 +144,7 @@ export const QuestionRecordCard: Renderer<AgentToolMessage> = memo(
           // questions + options, no answers.
           questions.map((q, i) => (
             <div key={i} className="flex flex-col gap-1">
-              <div className="text-fg1">{q.question}</div>
+              <QuestionMarkdown text={q.question} className="text-fg1" workspaceCwd={ctx.attachmentCwd} />
               {q.options.length > 0 ? (
                 <ul className="flex flex-col gap-0.5 pl-1">
                   {q.options.map((o, oi) => (

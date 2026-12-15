@@ -18,6 +18,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { DOCK_CARD_CLS } from "./composer-shell";
+import { QuestionMarkdown } from "./question-markdown";
 import {
   useCallback,
   useEffect,
@@ -434,9 +435,10 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
         <div data-question-header className="flex shrink-0 items-start gap-2">
           {/* Scope/header chip (e.g. COMPONENT SOURCE) intentionally not
             rendered. A very long question scrolls within six lines. */}
-          <div className="text-fg1 max-h-30 min-w-0 flex-1 overflow-y-auto overscroll-contain select-text text-xs leading-4.5 font-medium">
-            {q.prompt}
-          </div>
+          <QuestionMarkdown
+            text={q.prompt}
+            className="text-fg1 max-h-30 min-w-0 flex-1 overflow-y-auto overscroll-contain font-medium"
+          />
           {showCountdown ? (
             <Tooltip label="Skips to default">
               <span

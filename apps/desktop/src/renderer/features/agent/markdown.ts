@@ -137,7 +137,7 @@ function sanitizeProse(html: string, workspaceImages = false, images = true): st
 /** Render markdown text to sanitised HTML. Returns a string suitable
  *  for `dangerouslySetInnerHTML`. The empty / undefined text shortcut
  *  avoids paying the parse cost on placeholder renders. */
-export function renderMarkdown(text: string, options?: { githubVideos?: boolean; workspaceImages?: boolean; images?: boolean }): string {
+export function renderMarkdown(text: string, options?: { githubVideos?: boolean; workspaceImages?: boolean; images?: boolean; breaks?: boolean; headings?: boolean }): string {
   if (!text) return "";
   // Truncate pathologically long inputs before they hit marked. We
   // measure character length rather than UTF-8 bytes since the
@@ -154,9 +154,20 @@ export function renderMarkdown(text: string, options?: { githubVideos?: boolean;
   // explicit and avoids accidental misuse.
   const safe = options?.githubVideos
     ? renderGithubVideoMarkdown(input)
-    : sanitizeProse(marked.parse(input, { async: false }), options?.workspaceImages, options?.images);
+    : sanitizeProse(marked.parse(input, {
+      async: false,
+      breaks: options?.breaks ?? false,
+      ...(options?.headings === false ? { renderer: headingAsStrongRenderer } : {}),
+    }), options?.workspaceImages, options?.images);
   return markCallouts(wrapTablesInScroller(safe));
 }
+
+/** A card too small for a heading hierarchy keeps the heading's words as a
+ *  bold paragraph. */
+const headingAsStrongRenderer = new Renderer();
+headingAsStrongRenderer.heading = function ({ tokens }) {
+  return `<p><strong>${this.parser.parseInline(tokens)}</strong></p>\n`;
+};
 
 const GITHUB_ATTACHMENT_URL = /^https:\/\/github\.com\/user-attachments\/assets\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 

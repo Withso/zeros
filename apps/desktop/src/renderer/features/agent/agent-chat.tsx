@@ -220,6 +220,7 @@ import type {
 import type { RendererContext } from "./renderers";
 import type { FileRefLocation } from "./markdown-file-path";
 import { computeEditBaselines } from "./renderers/tool-edit";
+import { claudeTaskChecklist, type ClaudeTaskChecklist } from "./renderers/claude-task-list";
 import { Button, cn } from "../../shared/ui";
 import {
   EffortPill,
@@ -672,6 +673,16 @@ function AgentChatBody({
         queuedMessages,
       };
     }, [session.messages, session.cwd, session.cloudPromptPending, session.foregroundTurnId]);
+  // Rebuilt per streamed chunk; the context sees a new list only when a
+  // task's subject or state, or the latest task row, changes.
+  const taskChecklistKey = useMemo(() => {
+    const list = claudeTaskChecklist(visibleMessages);
+    return list ? JSON.stringify(list) : "";
+  }, [visibleMessages]);
+  const taskChecklist = useMemo<ClaudeTaskChecklist | null>(
+    () => (taskChecklistKey ? JSON.parse(taskChecklistKey) : null),
+    [taskChecklistKey],
+  );
   const livePendingLocalTurnId = usePendingLocalTurnId(chatId);
   const pendingLocalTurnId = readOnly || isCloudWorkspace(session.cwd) && session.cloudPromptPending ? null : livePendingLocalTurnId;
   const activity = readOnly ? null : agentActivity(session, pendingLocalTurnId);
@@ -950,6 +961,7 @@ function AgentChatBody({
       lastMessageId: null,
       activeTurnStartedAt,
       subagentChildren: stableSubagentChildren,
+      claudeTaskChecklist: taskChecklist,
       editBaselines: stableEditBaselines,
       respondToQuestion: respondToQuestionThroughRef,
       pendingQuestionToolCallIds: transcriptReadOnly
@@ -983,6 +995,7 @@ function AgentChatBody({
       interactive,
       activeTurnStartedAt,
       stableSubagentChildren,
+      taskChecklist,
       stableEditBaselines,
       respondToQuestionThroughRef,
       stablePendingQuestionToolCallIds,

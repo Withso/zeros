@@ -514,7 +514,9 @@ function ToolDetail({ tool, ctx }: { tool: AgentToolMessage; ctx: RendererContex
       {body ?? (!unreported && !nativeEnding && !pendingChecks && (
         <div className="text-fg2 px-3 py-2 text-xs italic">
           {tool.status === "failed"
-            ? "The tool failed without an explanation."
+            ? typeof output.exitCode === "number" && output.exitCode !== 0
+              ? `Exited with code ${output.exitCode}. No output.`
+              : "The tool failed without an explanation."
             : tool.status === "pending" || tool.status === "in_progress"
               ? "Waiting for output."
               : tool.toolKind === "web_search"
