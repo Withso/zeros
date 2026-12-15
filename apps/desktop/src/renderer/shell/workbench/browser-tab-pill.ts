@@ -8,20 +8,33 @@ import {
 /** How long a Browser tab's check shows after its agent finishes. */
 export const BROWSER_AGENT_DONE_MS = 2_000;
 
-/** The glyph slot of a Browser tab pill: the agent's mark while it drives,
- * a spinner while the page loads, a check for a moment after the agent
- * finishes, and otherwise the page's favicon. */
-export type BrowserTabPillMark = "agent" | "loading" | "done" | "page";
+/** The glyph slot of a Browser tab pill: a yellow dot while the agent waits
+ * for an approval, the agent's mark while it drives, a spinner while the page
+ * loads, a check for a moment after the agent finishes, and otherwise the
+ * page's favicon. */
+export type BrowserTabPillMark = "waiting" | "agent" | "loading" | "done" | "page";
 
 export function browserTabPillMark(input: {
   agentWorking: boolean;
+  agentWaiting?: boolean;
   loading: boolean;
   agentDone: boolean;
 }): BrowserTabPillMark {
+  if (input.agentWorking && input.agentWaiting) return "waiting";
   if (input.agentWorking) return "agent";
   if (input.loading) return "loading";
   if (input.agentDone) return "done";
   return "page";
+}
+
+/** The agent's browser is held on an approval in the chat. */
+export function browserSessionAwaitingApproval(
+  activity: BrowserSessionState | null,
+): boolean {
+  return Boolean(
+    browserSessionIsAgentActive(activity) &&
+      activity?.status === "awaiting-confirmation",
+  );
 }
 
 /** The agent handed the page back by finishing its browser session (the
