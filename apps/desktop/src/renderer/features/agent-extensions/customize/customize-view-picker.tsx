@@ -55,26 +55,33 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
   const repoAttention = [...attention].some((id) => id.startsWith("gh:") || id.startsWith("repo:"));
   const otherAttention = [...attention].some((id) => id !== view);
   const choose = (next: CustomizeViewId) => { onChange(next); setOpen(false); setQuery(""); };
-  const top: { id: CustomizeViewId; label: string }[] = [
-    { id: "local", label: "This computer" },
-    { id: "user", label: "Myself" },
-    ...(organizationName ? [{ id: "org" as const, label: organizationName }] : []),
+  // Each view says who gets its servers (Cust-MCP-Scope).
+  const top: { id: CustomizeViewId; label: string; where?: string; hint: string }[] = [
+    { id: "local", label: "This computer", hint: "Sessions on this computer only" },
+    { id: "user", label: "Myself", ...(organizationName ? { where: `in ${organizationName}` } : {}), hint: "Your own sessions, here and in the cloud" },
+    ...(organizationName ? [{ id: "org" as const, label: organizationName, hint: `Everyone in ${organizationName}` }] : []),
   ];
   return (
     <DropdownMenu open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery(""); }}>
       <DropdownMenuTrigger asChild>
-        <Button variant="secondary" size="compact" aria-label={`Install MCPs for ${label}${otherAttention ? ", another view needs attention" : ""}`} className="max-w-60 gap-1.5">
+        <Button variant="accent" size="title" aria-label={`Install MCPs for ${label}${otherAttention ? ", another view needs attention" : ""}`} className="max-w-60 gap-1">
           <span className="min-w-0 truncate">{label}</span>
           {otherAttention ? <AttentionDot /> : null}
           <ChevronDownIcon aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-64">
+      <DropdownMenuContent align="start" className="w-72">
         <DropdownMenuRadioGroup value={view} onValueChange={(next) => choose(next as CustomizeViewId)}>
           {top.map((item) => (
-            <DropdownMenuRadioItem key={item.id} value={item.id} indicator="selected" className="gap-1.5">
-              <span className="min-w-0 truncate">{item.label}</span>
-              {attention.has(item.id) ? <AttentionDot /> : null}
+            <DropdownMenuRadioItem key={item.id} value={item.id} indicator="selected">
+              <span className="flex min-w-0 flex-col">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="min-w-0 truncate">{item.label}</span>
+                  {item.where ? <span className="text-fg3 shrink-0">{item.where}</span> : null}
+                  {attention.has(item.id) ? <AttentionDot /> : null}
+                </span>
+                <span className="text-fg3 truncate text-3xxs leading-4">{item.hint}</span>
+              </span>
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>

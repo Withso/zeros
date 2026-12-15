@@ -156,7 +156,7 @@ describe("D83: the Used in switch on a repository's rows", () => {
       ["notionAcme · Needs connection", true], ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with agent", null], ["sentryAcme · Not used in this repository", false],
     ]);
     // The repository's own server is not switched by Used in.
-    expect(group("acme/app").querySelector('[role="switch"]')).toBeNull();
+    expect(group("Only in this repository").querySelector('[role="switch"]')).toBeNull();
 
     await act(async () => switchFor("notion").click());
     await flush();
@@ -235,7 +235,7 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     fixture.projects = [checkout("git@github.com:Acme/App.git")];
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
-    expect([...group("app").querySelectorAll("button[aria-haspopup='dialog']")].map((row) => label(row))).toEqual(["postgresThis computer · Starts with agent"]);
+    expect([...group("Only in this repository").querySelectorAll("button[aria-haspopup='dialog']")].map((row) => label(row))).toEqual(["postgresThis computer · Starts with agent"]);
     expect(rowsOf("Also here")).toEqual([
       ["postgresThis computer · Starts with agent", null],
       ["repo-docsMyself · Needs connection", null],
