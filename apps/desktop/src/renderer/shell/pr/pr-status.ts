@@ -258,7 +258,7 @@ export function isActionDisabledByIslandClaim(
 /** Resolve the single state the island renders. */
 export function derivePrIslandState(
   input: PrStatusInputs,
-  options: { allowContinue?: boolean } = {},
+  options: { allowContinue?: boolean; waitForAllChecks?: boolean } = {},
 ): PrIslandState {
   const { prState, status, pr } = input;
   const prStateEff = pr?.state ?? prState;
@@ -389,7 +389,9 @@ export function derivePrIslandState(
     pr.isMergeable !== false && failed === 0 && pending === 0 && waiting === 0;
   const mergeableWithChecks = pr.isMergeable === true &&
     (mergeable === "unstable" || (mergeable === "clean" || mergeable === "has_hooks") && confirmedOptional);
-  if (!requiredFailure && pendingRequired === 0 && waitingRequired === 0 && (passing || mergeableWithChecks)) {
+  // Wait for every check: optional checks that fail, run or wait hold Merge like required ones.
+  const optionalHold = options.waitForAllChecks === true && (failed > 0 || pending > 0 || waiting > 0);
+  if (!optionalHold && !requiredFailure && pendingRequired === 0 && waitingRequired === 0 && (passing || mergeableWithChecks)) {
     const note = [checkFailureNote(optional, true), checkFailureNote(unknown, false)]
       .filter(Boolean).join(" · ");
     const disabledReason = prMergeDisabledReason(pr);
@@ -408,7 +410,7 @@ export function derivePrIslandState(
   //     rather than a calm "pending" that hides it — is the correct signal.
   //     With a check rollup the label counts the damage ("1/6 checks failed");
   //     an `unstable` verdict with no failed rollup keeps the generic label.
-  if (failed > 0 || (mergeable === "unstable" && pendingRequired === 0 && waitingRequired === 0)) {
+  if (failed > 0 || (mergeable === "unstable" && pendingRequired === 0 && waitingRequired === 0 && !optionalHold)) {
     const total = input.checks?.total ?? 0;
     return {
       kind: "unable-to-merge",

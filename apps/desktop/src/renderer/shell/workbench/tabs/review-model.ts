@@ -477,6 +477,8 @@ export function derivePrStatusView(args: {
   timeline: readonly PrTimelineItem[] | null;
   /** The repository's Fix errors prompt, appended to each failing check's brief. */
   fixInstructions?: string;
+  /** Settings › Git & PR › Wait for every check: optional checks hold Merge too. */
+  waitForAllChecks?: boolean;
   now?: number;
 }): PrStatusView {
   const { pr, branch, checks, timeline } = args;
@@ -497,7 +499,7 @@ export function derivePrStatusView(args: {
   const mergeable = pr.mergeableState.toLowerCase();
   const allowsOptionalFailures = pr.isMergeable === true &&
     ["clean", "has_hooks", "unstable"].includes(mergeable);
-  const blockingChecks = allowsOptionalFailures
+  const blockingChecks = allowsOptionalFailures && !args.waitForAllChecks
     ? buckets.failed.filter((check) =>
         check.required === true || (mergeable !== "unstable" && check.required !== false))
     : buckets.failed;
@@ -578,7 +580,8 @@ export function derivePrStatusView(args: {
   const gitHubAllowsMerge = mergeable === "unstable" && pr.isMergeable === true ||
     (mergeable === "clean" || mergeable === "has_hooks") && pr.isMergeable !== false &&
     (pending + waiting === 0 || buckets.failed.length > 0 && allowsOptionalFailures);
-  if (gitHubAllowsMerge && !requiredPending && !requiredWaiting) {
+  const optionalRunning = args.waitForAllChecks === true && pending + waiting > 0;
+  if (gitHubAllowsMerge && !requiredPending && !requiredWaiting && !optionalRunning) {
     return { title: "Ready to merge", detail: null, tone: "success", action: "merge", blockers, done };
   }
   if (waiting > 0) {

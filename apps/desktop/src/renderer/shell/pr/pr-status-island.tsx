@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { announceMergedArchive } from "./merged-archive";
 import { mergeButtonTooltip } from "../../platform/pr-merge-method";
+import { useWaitForAllChecks } from "../../features/settings/wait-for-all-checks";
 import {
   Archive as ArchiveIcon,
   ArrowDown,
@@ -304,6 +305,7 @@ export function PrStatusIsland({
   // remote the engine's own git ops use.
   const remote = useGitRemote(workspace.repoRoot);
   const conflictInstructions = useRepositoryPrompts(workspace, foreground).resolve_merge_conflicts;
+  const waitForAllChecks = useWaitForAllChecks();
   const refreshKey = useGitRefreshKey(workspace.path, workspace.id, observing);
   const refsVersion = cloudPrRefVersion(workspace.id);
   // Focus workbench's pinned Review tab — shared by the View-PR chip and the
@@ -821,7 +823,10 @@ export function PrStatusIsland({
           checks,
       }
     : null;
-  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, { allowContinue: localDesktop && nativeReads && canContinueOnNewBranch(workspace) }) : null;
+  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, {
+    allowContinue: localDesktop && nativeReads && canContinueOnNewBranch(workspace),
+    waitForAllChecks,
+  }) : null;
   // A raw "checking" derivation (GitHub recomputing mergeability) is masked by
   // the generation's last definitive state, so a resume never flaps the row
   // (pr-status-stability.ts). Before the first settled batch, render the durable

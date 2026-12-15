@@ -119,6 +119,8 @@ export const personalPreferencesSchema = z
     show_all_steps: z.boolean(),
     // Scrollback size per terminal in bytes; unknown sizes read as the default.
     terminal_scrollback_bytes: z.number().int().positive(),
+    // Older documents omit it and read as off: only required checks hold Merge.
+    wait_for_all_checks: z.boolean(),
     internal: z.record(z.string(), z.boolean()),
     enabled_agents: z.object({ ids: z.array(z.string()).max(128) }),
     terminal_agents: z
@@ -159,6 +161,7 @@ export const PERSONAL_PREFERENCE_STORAGE: Readonly<
   show_in_between_messages: "zeros.showInBetweenMessages",
   show_all_steps: "zeros.showAllSteps",
   terminal_scrollback_bytes: "zeros.terminalScrollbackBytes",
+  wait_for_all_checks: "zeros.waitForAllChecks",
   internal: "zeros.internalFeatures",
   enabled_agents: "zeros.agent.enabledAgents",
   terminal_agents: "zeros-terminal-agents:catalog",

@@ -21,12 +21,36 @@ export function readPreferredMergeMethod(providerKey: string): string | null {
   }
 }
 
+const preferenceListeners = new Set<() => void>();
+
 export function savePreferredMergeMethod(providerKey: string, method: string): void {
   try {
     window.localStorage.setItem(storageKey(providerKey), method);
   } catch {
     // Method selection still works when storage is unavailable.
   }
+  for (const listener of preferenceListeners) listener();
+}
+
+function subscribePreferredMergeMethod(listener: () => void) {
+  preferenceListeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === storageKey(GITHUB_REVIEW_KEY)) listener();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    preferenceListeners.delete(listener);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+/** The method one-click Merge prefers when the repository allows it; Review's merge menu and Settings both set it. */
+export function usePreferredGithubMergeMethod(): GithubMergeMethod {
+  return useSyncExternalStore(
+    subscribePreferredMergeMethod,
+    () => selectMergeMethod(GITHUB_MERGE_METHODS, readPreferredMergeMethod(GITHUB_REVIEW_KEY))!,
+    () => GITHUB_MERGE_METHODS[0],
+  );
 }
 
 export function selectMergeMethod<Method extends string>(
