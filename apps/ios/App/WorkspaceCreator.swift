@@ -209,6 +209,7 @@ struct WorkspaceCreator: View {
     @State private var sheet: Sheet?
     @State private var screen = UUID()
     @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private enum Sheet: Int, Identifiable {
         case repositories, branches, agent
@@ -300,12 +301,11 @@ struct WorkspaceCreator: View {
     }
 
     private var chips: some View {
-        let repository = draft.repository
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 4) { chipContent(repository) }
-            VStack(alignment: .leading, spacing: 0) { chipContent(repository) }
-        }
-        .buttonStyle(.plain)
+        // One row, as on the board; at the accessibility sizes the chips stack so each can grow and wrap.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 4))
+        return layout { chipContent(draft.repository) }
+            .buttonStyle(.plain)
     }
 
     /// A quiet chip, as on the board: icon, value and a small chevron in secondary text.

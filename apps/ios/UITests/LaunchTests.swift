@@ -201,7 +201,10 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(run.waitForExistence(timeout: 20))
         try app.performAccessibilityAudit()
         run.tap()
-        app.buttons["tool-plan-3"].tap()
+        // The folded run lays out its steps after the tap; on a loaded runner that takes longer than tap's own retry.
+        let step = app.buttons["tool-plan-3"]
+        XCTAssertTrue(step.waitForExistence(timeout: 10))
+        step.tap()
         let output = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The notebook now has a summary.")).firstMatch
         XCTAssertTrue(output.exists)
         XCTAssertGreaterThanOrEqual(output.frame.height, 34)

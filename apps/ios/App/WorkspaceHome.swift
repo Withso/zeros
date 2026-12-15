@@ -168,6 +168,9 @@ struct WorkspaceHome: View {
                 .font(.subheadline.weight(.semibold)).foregroundStyle(Color("violet-text"))
                 .frame(width: avatarSide, height: avatarSide)
                 .background(Color("violet-bg"), in: .circle)
+                // The menu speaks "Organization" and its name; the letter is decoration. Bar items cap text size,
+                // so a readable letter here fails the Dynamic Type audit.
+                .accessibilityHidden(true)
         }
         .accessibilityLabel("Organization")
         .accessibilityValue(current)
