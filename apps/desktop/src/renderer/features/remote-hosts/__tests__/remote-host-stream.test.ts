@@ -81,6 +81,29 @@ describe("a host's stream in the window", () => {
     expect(run([event(S1, 1, 8, { kind: "text", text: "x" })]).outcomes).toEqual(["resync:unknown-stream"]);
   });
 
+  it("keeps a refusal with its turn in arrival order, from the snapshot's transcript and live, and drops a malformed one", () => {
+    const refusedEntry = { seq: 2, turnId: TURN, recordedAt: 1, kind: "refused", capability: "edit", reason: "capability-not-granted" };
+    const withEntry = { ...resync(), snapshot: { ...snapshot, transcripts: [{ workspaceId: W, chatId: CHAT, entries: [refusedEntry], hasOlder: false }] } };
+    const { content, outcomes } = run([
+      withEntry,
+      event(S1, 1, 8, { kind: "text", text: "Looking." }),
+      event(S1, 2, 9, { kind: "refused", capability: "edit", reason: "capability-not-granted" }),
+      event(S1, 3, 10, { kind: "text", text: " Done." }),
+      event(S1, 4, 11, { kind: "done", stopReason: "end_turn" }),
+    ]);
+    expect(outcomes).toEqual(["applied", "applied", "applied", "applied", "applied"]);
+    expect(content!.transcripts[CHAT].entries).toEqual([refusedEntry]);
+    expect(content!.live[TURN]).toEqual({
+      workspaceId: W, chatId: CHAT, text: "Looking. Done.", refusals: [{ capability: "edit", reason: "capability-not-granted" }], done: "end_turn",
+    });
+    const first = run([resync()]).content;
+    for (const body of [
+      { kind: "refused", capability: "write", reason: "capability-not-granted" },
+      { kind: "refused", capability: "edit", reason: "denied" },
+      { kind: "refused", capability: "edit", reason: "capability-not-granted", text: "x" },
+    ]) expect(run([event(S1, 1, 8, body)], first)).toEqual({ content: first, outcomes: ["resync:invalid"] });
+  });
+
   it("refuses anything malformed by asking for a resync, never by applying part of it", () => {
     const first = run([resync()]).content;
     const malformed = [

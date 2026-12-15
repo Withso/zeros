@@ -39,13 +39,14 @@ upsertProject({ repoRoot: "/fixture/repo-a", name: "Repo A", ...(redesignFixture
 upsertProject({ repoRoot: "/fixture/repo-b", name: "Repo B" });
 const libraries = new Map<string, ExtensionEntry[]>();
 // `?servers=redesign` also seeds the Skills tab: a skill, one whose front matter isn't closed,
-// the built-in skills and another tool's skill on disk.
+// one the engine can't read, the built-in skills and another tool's skill on disk.
 if (redesignFixture)
   libraries.set("user", [
     { id: "review-changes", name: "review-changes", description: "Review changed code for correctness", body: "Inspect the diff and check behavior.",
       revision: "r1", sourcePath: "/Users/fixture/.zeros/skills/review-changes/SKILL.md", status: "available" },
     { id: "release-notes", name: "release-notes", description: "", body: "---\nname: release-notes\ndescription: Draft release notes\n\nSummarize merged pull requests.",
       revision: "rb", sourcePath: "/Users/fixture/.zeros/skills/release-notes/SKILL.md", status: "available", warning: "Front matter isn’t closed." },
+    { id: "changelog", name: "changelog", description: "", sourcePath: "/Users/fixture/.zeros/skills/changelog/SKILL.md", status: "invalid", statusDetail: "SKILL.md can’t be read." },
   ]);
 const builtinSkills: ExtensionEntry[] = redesignFixture ? [
   { id: "builtin:zeros-design", name: "zeros-design", description: "Author and verify Zeros Design frames.", body: "# Zeros Design\n\nRead rules.md first.",
@@ -222,6 +223,15 @@ RuntimeClient.prototype.request = async function <
       entry,
     ]);
     result = entry;
+    document.getElementById("last-write")!.textContent = JSON.stringify(params);
+  }
+  if (request.op === "skills.setZerosEnabled") {
+    libraries.set(
+      scope,
+      (libraries.get(scope) ?? []).map((entry) => entry.id === params.name
+        ? { ...entry, status: params.enabled ? "available" as const : "disabled" as const } : entry),
+    );
+    result = { ok: true };
     document.getElementById("last-write")!.textContent = JSON.stringify(params);
   }
   if (request.op === "skills.removeZeros") {

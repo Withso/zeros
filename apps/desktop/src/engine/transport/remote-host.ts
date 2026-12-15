@@ -52,6 +52,7 @@ import { principalOf, type ControllerAuthority } from "../host/controllers";
 import { HostHandshake, type HostPairing } from "../host/device-keys";
 import type { HostPairings, PairingFinal } from "../host/pairing";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
+import { eventForSession, readForSession, snapshotForSession, speaksStructuredRefusals } from "./remote-refusals";
 
 export { encodeRemoteFrame, RemoteFrameDecoder } from "./remote-frames";
 
@@ -211,7 +212,7 @@ export interface RemoteHostTransportDeps {
   closeFlushMs?: number;
   /**
    * How controllers are admitted. `fixture` (the default) is gate 1's issued
-   * credential hello, for the test harness. `device` is the v2 device-key
+   * credential hello, for the test harness. `device` is the device-key
    * handshake and pairing, enabled only by the fixture harness or the dev
    * flag until reviewed. A device host refuses the fixture hello and a
    * fixture host refuses introductions, so neither is negotiated down to.
@@ -242,6 +243,10 @@ type Stream = { grantEpoch: number; next: number; entries: Entry[] };
 type Session = {
   socket: Socket;
   principal: RemotePrincipal;
+  /** The version this connection negotiated: the fixture hello's, or the signed device-key challenge's. */
+  version: number;
+  /** Refusals go out structured, or as the fixed version 2 text, decided once at admission. */
+  structuredRefusals: boolean;
   /** Receives events only after it resumed or started fresh. */
   live: boolean;
   inFlight: number;
@@ -582,7 +587,10 @@ export class RemoteHostTransport {
       return null;
     }
     finish();
-    const session: Session = { socket, principal, live: false, inFlight: 0, ended: false, expiryTimer: null, accessEnded: admitted.accessEnded };
+    const session: Session = {
+      socket, principal, version: admitted.version, structuredRefusals: speaksStructuredRefusals("device", admitted.version),
+      live: false, inFlight: 0, ended: false, expiryTimer: null, accessEnded: admitted.accessEnded,
+    };
     this.register(session);
     this.send(session, admitted.welcome({ principal, grant: grantSummary(grant) }));
     return session;
@@ -601,7 +609,10 @@ export class RemoteHostTransport {
     const negotiated = negotiateRemoteVersion(hello.versions, REMOTE_HOST_VERSIONS);
     if ("error" in negotiated) return null;
 
-    const session: Session = { socket, principal, live: false, inFlight: 0, ended: false, expiryTimer: null };
+    const session: Session = {
+      socket, principal, version: negotiated.version, structuredRefusals: speaksStructuredRefusals("fixture", negotiated.version),
+      live: false, inFlight: 0, ended: false, expiryTimer: null,
+    };
     this.register(session);
     this.send(session, {
       type: "welcome",
@@ -709,7 +720,8 @@ export class RemoteHostTransport {
       case "status":
         return this.deps.adapter.status(session.principal, request.request, request.params);
       case "read":
-        return this.deps.adapter.read(session.principal, request.request);
+        return this.deps.adapter.read(session.principal, request.request)
+          .then(result => readForSession(request.request, result, session.structuredRefusals));
       case "answer":
         return this.deps.adapter.answer(session.principal, request.request);
     }
@@ -766,7 +778,13 @@ export class RemoteHostTransport {
       try {
         frame = encodeRemoteFrame({
           type: "result", id,
-          result: { ok: true, result: { bootId: this.deps.bootId, cursor: this.cursor(principal, last), ...(captured.result as object) } },
+          result: {
+            ok: true,
+            result: {
+              bootId: this.deps.bootId, cursor: this.cursor(principal, last),
+              ...snapshotForSession(captured.result as object, session.structuredRefusals),
+            },
+          },
         });
       } catch {
         failed("failed");
@@ -856,7 +874,7 @@ export class RemoteHostTransport {
     const now = this.now();
     if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, entry.scope, now).ok) return false;
     if (!this.promptCurrent(entry.event, now)) return false;
-    return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event: entry.event });
+    return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event: eventForSession(entry.event, session.structuredRefusals) });
   }
 
   /** A grant changed: sessions admitted under the old one close at once, and its buffered events go. */

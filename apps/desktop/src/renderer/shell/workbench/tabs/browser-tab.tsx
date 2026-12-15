@@ -90,6 +90,11 @@ import {
 import { applyForkManifestFields } from "../../../features/browser/variant-artifact";
 import { BrowserAppearanceMenu } from "../../../features/browser/browser-appearance-menu";
 import {
+  BrowserAddressAtRest,
+  browserAddressParts,
+} from "../../../features/browser/browser-address-display";
+import { cn } from "@/renderer/shared/ui/cn";
+import {
   BrowserClearDataDialog,
   type BrowserClearDataKind,
 } from "../../../features/browser/browser-clear-data-dialog";
@@ -191,9 +196,10 @@ import {
 import {
   AgentBrowserReopenPrompt,
   AgentBrowserTabCards,
-  AgentBrowserArchivedChat,
-  agentBrowserChatArchived,
+  AgentBrowserUnavailableChat,
+  agentBrowserChatUnavailable,
 } from "@/renderer/features/browser/agent-browser-tab-chrome";
+import { cloudFolderForChatId } from "@/renderer/state/boot-active-chat";
 import {
   nativeBrowserOverlayCoversSurface,
   nativeBrowserOverlayShouldParkSurface,
@@ -284,17 +290,11 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       ? state.chats.find((chat) => chat.id === conversationId)?.folder
       : undefined,
   );
-  const conversationArchived = useWorkspaceStore((state) =>
-    conversationId
-      ? state.chats.find((chat) => chat.id === conversationId)?.archived === true
-      : false,
-  );
   // The tab persists across a closed window, reload or relaunch; its native
   // page does not. A Local conversation's tab reopens its last address so the
   // user can take over without the agent. Cloud workspaces have no browser.
   const restoreAvailable =
     conversationFolder !== undefined &&
-    !conversationArchived &&
     !isCloudWorkspace(conversationFolder) &&
     !isCloudWorkspace(scope ?? "");
   const restoreUrl = restoreAvailable ? canonicalBrowsableHttpUrl(tab.url) : "";
@@ -309,6 +309,9 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const tabClosedRef = useRef(false);
   const [address, setAddress] = useState(tab.url ?? "");
   const [editingAddress, setEditingAddress] = useState(false);
+  const agentAddressAtRest = editingAddress
+    ? null
+    : browserAddressParts(address);
   const [restoring, setRestoring] = useState(false);
   const [restorePending, setRestorePending] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -853,10 +856,14 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
                 : lostSessionId
                   ? "The live browser session is no longer available."
                   : null;
-  // 11A: an archived chat's browser can't open again; the tab says so.
-  const unavailableChat = agentBrowserChatArchived({
+  // D11 A: archived chats keep their browser; a chat that can't be found
+  // says so instead of offering servers it can't use.
+  const unavailableChat = agentBrowserChatUnavailable({
     hasPage: Boolean(browserSessionId) || !conversationId,
-    chat: { archived: conversationArchived },
+    chatFound: conversationFolder !== undefined,
+    cloudChat:
+      cloudFolderForChatId(conversationId ?? null) !== null ||
+      isCloudWorkspace(scope ?? ""),
   });
   const showReopenPrompt =
     askBeforeReopen && !restorePending && !visibleError && !unavailableChat;
@@ -945,23 +952,31 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   aria-hidden="true"
                 />
               )}
-              <input
-                ref={addressInputRef}
-                aria-label="Browser URL"
-                value={address}
-                onChange={(event) => setAddress(event.target.value)}
-                onFocus={(event) => {
-                  setEditingAddress(true);
-                  event.currentTarget.select();
-                }}
-                onBlur={() => setEditingAddress(false)}
-                disabled={addressDisabled}
-                spellCheck={false}
-                autoCorrect="off"
-                autoCapitalize="off"
-                placeholder="Search or enter URL"
-                className="text-fg1 placeholder:text-fg3 min-w-0 flex-1 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed"
-              />
+              <span className="relative flex min-w-0 flex-1">
+  <input
+                  ref={addressInputRef}
+                  aria-label="Browser URL"
+                  value={address}
+                  onChange={(event) => setAddress(event.target.value)}
+                  onFocus={(event) => {
+                    setEditingAddress(true);
+                    event.currentTarget.select();
+                  }}
+                  onBlur={() => setEditingAddress(false)}
+                  disabled={addressDisabled}
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  placeholder="Search or enter URL"
+                  className={cn(
+                    "text-fg1 placeholder:text-fg3 w-full min-w-0 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed",
+                    agentAddressAtRest && "text-transparent",
+                  )}
+                />
+                {agentAddressAtRest && (
+                  <BrowserAddressAtRest parts={agentAddressAtRest} />
+                )}
+              </span>
             </div>
           </form>
           {/* Appearance is a tab preference, so the menu stays available while
@@ -1012,7 +1027,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
         ) : null}
         {unavailableChat ? (
           <div className="absolute inset-0 flex">
-            <AgentBrowserArchivedChat
+            <AgentBrowserUnavailableChat
               onClose={() =>
                 dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope })
               }
@@ -2799,6 +2814,8 @@ function BrowserChrome({
   const feedback = useBrowserTabFeedback();
   const [address, setAddress] = useState(() => displayUrl);
   const [focused, setFocused] = useState(false);
+  const addressAtRest =
+    !focused && address === displayUrl ? browserAddressParts(address) : null;
 
   // Sync the address to the webview's canonical URL when the user isn't editing.
   // Without this guard, an internal navigation would yank the cursor
@@ -2888,26 +2905,32 @@ function BrowserChrome({
               aria-hidden="true"
             />
           )}
-          <input
-            ref={inputRef}
-            type="text"
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            onFocus={(e) => {
-              setFocused(true);
-              e.currentTarget.select();
-            }}
-            onBlur={() => {
-              setFocused(false);
-            }}
-            placeholder={electron ? "Search or enter URL" : "Mac app only"}
-            disabled={!electron}
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="off"
-            aria-label="Browser URL"
-            className="text-fg1 placeholder:text-fg3 min-w-0 flex-1 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed"
-          />
+          <span className="relative flex min-w-0 flex-1">
+  <input
+              ref={inputRef}
+              type="text"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              onFocus={(e) => {
+                setFocused(true);
+                e.currentTarget.select();
+              }}
+              onBlur={() => {
+                setFocused(false);
+              }}
+              placeholder={electron ? "Search or enter URL" : "Mac app only"}
+              disabled={!electron}
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              aria-label="Browser URL"
+              className={cn(
+                "text-fg1 placeholder:text-fg3 w-full min-w-0 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed",
+                addressAtRest && "text-transparent",
+              )}
+            />
+            {addressAtRest && <BrowserAddressAtRest parts={addressAtRest} />}
+          </span>
         </div>
       </form>
 

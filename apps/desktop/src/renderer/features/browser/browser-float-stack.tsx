@@ -34,7 +34,11 @@ import { Toolbar, Tooltip } from "../../shared/ui/primitives";
 import { requestWorkbenchRestore } from "../../shell/workbench/workbench-visibility-controller";
 import { beginDesignPointerGesture } from "../design-workspace/design-pointer-gesture";
 import { useAgentSessions } from "../agent/sessions-hooks";
-import { useBrowserTakeOver } from "./agent-browser-tab-chrome";
+import {
+  browserAgentDisplayName,
+  useBrowserTakeOver,
+} from "./agent-browser-tab-chrome";
+import { browserStopFailedCopy } from "./browser-notice-copy";
 import {
   browserPictureInPictureShouldResetHidden,
   browserPictureInPictureSize,
@@ -767,7 +771,12 @@ function DeckAgentCard({
         setStopping(true);
         void sessions
           .stopBrowserUse(conversationId, activity.browserSessionId)
-          .catch(() => toast.error("Couldn’t stop the agent."))
+          .catch(() => {
+            // The picture in picture gets its own card with the PiP bars
+            // (frame 6); until then the same words go in a toast.
+            const copy = browserStopFailedCopy(browserAgentDisplayName(activity));
+            toast.error(copy.title, { description: copy.description });
+          })
           .finally(() => setStopping(false));
       }}
       onResume={resume}

@@ -146,7 +146,7 @@ const DesignAgentDraftDocument = React.memo(function DesignAgentDraftDocument({
 
 function phaseLabel(entry: DesignAgentDraftEntry): string {
   if (entry.savedAt !== null) return "Saved";
-  return entry.draft.phase === "saving" ? "Saving" : "Agent writing";
+  return entry.draft.phase === "saving" ? "Saving" : "Writing";
 }
 
 /** Screen-sized status beside a frame's label, kept clear of the title. */

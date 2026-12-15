@@ -4,7 +4,7 @@
 // stored here once the card is answered.
 
 import * as React from "react";
-import { KeyRound } from "lucide-react";
+import { Lock } from "lucide-react";
 
 import { Input } from "@/renderer/shared/ui/primitives/input";
 import {
@@ -43,7 +43,7 @@ export function showBrowserSignInNotice(
     showBrowserNotice(host, {
       id,
       tone: "warn",
-      icon: KeyRound,
+      icon: Lock,
       title: `${site} needs a username and password`,
       description,
       actions: [{ label: "Sign in", variant: "primary", onClick: expand }],
@@ -70,7 +70,7 @@ export function showBrowserSignInNotice(
     showBrowserNotice(host, {
       id,
       tone: "warn",
-      icon: KeyRound,
+      icon: Lock,
       title: `Sign in to ${site}`,
       body: <SignInFields fields={fields} onSubmit={send} />,
       actions: [

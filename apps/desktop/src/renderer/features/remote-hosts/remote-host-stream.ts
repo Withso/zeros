@@ -28,6 +28,7 @@ const HostEventSchema = z.discriminatedUnion("kind", [
   z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: z.enum(["end_turn", "cancelled"]) }).strict(),
+  z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
 ]);
 const SnapshotWorkspaceSchema = RemoteWorkspaceRowSchema.extend({
   chats: z.array(RemoteChatRowSchema), chatsTruncated: z.literal(true).optional(),
@@ -62,11 +63,18 @@ export interface RemoteTranscriptView {
   unrecorded?: number;
 }
 
-/** A turn's activity seen live since the snapshot: its text in arrival order, and how it ended once it did. */
+export type RemoteRefusalView = { capability: "edit"; reason: "capability-not-granted" };
+
+/**
+ * A turn's activity seen live since the snapshot: its text in arrival order,
+ * what the host refused it in arrival order (kept like a transcript entry),
+ * and how it ended once it did.
+ */
 export interface RemoteLiveTurn {
   workspaceId: string;
   chatId: string;
   text: string;
+  refusals: readonly RemoteRefusalView[];
   done: "end_turn" | "cancelled" | null;
 }
 
@@ -138,7 +146,7 @@ export function applyRemoteStream(
   if (data.seq > content.nextSeq) return { content, outcome: { kind: "resync", reason: "gap" } };
   const next = { ...content, nextSeq: content.nextSeq + 1, order: data.order };
   const event = data.event;
-  const turn = content.live[event.turnId] ?? { workspaceId: event.workspaceId, chatId: event.chatId, text: "", done: null };
+  const turn: RemoteLiveTurn = content.live[event.turnId] ?? { workspaceId: event.workspaceId, chatId: event.chatId, text: "", refusals: [], done: null };
   switch (event.kind) {
     case "text":
       next.live = { ...content.live, [event.turnId]: { ...turn, text: turn.text + event.text } };
@@ -146,6 +154,12 @@ export function applyRemoteStream(
     case "permission":
     case "question":
       next.prompts = { ...content.prompts, [event.requestId]: event };
+      break;
+    case "refused":
+      next.live = {
+        ...content.live,
+        [event.turnId]: { ...turn, refusals: [...turn.refusals, { capability: event.capability, reason: event.reason }] },
+      };
       break;
     case "done":
       next.live = { ...content.live, [event.turnId]: { ...turn, done: event.stopReason } };

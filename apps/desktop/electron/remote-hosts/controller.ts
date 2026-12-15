@@ -265,6 +265,7 @@ const TranscriptEntrySchema = z.discriminatedUnion("kind", [
   z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
   z.object({ ...entry, kind: z.literal("done"), stopReason: z.string().max(64) }).strict(),
   z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
+  z.object({ ...entry, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
 ]);
 const transcriptWindow = { chatId: uuid, entries: z.array(TranscriptEntrySchema), hasOlder: z.boolean(), unrecorded: count.optional() };
 const eventBase = { workspaceId: uuid, chatId: uuid, turnId: uuid };
@@ -280,6 +281,7 @@ export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
   z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: z.enum(["end_turn", "cancelled"]) }).strict(),
+  z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
 ]);
 export type RemoteHostEventView = z.infer<typeof RemoteHostEventSchema>;
 const EventFrameSchema = z.object({

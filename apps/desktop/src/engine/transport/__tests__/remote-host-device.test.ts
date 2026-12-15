@@ -1,9 +1,12 @@
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { REMOTE_PROTOCOL } from "@zeros/protocol/remote-host";
 import {
   MAX_REMOTE_INTRODUCTION_BYTES,
   REMOTE_CHALLENGE_TTL_MS,
+  REMOTE_DEVICE_KEY_VERSIONS,
+  REMOTE_REFUSAL_FALLBACK_TEXT,
   remoteComparisonCode,
   signRemoteAdmission,
   signRemotePairCancel,
@@ -18,7 +21,11 @@ import {
   type RemoteIntroduction,
 } from "@zeros/protocol/remote-pairing";
 import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto as crypto } from "../../host/device-keys";
-import { Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle, startHarness, tempDir, type Frame, type Harness } from "./remote-host-fixtures";
+import { HostTranscript, TRANSCRIPT_WINDOW_MAX_BYTES } from "../../host/transcript";
+import {
+  Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle, startHarness, startTurn, tempDir, workspaceDestination,
+  type EventFrame, type Frame, type Harness,
+} from "./remote-host-fixtures";
 
 const harnesses: Harness[] = [];
 const dirs: string[] = [];
@@ -42,9 +49,9 @@ const pinOf = (h: Harness) => ({ hostId: HOST, profileId: PROFILE, hostKey: h.ho
 const introduction = (mode: "admit" | "pair", versions = [2]): RemoteIntroduction =>
   ({ type: "introduce", protocol: REMOTE_PROTOCOL, mode, versions, nonce: newRemoteNonce() });
 
-async function introduce(h: Harness, mode: "admit" | "pair") {
+async function introduce(h: Harness, mode: "admit" | "pair", versions = [2]) {
   const client = await Client.connect(h.socketPath);
-  const intro = introduction(mode);
+  const intro = introduction(mode, versions);
   client.send(intro);
   const challenge = await client.waitFor(frame => frame.type === "challenge") as unknown as RemoteChallenge;
   return { client, intro, challenge };
@@ -88,14 +95,14 @@ async function paired(h: Harness, key = generateDeviceKey().signer) {
   return { key, controllerId: verdict.controllerId, grant: verdict.grant };
 }
 
-async function admit(h: Harness, key: RemoteDeviceSigner, controllerId: string) {
-  const { client, intro, challenge } = await introduce(h, "admit");
+async function admit(h: Harness, key: RemoteDeviceSigner, controllerId: string, versions = [2]) {
+  const { client, intro, challenge } = await introduce(h, "admit", versions);
   const signed = signRemoteAdmission(crypto, key, intro, challenge, pinOf(h), controllerId);
   if (!signed.ok) throw new Error(signed.reason);
   const before = client.frames.length;
   client.send(signed.hello);
   await Promise.race([client.waitFor(frame => client.frames.indexOf(frame) >= before), client.done]);
-  return { client, transcript: signed.transcript, reply: client.frames[before] as Frame | undefined };
+  return { client, transcript: signed.transcript, challenge, reply: client.frames[before] as Frame | undefined };
 }
 
 describe("remote host transport: device-key pairing", () => {
@@ -472,5 +479,189 @@ describe("remote host transport: introduction limits, downgrade and timeouts", (
     late.client.send(lateSigned.hello);
     await late.client.done;
     expect(late.client.frames.map(frame => frame.type)).toEqual(["challenge"]);
+  });
+});
+
+describe("remote host transport: structured refusals by negotiated version", () => {
+  const REFUSAL = { kind: "refused", capability: "edit", reason: "capability-not-granted" } as const;
+  type Entry = { seq: number; turnId: string; kind: string; recordedAt: number; [key: string]: unknown };
+
+  /** A paired controller admitted with the given offer; `resume` makes it live from now. */
+  async function live(h: Harness, who: { key: RemoteDeviceSigner; controllerId: string }, versions: number[]) {
+    const session = await admit(h, who.key, who.controllerId, versions);
+    expect(await session.client.call("resume", {})).toMatchObject({ ok: true });
+    return session;
+  }
+  const principalOf = (controllerId: string) => ({ hostId: HOST, profileId: PROFILE, controllerId, grantEpoch: 1 });
+  const windowOf = async (client: Client, controllerId: string, workspaceId: string, chatId: string) => {
+    const read = await client.call("read", {
+      request: { principal: principalOf(controllerId), operation: "messages.window", destination: workspaceDestination(workspaceId), params: { chatId } },
+    }) as { ok: true; result: { entries: Entry[] } };
+    expect(read.ok).toBe(true);
+    return read.result.entries;
+  };
+  const snapshotOf = async (client: Client, chatId: string) => {
+    const snapshot = await client.call("snapshot", {}) as { ok: true; result: { transcripts: Array<{ chatId: string; entries: Entry[] }> } };
+    expect(snapshot.ok).toBe(true);
+    return snapshot.result.transcripts.find(window => window.chatId === chatId)!.entries;
+  };
+  /** The one structured refusal, or the fixed text that stands for it at the same seq; every other entry identical. */
+  const asVersion2 = (entries: Entry[]) => entries.map(entry => entry.kind === "refused"
+    ? { seq: entry.seq, turnId: entry.turnId, kind: "text", text: REMOTE_REFUSAL_FALLBACK_TEXT, recordedAt: entry.recordedAt }
+    : entry);
+
+  it("sends one refusal structured to a version 3 controller and as fixed text to a version 2 one, live, on replay, in snapshots, in messages.window and after a restart", async () => {
+    const h = await device();
+    const owner = await paired(h);
+    const reader = await paired(h);
+    const v3 = await live(h, owner, [...REMOTE_DEVICE_KEY_VERSIONS]);
+    const v2 = await live(h, reader, [2]);
+    expect(v3.challenge.version).toBe(3);
+    expect(v2.challenge.version).toBe(2);
+
+    const turn = await startTurn(v3.client, principalOf(owner.controllerId), "web");
+    h.port.text(turn.turnId, "Looking.");
+    h.port.editPermission(turn.turnId);
+    h.port.text(turn.turnId, "Done.");
+    h.port.finish(turn.turnId);
+    const doneOn = (client: Client) => client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done");
+    await doneOn(v3.client);
+    await doneOn(v2.client);
+    expect(h.port.capabilityRefusals).toHaveLength(1);
+
+    // Live, at the same time on one conversation: one canonical refusal, two shapes, the same count and cursor sequences.
+    const ids = { workspaceId: turn.workspaceId, chatId: turn.chatId, turnId: turn.turnId };
+    const v3Events = v3.client.events();
+    const v2Events = v2.client.events();
+    expect(v3Events.map(frame => frame.event)).toEqual([
+      { kind: "text", ...ids, text: "Looking." }, { ...REFUSAL, ...ids }, { kind: "text", ...ids, text: "Done." }, { kind: "done", ...ids, stopReason: "end_turn" },
+    ]);
+    expect(v2Events.map(frame => frame.event)).toEqual([
+      { kind: "text", ...ids, text: "Looking." }, { kind: "text", ...ids, text: REMOTE_REFUSAL_FALLBACK_TEXT },
+      { kind: "text", ...ids, text: "Done." }, { kind: "done", ...ids, stopReason: "end_turn" },
+    ]);
+    const sequences = (events: EventFrame[]) => events.map(frame => frame.cursor.sequence);
+    const consecutive = (events: EventFrame[]) => events.map((_, index) => events[0]!.cursor.sequence + index);
+    expect(sequences(v3Events)).toEqual(consecutive(v3Events));
+    expect(sequences(v2Events)).toEqual(consecutive(v2Events));
+
+    // The host holds one structured row; nothing was added for the version 2 controller.
+    const rows = h.db.prepare("SELECT seq, kind, body FROM host_transcript WHERE chat_id = ? ORDER BY seq").all(turn.chatId);
+    expect(rows).toEqual([
+      { seq: 1, kind: "user", body: "fix it" }, { seq: 2, kind: "text", body: "Looking." },
+      { seq: 3, kind: "refused", body: "edit" }, { seq: 4, kind: "text", body: "Done." }, { seq: 5, kind: "done", body: "end_turn" },
+    ]);
+
+    // messages.window, from each live session.
+    const structured = await windowOf(v3.client, owner.controllerId, turn.workspaceId, turn.chatId);
+    expect(structured.find(entry => entry.kind === "refused")).toEqual({ seq: 3, turnId: turn.turnId, ...REFUSAL, recordedAt: expect.any(Number) });
+    expect(await windowOf(v2.client, reader.controllerId, turn.workspaceId, turn.chatId)).toEqual(asVersion2(structured));
+
+    // Replay from before the turn, on a fresh connection at each version.
+    const replay = async (who: typeof owner, versions: number[], from: EventFrame) => {
+      const session = await admit(h, who.key, who.controllerId, versions);
+      const resumed = await session.client.call("resume", { bootId: from.cursor.bootId, cursor: { ...from.cursor, sequence: from.cursor.sequence - 1 } });
+      expect(resumed).toMatchObject({ ok: true, result: { replayed: 4 } });
+      const events = session.client.events();
+      await session.client.close();
+      return events;
+    };
+    expect((await replay(owner, [2, 3], v3Events[0]!)).map(frame => frame.event)).toEqual(v3Events.map(frame => frame.event));
+    const replayedV2 = await replay(reader, [2], v2Events[0]!);
+    expect(replayedV2.map(frame => frame.event)).toEqual(v2Events.map(frame => frame.event));
+    expect(sequences(replayedV2)).toEqual(sequences(v2Events));
+    // The same controller, now at version 3, replays the structured refusal at the same sequence.
+    const upgraded = await replay(reader, [2, 3], v2Events[0]!);
+    expect(upgraded.map(frame => frame.event)).toEqual(v3Events.map(frame => frame.event));
+    expect(sequences(upgraded)).toEqual(sequences(v2Events));
+
+    // Snapshots.
+    const fresh = async (who: typeof owner, versions: number[]) => (await admit(h, who.key, who.controllerId, versions)).client;
+    const snapV3 = await fresh(reader, [2, 3]);
+    const snapV2 = await fresh(reader, [2]);
+    expect(await snapshotOf(snapV3, turn.chatId)).toEqual(structured);
+    expect(await snapshotOf(snapV2, turn.chatId)).toEqual(asVersion2(structured));
+    for (const client of [v3.client, v2.client, snapV3, snapV2]) await client.close();
+
+    // Restart on the same host.db: both shapes come back from the one recorded row.
+    await h.transport.stop();
+    harnesses.splice(harnesses.indexOf(h), 1);
+    h.db.close();
+    const again = await startHarness(h.dir, { device: { signer: h.hostSigner! }, port: h.port });
+    harnesses.push(again);
+    const restartedV3 = (await admit(again, owner.key, owner.controllerId, [2, 3])).client;
+    const restartedV2 = (await admit(again, reader.key, reader.controllerId, [2])).client;
+    expect(await windowOf(restartedV3, owner.controllerId, turn.workspaceId, turn.chatId)).toEqual(structured);
+    expect(await windowOf(restartedV2, reader.controllerId, turn.workspaceId, turn.chatId)).toEqual(asVersion2(structured));
+    expect(await snapshotOf(restartedV3, turn.chatId)).toEqual(structured);
+    expect(await snapshotOf(restartedV2, turn.chatId)).toEqual(asVersion2(structured));
+    await restartedV3.close();
+    await restartedV2.close();
+  });
+
+  it("keeps messages.window and snapshot transcripts within the byte cap for a version 2 controller, counting each refusal at its text", async () => {
+    const h = await device();
+    const owner = await paired(h);
+    const reader = await paired(h);
+    const v3 = await live(h, owner, [...REMOTE_DEVICE_KEY_VERSIONS]);
+    const v2 = await live(h, reader, [2]);
+    const turn = await startTurn(v3.client, principalOf(owner.controllerId), "web");
+    h.port.finish(turn.turnId);
+
+    // Three turns whose stored bodies fit the cap, and whose version 2 text would not:
+    // each refusal is stored as `edit` and sent to version 2 as the longer fallback text.
+    const prompt = Math.floor((TRANSCRIPT_WINDOW_MAX_BYTES - 3 * ("edit".length + "end_turn".length)) / 3);
+    const transcript = new HostTranscript(h.db, () => h.clock.now);
+    const bindingGeneration = h.bindings.get(turn.workspaceId)!.generation;
+    for (let i = 0; i < 3; i += 1) {
+      const at = { workspaceId: turn.workspaceId, bindingGeneration, chatId: turn.chatId, turnId: randomUUID() };
+      transcript.append({ ...at, kind: "user", text: "x".repeat(prompt) });
+      transcript.append({ ...at, kind: "refused", capability: "edit", reason: "capability-not-granted" });
+      transcript.append({ ...at, kind: "done", stopReason: "end_turn" });
+    }
+    const appended = h.db.prepare("SELECT seq, body FROM host_transcript WHERE chat_id = ? AND seq > 2 ORDER BY seq").all(turn.chatId) as Array<{ seq: number; body: string }>;
+    expect(appended).toHaveLength(9);
+    expect(appended.reduce((sum, row) => sum + Buffer.byteLength(row.body, "utf8"), 0)).toBeLessThanOrEqual(TRANSCRIPT_WINDOW_MAX_BYTES);
+
+    type Window = { entries: Entry[]; hasOlder: boolean };
+    const bytesAsSent = (entries: Entry[]) => entries.reduce((sum, entry) =>
+      sum + Buffer.byteLength(String(entry.text ?? entry.stopReason ?? entry.capability), "utf8"), 0);
+    const expectWithinCap = (structured: Window, version2: Window) => {
+      // The newest eight: the oldest prompt would carry the version 2 text past the cap.
+      expect(structured.entries.map(entry => entry.seq)).toEqual([4, 5, 6, 7, 8, 9, 10, 11]);
+      expect(structured.hasOlder).toBe(true);
+      expect(version2).toEqual({ ...structured, entries: asVersion2(structured.entries) });
+      expect(bytesAsSent(version2.entries)).toBeLessThanOrEqual(TRANSCRIPT_WINDOW_MAX_BYTES);
+      expect(bytesAsSent(version2.entries) + prompt).toBeGreaterThan(TRANSCRIPT_WINDOW_MAX_BYTES);
+    };
+
+    const windowRead = async (client: Client, controllerId: string) => {
+      const read = await client.call("read", {
+        request: { principal: principalOf(controllerId), operation: "messages.window", destination: workspaceDestination(turn.workspaceId), params: { chatId: turn.chatId } },
+      }) as { ok: true; result: Window };
+      expect(read.ok).toBe(true);
+      return { entries: read.result.entries, hasOlder: read.result.hasOlder };
+    };
+    expectWithinCap(await windowRead(v3.client, owner.controllerId), await windowRead(v2.client, reader.controllerId));
+
+    // A snapshot is taken by a session that has not resumed.
+    const snapshotWindow = async (who: typeof owner, versions: number[]) => {
+      const { client } = await admit(h, who.key, who.controllerId, versions);
+      const snapshot = await client.call("snapshot", {}) as { ok: true; result: { transcripts: Array<{ chatId: string } & Window>; transcriptsTruncated: boolean } };
+      expect(snapshot.ok).toBe(true);
+      expect(snapshot.result.transcriptsTruncated).toBe(false);
+      await client.close();
+      const found = snapshot.result.transcripts.find(window => window.chatId === turn.chatId)!;
+      return { entries: found.entries, hasOlder: found.hasOlder };
+    };
+    const snapshotV3 = await snapshotWindow(owner, [...REMOTE_DEVICE_KEY_VERSIONS]);
+    const snapshotV2 = await snapshotWindow(reader, [2]);
+    expectWithinCap(snapshotV3, snapshotV2);
+
+    // A snapshot's own byte budget is taken on the structured form, which is never smaller than the version 2 text it stands for.
+    const refusal = snapshotV3.entries.find(entry => entry.kind === "refused")!;
+    expect(JSON.stringify(asVersion2([refusal])[0]).length).toBeLessThanOrEqual(JSON.stringify(refusal).length);
+    await v3.client.close();
+    await v2.client.close();
   });
 });
