@@ -171,9 +171,17 @@ struct TranscriptScreen: View {
         .accessibilityLabel("Workspace menu")
     }
 
+    @ViewBuilder private func stack<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if bisect == "nolazy" {
+            VStack(alignment: .leading, spacing: 14, content: content)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 14, content: content)
+        }
+    }
+
     private func timeline(_ page: TranscriptPage) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            stack {
                 if page.read.nextRangeRequest != nil {
                     Button("Load earlier messages") {
                         Task { await store.open(older: true) }
@@ -202,9 +210,9 @@ struct TranscriptScreen: View {
         .contentMargins(.horizontal, 20, for: .scrollContent)
         .contentMargins(.vertical, 12, for: .scrollContent)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .bisectIf(bisect == "noalign") { $0.defaultScrollAnchor(.topLeading, for: .alignment) }
-        .bisectIf(bisect == "noposition") { $0.scrollPosition($position, anchor: .top) }
-        .onScrollGeometryChange(for: Bool?.self) { geometry in
+        .defaultScrollAnchor(.topLeading, for: .alignment)
+        .scrollPosition($position, anchor: .top)
+        .bisectIf(bisect == "noplace") { $0.onScrollGeometryChange(for: Bool?.self) { geometry in
             guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
             return geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom > geometry.containerSize.height
         } action: { _, needsScroll in
@@ -213,7 +221,7 @@ struct TranscriptScreen: View {
             guard !placedTimeline, !store.transcript.loading, let needsScroll, page.groups.last != nil else { return }
             placedTimeline = true
             if needsScroll { settleAtEnd() }
-        }
+        } }
         // The read settled after the first layout: open at the newest message.
         .onChange(of: store.transcript.loading) { _, loading in
             guard !loading, !placedTimeline, store.transcript.value?.groups.last != nil else { return }
@@ -223,7 +231,7 @@ struct TranscriptScreen: View {
         .onScrollPhaseChange { _, phase in
             if phase == .interacting { userScrolled = true }
         }
-        .onScrollGeometryChange(for: TimelineEnd.self) { geometry in
+        .bisectIf(bisect == "noend") { $0.onScrollGeometryChange(for: TimelineEnd.self) { geometry in
             TimelineEnd(near: geometry.visibleRect.maxY >= geometry.contentSize.height - 16,
                         height: geometry.containerSize.height)
         } action: { old, new in
@@ -233,7 +241,7 @@ struct TranscriptScreen: View {
             } else {
                 atBottom = new.near
             }
-        }
+        } }
         .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
             if atBottom, !refreshing { position.scrollTo(edge: .bottom) }
         }

@@ -281,9 +281,9 @@ final class LaunchTests: XCTestCase {
     }
 
     // TEMPORARY: each switches off one suspect of the pull-to-refresh freeze, to find it in one CI run.
-    @MainActor func testBisectFreezeWithSpacerFooter() throws { try sendQueuesBehindTheTurn(bisect: "spacer") }
-    @MainActor func testBisectFreezeWithoutScrollPosition() throws { try sendQueuesBehindTheTurn(bisect: "noposition") }
-    @MainActor func testBisectFreezeWithoutTopAlignment() throws { try sendQueuesBehindTheTurn(bisect: "noalign") }
+    @MainActor func testBisectFreezeWithoutLazyStack() throws { try sendQueuesBehindTheTurn(bisect: "nolazy") }
+    @MainActor func testBisectFreezeWithoutEndTracking() throws { try sendQueuesBehindTheTurn(bisect: "noend") }
+    @MainActor func testBisectFreezeWithoutPlacement() throws { try sendQueuesBehindTheTurn(bisect: "noplace") }
 
     @MainActor
     private func sendQueuesBehindTheTurn(bisect: String) throws {
