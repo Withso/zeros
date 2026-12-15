@@ -10,11 +10,14 @@
 // ============================================
 
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Globe, MousePointerClick, RotateCw, SquarePlus } from "lucide-react";
+import { MousePointerClick, RotateCw, Sparkles, SquarePlus, Unplug } from "lucide-react";
 import type { DesignCanvasLiveItem } from "@zeros/protocol/design-canvas-items";
 
-import { useIframeWebview } from "../browser/use-iframe-webview";
+import { describeBrowserLoadFailure, type IframeLoadFailure } from "../browser/browser-load-failure";
+import { useIframeWebview, type SelectedElement } from "../browser/use-iframe-webview";
+import { cn } from "../../shared/ui/cn";
 import { IconButton, Button, Tooltip, toast } from "../../shared/ui/primitives";
+import { DESIGN_CANVAS_INVERSE_ZOOM, designCanvasScreenPixels } from "./design-canvas-camera";
 import { designLiveCaptureHtml } from "./design-live-capture";
 import { errorMessage } from "./design-workspace-error";
 
@@ -39,6 +42,13 @@ const FORK_ERRORS: Readonly<Record<string, string>> = {
   timeout: "The page took too long to answer. Reload it and try again.",
 };
 
+/** Ask agent on a pick: stages it in the active chat's composer on the
+ * canvas, true once it is there. A reason disables it and says why. */
+export interface DesignLiveAskAgent {
+  disabledReason: string | null;
+  ask: (elements: readonly SelectedElement[], url: string) => boolean;
+}
+
 interface DesignCanvasLivePageProps {
   workspaceId: string;
   item: DesignCanvasLiveItem;
@@ -48,6 +58,73 @@ interface DesignCanvasLivePageProps {
   editable: boolean;
   /** Resolves true once the frame exists. */
   onMakeFrame: (item: DesignCanvasLiveItem, capture: DesignLiveCapture) => Promise<boolean>;
+  askAgent: DesignLiveAskAgent;
+  /** Opens the address field for this page. */
+  onEditAddress: (item: DesignCanvasLiveItem) => void;
+}
+
+/** The address as the label shows it: host and path, no scheme or query. */
+export function designLivePageAddress(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.host}${parsed.pathname}`;
+  } catch {
+    return url;
+  }
+}
+
+/** What the page shows when its server did not answer, or null while it is
+ * fine. A dev server that is not running gets the frame's own words. */
+export function designLivePageProblem(failure: IframeLoadFailure | null | undefined): { title: string; detail: string } | null {
+  const copy = describeBrowserLoadFailure(failure, { fallback: true });
+  if (!copy || !failure) return null;
+  if (copy.kind === "not-responding") {
+    return { title: `Nothing is running at ${designLivePageAddress(failure.url).replace(/\/$/, "")}`, detail: copy.detail };
+  }
+  return { title: copy.title, detail: copy.detail };
+}
+
+type LiveStatus = "running" | "down" | "waiting";
+
+/** "● Live host/path" above the page at screen size, like a frame's name.
+ * It is the page's handle: a press here moves the item. */
+function DesignLivePageLabel({ item, status }: { item: DesignCanvasLiveItem; status: LiveStatus }) {
+  return (
+    <div
+      data-design-controls=""
+      data-design-live-label=""
+      className="text-2xxs absolute bottom-full left-0 flex h-4 origin-bottom-left items-center gap-1.5 leading-4 font-medium whitespace-nowrap"
+      style={{
+        maxWidth: `calc(${item.width}px * var(--design-canvas-zoom))`,
+        transform: `translateY(${designCanvasScreenPixels(-4)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
+      }}
+    >
+      <span
+        data-design-live-status={status}
+        aria-hidden="true"
+        className={cn("size-1.5 shrink-0 rounded-full", status === "running" ? "bg-green-text" : status === "down" ? "bg-red-text" : "bg-fg3")}
+      />
+      <span className="text-fg2 shrink-0">Live</span>
+      <Tooltip label={item.url} side="top" align="start">
+        <span data-design-live-address="" className="text-fg3 min-w-0 truncate font-normal">{designLivePageAddress(item.url)}</span>
+      </Tooltip>
+    </div>
+  );
+}
+
+/** Screen-size controls above the page's right edge, for a selected page. */
+function DesignLivePageChrome({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      data-design-controls=""
+      data-design-live-chrome=""
+      className="absolute right-0 bottom-full flex origin-bottom-right items-center gap-0.5"
+      style={{ transform: `translateY(${designCanvasScreenPixels(-2)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})` }}
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      {children}
+    </div>
+  );
 }
 
 /** Pages this window placed or someone chose to load. A canvas file can come
@@ -87,16 +164,13 @@ export const DesignCanvasLivePage = React.memo(function DesignCanvasLivePage(pro
   if (loaded && !appOrigin) return <DesignCanvasLivePageLoaded {...props} />;
   return (
     <>
-      <div data-design-canvas-live-bar="" className="zd-canvas-live-bar">
-        <Globe className="zd-canvas-live-icon" aria-hidden="true" />
-        <span className="zd-canvas-live-title" title={item.url}>{item.title || item.url}</span>
-      </div>
-      <div className="zd-canvas-live-body flex flex-col items-center justify-center gap-2 p-4">
+      <DesignLivePageLabel item={item} status={appOrigin ? "down" : "waiting"} />
+      <div data-design-live-body="" className="zd-canvas-live-body flex flex-col items-center justify-center gap-2 p-4 text-center">
         {appOrigin ? (
           <p className="text-fg3 m-0 text-xs">Zeros can't show itself here.</p>
         ) : (
           <>
-            <p className="text-fg3 m-0 max-w-full truncate text-xs">{item.url}</p>
+            <p className="text-fg3 m-0 max-w-full truncate font-mono text-xs">{designLivePageAddress(item.url)}</p>
             <span onPointerDown={(event) => event.stopPropagation()}>
               <Button
                 size="compact"
@@ -108,6 +182,7 @@ export const DesignCanvasLivePage = React.memo(function DesignCanvasLivePage(pro
                 Load page
               </Button>
             </span>
+            <p className="text-fg3 m-0 max-w-64 text-xs">Pages from a shared canvas file load when you ask.</p>
           </>
         )}
       </div>
@@ -115,7 +190,7 @@ export const DesignCanvasLivePage = React.memo(function DesignCanvasLivePage(pro
   );
 });
 
-function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, editable, onMakeFrame }: DesignCanvasLivePageProps) {
+function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, editable, onMakeFrame, askAgent, onEditAddress }: DesignCanvasLivePageProps) {
   const frameName = designLivePageFrameName(workspaceId, item.id);
   const webview = useIframeWebview({ initialUrl: item.url, active, frameName });
   const [making, setMaking] = useState(false);
@@ -134,6 +209,7 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
   useEffect(() => {
     if (picking && (!selected || !active)) setDesignMode(false);
   }, [active, picking, selected, setDesignMode]);
+  const problem = designLivePageProblem(webview.state.loadFailure);
 
   const picked = webview.selectedElements.at(-1) ?? null;
   const makeFrame = useCallback(async () => {
@@ -166,49 +242,53 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
       setMaking(false);
     }
   }, [item, making, onMakeFrame, picked, setDesignMode, webview]);
+  const ask = () => {
+    if (!picked || askAgent.disabledReason) return;
+    if (askAgent.ask([picked], webview.state.currentUrl || item.url)) webview.clearSelectedElements();
+  };
+  const makeDisabled = !active || !editable || making || webview.forkPending;
+  // The bar sits under the pick, inside the page and at screen size.
+  const pickedBarTop = picked ? Math.min(item.height, Math.max(0, picked.rect.y + picked.rect.height)) : 0;
+  const pickedBarLeft = picked ? Math.min(item.width, Math.max(0, picked.rect.x)) : 0;
 
   return (
     <>
-      <div
-        data-design-canvas-live-bar=""
-        className="zd-canvas-live-bar"
-        // The bar is the page's handle: a press here moves the item.
-      >
-        <Globe className="zd-canvas-live-icon" aria-hidden="true" />
-        <span className="zd-canvas-live-title" title={item.url}>{item.title || webview.state.title || item.url}</span>
-        {selected ? (
-          <span className="flex shrink-0 items-center gap-0.5" onPointerDown={(event) => event.stopPropagation()}>
-            <Tooltip label={picking ? "Stop picking" : "Pick a part"} side="top">
-              <IconButton
-                label="Pick a part"
-                size="compact"
-                aria-pressed={picking}
-                data-design-live-pick=""
-                disabled={!active}
-                onClick={() => setDesignMode(!picking)}
-              >
-                <MousePointerClick />
-              </IconButton>
-            </Tooltip>
-            <Tooltip label="Reload" side="top">
-              <IconButton label="Reload page" size="compact" disabled={!active} onClick={webview.reload}>
-                <RotateCw />
-              </IconButton>
-            </Tooltip>
-            <Button
+      <DesignLivePageLabel item={item} status={problem ? "down" : "running"} />
+      {selected ? (
+        <DesignLivePageChrome>
+          <Tooltip label={picking ? "Stop picking" : "Pick a part"} side="top">
+            <IconButton
+              label="Pick a part"
               size="compact"
-              variant="ghost"
-              data-design-live-make-frame=""
-              disabled={!active || !editable || making || webview.forkPending}
-              onClick={() => void makeFrame()}
+              aria-pressed={picking}
+              data-design-live-pick=""
+              disabled={!active || problem !== null}
+              onClick={() => setDesignMode(!picking)}
             >
-              <SquarePlus />
-              {picked ? "Make frame" : "Make frame of page"}
-            </Button>
-          </span>
-        ) : null}
-      </div>
-      <div className="zd-canvas-live-body">
+              <MousePointerClick />
+            </IconButton>
+          </Tooltip>
+          <Tooltip label="Reload" side="top">
+            <IconButton label="Reload page" size="compact" disabled={!active} onClick={webview.reload}>
+              <RotateCw />
+            </IconButton>
+          </Tooltip>
+          {picked ? null : (
+            <Tooltip label="Make a frame of the whole page" side="top">
+              <IconButton
+                label="Make frame of page"
+                size="compact"
+                data-design-live-make-frame=""
+                disabled={makeDisabled || problem !== null}
+                onClick={() => void makeFrame()}
+              >
+                <SquarePlus />
+              </IconButton>
+            </Tooltip>
+          )}
+        </DesignLivePageChrome>
+      ) : null}
+      <div data-design-live-body="" className="zd-canvas-live-body">
         <iframe
           key={webview.frameNavigationKey}
           ref={webview.ref}
@@ -219,12 +299,65 @@ function DesignCanvasLivePageLoaded({ workspaceId, item, active, selected, edita
           className="bg-bg1 block size-full border-0"
           // A press on an unselected page selects and moves the item; once
           // selected, the page takes clicks, scrolling and picks.
-          style={{ pointerEvents: selected && active ? "auto" : "none" }}
+          style={{ pointerEvents: selected && active && !problem ? "auto" : "none" }}
           sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-modals"
           allow="clipboard-write"
           {...(active ? {} : { inert: "" })}
         />
+        {problem ? (
+          <div
+            data-design-live-problem=""
+            role="status"
+            className="bg-bg2 absolute inset-0 flex flex-col items-center justify-center gap-1.5 p-4 text-center"
+          >
+            <Unplug className="text-fg3 size-4" aria-hidden="true" />
+            <p className="text-fg1 m-0 text-xs font-medium">{problem.title}</p>
+            <p className="text-fg3 m-0 text-xs">{problem.detail}</p>
+            <span className="mt-1 flex items-center gap-1" onPointerDown={(event) => event.stopPropagation()}>
+              <Button size="compact" variant="secondary" disabled={!active} onClick={webview.reload}>
+                <RotateCw />
+                Try again
+              </Button>
+              <Button size="compact" variant="ghost" disabled={!active || !editable} onClick={() => onEditAddress(item)}>
+                Edit address
+              </Button>
+            </span>
+          </div>
+        ) : null}
       </div>
+      {picked && selected && !problem ? (
+        <div
+          data-design-controls=""
+          data-design-live-picked=""
+          className="bg-bg2 border-border1 absolute flex origin-top-left items-center gap-0.5 rounded-md border p-0.5 shadow-sm"
+          style={{
+            left: pickedBarLeft,
+            top: pickedBarTop,
+            transform: `translateY(${designCanvasScreenPixels(4)}) scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <Button size="compact" variant="ghost" data-design-live-make-frame="" disabled={makeDisabled} onClick={() => void makeFrame()}>
+            <SquarePlus />
+            Make frame
+          </Button>
+          <Tooltip label={askAgent.disabledReason ?? "Send this part to the agent"} side="bottom">
+            <span className="inline-flex">
+              <Button
+                size="compact"
+                variant="ghost"
+                data-design-live-ask=""
+                disabled={!active || askAgent.disabledReason !== null}
+                className="disabled:pointer-events-none"
+                onClick={ask}
+              >
+                <Sparkles />
+                Ask agent
+              </Button>
+            </span>
+          </Tooltip>
+        </div>
+      ) : null}
     </>
   );
 }
