@@ -126,23 +126,24 @@ describe("SetupManager", () => {
       async () => ({ ...preparedTestBoundary(), stopAndProve: () => retired }),
     );
     workspace.setSetupActivityGetter(() => manager.hasRepositoryCodeAuthority());
+    workspace.setRunActivityGetter(() => false);
     expect(workspace.isRemoteAllowed(op)).toBe(false);
     const read = () => workspace.handle(op, {});
-    await expect(read()).resolves.toEqual({ running: false });
+    await expect(read()).resolves.toEqual({ running: false, runActions: false });
     const started = manager.start({
       workspaceId,
       command: "true",
       target: { cwd: stateRoot, repoRoot: stateRoot, baseBranch: "main" },
     });
-    await expect(read()).resolves.toEqual({ running: true });
+    await expect(read()).resolves.toEqual({ running: true, runActions: false });
     finishAdmission({ PATH: "/usr/bin:/bin" });
     await started;
-    await expect(read()).resolves.toEqual({ running: true });
+    await expect(read()).resolves.toEqual({ running: true, runActions: false });
     manager.handleExit(setupSessionId(workspaceId, 1), 0);
-    await expect(read()).resolves.toEqual({ running: true });
+    await expect(read()).resolves.toEqual({ running: true, runActions: false });
     finishRetirement();
     await manager.proveWorkspaceBoundaryStopped(workspaceId);
-    await expect(read()).resolves.toEqual({ running: false });
+    await expect(read()).resolves.toEqual({ running: false, runActions: false });
   });
 
   it("a superseded run's late exit/data can't clobber the new run (rerun race)", async () => {
