@@ -434,7 +434,7 @@ type FrameGeometryPreview = {
 type DesignCanvasTool = "select" | "hand" | "frame" | "rectangle" | "text" | DesignCanvasItemTool;
 
 /** Both copy paths say the same thing; one toast id keeps a double attempt to one toast. */
-const DESIGN_COPY_PREPARING = "This frame is still preparing. Copy it again when it’s ready.";
+const DESIGN_COPY_PREPARING = "This frame is still loading. Copy it again when it’s ready.";
 const DESIGN_RADIUS_CURSOR = designResizeCursor(45);
 const DESIGN_RADIUS_NESW_CURSOR = designResizeCursor(135);
 
