@@ -556,7 +556,7 @@ function DesignSystemOverview({
   const swatches = useMemo(() => designSystemOverviewSwatches(tokens), [tokens]);
   return (
     <div className="p-4">
-      <article data-design-system-overview="" className="border-border1 bg-bg2 max-w-4xl overflow-hidden rounded-lg border">
+      <article data-design-system-overview="" className="border-border1 bg-bg1 max-w-4xl overflow-hidden rounded-lg border">
         <header className="border-border1 flex min-h-48 items-stretch border-b">
           <div className="flex min-w-0 flex-1 flex-col justify-center gap-2 px-6 py-8">
             <h2 className="text-fg1 m-0 truncate text-lg font-semibold">{tokens.name ?? "Design system"}</h2>
@@ -565,7 +565,7 @@ function DesignSystemOverview({
             </p>
           </div>
           {swatches.length ? (
-            <div aria-hidden className="bg-bg1 grid shrink-0 grid-cols-5 content-center gap-3 px-6 py-6">
+            <div aria-hidden className="bg-bg2 border-border1 grid shrink-0 grid-cols-5 border-l content-center gap-3 px-6 py-6">
               {swatches.map((swatch) => (
                 <span key={swatch} className="border-border2 size-3.5 rounded-full border" style={{ background: swatch }} />
               ))}
