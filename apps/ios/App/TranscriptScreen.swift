@@ -50,7 +50,6 @@ struct TranscriptScreen: View {
     }
 
     var body: some View {
-        let _ = hangTrace("screen")
         VStack(spacing: 0) {
             if case .unavailableInThisVersion = workspaces.detail(key)?.value {
                 Label("Not available in this version", systemImage: "lock")
@@ -173,8 +172,7 @@ struct TranscriptScreen: View {
     }
 
     private func timeline(_ page: TranscriptPage) -> some View {
-        let _ = hangTrace("timeline")
-        return ScrollView {
+        ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if page.read.nextRangeRequest != nil {
                     Button("Load earlier messages") {
@@ -210,7 +208,6 @@ struct TranscriptScreen: View {
             guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
             return geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom > geometry.containerSize.height
         } action: { _, needsScroll in
-            hangTrace("place \(String(describing: needsScroll))")
             // Placed once the read has settled: a cached copy can be shorter than the screen, and placing it would
             // leave the full chat opened at its top.
             guard !placedTimeline, !store.transcript.loading, let needsScroll, page.groups.last != nil else { return }
@@ -230,7 +227,6 @@ struct TranscriptScreen: View {
             TimelineEnd(near: geometry.visibleRect.maxY >= geometry.contentSize.height - 16,
                         height: geometry.containerSize.height)
         } action: { old, new in
-            hangTrace("end \(new.near) \(Int(new.height))")
             // When the composer grows (photos, the keyboard) the chat that was at its end stays at its end.
             if new.height < old.height, old.near, !new.near, !refreshing {
                 position.scrollTo(edge: .bottom)
@@ -239,12 +235,10 @@ struct TranscriptScreen: View {
             }
         }
         .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
-            hangTrace("last-entry")
             if atBottom, !refreshing { position.scrollTo(edge: .bottom) }
         }
         // Your own new message always brings the chat to its end; one leaving the list once delivered does not.
         .onChange(of: outgoing.count) { old, new in
-            hangTrace("outgoing \(old)->\(new)")
             if new > old, !refreshing { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } }
         }
         .overlay(alignment: .bottom) {
@@ -264,10 +258,8 @@ struct TranscriptScreen: View {
         .scrollDismissesKeyboard(.immediately)
         .refreshable {
             refreshing = true
-            hangTrace("refresh start")
-            defer { refreshing = false; hangTrace("refresh end") }
+            defer { refreshing = false }
             await store.open()
-            hangTrace("refresh opened")
             await store.sender.refreshDelivered()
         }
         .accessibilityIdentifier("transcript-timeline")
@@ -277,7 +269,6 @@ struct TranscriptScreen: View {
         VStack(alignment: .leading, spacing: 0) {
             TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy).padding(.vertical, entry.tool == nil ? 6 : 0)
             // The newest turn shows its footer once the agent is done with it.
-            let _ = hangTrace("row-footer \(page.footers[entry.id] != nil) busy \(store.sender.busy)")
             if let footer = page.footers[entry.id], !(footer.isLast && store.sender.busy) {
                 TurnFooterBar(footer: footer, copy: copy)
             }
@@ -318,7 +309,6 @@ private struct TranscriptRow: View {
     @State private var selecting = false
 
     @ViewBuilder var body: some View {
-        let _ = hangTrace("row")
         switch entry.content {
         case let .user(text, attachments):
             VStack(alignment: .trailing, spacing: 6) {
@@ -589,7 +579,6 @@ private struct TurnFooterBar: View {
     let copy: (String) -> Void
 
     var body: some View {
-        let _ = hangTrace("footer-bar")
         HStack(spacing: 8) {
             // Icon-only glass circles: the hidden icon leaves the label empty, so each names itself.
             Button { copy(plainText(markdown: footer.markdown)) } label: {
@@ -665,13 +654,4 @@ private struct SelectableText: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         if view.text != text { view.text = text }
     }
-}
-
-// TEMPORARY (PR 2216 CI freeze investigation): counts each site and logs the first 40 calls, then every 500th.
-private var hangTraceCounts: [String: Int] = [:]
-private func hangTrace(_ site: String) {
-    let key = String(site.prefix(12))
-    let count = (hangTraceCounts[key] ?? 0) + 1
-    hangTraceCounts[key] = count
-    if count <= 40 || count % 500 == 0 { NSLog("[hang-trace] %@ #%d", site, count) }
 }
