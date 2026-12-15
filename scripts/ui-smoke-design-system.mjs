@@ -207,7 +207,7 @@ export async function runDesignSystemSmoke({ page, check }) {
   });
   check(
     "scrolled sideways, token and group names stay at the left edge, above the values",
-    scrolledNames.scrollLeft > 0 && scrolledNames.name === 0 && scrolledNames.group !== null && scrolledNames.group <= 16 && scrolledNames.top,
+    scrolledNames.scrollLeft > 0 && scrolledNames.name === 0 && scrolledNames.group !== null && scrolledNames.group >= 0 && scrolledNames.group <= 16 && scrolledNames.top,
     JSON.stringify(scrolledNames),
   );
   await view.getByRole("button", { name: "Search the design system" }).click();
