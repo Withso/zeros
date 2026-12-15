@@ -207,3 +207,16 @@ describe("a side drawer", () => {
       expect(dialog()!.classList, cls).toContain(cls);
   });
 });
+
+describe("SideDrawerHeader onBack", () => {
+  it.each([["side", "Close"], ["full", null]] as const)("goes back a step in %s mode and keeps the drawer open", (mode, close) => {
+    const steps: string[] = [];
+    act(() => root.render(createElement(SideDrawer, { open: true, mode, onClose: () => steps.push("closed") },
+      createElement(SideDrawerHeader, { title: "Custom server", onBack: () => steps.push("back") }))));
+    act(() => button("Back")!.click());
+    expect(steps).toEqual(["back"]);
+    expect(!!(close && button(close))).toBe(!!close);
+    expect(host.querySelector("h2")!.textContent).toBe("Custom server");
+  });
+});
+

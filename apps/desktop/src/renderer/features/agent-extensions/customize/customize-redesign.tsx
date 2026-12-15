@@ -110,6 +110,14 @@ const TONE_TEXT: Record<McpRow["tone"], string> = {
   error: "text-red-text",
 };
 
+/** Who gets a server added in a view, after "Adds to <view>:" (Cust-MCP-Add). */
+export function addTargetHint(view: CustomizeViewId, organizationName: string | null): string {
+  if (view === "local") return "only on this computer, in every organization.";
+  if (view === "user") return "runs on this computer and in your cloud chats.";
+  if (view === "org") return `everyone in ${organizationName ?? "your organization"} gets it.`;
+  return "only chats in this repository get it.";
+}
+
 function subscribeOnline(listener: () => void): () => void {
   window.addEventListener("online", listener);
   window.addEventListener("offline", listener);
@@ -967,6 +975,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           <McpAddDrawerContent
             key={`${view}:${opened?.owner ?? ""}`}
             targetLabel={currentLabel}
+            targetHint={addTargetHint(view, organizationName)}
             takenNames={takenNamesFor(addTargetRows)}
             {...(githubRepo && canAdmin && organizationName ? {
               owner: addOwner,

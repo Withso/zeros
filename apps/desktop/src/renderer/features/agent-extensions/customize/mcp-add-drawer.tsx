@@ -1,16 +1,18 @@
-// The Add drawer: paste a URL, command or configuration to fill the custom
-// server form, or fill it by hand; Import from other tools on This computer
-// only (D28). An address another view already has asks first (D37).
+// The Add drawer (Cust-MCP-Add): a paste box for a URL, command or
+// configuration and a Custom server row, each opening the server's form as a
+// second step with Back; Import from other tools on This computer only (D28).
+// An address another view already has asks first (D37).
 
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
+import { Download, Plus, Search } from "lucide-react";
 
-import { Input } from "../../../shared/ui";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../../../shared/ui/primitives/input-group";
 import { Button } from "../../../shared/ui/primitives/button";
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/primitives/select";
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
-import { SettingsField, SettingsRow } from "../../settings/settings-ui";
+import { SettingsLinkRow, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { parseMcpConfiguration } from "../mcp-configuration-import";
 import { mcpDraftError } from "../mcp-form-save";
 import { secureDraftFromServer, serverFromDraft, type Draft, type RawServer } from "../mcp-server-model";
@@ -23,9 +25,16 @@ function newDraft(): Draft {
 
 type AddOwner = "organization" | "user";
 
-export function McpAddDrawerContent({ targetLabel, takenNames, canImport, onImport, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange }: {
-  /** The view the server is added to, for the title. */
+/** A row's 28px icon tile, as the server rows draw their logos. */
+function RowIcon({ children }: { children: ReactNode }) {
+  return <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-3.5">{children}</span>;
+}
+
+export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, onImport, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange }: {
+  /** The view the server is added to. */
   targetLabel: string;
+  /** Who gets it there, after "Adds to <view>:". */
+  targetHint?: string;
   /** A repository view, for someone who can share: who the server is for. */
   owner?: AddOwner;
   owners?: readonly { value: AddOwner; label: string }[];
@@ -47,6 +56,9 @@ export function McpAddDrawerContent({ targetLabel, takenNames, canImport, onImpo
   const [duplicate, setDuplicate] = useState<McpAddressEntry | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // Two steps (Cust-MCP-Add, Cust-MCP-Add-flows): the paste box and Custom
+  // server, then the server's form, with Back.
+  const [step, setStep] = useState<"pick" | "custom">("pick");
   const fill = (server: RawServer) => {
     setConnection(connectionDraftFrom(secureDraftFromServer(server)));
     setDuplicate(null);
@@ -60,6 +72,7 @@ export function McpAddDrawerContent({ targetLabel, takenNames, canImport, onImpo
     setCandidate("0");
     fill(result.servers[0]!);
     setPaste("");
+    setStep("custom");
   };
 
   const submit = async (force: boolean) => {
@@ -77,35 +90,59 @@ export function McpAddDrawerContent({ targetLabel, takenNames, canImport, onImpo
     finally { setSaving(false); }
   };
 
+  const note = `Adds to ${targetLabel}${targetHint ? `: ${targetHint}` : "."}`;
+
+  if (step === "pick") {
+    return (
+      <>
+        <SideDrawerHeader title="Add MCP server" />
+        <SideDrawerBody>
+          <InputGroup>
+            <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+            <InputGroupInput
+              id={`${id}-paste`}
+              aria-label="Paste a URL or a config"
+              value={paste}
+              placeholder="Paste a URL or a config"
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(event) => { setPaste(event.target.value); setError(null); }}
+              onPaste={(event) => {
+                const text = event.clipboardData.getData("text");
+                if (!text) return;
+                event.preventDefault();
+                parse(text);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); parse(paste); }
+              }}
+            />
+          </InputGroup>
+          {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
+          {owner && owners && onOwnerChange ? (
+            <SettingsList>
+              <SettingsRow label="Owner" hint="Who manages it">
+                <SegmentedControl aria-label="Add for" value={owner} options={owners} onValueChange={onOwnerChange} />
+              </SettingsRow>
+            </SettingsList>
+          ) : null}
+          <SettingsList>
+            <SettingsLinkRow label="Custom server" hint="A URL or a command" leading={<RowIcon><Plus /></RowIcon>}
+              onClick={() => { setConnection(connectionDraftFrom(newDraft())); setDuplicate(null); setError(null); setCandidates([]); setStep("custom"); }} />
+            {canImport ? (
+              <SettingsLinkRow label="Import from other tools" hint="Cursor, Claude Code and more" leading={<RowIcon><Download /></RowIcon>} onClick={onImport} />
+            ) : null}
+          </SettingsList>
+          <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">{note}</p>
+        </SideDrawerBody>
+      </>
+    );
+  }
+
   return (
     <>
-      <SideDrawerHeader title={`Add to ${targetLabel}`} />
+      <SideDrawerHeader title="Custom server" onBack={() => { setStep("pick"); setError(null); setDuplicate(null); }} />
       <SideDrawerBody>
-        {owner && owners && onOwnerChange ? (
-          <SettingsRow label="For" hint="Only in this repository.">
-            <SegmentedControl aria-label="Add for" value={owner} options={owners} disabled={saving} onValueChange={onOwnerChange} />
-          </SettingsRow>
-        ) : null}
-        <SettingsField label="Paste a URL or command" htmlFor={`${id}-paste`} hint="MCP JSON and Codex TOML work too.">
-          <Input
-            id={`${id}-paste`}
-            value={paste}
-            placeholder="https://mcp.example.com/mcp"
-            className="text-fg1 font-sans text-xs"
-            spellCheck={false}
-            autoComplete="off"
-            onChange={(event) => setPaste(event.target.value)}
-            onPaste={(event) => {
-              const text = event.clipboardData.getData("text");
-              if (!text) return;
-              event.preventDefault();
-              parse(text);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); parse(paste); }
-            }}
-          />
-        </SettingsField>
         {candidates.length > 1 ? (
           <Select value={candidate} onValueChange={(value) => { setCandidate(value); fill(candidates[Number(value)]!); }}>
             <SelectTrigger aria-label="Server to add"><SelectValue /></SelectTrigger>
@@ -114,19 +151,10 @@ export function McpAddDrawerContent({ targetLabel, takenNames, canImport, onImpo
             </SelectContent>
           </Select>
         ) : null}
-        <section aria-label="Custom server" className="flex flex-col gap-2">
-          <h3 className="text-fg1 m-0 text-xs leading-4.5 font-medium">Custom server</h3>
+        <section aria-label="Custom server" className="flex flex-col gap-4">
           <McpConnectionForm value={connection} onChange={(next) => { setConnection(next); setDuplicate(null); }} disabled={saving} />
         </section>
-        {canImport ? (
-          <section aria-label="Import" className="flex items-center justify-between gap-4">
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <h3 className="text-fg1 m-0 text-xs leading-4.5 font-medium">Import</h3>
-              <p className="text-fg3 m-0 text-3xxs leading-4">From your other tools.</p>
-            </div>
-            <Button variant="secondary" size="compact" onClick={onImport}>Import…</Button>
-          </section>
-        ) : null}
+        <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">{note}</p>
       </SideDrawerBody>
       <SideDrawerFooter className="flex-col items-stretch">
         {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
