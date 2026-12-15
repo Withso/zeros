@@ -12,6 +12,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { announceMergedArchive } from "./merged-archive";
 import { mergeFailureToast } from "./merge-failure-toast";
+import { githubSettingsToastAction } from "./pr-github-access";
+import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
 import { mergeButtonTooltip } from "../../platform/pr-merge-method";
 import { useWaitForAllChecks } from "../../features/settings/wait-for-all-checks";
 import {
@@ -599,9 +601,10 @@ export function PrStatusIsland({
     [dataKey, local, workspace.id, scope],
   );
 
+  const openGithubSettings = useOpenGithubSettings();
   const actionErrorToast = useCallback((title: string, err: unknown) => {
-    toast.error(title, { description: gitErrorDescription(err) });
-  }, []);
+    toast.error(title, { description: gitErrorDescription(err), ...githubSettingsToastAction(err, openGithubSettings) });
+  }, [openGithubSettings]);
 
   /** Direct engine actions: push, pull, ready, merge, and continue. They emit no
    *  agent message; the button shows a spinner and applies an optimistic state. */

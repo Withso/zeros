@@ -74,6 +74,7 @@ interface WorkspaceErrorLike {
   /** Remediation hint the engine attaches to structured GitErrors. */
   remediation?: string;
   context?: WorkspaceErrorMessage["context"];
+  detail?: WorkspaceErrorMessage["detail"];
 }
 
 /** Preserve the engine's code and remediation so isGitErrorShape and humanError can surface the recovery hint. */
@@ -81,12 +82,15 @@ export class WorkspaceOpError extends Error {
   readonly code: string;
   readonly remediation?: string;
   readonly context?: WorkspaceErrorMessage["context"];
+  /** Cloud worker's closed reason a Git command failed, such as `auth_rejected`. */
+  readonly detail?: string;
   constructor(resp: WorkspaceErrorLike) {
     super(resp.message || `workspace op '${resp.op}' failed`);
     this.name = "WorkspaceOpError";
     this.code = resp.code;
     if (resp.remediation) this.remediation = resp.remediation;
     if (resp.context) this.context = resp.context;
+    if (typeof resp.detail === "string") this.detail = resp.detail;
   }
 }
 
