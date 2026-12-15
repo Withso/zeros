@@ -67,7 +67,7 @@ This shows that the host, the attach helper and every Git child they start make 
    git ls-remote https://example.com/none.git 2>/dev/null; true                                                                     # a Git child's connect
    ```
 
-4. Stop the watch (Ctrl-C in its tab; from another tab, `sudo pkill -INT -x fs_usage`), then save the listening sockets again and compare:
+4. Stop the watch with Ctrl-C in its own tab. Don't signal every `fs_usage` on the Mac, only this recording. Then save the listening sockets again and compare:
 
    ```sh
    sudo lsof -nP -iTCP -sTCP:LISTEN -iUDP > "$P/listeners-after.txt"
