@@ -1,14 +1,36 @@
 // Words for every Browser tab card, kept apart from the stack so each one
 // can be tested on its own.
 
-import { Unplug, type LucideIcon } from "lucide-react";
+import * as React from "react";
+import {
+  History,
+  Unplug,
+  type LucideIcon,
+  type LucideProps,
+} from "lucide-react";
+import { cn } from "@/renderer/shared/ui/cn";
 import type {
   BrowserSessionCloseReason,
   BrowserSessionNotice,
 } from "@zeros/protocol/browser-tools";
 
+import { ZerosSpinner } from "@/renderer/shared/ui/loading/zeros-spinner";
 import type { WorkbenchStatus } from "../../shell/workbench/tab-status-model";
 import type { BrowserBottomCardTone } from "./browser-bottom-card";
+
+/** The app's own loader in place of a glyph, for a card that goes away on
+ * its own (frame 4, "Starting the Zeros engine…"). The card's title already
+ * says what is loading, so the loader stays out of the accessibility tree.
+ * ZerosSpinner rests when motion is reduced. */
+const BrowserCardSpinner = React.forwardRef<HTMLSpanElement, LucideProps>(
+  function BrowserCardSpinner({ className }, ref) {
+    return React.createElement(
+      "span",
+      { ref, "aria-hidden": true, className: cn("inline-flex", className) },
+      React.createElement(ZerosSpinner, { size: 16 }),
+    );
+  },
+) as unknown as LucideIcon;
 
 export interface BrowserCardCopy {
   tone: BrowserBottomCardTone;
@@ -43,6 +65,9 @@ export function describeBrowserFrameStatus(
       icon: Unplug,
     };
   }
+  if (/^Starting the Zeros engine/.test(message)) {
+    return { tone, title: message, icon: BrowserCardSpinner };
+  }
   if (message === "Couldn’t load the preview") {
     return agentTab
       ? {
@@ -68,12 +93,14 @@ const CLOSE_COPY: Record<
     title: "Closed after 20 minutes in the background",
     description: `Reopen to pick up where ${agent} left off.`,
     action: "Reopen",
+    icon: History,
   }),
   evicted: () => ({
     tone: "neutral",
     title: "Closed to make room for another chat’s browser",
     description: "Up to 8 agent browsers stay open.",
     action: "Reopen",
+    icon: History,
   }),
   crashed: (agent) => ({
     tone: "error",
@@ -125,6 +152,15 @@ export const ELEMENT_WITHOUT_CHAT_COPY: BrowserCardCopy = {
   tone: "neutral",
   title: "Open a chat to add this element",
 };
+
+/** Stop didn't reach the agent's browser (frames 6 and 12). */
+export function browserStopFailedCopy(agent: string): BrowserCardCopy {
+  return {
+    tone: "error",
+    title: `Couldn’t stop ${agent.trim() || "the agent"}`,
+    description: "Try again, or press esc in the page.",
+  };
+}
 
 export const CHAT_UNAVAILABLE_COPY: BrowserCardCopy = {
   tone: "neutral",
@@ -229,6 +265,7 @@ export function describeBrowserPopup(pageUrl: string, url: string): BrowserCardC
 export const BROWSER_FRAME_CRASH_COPY: BrowserCardCopy & { action: string } = {
   tone: "error",
   title: "This page crashed",
+  description: "The agent can open it again, or you can reload it.",
   action: "Reload",
 };
 
@@ -242,7 +279,12 @@ const DIALOG_ANSWER: Record<"alert" | "confirm" | "prompt", string> = {
  * opened a popup. */
 export function describeBrowserSessionNotice(
   notice: BrowserSessionNotice,
-  input: { agent: string; pageUrl: string },
+  input: {
+    agent: string;
+    pageUrl: string;
+    /** How many requests the "approvals-denied" card counts, this one included. */
+    deniedCount?: number;
+  },
 ): BrowserCardCopy | null {
   switch (notice.kind) {
     case "download": {
@@ -301,5 +343,13 @@ export function describeBrowserSessionNotice(
         title: "Approval timed out",
         description: `${input.agent} was told no after 4 minutes. It can ask again.`,
       };
+    case "approvals-denied": {
+      const count = Math.max(1, Math.floor(input.deniedCount ?? 1));
+      return {
+        tone: "warn",
+        title: `Denied ${count} browser ${count === 1 ? "request" : "requests"}`,
+        description: `Too many were waiting. ${input.agent} can ask again.`,
+      };
+    }
   }
 }

@@ -3,7 +3,7 @@
 // the live page is parked under an overlay (the native pill parks with it).
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { History, MessageSquareX } from "lucide-react";
+import { CircleDot, History, MessageSquareX } from "lucide-react";
 import {
   agentControlName,
   browserControlBarCopy,
@@ -27,9 +27,12 @@ import {
 import { useBrowserTabNoticeHost } from "./browser-frame-notices";
 import {
   browserNoticeConversationHost,
+  dismissBrowserNotice,
+  showBrowserNotice,
   useBrowserNotice,
   useBrowserNoticeInset,
 } from "./browser-notice-store";
+import { browserStopFailedCopy } from "./browser-notice-copy";
 import { useBrowserTabFeedback } from "./browser-tab-notices";
 
 /** The agent's name on trusted chrome; "Agent" until the page names one. */
@@ -39,17 +42,37 @@ export function browserAgentDisplayName(
   return activity?.agent ? agentControlName(activity.agent) : "Agent";
 }
 
-function browserApprovalHost(origin: string): string {
+function browserApprovalHost(origin: string): string | null {
   try {
-    return new URL(origin).host || origin;
+    return new URL(origin).host || null;
   } catch {
-    return origin;
+    return null;
   }
 }
 
-/** "Claude wants to click “Continue”" over "Submitting information to an
- * external service · example.com". Host labels already phrased as a request
- * ("Allow …?") read as a plain wait instead. */
+/** Stop failed: a card in the tab with Try again (frames 6 and 12). */
+export const BROWSER_STOP_FAILED_NOTICE = "stop-failed";
+
+/** What the agent is about to do on a site, in one line under the approval
+ * card's title (frame 11: "Submitting information to staging.acme.dev"). */
+const BROWSER_APPROVAL_DOING: Record<
+  BrowserConfirmationEvent["category"],
+  (host: string) => string
+> = {
+  navigation: (host) => `Opening ${host}`,
+  authentication: (host) => `Signing in or connecting an account on ${host}`,
+  payment: (host) => `A purchase, payment or transfer on ${host}`,
+  publishing: (host) => `Publishing or making content public on ${host}`,
+  destructive: (host) => `Deleting or removing access on ${host}`,
+  "external-submit": (host) => `Submitting information to ${host}`,
+  "file-upload": (host) => `Uploading a workspace file to ${host}`,
+  download: (host) => `Downloading a file from ${host}`,
+  "browser-permission": (host) => `A browser or device permission for ${host}`,
+};
+
+/** "Claude wants to click “Continue”" over "Submitting information to
+ * example.com". Host labels already phrased as a request ("Allow …?") read
+ * as a plain wait instead. */
 export function browserApprovalCardCopy(
   request: Pick<BrowserConfirmationEvent, "label" | "category" | "origin">,
   agentName: string,
@@ -60,10 +83,11 @@ export function browserApprovalCardCopy(
       ? `${agentName} wants to ${label.charAt(0).toLowerCase()}${label.slice(1)}`
       : `${agentName} is waiting for your approval`;
   const host = browserApprovalHost(request.origin);
-  const category = browserConfirmationCategoryLabel(request.category);
   return {
     title,
-    description: host ? `${category} · ${host}` : category,
+    description: host
+      ? BROWSER_APPROVAL_DOING[request.category](host)
+      : browserConfirmationCategoryLabel(request.category),
   };
 }
 
@@ -175,6 +199,7 @@ export function AgentBrowserTabCards({
           id: BROWSER_APPROVAL_NOTICE,
           tone: "warn",
           ...browserApprovalCardCopy(approval, agentName),
+          icon: CircleDot,
           actions: [
             {
               label: "Open chat",
@@ -216,10 +241,18 @@ export function AgentBrowserTabCards({
   if (!copy) return null;
   const stop = () => {
     if (!browserSessionId) return;
+    const host = browserNoticeConversationHost(conversationId);
+    dismissBrowserNotice(host, BROWSER_STOP_FAILED_NOTICE);
     setStopping(true);
     void sessions
       .stopBrowserUse(conversationId, browserSessionId)
-      .catch(() => feedback.error("Couldn’t stop the agent."))
+      .catch(() =>
+        showBrowserNotice(host, {
+          id: BROWSER_STOP_FAILED_NOTICE,
+          ...browserStopFailedCopy(agentName),
+          actions: [{ label: "Try again", onClick: stop }],
+        }),
+      )
       .finally(() => setStopping(false));
   };
   return (

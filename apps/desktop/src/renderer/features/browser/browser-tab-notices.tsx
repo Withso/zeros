@@ -4,7 +4,7 @@
 // feedback that used to be window toasts.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CloudOff, ShieldAlert } from "lucide-react";
+import { Shield, Unplug } from "lucide-react";
 import type { BrowserSessionState } from "@zeros/protocol/browser-tools";
 
 import { nativeInvoke, nativeListen } from "../../platform/runtime";
@@ -88,7 +88,7 @@ function localCertificateNotice(
   return {
     id: LOCAL_CERTIFICATE_NOTICE,
     tone: "warn",
-    icon: ShieldAlert,
+    icon: Shield,
     title: `${failure.localCertificate.host} uses a certificate Zeros doesn’t trust`,
     description: "Common for local HTTPS dev servers.",
     actions: [{ label: "Continue anyway", onClick: onContinue }],
@@ -126,6 +126,7 @@ export function useNativeBrowserTabNotices(input: {
           tone: close.tone,
           title: close.title,
           description: close.description,
+          icon: close.icon,
           actions: reopen ? [{ label: close.action, onClick: reopen }] : undefined,
         }
       : null,
@@ -245,7 +246,7 @@ export function useBrowserOfflineNotice(input: {
       ? {
           id: OFFLINE_NOTICE,
           tone: "error",
-          icon: CloudOff,
+          icon: Unplug,
           title: "You’re offline",
           description: "Links on this page won’t load until you’re back.",
         }
