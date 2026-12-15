@@ -8,6 +8,18 @@ final class LaunchTests: XCTestCase {
     }
 
     /// Home shows lists, not rows: rows live in All agents, as in the Mac sidebar's groups.
+    /// Drags a sheet down from just above `element`, outside any text: a drag that starts on a text view moves its
+    /// text or the keyboard instead of the sheet.
+    @MainActor private func dismissSheet(_ app: XCUIApplication, above element: XCUIElement) {
+        for _ in 0..<3 where element.exists {
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: app.frame.midX, dy: max(element.frame.minY - 28, 60)))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: app.frame.height * 0.6)),
+                        withVelocity: .fast, thenHoldForDuration: 0)
+            _ = element.waitForNonExistence(timeout: 2)
+        }
+    }
+
     @MainActor private func openAllAgents(_ app: XCUIApplication) {
         let all = app.buttons["list-all"]
         XCTAssertTrue(all.waitForExistence(timeout: 10))
@@ -196,12 +208,15 @@ final class LaunchTests: XCTestCase {
         openAllAgents(app)
         app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
         app.buttons["Planning session"].tap()
-        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "3 tools")).firstMatch
+        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Explored 2 files")).firstMatch
         // A loaded CI simulator can take longer than 5 s to lay out the transcript; the checks below are unchanged.
         XCTAssertTrue(run.waitForExistence(timeout: 20))
         try app.performAccessibilityAudit()
         run.tap()
-        app.buttons["tool-plan-3"].tap()
+        // The folded run lays out its steps after the tap; on a loaded runner that takes longer than tap's own retry.
+        let step = app.buttons["tool-plan-3"]
+        XCTAssertTrue(step.waitForExistence(timeout: 10))
+        step.tap()
         let output = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The notebook now has a summary.")).firstMatch
         XCTAssertTrue(output.exists)
         XCTAssertGreaterThanOrEqual(output.frame.height, 34)
@@ -240,8 +255,12 @@ final class LaunchTests: XCTestCase {
         type("Run the parity tests", into: composer)
         app.buttons["send"].tap()
         let card = app.buttons["queue-card"]
-        expect(card, label: "Waiting for agent")
-        XCTAssertTrue(app.buttons["stop"].exists)
+        // The workspace is running and nothing holds the message, so it shows in the chat at once and no card flashes.
+        let sent = app.descendants(matching: .any).matching(identifier: "outgoing-message").firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 5))
+        XCTAssertEqual(sent.label, "Run the parity tests")
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
+        XCTAssertFalse(card.exists)
 
         type("Then open a PR", into: composer)
         app.buttons["send"].tap()
@@ -266,12 +285,17 @@ final class LaunchTests: XCTestCase {
         paused.lifetime = .keepAlways
         add(paused)
         resume.tap()
-        expect(card, label: "Waiting for agent")
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
         XCTAssertFalse(resume.exists)
 
-        // A read that shows the turn ended lets the chat take the next message.
+        // A read that shows the turn ended lets the chat take the next message without queueing it.
         pullToRefresh(timeline)
-        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        type("And lint", into: composer)
+        app.buttons["send"].tap()
+        let next = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                                          "outgoing-message", "And lint")).firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        XCTAssertFalse(card.exists)
     }
 
     @MainActor
@@ -285,7 +309,7 @@ final class LaunchTests: XCTestCase {
         type("Run the parity tests", into: composer)
         app.buttons["send"].tap()
         let card = app.buttons["queue-card"]
-        expect(card, label: "Waiting for agent")
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
         type("Also check the iOS build", into: composer)
         app.buttons["send"].tap()
         expect(card, label: "1 queued")
@@ -298,7 +322,8 @@ final class LaunchTests: XCTestCase {
         // As in the send test, only the composer area is judged for Dynamic Type once the timeline has scrolled.
         try auditNamingIssues(app, dynamicTypeExcept: CGRect(x: 0, y: 0, width: app.frame.width, height: card.frame.minY - 1))
         sendNow.tap()
-        expect(card, label: "Waiting for agent")
+        // It joins the running turn, so nothing waits any more.
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
         XCTAssertFalse(sendNow.exists)
     }
 
@@ -320,7 +345,11 @@ final class LaunchTests: XCTestCase {
         app.buttons["send"].tap()
         // The server creates the session with its first message; it is then read like any other.
         expect(switcher, label: "Untitled session")
-        XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
+        // The message shows in the new chat at once. The fixture finishes the turn as soon as it is read and keeps no
+        // transcript for a new chat, so the bubble may already have given way to the empty chat.
+        let sent = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                                          "outgoing-message", "Start the parity run")).firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 5) || app.staticTexts["No messages yet"].exists)
     }
 
     @MainActor
@@ -425,7 +454,6 @@ final class LaunchTests: XCTestCase {
         top.press(forDuration: 0.1, thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
     }
 
-    /// Waits until the element's frame holds still across two reads, up to 5 s.
     /// Taps the field and types once it has focus. A busy simulator can drop the tap, and typing then fails.
     @MainActor private func type(_ text: String, into field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         func focused() -> Bool { field.value(forKey: "hasKeyboardFocus") as? Bool == true }
@@ -437,6 +465,7 @@ final class LaunchTests: XCTestCase {
         field.typeText(text)
     }
 
+    /// Waits until the element's frame holds still across two reads, up to 5 s.
     @MainActor private func waitUntilStill(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         var last = element.frame
         for _ in 0..<20 {
@@ -516,7 +545,7 @@ final class LaunchTests: XCTestCase {
         openAllAgents(app)
         app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
         app.buttons["Planning session"].tap()
-        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "3 tools")).firstMatch
+        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Explored 2 files")).firstMatch
         let timeline = app.scrollViews["transcript-timeline"]
         for _ in 0..<8 where !run.isHittable { timeline.swipeDown() }
         run.tap()
@@ -587,8 +616,11 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["New Workspace"].tap()
-        XCTAssertTrue(app.navigationBars["New Workspace"].exists)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        // A sheet over Home, as on the board; a swipe down puts it away.
+        let draft = app.descendants(matching: .any)["workspace-draft"].firstMatch
+        XCTAssertTrue(draft.waitForExistence(timeout: 5))
+        dismissSheet(app, above: draft)
+        XCTAssertTrue(draft.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 5))
         app.buttons["Organization"].tap()
         app.buttons["Empty organization"].tap()

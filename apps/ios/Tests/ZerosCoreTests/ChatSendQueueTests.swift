@@ -418,6 +418,57 @@ struct ChatSendQueueTests {
         #expect(SendCardStatus(queue, online: true, live: nil, inChat: true) == nil)
     }
 
+    /// A message typed after tapping Stop means "go on": the Stop's answer doesn't pause it.
+    @Test func aMessageSentAfterStopIsNotPausedByItsAnswer() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.requestStop(through: "3")
+        queue.enqueue(try send("b"))
+        queue.stopSeen()
+        #expect(!queue.pausedAfterStop)
+        queue.stopped(through: "3")
+        #expect(!queue.pausedAfterStop && queue.pendingStop == nil && queue.stopFence == nil)
+        // Without a new message the Stop pauses what waited, as before.
+        var other = ChatSendQueue()
+        other.enqueue(try send("c"))
+        other.requestStop(through: "3")
+        other.stopped(through: "3")
+        #expect(other.pausedAfterStop)
+    }
+
+    /// A send into a free chat shows in the chat at once; no card flashes "queued" or "waiting" while it goes.
+    @Test func aMessageNothingHoldsShowsNoCard() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a", "Run the tests"))
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: false, held: false) == nil)
+        #expect(SendCardStatus.outgoing(queue, held: false) == [OutgoingMessage(id: "a", text: "Run the tests", sending: true)])
+        queue.begin("a")
+        queue.enqueue(try send("b"))
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: false, held: false) == .queued(count: 1))
+        queue.settle("a", .accepted(try receipt("a")), at: now)
+        // The workspace is running, so it takes the message now: nothing to wait for.
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: false, held: true) == .queued(count: 1))
+        queue.withdraw("b", wasPaused: false)
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: false, held: true) == nil)
+        #expect(SendCardStatus.outgoing(queue, held: true).map(\.id) == ["a"])
+        #expect(SendCardStatus.outgoing(queue, held: true).isEmpty == false)
+    }
+
+    @Test func anAnswerLostOnTheWayStaysSendingWhileTheChatIsAsked() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a", "Run the tests"))
+        queue.begin("a")
+        // Backgrounding the app or a dropped connection loses the answer: the message may have arrived.
+        queue.settle("a", .lost, at: now)
+        // While the phone reads whether it arrived, the message still shows as sending and no warning flashes.
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: false, held: false, confirming: true) == nil)
+        #expect(SendCardStatus.outgoing(queue, held: false, confirming: true)
+            == [OutgoingMessage(id: "a", text: "Run the tests", sending: true)])
+        // Only a read that couldn't answer leaves it unconfirmed.
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: false, held: false) == .unconfirmed)
+        #expect(SendCardStatus.outgoing(queue, held: false).isEmpty)
+    }
+
     @Test func aFailedSaveTakesBackOnlyItsOwnChange() throws {
         var queue = ChatSendQueue()
         queue.enqueue(try send("a"))

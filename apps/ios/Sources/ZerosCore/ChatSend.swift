@@ -135,6 +135,10 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// The epoch of a Stop this phone sent and has no answer for. It is saved before the Stop leaves, so a Stop the
     /// server took just before the app closed still holds the queue after a relaunch, until a read settles it.
     public private(set) var pendingStop: String?
+    /// The messages that were waiting when this phone asked to stop. One typed after the Stop means "go on", so when
+    /// the answer comes it doesn't pause the queue again. Nil for a Stop seen from another device, or saved before
+    /// this was kept: then everything waiting pauses.
+    public private(set) var stopFence: [String]?
 
     public init() {}
 
@@ -253,11 +257,27 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     }
 
     /// Persist this before the Stop request leaves.
-    public mutating func requestStop(through epoch: String) { pendingStop = epoch }
+    public mutating func requestStop(through epoch: String) {
+        pendingStop = epoch
+        stopFence = entries.filter { $0.state == .waiting }.map(\.id)
+    }
 
     /// Takes back a Stop whose save failed, unless an answer has settled it since.
     public mutating func withdrawStop(through epoch: String) {
-        if pendingStop == epoch { pendingStop = nil }
+        if pendingStop == epoch {
+            pendingStop = nil
+            stopFence = nil
+        }
+    }
+
+    /// Pause what waits, unless the person sent something after asking to stop: that resumes the queue, as Resume would.
+    private mutating func pauseWaiting() {
+        let waiting = entries.filter { $0.state == .waiting }.map(\.id)
+        if let fence = stopFence, waiting.contains(where: { !fence.contains($0) }) {
+            pausedAfterStop = false
+        } else {
+            pausedAfterStop = !waiting.isEmpty
+        }
     }
 
     /// Stop ended every turn through `epoch`; queued messages stay and wait for Resume.
@@ -265,9 +285,12 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         if let delivered, let ended = Int64(epoch), let started = Int64(delivered.epoch), started <= ended {
             self.delivered = nil
         }
-        if let pendingStop, let asked = Int64(pendingStop), let ended = Int64(epoch), asked <= ended { self.pendingStop = nil }
         unsteer()
-        pausedAfterStop = entries.contains { $0.state == .waiting }
+        pauseWaiting()
+        if let pendingStop, let asked = Int64(pendingStop), let ended = Int64(epoch), asked <= ended {
+            self.pendingStop = nil
+            stopFence = nil
+        }
     }
 
     /// Settles the pending Stop from the chat's current epoch. If the epoch moved past it, the Stop took. If not, it never
@@ -275,15 +298,20 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     public mutating func settleStop(epoch: String) {
         observe(epoch: epoch)
         guard pendingStop != nil else { return }
-        pendingStop = nil
         unsteer()
-        pausedAfterStop = entries.contains { $0.state == .waiting }
+        pauseWaiting()
+        pendingStop = nil
+        stopFence = nil
     }
 
     /// The stream shows a Stop under way in this chat, from any device: what waits waits for Resume.
     public mutating func stopSeen() {
         unsteer()
-        if entries.contains(where: { $0.state == .waiting }) { pausedAfterStop = true }
+        if pendingStop != nil {
+            pauseWaiting()
+        } else if entries.contains(where: { $0.state == .waiting }) {
+            pausedAfterStop = true
+        }
     }
 
     public mutating func resume() { pausedAfterStop = false }
@@ -319,6 +347,20 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     }
 }
 
+/// A message drawn in the chat before the transcript has it.
+public struct OutgoingMessage: Sendable, Equatable, Identifiable {
+    public let id: String
+    public let text: String
+    /// Not yet answered by the server: the bubble says "Sending…" under it, as on the board.
+    public var sending = false
+
+    public init(id: String, text: String, sending: Bool = false) {
+        self.id = id
+        self.text = text
+        self.sending = sending
+    }
+}
+
 /// What the queue card above the composer says, most urgent first.
 public enum SendCardStatus: Sendable, Equatable {
     case unconfirmed
@@ -329,19 +371,37 @@ public enum SendCardStatus: Sendable, Equatable {
     case queued(count: Int)
 
     /// `live`: the chat's turn state from the account stream, nil when unknown or idle. `inChat`: the delivered
-    /// message is in the transcript.
-    public init?(_ queue: ChatSendQueue, online: Bool, live: AccountStreamLiveState?, inChat: Bool) {
+    /// message is in the transcript. `held`: something keeps the next message back (a turn, a Stop, a pause). When
+    /// nothing does, the first message is on its way now and shows in the chat, not in the card. `confirming`: the phone
+    /// is reading whether an unconfirmed message arrived, so it still shows as sending rather than as a warning.
+    public init?(_ queue: ChatSendQueue, online: Bool, live: AccountStreamLiveState?, inChat: Bool, held: Bool = true,
+                 confirming: Bool = false) {
         let entries = queue.entries
-        if entries.contains(where: { $0.state == .unconfirmed }) { self = .unconfirmed; return }
+        if !confirming, entries.contains(where: { $0.state == .unconfirmed }) { self = .unconfirmed; return }
         if let failed = entries.first(where: { $0.state == .notSent }) { self = .notSent(reason: failed.reason); return }
         if queue.pausedAfterStop { self = .pausedAfterStop(count: entries.count); return }
         if !online && entries.contains(where: { $0.state == .waiting }) { self = .offline(count: entries.count); return }
-        if entries.isEmpty {
-            guard let delivered = queue.delivered, !inChat, live == nil || live == .queued else { return nil }
+        let waiting = held ? entries.count : entries.dropFirst().count
+        if waiting == 0 {
+            // A running workspace takes the message at once; only a machine that is still starting makes it wait.
+            guard let delivered = queue.delivered, !inChat, live == nil || live == .queued,
+                  delivered.workspaceState != .known(.running) else { return nil }
             self = .starting(since: delivered.deliveredAt)
             return
         }
-        self = .queued(count: entries.count)
+        self = .queued(count: waiting)
+    }
+
+    /// The message this phone is sending now, or sent and the chat doesn't show yet: drawn in the chat at once, as on
+    /// the Mac, instead of waiting for the transcript to catch up.
+    public static func outgoing(_ queue: ChatSendQueue, held: Bool, confirming: Bool = false) -> [OutgoingMessage] {
+        var shown: [OutgoingMessage] = []
+        if let delivered = queue.delivered { shown.append(.init(id: delivered.id, text: delivered.text)) }
+        if !held, let head = queue.entries.first,
+           head.state == .waiting || head.state == .sending || (confirming && head.state == .unconfirmed) {
+            shown.append(.init(id: head.id, text: head.text, sending: true))
+        }
+        return shown
     }
 }
 

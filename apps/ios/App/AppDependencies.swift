@@ -299,7 +299,13 @@ final class OrganizationStores {
             chats.invalidate(workspace: workspace)
             changeAccess { try await $0.purge(workspace) }
         case .resynced:
-            if let visibleChat { Task { await visibleChat.open() } }
+            // A turn may have ended while the stream was away; without a read its message would hold the queue.
+            if let visibleChat {
+                Task {
+                    await visibleChat.open()
+                    await visibleChat.sender.refreshDelivered()
+                }
+            }
         case let .receipt(target, chatID, _):
             guard target.organizationId == key.organizationID.lowercased(),
                   let workspaceID = workspaces.workspaceID(matching: target.workspaceId),

@@ -70,6 +70,11 @@ final class ChatSender {
     /// The phone has a network path.
     var pathOnline = true
     private(set) var checking = false
+    /// An answer was lost and the read that settles it hasn't started yet.
+    private var awaitingCheck = false
+    /// The phone is finding out whether an unconfirmed message arrived. Until that read fails, it still shows as sending:
+    /// backgrounding mid-send loses the answer often, and nearly always the message arrived.
+    var confirming: Bool { awaitingCheck || checking }
     /// A message is being saved. Set before the first suspension, so a second tap can't queue the same text again.
     private(set) var submitting = false
     private let transport: any ShellTransport
@@ -117,8 +122,13 @@ final class ChatSender {
     }
 
     func card(inChat: Bool) -> SendCardStatus? {
-        SendCardStatus(queue, online: pathOnline && !unreachable, live: live, inChat: inChat)
+        SendCardStatus(queue, online: pathOnline && !unreachable, live: live, inChat: inChat, held: held,
+                       confirming: confirming)
     }
+
+    /// Whether the next message must wait: a turn is running, this phone's last message hasn't finished, or a Stop
+    /// or pause holds the queue.
+    var held: Bool { busy || queue.delivered != nil || holdsQueue || queue.pausedAfterStop }
 
     func load() async {
         guard !loaded else { return }
@@ -126,11 +136,13 @@ final class ChatSender {
         saved.restored()
         queue = saved
         loaded = true
+        awaitingCheck = queue.entries.contains { $0.state == .unconfirmed }
         try? await persist()
         if let pending = queue.pendingStop {
             stop = .unconfirmed(throughEpoch: pending)
             await checkStop()
         }
+        awaitingCheck = false
         if queue.entries.contains(where: { $0.state == .unconfirmed }) { await check() }
         await refreshDelivered()
         await drain()
@@ -200,7 +212,9 @@ final class ChatSender {
                 continue
             case .lost:
                 // Let a request that is still on its way land before asking whether it did.
+                awaitingCheck = true
                 try? await Task.sleep(for: settleDelay)
+                awaitingCheck = false
                 await check()
                 return
             case .neverLeft, .refused: return

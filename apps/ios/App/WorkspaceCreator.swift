@@ -203,12 +203,17 @@ final class WorkspaceDraft: AttachmentComposer {
 
 /// Home's composer for a new cloud workspace: a repository, its base branch, the agent, and the first message.
 struct WorkspaceCreator: View {
+    enum Presentation { case page, sheet }
+
     let scope: OrganizationStores
+    /// A sheet over Home, as on the board; the system sheet is the glass, so the composer drops its own.
+    var presentation: Presentation = .page
     /// Opens the session in place of this screen. False when you are no longer on it.
     let opened: (ChatCacheKey) -> Bool
     @State private var sheet: Sheet?
     @State private var screen = UUID()
     @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private enum Sheet: Int, Identifiable {
         case repositories, branches, agent
@@ -228,7 +233,7 @@ struct WorkspaceCreator: View {
     var body: some View {
         @Bindable var draft = draft
         VStack(alignment: .leading, spacing: 10) {
-            Spacer(minLength: 0)
+            if presentation == .page { Spacer(minLength: 0) }
             if let failure = draft.failure {
                 Label(failure.message, systemImage: "exclamationmark.triangle")
                     .font(.footnote).fixedSize(horizontal: false, vertical: true)
@@ -238,20 +243,22 @@ struct WorkspaceCreator: View {
                 Button("Open session") {
                     if let chat = draft.openUnsent(in: scope) { _ = opened(chat) }
                 }
-                .buttonStyle(.bordered).frame(minHeight: 44)
+                .buttonStyle(.glass).frame(minHeight: 44)
                 .accessibilityIdentifier("open-unsent")
             }
-            chips.disabled(draft.creating)
             VStack(alignment: .leading, spacing: 0) {
+                chips.disabled(draft.creating).padding(.horizontal, 8).padding(.top, 4)
                 if !draft.attachments.isEmpty { AttachmentStrip(store: draft).disabled(draft.creating) }
-                HStack(alignment: .bottom, spacing: 0) {
-                    AttachmentAddMenu(composer: draft).disabled(draft.creating).padding(.leading, 4).padding(.bottom, 2)
-                    TextField("What do you want to work on?", text: $draft.text, axis: .vertical)
-                        .lineLimit(1...8)
-                        .focused($focused)
-                        .disabled(draft.creating)
-                        .padding(.vertical, 12)
-                        .accessibilityIdentifier("workspace-draft")
+                TextField("What do you want to work on?", text: $draft.text, axis: .vertical)
+                    .lineLimit(1...8)
+                    .focused($focused)
+                    .disabled(draft.creating)
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .accessibilityIdentifier("workspace-draft")
+                HStack(alignment: .center, spacing: 0) {
+                    AttachmentAddMenu(composer: draft).disabled(draft.creating).padding(.leading, 4)
+                    agentChip.disabled(draft.creating)
+                    Spacer(minLength: 0)
                     Group {
                         if draft.creating {
                             ProgressView().frame(width: 44, height: 44).accessibilityLabel("Creating workspace")
@@ -269,12 +276,18 @@ struct WorkspaceCreator: View {
                     .padding(6)
                 }
             }
-            .glassEffect(.regular, in: .rect(cornerRadius: 26))
+            .glassEffect(presentation == .page ? .regular : .identity, in: .rect(cornerRadius: 26))
             .onChange(of: draft.text) { if !draft.attachments.isEmpty { draft.refit() } }
+            if presentation == .sheet { Spacer(minLength: 0) }
         }
         .padding(.horizontal, 12).padding(.bottom, 8)
+        .padding(.top, presentation == .sheet ? 20 : 0)
         .navigationTitle("New Workspace")
-        .onAppear { draft.presenting = screen }
+        .onAppear {
+            draft.presenting = screen
+            // The board opens the sheet with the keyboard up.
+            if presentation == .sheet { focused = true }
+        }
         .onDisappear { if draft.presenting == screen { draft.presenting = nil } }
         .task {
             async let repositories: Void = store.loadRepositories()
@@ -298,36 +311,53 @@ struct WorkspaceCreator: View {
     }
 
     private var chips: some View {
-        let repository = draft.repository
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { chipContent(repository) }
-            VStack(alignment: .leading, spacing: 8) { chipContent(repository) }
+        // One row, as on the board; at the accessibility sizes the chips stack so each can grow and wrap.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 4))
+        return layout { chipContent(draft.repository) }
+            .buttonStyle(.plain)
+    }
+
+    /// A quiet chip, as on the board: icon, value and a small chevron in secondary text.
+    private func chip<Icon: View>(_ text: String, @ViewBuilder icon: () -> Icon) -> some View {
+        HStack(spacing: 5) {
+            icon()
+            // Wraps rather than truncates: the accessibility audit counts a truncated chip as clipped text.
+            Text(verbatim: text).font(.subheadline).foregroundStyle(ZerosColor.ink)
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
         }
-        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(.primary)
+        .padding(.horizontal, 6).frame(minHeight: 44).contentShape(.rect)
+    }
+
+    @ViewBuilder private var agentChip: some View {
+        if let agentChoice {
+            let model = agentChoice.options.model(agentChoice.choice)?.label ?? agentChoice.choice.model
+            Button { sheet = .agent } label: {
+                chip(model) { Image("lucide-sparkle").font(.footnote).foregroundStyle(Color("orange-text")) }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Agent and model, \(model)"))
+            .accessibilityIdentifier("agent-chip")
+        }
     }
 
     @ViewBuilder private func chipContent(_ repository: RepositoryChoice?) -> some View {
         Button { sheet = .repositories } label: {
-            Label(repository?.repository.repositoryName ?? String(localized: "Choose repository"), systemImage: "folder")
-                .frame(minHeight: 32)
+            chip(repository?.repository.repositoryName ?? String(localized: "Choose repository")) {
+                if let repository { RepositoryLogo(repository: repository.repository).scaleEffect(0.8) }
+                else { Image("lucide-folder").font(.footnote).foregroundStyle(ZerosColor.secondary) }
+            }
         }
         .accessibilityLabel(Text("Repository, \(repository?.repository ?? String(localized: "none"))"))
         .accessibilityIdentifier("repository-chip")
         if let repository {
             let branch = draft.branch ?? repository.defaultBranch ?? String(localized: "Default branch")
             Button { sheet = .branches } label: {
-                Label(branch, systemImage: "arrow.triangle.branch").frame(minHeight: 32)
+                chip(branch) { Image("lucide-git-branch").font(.footnote).foregroundStyle(ZerosColor.secondary) }
             }
             .accessibilityLabel(Text("Base branch, \(branch)"))
             .accessibilityIdentifier("branch-chip")
-        }
-        if let agentChoice {
-            let model = agentChoice.options.model(agentChoice.choice)?.label ?? agentChoice.choice.model
-            Button { sheet = .agent } label: {
-                Label(model, systemImage: "sparkle").frame(minHeight: 32)
-            }
-            .accessibilityLabel(Text("Agent and model, \(model)"))
-            .accessibilityIdentifier("agent-chip")
         }
     }
 

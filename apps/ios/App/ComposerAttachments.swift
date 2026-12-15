@@ -236,7 +236,10 @@ struct AttachmentAddMenu<Composer: AttachmentComposer>: View {
             }
             Button("Files", systemImage: "folder") { importingFiles = true }
         } label: {
-            Image(systemName: "plus").font(.body.weight(.medium)).frame(width: 44, height: 44).contentShape(.rect)
+            Image("lucide-plus").font(.body).foregroundStyle(ZerosColor.ink)
+                .frame(width: 32, height: 32)
+                .background(Color("bg3"), in: .circle)
+                .frame(width: 44, height: 44).contentShape(.rect)
         }
         .accessibilityLabel("Add photos or files")
         .accessibilityIdentifier("add-attachment")

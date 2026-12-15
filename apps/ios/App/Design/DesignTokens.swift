@@ -8,6 +8,10 @@ enum ZerosType {
     static let caption = Font.caption
     static let code = Font.custom("GeistMono-Regular", size: 13, relativeTo: .footnote)
     static let branch = Font.custom("GeistMono-Light", size: 12, relativeTo: .caption)
+    static let inlineCode = Font.custom("GeistMono-Regular", size: 15, relativeTo: .body)
+    static let codeLabel = Font.custom("GeistMono-Regular", size: 12, relativeTo: .caption)
+    /// A tool row's command, pattern or path, and its result.
+    static let toolTarget = Font.custom("GeistMono-Regular", size: 13, relativeTo: .footnote)
 }
 
 struct ZerosMetrics: DynamicProperty {
