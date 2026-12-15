@@ -92,6 +92,8 @@ Start the host in its own tab and leave it running. A fresh profile can only app
 ZEROS_HOST_DEVICE_ADMISSION=1 node --import tsx apps/desktop/src/cli.ts host start --profile "$P/host"
 ```
 
+The repository needs no `origin` remote. When a workspace create fails, the host prints a `host-diagnostic` JSON line to its error output with the operation id, the stage and the error's code (never its text). The controller only sees `host-operation-failed`.
+
 In another tab, approve the repository:
 
 ```sh

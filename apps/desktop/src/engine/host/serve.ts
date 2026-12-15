@@ -2,7 +2,7 @@ import type Database from "better-sqlite3";
 import { setChatWorkspaceResolver } from "../db/chats";
 import { getWorkspaceByPath } from "../git/state";
 import { RemoteHostTransport } from "../transport/remote-host";
-import { HostAdapter, type HostAgentEvent, type HostEnginePort } from "./adapter";
+import { HostAdapter, type HostAgentEvent, type HostDiagnostic, type HostEnginePort } from "./adapter";
 import { createHostAdmin, type HostAdmin } from "./admin";
 import { HostWorkspaceBindings } from "./bindings";
 import { controllerAuthority, HostControllers } from "./controllers";
@@ -240,6 +240,7 @@ export function composeHostServices(
     createPort?: (repositories: HostRepositories, emit: (event: HostAgentEvent) => void) => HostEnginePort;
     now?: () => number;
     deviceAdmission?: HostDeviceAdmissionOptions;
+    diagnostic?: (entry: HostDiagnostic) => void;
   },
 ): ComposedHostServices {
   const now = options.now ?? Date.now;
@@ -264,6 +265,7 @@ export function composeHostServices(
     now,
     transcript: new HostTranscript(db, now),
     fixtureEdits: new HostFixtureEdits(db, now),
+    ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
   });
   const transport = sink.transport = new RemoteHostTransport({
     hostId: options.hostId, profileId: options.profileId, bootId: profile.bootId,
@@ -298,6 +300,8 @@ export function hostServeSteps(options: {
   root: string; hostId?: string; profileId?: string;
   /** Device-key admission; by default resolved from the profile and the dev flag. */
   deviceAdmission?: (stateRoot: string, db: Database.Database) => HostDeviceAdmissionOptions | undefined;
+  /** The host's own log of why operations failed (never sent to controllers). */
+  diagnostic?: (entry: HostDiagnostic) => void;
 }): HostServeSteps<ServedHostProfile, ComposedHostServices> {
   return {
     openProfile: () => {
@@ -326,6 +330,7 @@ export function hostServeSteps(options: {
       deviceAdmission: options.deviceAdmission
         ? options.deviceAdmission(profile.layout.stateRoot, profile.hostDb)
         : resolveHostAdmission(profile.hostDb, profile.layout.stateRoot),
+      ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
     }),
   };
 }

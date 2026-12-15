@@ -189,6 +189,26 @@ export type HostResult =
   | { ok: true; result: unknown; replayed?: true }
   | { ok: false; reason: HostRefusal; error?: { code: string; message: string } };
 
+/**
+ * Why a host operation failed, for the host's own log only: never sent to a
+ * controller. Fixed fields: an error code, never the error's text, which can
+ * hold paths, repository details or Git's own output.
+ */
+export interface HostDiagnostic {
+  operationId: string;
+  operation: "workspace.create";
+  stage: "engine-create" | "bind";
+  /** The failing error's own code (e.g. a GitError code), or UNEXPECTED. */
+  category: string;
+  /** What the controller was told: failed (nothing kept) or unknown (reconciled at the next start). */
+  outcome: "failed" | "unknown";
+}
+
+export function hostDiagnosticCategory(error: unknown): string {
+  const code = error !== null && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : "UNEXPECTED";
+}
+
 export interface HostAdapterDeps {
   hostId: string;
   profileId: string;
@@ -213,6 +233,8 @@ export interface HostAdapterDeps {
   transcript?: Pick<HostTranscript, "append" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded">;
   /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
   fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
+  /** The host's own log; see HostDiagnostic. */
+  diagnostic?: (entry: HostDiagnostic) => void;
   /** Tests only: smaller snapshot bounds. */
   snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
 }
@@ -1220,8 +1242,9 @@ export class HostAdapter {
           operationId, workspaceId: reservation.workspaceId, nativeWorkspaceId: reservation.nativeWorkspaceId,
           repositoryId, ...input,
         });
-      } catch {
+      } catch (error) {
         const state = await this.deps.port.workspaceCreation(reservation).catch(() => "unverified" as const);
+        if (state !== "complete") this.diagnose(operationId, "engine-create", error, state === "absent" ? "failed" : "unknown");
         if (state === "absent") {
           this.deps.bindings.abandonReservation(operationId);
           throw new HostFailure("host-operation-failed");
@@ -1234,14 +1257,23 @@ export class HostAdapter {
       try {
         this.deps.bindings.bindReservation(operationId);
         this.membershipRevision += 1;
-      } catch {
+      } catch (error) {
         // The workspace exists and its reservation still names it: reconciling
         // at the next start binds it, so the outcome is unknown, not failed.
+        this.diagnose(operationId, "bind", error, "unknown");
         throw new OutcomeUnknown();
       }
       return reservation.workspaceId;
     } finally {
       this.creating.delete(operationId);
+    }
+  }
+
+  private diagnose(operationId: string, stage: HostDiagnostic["stage"], error: unknown, outcome: HostDiagnostic["outcome"]): void {
+    try {
+      this.deps.diagnostic?.({ operationId, operation: "workspace.create", stage, category: hostDiagnosticCategory(error), outcome });
+    } catch {
+      // A log that can't be written never changes the operation's outcome.
     }
   }
 }
