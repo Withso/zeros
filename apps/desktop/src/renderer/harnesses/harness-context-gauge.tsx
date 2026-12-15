@@ -28,7 +28,8 @@ window.contextCompactions = 0;
 // stands in for the Mac's subscription and usage reads, so the plan block
 // below Context renders as it does for that agent.
 const query = new URLSearchParams(location.search);
-const planFixture = query.get("plan");
+const planFixtures = ["claude", "codex", "cursor", "apikey"] as const;
+const planFixture = planFixtures.find((name) => name === query.get("plan")) ?? null;
 const planProvider = planFixture === "apikey" ? "claude" : planFixture;
 window.planUsageReads = 0;
 if (planProvider) {
