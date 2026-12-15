@@ -35,6 +35,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type RefObject,
 } from "react";
 import { Check, ChevronRight, Settings } from "lucide-react";
 
@@ -55,6 +56,7 @@ import {
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from "../../shared/ui/primitives/popover";
@@ -85,7 +87,7 @@ import {
   modelForNewChat,
 } from "./new-chat-defaults";
 import { FAVORITES_SIZE, useFavorites } from "./model-dock";
-import { startBackgroundSignIn, supportsBackgroundSignIn } from "./background-signin";
+import { startBackgroundSignIn, supportsBackgroundSignIn, useBackgroundSignIn } from "./background-signin";
 import {
   rememberedModelContext,
   resolveModelConfiguration,
@@ -546,20 +548,34 @@ export function AgentModelMenu({
     onOpenChange(false);
   };
 
-  // A favorite whose agent is signed out opens that agent's sign-in; once it
-  // succeeds the chat switches to that favorite.
+  // A favorite whose agent is signed out closes the picker and opens that
+  // agent's sign-in in place: a card above the pill (Chat-Pick-17). Once the
+  // sign-in succeeds the chat switches to that favorite; Esc or a click away
+  // keeps the current model.
+  const [signInCard, setSignInCard] = useState<SignInTarget | null>(null);
   const signInFor = (favorite: (typeof favoriteRows)[number]) => {
     const { agentId, model } = favorite.entry;
-    returnFocusOnCloseRef.current = true;
     onOpenChange(false);
-    if (supportsBackgroundSignIn(agentId)) {
-      void startBackgroundSignIn(agentId).then((result) => {
-        if (result.ok) onSelect({ agentId, agentName: favorite.agentName, model });
-      });
-      return;
+    setSignInCard({ agentId, model, agentName: favorite.agentName, iconUrl: favorite.iconUrl });
+  };
+  const signInCardRef = useRef(signInCard);
+  signInCardRef.current = signInCard;
+  const startSignIn = async (target: SignInTarget): Promise<string | null> => {
+    if (!supportsBackgroundSignIn(target.agentId)) {
+      // No sign-in that runs from the chat (Antigravity, OpenCode): the
+      // agent's own Settings page is the fallback.
+      setSignInCard(null);
+      requestProviderSettings(target.agentId);
+      useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+      return null;
     }
-    requestProviderSettings(agentId);
-    useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+    const result = await startBackgroundSignIn(target.agentId);
+    if (!result.ok) return result.error ?? "Sign-in didn't finish. Try again.";
+    if (signInCardRef.current === target) {
+      setSignInCard(null);
+      onSelect({ agentId: target.agentId, agentName: target.agentName, model: target.model });
+    }
+    return null;
   };
   const pickFavorite = (index: number) => {
     const favorite = favoriteRows[index];
@@ -648,10 +664,21 @@ export function AgentModelMenu({
   const shortcutRange = favoriteRows.length > 1 ? `⌃⌘1–${favoriteRows.length}` : "⌃⌘1";
 
   return (
+    <>
+    <SignInCard
+      target={signInCard}
+      anchorRef={triggerRef}
+      onSignIn={startSignIn}
+      onDismiss={() => setSignInCard(null)}
+      onCloseFocus={onCloseFocus}
+    />
     <Popover
       open={open}
       onOpenChange={(nextOpen) => {
-        if (nextOpen) returnFocusOnCloseRef.current = false;
+        if (nextOpen) {
+          returnFocusOnCloseRef.current = false;
+          setSignInCard(null);
+        }
         onOpenChange(nextOpen);
       }}
     >
@@ -845,6 +872,82 @@ export function AgentModelMenu({
         {footer}
       </PopoverContent>
     </Popover>
+    </>
+  );
+}
+
+type SignInTarget = { agentId: string; model: string; agentName: string; iconUrl: string | null };
+
+/** The in-place sign-in for a signed-out favorite: the agent's logo and name,
+ *  then one Sign in button, anchored where the picker opens. */
+function SignInCard({
+  target,
+  anchorRef,
+  onSignIn,
+  onDismiss,
+  onCloseFocus,
+}: {
+  target: SignInTarget | null;
+  anchorRef: RefObject<HTMLButtonElement | null>;
+  onSignIn: (target: SignInTarget) => Promise<string | null>;
+  onDismiss: () => void;
+  onCloseFocus?: () => void;
+}) {
+  return (
+    <Popover open={!!target} onOpenChange={(next) => { if (!next) onDismiss(); }}>
+      <PopoverAnchor virtualRef={anchorRef as RefObject<HTMLButtonElement>} />
+      {target && (
+        <PopoverContent
+          side="top"
+          align="start"
+          sideOffset={6}
+          size="sm"
+          padding="none"
+          data-model-signin-card={target.agentId}
+          className="flex flex-col gap-2 p-2.5"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            onCloseFocus?.();
+          }}
+        >
+          <SignInCardBody key={`${target.agentId}:${target.model}`} target={target} onSignIn={onSignIn} />
+        </PopoverContent>
+      )}
+    </Popover>
+  );
+}
+
+/** Mounted only while the card shows, so its sign-in subscription runs then. */
+function SignInCardBody({
+  target,
+  onSignIn,
+}: {
+  target: SignInTarget;
+  onSignIn: (target: SignInTarget) => Promise<string | null>;
+}) {
+  const { phase } = useBackgroundSignIn(target.agentId);
+  const busy = phase === "starting" || phase === "waiting";
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <>
+      <div className="text-fg1 flex items-center gap-2 text-xs">
+        <AgentIcon agentId={target.agentId} iconUrl={target.iconUrl} size={14} className="shrink-0" />
+        <span className="min-w-0 truncate">{target.agentName}</span>
+      </div>
+      {error && <p role="alert" className="text-fg2 text-xs">{error}</p>}
+      <Button
+        type="button"
+        variant="primary"
+        className="w-full"
+        disabled={busy}
+        onClick={() => {
+          setError(null);
+          void onSignIn(target).then(setError);
+        }}
+      >
+        {phase === "waiting" ? "Waiting for browser sign-in…" : busy ? "Signing in…" : "Sign in"}
+      </Button>
+    </>
   );
 }
 
