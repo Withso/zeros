@@ -149,6 +149,9 @@ export interface RendererContext {
   previewImages?: (items: readonly import("../image-preview-gallery").ImagePreviewItem[], index: number) => void;
   /** Workspace root used to resolve disk-backed transcript image paths. */
   attachmentCwd?: string | null;
+  /** The chat's "/" list, so a sent prompt shows its commands and skills as
+   *  the composer did. */
+  slashCommands?: readonly import("../../../platform/bridge/agent-events").AvailableCommand[];
   /** False while a retained chat surface is hidden; invisible transcripts must
    *  release full-resolution blob URLs until they are surfaced again. */
   attachmentImagesActive?: boolean;

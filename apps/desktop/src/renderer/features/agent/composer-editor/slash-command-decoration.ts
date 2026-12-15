@@ -3,23 +3,20 @@ import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import type { AvailableCommand } from "../../../platform/bridge/agent-events";
+import { SLASH_COMMAND_ACCENT, slashCommandMatches } from "./slash-command-match";
 
 export const slashCommandDecorationKey = new PluginKey<DecorationSet>("composerCommandAccent");
 
 /** Presentation only: commands remain editable text on the wire and in drafts. */
 export function slashCommandDecorations(doc: Node, commands: readonly AvailableCommand[]): DecorationSet {
-  const names = new Set(commands.filter(command => command.kind !== "skill").map(command => command.name));
+  const plain = commands.filter(command => command.kind !== "skill");
   const decorations: Decoration[] = [];
   doc.descendants((node, position) => {
     if (!node.isText || !node.text) return;
-    // Whitespace boundaries exclude URLs, repo paths and ordinary slash prose.
-    // The terminator prevents coloring a command-shaped prefix of a path.
-    for (const match of node.text.matchAll(/(^|\s)\/([a-zA-Z0-9][\w:-]*)(?=$|[\s.,!?;)\]}])/g)) {
-      if (!names.has(match[2])) continue;
-      const from = position + match.index! + match[1].length;
-      decorations.push(Decoration.inline(from, from + match[2].length + 1, {
-        "data-slash-command": match[2],
-        class: "text-yellow-text",
+    for (const { from, to, command } of slashCommandMatches(node.text, plain)) {
+      decorations.push(Decoration.inline(position + from, position + to, {
+        "data-slash-command": command.name,
+        class: SLASH_COMMAND_ACCENT,
       }));
     }
   });

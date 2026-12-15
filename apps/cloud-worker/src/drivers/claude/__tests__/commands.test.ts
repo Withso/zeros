@@ -69,3 +69,22 @@ it("keeps the turn when the command read fails", async () => {
   await tick();
   expect(t.lists()).toEqual([]);
 });
+
+it("publishes the session's agents for the composer's @ menu", async () => {
+  const queries: FakeQuery[] = [], events: SessionNotification[] = [];
+  const driver = new ClaudeDriver({ executable: "/fixture/claude", environment: {}, query: args => {
+    const query = new FakeQuery(args); queries.push(query);
+    Object.assign(query, { supportedCommands: async () => [], supportedAgents: async () => [
+      { name: "reviewer", description: "Reviews a diff", model: "sonnet" }, { name: "" }, { name: "reviewer", description: "Duplicate" },
+    ] });
+    return query;
+  } });
+  drivers.push(driver); driver.onEvent(event => events.push(event)); await driver.open(input);
+  const turn = driver.prompt(text("Hello")), query = queries[0];
+  const message = await query.read();
+  query.push({ type: "system", subtype: "init", session_id: nativeId });
+  query.push(result(message.uuid, { uuid: "result-1" }));
+  await turn; await tick();
+  expect(events.flatMap(event => event.update.sessionUpdate === "available_subagents_update" ? [event.update.availableSubagents] : []))
+    .toEqual([[{ name: "reviewer", description: "Reviews a diff", model: "sonnet" }]]);
+});

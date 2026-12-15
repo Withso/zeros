@@ -1054,6 +1054,7 @@ function makeScriptedQuery(
     supportedCommandsImpl?: (
       queryNo: number,
     ) => Promise<import("@anthropic-ai/claude-agent-sdk").SlashCommand[]>;
+    agents?: import("@anthropic-ai/claude-agent-sdk").AgentInfo[];
     reloadSkillsImpl?: (
       queryNo: number,
     ) => Promise<{
@@ -1200,6 +1201,7 @@ function makeScriptedQuery(
     q.mcpServerStatus = async () => opts?.mcpServerStatuses ?? [];
     q.supportedModels = supportedModels;
     q.supportedCommands = async () => opts?.supportedCommandsImpl?.(queryNo) ?? opts?.commands ?? [];
+    if (opts?.agents) q.supportedAgents = async () => opts.agents!;
     if (opts?.reloadSkillsImpl) q.reloadSkills = () => opts.reloadSkillsImpl!(queryNo);
     if (opts?.contextUsageImpl || opts?.contextUsage) {
       q.getContextUsage = async (options?: ContextUsageOptions) =>
@@ -3613,6 +3615,25 @@ describe("ClaudeSdkAdapter", () => {
     // argumentHint → input.hint only when non-empty (drives "takes input" tag).
     expect(cmds.find((c) => c.name === "compact")?.input?.hint).toBe("<focus>");
     expect(cmds.find((c) => c.name === "review")?.input).toBeUndefined();
+    await adapter.dispose();
+  });
+
+  it("emits the session's agents for the composer's @ menu", async () => {
+    const emitted: SessionNotification[] = [];
+    const { queryFn } = makeScriptedQuery(
+      [[initMsg("sdk-a"), assistantText("ok"), resultOk("sdk-a")]],
+      { agents: [{ name: "reviewer", description: "Reviews a diff" }, { name: "Explore", description: "Searches", model: "haiku" }] },
+    );
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+    await tick();
+    const lists = emitted.flatMap((notification) => notification.update.sessionUpdate === "available_subagents_update"
+      ? [notification.update.availableSubagents] : []);
+    expect(lists.at(-1)).toEqual([
+      { name: "reviewer", description: "Reviews a diff" },
+      { name: "Explore", description: "Searches", model: "haiku" },
+    ]);
     await adapter.dispose();
   });
 

@@ -4,7 +4,7 @@ import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/s
 
 import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitApproval } from "@zeros/protocol/agent-events";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
-import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
+import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
 import { TurnUsageLedger } from "../shared/turn-usage";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
@@ -2680,6 +2680,12 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       if (!refreshSkills || skills || typeof q.reloadSkills !== "function")
         state.commandsReadyQuery = q;
       this.emitCommands(state, cmds);
+      const agents = typeof q.supportedAgents === "function" ? await q.supportedAgents() : null;
+      if (!Array.isArray(agents) || !this.commandReadCurrent(state, q, revision)) return;
+      this.ctx.emit.onSessionUpdate(this.agentId, {
+        sessionId: state.zerosSessionId,
+        update: { sessionUpdate: "available_subagents_update", availableSubagents: claudeAvailableSubagents(agents) },
+      });
     } catch {
       // Best-effort metadata; provider errors can contain account information.
     }

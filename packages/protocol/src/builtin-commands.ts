@@ -1,6 +1,6 @@
 // The curated floor fills discovery gaps before or during a session; list only supported commands so the picker does not send phantom prompts.
 
-import type { AvailableCommand } from "./agent-events";
+import type { AvailableCommand, AvailableSubagent } from "./agent-events";
 
 const BUILTIN_COMMANDS: Record<string, AvailableCommand[]> = {
   // Claude's SDK supplies commands, skills and plugins once a session is live.
@@ -158,6 +158,24 @@ export function claudeAvailableCommands(
     const hint = typeof c.argumentHint === "string" ? c.argumentHint.trim() : "";
     if (hint) cmd.input = { hint };
     out.push(cmd);
+  }
+  return out;
+}
+
+/** Claude's SDK lists the agents a session can delegate to, the repository's
+ * own included, for the composer's @ menu. */
+export function claudeAvailableSubagents(agents: readonly unknown[]): AvailableSubagent[] {
+  const out: AvailableSubagent[] = [];
+  const seen = new Set<string>();
+  for (const entry of agents) {
+    const a = entry as { name?: unknown; description?: unknown; model?: unknown } | null;
+    if (!a || typeof a.name !== "string" || !a.name.trim() || seen.has(a.name)) continue;
+    seen.add(a.name);
+    out.push({
+      name: a.name,
+      description: typeof a.description === "string" ? a.description : "",
+      ...(typeof a.model === "string" && a.model ? { model: a.model } : {}),
+    });
   }
   return out;
 }
