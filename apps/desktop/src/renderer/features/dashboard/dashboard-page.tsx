@@ -110,6 +110,7 @@ import {
 import { PrPill } from "../../shell/pr/pr-pill";
 import { usePrIslandKind } from "../../shell/pr/pr-island-state-store";
 import { usePrMergeDenied } from "../../platform/pr-merge-access";
+import { mergeButtonTooltip, usePrMergeMethods } from "../../platform/pr-merge-method";
 import { workspacePrTone } from "../../shell/workspace-glyph";
 import { DashboardToolbar, DashboardViewToggle } from "./dashboard-toolbar";
 import {
@@ -1072,6 +1073,7 @@ function DashboardCard({
   const prTarget = pullRequestTarget(w);
   const prTone = workspacePrTone(w, usePrIslandKind(prTarget, w.prNumber));
   const mergeDenied = usePrMergeDenied(prTarget, w.prNumber);
+  const mergeMethods = usePrMergeMethods(prTarget, w.prNumber);
   const [busy, setBusy] = useState<null | "merge">(null);
   // Lazy, tri-state dirtiness probe (replaces the removed heavy withChanges list
   // column). `undefined` until the first probe resolves → resolveCardActionKind
@@ -1278,22 +1280,24 @@ function DashboardCard({
         />
         <div className={CARD_ACTIONS_CLS}>
           {action && ActionIcon && (
-            <Button
-              variant="secondary"
-              size="compact"
-              onClick={(event) => {
-                stop(event);
-                action?.run();
-              }}
-              disabled={busy !== null || mutating || (action.busyKey === "merge" && mergeDenied)}
-            >
-              {spinning ? <ZerosSpinner size={12} /> : <ActionIcon />}
-              <span>
-                {mutating && action.busyKey === "archive"
-                  ? "Archiving…"
-                  : action.label}
-              </span>
-            </Button>
+            <Tooltip label={action.busyKey === "merge" ? mergeButtonTooltip(mergeMethods) : null}>
+              <Button
+                variant="secondary"
+                size="compact"
+                onClick={(event) => {
+                  stop(event);
+                  action?.run();
+                }}
+                disabled={busy !== null || mutating || (action.busyKey === "merge" && mergeDenied)}
+              >
+                {spinning ? <ZerosSpinner size={12} /> : <ActionIcon />}
+                <span>
+                  {mutating && action.busyKey === "archive"
+                    ? "Archiving…"
+                    : action.label}
+                </span>
+              </Button>
+            </Tooltip>
           )}
           <div className={CARD_END_CLS}>
             {prLink}

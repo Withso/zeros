@@ -35,6 +35,7 @@ import {
 } from "../../platform/git";
 import { getPrReviewDiff } from "../../platform/github-review";
 import { retryCloudPrReviewDiff } from "../../platform/cloud-pr-direct";
+import { GITHUB_MERGE_METHOD_LABELS } from "../../platform/pr-merge-method";
 import type { PrReviewDiff } from "@zeros/protocol/github-review";
 
 export type ForgeFamily =
@@ -137,10 +138,9 @@ const githubProvider: ReviewProvider = {
   capabilities: {
     reviewNoun: "pull request",
     mergeMethods: [
-      // GitHub's own names for its three methods.
-      { id: "squash", label: "Squash and merge" },
-      { id: "merge", label: "Create a merge commit" },
-      { id: "rebase", label: "Rebase and merge" },
+      { id: "squash", label: GITHUB_MERGE_METHOD_LABELS.squash },
+      { id: "merge", label: GITHUB_MERGE_METHOD_LABELS.merge },
+      { id: "rebase", label: GITHUB_MERGE_METHOD_LABELS.rebase },
     ],
   },
   authStatus: (workspaceId) => ghAuthStatus(workspaceId),
