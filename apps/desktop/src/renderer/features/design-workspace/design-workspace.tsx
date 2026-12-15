@@ -600,7 +600,9 @@ export function DesignWorkspaceColumn({
           onToggleDesignSystem={toggleDesignSystem}
           zoomActionsRef={zoomActionsRef}
           onActionsSlot={setHeaderActions}
-          page={workspaceId && pageSnapshot?.pages?.length ? (
+          page={designSystemOpen ? (
+            <span data-design-system-crumb="" className="text-fg1 min-w-0 truncate px-1.5 text-xs font-medium">Design system</span>
+          ) : workspaceId && pageSnapshot?.pages?.length ? (
             <DesignPagePicker
               workspaceId={workspaceId}
               directoryId={confirmedDirectoryId}

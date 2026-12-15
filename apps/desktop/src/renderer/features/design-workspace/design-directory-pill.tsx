@@ -79,12 +79,15 @@ export function DesignDirectoryPill({
           </>
         ) : null}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          <DesignZoomMenu
-            workspaceId={workspace.id}
-            disabled={!active || designSystemOpen}
-            zoomActionsRef={zoomActionsRef}
-          />
-          <Tooltip label={designSystemOpen ? "Back to canvas" : "Design system"} side="bottom">
+          {/* The design system has no zoom; the canvas keeps its own. */}
+          {designSystemOpen ? null : (
+            <DesignZoomMenu
+              workspaceId={workspace.id}
+              disabled={!active}
+              zoomActionsRef={zoomActionsRef}
+            />
+          )}
+          <Tooltip label={designSystemOpen ? "Back to canvas" : "Design system"} shortcut={designSystemOpen ? "Esc" : undefined} side="bottom">
             <IconButton
               label="Design system"
               size="standard"

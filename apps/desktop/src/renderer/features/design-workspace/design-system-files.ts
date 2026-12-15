@@ -64,6 +64,8 @@ export interface DesignSystemComponentEntry {
 
 export interface DesignSystemTokens {
   name: string | null;
+  /** One line under the name on the Overview. */
+  description: string | null;
   sections: readonly DesignSystemTokenSection[];
   typography: DesignSystemTypography | null;
   components: readonly DesignSystemComponentEntry[];
@@ -84,7 +86,7 @@ const SECTION_LABELS: Readonly<Record<string, string>> = {
 };
 
 /** Keys that are not token sections, including the view's own section ids. */
-const RESERVED_KEYS = new Set(["name", "version", "meta", "type", "typography", "$schema", "components", "overview", "files"]);
+const RESERVED_KEYS = new Set(["name", "description", "version", "meta", "type", "typography", "$schema", "components", "overview", "files"]);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -245,6 +247,7 @@ export function parseDesignSystemTokens(source: string): DesignSystemTokens | nu
   sections.sort((a, b) => Number(b.kind === "color") - Number(a.kind === "color"));
   return {
     name: text(raw.name),
+    description: text(raw.description) ?? text(meta?.description),
     sections,
     typography: readTypography(raw.type ?? raw.typography),
     components: readComponents(meta, raw.components),

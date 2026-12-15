@@ -19,6 +19,7 @@ design-system/
 ```json
 {
   "name": "Acme",
+  "description": "Quiet and neutral-first; colour only carries meaning.",
   "version": 1,
   "meta": {
     "paths": { "tokens": ["src/styles/tokens.css"], "docs": ["docs/design.md"] },
@@ -43,6 +44,7 @@ design-system/
 - Every other top-level key (`radius`, `shadow`, `fontWeight`, `controlSize`, `zIndex`, `duration`, …) is a scale with an optional `note` and `tokens`. A `value` is one string, or one per theme id; a theme with no value inherits the first theme's.
 - Token names match the application's own (without `--`), so the view, the canvas and the code agree.
 - Every token has a `usage` note of one line: where it is used, not what it is.
+- `description` is one sentence the Overview shows under the name.
 - `meta.paths` lists the files the system was read from; `meta.components` maps each component to its source file.
 - A preview is HTML and CSS only. Scripts and network requests do not run, so inline SVG icons and keep shared styles in `preview.css`. `<!-- @dsCard height=150 -->` on its first line sets the card's height.
 

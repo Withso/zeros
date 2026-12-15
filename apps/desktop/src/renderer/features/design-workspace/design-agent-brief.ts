@@ -281,6 +281,18 @@ export function designSystemSetupBrief(directory: string, existing: boolean): De
   };
 }
 
+/** Add a section the design system has nothing in yet, such as Shadows. */
+export function designSystemAddBrief(input: { directory: string; section: string }): DesignAgentBrief {
+  return {
+    label: `Add ${inline(input.section)} to the design system`,
+    text: [
+      `I want to add ${quoted(input.section)} to the design system ${quoted(`${input.directory}/design-system`)}. Read what this repository already uses for it and ask me what should go in before you edit.`,
+      `${DESIGN_SYSTEM_PROCEDURE}: keep tokens.json, the component READMEs and the application's own token files in step.`,
+      CODE_RULE,
+    ].join("\n"),
+  };
+}
+
 /** Change one part of the design system: a token, a scale or a component. */
 export function designSystemChangeBrief(input: { directory: string; section: string; item?: string }): DesignAgentBrief {
   const target = input.item ? `${quoted(input.item)} in ${quoted(input.section)}` : quoted(input.section);
