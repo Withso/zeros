@@ -3791,14 +3791,17 @@ export const DesignInspector = React.memo(function DesignInspector({
         disabled={!stop && playback?.disabled}
         onClick={(event) => {
           const focused = document.activeElement === event.currentTarget;
+          // The header stays mounted across the Play/Stop swap; a hidden
+          // retained workspace may show the same file in its own header.
+          const header = event.currentTarget.closest("[data-design-inspector-header]");
           playback?.toggle(file);
           // Play and Stop are different headers: the playing frame's, and the
           // frame's again once Stop selects it. Keyboard focus follows the
           // toggle to its other side once that header has rendered.
-          if (!focused) return;
-          const selector = `[data-design-inspector-header] [data-design-frame-play="${CSS.escape(file)}"][aria-pressed="${!stop}"]`;
+          if (!focused || !header) return;
+          const selector = `[data-design-frame-play="${CSS.escape(file)}"][aria-pressed="${!stop}"]`;
           const follow = (frames: number) => requestAnimationFrame(() => {
-            const next = document.querySelector<HTMLButtonElement>(selector);
+            const next = header.querySelector<HTMLButtonElement>(selector);
             if (next) next.focus({ preventScroll: true });
             else if (frames > 1) follow(frames - 1);
           });

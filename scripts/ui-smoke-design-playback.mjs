@@ -201,10 +201,15 @@ export async function runDesignFramePlaybackSmoke({ page, check }) {
       .setViewport("ws_design_harness", { panX: -10_000, panY: -10_000 });
   });
   await expect(frame).not.toHaveAttribute("data-design-frame-playing", "");
+  // Play for a frame out of view keeps its selection and says why.
+  await clickFramePlay(page, "home.html");
+  await expect(page.getByText("Bring Launch home into view to play it.")).toBeVisible();
+  await expect(frame).toHaveAttribute("data-design-frame-selected", "");
+  await expect(frame).not.toHaveAttribute("data-design-frame-playing", "");
   await canvas.focus();
   await page.keyboard.press("Shift+1");
   await stopped();
-  check("panning a playing frame out of view stops background animation", true);
+  check("panning a playing frame out of view stops background animation; Play out of view keeps the selection and says why", true);
 
   // Exercise both sides of the high-resolution cutoff and a label long
   // enough to need the whole width the frame gives it.

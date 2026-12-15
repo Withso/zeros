@@ -211,9 +211,6 @@ export async function designLayoutMenuState(page, name) {
   return !row ? "absent" : row[1] ? "disabled" : "enabled";
 }
 
-/** A frame's Play shows only while the frame has a selection or plays.
- * Select inside the frame below Play first, as a pointer does; its name may
- * lie outside the view. */
 /** The Play or Stop toggle of a frame in the Properties panel header (Q3:
  * frame labels carry the name only). */
 export function framePlayToggle(page, file) {

@@ -1386,8 +1386,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     });
   }, [playbackDisabled, playingFile, playingTitle, toggleFramePlayback, workspaceId]);
   useLayoutEffect(() => () => {
-    if (workspaceId) publishDesignFramePlayback(workspaceId, null);
-  }, [workspaceId]);
+    if (workspaceId) publishDesignFramePlayback(workspaceId, null, toggleFramePlayback);
+  }, [toggleFramePlayback, workspaceId]);
   const liveFrameOwner = `${canvasDocumentOwner}\0${folder ?? ""}`;
   const subscribeEdits = useCallback((listener: () => void) => workspaceId
     ? subscribePendingDesignEdits(workspaceId, listener) : () => {}, [workspaceId]);
@@ -8949,6 +8949,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       return;
     }
     if (!workspaceId || !canvasPageOwner) return;
+    // Playback runs only while its frame is in view. The header's Play can be
+    // pressed for a frame panned away; keep its selection and say why.
+    if (!designViewportShowsAnyRect(view, viewportSize, [frame])) {
+      toast.info(`Bring ${frame.title} into view to play it.`);
+      return;
+    }
     gestureCancelRef.current?.();
     activateTool("select");
     setHitStackMenu(null);

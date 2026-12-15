@@ -18,10 +18,13 @@ const same = (a: DesignFramePlaybackControl, b: DesignFramePlaybackControl) =>
   a.disabled === b.disabled && a.toggle === b.toggle &&
   a.playing?.file === b.playing?.file && a.playing?.title === b.playing?.title;
 
-export function publishDesignFramePlayback(workspaceId: string, control: DesignFramePlaybackControl | null): void {
+/** `null` withdraws the control; pass the toggle that published it so a
+ * canvas that unmounts late never withdraws a newer canvas's control. */
+export function publishDesignFramePlayback(workspaceId: string, control: DesignFramePlaybackControl | null,
+  publisher?: DesignFramePlaybackControl["toggle"]): void {
   const current = controls.get(workspaceId);
   if (control === null) {
-    if (!current) return;
+    if (!current || (publisher && current.toggle !== publisher)) return;
     controls.delete(workspaceId);
   } else {
     if (current && same(current, control)) return;
