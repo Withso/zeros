@@ -4,6 +4,7 @@ import {
   archiveWorkspaceWithFeedback,
   deleteWorkspacePermanently,
   restoreWorkspaceWithFeedback,
+  unarchiveWorkspaceForFolder,
   undoArchiveInFlight,
   useArchiveWorkspace,
 } from "../archive-actions";
@@ -18,7 +19,7 @@ import {
   usePendingWorkspacesStore,
 } from "../pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "../store";
-import { peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
+import { peekArchivedWorkspaces, peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
 import { resetSidebarView, setSidebarGroupHidden, setSidebarGroupOrder, setSidebarRepositoryIds, setSidebarView, setSidebarWorkspaceSort } from "../sidebar-list-preferences";
 import { useComposerDraftPresence } from "../composer-draft-presence";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
@@ -60,6 +61,10 @@ vi.mock("../../platform/git", async (importOriginal) => ({
   workspaceGet: vi.fn(),
   workspaceLifecycleStatus: vi.fn(),
   workspaceRestore: vi.fn(),
+}));
+vi.mock("../use-projects", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../use-projects")>()),
+  peekArchivedWorkspaces: vi.fn(() => []),
 }));
 vi.mock("../projects-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../projects-store")>()),
@@ -719,6 +724,19 @@ describe("an archive the user undoes before it finishes", () => {
     }));
     const description = vi.mocked(toast.error).mock.calls.at(-1)![1]!.description as string;
     expect(description).not.toContain("ws_8f3a");
+  });
+
+  it("unarchives the archived workspace that owns a chat folder, as the sidebar does", async () => {
+    const archived = { ...target, archivedAt: 100, present: false };
+    const cloud = { ...workspace("cloud://org/ws", 4), path: "cloud://org/ws", archivedAt: 100 };
+    vi.mocked(peekArchivedWorkspaces).mockReturnValue([{ ...left, archivedAt: null }, cloud, archived]);
+    vi.mocked(workspaceRestore).mockResolvedValue({ restoredAt: 300, conflicts: [], path: target.path, branch: target.branch,
+      adaptations: [], workspace: { ...target, lastActiveAt: 300 } } as RestoreResult);
+    expect(unarchiveWorkspaceForFolder(`${left.path}/src`)).toBe(false);
+    expect(unarchiveWorkspaceForFolder(`${target.path}/src`)).toBe(true);
+    await vi.waitFor(() => expect(workspaceRestore).toHaveBeenCalledExactlyOnceWith({ workspaceId: target.id }));
+    expect(unarchiveWorkspaceForFolder("cloud://org/ws")).toBe(true);
+    await vi.waitFor(() => expect(workspaceRestore).toHaveBeenLastCalledWith({ workspaceId: "cloud://org/ws" }));
   });
 
   // A lost restore reply is followed through the engine's exact row, not

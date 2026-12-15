@@ -81,7 +81,7 @@ import {
   type ChatEffort,
 } from "../../state/store";
 import { newChatId } from "../../state/chat-id";
-import { retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
+import { compactAndRetryAgentTurn, retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
 import { cloudPromptTurnActivity } from "./cloud-prompt-presentation";
 import { shouldRenderTranscriptTurnInitially } from "./transcript-content-policy";
 import { promptTerminal } from "./cloud-prompt-channel";
@@ -1035,6 +1035,17 @@ function AgentChatBody({
         // The source card is hidden after navigation to the fresh chat.
         if (newChat) toast.error(error instanceof Error ? error.message : "Could not retry in a new chat.");
         throw error;
+      });
+    },
+    [agentSessions, chatId, dispatch, interactive],
+  );
+  const compactAndRetryTurn = useCallback(
+    (prompt: AgentTextMessage, events: AgentMessage[]) => {
+      if (!chatId || !interactive) return Promise.resolve();
+      return compactAndRetryAgentTurn({ chatId, prompt, events }, {
+        sessions: agentSessions,
+        getChat: (id) => useWorkspaceStore.getState().chats.find((chat) => chat.id === id),
+        publishChat: (chat) => dispatch({ type: "ADD_CHAT", chat }),
       });
     },
     [agentSessions, chatId, dispatch, interactive],
@@ -4328,8 +4339,18 @@ function AgentChatBody({
         notifyAgentSendFailure({ folder, chatId, attemptId, agentId: chatThread?.agentId ?? session.agentId, model: chatThread?.model, error });
         return false;
       }
+      // A composer send that failed before it cleared the editor still holds
+      // the message, so Retry is the same Send.
+      let draftReady = false;
+      if (override === undefined) {
+        try {
+          const draft = serializeComposerState();
+          draftReady = !!draft && (!!draft.displayText.trim() || draft.attachments.length > 0);
+        } catch { /* the editor itself failed; nothing to resend */ }
+      }
       toast.error("Message wasn't sent", {
         description: error instanceof Error ? error.message : String(error),
+        ...(draftReady ? { action: { label: "Retry", onClick: () => submitRef.current() } } : {}),
       });
       return false;
     } finally {
@@ -4973,6 +4994,7 @@ function AgentChatBody({
   // every settled turn (transcript-turn.tsx). Tail-only state reaches only the
   // visual tail.
   const retryTurnThroughRef = useLatestCallback(retryTurn);
+  const compactAndRetryTurnThroughRef = useLatestCallback(compactAndRetryTurn);
   const warmRetryTranscriptThroughRef = useLatestCallback(
     (prompt: AgentTextMessage, events: AgentMessage[]) => {
       if (chatThread) warmRetryTranscript(chatThread, prompt, events);
@@ -4992,6 +5014,7 @@ function AgentChatBody({
     () => ({
       editAndResubmit: editAndResubmitThroughRef,
       retryTurn: retryTurnThroughRef,
+      compactAndRetryTurn: compactAndRetryTurnThroughRef,
       warmRetryTranscript: warmRetryTranscriptThroughRef,
       continueTurn: continueTurnThroughRef,
       forkToNewTab: forkToNewTabThroughRef,
@@ -5005,6 +5028,7 @@ function AgentChatBody({
     [
       editAndResubmitThroughRef,
       retryTurnThroughRef,
+      compactAndRetryTurnThroughRef,
       warmRetryTranscriptThroughRef,
       continueTurnThroughRef,
       forkToNewTabThroughRef,
@@ -5036,6 +5060,7 @@ function AgentChatBody({
       interactive,
       hasChatThread: transcriptHasChatThread,
       designRole: transcriptDesignRole,
+      compactionAvailable: supportsCompactNow,
       setEditingMessageId,
       ctx: transcriptCtx,
       actions: transcriptActions,
@@ -5053,6 +5078,7 @@ function AgentChatBody({
       interactive,
       transcriptHasChatThread,
       transcriptDesignRole,
+      supportsCompactNow,
       setEditingMessageId,
       transcriptCtx,
       transcriptActions,

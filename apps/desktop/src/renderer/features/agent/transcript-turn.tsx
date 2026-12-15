@@ -53,6 +53,7 @@ export interface TranscriptTurnActions {
     segments?: ComposerSegment[],
   ) => void | boolean | Promise<void | boolean>;
   retryTurn: (prompt: AgentTextMessage, events: AgentMessage[], newChat: boolean) => Promise<void>;
+  compactAndRetryTurn: (prompt: AgentTextMessage, events: AgentMessage[]) => Promise<void>;
   warmRetryTranscript: (prompt: AgentTextMessage, events: AgentMessage[]) => void;
   continueTurn: () => void;
   forkToNewTab: (messageId: string, text: string) => void;
@@ -81,6 +82,8 @@ export interface TranscriptTurnShared {
   interactive: boolean;
   hasChatThread: boolean;
   designRole: boolean;
+  /** The agent can compact its context here (the context ring's Compact now). */
+  compactionAvailable: boolean;
   /** Codex in a cloud workspace whose runtime can fork natively. */
   setEditingMessageId: (id: string | null) => void;
   /** Renderer context without per-message streaming fields; TurnEventList
@@ -197,6 +200,10 @@ export const TranscriptTurn = memo(function TranscriptTurn({
   );
   const retry = useCallback(
     () => actions.retryTurn(prompt!, providerEvents, false),
+    [actions, prompt, providerEvents],
+  );
+  const compactAndRetry = useCallback(
+    () => actions.compactAndRetryTurn(prompt!, providerEvents),
     [actions, prompt, providerEvents],
   );
   const retryNewChat = useCallback(
@@ -395,6 +402,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                     presentation={presentation}
                     onRetryNewChatIntent={retryable && shared.hasChatThread ? warmRetry : undefined}
                     onRetry={retryable && (isVisualTail || durablePrompt) ? retry : undefined}
+                    onCompactAndRetry={retryable && isVisualTail && shared.compactionAvailable ? compactAndRetry : undefined}
                     onRetryNewChat={retryable && isVisualTail && !shared.designRole && !durablePrompt ? retryNewChat : undefined}
                     onReconnect={shared.interactive ? actions.signIn : undefined}
                     onStartNewSession={retryable && isVisualTail && isCloudWorkspace(shared.folder) ? fork : undefined}

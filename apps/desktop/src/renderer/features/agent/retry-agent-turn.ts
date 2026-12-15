@@ -78,6 +78,33 @@ interface RetryDependencies {
   publishChat(chat: ChatThread): void;
 }
 
+/** Whether this chat still ends with the prompt being retried, unchanged
+ * since the user clicked: "busy" while it runs work (a compaction) or holds
+ * queued messages, "idle" when a retry may send. */
+function ownsRetrySource(
+  deps: Pick<RetryDependencies, "getChat"> & { sessions: Pick<SessionsActions, "getSession" | "getSendGeneration" | "getCloseActivity"> },
+  source: ChatThread,
+  prompt: AgentTextMessage,
+  generation: number,
+): "idle" | "busy" | false {
+  const chat = deps.getChat(source.id);
+  const session = deps.sessions.getSession(source.id);
+  if (!session || session.transcriptState !== "resident" || session.transcriptPresentation) return false;
+  // The opening of a long turn may sit outside the resident window. Only
+  // the engine-confirmed opening can authorize this explicit retry.
+  const opening = session.leadingPrompt;
+  const lastPrompt = lastUserPrompt(session.messages) ??
+    (opening?.kind === "text" && !opening.queued ? opening : undefined);
+  if (
+    deps.sessions.getSendGeneration(source.id) !== generation ||
+    chat?.agentId !== source.agentId ||
+    chat?.folder !== source.folder ||
+    lastPrompt?.id !== prompt.id
+  ) return false;
+  const activity = deps.sessions.getCloseActivity(source.id);
+  return !activity.running && activity.queuedCount === 0 ? "idle" : "busy";
+}
+
 /** Explicit user retry. Keep the failed history and composer draft, reconstruct
  * attachments from durable references, and revalidate ownership after awaits. */
 export async function retryAgentTurn(
@@ -99,25 +126,7 @@ export async function retryAgentTurn(
     return;
   }
   const sourceGeneration = deps.sessions.getSendGeneration(chatId);
-  const ownsSource = () => {
-    const chat = deps.getChat(chatId);
-    const session = deps.sessions.getSession(chatId);
-    const activity = deps.sessions.getCloseActivity(chatId);
-    if (!session || session.transcriptState !== "resident" || session.transcriptPresentation) return false;
-    // The opening of a long turn may sit outside the resident window. Only
-    // the engine-confirmed opening can authorize this explicit retry.
-    const opening = session.leadingPrompt;
-    const lastPrompt = lastUserPrompt(session.messages) ??
-      (opening?.kind === "text" && !opening.queued ? opening : undefined);
-    return (
-      deps.sessions.getSendGeneration(chatId) === sourceGeneration &&
-      chat?.agentId === source.agentId &&
-      chat?.folder === source.folder &&
-      lastPrompt?.id === prompt.id &&
-      !activity.running &&
-      activity.queuedCount === 0
-    );
-  };
+  const ownsSource = () => ownsRetrySource(deps, source, prompt, sourceGeneration) === "idle";
   if (!ownsSource()) return;
   // A Design execution may recover only within its existing document scope.
   if (request.newChat && sourceSession.agentRole === "design") return;
@@ -247,4 +256,80 @@ export async function retryAgentTurn(
   } finally {
     pending.delete(chatId);
   }
+}
+
+/** A compaction that has not shown its row by then was refused or lost. */
+const COMPACTION_START_MS = 60_000;
+/** Bounds a compaction whose row never settles (a lost connection). */
+const COMPACTION_SETTLE_MS = 10 * 60_000;
+const COMPACTION_POLL_MS = 250;
+
+function compactionRows(messages: readonly AgentMessage[]) {
+  return messages.filter(
+    (message): message is Extract<AgentMessage, { kind: "tool" }> =>
+      message.kind === "tool" && message.toolKind === "compaction" && !message.parentToolId,
+  );
+}
+
+function compactionError(output: unknown): string | null {
+  const error = output && typeof output === "object" ? (output as { error?: unknown }).error : undefined;
+  return typeof error === "string" && error.trim() ? error.trim() : null;
+}
+
+export interface CompactAndRetryDependencies extends RetryDependencies {
+  sessions: RetryDependencies["sessions"] & Pick<SessionsActions, "compactContext">;
+}
+
+/** Explicit recovery for a turn that ended with a full context: run the
+ * provider's own compaction, wait for its row to settle and the chat to go
+ * idle, then retry that same turn. A failed or refused compaction throws and
+ * sends nothing; Stop, a new message or a changed chat abandons it quietly. */
+export async function compactAndRetryAgentTurn(
+  request: Omit<RetryAgentTurnRequest, "newChat">,
+  deps: CompactAndRetryDependencies,
+): Promise<void> {
+  const { chatId, prompt } = request;
+  if (pending.has(chatId)) return;
+  const source = deps.getChat(chatId);
+  const sourceSession = deps.sessions.getSession(chatId);
+  if (!source?.agentId || !sourceSession) return;
+  const generation = deps.sessions.getSendGeneration(chatId);
+  if (ownsRetrySource(deps, source, prompt, generation) !== "idle") return;
+  pending.add(chatId);
+  try {
+    if (!sourceSession.sessionId) {
+      // Compaction runs on the live provider session; resume it first, the
+      // way Retry does before it sends.
+      const wakeIntent = isCloudWorkspace(source.folder) ? { id: crypto.randomUUID() } : undefined;
+      const preparation = deps.sessions.prepareForSend(chatId, ...(wakeIntent ? [wakeIntent] : []));
+      if (preparation) await preparation;
+      if (ownsRetrySource(deps, source, prompt, generation) !== "idle") return;
+      await deps.sessions.ensureSession(chatId, source.agentId, {
+        cwd: source.folder,
+        env: envForChat(deps.getChat(chatId) ?? source, sourceSession.initialize),
+        ...(sourceSession.agentRole === "design"
+          ? { agentRole: "design", designDocumentId: sourceSession.designDocumentId ?? undefined }
+          : {}),
+      });
+      if (ownsRetrySource(deps, source, prompt, generation) !== "idle") return;
+      if (!deps.sessions.getSession(chatId)?.sessionId) throw new Error("The agent isn't ready. Try again.");
+    }
+    const known = new Set(compactionRows(deps.sessions.getSession(chatId)!.messages).map((row) => row.id));
+    deps.sessions.compactContext(chatId);
+    const startedAt = Date.now();
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, COMPACTION_POLL_MS));
+      const owner = ownsRetrySource(deps, source, prompt, generation);
+      if (!owner) return;
+      const row = compactionRows(deps.sessions.getSession(chatId)?.messages ?? []).find((candidate) => !known.has(candidate.id));
+      if (row?.status === "failed") throw new Error(compactionError(row.rawOutput) ?? "Couldn't compact this chat.");
+      if (row?.status === "completed" && owner === "idle") break;
+      const waited = Date.now() - startedAt;
+      if (!row && waited >= COMPACTION_START_MS) throw new Error("Compaction didn't start. Try again.");
+      if (waited >= COMPACTION_SETTLE_MS) throw new Error("Compaction is taking too long. Try again later.");
+    }
+  } finally {
+    pending.delete(chatId);
+  }
+  await retryAgentTurn({ ...request, newChat: false }, deps);
 }

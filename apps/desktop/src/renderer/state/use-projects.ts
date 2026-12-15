@@ -1098,6 +1098,12 @@ export function peekLiveWorkspaceUnion(): Workspace[] {
   return union;
 }
 
+/** The archived rows the chat deck already reads, for a one-shot action
+ * outside React (a send failure's Unarchive). Reads never start a fetch. */
+export function peekArchivedWorkspaces(): Workspace[] {
+  return workspaceCollectionCache.peekSnapshot(archivedWorkspacesKey(undefined)).data?.workspaces ?? [];
+}
+
 /** Remove every renderer-side snapshot owned by a deleted repository. */
 export function forgetWorkspacesFor(repoSlug: string): void {
   if (!repoSlug) return;

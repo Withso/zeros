@@ -1849,8 +1849,10 @@ export function AgentSessionsProvider({
             beginCloudSendWaitRef.current?.(chatId);
           } else {
             pauseQueue(chatId, "send-failed");
+            // The message stays queued, so Retry is its Send now.
             toast.error("Queued message wasn't sent", {
               description: error instanceof Error ? error.message : String(error),
+              action: { label: "Retry", onClick: () => void steerQueuedRef.current?.(chatId, entry.bubbleId, true) },
             });
           }
         }
@@ -5571,8 +5573,10 @@ export function AgentSessionsProvider({
         } catch (error) {
           if (ownsEntry() && !stoppedLocalSteer()) {
             pauseQueue(chatId, "send-failed");
+            // The message stays queued, so Retry is its Send now.
             toast.error("Queued message wasn't sent", {
               description: error instanceof Error ? error.message : String(error),
+              action: { label: "Retry", onClick: () => void steerQueuedRef.current?.(chatId, messageId, true) },
             });
           }
           return false;

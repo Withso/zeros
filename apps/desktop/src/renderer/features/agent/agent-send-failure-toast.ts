@@ -91,7 +91,9 @@ export function notifyAgentSendFailure(input: AgentSendFailureInput): boolean {
       break;
     case "workspace_archived":
       message = "Cloud workspace is archived";
-      description = "Restore the workspace before sending again.";
+      description = "Unarchive the workspace before sending again.";
+      // The sidebar's Unarchive. It sends nothing; the message stays queued.
+      if (input.folder) action = { label: "Unarchive", onClick: () => unarchiveFolder(input.folder!) };
       break;
     case "workspace_unavailable":
       message = "Cloud workspace is unavailable";
@@ -104,3 +106,12 @@ export function notifyAgentSendFailure(input: AgentSendFailureInput): boolean {
   toast.error(message, { id: `agent-send-failure:${key}`, description, action });
   return true;
 }
+
+function unarchiveFolder(folder: string): void {
+  // Loaded on click: archive actions pull in the workspace lifecycle graph.
+  void import("../../state/archive-actions").then(({ unarchiveWorkspaceForFolder }) => {
+    if (!unarchiveWorkspaceForFolder(folder))
+      toast.error("Couldn't find this workspace", { description: "Unarchive it from the sidebar." });
+  });
+}
+

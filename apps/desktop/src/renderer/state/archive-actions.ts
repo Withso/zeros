@@ -73,6 +73,7 @@ import {
   commitWorkspaceDeleted,
   commitWorkspaceRestored,
   notifyWorkspacesChanged,
+  peekArchivedWorkspaces,
   peekLiveWorkspaceUnion,
   peekWorkspacesFor,
 } from "./use-projects";
@@ -85,6 +86,7 @@ import {
 import {
   findProjectForFolder,
   folderIsOwnedByWorkspace,
+  folderIsWithinRoot,
 } from "./workspace-resolution";
 import { getActiveOrganizationSnapshot, getActiveOrganizationIdSnapshot, getTeamStoreState } from "../features/team/team-store";
 import { filterRowsForOrganization, filterProjectsForOrganization, localWorkShowsEverywhere } from "../features/team/organization-capabilities";
@@ -1200,6 +1202,19 @@ export function isRestoring(workspaceId: string): boolean {
  *  restored-elsewhere ("not archived") error as an idempotent success. `onRestored`
  *  fires only on a successful restore, with the (possibly path/branch-adapted)
  *  result — the archive Undo uses it to navigate back into the workspace. */
+/** The sidebar's Unarchive for the archived workspace that owns `folder`.
+ *  False when no confirmed archived row owns it. */
+export function unarchiveWorkspaceForFolder(folder: string): boolean {
+  let owner: Workspace | null = null;
+  for (const candidate of peekArchivedWorkspaces()) {
+    if (candidate.archivedAt != null && folderIsWithinRoot(folder, candidate.path) &&
+        (!owner || folderIsWithinRoot(candidate.path, owner.path))) owner = candidate;
+  }
+  if (!owner) return false;
+  void restoreWorkspaceWithFeedback(owner);
+  return true;
+}
+
 export async function restoreWorkspaceWithFeedback(
   workspace: Workspace,
   opts?: RestoreFeedbackOptions,
