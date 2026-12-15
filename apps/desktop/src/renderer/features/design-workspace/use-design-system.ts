@@ -8,9 +8,10 @@
 // USED IN: DesignSystemView
 // ============================================
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { readWorkspaceFile, writeWorkspaceFile, type ReadFileResult } from "../../platform/files";
+import { loadWorkspaceFiles, peekWorkspaceFiles } from "../../shell/workspace-files-cache";
 import { applyDesignSystemTokenEdit, designSystemTokenEntry, type DesignSystemTokenEdit } from "./design-system-edit";
 import { designSystemPaths, parseDesignSystemTokens, type DesignSystemTokens } from "./design-system-files";
 
@@ -272,4 +273,30 @@ export function useDesignSystemEdits(
     undo,
     dismissDeleted: useCallback(() => setDeleted(null), []),
   };
+}
+
+const underRoot = (all: readonly string[], root: string) => all.filter((path) => path.startsWith(root));
+
+/** Every file in the design-system folder, from the workspace's shared file
+ * listing (tracked and untracked, not ignored). Null until a listing exists. */
+export function useDesignSystemFolderListing(
+  folder: string | null,
+  directory: string | null,
+  revision: unknown,
+  enabled: boolean,
+): readonly string[] | null {
+  const root = directory ? `${designSystemPaths(directory).root}/` : null;
+  const [state, setState] = useState<{ folder: string; files: readonly string[] } | null>(null);
+  useEffect(() => {
+    if (!enabled || !folder || !root) return;
+    let current = true;
+    // The shared cache dedupes the scan and keeps the last confirmed list.
+    loadWorkspaceFiles(folder).then(
+      (all) => { if (current) setState({ folder, files: all }); },
+      () => { /* The last list, or the files tokens.json implies, stays. */ },
+    );
+    return () => { current = false; };
+  }, [enabled, folder, root, revision]);
+  const all = state && state.folder === folder ? state.files : folder ? peekWorkspaceFiles(folder) : null;
+  return useMemo(() => (all && root ? underRoot(all, root) : null), [all, root]);
 }
