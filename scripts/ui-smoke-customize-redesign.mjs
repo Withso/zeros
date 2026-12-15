@@ -238,7 +238,8 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     expect(await docs.boundingBox()).toEqual(before);
     await expect(docs).toHaveAttribute("data-selected", "true");
     await expect(page.locator(".bg-scrim")).toHaveCount(0);
-    await expect(drawer.getByRole("heading", { name: "docs" })).toBeFocused();
+    // Focus lands on the drawer's Use switch (Cust-Keyboard #2).
+    await expect(drawer.getByRole("switch", { name: "Use docs" })).toBeFocused();
     await expect(drawer.locator("section").last()).toContainText("Metadata");
     await expect(drawer.locator("dl")).toContainText("Streamable HTTP");
     await expect(drawer.locator("dl")).toContainText("This computer");
@@ -395,8 +396,11 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
       window.dispatchEvent(new Event("offline"));
     });
     await chooseView(page, "Myself");
-    await expect(page.getByRole("status").filter({ hasText: "Offline · using saved settings" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Add server", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("status").filter({ hasText: "Can’t reach Zeros. Servers on this computer still work." })).toBeVisible();
+    // Add stays in place, locked like every other edit (D41).
+    await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeDisabled();
+    await expect(row(page, "my-tracker")).toContainText("Offline · using saved settings");
+    await shot(page, "offline");
     await row(page, "my-tracker").click();
     await expect(page.getByRole("dialog", { name: "my-tracker" }).getByRole("switch")).toBeDisabled();
     await page.keyboard.press("Escape");
@@ -404,7 +408,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
       Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
       window.dispatchEvent(new Event("online"));
     });
-    check("Offline keeps the saved list and locks editing", true);
+    check("Offline warns with Retry, keeps the saved list and Add, and locks editing", true);
 
     // ── Signed out: Myself asks to sign in, This computer works ──
     await page.unroute("**/v1/**");

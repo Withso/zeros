@@ -28,12 +28,15 @@ import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type Con
 import {
   cloudSecretChanges,
   cloudSecretFieldId,
+  attentionText,
   cloudSecretFields,
   mcpConfigurationText,
   mcpServerMetadata,
   moveConfirmText,
   repositoryAccountChoice,
+  statusPill,
   toolAccessEnforced,
+  toolText,
   usedInChoices,
   usedInSummary,
   type ThisComputerOnly,
@@ -65,10 +68,12 @@ const TOOL_OPTIONS = [
   { value: "allow", label: "Allow" },
 ] as const;
 
-export function statusLine(row: Pick<McpRow, "status" | "toolCount" | "server" | "memberOff" | "notUsedHere">): string {
+export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere">): string {
   if (row.notUsedHere) return "Not used in this repository";
   if (row.memberOff && isEnabled(row.server)) return "Off for you";
-  return row.toolCount ? `${row.status.label} · ${row.toolCount} ${row.toolCount === 1 ? "tool" : "tools"}` : row.status.label;
+  if (row.tone === "warning" || row.tone === "error") return attentionText(row);
+  const label = isEnabled(row.server) && transportOf(row.server) === "stdio" ? "Starts with each chat" : row.status.label;
+  return row.toolCount ? `${label} · ${toolText(row.toolCount)}` : label;
 }
 
 /** A comparable form of what a save sends, without row ids. */
@@ -276,7 +281,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         status={(
           <Badge variant="neutral" className="font-normal" data-mcp-status="">
             {STATUS_DOT[signingIn ? "warning" : row.tone] ? <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[signingIn ? "warning" : row.tone])} /> : null}
-            {signingIn ? "Signing in" : row.status.label}
+            {signingIn ? "Signing in" : statusPill(row)}
           </Badge>
         )}
         actions={readOnly ? undefined : (
