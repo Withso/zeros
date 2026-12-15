@@ -18,12 +18,9 @@ import {
   AppWindow,
   Component as ComponentGlyph,
   Diamond,
-  Ellipsis,
   Frame,
   Hand,
-  Heading,
   Image as ImageIcon,
-  Link2,
   MousePointer2,
   Play,
   Square,
@@ -85,7 +82,6 @@ import type { DesignLiveCapture } from "./design-canvas-live-page";
 /** A captured part keeps its size on the page, within what a frame can hold. */
 const LIVE_FRAME_MIN_SIZE = 40;
 const LIVE_FRAME_MAX_SIZE = 4096;
-import { warmWorkspaceFiles } from "../../shell/workspace-files-cache";
 import { createMenuAnchor, type MenuAnchor } from "../../shared/ui/menu-anchor";
 import {
   ContextMenu,
@@ -97,11 +93,6 @@ import {
 import {
   Input,
   Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuShortcut,
-  DropdownMenuTrigger,
   IconButton,
   Toolbar,
   Tooltip,
@@ -7155,10 +7146,10 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         !event.ctrlKey &&
         !event.altKey &&
         itemsWritable &&
-        (event.key.toLowerCase() === "s" || event.key.toLowerCase() === "n")
+        event.key.toLowerCase() === "n"
       ) {
         event.preventDefault();
-        activateTool(event.key.toLowerCase() === "s" ? "section" : "note");
+        activateTool("note");
         return;
       }
       if (!event.shiftKey) return;
@@ -10372,35 +10363,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             >
               <StickyNote />
             </DesignToolbarButton>
-            {itemsWritable ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <DesignToolbarButton
-                    label="More tools"
-                    tooltipSide="top"
-                    tool
-                    data-active={activeTool === "section" || activeTool === "link" ? "" : undefined}
-                    onPointerEnter={() => warmWorkspaceFiles(folder ?? undefined)}
-                    onFocus={() => warmWorkspaceFiles(folder ?? undefined)}
-                  >
-                    <Ellipsis />
-                  </DesignToolbarButton>
-                </DropdownMenuTrigger>
-                {/* Portalled, but React still bubbles its events to the
-                    viewport, whose pointerdown would place the active tool. */}
-                <DropdownMenuContent side="top" align="center" className="w-44" data-design-controls="" onPointerDown={(event) => event.stopPropagation()}>
-                  <DropdownMenuItem aria-label="Section tool" onSelect={() => activateTool("section")}>
-                    <Heading />
-                    <span>Section</span>
-                    <DropdownMenuShortcut>⇧S</DropdownMenuShortcut>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem aria-label="Link card tool" onSelect={() => activateTool("link")}>
-                    <Link2 />
-                    <span>Link card</span>
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
             <span className="zd-canvas-toolbar-divider" aria-hidden="true" />
             <DesignToolbarButton
               label="Live page tool"

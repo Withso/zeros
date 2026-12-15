@@ -2,7 +2,8 @@
 import { expect } from "@playwright/test";
 
 // Section titles, notes and link cards (harness `?pages&pagesHistory`): the
-// toolbar order and Hand tool; the item tools sit after Rectangle; each create, text edit, move, resize and delete is
+// toolbar order and Hand tool; Note and Live page sit after Rectangle, with no
+// Section or Link card tool (existing ones are seeded); each create, text edit, move, resize and delete is
 // one write and one Undo step; a drag paints locally and writes on release;
 // Escape cancels an edit or a drag; an item selection leaves the Style panel
 // empty and never reaches Layers; a link card opens only in Files and a
@@ -61,7 +62,7 @@ async function exercise({ page, check }) {
   const rail = await page.locator("[data-design-canvas-tools-rail] [role=toolbar] > button").evaluateAll((buttons) =>
     buttons.map((button) => button.getAttribute("aria-label")));
   check("the toolbar reads Select, Hand, Frame, Text, Rectangle, Note, then Live page and Ask agent",
-    JSON.stringify(rail) === JSON.stringify(["Select", "Hand tool", "Frame tool", "Text tool", "Rectangle tool", "Note tool", "More tools", "Live page tool", "Ask agent"]), JSON.stringify(rail));
+    JSON.stringify(rail) === JSON.stringify(["Select", "Hand tool", "Frame tool", "Text tool", "Rectangle tool", "Note tool", "Live page tool", "Ask agent"]), JSON.stringify(rail));
   const selectTip = await tooltipFor(page, canvasToolsOf(page).getByRole("button", { name: "Select", exact: true }));
   check("the Select tool's tooltip names it Select, with V", selectTip === "SelectV", selectTip);
 
@@ -115,10 +116,11 @@ async function exercise({ page, check }) {
     const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
     useDesignWorkspaceUiStore.getState().setViewport("ws_design_pages_harness", camera);
   }, cameraAtStart);
-  const moreTool = async (name) => {
-    await page.getByRole("button", { name: "More tools", exact: true }).click();
-    await page.getByRole("menuitem", { name }).click();
-  };
+  // Sections and link cards have no tool any more; existing ones keep working.
+  const seedItem = (input) => page.evaluate(async (entry) => {
+    const { putDesignCanvasItemCached } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    await putDesignCanvasItemCached("ws_design_pages_harness", "page_1", entry);
+  }, input);
   check("a page with no items mounts no item layer", (await page.locator("[data-design-canvas-items]").count()) === 0);
   const canvasTools = page.getByRole("toolbar", { name: "Canvas tools" });
   const toolsBefore = await canvasTools.boundingBox();
@@ -154,19 +156,20 @@ async function exercise({ page, check }) {
 
   // ── Create ──
   let writes = await itemWrites();
-  await moreTool("Section tool");
+  await viewport.focus();
+  await page.keyboard.press("Shift+S");
+  await expect(viewport).toHaveAttribute("data-design-active-tool", "select");
+  check("Shift+S places nothing: sections have no tool", (await itemWrites()) === writes);
+  await page.getByRole("button", { name: "Note tool" }).click();
   await clickAt(700, 120);
-  await expect(page.locator('[data-design-canvas-item-editor="section"]')).toBeFocused();
+  await expect(page.locator('[data-design-canvas-item-editor="note"]')).toBeFocused();
   await page.keyboard.type("Throwaway");
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-design-canvas-item-editor]")).toHaveCount(0);
-  check("Escape cancels a new section and writes nothing", (await itemWrites()) === writes && (await items().count()) === 0);
-  await page.keyboard.press("Shift+S");
-  await clickAt(700, 120);
-  await page.keyboard.type("Onboarding");
-  await page.keyboard.press("Enter");
+  check("Escape cancels a new note and writes nothing", (await itemWrites()) === writes && (await items().count()) === 0);
+  const seedAt = await cameraOf();
+  await seedItem({ kind: "section", x: 700 - seedAt.panX, y: 120 - seedAt.panY, width: 480, text: "Onboarding" });
   await expect(item("section")).toHaveText("Onboarding");
-  check("placing a section is one write", (await itemWrites()) === writes + 1);
   writes = await itemWrites();
   await page.getByRole("button", { name: "Note tool" }).click();
   await clickAt(700, 200);
@@ -318,17 +321,9 @@ async function exercise({ page, check }) {
   check("Redo applies the text edit again", true);
 
   // ── Link cards ──
-  writes = await itemWrites();
-  await moreTool("Link card tool");
-  await clickAt(700, 420);
-  const picker = page.getByRole("dialog", { name: "Link a file" });
-  await expect(picker).toBeVisible();
-  const offered = await picker.getByRole("option").allInnerTexts();
-  await page.keyboard.type("brief");
-  await picker.getByRole("option", { name: "docs/brief.md" }).click();
+  const linkAt = await cameraOf();
+  await seedItem({ kind: "link", x: 700 - linkAt.panX, y: 420 - linkAt.panY, width: 280, target: "docs/brief.md" });
   await expect(item("link")).toContainText("brief.md");
-  check("a link card is placed from a workspace file in one write, and private files are never offered",
-    (await itemWrites()) === writes + 1 && offered.includes("README.md") && !offered.some((path) => /(^|\/)\.(git|zeros|env)/.test(path)), JSON.stringify(offered));
   const opened = () => page.evaluate(() => [...window.__zerosHarnessOpenedFiles]);
   await item("link").dblclick();
   await expect.poll(opened).toEqual(["docs/brief.md"]);
