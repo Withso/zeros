@@ -52,7 +52,7 @@ import {
 import { useReviewGithubFailure } from "../../pr/review-github-failure";
 import { mergeFailureToast } from "../../pr/merge-failure-toast";
 import { useWaitForAllChecks } from "../../../features/settings/wait-for-all-checks";
-import { activityCount, composerChatFor, derivePrStatusView, isPrStatusViewChecking, reviewCommentViewer, summarizeChecks } from "./review-model";
+import { activityCount, composerChatFor, derivePrStatusView, isPrStatusViewChecking, approvingViewer, reviewCommentViewer, summarizeChecks } from "./review-model";
 import {
   githubPullRequestRepository,
   reviewCommentDocument,
@@ -230,7 +230,7 @@ export function ReviewView({
 }) {
   const repositoryLabel = reviewRepositoryLabel(workspaceId, repoSlug);
   const filesKey = reviewFilesKey(provider.cacheKey, workspaceId, prNumber, baseBranch);
-  const { snap, refresh, postComment, merge, markReady, updateBody, updateTitle, rerunFailedChecks } = useReviewLiveData({
+  const { snap, refresh, postComment, merge, markReady, updateBody, updateTitle, rerunFailedChecks, approve } = useReviewLiveData({
     provider,
     workspaceId,
     prNumber,
@@ -658,6 +658,26 @@ export function ReviewView({
     [agentWorking, merge, prNumber, repoSlug, savedCopy, snap.pr?.url, statusResolution.mergeabilityChecking, statusStabilityKey, workspaceId],
   );
 
+  const [approving, setApproving] = useState(false);
+  const runApprove = useCallback(async () => {
+    if (!approve || agentWorking || savedCopy) return;
+    setApproving(true);
+    try {
+      await approve();
+      toast.success(`Approved PR #${prNumber}`);
+    } catch (e) {
+      mergeFailureToast(`Couldn’t approve PR #${prNumber}`, e, snap.pr?.url, humanGitError,
+        "Someone pushed to this PR after you loaded it, so Zeros didn't approve commits you haven't seen.");
+    } finally {
+      setApproving(false);
+    }
+  }, [agentWorking, approve, prNumber, savedCopy, snap.pr?.url]);
+  const viewerLogin = commentViewer?.login ?? null;
+  const approveOffer = useMemo(() => {
+    const login = approve && !savedCopy ? approvingViewer(snap.pr, viewerLogin, snap.timeline) : null;
+    return login ? { login, busy: approving, onApprove: () => void runApprove() } : null;
+  }, [approve, approving, runApprove, savedCopy, snap.pr, snap.timeline, viewerLogin]);
+
   const runRerunFailed = useCallback(async () => {
     if (!rerunFailedChecks) return;
     try {
@@ -776,6 +796,7 @@ export function ReviewView({
                 onMerge={(method) => void runMerge(method)}
                 onMarkReady={() => void runMarkReady()}
                 onAddToChat={addToChat}
+                approve={approveOffer}
               />
             }
             comments={

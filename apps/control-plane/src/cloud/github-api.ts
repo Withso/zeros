@@ -669,6 +669,28 @@ export class CloudGithubApi {
       .then((row) => ({ id: row.id, url: row.html_url }));
   }
 
+  /** Submits an approving review of exactly the head the person reviewed. */
+  async approve(
+    target: CloudGithubPrTarget,
+    number: number,
+    input: { headSha: string; baseSha: string },
+  ) {
+    const { repo, pull } = await this.readPull(target, number);
+    if (
+      pull.head.sha !== input.headSha ||
+      pull.base.sha !== input.baseSha ||
+      pull.state !== "open" ||
+      pull.draft
+    )
+      throw prChanged();
+    const row = await this.http.json(
+      `${repoPath(repo)}/pulls/${number}/reviews`,
+      z.object({ id: githubId, html_url: z.string().url() }),
+      { method: "POST", body: { event: "APPROVE", commit_id: input.headSha } },
+    );
+    return { id: row.id, url: row.html_url };
+  }
+
   async comment(target: CloudGithubPrTarget, number: number, body: string) {
     const { repo } = await this.readPull(target, number);
     const row = await this.http.json(

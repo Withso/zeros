@@ -435,6 +435,19 @@ export function latestReviewsByAuthor(items: readonly PrTimelineItem[]): PrTimel
   return [...byAuthor.values()].sort((a, b) => b.createdAt - a.createdAt);
 }
 
+/** The login Approve acts as, or null: only an open, ready PR someone else opened, that this viewer has not approved. */
+export function approvingViewer(
+  pr: Pick<PR, "state" | "authorLogin"> | null,
+  viewerLogin: string | null,
+  timeline: readonly PrTimelineItem[] | null,
+): string | null {
+  if (!pr || !viewerLogin || pr.state !== "ready") return null;
+  const viewer = viewerLogin.toLowerCase();
+  if (pr.authorLogin.toLowerCase() === viewer) return null;
+  const own = latestReviewsByAuthor(timeline ?? []).find((item) => item.author.toLowerCase() === viewer);
+  return own?.state === "APPROVED" ? null : viewerLogin;
+}
+
 export interface PrStatusBlocker {
   id: string;
   kind: "check" | "review" | "awaiting-review" | "conflicts" | "behind" | "requirements";

@@ -536,6 +536,8 @@ export interface ReviewLiveData {
   /** Start the head commit's failed runs again and reread the checks; resolves
    *  to how many runs restarted. Absent when the provider can't. */
   rerunFailedChecks: (() => Promise<number>) | null;
+  /** Approve the shown revision. Absent when the provider can't. */
+  approve: (() => Promise<void>) | null;
 }
 
 /** Warm or revalidate one exact PR snapshot from pointer/focus intent. Calls
@@ -783,6 +785,18 @@ export function useReviewLiveData(args: {
     [provider, key, refresh, shownPr],
   );
 
+  const approve = useCallback(
+    async () => {
+      const entry = entryFor(key);
+      if (!provider.approve) return;
+      if (!currentReviewEntry(provider, target, key, entry)) throw new Error("Your GitHub connection changed. Refresh before approving.");
+      await provider.approve(shownTarget(target, shownPr));
+      if (currentReviewEntry(provider, target, key, entry)) await refresh();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
+    [provider, key, refresh, shownPr],
+  );
+
   const markReady = useCallback(
     async () => {
       const entry = entryFor(key);
@@ -846,5 +860,6 @@ export function useReviewLiveData(args: {
     updateBody: provider.updateBody ? writeBody : null,
     updateTitle: provider.updateTitle ? writeTitle : null,
     rerunFailedChecks: provider.rerunFailedChecks ? rerunFailed : null,
+    approve: provider.approve ? approve : null,
   };
 }

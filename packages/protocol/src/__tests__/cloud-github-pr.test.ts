@@ -78,6 +78,26 @@ describe("cloud GitHub protocol parity", () => {
       },
       false,
     ],
+    [
+      {
+        op: "gh.prComment",
+        params: { kind: "approve", prNumber: 7, headSha: "a".repeat(40), baseSha: "b".repeat(40) },
+        expected: authority,
+      },
+      true,
+    ],
+    [
+      { op: "gh.prComment", params: { kind: "approve", prNumber: 7 }, expected: authority },
+      false,
+    ],
+    [
+      {
+        op: "gh.prComment",
+        params: { kind: "approve", prNumber: 7, headSha: "a".repeat(40), baseSha: "b".repeat(40), body: "LGTM" },
+        expected: authority,
+      },
+      false,
+    ],
     [{ op: "gh.prGet", params: { prNumber: 7, owner: "another" } }, false],
     [{ op: "gh.arbitraryApi", params: { path: "/user" } }, false],
   ])("agrees on closed request %j", (value, accepted) => {

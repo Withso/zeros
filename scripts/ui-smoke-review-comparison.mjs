@@ -345,6 +345,15 @@ export async function runReviewComparisonSmoke({
     });
     const prStatus = page.locator("[data-review-pr-status]");
     await expect(prStatus).toBeVisible();
+    const approve = prStatus.getByRole("button", { name: "Approve", exact: true });
+    await approve.click();
+    const approveConfirm = page.getByRole("dialog").filter({ hasText: "Approve this pull request on GitHub as fixture-reviewer?" });
+    await approveConfirm.getByRole("button", { name: "Cancel" }).click();
+    expect(await page.evaluate(() => window.reviewApprovals ?? 0)).toBe(0);
+    await approve.click();
+    await approveConfirm.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.reviewApprovals ?? 0)).toBe(1);
+    check("Review's Approve asks first, then approves once someone else's open PR", true);
     await expect(page.getByRole("tab")).toHaveText(["Overview", "Description", "Activity6", "Checks7", "Commits3"]);
     const overview = await page.evaluate(() => {
       const tab = document.querySelector('[role="tab"][data-state="active"]');

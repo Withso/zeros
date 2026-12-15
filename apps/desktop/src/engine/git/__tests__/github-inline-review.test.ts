@@ -90,11 +90,15 @@ function setup() {
         html_url: "https://github.com/org/repo/pull/7#discussion_r24",
       },
     });
+  const createReview = vi.fn().mockResolvedValue({
+    data: { id: 25, html_url: "https://github.com/org/repo/pull/7#pullrequestreview-25" },
+  });
   const client = {
     graphql,
     checks: { listForRef, listAnnotations },
     pulls: {
       get,
+      createReview,
       createReviewComment,
       getReviewComment,
       createReplyForReviewComment,
@@ -116,6 +120,7 @@ function setup() {
     listForRef,
     listAnnotations,
     get,
+    createReview,
     createReviewComment,
     getReviewComment,
     createReplyForReviewComment,
@@ -506,6 +511,27 @@ describe("GitHub inline comment writes", () => {
     });
     await expect(service.post(input)).rejects.toThrow("Refresh the diff");
     expect(createReviewComment).not.toHaveBeenCalled();
+  });
+  it("approves exactly the reviewed head of an open PR", async () => {
+    const { service, get, createReview } = setup();
+    get.mockResolvedValue({ data: { state: "open", draft: false, head: { sha }, base: { sha: baseSha } } });
+    await expect(service.approve({ ...target, headSha: sha, baseSha })).resolves.toEqual({
+      id: 25,
+      url: "https://github.com/org/repo/pull/7#pullrequestreview-25",
+    });
+    expect(createReview).toHaveBeenCalledWith({
+      owner: "org", repo: "repo", pull_number: 7, event: "APPROVE", commit_id: sha,
+    });
+  });
+  it.each([
+    ["a moved head", { state: "open", draft: false, head: { sha: "b".repeat(40) }, base: { sha: baseSha } }],
+    ["a draft", { state: "open", draft: true, head: { sha }, base: { sha: baseSha } }],
+    ["a closed PR", { state: "closed", draft: false, head: { sha }, base: { sha: baseSha } }],
+  ])("refuses to approve %s", async (_label, data) => {
+    const { service, get, createReview } = setup();
+    get.mockResolvedValue({ data });
+    await expect(service.approve({ ...target, headSha: sha, baseSha })).rejects.toMatchObject({ code: "PR_CHANGED" });
+    expect(createReview).not.toHaveBeenCalled();
   });
   it("validates paths, ranges and bodies before resolving a repository", async () => {
     const { service, repository } = setup();
