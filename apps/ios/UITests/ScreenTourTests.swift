@@ -196,11 +196,18 @@ final class ScreenTourTests: XCTestCase {
             shoot(app, "home-08-search-nothing-found")
             let clear = search.buttons["Clear text"].firstMatch
             if clear.exists { clear.tap() }
-            for cancel in [app.buttons["Cancel"], app.buttons["Close"]] where cancel.exists { cancel.tap() }
+            // Cancel ends the search; Close puts the sheet away. Either may need a second tap on a busy simulator.
+            for _ in 0..<3 where search.exists {
+                for button in [app.buttons["Close"], app.buttons["Cancel"]] where button.exists && button.isHittable {
+                    button.tap()
+                    break
+                }
+                _ = search.waitForNonExistence(timeout: 2)
+            }
         }
         let archived = app.buttons["archived-list"]
         for _ in 0..<6 where !archived.exists { app.swipeUp() }
-        if archived.exists {
+        if archived.exists && archived.isHittable {
             archived.tap()
             shoot(app, "home-09-archived")
             app.navigationBars.buttons.element(boundBy: 0).tap()
