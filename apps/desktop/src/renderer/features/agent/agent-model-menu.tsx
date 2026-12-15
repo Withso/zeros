@@ -893,10 +893,6 @@ function SignInCard({
   onDismiss: () => void;
   onCloseFocus?: () => void;
 }) {
-  const { phase } = useBackgroundSignIn(target?.agentId ?? null, !!target);
-  const busy = phase === "starting" || phase === "waiting";
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => setError(null), [target]);
   return (
     <Popover open={!!target} onOpenChange={(next) => { if (!next) onDismiss(); }}>
       <PopoverAnchor virtualRef={anchorRef as RefObject<HTMLButtonElement>} />
@@ -914,26 +910,44 @@ function SignInCard({
             onCloseFocus?.();
           }}
         >
-          <div className="text-fg1 flex items-center gap-2 text-xs">
-            <AgentIcon agentId={target.agentId} iconUrl={target.iconUrl} size={14} className="shrink-0" />
-            <span className="min-w-0 truncate">{target.agentName}</span>
-          </div>
-          {error && <p role="alert" className="text-fg2 text-xs">{error}</p>}
-          <Button
-            type="button"
-            variant="primary"
-            className="w-full"
-            disabled={busy}
-            onClick={() => {
-              setError(null);
-              void onSignIn(target).then(setError);
-            }}
-          >
-            {phase === "waiting" ? "Waiting for browser sign-in…" : busy ? "Signing in…" : "Sign in"}
-          </Button>
+          <SignInCardBody key={`${target.agentId}:${target.model}`} target={target} onSignIn={onSignIn} />
         </PopoverContent>
       )}
     </Popover>
+  );
+}
+
+/** Mounted only while the card shows, so its sign-in subscription runs then. */
+function SignInCardBody({
+  target,
+  onSignIn,
+}: {
+  target: SignInTarget;
+  onSignIn: (target: SignInTarget) => Promise<string | null>;
+}) {
+  const { phase } = useBackgroundSignIn(target.agentId);
+  const busy = phase === "starting" || phase === "waiting";
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <>
+      <div className="text-fg1 flex items-center gap-2 text-xs">
+        <AgentIcon agentId={target.agentId} iconUrl={target.iconUrl} size={14} className="shrink-0" />
+        <span className="min-w-0 truncate">{target.agentName}</span>
+      </div>
+      {error && <p role="alert" className="text-fg2 text-xs">{error}</p>}
+      <Button
+        type="button"
+        variant="primary"
+        className="w-full"
+        disabled={busy}
+        onClick={() => {
+          setError(null);
+          void onSignIn(target).then(setError);
+        }}
+      >
+        {phase === "waiting" ? "Waiting for browser sign-in…" : busy ? "Signing in…" : "Sign in"}
+      </Button>
+    </>
   );
 }
 
