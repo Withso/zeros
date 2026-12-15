@@ -44,7 +44,7 @@ import { trackGitOp } from "../platform/observability/analytics/agent-events";
 import { plainGitFailure } from "../platform/plain-git-failure";
 import { copyToClipboard } from "../shared/lib/clipboard";
 import { toast } from "../shared/ui/primitives/elements";
-import { closeShellTabsForWorkspace } from "../shell/shell-tabs-actions";
+import { closeShellTabsForWorkspace, openShellWorkspace } from "../shell/shell-tabs-actions";
 import { clearChatPaneFolders, moveChatPaneFolder } from "./chat-panes-store";
 import { forgetDesignWorkspaceView } from "../features/design-workspace/state/design-workspace-ui";
 import { forgetDesignLayerDisclosure } from "../features/design-workspace/state/design-layer-disclosure";
@@ -93,8 +93,9 @@ import { filterRowsForOrganization, filterProjectsForOrganization, localWorkShow
 import { buildSidebarWorkspaceEntries, rowsShownForPlacements, sidebarNeighborAfterRemoval, sidebarWorkspaceListFilter } from "../shell/sidebar-workspace-model";
 import { sidebarGroupingId, sidebarProjectionArgs } from "../shell/sidebar-projection";
 import { filterSidebarWorkspaces, type SidebarWorkspaceSignal } from "../shell/sidebar-view-model";
-import { readSidebarWorkspaceSignals, sidebarChatIdsByWorkspace } from "../shell/use-sidebar-workspace-signals";
-import { cloudWorkspaceIsError } from "../shell/sidebar-cloud-mark";
+import { agentSignalOfChats, readSidebarWorkspaceSignals, sidebarChatIdsByWorkspace } from "../shell/use-sidebar-workspace-signals";
+import { cloudWorkspaceAsleep, cloudWorkspaceIsError } from "../shell/sidebar-cloud-mark";
+import { cloudLiveTurnOf } from "../shell/sidebar-cloud-live";
 import { getPrIslandKind } from "../shell/pr/pr-island-state-store";
 import { pullRequestTarget } from "./workspace-repositories";
 import { draftChatIdsByWorkspace } from "./composer-draft-presence";
@@ -535,6 +536,7 @@ function commitConfirmedArchive(
     // decision; the whole renderer transition remains one React batch.
     detachWorkspaceRuntimeState(original, dispatch);
     commitWorkspaceArchived(archived);
+    archivedRowsForUndo.set(original.id, archived);
     clearWorkspaceArchiving(original.id);
     opts?.onArchived?.(archived);
   });
@@ -669,7 +671,7 @@ export async function archiveWorkspaceWithFeedback(
   archiveFlights.set(workspace.id, { desired: "archived", phase: "archive", dispatch, opts });
   // Its tab closes first, so the view lands on the neighbouring tab rather
   // than wherever repointViewIfActive would go. Undo brings both back.
-  if (!opts?.mergedPullRequest) closeArchivedWorkspaceTabs(workspace);
+  if (!opts?.mergedPullRequest) showArchivedToast(workspace);
   // The click publishes its complete destination before yielding to I/O. Keep
   // confirmed rows, runtime state, and drafts until the operation finishes.
   unstable_batchedUpdates(() => {
@@ -681,18 +683,47 @@ export async function archiveWorkspaceWithFeedback(
   await runArchive(workspace, dispatch);
 }
 
-function closeArchivedWorkspaceTabs(workspace: Workspace): void {
+/** The newest confirmed archived row per workspace: the Archived toast's Undo
+ * restores that row once the archive has landed. */
+const archivedRowsForUndo = new Map<string, Workspace>();
+
+const archivedToastId = (workspaceId: string) => `archived-${workspaceId}`;
+
+/** Every manual archive says so, with Undo. Its tabs close at once; Undo puts
+ * them back and, when it was the open workspace, opens it again. */
+function showArchivedToast(workspace: Workspace): void {
+  const wasOpen = workspaceIsOpen(workspace);
   const reopenTabs = closeShellTabsForWorkspace(workspace.path);
-  if (!reopenTabs) return;
-  toast(`Archived "${workspaceDisplayLabel(workspace)}"`, {
+  const label = workspaceDisplayLabel(workspace);
+  toast(`Archived "${label}"`, {
+    id: archivedToastId(workspace.id),
     action: {
       label: "Undo",
       onClick: () => {
-        reopenTabs();
-        void restoreWorkspaceWithFeedback(workspace);
+        void restoreWorkspaceWithFeedback(archivedRowsForUndo.get(workspace.id) ?? workspace, {
+          label,
+          onRestored: (result) => {
+            reopenTabs?.();
+            if (wasOpen) openShellWorkspace(result.workspace);
+          },
+        });
       },
     },
   });
+}
+
+/** Unarchive a workspace from a notification and open it. */
+export function unarchiveAndOpenWorkspace(workspace: Workspace): void {
+  void restoreWorkspaceWithFeedback(archivedRowsForUndo.get(workspace.id) ?? workspace, {
+    label: workspaceDisplayLabel(workspace),
+    onRestored: (result) => openShellWorkspace(result.workspace),
+  });
+}
+
+function workspaceIsOpen(workspace: Workspace): boolean {
+  const state = useWorkspaceStore.getState();
+  const activeFolder = state.activePage === "workspace" ? selectActiveFolder(state) : null;
+  return !!activeFolder && workspaceOwnsFolder(workspace, activeFolder, loadProjects());
 }
 
 async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<void> {
@@ -808,6 +839,8 @@ function settleArchiveLive(
     return;
   }
   clearWorkspaceArchiving(workspace.id);
+  // The workspace stayed live, so its Archived toast has nothing to undo.
+  toast.dismiss(archivedToastId(workspace.id));
   notifyWorkspacesChanged(workspace.repoSlug);
   if (!failure) return;
   trackGitOp({ op: "workspace_archive", outcome: "error", error: failure.error });
@@ -985,10 +1018,41 @@ export function useArchiveWorkspace(): (
       // archiveWorkspaceWithFeedback owns the busy guard: an Archive after an
       // Unarchive the operation has not caught up with must still land.
       // The engine checks live work across devices inside the lifecycle single-flight.
+      // Archive on merge waits for running work instead of asking.
+      if (!opts?.mergedPullRequest && workspaceAgentWorking(workspace)) {
+        confirmArchiveWhileWorking(workspace, () => void archiveWorkspaceWithFeedback(workspace, dispatch, opts));
+        return;
+      }
       await archiveWorkspaceWithFeedback(workspace, dispatch, opts);
     },
     [dispatch],
   );
+}
+
+/** Whether an agent is mid-turn in this workspace, read as its sidebar row
+ * shows it: any of its chats (closed side chats too), or a cloud turn running
+ * on another Mac while the machine is awake. */
+function workspaceAgentWorking(workspace: Workspace): boolean {
+  if (isLocalMainWorkspace(workspace)) return false;
+  const rows = peekLiveWorkspaceUnion();
+  const listed = rows.some((row) => row.id === workspace.id) ? rows : [...rows, workspace];
+  const chats = sidebarChatIdsByWorkspace(useWorkspaceStore.getState().chats, listed, { includeClosedSideChats: true })
+    .get(workspace.id) ?? [];
+  const { working, sending } = agentSignalOfChats(chats, useSessionsStore.getState());
+  return (working || cloudLiveTurnOf(workspace.path) === "working") &&
+    (!cloudWorkspaceAsleep(workspace.path) || sending);
+}
+
+function confirmArchiveWhileWorking(workspace: Workspace, archive: () => void): void {
+  const id = `archive-working-${workspace.id}`;
+  toast.info("An agent is still working. Stop it and archive?", {
+    id,
+    description: `Archiving "${workspaceDisplayLabel(workspace)}" ends its current turn.`,
+    duration: Infinity,
+    actions: createElement(Fragment, null,
+      createElement(Button, { variant: "secondary", onClick: () => toast.dismiss(id) }, "Cancel"),
+      createElement(Button, { variant: "primary", onClick: () => { toast.dismiss(id); archive(); } }, "Stop and archive")),
+  });
 }
 
 type ConfirmedRestoreResult = Omit<RestoreResult, "workspace"> & {
@@ -1023,6 +1087,7 @@ export function commitConfirmedRestore(
       });
     }
     commitWorkspaceRestored(restored);
+    archivedRowsForUndo.delete(original.id);
     // Design-mode rows are ordinary public navigation destinations.
     opts?.onRestored?.(result);
   });

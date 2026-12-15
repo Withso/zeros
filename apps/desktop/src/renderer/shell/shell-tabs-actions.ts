@@ -4,6 +4,8 @@
 // pulls in no store subscriptions, and before the store connects the actions
 // do nothing.
 
+import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
+
 export interface ShellTabsActions {
   /** Close a workspace's tabs; returns an undo that puts them back. */
   closeTabsForWorkspace(folder: string): (() => void) | null;
@@ -12,6 +14,8 @@ export interface ShellTabsActions {
   /** Go back as the sidebar's Go back control does; false when nothing
    * behind can be opened. */
   goBack(): boolean;
+  /** Open a workspace as the sidebar does; false before the sidebar connects. */
+  openWorkspace(workspace: WorkspaceNavigationTarget): boolean;
 }
 
 let actions: ShellTabsActions | null = null;
@@ -30,4 +34,8 @@ export function showShellTabNumber(digit: number): boolean {
 
 export function goBackInShellHistory(): boolean {
   return actions?.goBack() ?? false;
+}
+
+export function openShellWorkspace(workspace: WorkspaceNavigationTarget): boolean {
+  return actions?.openWorkspace(workspace) ?? false;
 }

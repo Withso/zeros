@@ -47,6 +47,7 @@ import {
   type SidebarHistoryScope,
 } from "./sidebar-navigation-history";
 import { registerShellTabsActions } from "./shell-tabs-actions";
+import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
 import { SHELL_TABS_STORAGE_PREFIX } from "./shell-tabs-storage";
 import { requestWorkbenchLayout } from "./workbench/workbench-visibility-controller";
 
@@ -176,7 +177,7 @@ function startObserving(): void {
       publish(recordShellTabLayout(state, { conversationRatio: ratio }));
     }),
   ];
-  registerShellTabsActions({ closeTabsForWorkspace, showTabNumber, goBack });
+  registerShellTabsActions({ closeTabsForWorkspace, showTabNumber, goBack, openWorkspace });
   stopObserving = () => {
     registerShellTabsActions(null);
     for (const stop of stops) stop();
@@ -356,6 +357,12 @@ function closeTabsForWorkspace(folder: string): (() => void) | null {
     }
   }
   return () => publish(restoreShellTabs(state, result.removed));
+}
+
+function openWorkspace(workspace: WorkspaceNavigationTarget): boolean {
+  if (!navigator) return false;
+  navigator.openWorkspace(workspace);
+  return true;
 }
 
 // --- READS ---

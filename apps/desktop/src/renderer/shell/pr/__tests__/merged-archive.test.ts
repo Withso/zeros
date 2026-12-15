@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 const toastInfo = vi.hoisted(() => vi.fn());
 vi.mock("../../../platform/git", () => ({ ghPrSync: vi.fn() }));
 vi.mock("../../../state/use-projects", () => ({ notifyWorkspacesChanged: vi.fn(), useLiveWorkspaces: vi.fn() }));
-vi.mock("../../../state/archive-actions", () => ({ useArchiveWorkspace: vi.fn() }));
+const unarchiveAndOpen = vi.hoisted(() => vi.fn());
+vi.mock("../../../state/archive-actions", () => ({ useArchiveWorkspace: vi.fn(), unarchiveAndOpenWorkspace: unarchiveAndOpen }));
 vi.mock("../../../features/settings/use-settings", () => ({ loadResolvedSettings: vi.fn() }));
 vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { info: toastInfo } }));
 
@@ -42,8 +43,14 @@ describe("background archive on merge", () => {
     const [target, opts] = deps.archive.mock.calls[0]!;
     expect(target).toBe(workspace);
     expect(opts.mergedPullRequest).toEqual({ number: 7, head: "abc" });
-    opts.onArchived();
-    expect(toastInfo).toHaveBeenCalledWith("Archived Workspace B after its PR merged.");
+    const archived = { ...workspace, archivedAt: 100 } as Workspace;
+    opts.onArchived(archived);
+    expect(toastInfo).toHaveBeenCalledWith("Archived Workspace B after its PR merged.", expect.objectContaining({
+      action: expect.objectContaining({ label: "Unarchive" }),
+    }));
+    // Unarchive restores the archived row and opens it.
+    toastInfo.mock.lastCall![1].action.onClick();
+    expect(unarchiveAndOpen).toHaveBeenCalledWith(archived);
   });
 
   it("leaves the workspace when the repository has Archive on merge off", async () => {

@@ -25,6 +25,10 @@ export async function runSidebarArchiveFlow({ page, check, harnessBase }) {
   await live.getByRole("button", { name: /^Archive workspace/ }).click();
   await expect(live).toHaveCount(0);
   await expect(archived).toBeVisible();
+  // Every manual archive says so, with Undo.
+  const archivedToast = page.locator("[data-sonner-toast]").filter({ hasText: /^Archived "/ });
+  await expect(archivedToast).toBeVisible();
+  await expect(archivedToast.getByRole("button", { name: "Undo" })).toBeVisible();
   expect(await page.evaluate((workspace) => window.appSidebarArchivePending(workspace), id)).toBe(true);
   // Nothing says it is still archiving: no spinner, no busy row.
   await expect(archived.locator("[data-zeros-loader], [aria-busy=true]")).toHaveCount(0);
