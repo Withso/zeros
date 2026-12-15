@@ -50,6 +50,25 @@ struct SendTests {
         #expect(prompt.model == nil && prompt.effort == nil && prompt.permissionMode == nil && prompt.prompt.count == 1)
     }
 
+    @Test func sendNowMovesAPlanAnswerUpInsteadOfSteering() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        sender.live = .working
+        try await sender.send("first", options: SendOptions())
+        try await sender.send("Approved the plan", options: .plan("55555555-5555-4555-8555-555555555555", .approve))
+        await sender.drain()
+        let answer = try #require(sender.queue.entries.last)
+        await sender.sendNow(answer.id)
+        // The worker takes a plan answer only as a prompt of its own, so it waits for the turn at the top of the queue.
+        #expect(sender.queue.entries.first?.id == answer.id && sender.queue.entries.first?.steer == false)
+        #expect(await transport.posts.isEmpty)
+        sender.live = nil
+        try await waitUntil { await transport.posts.count == 1 }
+        let post = try #require(await transport.posts.first)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: post.body).mode == .prompt)
+    }
+
     @Test func aLostAnswerIsCheckedByReadingAndNeverPostedAgain() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)

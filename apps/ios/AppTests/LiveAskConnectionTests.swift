@@ -9,21 +9,19 @@ struct LiveAskConnectionTests {
                                           organizationID: "22222222-2222-4222-8222-222222222222",
                                           workspaceID: "44444444-4444-4444-8444-444444444444", chatID: "chat")
 
-    @Test func aCancelledRunLeavesItsReplacementsSocketAndSession() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func aCancelledRunLeavesItsReplacementsSocketAndSession() async throws {
         let script = BridgeScript()
         let connection = LiveAskConnection(transport: script, now: { Date(timeIntervalSince1970: 1) }, uuid: { UUID() })
         let old = Task { await connection.run(Self.key, agentId: "claude") }
-        try await waitUntil { await script.sockets.first?.sent.count == 2 }
-        let first = try #require(await script.sockets.first)
+        let first = await script.socket(0)
+        await first.greeted()
         // The old receive stays open after its cancel, until the replacement has its own socket and session.
         first.hold()
         old.cancel()
         let replacement = Task { await connection.run(Self.key, agentId: "claude") }
-        try await waitUntil {
-            let sockets = await script.sockets
-            return sockets.count == 2 && sockets.last?.sent.count == 2
-        }
-        let second = try #require(await script.sockets.last)
+        let second = await script.socket(1)
+        await second.greeted()
         first.release()
         await old.value
 
@@ -35,19 +33,36 @@ struct LiveAskConnectionTests {
         #expect(second.closed && connection.session == nil)
     }
 
-    private func waitUntil(_ condition: @MainActor () async -> Bool) async throws {
-        for _ in 0..<200 {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        Issue.record("Timed out")
+    @Test(.timeLimit(.minutes(1)))
+    func aDraftOutlivesAReconnectAndGoesWhenItsQuestionSettles() async throws {
+        let script = BridgeScript()
+        let connection = LiveAskConnection(transport: script, now: { Date(timeIntervalSince1970: 1) }, uuid: { UUID() })
+        let draft = QuestionDraft(picked: ["runner": []], writing: ["runner"], written: ["runner": "the new one"])
+        connection.keep(draft, for: "q:which")
+        let run = Task { await connection.run(Self.key, agentId: "claude") }
+        let first = await script.socket(0)
+        await first.greeted()
+        // The socket drops: the cards go, and what you wrote stays for the question the workspace sends again.
+        first.release()
+        let second = await script.socket(1)
+        await second.greeted()
+        #expect(connection.draft(for: "q:which") == draft)
+        await second.served()
+        second.push(#"{"type":"AGENT_QUESTION_SETTLED","chatId":"chat","questionId":"which","outcome":"answered"}"#)
+        await second.served()
+        #expect(connection.draft(for: "q:which") == nil)
+        run.cancel()
+        await run.value
     }
 }
 
-/// A socket that says it is ready, then waits; closing it ends the wait unless the test holds it open.
+/// A socket that says it is ready, then waits for frames the test pushes. Closing it ends the wait, unless the test
+/// holds it open.
 private final class HeldSocket: BridgeSocket, @unchecked Sendable {
     private let lock = NSLock()
-    private var served = false
+    private var greetingFrame: String? = #"{"type":"ENGINE_READY","capabilities":[]}"#
+    private var greeting: [CheckedContinuation<Void, Never>] = []
+    private var serving: [CheckedContinuation<Void, Never>] = []
     private var ended = false
     private var held = false
     private var waiting: CheckedContinuation<Data, any Error>?
@@ -57,24 +72,67 @@ private final class HeldSocket: BridgeSocket, @unchecked Sendable {
     var closed: Bool { lock.withLock { isClosed } }
     var sent: [String] { lock.withLock { frames } }
 
+    /// Returns once the phone has said CONNECTED and asked to load its chat.
+    func greeted() async {
+        await withCheckedContinuation { continuation in
+            let done = lock.withLock { () -> Bool in
+                if frames.count >= 2 { return true }
+                greeting.append(continuation)
+                return false
+            }
+            if done { continuation.resume() }
+        }
+    }
+
+    /// Returns once the phone is waiting for its next frame.
+    func served() async {
+        await withCheckedContinuation { continuation in
+            let done = lock.withLock { () -> Bool in
+                if greetingFrame == nil && waiting != nil { return true }
+                serving.append(continuation)
+                return false
+            }
+            if done { continuation.resume() }
+        }
+    }
+
     func hold() { lock.withLock { held = true } }
 
     func release() { end() }
 
-    func send(_ text: String) async throws { lock.withLock { frames.append(text) } }
+    /// Hands the waiting receive one frame.
+    func push(_ frame: String) {
+        let continuation = lock.withLock { () -> CheckedContinuation<Data, any Error>? in
+            defer { waiting = nil }
+            return waiting
+        }
+        continuation?.resume(returning: Data(frame.utf8))
+    }
+
+    func send(_ text: String) async throws {
+        let ready = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            frames.append(text)
+            guard frames.count >= 2 else { return [] }
+            defer { greeting = [] }
+            return greeting
+        }
+        ready.forEach { $0.resume() }
+    }
 
     func receive() async throws -> Data {
-        let first = lock.withLock { () -> Bool in
-            defer { served = true }
-            return !served
+        let next = lock.withLock { () -> String? in
+            defer { greetingFrame = nil }
+            return greetingFrame
         }
-        if first { return Data(#"{"type":"ENGINE_READY","capabilities":[]}"#.utf8) }
+        if let next { return Data(next.utf8) }
         return try await withCheckedThrowingContinuation { continuation in
-            let over = lock.withLock { () -> Bool in
-                if ended { return true }
+            let (over, idle) = lock.withLock { () -> (Bool, [CheckedContinuation<Void, Never>]) in
+                if ended { return (true, []) }
                 waiting = continuation
-                return false
+                defer { serving = [] }
+                return (false, serving)
             }
+            idle.forEach { $0.resume() }
             if over { continuation.resume(throwing: URLError(.networkConnectionLost)) }
         }
     }
@@ -98,11 +156,19 @@ private final class HeldSocket: BridgeSocket, @unchecked Sendable {
 }
 
 private actor BridgeScript: ShellTransport {
-    private(set) var sockets: [HeldSocket] = []
+    private var sockets: [HeldSocket] = []
+    private var opening: [Int: [CheckedContinuation<HeldSocket, Never>]] = [:]
+
+    /// The socket opened in this place, once it is open.
+    func socket(_ index: Int) async -> HeldSocket {
+        if index < sockets.count { return sockets[index] }
+        return await withCheckedContinuation { opening[index, default: []].append($0) }
+    }
 
     func openBridge(_ key: ChatCacheKey.Workspace) -> any BridgeSocket {
         let socket = HeldSocket()
         sockets.append(socket)
+        opening.removeValue(forKey: sockets.count - 1)?.forEach { $0.resume(returning: socket) }
         return socket
     }
 

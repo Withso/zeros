@@ -372,10 +372,12 @@ final class ChatSender {
     /// and the queue goes on, also after Stop.
     func sendNow(_ id: String) async {
         guard loaded, valid, let entry = queue.entries.first(where: { $0.id == id }), entry.state == .waiting else { return }
-        let steering = canSteer
+        let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.body)
+        // A plan answer is taken only as a prompt of its own, never as a steer, so it moves to the top instead.
+        let steering = canSteer && request?.planReview == nil
         if steering {
-            guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.body),
-                  let pending = try? CloudPendingSend(request.steering), queue.sendNow(id, body: pending.body) else { return }
+            guard let request, let pending = try? CloudPendingSend(request.steering),
+                  queue.sendNow(id, body: pending.body) else { return }
         } else {
             queue.moveToTop(id)
         }

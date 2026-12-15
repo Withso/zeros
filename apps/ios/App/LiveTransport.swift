@@ -120,8 +120,9 @@ actor LiveTransport: ShellTransport {
         return reply
     }
 
-    /// Asks for a bridge ticket without waking the workspace, then opens the socket on it. A workspace that is asleep
-    /// or refuses the phone answers with a refusal, which ends the caller's retries.
+    /// Asks for a bridge ticket without waking the workspace, then opens the socket on it. A workspace that isn't
+    /// running answers with a refusal the caller asks again on later, still without waking it; one that refuses the
+    /// phone ends the caller's retries.
     func openBridge(_ key: ChatCacheKey.Workspace) async throws -> any BridgeSocket {
         let request = try CloudBridge.connectRequest(workspace: workspace(key), idempotencyKey: UUID().uuidString.lowercased())
         let ticket: CloudBridgeTicket

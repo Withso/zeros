@@ -27,6 +27,9 @@ final class LiveAskConnection {
     @ObservationIgnored private var owner = 0
     /// Answers whose write hasn't finished yet, by frame id.
     @ObservationIgnored private var writing: Set<String> = []
+    /// What you chose and wrote on each question card, by ask id. A reconnect drops the cards and the workspace sends
+    /// them again, so these outlive the socket; each goes once its question settles. Kept in memory only.
+    @ObservationIgnored private var drafts: [String: QuestionDraft] = [:]
     @ObservationIgnored private let transport: any ShellTransport
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let uuid: () -> UUID
@@ -41,6 +44,10 @@ final class LiveAskConnection {
     var asks: [LiveAsk] { session?.asks ?? [] }
 
     func state(of ask: LiveAsk) -> LiveAskSession.AnswerState? { session?.answers[ask.id] }
+
+    func draft(for askID: String) -> QuestionDraft? { drafts[askID] }
+
+    func keep(_ draft: QuestionDraft, for askID: String) { drafts[askID] = draft }
 
     /// Keeps the socket open until the task is cancelled. A workspace that refuses the phone ends the run; one that is
     /// stopped is asked again later without waking it, in case it is started elsewhere; anything else retries after
@@ -99,6 +106,7 @@ final class LiveAskConnection {
             guard let frame = try? BridgeServerFrame.parse(data) else { continue }
             if frame == .rejected { throw BridgeRefused() }
             if case .ready = frame { connected() }
+            if case .settled(_, let askID) = frame { drafts[askID] = nil }
             for reply in session?.receive(frame) ?? [] {
                 try await socket.send(reply.encoded(id: nextID(), at: now()))
             }

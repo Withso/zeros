@@ -61,6 +61,13 @@ struct ActionTitle: View {
     }
 }
 
+/// What you chose and wrote on a question card before sending it.
+struct QuestionDraft: Equatable {
+    var picked: [String: Set<String>]
+    var writing: Set<String> = []
+    var written: [String: String] = [:]
+}
+
 /// How an answer on its way is going, under the card's actions.
 struct AnswerStatus: View {
     let state: LiveAskSession.AnswerState?
@@ -91,19 +98,21 @@ struct QuestionCard: View {
     let question: LiveQuestion
     let state: LiveAskSession.AnswerState?
     let answer: (BridgeClientFrame) -> Void
-    @State private var picked: [String: Set<String>]
-    @State private var writing: Set<String> = []
-    @State private var written: [String: String] = [:]
+    /// Keeps what you chose and wrote outside the card, so a reconnect that sends the question again restores it.
+    let keep: (QuestionDraft) -> Void
+    @State private var draft: QuestionDraft
 
-    init(question: LiveQuestion, state: LiveAskSession.AnswerState?, answer: @escaping (BridgeClientFrame) -> Void) {
+    init(question: LiveQuestion, state: LiveAskSession.AnswerState?, saved: QuestionDraft?,
+         answer: @escaping (BridgeClientFrame) -> Void, keep: @escaping (QuestionDraft) -> Void) {
         self.question = question
         self.state = state
         self.answer = answer
+        self.keep = keep
         // The provider's own pick comes preselected, one at most where only one can be chosen.
-        _picked = State(initialValue: Dictionary(question.items.map { item in
+        _draft = State(initialValue: saved ?? QuestionDraft(picked: Dictionary(question.items.map { item in
             let offered = item.defaults.filter { id in item.options.contains { $0.id == id } }
             return (item.id, Set(offered.prefix(item.multiSelect ? offered.count : 1)))
-        }, uniquingKeysWith: { first, _ in first }))
+        }, uniquingKeysWith: { first, _ in first })))
     }
 
     private var sending: Bool { state == .sending || !question.blocking }
@@ -111,8 +120,9 @@ struct QuestionCard: View {
     private var answers: [LiveAnswer]? {
         var result: [LiveAnswer] = []
         for item in question.items {
-            let text = writing.contains(item.id) ? written[item.id]?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-            let options = (picked[item.id] ?? []).sorted()
+            let text = draft.writing.contains(item.id)
+                ? draft.written[item.id]?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+            let options = (draft.picked[item.id] ?? []).sorted()
             guard !options.isEmpty || !(text ?? "").isEmpty else { return nil }
             let free = text.flatMap { $0.isEmpty ? nil : $0 }
             result.append(LiveAnswer(questionId: item.id, selectedOptionIds: options, freeText: free))
@@ -131,15 +141,15 @@ struct QuestionCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(item.options) { option in
-                            choice(item, selected: picked[item.id]?.contains(option.id) == true, label: option.label,
+                            choice(item, selected: draft.picked[item.id]?.contains(option.id) == true, label: option.label,
                                    detail: option.description, recommended: item.defaults.contains(option.id)) {
                                 toggle(item, option.id)
                             }
                         }
                         if item.allowOther {
-                            choice(item, selected: writing.contains(item.id), label: String(localized: "Something else…"),
+                            choice(item, selected: draft.writing.contains(item.id), label: String(localized: "Something else…"),
                                    detail: nil) { toggleWriting(item) }
-                            if writing.contains(item.id) { field(item) }
+                            if draft.writing.contains(item.id) { field(item) }
                         }
                     }
                 }
@@ -156,7 +166,8 @@ struct QuestionCard: View {
                 Text("Answer this question in Zeros on your Mac.").font(.footnote).foregroundStyle(ZerosColor.secondary)
             }
         }
-        .sensoryFeedback(.selection, trigger: picked)
+        .sensoryFeedback(.selection, trigger: draft.picked)
+        .onChange(of: draft) { _, new in keep(new) }
         .accessibilityIdentifier("question-card")
     }
 
@@ -190,7 +201,7 @@ struct QuestionCard: View {
     }
 
     @ViewBuilder private func field(_ item: LiveQuestion.Item) -> some View {
-        let text = Binding(get: { written[item.id] ?? "" }, set: { written[item.id] = $0 })
+        let text = Binding(get: { draft.written[item.id] ?? "" }, set: { draft.written[item.id] = $0 })
         Group {
             if item.secret {
                 SecureField("Your answer", text: text)
@@ -206,22 +217,22 @@ struct QuestionCard: View {
     }
 
     private func toggle(_ item: LiveQuestion.Item, _ id: String) {
-        var set = picked[item.id] ?? []
+        var set = draft.picked[item.id] ?? []
         if item.multiSelect {
             if !set.insert(id).inserted { set.remove(id) }
         } else {
             set = [id]
-            writing.remove(item.id)
+            draft.writing.remove(item.id)
         }
-        picked[item.id] = set
+        draft.picked[item.id] = set
     }
 
     private func toggleWriting(_ item: LiveQuestion.Item) {
-        if writing.contains(item.id) {
-            writing.remove(item.id)
+        if draft.writing.contains(item.id) {
+            draft.writing.remove(item.id)
         } else {
-            writing.insert(item.id)
-            if !item.multiSelect { picked[item.id] = [] }
+            draft.writing.insert(item.id)
+            if !item.multiSelect { draft.picked[item.id] = [] }
         }
     }
 }
@@ -322,7 +333,8 @@ struct LiveAskCard: View {
     var body: some View {
         switch ask {
         case .question(let question):
-            QuestionCard(question: question, state: connection.state(of: ask), answer: connection.answer)
+            QuestionCard(question: question, state: connection.state(of: ask), saved: connection.draft(for: ask.id),
+                         answer: connection.answer, keep: { connection.keep($0, for: ask.id) })
         case .approval(let approval):
             ApprovalCard(approval: approval, state: connection.state(of: ask), answer: connection.answer)
         }

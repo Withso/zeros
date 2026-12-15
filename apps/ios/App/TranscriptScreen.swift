@@ -12,6 +12,10 @@ struct TranscriptScreen: View {
     /// A pull to refresh holds the top of the timeline open; a programmatic scroll then fights it, so none runs.
     @State private var refreshing = false
     @State private var planFailed = false
+    /// Asks already brought into view and announced here. A reconnect sends the same ones again; they stay quiet.
+    /// The screen is rebuilt for each chat, so this starts empty for every chat.
+    @State private var announced: Set<String> = []
+    @Environment(\.scenePhase) private var scenePhase
     @State private var expanded: Set<String> = []
     @State private var expandedRuns: Set<String> = []
     /// You have moved the chat yourself, so opening it no longer pulls it to the end.
@@ -258,8 +262,10 @@ struct TranscriptScreen: View {
         }
         // A question or approval that just arrived comes into view, and VoiceOver says so; one settling doesn't.
         // A pull to refresh shows what is already there, so it does neither.
-        .onChange(of: store.asks.asks.map(\.id)) { old, new in
-            guard let id = new.last(where: { !old.contains($0) }), !refreshing else { return }
+        .onChange(of: store.asks.asks.map(\.id)) { _, new in
+            let fresh = new.filter { !announced.contains($0) }
+            announced.formUnion(new)
+            guard let id = fresh.last, !refreshing else { return }
             withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
             let words = id.hasPrefix("p:") ? String(localized: "The agent needs your approval.")
                                            : String(localized: "The agent has a question.")
@@ -325,7 +331,9 @@ struct TranscriptScreen: View {
 
     /// The chat's agent while there may be something live to answer; nil when there is nothing to listen for.
     private var listening: String? {
-        guard canAnswer, let agent = store.savedAgent else { return nil }
+        // Not in the background: going there closes the socket, and coming back opens it again, when the workspace
+        // sends what it still waits on.
+        guard scenePhase != .background, canAnswer, let agent = store.savedAgent else { return nil }
         let running = store.sender.live == .working || store.sender.live == .waiting
         return running || store.transcript.value?.asksQuestion == true ? agent : nil
     }
