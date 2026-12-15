@@ -702,7 +702,7 @@ export class CloudWorker {
       }
     }
     if (frame.type === "WORKSPACE_REQUEST") {
-      const mutation = frame.op === "file.write" || frame.op === "workspace.prepareGithub" ||
+      const mutation = frame.op === "file.write" || frame.op === "settings.write" || frame.op === "workspace.prepareGithub" ||
         ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "turns.reset", "turns.undoReset", "messages.truncateFrom"].includes(frame.op) || isGitMutation(frame.op, frame.params ?? {});
       let activeMutation = false;
       try {

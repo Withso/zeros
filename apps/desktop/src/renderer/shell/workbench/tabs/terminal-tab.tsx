@@ -30,6 +30,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { type RunAction } from "@zeros/protocol/run-actions";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { RunActionDialog, useLocalCopyRoot } from "../../../features/repositories/run-action-dialog";
 import { getActiveBridge, onActiveBridgeConnected } from "../../../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../../../platform/bridge/workspace-runtime-client";
 
@@ -1103,7 +1104,7 @@ export function TerminalPanel({
           )}
           aria-hidden={!isVisible(folderKey, RUN_ADD_SUBTAB)}
         >
-          <RunAddEmpty />
+          <RunAddEmpty settingsRoot={activeWs?.path || activeWs?.repoRoot || folderKey || undefined} />
         </div>
       </RetainedTerminalSurface>
       {/* Run — per-action empty states and completed outcome/Rerun overlays.
@@ -1588,24 +1589,34 @@ function RunActionControlSkeleton({ action }: { action: RunAction }) {
 }
 
 /** The Run sub-tab's body when no run actions are configured: the
- *  affordance stays discoverable — illustration → "Add run action" (opens
- *  Settings → Run actions) → one-line description. Also the state a repo
- *  falls back to when its last action is REMOVED: no stale outcome badge or
- *  Rerun for a script that no longer exists. */
-function RunAddEmpty() {
+ *  affordance stays discoverable — illustration → "Add run action" → one-line
+ *  description. Local opens Settings → Run actions; a cloud workspace adds one
+ *  in a dialog, since its actions live in the VM. Also the state a repo falls
+ *  back to when its last action is REMOVED: no stale outcome badge or Rerun
+ *  for a script that no longer exists. */
+function RunAddEmpty({ settingsRoot }: { settingsRoot: string | undefined }) {
   const openRunActions = useOpenScriptsSettings("run-actions");
+  const cloudRoot = settingsRoot && isCloudWorkspace(settingsRoot) ? settingsRoot : undefined;
+  const { repository } = useActiveWorkspace();
+  const localRoot = useLocalCopyRoot(cloudRoot ? repository?.repository : undefined);
+  const [adding, setAdding] = useState(false);
   return (
-    <EmptyState
-      icon={Play}
-      title="Run"
-      action={
-        <Button variant="secondary" onClick={() => openRunActions()}>
-          Add run action
-        </Button>
-      }
-    >
-      Run a dev server or test command in this workspace.
-    </EmptyState>
+    <>
+      <EmptyState
+        icon={Play}
+        title="Run"
+        action={
+          <Button variant="secondary" onClick={() => (cloudRoot ? setAdding(true) : openRunActions())}>
+            Add run action
+          </Button>
+        }
+      >
+        Run a dev server or test command in this workspace.
+      </EmptyState>
+      {cloudRoot && (
+        <RunActionDialog open={adding} onOpenChange={setAdding} root={cloudRoot} localRoot={localRoot} />
+      )}
+    </>
   );
 }
 
