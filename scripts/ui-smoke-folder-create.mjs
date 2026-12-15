@@ -456,7 +456,9 @@ export async function runFolderAutoSetupSmoke({ page, check }) {
     }),
   ).toBeVisible();
   await expect(dialog.getByText(folder, { exact: true })).toBeVisible();
-  await expect(dialog.getByRole("switch")).toHaveCount(0);
+  // The only control besides confirm is the opt-in Publish to GitHub switch.
+  await expect(dialog.getByRole("switch")).toHaveCount(1);
+  await expect(dialog.getByRole("switch", { name: /Publish to GitHub/ })).not.toBeChecked();
   await expect(
     dialog.getByRole("button", { name: "Cancel", exact: true }),
   ).toHaveCount(0);
