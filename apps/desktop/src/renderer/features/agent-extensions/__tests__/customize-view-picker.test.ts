@@ -132,6 +132,44 @@ describe("the Install MCPs for menu", () => {
   });
 });
 
+describe("a repository checked out here (joined row)", () => {
+  const joined = { ...project, originUrl: "git@github.com:acme/app.git" } as unknown as Project;
+  const lost = { id: "p2", name: "api", repoRoot: "/repos/api", repoSlug: "api", originUrl: "git@github.com:acme/api.git" } as unknown as Project;
+  const plain = { id: "p3", name: "notes", repoRoot: "/repos/notes", repoSlug: "notes", originUrl: "https://gitlab.com/x/notes.git" } as unknown as Project;
+  const openRepositories = async (props: Record<string, unknown>) => {
+    await act(async () => root.render(createElement(CustomizeViewPicker, {
+      label: "x", organizationName: "Acme", localRepos: [joined, lost, plain],
+      githubRepos: [{ value: "acme/app", label: "acme/app" }], attention: new Set<CustomizeViewId>(),
+      onChange: () => {}, onWarmRepositories: () => {}, onOpenGithubSettings: () => {}, view: "local", ...props,
+    } as Parameters<typeof CustomizeViewPicker>[0])));
+    await openMenu();
+    const sub = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent?.startsWith("Repositories"))!;
+    await act(async () => {
+      sub.focus();
+      sub.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    return [...document.querySelectorAll<HTMLElement>('[data-slot="command-item"]')];
+  };
+
+  it("marks a saved GitHub view current and shows its cloud attention on the joined row", async () => {
+    const items = await openRepositories({ view: "gh:acme/app", attention: new Set<CustomizeViewId>(["gh:acme/app"]) });
+    const row = items.find((item) => item.textContent?.startsWith("acme/app"))!;
+    expect(row.getAttribute("data-current")).toBe("true");
+    expect(row.querySelector("[data-attention-dot]")).not.toBeNull();
+  });
+
+  it("says Not on GitHub only for checkouts whose origin isn't GitHub", async () => {
+    const items = await openRepositories({});
+    expect(items.find((item) => item.textContent?.startsWith("notes"))!.textContent).toContain("Not on GitHub");
+    expect(items.find((item) => item.textContent?.startsWith("api"))!.textContent).not.toContain("Not on GitHub");
+  });
+
+  it("offers Connect GitHub when the organization has no connected GitHub", async () => {
+    await openRepositories({ githubRepos: undefined, githubError: "Connect cloud GitHub in this organization's settings to choose repositories.", githubDisconnected: true });
+    expect(document.querySelector("[data-customize-no-github]")).not.toBeNull();
+  });
+});
+
 describe("repositoryGroups", () => {
   it("groups GitHub repositories by account and joins a matching checkout to its row", () => {
     const here = { id: "p1", originUrl: "git@github.com:Acme/App.git" };

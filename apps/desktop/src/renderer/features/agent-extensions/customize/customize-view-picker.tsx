@@ -56,7 +56,7 @@ export function repositoryGroups<P extends Pick<Project, "id" | "originUrl">>(gi
   return { groups, localOnly: localRepos.filter((project) => !joined.has(project.id)) };
 }
 
-export function CustomizeViewPicker({ view, label, organizationName, localRepos, githubRepos, githubError, attention, onChange, onWarmRepositories, onOpenGithubSettings }: {
+export function CustomizeViewPicker({ view, label, organizationName, localRepos, githubRepos, githubError, githubDisconnected = false, attention, onChange, onWarmRepositories, onOpenGithubSettings }: {
   view: CustomizeViewId;
   label: string;
   /** The organization view's name, or null when no organization has a cloud. */
@@ -65,6 +65,8 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
   /** Organization repositories, undefined until read. */
   githubRepos: readonly { value: string; label: string }[] | undefined;
   githubError?: string | null;
+  /** The read failed because the organization has no connected cloud GitHub. */
+  githubDisconnected?: boolean;
   attention: ReadonlySet<CustomizeViewId>;
   onChange: (view: CustomizeViewId) => void;
   /** Pointer or focus on Repositories: read the catalog ahead of the click. */
@@ -84,8 +86,8 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
     ...(organizationName ? [{ id: "org" as const, label: organizationName, hint: `Everyone in ${organizationName}` }] : []),
   ];
   const { groups, localOnly } = repositoryGroups(githubRepos ?? [], localRepos);
-  // Read, without an error, and empty: the organization has no GitHub yet.
-  const noGithub = !!organizationName && githubRepos !== undefined && githubRepos.length === 0 && !githubError;
+  // No GitHub connected, or read without an error and empty: the organization has no GitHub yet.
+  const noGithub = !!organizationName && (githubDisconnected || (githubRepos !== undefined && githubRepos.length === 0 && !githubError));
   return (
     <DropdownMenu open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery(""); }}>
       <DropdownMenuTrigger asChild>
@@ -131,18 +133,21 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
             >
               <CommandInput value={query} onValueChange={setQuery} placeholder="Search repositories…" aria-label="Search repositories" />
               <CommandList>
-                <CommandEmpty>{githubError && !localRepos.length ? githubError : "No repositories match."}</CommandEmpty>
+                <CommandEmpty>{githubError && !githubDisconnected && !localRepos.length ? githubError : "No repositories match."}</CommandEmpty>
                 {groups.map((group) => (
                   <CommandGroup key={group.owner} heading={`${group.owner} · GitHub`}>
                     {group.repos.map(({ repo, checkout }) => {
                       // A repository checked out here opens its checkout view,
                       // which lists what it gets on GitHub too (D84).
                       const id: CustomizeViewId = checkout ? `repo:${checkout.id}` : `gh:${repo.value}`;
+                      // A joined row is also the repository's GitHub view: a
+                      // saved gh: view and its cloud servers' attention land here.
+                      const github: CustomizeViewId = `gh:${repo.value}`;
                       return (
-                        <CommandItem key={id} value={`${repo.label} ${id}`} current={view === id} onSelect={() => choose(id)}
+                        <CommandItem key={id} value={`${repo.label} ${id}`} current={view === id || view === github} onSelect={() => choose(id)}
                           {...(checkout ? { onPointerEnter: () => prefetchSettingsForRepo(checkout.repoRoot) } : {})} className="gap-2">
                           <span className="min-w-0 truncate">{repo.label}</span>
-                          {attention.has(id) ? <AttentionDot /> : null}
+                          {attention.has(id) || attention.has(github) ? <AttentionDot /> : null}
                         </CommandItem>
                       );
                     })}
@@ -157,7 +162,7 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
                           onPointerEnter={() => prefetchSettingsForRepo(project.repoRoot)} className="gap-2">
                           <span className="min-w-0 truncate">{project.name}</span>
                           {attention.has(id) ? <AttentionDot /> : null}
-                          {groups.length ? <span className="text-fg3 ml-auto shrink-0 text-3xxs">Not on GitHub</span> : null}
+                          {groups.length && !githubRepositoryOfRemote(project.originUrl) ? <span className="text-fg3 ml-auto shrink-0 text-3xxs">Not on GitHub</span> : null}
                         </CommandItem>
                       );
                     })}

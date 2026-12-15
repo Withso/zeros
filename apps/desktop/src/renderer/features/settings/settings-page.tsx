@@ -682,9 +682,13 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
   const joinedCloudProject = projectForRepository(githubLevels.projects, currentProject?.cloudRepository ?? currentProject?.github);
   // A non-default clone is chosen by its folder selection, so a link or a saved choice reopens it.
   const projectFolderId = currentProject && selection.scope === "repo" ? selection.repoId : null;
+  // A link to the organization's GitHub connections lands on Personal's
+  // GitHub when the organization is one person (no org-github section then).
+  const userSection = (id: string) => availableSections.find((s) => s.id === id) ??
+    (id === "org-github" ? availableSections.find((s) => s.id === "integrations") : undefined);
   const activeSection: SectionDef | null =
     selection.scope === "user"
-      ? (availableSections.find((s) => s.id === selection.section) ??
+      ? (userSection(selection.section) ??
         fallbackSection)
       : currentProject || currentCloudProject ? null
       : unified ? fallbackSection
@@ -695,7 +699,8 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
     // A saved project may resolve once its lists load; keep it rather than rewrite it.
     if (unified && selection.scope !== "user") return;
     if (selection.scope === "repo" && local) return;
-    if (selection.scope === "user" && availableSections.some((s) => s.id === selectedSection)) return;
+    if (selection.scope === "user" && availableSections.some((s) => s.id === selectedSection ||
+      (selectedSection === "org-github" && s.id === "integrations"))) return;
     if (selection.scope === "cloud-repo" && availableSections.some((s) => s.id === "cloud-computer")) return;
     const fallback = fallbackSection?.id;
     if (fallback) setActive(userSelection(fallback));
@@ -736,7 +741,7 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
       className={section.navClassName}
       isActive={
         selection.scope === "user" &&
-        selection.section === section.id
+        activeSection?.id === section.id
       }
       onClick={() => {
         setActive(userSelection(section.id));
