@@ -13,6 +13,7 @@ import {
   settingsPaletteEntries,
   workspacePaletteEntries,
 } from "../command-palette-model";
+import type { GitShortcut } from "../pr/git-shortcuts";
 
 vi.mock("../../config/release-channel", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../config/release-channel")>()),
@@ -180,6 +181,27 @@ const capabilityInput = {
   chatSteps: false,
 };
 describe("supported command availability", () => {
+  it("offers the Git steps the PR row and Changes can take, with their chords, in Local and cloud", () => {
+    for (const placement of [{}, { workspace: cloud, folder: cloud.path, localOwner: false, cloudStatus: "ready" }]) {
+      const rows = (gitShortcuts: ReadonlySet<GitShortcut>, input: Partial<typeof capabilityInput> = {}) =>
+        actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...placement, ...input, gitShortcuts }))
+          .filter((entry) => entry.group === "Git")
+          .map((entry) => [entry.label, entry.shortcut]);
+      expect(rows(new Set(["show-uncommitted", "create-pr", "open-on-github"]))).toEqual([
+        ["Show uncommitted changes", "⇧⌘C"],
+        ["Create pull request", "⇧⌘P"],
+        ["Open on GitHub", "⇧⌘G"],
+      ]);
+      expect(rows(new Set(["commit-and-push", "pull", "merge", "fix-checks"]))).toEqual([
+        ["Commit and push", "⇧⌘K"],
+        ["Pull", "⌥⌘L"],
+        ["Merge pull request", "⇧⌘M"],
+        ["Fix failing checks", "⇧⌘X"],
+      ]);
+      expect(rows(new Set(["merge"]), { onWorkspacePage: false })).toEqual([]);
+    }
+  });
+
   it("shows the Go Home chord on Go to Dashboard", () => {
     const home = actionPaletteEntries(paletteCapabilities(capabilityInput)).find(
       (entry) => entry.id === "action:home",

@@ -113,6 +113,18 @@ import {
   defaultScopeFor,
 } from "./workbench/tab-model";
 import { useOpenBrowserInWorkbench } from "./workbench/use-open-browser";
+import { repositoryOriginUrl } from "./workbench/repository-switcher";
+import { gitShortcutsFor, runGitShortcut, type GitShortcut } from "./pr/git-shortcuts";
+
+const GIT_ACTIONS: Partial<Record<PaletteAction, GitShortcut>> = {
+  "git-show-uncommitted": "show-uncommitted",
+  "git-create-pr": "create-pr",
+  "git-commit-and-push": "commit-and-push",
+  "git-pull": "pull",
+  "git-merge": "merge",
+  "git-fix-checks": "fix-checks",
+  "git-open-on-github": "open-on-github",
+};
 
 interface Props {
   /** "files" opens on Files only while the workspace can list them. */
@@ -231,6 +243,14 @@ function CommandPaletteSession({
     resolvedActive && visible.some((row) => row.id === resolvedActive.id)
       ? resolvedActive
       : null;
+  // The repository the side panel's PR row shows.
+  const gitTarget =
+    ownedActive && active.repositoryWorkspace
+      ? {
+          workspace: active.repositoryWorkspace,
+          originUrl: repositoryOriginUrl(active.workspace, active.repositoryWorkspace, active.project?.originUrl ?? null),
+        }
+      : null;
   const capabilityInput = {
     workspace: ownedActive,
     folder: active.folder,
@@ -247,6 +267,7 @@ function CommandPaletteSession({
     activeChat,
     feedback: isFeedbackConfigured(),
     chatSteps,
+    gitShortcuts: gitShortcutsFor(gitTarget),
   };
   const capabilities = paletteCapabilities(capabilityInput);
   const review = useRequestReview(ownedActive, capabilities.requestReview);
@@ -451,6 +472,11 @@ function CommandPaletteSession({
         return toggleWorkbench();
       case "toggle-all-steps":
         return toggleActiveChatSteps();
+      default: {
+        const shortcut = GIT_ACTIONS[action];
+        if (shortcut) runGitShortcut(shortcut, gitTarget);
+        return;
+      }
     }
   };
 
