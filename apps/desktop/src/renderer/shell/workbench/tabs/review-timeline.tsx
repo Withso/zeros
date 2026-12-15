@@ -36,6 +36,7 @@ import {
 } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { renderMarkdown } from "@/renderer/features/agent/markdown";
+import { ReviewMarkdown } from "@/renderer/features/code-review/review-suggestion";
 import type { PrReviewThread } from "@zeros/protocol/github-review";
 import {
   reviewCommentEdited,
@@ -640,7 +641,6 @@ function ThreadTimelineCard({
 }) {
   const [open, setOpen] = useState(!bot);
   const [first, ...replies] = thread.comments;
-  const html = useMemo(() => (open && first ? renderMarkdown(first.body) : ""), [open, first]);
   if (!first) return null;
   const line = thread.line ?? thread.originalLine;
   const reference = {
@@ -703,12 +703,12 @@ function ThreadTimelineCard({
       {open ? (
         <div className="px-3 pt-1 pb-2.5">
           <div className="zeros-agent-md zeros-agent-md--panel [&_.zeros-md-prose>:first-child]:mt-0 [&_.zeros-md-prose>:last-child]:mb-0">
-            <div className="zeros-md-prose text-sm" dangerouslySetInnerHTML={{ __html: html }} />
+            <ReviewMarkdown body={first.body} replaces={thread.context} proseClassName="text-sm" />
           </div>
           {replies.length ? (
             <ol className="border-border1 m-0 mt-2 flex list-none flex-col gap-2 border-t p-0 pt-2">
               {replies.map((reply) => (
-                <ThreadReply key={reply.id} login={reply.author.login} avatarUrl={reply.author.avatarUrl} body={reply.body} at={reply.createdAt} editedAt={reply.editedAt} />
+                <ThreadReply key={reply.id} login={reply.author.login} avatarUrl={reply.author.avatarUrl} body={reply.body} replaces={thread.context} at={reply.createdAt} editedAt={reply.editedAt} />
               ))}
             </ol>
           ) : null}
@@ -722,16 +722,17 @@ function ThreadReply({
   login,
   avatarUrl,
   body,
+  replaces,
   at,
   editedAt,
 }: {
   login: string;
   avatarUrl: string | null;
   body: string;
+  replaces?: string | undefined;
   at: number;
   editedAt?: number | null;
 }) {
-  const html = useMemo(() => renderMarkdown(body), [body]);
   return (
     <li className="flex min-w-0 gap-2">
       <AuthorAvatar login={login} avatarUrl={avatarUrl} className="mt-0.5 shrink-0" />
@@ -742,7 +743,7 @@ function ThreadReply({
           <ReviewEditedMark createdAt={at} editedAt={editedAt} />
         </div>
         <div className="zeros-agent-md zeros-agent-md--panel [&_.zeros-md-prose>:first-child]:mt-0 [&_.zeros-md-prose>:last-child]:mb-0">
-          <div className="zeros-md-prose text-sm" dangerouslySetInnerHTML={{ __html: html }} />
+          <ReviewMarkdown body={body} replaces={replaces} proseClassName="text-sm" />
         </div>
       </div>
     </li>
