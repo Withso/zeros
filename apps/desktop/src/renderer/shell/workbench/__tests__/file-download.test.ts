@@ -38,7 +38,7 @@ afterEach(() => {
 
 describe("downloadWorkspaceFile", () => {
   it.each([["Local", LOCAL], ["cloud", CLOUD]])("streams a file with no preview from the %s runtime", async (_placement, cwd) => {
-    const lease = { download: vi.fn(async () => true), release: vi.fn() };
+    const lease = { download: vi.fn(async () => "/tmp/build.zip" as string | null), release: vi.fn() };
     platform.read.mockResolvedValue({ kind: "binary", path: "out/build.zip", bytes: 8, media });
     platform.open.mockResolvedValue(lease);
     await expect(downloadWorkspaceFile(cwd, "out/build.zip")).resolves.toBe(true);
@@ -83,14 +83,14 @@ describe("FileNoPreviewActions", () => {
   });
 
   it("shows Download busy until the save finishes", async () => {
-    let finish!: (saved: boolean) => void;
+    let finish!: (saved: string | null) => void;
     platform.read.mockResolvedValue({ kind: "binary", path: "out/build.zip", bytes: 8, media });
-    platform.open.mockResolvedValue({ download: () => new Promise<boolean>((resolve) => { finish = resolve; }), release: vi.fn() });
+    platform.open.mockResolvedValue({ download: () => new Promise<string | null>((resolve) => { finish = resolve; }), release: vi.fn() });
     render(CLOUD);
     const button = document.querySelector("button")!;
     await act(async () => button.click());
     expect(button.getAttribute("aria-busy")).toBe("true");
-    await act(async () => finish(true));
+    await act(async () => finish("/tmp/data.bin"));
     expect(button.hasAttribute("aria-busy")).toBe(false);
   });
 });

@@ -25,7 +25,7 @@ export async function downloadWorkspaceFile(cwd: string, path: string): Promise<
   if (result?.media) {
     const lease = await openWorkspaceMedia({ cwd, path, bytes: result.bytes, media: result.media });
     try {
-      return await lease.download(fileName(path));
+      return (await lease.download(fileName(path))) !== null;
     } finally {
       lease.release();
     }
