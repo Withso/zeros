@@ -493,7 +493,7 @@ describe("host controllers across the schema 5 rebuild", () => {
     await second.end();
     const after = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
     try {
-      expect((after.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(6);
+      expect((after.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(7);
       expect(after.prepare("SELECT grant_epoch, revoked_at IS NOT NULL AS revoked FROM host_controllers WHERE controller_id = ?").get(revokedId))
         .toEqual({ grant_epoch: 3, revoked: 1 });
       // Fixture admission never needed a device key, so none was created.
@@ -746,6 +746,11 @@ describe("zeros host pairing review and repositories", () => {
     expect(await cli("repositories", "approve", "docs", other, "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok });
     const offline = JSON.parse((await cli("repositories", "list", "--profile", profile, "--json")).out) as { repositories: Array<{ repositoryId: string; retired: boolean }> };
     expect(offline.repositories.map(row => [row.repositoryId, row.retired])).toEqual([["docs", false], ["web", false]]);
+    // The list checks every folder again: a moved one reads as unavailable, not approved.
+    fs.renameSync(other, `${other}-moved`);
+    expect((await cli("repositories", "list", "--profile", profile)).out).toMatch(/docs\s+unavailable/);
+    fs.renameSync(`${other}-moved`, other);
+    expect((await cli("repositories", "list", "--profile", profile)).out).toMatch(/docs\s+approved/);
 
     await startHost(profile);
     expect(await cli("repositories", "retire", "docs", "--profile", profile)).toMatchObject({ code: HOST_CLI_EXIT.ok });
@@ -756,5 +761,6 @@ describe("zeros host pairing review and repositories", () => {
     expect((await cli("repositories", "list", "--profile", profile)).out).toMatch(/docs\s+retired/);
     expect(() => parseHostArgs(["repositories", "approve", "../x", "/tmp", "--profile", "/p"])).toThrow(/repository id/);
     expect(() => parseHostArgs(["repositories", "approve", "docs", "--profile", "/p"])).toThrow(/Unknown command/);
+    expect(() => parseHostArgs(["repositories", "confirm", "docs", "--profile", "/p"])).toThrow(/Unknown command/);
   });
 });

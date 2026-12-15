@@ -1,7 +1,7 @@
 import type { RemoteGrant } from "@zeros/protocol/remote-host";
 import type { HostControllers, IssuedController } from "./controllers";
 import type { HostPairings, PairingApproval, PairingView } from "./pairing";
-import type { HostRepositories } from "./repositories";
+import type { HostRepositories, RepositoryState } from "./repositories";
 
 /**
  * The host administrator's API: grants, controller credentials and repository
@@ -17,7 +17,7 @@ export interface HostAdmin {
   listControllers(): RemoteGrant[];
   approveRepository(repositoryId: string, root: string): string;
   retireRepository(repositoryId: string): boolean;
-  listRepositories(): Array<{ repositoryId: string; root: string; retired: boolean }>;
+  listRepositories(): Array<{ repositoryId: string; root: string; retired: boolean; state: RepositoryState }>;
   /** Pairings waiting for the owner; empty when device admission is off. */
   pendingPairings(): PairingView[];
   /** Effective only for a confirmed pairing; registration and the first grant commit together. */
