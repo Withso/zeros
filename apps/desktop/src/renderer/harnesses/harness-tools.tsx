@@ -1,4 +1,4 @@
-import { SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
+import { COUNTED_SESSION_INVENTORY_OP, SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
 import { providerAuthChanged } from "../platform/provider-auth-state";
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
@@ -49,7 +49,7 @@ RuntimeClient.prototype.request = async function <
     } as unknown as T;
   }
   if (failRefresh) throw new Error("Fixture offline");
-  const grouped = request.op === SCOPED_SESSION_INVENTORY_OP || request.op === "tools.session.inventory";
+  const grouped = request.op === COUNTED_SESSION_INVENTORY_OP || request.op === SCOPED_SESSION_INVENTORY_OP || request.op === "tools.session.inventory";
   if (inventoryMode !== "normal")
     return {
       type: "WORKSPACE_RESPONSE",
@@ -89,13 +89,18 @@ RuntimeClient.prototype.request = async function <
             ]
           : [{ id: "calendar", name: "Calendar", status: "needs-auth" }],
   };
+  // Connected servers report their tools only to the counted inventory.
+  const counted = (entries: typeof result.entries) =>
+    request.op === COUNTED_SESSION_INVENTORY_OP
+      ? entries.map((entry) => entry.status === "connected" ? { ...entry, toolCount: entry.id === "codex_apps" ? 12 : 4 } : entry)
+      : entries;
   // Chat C's repository declares its own MCP server in Claude's settings.
-  const mcpEntries =
+  const mcpEntries = counted(
     request.params?.sessionId === "c"
       ? result.entries.map((entry) =>
           entry.id === "repo-tools" ? { ...entry, source: "local" } : entry,
         )
-      : result.entries;
+      : result.entries);
   const groups =
     request.params?.sessionId === "a"
       ? [
@@ -129,7 +134,7 @@ RuntimeClient.prototype.request = async function <
               { id: "disabled-app", name: "Disabled app", status: "disabled" },
             ],
           },
-          { kind: "mcp", state: "ready", entries: result.entries },
+          { kind: "mcp", state: "ready", entries: counted(result.entries) },
         ]
       : [
           {

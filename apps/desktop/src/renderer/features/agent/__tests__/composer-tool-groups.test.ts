@@ -41,6 +41,18 @@ describe("MCP sign-in rows", () => {
     expect(render("connecting", false)).toContain("data-run-stream");
     expect(render("error", false)).toContain('aria-label="Error"');
   });
+  it("shows a connected server's tool count before its status, and nothing when unknown", () => {
+    const html = renderToStaticMarkup(createElement(ComposerToolGroups, {
+      snapshot: { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [
+        { id: "linear", name: "linear", status: "connected", toolCount: 12 },
+        { id: "docs", name: "docs", status: "connected" },
+        { id: "stale", name: "stale", status: "unverified", toolCount: 4 },
+      ] }] },
+      authBusy: null, onAuthenticate: () => {},
+    }));
+    expect(html.match(/data-tool-count/g)).toHaveLength(1);
+    expect(html).toMatch(/data-tool-count="">12<span class="sr-only"> tools<\/span><\/span><span role="img" aria-label="Connected"/);
+  });
   it("says why a server without a sign-in action failed", () => {
     const html = renderToStaticMarkup(createElement(ComposerToolGroups, {
       snapshot: { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [

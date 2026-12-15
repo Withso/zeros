@@ -18,7 +18,7 @@ export function mcpInventory(rows: readonly SessionToolInventoryEntry[], state: 
   const note = detail ?? (rows.length > MAX_ENTRIES ? "The provider returned an incomplete tool list." : undefined);
   return {
     state: partial ? "partial" : "ready", ...(note ? { detail: note } : {}),
-    entries: entries.map(({ source: _source, environmentId: _environment, status, ...entry }) => ({ ...entry, status: legacyStatus(status) })),
+    entries: entries.map(({ source: _source, environmentId: _environment, toolCount: _count, status, ...entry }) => ({ ...entry, status: legacyStatus(status) })),
     groups: [{ kind: "mcp", state: partial ? "partial" : "ready", entries, ...(note ? { detail: note } : {}) }],
   };
 }

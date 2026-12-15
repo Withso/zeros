@@ -61,6 +61,9 @@ export async function runToolsSmoke({ page, check }) {
     "codex_apps",
   );
   await expect(
+    panel.locator('[data-tool-id="codex_apps"] [data-tool-count]'),
+  ).toHaveText("12 tools");
+  await expect(
     panel.getByRole("img", { name: "Connected", exact: true }),
   ).toHaveCount(1);
   await expect(panel.locator('[data-tool-id="broken"]')).toHaveText("Broken");
