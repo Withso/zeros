@@ -2,13 +2,15 @@
 // status and a ··· menu (Edit, Remove), then cards: Use and "This computer
 // only", the account, Used in for servers in every repository, Tools (Off /
 // Allow where the runtime enforces it, otherwise a list), and Metadata last.
-// Changes save as you go; Edit is its own step with Cancel and Save.
+// Changes save as you go; Edit is its own step with Cancel and Save. A server
+// an admin removed keeps only its notice and Metadata (Cust-MCP-Roles #3).
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { ChevronDown, Ellipsis, Lock, RefreshCw } from "lucide-react";
+import { ChevronDown, Ellipsis, Lock, RefreshCw, Search } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { Input } from "../../../shared/ui";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../../../shared/ui/primitives/input-group";
 import { Button } from "../../../shared/ui/primitives/button";
 import { Switch } from "../../../shared/ui/primitives/switch";
 import { Checkbox } from "../../../shared/ui/primitives/checkbox";
@@ -38,6 +40,7 @@ import {
   toolAccessEnforced,
   toolLabel,
   toolText,
+  toolsUpdatedText,
   usedInChoices,
   usedInSummary,
   type ThisComputerOnly,
@@ -87,19 +90,28 @@ function draftSignature(value: ConnectionDraft): string {
   return JSON.stringify({ ...draft, argsText: undefined, env: rows(draft.env), headers: rows(draft.headers) });
 }
 
-/** A titled group: the title with an optional count on the right, then its card. */
-function Section({ title, meta, children, className }: { title: string; meta?: string; children: ReactNode; className?: string }) {
+/** A titled group: the title with an optional note on the right and an
+ * optional hint under it, then its card. */
+function Section({ title, meta, hint, children, className }: { title: string; meta?: string; hint?: string; children: ReactNode; className?: string }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className={cn("flex flex-col gap-2", className)}>
-      <h3 id={id} className="text-fg1 m-0 flex items-center gap-1.5 px-0.5 text-xs leading-4.5 font-medium">
-        {title}
-        {meta ? <span className="text-fg3 ml-auto text-3xxs leading-4 font-normal">{meta}</span> : null}
-      </h3>
+      <div className="flex flex-col gap-0.5 px-0.5">
+        <h3 id={id} className="text-fg1 m-0 flex items-center gap-1.5 text-xs leading-4.5 font-medium">
+          {title}
+          {meta ? <span className="text-fg3 ml-auto text-3xxs leading-4 font-normal">{meta}</span> : null}
+        </h3>
+        {hint ? <p className="text-fg3 m-0 text-3xxs leading-4">{hint}</p> : null}
+      </div>
       {children}
     </section>
   );
 }
+
+/** The tools card (Cust-MCP-States #1): SETTINGS_CARD_LIST_CLS split in two,
+ * so its search row and its list share one card. */
+const TOOLS_CARD_CLS = "bg-bg1-raised border-border1 divide-border1 flex flex-col divide-y rounded-lg border px-4";
+const TOOLS_LIST_CLS = "divide-border1 m-0 flex list-none flex-col divide-y p-0 [&>*]:py-2.5";
 
 export interface McpServerDrawerActions {
   onToggle: (enabled: boolean) => void;
@@ -136,7 +148,7 @@ export interface McpDrawerRepositories {
   error: string | null;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, placement = null, repository = null, repositories, noBrowser = null, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, noBrowser = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -149,6 +161,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** A connection check for this server is running. */
   checking?: boolean;
   tools?: readonly string[];
+  /** When `tools` was read (ms since the epoch), if known (Cust-MCP-States #1). */
+  toolsUpdatedAt?: number;
+  /** An admin removed this organization server while it was open
+   * (Cust-MCP-Roles #3): only what it was stays. */
+  removed?: boolean;
   /** The "This computer only" choice, where it applies (D18). */
   placement?: ThisComputerOnly | null;
   /** The repository view the drawer opened from, if any. */
@@ -190,7 +207,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // planes before this choice send no `required`.
   const required = shared && row.cloud?.required === true;
   const fixedOn = required && !row.canEdit && enabled;
-  const usedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
+  // Members don't see Used in: admins choose it (Cust-MCP-Roles #2).
+  const member = shared && !row.canEdit;
+  const usedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined && !member ? row.cloud.usedIn.excluded : null;
   const usedInEditable = editable && !!actions.onUsedIn;
   const [repoQuery, setRepoQuery] = useState("");
   const [repoLimit, setRepoLimit] = useState(TOOL_PAGE);
@@ -225,6 +244,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Button>
         </PopoverTrigger>
         <PopoverContent align="end" size="md" className="flex max-h-96 flex-col gap-2" data-mcp-used-in="">
+          <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4" data-mcp-used-in-title="">{`Use ${name} in`}</p>
           {repositories?.error && !repositories.data ? <MessageRow tone="error" role="alert" flush>{repositories.error}</MessageRow>
             : !repositories?.data ? (
               <div aria-busy="true" className="flex flex-col">
@@ -261,6 +281,17 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     </SettingsRow>
   ) : null;
   const usedInFirst = memberUse && row.canEdit;
+  // An admin shares it with members instead of a Use of their own; theirs
+  // stays only while they have it off, so they can turn it on again
+  // (Cust-MCP-Roles #1).
+  const ownUse = memberUse && (!row.canEdit || !!row.memberOff);
+  // When the tools were read, shown in place of their count.
+  const now = useMemo(() => Date.now(), [toolsUpdatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toolsUpdated = toolsUpdatedText(toolsUpdatedAt, now);
+  // What an organization server's tool limits mean, where they apply
+  // (Cust-MCP-Roles #1 for admins, #2 for members).
+  const toolNote = !shared || !toolControls ? null
+    : member ? "Admins set the most it can do. You can make it stricter." : "The most members get; they can make it stricter";
 
   // Edit is its own step (Cust-MCP-Edit-flows): Cancel drops the draft,
   // a saved draft returns to the details.
@@ -330,15 +361,47 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     );
   }
 
+  const title = (
+    <span className="flex min-w-0 items-center gap-2">
+      <McpLogo server={row.server} size="row" />
+      <span className="min-w-0 truncate">{name}</span>
+    </span>
+  );
+  const metadata = (
+    <Section title="Metadata">
+      <dl className={cn("m-0 flex flex-col divide-y", SETTINGS_CARD_LIST_CLS)}>
+        {mcpServerMetadata(row.server, row.source, row, organizationName)
+          .map((fact) => removed && fact.label === "Available to" ? { ...fact, value: "Nobody" } : fact)
+          .map((fact) => (
+            <div key={fact.label} className="flex min-h-10 min-w-0 items-center justify-between gap-4">
+              <dt className="text-fg3 shrink-0 text-xs leading-4.5">{fact.label}</dt>
+              <dd className={cn("text-fg2 m-0 min-w-0 text-right text-xs leading-4.5 break-all", fact.mono && "font-mono")}>{fact.value}</dd>
+            </div>
+          ))}
+      </dl>
+    </Section>
+  );
+
+  if (removed) {
+    // Cust-MCP-Roles #3: nothing to change or sign in to; agents stop using
+    // it in new chats.
+    return (
+      <>
+        <SideDrawerHeader title={title} status={<Badge variant="neutral" className="font-normal" data-mcp-status="">Removed</Badge>} />
+        <SideDrawerBody>
+          <SettingsList>
+            <MessageRow tone="neutral" role="status" flush>{`An admin removed ${name}. Agents stop using it in new chats.`}</MessageRow>
+          </SettingsList>
+          {metadata}
+        </SideDrawerBody>
+      </>
+    );
+  }
+
   return (
     <>
       <SideDrawerHeader
-        title={(
-          <span className="flex min-w-0 items-center gap-2">
-            <McpLogo server={row.server} size="row" />
-            <span className="min-w-0 truncate">{name}</span>
-          </span>
-        )}
+        title={title}
         status={(
           <Badge variant="neutral" className="font-normal" data-mcp-status="">
             {STATUS_DOT[signingIn ? "warning" : row.tone] ? <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[signingIn ? "warning" : row.tone])} /> : null}
@@ -391,7 +454,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             <SettingsList>
               {memberUse ? (
                 <>
-                  <SettingsRow {...(fixedOn ? {} : { htmlFor: `use-${row.key}` })} label={`Use ${name}`}
+                  {ownUse ? <SettingsRow {...(fixedOn ? {} : { htmlFor: `use-${row.key}` })} label={`Use ${name}`}
                     hint={required && !row.canEdit ? `Required by ${organizationName ?? "your organization"} admins`
                       : !enabled && !row.canEdit ? "An admin turned it off for everyone."
                         : row.memberOff ? "Off for you" : "Agents get its tools in new chats"}>
@@ -404,7 +467,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                       <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled || required}
                         onCheckedChange={actions.onUse} />
                     )}
-                  </SettingsRow>
+                  </SettingsRow> : null}
                   {row.canEdit ? (
                     <SettingsRow htmlFor={`share-${row.key}`} label="Share with members"
                       hint={enabled ? `Everyone in ${organizationName ?? "your organization"} gets it in new chats` : "Off for everyone"}>
@@ -465,9 +528,18 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         )}
 
         {oauth && !readOnly ? (
-          <Section title="Account">
+          // An organization server: each member signs in with their own
+          // account. Admins read that (Cust-MCP-Roles #1) and sign in only
+          // while they aren't; members manage theirs (Cust-MCP-Roles #2).
+          <Section title={!shared ? "Account" : member ? "Your account" : "Accounts"}
+            hint={member ? "Each member signs in with their own account." : undefined}>
             <SettingsList>
-              {noBrowser && signingIn ? (
+              {shared && !member ? (
+                <SettingsRow label="Each member signs in" hint={`With their own ${name} account`}>
+                  <Badge variant="neutral" className="font-normal" data-mcp-each-member="">Required</Badge>
+                </SettingsRow>
+              ) : null}
+              {shared && !member && !signingIn && row.status.label === "Connected" ? null : noBrowser && signingIn ? (
                 <div className="py-3">
                   <McpNoBrowserSignIn name={name} url={noBrowser.url} busy={noBrowser.busy} onCancel={actions.onCancelSignIn} onComplete={noBrowser.onComplete} />
                 </div>
@@ -506,7 +578,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           // Tools (Cust-MCP-States #1): what it offers once connected; until
           // then the section says when they appear. A server that needs
           // sign-in shows none, even from an earlier check.
-          <Section title="Tools" meta={toolsShown ? `${toolList.length} ${toolList.length === 1 ? "tool" : "tools"}` : undefined}>
+          <Section title="Tools"
+            meta={!toolsShown ? undefined : toolNote && !member ? toolNote : toolsUpdated ?? toolText(toolList.length)}
+            hint={toolsShown && toolNote && member ? toolNote : undefined}>
             {!toolsShown ? (
               <SettingsList>
                 <SettingsRow label={<span className="text-fg3">{enabled ? "Tools appear after it connects." : "Tools appear when it’s on and connected."}</span>} />
@@ -514,37 +588,42 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             ) : (
               <>
                 {!toolControls ? <p className="text-fg3 m-0 -mt-1 px-0.5 text-3xxs leading-4">Tool limits aren’t supported here yet.</p> : null}
-                {toolList.length > TOOL_FIRST || actions.onRefreshTools ? (
-                  <div className="flex items-center gap-2">
-                    {toolList.length > TOOL_FIRST ? (
-                      <Input aria-label="Search tools" placeholder={`Search ${toolList.length} tools`} value={toolQuery}
-                        onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_FIRST); }}
-                        className="text-fg1 min-w-0 flex-1 font-sans text-xs" spellCheck={false} />
-                    ) : <span className="flex-1" />}
-                    {actions.onRefreshTools ? (
-                      <Button variant="secondary" loading={checking} disabled={busy || !enabled} onClick={actions.onRefreshTools}>
-                        <RefreshCw aria-hidden="true" />Refresh
-                      </Button>
-                    ) : null}
-                  </div>
-                ) : null}
-                <ul className={cn("m-0 flex list-none flex-col divide-y p-0", SETTINGS_CARD_LIST_CLS)}>
-                  {shownTools.map((tool) => (
-                    <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
-                      <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
-                      {toolControls ? (
-                        <SegmentedControl
-                          aria-label={toolLabel(tool)}
-                          value={disabled.has(tool) ? "off" : "allow"}
-                          options={TOOL_OPTIONS}
-                          disabled={!editable || busy}
-                          onValueChange={(value) => actions.onToolChange(tool, value === "allow")}
-                        />
+                <div className={TOOLS_CARD_CLS}>
+                  {toolList.length > TOOL_FIRST || actions.onRefreshTools ? (
+                    <div className="flex items-center gap-2 py-2.5">
+                      {toolList.length > TOOL_FIRST ? (
+                        <InputGroup className="min-w-0 flex-1">
+                          <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+                          <InputGroupInput aria-label="Search tools" placeholder={`Search ${toolList.length} tools`} value={toolQuery}
+                            onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_FIRST); }}
+                            spellCheck={false} autoComplete="off" />
+                        </InputGroup>
+                      ) : <span className="flex-1" />}
+                      {actions.onRefreshTools ? (
+                        <Button variant="ghost" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onRefreshTools}>
+                          <RefreshCw aria-hidden="true" />Refresh
+                        </Button>
                       ) : null}
-                    </li>
-                  ))}
-                  {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
-                </ul>
+                    </div>
+                  ) : null}
+                  <ul className={TOOLS_LIST_CLS}>
+                    {shownTools.map((tool) => (
+                      <li key={tool} className="flex min-h-10 items-center justify-between gap-4">
+                        <span className="text-fg1 min-w-0 truncate text-xs leading-4.5" title={tool}>{toolLabel(tool)}</span>
+                        {toolControls ? (
+                          <SegmentedControl
+                            aria-label={toolLabel(tool)}
+                            value={disabled.has(tool) ? "off" : "allow"}
+                            options={TOOL_OPTIONS}
+                            disabled={!editable || busy}
+                            onValueChange={(value) => actions.onToolChange(tool, value === "allow")}
+                          />
+                        ) : null}
+                      </li>
+                    ))}
+                    {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
+                  </ul>
+                </div>
                 {matchingTools.length > shownTools.length ? (
                   <Button variant="ghost" size="compact" className="self-start" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
                     {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
@@ -555,16 +634,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Section>
         ) : null}
 
-        <Section title="Metadata">
-          <dl className={cn("m-0 flex flex-col divide-y", SETTINGS_CARD_LIST_CLS)}>
-            {mcpServerMetadata(row.server, row.source, row, organizationName).map((fact) => (
-              <div key={fact.label} className="flex min-h-10 min-w-0 items-center justify-between gap-4">
-                <dt className="text-fg3 shrink-0 text-xs leading-4.5">{fact.label}</dt>
-                <dd className={cn("text-fg2 m-0 min-w-0 text-right text-xs leading-4.5 break-all", fact.mono && "font-mono")}>{fact.value}</dd>
-              </div>
-            ))}
-          </dl>
-        </Section>
+        {metadata}
       </SideDrawerBody>
     </>
   );

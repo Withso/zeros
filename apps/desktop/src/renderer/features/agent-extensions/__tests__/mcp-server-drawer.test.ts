@@ -18,6 +18,7 @@ const render = (row: McpRow, extra: {
   tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
   signingIn?: boolean; noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
+  toolsUpdatedAt?: number; removed?: boolean;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
@@ -25,6 +26,7 @@ const render = (row: McpRow, extra: {
       noBrowser: extra.noBrowser ?? null,
       tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
       repository: extra.repository ?? null, repositories: extra.repositories,
+      toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed,
       actions: Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))) as unknown as McpServerDrawerActions,
     })),
 ));
@@ -227,6 +229,24 @@ describe("the server drawer", () => {
     expect(actions.onRefreshTools).toHaveBeenCalledTimes(1);
   });
 
+  it("puts Search and Refresh in the tools card, with a search icon, and says when the tools were read (Cust-MCP-States #1)", async () => {
+    const tools = ["list_issues", "get_issue", "a", "b", "c", "d", "e"];
+    const row = localRow({ name: "big", transport: "http", url: "https://big.example/mcp", auth: "header" });
+    await render(row, { tools, toolsUpdatedAt: Date.now() - 5 * 60_000 });
+    const tools_ = section("Tools")!;
+    expect(tools_.querySelector("h3")!.textContent).toBe("ToolsUpdated 5 min ago");
+    const search = tools_.querySelector<HTMLInputElement>("input[aria-label='Search tools']")!;
+    const card = tools_.querySelector("ul")!.parentElement!;
+    // One card: the search row first, then the tools.
+    expect(card.contains(search)).toBe(true);
+    expect(card.contains(button("Refresh")!)).toBe(true);
+    expect(card.firstElementChild!.contains(search)).toBe(true);
+    expect(search.closest("[data-slot='input-group']")!.querySelector("svg")).not.toBeNull();
+    // Without a read time it keeps the count.
+    await render(row, { tools });
+    expect(section("Tools")!.querySelector("h3")!.textContent).toBe("Tools7 tools");
+  });
+
   it("says when tools appear for a server with none yet", async () => {
     await render(localRow({ name: "fresh", transport: "http", url: "https://fresh.example/mcp" }));
     expect(section("Tools")!.textContent).toBe("ToolsTools appear after it connects.");
@@ -350,15 +370,19 @@ describe("the server drawer", () => {
     const switches = () => [...section("Use")!.querySelectorAll<HTMLButtonElement>('[role="switch"]')];
     const boxes = () => [...usedInList()!.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
 
-    it("gives a member their own Use switch and Used in to read", async () => {
-      await render(shared(), { repositories });
+    it("gives a member their own Use switch, their own account, and no Used in (Cust-MCP-Roles #2)", async () => {
+      await render(shared(), { repositories, tools: ["search", "update"] });
       expect(switches().map((node) => [node.getAttribute("aria-label"), node.disabled])).toEqual([["Use notion", false]]);
       await act(async () => switches()[0]!.click());
       expect(actions.onUse).toHaveBeenCalledExactlyOnceWith(false);
       expect(actions.onToggle).not.toHaveBeenCalled();
-      expect(section("Repositories")!.textContent).toContain("All but acme/old");
-      await openUsedIn();
-      expect(boxes().map((box) => [box.checked, box.disabled])).toEqual([[true, true], [false, true]]);
+      // Admins choose the repositories; a member's drawer has no Used in.
+      expect(section("Repositories")).toBeUndefined();
+      expect(host.querySelector("button[aria-label^='Used in']")).toBeNull();
+      expect(section("Account")).toBeUndefined();
+      expect(section("Your account")!.textContent).toContain("Each member signs in with their own account.");
+      expect(section("Your account")!.textContent).toContain("Signed in");
+      expect(section("Tools")!.textContent).toContain("Admins set the most it can do. You can make it stricter.");
     });
 
     it("shows a member's turn-off, and an admin's turn-off for everyone", async () => {
@@ -372,13 +396,16 @@ describe("the server drawer", () => {
 
     it("lets an admin share it with everyone and choose its repositories", async () => {
       await render(shared({ canEdit: true }), { repositories });
-      expect(switches().map((node) => node.getAttribute("aria-label"))).toEqual(["Use notion", "Share notion with everyone"]);
+      // Share with members is the admin's switch; no second Use row (Cust-MCP-Roles #1).
+      expect(switches().map((node) => node.getAttribute("aria-label"))).toEqual(["Share notion with everyone"]);
       // Used in sits under the switches for everyone, not in its own card.
       expect(section("Repositories")).toBeUndefined();
       expect(section("Use")!.textContent).toContain("Shared for these repositories");
-      await act(async () => switches()[1]!.click());
+      await act(async () => switches()[0]!.click());
       expect(actions.onToggle).toHaveBeenCalledExactlyOnceWith(false);
       await openUsedIn();
+      // The list is titled (Cust-MCP-Repos #1).
+      expect(usedInList()!.querySelector("[data-mcp-used-in-title]")!.textContent).toBe("Use notion in");
       await act(async () => boxes()[0]!.click());
       await act(async () => boxes()[1]!.click());
       expect(actions.onUsedIn.mock.calls).toEqual([["acme/app", false], ["acme/old", true]]);
@@ -398,24 +425,61 @@ describe("the server drawer", () => {
     it("lets an admin choose whether members can turn it off, under its switch for everyone (D81)", async () => {
       await render(shared({ canEdit: true, required: false }), { repositories });
       expect(switches().map((node) => [node.getAttribute("aria-label"), node.getAttribute("aria-checked")])).toEqual([
-        ["Use notion", "true"], ["Share notion with everyone", "true"], ["Members can turn notion off", "true"]]);
-      await act(async () => switches()[2]!.click());
+        ["Share notion with everyone", "true"], ["Members can turn notion off", "true"]]);
+      await act(async () => switches()[1]!.click());
       expect(actions.onRequired).toHaveBeenCalledExactlyOnceWith(true);
       await render(shared({ canEdit: true, required: true }), { repositories });
-      expect(switches().map((node) => [node.getAttribute("aria-checked"), node.disabled])).toEqual([["true", true], ["true", false], ["false", false]]);
+      expect(switches().map((node) => [node.getAttribute("aria-checked"), node.disabled])).toEqual([["true", false], ["false", false]]);
       expect(section("Use")!.textContent).not.toContain("Required by");
-      await act(async () => switches()[2]!.click());
+      await act(async () => switches()[1]!.click());
       expect(actions.onRequired).toHaveBeenLastCalledWith(false);
       // A control plane before this choice sends no `required`: no switch.
       await render(shared({ canEdit: true }), { repositories });
-      expect(switches()).toHaveLength(2);
+      expect(switches()).toHaveLength(1);
+    });
+
+    it("keeps an admin's own Use only while they have it off, so they can turn it on again", async () => {
+      await render(shared({ canEdit: true, use: false }), { repositories });
+      expect(switches().map((node) => [node.getAttribute("aria-label"), node.getAttribute("aria-checked")])).toEqual([
+        ["Use notion", "false"], ["Share notion with everyone", "true"]]);
+      await act(async () => switches()[0]!.click());
+      expect(actions.onUse).toHaveBeenCalledExactlyOnceWith(true);
+    });
+
+    it("tells an admin each member signs in, and what tool limits mean (Cust-MCP-Roles #1)", async () => {
+      await render(shared({ canEdit: true }), { repositories, tools: ["search", "update"] });
+      const accounts = section("Accounts")!;
+      expect(accounts.textContent).toContain("Each member signs in");
+      expect(accounts.textContent).toContain("With their own notion account");
+      expect(accounts.querySelector("[data-mcp-each-member]")!.textContent).toBe("Required");
+      // Signed in already: nothing for the admin to do here.
+      expect(accounts.textContent).not.toContain("Signed in");
+      expect(section("Tools")!.querySelector("h3")!.textContent).toBe("ToolsThe most members get; they can make it stricter");
+      // Not signed in: the admin's own sign-in follows.
+      await render(shared({ canEdit: true, oauth: { status: "needs-auth" } }), { repositories });
+      expect(section("Accounts")!.textContent).toContain("Not signed in");
+      await act(async () => button("Sign in")!.click());
+      expect(actions.onSignIn).toHaveBeenCalledOnce();
+    });
+
+    it("shows a server an admin removed with only what it was (Cust-MCP-Roles #3)", async () => {
+      await render(shared(), { repositories, tools: ["search"], removed: true });
+      expect(host.querySelector("[data-mcp-status]")!.textContent).toBe("Removed");
+      expect(host.querySelector("button[aria-label^='More for']")).toBeNull();
+      expect(host.querySelector('[role="status"]')!.textContent).toBe("An admin removed notion. Agents stop using it in new chats.");
+      expect(section("Use")).toBeUndefined();
+      expect(section("Your account")).toBeUndefined();
+      expect(section("Tools")).toBeUndefined();
+      expect(host.querySelector('[role="switch"]')).toBeNull();
+      const facts = Object.fromEntries([...host.querySelectorAll("dl > div")].map((fact) => [fact.querySelector("dt")!.textContent, fact.querySelector("dd")!.textContent]));
+      expect(facts["Available to"]).toBe("Nobody");
     });
 
     it("waits for the repositories quietly, and says when they can't load", async () => {
-      await render(shared(), { repositories: { data: undefined, error: null } });
+      await render(shared({ canEdit: true }), { repositories: { data: undefined, error: null } });
       await openUsedIn();
       expect(usedInList()!.querySelector('[aria-busy="true"]')).not.toBeNull();
-      await render(shared(), { repositories: { data: undefined, error: "Couldn’t load repositories." } });
+      await render(shared({ canEdit: true }), { repositories: { data: undefined, error: "Couldn’t load repositories." } });
       expect(usedInList()!.querySelector('[role="alert"]')!.textContent).toBe("Couldn’t load repositories.");
     });
 
@@ -436,6 +500,7 @@ describe("the server drawer", () => {
       expect(switches().map((node) => node.getAttribute("aria-label"))).toEqual(["Use notion"]);
       expect(section("Repositories")!.textContent).toContain("All but acme/old");
       await openUsedIn();
+      expect(usedInList()!.querySelector("[data-mcp-used-in-title]")!.textContent).toBe("Use notion in");
       expect(boxes().map((box) => [box.checked, box.disabled])).toEqual([[true, false], [false, false]]);
       await act(async () => boxes()[0]!.click());
       expect(actions.onUsedIn).toHaveBeenCalledExactlyOnceWith("acme/app", false);
@@ -450,10 +515,10 @@ describe("the server drawer", () => {
     it("shows the account a repository signs in with in a repository view", async () => {
       const accounts = [{ id: "22222222-2222-4222-8222-222222222222", label: null, identity: "ada@example.test", isDefault: true, status: "connected" as const }];
       await render(shared({ accounts }), { repository: "acme/app", repositories });
-      const trigger = section("Account")!.querySelector<HTMLButtonElement>('[aria-label="Account in acme/app"]')!;
+      const trigger = section("Your account")!.querySelector<HTMLButtonElement>('[aria-label="Account in acme/app"]')!;
       expect(trigger.textContent).toContain("ada@example.test · Default");
       await render(shared({ accounts }), { repositories });
-      expect(section("Account")!.querySelector('[aria-label="Account in acme/app"]')).toBeNull();
+      expect(section("Your account")!.querySelector('[aria-label="Account in acme/app"]')).toBeNull();
     });
   });
 
