@@ -12,6 +12,7 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   ChevronDown,
   CircleCheck,
   CircleDot,
@@ -54,6 +55,7 @@ import {
   Tooltip,
 } from "@/renderer/shared/ui/primitives";
 import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/renderer/shared/ui/primitives/popover";
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import { cn } from "@/renderer/shared/ui/cn";
 import { copyWithToast } from "../../pr/copy-with-toast";
@@ -596,6 +598,7 @@ export function PrStatusCard({
   onMerge,
   onMarkReady,
   onAddToChat,
+  approve,
 }: {
   view: PrStatusView;
   loading?: boolean;
@@ -615,6 +618,8 @@ export function PrStatusCard({
   onMerge: (method: ReviewMergeMethod) => void;
   onMarkReady: () => void;
   onAddToChat: (text: string) => void;
+  /** Present when the viewer may approve: an open, ready PR someone else opened that they have not approved yet. */
+  approve?: { login: string; busy: boolean; onApprove: () => void } | null;
 }) {
   const readyAction = view.action === "ready" && confirmed;
   if (loading && !readyAction) return <PrStatusLoadingCard action={view.action !== null} />;
@@ -641,6 +646,14 @@ export function PrStatusCard({
           <span className="text-fg1 truncate text-xs font-medium">{view.title}</span>
           {summary ? <span data-review-pr-status-summary="" title={summary} className="text-fg3 min-w-0 truncate text-3xxs leading-4">{summary}</span> : null}
         </div>
+        {view.action === "merge" && approve && !statusUnknown ? (
+          <ApproveAction
+            login={approve.login}
+            busy={approve.busy}
+            reason={agentWorking ? AGENT_WORKING_REASON : null}
+            onApprove={approve.onApprove}
+          />
+        ) : null}
         {view.action === "merge" ? (
           <MergeAction
             provider={provider}
@@ -818,6 +831,50 @@ export function MergeAction({
     >
       {selected.label}
     </SplitButton>,
+    reason,
+  );
+}
+
+/** A secondary Approve with a short confirm: approving publishes a review under the viewer's GitHub account. */
+function ApproveAction({
+  login,
+  busy,
+  reason,
+  onApprove,
+}: {
+  login: string;
+  busy: boolean;
+  reason: string | null;
+  onApprove: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return blockedTooltip(
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button variant="secondary" disabled={!!reason} loading={busy}>
+          <Check />
+          Approve
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" size="sm" className="flex flex-col gap-3 p-3">
+        <p className="text-fg1 m-0 text-xs">Approve this pull request on GitHub as {login}?</p>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" size="compact" onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            size="compact"
+            onClick={() => {
+              setOpen(false);
+              onApprove();
+            }}
+          >
+            Approve
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>,
     reason,
   );
 }

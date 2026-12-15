@@ -49,11 +49,13 @@ import {
   postPrLineComment,
   replyPrReviewThread,
   setPrReviewThreadResolved,
+  approvePr,
 } from "../git/github";
 import {
   prLineCommentSchema,
   prThreadReplySchema,
   prThreadResolveSchema,
+  prApproveSchema,
 } from "@zeros/protocol/github-review";
 
 import {
@@ -5224,6 +5226,9 @@ export class WorkspaceService {
         if (params.kind === "resolve") {
           await setPrReviewThreadResolved(prThreadResolveSchema.parse(params));
           return { ok: true };
+        }
+        if (params.kind === "approve") {
+          return approvePr(prApproveSchema.parse(params));
         }
         if (params.kind !== undefined) {
           throw new GitError({ code: "VALIDATION_FAILED", message: "Unknown review comment action." });

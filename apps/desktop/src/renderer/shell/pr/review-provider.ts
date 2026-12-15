@@ -35,7 +35,7 @@ import {
   type PrCommitSummary,
   type PrTimelineItem,
 } from "../../platform/git";
-import { getPrReviewDiff } from "../../platform/github-review";
+import { approvePr, getPrReviewDiff } from "../../platform/github-review";
 import { retryCloudPrReviewDiff } from "../../platform/cloud-pr-direct";
 import { GITHUB_MERGE_METHOD_LABELS } from "../../platform/pr-merge-method";
 import type { PrReviewDiff } from "@zeros/protocol/github-review";
@@ -111,6 +111,8 @@ export interface ReviewProvider {
   /** Start the head commit's failed runs again; Checks offers Re-run failed
    *  only when present. */
   rerunFailedChecks?(target: ReviewTarget, headSha: string): Promise<{ rerun: number }>;
+  /** Submit an approving review of the target's revision; Review offers Approve only when present. */
+  approve?(target: ReviewTarget): Promise<void>;
 }
 
 function githubPrNumber(target: ReviewTarget): number {
@@ -171,6 +173,11 @@ const githubProvider: ReviewProvider = {
   updateBody: (target, body) => ghPrUpdate({ ...githubArgs(target), body }),
   updateTitle: (target, title) => ghPrUpdate({ ...githubArgs(target), title }),
   rerunFailedChecks: (target, headSha) => ghPrRerunFailed({ ...githubArgs(target), headSha }),
+  approve: async (target) => {
+    const { headSha, baseSha } = target.revision ?? {};
+    if (!headSha || !baseSha) throw new Error("Refresh the pull request before approving it.");
+    await approvePr({ workspaceId: target.workspaceId, prNumber: githubPrNumber(target), revision: { headSha, baseSha } });
+  },
 };
 
 /** Pick the provider for an explicit workspace origin host. Unsupported hosts

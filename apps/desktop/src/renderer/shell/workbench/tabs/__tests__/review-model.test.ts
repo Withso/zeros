@@ -9,6 +9,7 @@ import {
   activityCount,
   composeTimeline,
   composerChatFor,
+  approvingViewer,
   derivePrStatusView,
   isPrStatusViewChecking,
   filterTimelineEvents,
@@ -353,6 +354,22 @@ describe("latestReviewsByAuthor", () => {
       ["sam", "COMMENTED"],
       ["priya", "CHANGES_REQUESTED"],
     ]);
+  });
+});
+
+describe("approvingViewer", () => {
+  it("offers Approve to someone else on an open, ready PR they have not approved", () => {
+    expect(approvingViewer(pr({ state: "ready", authorLogin: "alex" }), "priya", [])).toBe("priya");
+    expect(approvingViewer(pr({ state: "ready", authorLogin: "alex" }), "priya", [review("priya", "CHANGES_REQUESTED", 1)])).toBe("priya");
+  });
+  it.each([
+    ["their own PR", pr({ state: "ready", authorLogin: "Priya" }), "priya", []],
+    ["a draft", pr({ state: "draft", authorLogin: "alex" }), "priya", []],
+    ["a merged PR", pr({ state: "merged", authorLogin: "alex" }), "priya", []],
+    ["an unknown viewer", pr({ state: "ready", authorLogin: "alex" }), null, []],
+    ["a PR they already approved", pr({ state: "ready", authorLogin: "alex" }), "priya", [review("priya", "APPROVED", 1)]],
+  ] as const)("hides Approve on %s", (_label, value, login, timeline) => {
+    expect(approvingViewer(value, login, timeline)).toBeNull();
   });
 });
 

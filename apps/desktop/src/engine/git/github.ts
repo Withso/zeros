@@ -2830,6 +2830,7 @@ export const getPrReviewDiff = inlineReview.diff;
 export const postPrLineComment = inlineReview.post;
 export const replyPrReviewThread = inlineReview.reply;
 export const setPrReviewThreadResolved = inlineReview.setResolved;
+export const approvePr = inlineReview.approve;
 
 export interface MergePrOptions {
   workspaceId: string;

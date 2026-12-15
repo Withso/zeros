@@ -235,6 +235,14 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
             resolved: z.boolean(),
           })
           .strict(),
+        // An approving review of exactly the reviewed head.
+        z
+          .object({
+            prNumber: number,
+            ...revision,
+            kind: z.literal("approve"),
+          })
+          .strict(),
       ]),
     })
     .strict(),

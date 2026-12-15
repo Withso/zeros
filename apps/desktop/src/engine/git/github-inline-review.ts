@@ -2,9 +2,11 @@ import type { Octokit } from "@octokit/rest";
 import {
   githubReviewPathSchema,
   githubReviewTargetSchema,
+  prApproveSchema,
   prLineCommentSchema,
   prThreadReplySchema,
   prThreadResolveSchema,
+  type PrApproveInput,
   type PrCodeAnnotation,
   type PrCommentResult,
   type PrInlineReview,
@@ -513,5 +515,33 @@ export function createGithubInlineReviewService(deps: Dependencies) {
       ),
     );
   }
-  return { get, diff, post, reply, setResolved };
+  async function approve(input: PrApproveInput): Promise<PrCommentResult> {
+    const opts = prApproveSchema.parse(input);
+    const repository = await repositoryFor(opts.workspaceId);
+    const pr = await deps.withAuth((oct) =>
+      oct.pulls.get({ ...repository, pull_number: opts.prNumber }),
+    );
+    if (
+      pr.data.head.sha !== opts.headSha ||
+      pr.data.base.sha !== opts.baseSha ||
+      pr.data.state !== "open" ||
+      pr.data.draft === true
+    )
+      throw new GitError({
+        code: "PR_CHANGED",
+        message: "The pull request changed on GitHub.",
+        remediation: "Refresh to review the new commits before approving.",
+      });
+    const result = await deps.withAuth((oct) =>
+      oct.pulls.createReview({
+        ...repository,
+        pull_number: opts.prNumber,
+        event: "APPROVE",
+        commit_id: opts.headSha,
+      }),
+    );
+    return { id: result.data.id, url: result.data.html_url };
+  }
+
+  return { get, diff, post, reply, setResolved, approve };
 }

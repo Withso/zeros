@@ -303,6 +303,8 @@ export class CloudGithubPrService {
           result = await review.reply(canonical, p.prNumber, p);
         else if (p.kind === "resolve")
           result = await review.resolve(canonical, p.prNumber, p);
+        else if (p.kind === "approve")
+          result = await api.approve(canonical, p.prNumber, p);
         else result = await api.comment(canonical, p.prNumber, p.body);
         break;
       }

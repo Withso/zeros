@@ -301,6 +301,35 @@ describe("cloud GitHub API", () => {
     });
   });
 
+  it("approves exactly the reviewed head", async () => {
+    const { api, fetch } = fixture((path, init) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (init.method === "POST")
+        return Response.json({ id: 90, html_url: `${pull.html_url}#pullrequestreview-90` });
+      return Response.json({ ...pull, draft: false });
+    });
+    await expect(api.approve(target, 7, { headSha: head, baseSha: base })).resolves.toEqual({
+      id: 90,
+      url: `${pull.html_url}#pullrequestreview-90`,
+    });
+    const write = fetch.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(String(write?.[0])).toBe("https://api.github.com/repositories/42/pulls/7/reviews");
+    expect(JSON.parse(String(write?.[1]?.body))).toEqual({ event: "APPROVE", commit_id: head });
+  });
+
+  it.each([
+    ["a moved head", { draft: false, head: { ...pull.head, sha: "c".repeat(40) } }],
+    ["a draft", { draft: true }],
+  ])("refuses to approve %s", async (_label, change) => {
+    const { api, fetch } = fixture((path) =>
+      Response.json(path === "/repositories/42" ? repository : { ...pull, ...change }),
+    );
+    await expect(api.approve(target, 7, { headSha: head, baseSha: base })).rejects.toMatchObject({
+      code: "github_pr_changed",
+    });
+    expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
+
   it("checks both diff revisions before posting a line comment", async () => {
     const { api, fetch } = fixture((path) =>
       Response.json(path === "/repositories/42" ? repository : pull),

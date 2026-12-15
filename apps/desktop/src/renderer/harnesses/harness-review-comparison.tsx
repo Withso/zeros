@@ -130,6 +130,9 @@ const provider: ReviewProvider = {
       : [],
   },
   authStatus: async () => ({ authenticated: true, login: "fixture-reviewer" }),
+  approve: async () => {
+    (window as { reviewApprovals?: number }).reviewApprovals = ((window as { reviewApprovals?: number }).reviewApprovals ?? 0) + 1;
+  },
   getPr: async ({ reviewRef }) => {
     if (fixtureParams.has("holdMetadata")) await metadataReady;
     return prFor(Number(reviewRef));
