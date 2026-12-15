@@ -5720,6 +5720,11 @@ function AgentChatBody({
                       />
                       <ContextGauge
                         usage={session.usage}
+                        planAgentId={
+                          isCloudWorkspace(chatThread?.folder)
+                            ? null
+                            : (session.agentId ?? chatThread?.agentId ?? null)
+                        }
                         onCompactNow={
                           supportsCompactNow ? handleCompactNow : undefined
                         }

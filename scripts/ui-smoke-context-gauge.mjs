@@ -194,5 +194,48 @@ export async function runContextGaugeSmoke({ page, harnessBase }) {
     await expect(compact).toBeEnabled();
     console.log(`  [ok] ${placement}: Compact now follows readiness even with an empty composer`);
   }
+
+  // Plan usage below Context (Chat-Prop-context-usage, -states): read when the
+  // popup opens, yellow from 80%, red with the reset at 100%, Cursor's monthly
+  // windows, one line for an API key, and before the first message too.
+  const openPlan = async (query) => {
+    await page.goto(`${harnessBase}/harness-context-gauge.html?${query}`);
+    await page.getByRole("button", { name: /^(Context ·|Send a message)/ }).click();
+    const plan = panel.locator("[data-plan-usage]");
+    await expect(plan).toBeVisible();
+    return plan;
+  };
+  const fill = (plan, id) => plan.locator(`[data-plan-window="${id}"] [role="progressbar"] > div`);
+  let plan = await openPlan("plan=claude");
+  await expect(plan).toContainText("Claude Max");
+  await expect(plan).toContainText("ada@studio.dev");
+  await expect(plan.locator('[data-plan-window="five-hour"]')).toContainText("64% used");
+  await expect(plan.locator('[data-plan-window="five-hour"]')).toContainText("Resets in 2 h 10 min");
+  const width = await panel.evaluate((element) => element instanceof HTMLElement ? element.offsetWidth : 0);
+  expect(width).toBe(300);
+  expect(await page.evaluate(() => window.planUsageReads)).toBe(1);
+  plan = await openPlan("plan=codex&used=31,86");
+  await expect(plan).toContainText("ChatGPT Pro");
+  await expect(fill(plan, "weekly")).toHaveClass(/bg-yellow-text/);
+  await expect(fill(plan, "five-hour")).toHaveClass(/bg-accent/);
+  plan = await openPlan("plan=claude&used=100,71&reset=42,5940");
+  await expect(plan.locator('[data-plan-window="five-hour"]')).toContainText("Limit reached");
+  await expect(plan).toContainText("Resets in 42 min; switch model or account to keep going");
+  await expect(fill(plan, "five-hour")).toHaveClass(/bg-red-text/);
+  plan = await openPlan("plan=cursor&used=38,12");
+  await expect(plan).toContainText("Cursor models · monthly");
+  await expect(plan).toContainText("Third-party models · monthly");
+  plan = await openPlan("plan=apikey");
+  await expect(plan).toHaveText(/API key\s*No plan limits/);
+  expect(await page.evaluate(() => window.planUsageReads)).toBe(0);
+  plan = await openPlan("plan=claude&empty");
+  await expect(panel).toContainText("Send a message to see context usage.");
+  await expect(plan).toContainText("5-hour limit");
+  await page.goto(`${harnessBase}/harness-context-gauge.html`);
+  await page.getByRole("button", { name: /^Context ·/ }).click();
+  await expect(panel).toBeVisible();
+  await expect(panel.locator("[data-plan-usage]")).toHaveCount(0);
+  console.log("  [ok] plan usage: header, 5-hour/weekly and Cursor monthly meters, 80%/100% tones, limit copy, API key line, before the first message, none without a plan");
+
   expect(errors).toEqual([]);
 }
