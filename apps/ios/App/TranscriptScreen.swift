@@ -24,7 +24,8 @@ struct TranscriptScreen: View {
     /// Messages on their way, or sent and not yet read back, drawn as bubbles until the transcript has them.
     private var outgoing: [OutgoingMessage] {
         let rows = store.transcript.value?.read.snapshot?.rows.values
-        return SendCardStatus.outgoing(store.sender.queue, held: store.sender.held)
+        let sender = store.sender
+        return SendCardStatus.outgoing(sender.queue, held: sender.held, confirming: sender.confirming)
             .filter { item in !(rows?.contains { $0.msgId == item.id } ?? false) && !item.text.isEmpty }
     }
 
@@ -173,7 +174,7 @@ struct TranscriptScreen: View {
     private var switcher: some View {
         Button { switching = true } label: {
             HStack(spacing: 6) {
-                if store.sender.busy {
+                if store.sender.busy || !outgoing.isEmpty {
                     ActivityLead(subject: .session(id: store.key.chatID), working: true)
                 }
                 Text(title).font(.headline).foregroundStyle(ZerosColor.ink)

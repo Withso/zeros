@@ -454,6 +454,21 @@ struct ChatSendQueueTests {
         #expect(SendCardStatus.outgoing(queue, held: true).isEmpty == false)
     }
 
+    @Test func anAnswerLostOnTheWayStaysSendingWhileTheChatIsAsked() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a", "Run the tests"))
+        queue.begin("a")
+        // Backgrounding the app or a dropped connection loses the answer: the message may have arrived.
+        queue.settle("a", .lost, at: now)
+        // While the phone reads whether it arrived, the message still shows as sending and no warning flashes.
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: false, held: false, confirming: true) == nil)
+        #expect(SendCardStatus.outgoing(queue, held: false, confirming: true)
+            == [OutgoingMessage(id: "a", text: "Run the tests", sending: true)])
+        // Only a read that couldn't answer leaves it unconfirmed.
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: false, held: false) == .unconfirmed)
+        #expect(SendCardStatus.outgoing(queue, held: false).isEmpty)
+    }
+
     @Test func aFailedSaveTakesBackOnlyItsOwnChange() throws {
         var queue = ChatSendQueue()
         queue.enqueue(try send("a"))

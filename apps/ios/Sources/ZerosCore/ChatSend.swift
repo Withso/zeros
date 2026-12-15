@@ -372,10 +372,12 @@ public enum SendCardStatus: Sendable, Equatable {
 
     /// `live`: the chat's turn state from the account stream, nil when unknown or idle. `inChat`: the delivered
     /// message is in the transcript. `held`: something keeps the next message back (a turn, a Stop, a pause). When
-    /// nothing does, the first message is on its way now and shows in the chat, not in the card.
-    public init?(_ queue: ChatSendQueue, online: Bool, live: AccountStreamLiveState?, inChat: Bool, held: Bool = true) {
+    /// nothing does, the first message is on its way now and shows in the chat, not in the card. `confirming`: the phone
+    /// is reading whether an unconfirmed message arrived, so it still shows as sending rather than as a warning.
+    public init?(_ queue: ChatSendQueue, online: Bool, live: AccountStreamLiveState?, inChat: Bool, held: Bool = true,
+                 confirming: Bool = false) {
         let entries = queue.entries
-        if entries.contains(where: { $0.state == .unconfirmed }) { self = .unconfirmed; return }
+        if !confirming, entries.contains(where: { $0.state == .unconfirmed }) { self = .unconfirmed; return }
         if let failed = entries.first(where: { $0.state == .notSent }) { self = .notSent(reason: failed.reason); return }
         if queue.pausedAfterStop { self = .pausedAfterStop(count: entries.count); return }
         if !online && entries.contains(where: { $0.state == .waiting }) { self = .offline(count: entries.count); return }
@@ -392,10 +394,11 @@ public enum SendCardStatus: Sendable, Equatable {
 
     /// The message this phone is sending now, or sent and the chat doesn't show yet: drawn in the chat at once, as on
     /// the Mac, instead of waiting for the transcript to catch up.
-    public static func outgoing(_ queue: ChatSendQueue, held: Bool) -> [OutgoingMessage] {
+    public static func outgoing(_ queue: ChatSendQueue, held: Bool, confirming: Bool = false) -> [OutgoingMessage] {
         var shown: [OutgoingMessage] = []
         if let delivered = queue.delivered { shown.append(.init(id: delivered.id, text: delivered.text)) }
-        if !held, let head = queue.entries.first, head.state == .waiting || head.state == .sending {
+        if !held, let head = queue.entries.first,
+           head.state == .waiting || head.state == .sending || (confirming && head.state == .unconfirmed) {
             shown.append(.init(id: head.id, text: head.text, sending: true))
         }
         return shown
