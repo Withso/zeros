@@ -203,9 +203,17 @@ struct TranscriptScreen: View {
             guard geometry.contentSize.height > 0, geometry.containerSize.height > 0 else { return nil }
             return geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom > geometry.containerSize.height
         } action: { _, needsScroll in
-            guard !placedTimeline, let needsScroll, let last = page.groups.last?.id else { return }
+            // Placed once the read has settled: a cached copy can be shorter than the screen, and placing it would
+            // leave the full chat opened at its top.
+            guard !placedTimeline, !store.transcript.loading, let needsScroll, let last = page.groups.last?.id else { return }
             placedTimeline = true
             if needsScroll { position.scrollTo(id: last, anchor: .bottom) }
+        }
+        // The read settled after the first layout: open at the newest message.
+        .onChange(of: store.transcript.loading) { _, loading in
+            guard !loading, !placedTimeline, let last = store.transcript.value?.groups.last?.id else { return }
+            placedTimeline = true
+            position.scrollTo(id: last, anchor: .bottom)
         }
         .onScrollGeometryChange(for: Bool.self) { geometry in
             geometry.visibleRect.maxY >= geometry.contentSize.height - 16
