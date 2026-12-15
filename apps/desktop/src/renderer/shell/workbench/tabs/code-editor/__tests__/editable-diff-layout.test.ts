@@ -23,7 +23,7 @@ interface Fixture {
   render: () => void;
 }
 /** The selection suite declares the shared global with only `value`. */
-type FixtureWindow = Window & { diffFixture: Fixture };
+type FixtureWindow = { diffFixture: Fixture };
 
 let browser: Browser;
 let plain: string;
@@ -40,7 +40,7 @@ beforeAll(async () => {
 afterAll(async () => { await browser?.close(); });
 
 const setLayout = (page: Page, diffStyle: Fixture["diffStyle"]) =>
-  page.evaluate((diffStyle) => { (window as FixtureWindow).diffFixture.diffStyle = diffStyle; (window as FixtureWindow).diffFixture.render(); }, diffStyle);
+  page.evaluate((diffStyle) => { (window as unknown as FixtureWindow).diffFixture.diffStyle = diffStyle; (window as unknown as FixtureWindow).diffFixture.render(); }, diffStyle);
 
 /** A row of the new (editable) side, by its line number. */
 const newSideRow = (page: Page, line: number) => page.evaluate((line) => {
@@ -91,7 +91,7 @@ describe.each(PLACEMENTS)("editable diff layout (%s)", (_placement, cwd) => {
       await expect.poll(() => layout(page)).toEqual({ type: "split", oldSideEditable: false, newSideEditable: true });
       await focusNewSide(page, 6);
       await page.keyboard.insertText("X");
-      await expect.poll(() => page.evaluate(() => (window as FixtureWindow).diffFixture.value)).toContain("\nline 6;X\n");
+      await expect.poll(() => page.evaluate(() => (window as unknown as FixtureWindow).diffFixture.value)).toContain("\nline 6;X\n");
     } finally { await page.close(); }
   });
 
@@ -102,10 +102,10 @@ describe.each(PLACEMENTS)("editable diff layout (%s)", (_placement, cwd) => {
       await expect.poll(() => layout(page)).toEqual({ type: "split", oldSideEditable: false, newSideEditable: true });
       await focusNewSide(page, 6);
       await page.keyboard.insertText("X");
-      await expect.poll(() => page.evaluate(() => (window as FixtureWindow).diffFixture.value)).toContain("\nline 6;X\n");
+      await expect.poll(() => page.evaluate(() => (window as unknown as FixtureWindow).diffFixture.value)).toContain("\nline 6;X\n");
       await setLayout(page, "unified");
       await expect.poll(() => layout(page)).toEqual({ type: "single", oldSideEditable: false, newSideEditable: true });
-      expect(await page.evaluate(() => (window as FixtureWindow).diffFixture.value)).toContain("\nline 6;X\n");
+      expect(await page.evaluate(() => (window as unknown as FixtureWindow).diffFixture.value)).toContain("\nline 6;X\n");
     } finally { await page.close(); }
   });
 
@@ -131,18 +131,18 @@ describe.each(PLACEMENTS)("editable diff layout (%s)", (_placement, cwd) => {
       await expect.poll(() => layout(page)).toEqual({ type: "split", oldSideEditable: false, newSideEditable: true });
       const row = await focusNewSide(page, 6);
       await page.keyboard.insertText("X");
-      await expect.poll(() => page.evaluate(() => (window as FixtureWindow).diffFixture.value)).toContain("\nline 6;X\n");
+      await expect.poll(() => page.evaluate(() => (window as unknown as FixtureWindow).diffFixture.value)).toContain("\nline 6;X\n");
       await page.mouse.move(row.x + 20, row.y + row.height / 2);
       await page.mouse.move(row.x + 24, row.y + row.height / 2);
       await expect.poll(() => utilityButton(page)).not.toBeNull();
       const button = (await utilityButton(page))!;
       await page.mouse.click(button.x, button.y);
       await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("TEXTAREA");
-      const before = await page.evaluate(() => (window as FixtureWindow).diffFixture.value);
+      const before = await page.evaluate(() => (window as unknown as FixtureWindow).diffFixture.value);
       await page.keyboard.type("Looks good");
-      expect(await page.evaluate(() => (window as FixtureWindow).diffFixture.value)).toBe(before);
+      expect(await page.evaluate(() => (window as unknown as FixtureWindow).diffFixture.value)).toBe(before);
       await page.keyboard.press("Control+Enter");
-      await expect.poll(() => page.evaluate(() => (window as FixtureWindow).diffFixture.created)).toEqual([{
+      await expect.poll(() => page.evaluate(() => (window as unknown as FixtureWindow).diffFixture.created)).toEqual([{
         anchor: expect.objectContaining({ path: "file.ts", side: "new", startLine: 6, endLine: 6, context: "line 6;X" }),
         body: "Looks good",
       }]);
