@@ -1,6 +1,5 @@
 import {
   memo,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -39,7 +38,7 @@ import {
 import { cn } from "@/renderer/shared/ui/cn";
 import { GithubIcon } from "@/renderer/shared/ui/github-icon";
 import { initialsOf } from "@/renderer/shared/lib/initials";
-import { renderMarkdown } from "@/renderer/features/agent/markdown";
+import { ReviewMarkdown } from "./review-suggestion";
 import { AgentIcon } from "@/renderer/features/agent/agent-icon";
 import {
   getTeamStoreState,
@@ -162,10 +161,12 @@ function useViewerIdentity(): { name: string; avatarUrl?: string | null } {
 
 const ReviewCommentBody = memo(function ReviewCommentBody({
   body,
+  replaces,
 }: {
   body: string;
+  /** The thread's anchored source, so a suggested change shows what it replaces. */
+  replaces?: string | undefined;
 }) {
-  const html = useMemo(() => renderMarkdown(body), [body]);
   return (
     <div
       data-review-comment-body
@@ -175,10 +176,7 @@ const ReviewCommentBody = memo(function ReviewCommentBody({
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
     >
-      <div
-        className="zeros-md-prose"
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
+      <ReviewMarkdown body={body} replaces={replaces} />
     </div>
   );
 });
@@ -423,7 +421,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
                   <div className="flex-1" />
                   {openButton}
                 </div>
-                <ReviewCommentBody body={comment.body} />
+                <ReviewCommentBody body={comment.body} replaces={thread.anchor.context} />
               </div>
             </article>
           ))}
@@ -567,7 +565,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
                     />
                   </div>
                 ) : (
-                  <ReviewCommentBody body={comment.body} />
+                  <ReviewCommentBody body={comment.body} replaces={thread.anchor.context} />
                 )}
               </div>
             </article>
