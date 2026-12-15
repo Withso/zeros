@@ -129,7 +129,7 @@ actor LiveTransport: ShellTransport {
         catch let error as AuthHTTPError where (400..<500).contains(error.status) && error.status != 429 {
             throw CloudRefusal(status: error.status, code: error.code ?? "unavailable")
         }
-        guard let url = ticket.socketURL else { throw ShellError.mismatchedOwner }
+        guard let url = ticket.socketURL else { throw BridgeTicketInvalid() }
         return WebSocketBridge(url: url, protocols: ticket.offeredProtocols)
     }
 

@@ -11,6 +11,7 @@ struct TranscriptScreen: View {
     @State private var atBottom = true
     /// A pull to refresh holds the top of the timeline open; a programmatic scroll then fights it, so none runs.
     @State private var refreshing = false
+    @State private var planFailed = false
     @State private var expanded: Set<String> = []
     @State private var expandedRuns: Set<String> = []
     /// You have moved the chat yourself, so opening it no longer pulls it to the end.
@@ -255,10 +256,11 @@ struct TranscriptScreen: View {
         .onChange(of: page.groups.last?.entries.last?.id) { _, _ in
             if atBottom, !refreshing { position.scrollTo(edge: .bottom) }
         }
-        // A new question or approval comes into view, and VoiceOver says so.
-        .onChange(of: store.asks.asks.last?.id) { _, id in
-            guard let id else { return }
-            if !refreshing { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } }
+        // A question or approval that just arrived comes into view, and VoiceOver says so; one settling doesn't.
+        // A pull to refresh shows what is already there, so it does neither.
+        .onChange(of: store.asks.asks.map(\.id)) { old, new in
+            guard let id = new.last(where: { !old.contains($0) }), !refreshing else { return }
+            withAnimation(.snappy) { position.scrollTo(edge: .bottom) }
             let words = id.hasPrefix("p:") ? String(localized: "The agent needs your approval.")
                                            : String(localized: "The agent has a question.")
             AccessibilityNotification.Announcement(words).post()
@@ -335,9 +337,15 @@ struct TranscriptScreen: View {
     }
 
     private var planActions: PlanActions {
-        PlanActions(busy: !outgoing.isEmpty || store.sender.submitting) { id, decision in
+        PlanActions(busy: !outgoing.isEmpty || store.sender.submitting, failed: planFailed) { id, decision in
             let text = decision == .approve ? String(localized: "Approved the plan") : String(localized: "Rejected the plan")
-            Task { try? await store.sender.send(text, options: .plan(id, decision)) }
+            planFailed = false
+            Task {
+                do { try await store.sender.send(text, options: .plan(id, decision)) }
+                catch SendError.inProgress {}
+                // Not saved, so not sent: say so, and the card's actions stay to try again.
+                catch { planFailed = true }
+            }
         }
     }
 
@@ -712,6 +720,8 @@ private struct SelectableText: UIViewRepresentable {
 struct PlanActions {
     /// A message of yours is still on its way, so the card waits rather than answer twice.
     let busy: Bool
+    /// The last answer couldn't be saved to send.
+    let failed: Bool
     let answer: (String, CloudPromptPlanDecision) -> Void
 }
 
@@ -730,6 +740,9 @@ private struct PlanCard: View {
             }
             if let actions, review.pending, let id = review.reviewID {
                 CardActions { buttons(actions, id) }.disabled(actions.busy)
+                if actions.failed {
+                    Text("Couldn’t send your answer. Try again.").font(.footnote).foregroundStyle(Color("red-text"))
+                }
             } else if review.pending {
                 Text("Answer this plan in Zeros on your Mac.").font(.footnote).foregroundStyle(ZerosColor.secondary)
             }

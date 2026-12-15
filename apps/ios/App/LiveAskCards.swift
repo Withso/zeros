@@ -69,7 +69,7 @@ struct AnswerStatus: View {
 }
 
 /// A question the agent waits on: each question's options with the provider's pick preselected, a free answer when
-/// it allows one, then Skip or Send answer.
+/// it allows one, then Send answer. A question the agent doesn't wait on is shown, and answered on the Mac.
 struct QuestionCard: View {
     let question: LiveQuestion
     let state: LiveAskSession.AnswerState?
@@ -83,13 +83,13 @@ struct QuestionCard: View {
         self.state = state
         self.answer = answer
         // The provider's own pick comes preselected, one at most where only one can be chosen.
-        _picked = State(initialValue: Dictionary(uniqueKeysWithValues: question.items.map { item in
+        _picked = State(initialValue: Dictionary(question.items.map { item in
             let offered = item.defaults.filter { id in item.options.contains { $0.id == id } }
             return (item.id, Set(offered.prefix(item.multiSelect ? offered.count : 1)))
-        }))
+        }, uniquingKeysWith: { first, _ in first }))
     }
 
-    private var sending: Bool { state == .sending }
+    private var sending: Bool { state == .sending || !question.blocking }
 
     private var answers: [LiveAnswer]? {
         var result: [LiveAnswer] = []
@@ -127,13 +127,17 @@ struct QuestionCard: View {
                     }
                 }
             }
-            CardActions {
-                Button("Send answer") { if let answers { answer(.answer(question, answers)) } }
-                    .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
-                    .disabled(answers == nil)
+            if question.blocking {
+                CardActions {
+                    Button("Send answer") { if let answers { answer(.answer(question, answers)) } }
+                        .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
+                        .disabled(answers == nil)
+                }
+                .disabled(sending)
+                AnswerStatus(state: state)
+            } else {
+                Text("Answer this question in Zeros on your Mac.").font(.footnote).foregroundStyle(ZerosColor.secondary)
             }
-            .disabled(sending)
-            AnswerStatus(state: state)
         }
         .sensoryFeedback(.selection, trigger: picked)
         .accessibilityIdentifier("question-card")
@@ -205,20 +209,16 @@ struct QuestionCard: View {
     }
 }
 
-/// An approval the agent waits on, as the Chat board draws it: "Run this command?", the exact command and what it will
-/// do, Deny and Allow once side by side, and a quieter Always allow that asks first.
+/// An approval the agent waits on, as the Chat board draws it: "Run this command?", the whole command and what it
+/// will do, Deny and Allow once side by side, and quieter lasting choices under the provider's own names that ask first.
 struct ApprovalCard: View {
     let approval: LiveApproval
     let state: LiveAskSession.AnswerState?
     let answer: (BridgeClientFrame) -> Void
-    @State private var confirmingAlways = false
+    @State private var confirming: LiveApproval.Option?
 
     private var heading: LocalizedStringKey {
         approval.isCommand ? "Run this command?" : "Allow \(approval.title)?"
-    }
-
-    private var alwaysLabel: LocalizedStringKey {
-        approval.allowAlways?.kind == .allowAlwaysProject ? "Always allow in this workspace" : "Always allow in this chat"
     }
 
     var body: some View {
@@ -228,10 +228,12 @@ struct ApprovalCard: View {
                     if approval.isCommand {
                         Text(verbatim: "$").foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
                     }
-                    Text(verbatim: String(detail.prefix(2000))).foregroundStyle(ZerosColor.ink)
-                        .textSelection(.enabled).lineSpacing(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("approval-detail")
+                    // All of it, since Allow approves all of it: a long command scrolls inside its box.
+                    if detail.count > 600 || detail.count(where: \.isNewline) > 10 {
+                        ScrollView { detailText(detail) }.frame(height: 280)
+                    } else {
+                        detailText(detail)
+                    }
                 }
                 .font(ZerosType.toolTarget)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -255,29 +257,42 @@ struct ApprovalCard: View {
                         .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
                 }
                 // A provider with its own options and none of the usual kinds: offer them as it names them.
-                if approval.allowOnce == nil && approval.deny == nil && approval.allowAlways == nil {
-                    ForEach(approval.options) { option in
-                        Button(option.name) { answer(.approve(approval, optionId: option.id)) }
-                            .buttonStyle(.glass).foregroundStyle(ZerosColor.ink)
-                    }
+                ForEach(approval.unknown) { option in
+                    Button(option.name) { answer(.approve(approval, optionId: option.id)) }
+                        .buttonStyle(.glass).foregroundStyle(ZerosColor.ink)
                 }
             }
-            if approval.allowAlways != nil {
-                Button(alwaysLabel) { confirmingAlways = true }
-                    .buttonStyle(.borderless).font(.footnote).foregroundStyle(ZerosColor.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
-                    .confirmationDialog(alwaysLabel, isPresented: $confirmingAlways, titleVisibility: .visible) {
-                        Button("Always allow") {
-                            if let always = approval.allowAlways { answer(.approve(approval, optionId: always.id)) }
-                        }
-                    } message: {
-                        Text("The agent won’t ask again before running this.")
-                    }
+            // Each lasting choice means only what the provider calls it (this chat, this workspace, a command rule,
+            // a host), so it keeps that name here and in the question before it is sent.
+            VStack(spacing: 0) {
+                ForEach(approval.lasting) { option in
+                    Button(option.name) { confirming = option }
+                        .buttonStyle(.borderless).font(.footnote).foregroundStyle(ZerosColor.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                }
+            }
+            .confirmationDialog(confirming?.name ?? "", isPresented: Binding(get: { confirming != nil },
+                                                                              set: { if !$0 { confirming = nil } }),
+                                titleVisibility: .visible, presenting: confirming) { option in
+                Button(option.name, role: option.kind == .rejectAlways ? .destructive : nil) {
+                    answer(.approve(approval, optionId: option.id))
+                }
+            } message: { option in
+                Text(option.kind == .rejectAlways ? LocalizedStringKey("The agent won’t be allowed to do this from now on.")
+                                                  : LocalizedStringKey("The agent won’t ask again before doing this."))
             }
             AnswerStatus(state: state)
         }
         .disabled(state == .sending)
         .accessibilityIdentifier("approval-card")
+    }
+
+    private func detailText(_ detail: String) -> some View {
+        Text(verbatim: detail).foregroundStyle(ZerosColor.ink)
+            .textSelection(.enabled).lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("approval-detail")
     }
 }
 

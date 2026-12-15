@@ -286,13 +286,17 @@ struct LiveTransportTests {
             #expect(request.url?.query == "wakePolicy=explicit")
             #expect(request.value(forHTTPHeaderField: "Idempotency-Key") != nil)
         }
-        CloudProtocol.expect(path, Data(#"{"error":{"code":"workspace_asleep","message":"Asleep"}}"#.utf8), status: 409, check: ask)
-        await #expect(throws: CloudRefusal.self) { _ = try await transport.openBridge(key) }
+        // A stopped workspace (the control plane's own code) is told apart from a refusal, so listening asks again later.
+        CloudProtocol.expect(path, Data(#"{"error":{"code":"cloud_workspace_not_running","message":"Not running"}}"#.utf8),
+                             status: 409, check: ask)
+        let stopped = await #expect(throws: CloudRefusal.self) { _ = try await transport.openBridge(key) }
+        #expect(stopped?.status == 409 && stopped?.code == LiveAskConnection.notRunning)
         CloudProtocol.expect(path, Data(#"{"error":{"code":"forbidden","message":"No"}}"#.utf8), status: 403, check: ask)
-        await #expect(throws: CloudRefusal.self) { _ = try await transport.openBridge(key) }
+        let refused = await #expect(throws: CloudRefusal.self) { _ = try await transport.openBridge(key) }
+        #expect(refused?.status == 403 && refused?.code == "forbidden")
         let insecure = #"{"url":"ws://relay.example.invalid/x","protocols":["zeros.cloud.v2"],"expiresAt":"2026-01-01T00:00:00Z"}"#
         CloudProtocol.expect(path, Data(insecure.utf8), check: ask)
-        await #expect(throws: ShellError.mismatchedOwner) { _ = try await transport.openBridge(key) }
+        await #expect(throws: BridgeTicketInvalid()) { _ = try await transport.openBridge(key) }
         #expect(native.auth?.diagnostics.screenCounts["Send"] == 3)
     }
 

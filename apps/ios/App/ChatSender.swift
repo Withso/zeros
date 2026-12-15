@@ -167,8 +167,10 @@ final class ChatSender {
         guard loaded, valid else { throw SendError.notSaved }
         let id = uuid().uuidString.lowercased()
         let created = now()
+        // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
         let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
-                                         effort: options.effort, permissionMode: options.permissionMode,
+                                         effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
+                                         permissionMode: options.permissionMode,
                                          planReview: options.planReview,
                                          prompt: PromptAttachment.prompt(text: trimmed, attachments: attachments),
                                          startedAt: Int((created.timeIntervalSince1970 * 1000).rounded(.down)),

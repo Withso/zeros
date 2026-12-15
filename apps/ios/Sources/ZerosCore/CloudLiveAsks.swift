@@ -78,7 +78,8 @@ public struct LiveQuestion: Sendable, Equatable, Identifiable {
     public let chatId: String
     public let executionId: String
     public let nativeRequestId: String
-    /// False: the agent goes on without waiting, and the answer also goes as the next message.
+    /// False: the agent goes on without waiting, and the Mac sends the answer again as the next message. The phone
+    /// shows such a question but leaves the answer to the Mac.
     public let blocking: Bool
     public let items: [Item]
 }
@@ -110,11 +111,14 @@ public struct LiveApproval: Sendable, Equatable, Identifiable {
     public let options: [Option]
 
     public var allowOnce: Option? { options.first { $0.kind == .allowOnce } }
-    public var deny: Option? { options.first { $0.kind == .rejectOnce } ?? options.first { $0.kind == .rejectAlways } }
-    /// "Always allow": for this chat first, else for the workspace.
-    public var allowAlways: Option? {
-        options.first { $0.kind == .allowAlways } ?? options.first { $0.kind == .allowAlwaysProject }
+    public var deny: Option? { options.first { $0.kind == .rejectOnce } }
+    /// Choices that change what the agent may do from now on: allow for the chat or the workspace, remember a command
+    /// rule, allow or block a host. Each means only what the provider names it, so each keeps that name.
+    public var lasting: [Option] {
+        options.filter { [.allowAlways, .allowAlwaysProject, .rejectAlways].contains($0.kind) }
     }
+    /// A provider's own options of no kind the card knows, offered as it names them when there is nothing else.
+    public var unknown: [Option] { allowOnce == nil && deny == nil && lasting.isEmpty ? options : [] }
 }
 
 public enum LiveAsk: Sendable, Equatable, Identifiable {
@@ -214,7 +218,9 @@ public enum BridgeServerFrame: Sendable, Equatable {
         case "AGENT_QUESTION_REQUEST":
             let frame = try decoder.decode(QuestionFrame.self, from: data)
             let request = frame.request
-            guard request.questionId == frame.questionId, !request.questions.isEmpty else { return .ignored }
+            // Each question needs its own id: the answer names them, and the workspace takes one answer per id.
+            guard request.questionId == frame.questionId, !request.questions.isEmpty,
+                  Set(request.questions.map(\.id)).count == request.questions.count else { return .ignored }
             let items = request.questions.map { spec in
                 LiveQuestion.Item(id: spec.id, prompt: spec.prompt, header: spec.header, multiSelect: spec.multiSelect ?? false,
                                   allowOther: spec.allowOther, secret: spec.secret ?? false, options: spec.options,
@@ -252,6 +258,13 @@ public enum BridgeServerFrame: Sendable, Equatable {
         }
     }
 
+    /// One argument as a shell would need it, so `["tool", "a b"]` doesn't read the same as `["tool", "a", "b"]`.
+    static func shellWord(_ word: String) -> String {
+        let plain = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_./:=@%+,"))
+        guard word.isEmpty || word.unicodeScalars.contains(where: { !plain.contains($0) }) else { return word }
+        return "'" + word.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+
     private static func command(_ input: CloudJSONValue?) -> Bool {
         guard case .object(let fields)? = input else { return false }
         switch fields["command"] {
@@ -274,7 +287,7 @@ public enum BridgeServerFrame: Sendable, Equatable {
             if case .string(let value)? = fields[key], !value.isEmpty { return value }
             if key == "command", case .array(let parts)? = fields[key] {
                 let words = parts.compactMap { part -> String? in if case .string(let word) = part { word } else { nil } }
-                if !words.isEmpty { return words.joined(separator: " ") }
+                if !words.isEmpty { return words.map(Self.shellWord).joined(separator: " ") }
             }
         }
         return nil
@@ -390,7 +403,10 @@ public struct LiveAskSession: Sendable, Equatable {
         let askID: String
         switch frame {
         case .approve(let approval, _): askID = "p:" + approval.id
-        case .answer(let question, _), .decline(let question): askID = "q:" + question.id
+        case .answer(let question, _), .decline(let question):
+            // The Mac also sends a non-blocking answer as the next message; the phone can't, so it doesn't answer one.
+            guard question.blocking else { return nil }
+            askID = "q:" + question.id
         case .connected, .load: return nil
         }
         guard ready, asks.contains(where: { $0.id == askID }), answers[askID] != .sending else { return nil }

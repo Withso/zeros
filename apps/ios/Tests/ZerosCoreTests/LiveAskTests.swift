@@ -33,7 +33,8 @@ struct LiveAskTests {
         guard case .ask(.approval(let approval)) = try frame(permission) else { Issue.record("not an approval"); return }
         #expect(approval.executionId == "exec" && approval.title == "Bash" && approval.detail == "pnpm test")
         #expect(approval.isCommand && approval.summary == "Runs the tests")
-        #expect(approval.allowOnce?.id == "a1" && approval.allowAlways?.id == "a2" && approval.deny?.id == "r1")
+        #expect(approval.allowOnce?.id == "a1" && approval.lasting.map(\.id) == ["a2"] && approval.deny?.id == "r1")
+        #expect(approval.unknown.isEmpty)
         let automatic = permission.replacingOccurrences(of: #""options":"#, with: #""autoResolution":"allow_once","options":"#)
         #expect(try frame(automatic) == .ignored)
         #expect(try frame(#"{"type":"AGENT_QUESTION_SETTLED","chatId":"chat","questionId":"question","outcome":"answered"}"#)
@@ -41,6 +42,41 @@ struct LiveAskTests {
         #expect(try frame(#"{"type":"WORKSPACE_RESPONSE","requestId":"r","op":"AGENT_QUESTION_RESPONSE","result":{"accepted":true}}"#)
             == .accepted(requestId: "r"))
         #expect(try frame(#"{"type":"SOMETHING_NEW"}"#) == .ignored)
+    }
+
+    @Test func keepsEachLastingChoiceUnderTheProvidersOwnName() throws {
+        // Codex: a remembered command rule and a host rule are both "allow always", and blocking a host is no plain Deny.
+        let codex = permission.replacingOccurrences(of: #"{"optionId":"a2","name":"Allow for this chat","kind":"allow_always"},"#, with:
+            #"{"optionId":"rule","name":"Approve and remember command rule","kind":"allow_always"},{"optionId":"host","name":"Approve and allow example.com","kind":"allow_always"},"#)
+            .replacingOccurrences(of: #"{"optionId":"r1","name":"Deny","kind":"reject_once"}"#,
+                                  with: #"{"optionId":"block","name":"Deny and block example.com","kind":"reject_always"}"#)
+        guard case .ask(.approval(let approval)) = try frame(codex) else { Issue.record("not an approval"); return }
+        #expect(approval.deny == nil && approval.allowOnce?.id == "a1")
+        #expect(approval.lasting.map(\.name) == ["Approve and remember command rule", "Approve and allow example.com",
+                                                 "Deny and block example.com"])
+    }
+
+    @Test func refusesAQuestionWhoseQuestionsShareAnID() throws {
+        let twice = question.replacingOccurrences(of: #""defaultOptionIds":["A"]}]"#,
+                                                  with: #""defaultOptionIds":["A"]},{"id":"route","prompt":"Again","options":[],"allowOther":true}]"#)
+        #expect(try frame(twice) == .ignored)
+    }
+
+    @Test func showsEachArgumentOfACommandListOnItsOwn() throws {
+        let argv = permission.replacingOccurrences(of: #""command":"pnpm test""#, with: #""command":["tool","a b","it's",""]"#)
+        guard case .ask(.approval(let approval)) = try frame(argv) else { Issue.record("not an approval"); return }
+        #expect(approval.detail == #"tool 'a b' 'it'\''s' ''"#)
+    }
+
+    @Test func leavesANonBlockingQuestionToTheMac() throws {
+        var session = LiveAskSession(chatId: "chat", agentId: "codex")
+        _ = session.receive(.ready(capabilities: []))
+        let later = question.replacingOccurrences(of: #""blocking":true"#, with: #""blocking":false"#)
+        guard case .ask(let ask) = try frame(later), case .question(let asked) = ask else { Issue.record("no ask"); return }
+        _ = session.receive(.ask(ask))
+        #expect(session.asks.count == 1)
+        #expect(session.send(.answer(asked, [LiveAnswer(questionId: "route", selectedOptionIds: ["A"])]), requestId: "r") == nil)
+        #expect(session.send(.decline(asked), requestId: "r") == nil)
     }
 
     @Test func connectsLoadsAnswersOnceAndClearsWhenSettled() throws {

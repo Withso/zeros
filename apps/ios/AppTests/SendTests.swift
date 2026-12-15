@@ -35,6 +35,21 @@ struct SendTests {
         #expect(try await journal.sendQueue(Self.key).delivered?.id == post.savedID)
     }
 
+    @Test func aPlanAnswerGoesAsTheWorkerAdmitsIt() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let sender = sender(transport, journal: journal)
+        let review = "55555555-5555-4555-8555-555555555555"
+        try await sender.send("Approved the plan", options: .plan(review, .approve))
+        try await waitUntil { await transport.posts.count == 1 }
+        let post = try #require(await transport.posts.first)
+        // The worker refuses a plan answer unless it is Claude, prompt mode, one text part, and nothing else chosen.
+        let prompt = try JSONDecoder().decode(CloudPromptRequest.self, from: post.body)
+        #expect(prompt.agentId == .claude && prompt.mode == .prompt && prompt.planReview?.id == review)
+        #expect(prompt.planReview?.decision == .approve)
+        #expect(prompt.model == nil && prompt.effort == nil && prompt.permissionMode == nil && prompt.prompt.count == 1)
+    }
+
     @Test func aLostAnswerIsCheckedByReadingAndNeverPostedAgain() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)

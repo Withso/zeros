@@ -301,14 +301,14 @@ final class LaunchTests: XCTestCase {
         let session = app.buttons["Needs you"]
         XCTAssertTrue(session.waitForExistence(timeout: 10))
         session.tap()
-        // The newest ask is in view: the exact command, Deny, Allow once and the quieter Always allow.
+        // The newest ask is in view: the exact command, Deny, Allow once and the quieter lasting choice, as the provider names it.
         let approval = app.descendants(matching: .any)["approval-card"].firstMatch
         XCTAssertTrue(approval.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Run this command?"].exists)
         XCTAssertTrue(app.staticTexts["rm -rf scripts/old-runner && pnpm test:parity"].exists)
         XCTAssertTrue(app.staticTexts["Deletes the old runner, then runs the parity tests."].exists)
         XCTAssertTrue(app.buttons["Deny"].exists)
-        XCTAssertTrue(app.buttons["Always allow in this chat"].exists)
+        XCTAssertTrue(app.buttons["Allow for this chat"].exists)
         try auditNamingIssues(app)
         app.buttons["Allow once"].tap()
         XCTAssertTrue(approval.waitForNonExistence(timeout: 10))
