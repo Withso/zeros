@@ -22,6 +22,7 @@ const fixture = vi.hoisted(() => ({
   saves: [] as string[],
   saved: [] as unknown[],
   choices: [] as unknown[][],
+  failRequired: false,
 }));
 vi.mock("../../../config/release-channel", async (original) => ({
   ...await original<typeof import("../../../config/release-channel")>(),
@@ -63,7 +64,11 @@ vi.mock("../mcp-cloud-api", async () => {
     removeCloudMcp: vi.fn(),
     setCloudMcpUse: async (...args: unknown[]) => { fixture.choices.push(["use", ...args]); return {}; },
     setCloudMcpUsedIn: async (...args: unknown[]) => { fixture.choices.push(["used-in", ...args]); return {}; },
-    setCloudMcpRequired: async (...args: unknown[]) => { fixture.choices.push(["required", ...args]); return {}; },
+    setCloudMcpRequired: async (...args: unknown[]) => {
+      fixture.choices.push(["required", ...args]);
+      if (fixture.failRequired) throw new Error("Couldn’t reach Zeros.");
+      return {};
+    },
     setCloudMcpAccountRepository: async (...args: unknown[]) => { fixture.choices.push(["account", ...args]); return {}; },
   };
 });
@@ -102,6 +107,7 @@ beforeEach(() => {
   fixture.saves = [];
   fixture.saved = [];
   fixture.choices = [];
+  fixture.failRequired = false;
   fixture.recovery = null;
   cloudRepositoriesCache.clear();
   mcpConnectionCache.clear();
@@ -176,6 +182,35 @@ describe("cloud MCP failure recovery in the redesign", () => {
     expect(fixture.saved).toEqual([expect.objectContaining({ owner: "organization", repository: null })]);
     const id = (fixture.saved[0] as { id: string }).id;
     expect(fixture.choices).toContainEqual(["required", KEY, id, true]);
+  });
+
+  it("keeps a shared server whose required flag failed, and reads the list again instead of offering a second Share", async () => {
+    fixture.role = "admin";
+    fixture.rows = [];
+    fixture.failRequired = true;
+    let reads = 0;
+    fixture.readCloudMcp = async () => { reads++; return fixture.rows; };
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await render();
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Share a server")!.click());
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    const type = async (input: HTMLInputElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://notion.example/mcp");
+    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
+    await act(async () => [...dialog.querySelectorAll("label")].find((label) => label.textContent?.includes("Members can turn it off"))!.click());
+    const before = reads;
+    const { toast } = await import("../../../shared/ui/primitives/elements");
+    const error = vi.spyOn(toast, "error");
+    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Share")!.click());
+    await flush();
+    expect(fixture.saved).toHaveLength(1);
+    expect(reads).toBeGreaterThan(before);
+    expect(error).toHaveBeenCalledExactlyOnceWith("Shared, but members can still turn it off. Try again in its drawer.");
   });
 
   it("keeps the request while a retained list refreshes, and opens the server the refresh finds", async () => {

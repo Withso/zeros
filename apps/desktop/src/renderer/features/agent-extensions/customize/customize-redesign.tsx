@@ -637,7 +637,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to add a server here.");
         const saved = await writeCloudServer(addRepository ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: addRepository, config: server, secrets });
         // Share: "Members can turn it off" unticked requires it (Cust-MCP-Edit-flows #2).
-        if (where.required && addTargetOwner === "organization") await setCloudMcpRequired(cloud.key, saved.id, true);
+        // The server is saved either way: a failed flag says so and moves on to
+        // its drawer, where the switch can be set again, rather than Share twice.
+        if (where.required && addTargetOwner === "organization") {
+          await setCloudMcpRequired(cloud.key, saved.id, true).catch(() => {
+            toast.error("Shared, but members can still turn it off. Try again in its drawer.");
+          });
+        }
         cloud.refresh();
         return;
       }
