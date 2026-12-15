@@ -197,6 +197,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["transcript", "clipboard", "export", "share"],
       },
       {
+        id: "fork-chat",
+        label: "Fork chat to new tab",
+        keys: ["⌥⌘↵"],
+        keywords: ["branch", "duplicate", "copy", "transcript", "turn"],
+      },
+      {
         id: "previous-chat",
         label: "Previous chat tab (outside composer)",
         keys: ["⌘←"],
@@ -411,6 +417,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Copy workspace path",
         keys: ["⌘C"],
         keywords: ["worktree", "clipboard", "directory"],
+      },
+      {
+        id: "copy-link",
+        label: "Copy chat or workspace link",
+        keys: ["⇧⌘C"],
+        keywords: ["share", "url", "deep link", "clipboard"],
       },
       {
         id: "toggle-file-viewed",

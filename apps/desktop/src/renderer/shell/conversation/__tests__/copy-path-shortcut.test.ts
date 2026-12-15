@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { handleCopyPathKey } from "../copy-path-shortcut";
+import { handleCopyLinkKey, handleCopyPathKey } from "../copy-path-shortcut";
 
 const key = (over: Partial<Parameters<typeof handleCopyPathKey>[0]> = {}) => ({
   code: "KeyC", key: "c", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, defaultPrevented: false, ...over,
@@ -35,5 +35,24 @@ describe("the workspace Command-C shortcut", () => {
     handleCopyPathKey(key({ key: "v" }), env);
     handleCopyPathKey(key({ defaultPrevented: true }), env);
     expect(defer).not.toHaveBeenCalled();
+  });
+});
+
+describe("the Shift-Command-C link shortcut", () => {
+  it("answers Shift-Command-C under the same rule as Command-C", () => {
+    const pending: Array<() => void> = [];
+    const copy = vi.fn();
+    const env = { active: true, editable: false, textSelected: false, defer: (work: () => void) => { pending.push(work); }, copy };
+    handleCopyLinkKey(key({ key: "C", shiftKey: true }), env);
+    handleCopyLinkKey(key(), env);
+    handleCopyLinkKey(key({ key: "C", shiftKey: true, altKey: true }), env);
+    handleCopyLinkKey(key({ key: "C", shiftKey: true }), { ...env, textSelected: true });
+    handleCopyLinkKey(key({ key: "C", shiftKey: true }), { ...env, editable: true });
+    handleCopyLinkKey(key({ key: "C", shiftKey: true }), { ...env, active: false });
+    pending.splice(0).forEach((work) => work());
+    expect(copy).toHaveBeenCalledOnce();
+    // Command-C alone stays the path copy.
+    handleCopyPathKey(key({ key: "C", shiftKey: true }), env);
+    expect(pending).toHaveLength(0);
   });
 });

@@ -1,6 +1,6 @@
 // conversation-pane.tsx mounts this hidden for the Open In and Copy Path shortcuts.
 
-import { handleCopyPathKey } from "./copy-path-shortcut";
+import { handleCopyPathKey, isEditableTarget } from "./copy-path-shortcut";
 import React, {
   useCallback,
   useEffect,
@@ -102,16 +102,6 @@ function useResolvedContext(folder: string | null): ResolvedContext {
   );
 
   return { project, workspace };
-}
-
-/** True when a key event originates from a surface that owns typing —
- *  the ⌘C copy-path shortcut must never hijack a real copy there
- *  (composer, rename input, xterm's hidden textarea, …). */
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 }
 
 // OpenAppIcon lives in features/agent/open-app-icon.tsx (also used by the

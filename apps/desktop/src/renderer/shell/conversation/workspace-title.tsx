@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Pencil } from "lucide-react";
+import { Link, Pencil } from "lucide-react";
 import {
   hasUnsupportedWorkspaceNameCharacters,
   parseWorkspaceDisplayName,
@@ -9,9 +9,10 @@ import { useImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
 import { IconButton, Input, Tooltip } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 
-export function WorkspaceTitle({ title, onRename }: {
+export function WorkspaceTitle({ title, onRename, onCopyLink }: {
   title: string;
   onRename?: (name: string) => Promise<void>;
+  onCopyLink?: () => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -76,11 +77,12 @@ export function WorkspaceTitle({ title, onRename }: {
         }
       }} />
   );
-  if (!onRename) return <p className="text-fg1 mb-3 truncate text-xs leading-4.5 font-medium">{title}</p>;
+  if (!onRename && !onCopyLink) return <p className="text-fg1 mb-3 truncate text-xs leading-4.5 font-medium">{title}</p>;
   return (
     <div className="mb-3 flex min-h-5 min-w-0 items-center gap-1">
       <p className="text-fg1 min-w-0 flex-1 truncate text-xs leading-4.5 font-medium">{title}</p>
-      <Tooltip label="Rename workspace"><IconButton size="inline" label="Rename workspace" onClick={() => setEditing(title)}><Pencil /></IconButton></Tooltip>
+      {onRename && <Tooltip label="Rename workspace"><IconButton size="inline" label="Rename workspace" onClick={() => setEditing(title)}><Pencil /></IconButton></Tooltip>}
+      {onCopyLink && <Tooltip label="Copy link"><IconButton size="inline" label="Copy link" onClick={onCopyLink}><Link /></IconButton></Tooltip>}
     </div>
   );
 }
