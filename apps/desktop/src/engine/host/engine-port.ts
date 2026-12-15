@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, writeSync } from "node:fs";
 import path from "node:path";
 import { runGitRead } from "../git/git-exec";
@@ -78,6 +79,7 @@ export class RealHostEnginePort implements HostEnginePort {
     if (!repoRoot) throw new HostEnginePortError("That repository isn't approved on this host.");
     const created = await createWorkspace({
       repoRoot,
+      repoSlug: hostRepositorySlug(input.repositoryId),
       kind: "code",
       placement: "local",
       automation: "off",
@@ -411,6 +413,20 @@ export class RealHostEnginePort implements HostEnginePort {
 
 /** `uncertain`: the write started and failed, so the file may have changed. */
 export type HostFixtureWriteOutcome = "written" | "refused" | "uncertain";
+
+/**
+ * The engine's repository slug for an approved repository, made from the id
+ * the host's owner approved it under, which never changes and is never
+ * reused, instead of from an origin URL a host repository may not have. A
+ * readable prefix of lowercase letters, digits and dashes, then part of the
+ * id's SHA-256, so ids that read alike once sanitized ("Web" and "web") stay
+ * apart.
+ */
+export function hostRepositorySlug(repositoryId: string): string {
+  const readable = repositoryId.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 32).replace(/^-+|-+$/g, "");
+  const digest = createHash("sha256").update(repositoryId, "utf8").digest("hex").slice(0, 12);
+  return `${readable || "repo"}-${digest}`;
+}
 
 type CheckoutProof = { nativeWorkspaceId: string; repositoryId: string; path: string; dev: number; ino: number; git: string; admin: string };
 

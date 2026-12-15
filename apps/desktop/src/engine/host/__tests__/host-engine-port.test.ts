@@ -49,7 +49,7 @@ import { runFile, runGitProbeSync } from "../../git/git-exec";
 import { hostGitEnvironment, setHostGitEnvironment } from "../../git/host-git-environment";
 import { createWorkspace, HOST_OPERATION_META_KEY } from "../../git/worktree";
 import { opSettingsWrite } from "../../settings/ops";
-import { RealHostEnginePort, HostEnginePortError } from "../engine-port";
+import { RealHostEnginePort, HostEnginePortError, hostRepositorySlug } from "../engine-port";
 import { FIXTURE_EDIT_CONTENT } from "../fixture-provider";
 
 /** What the adapter does for a create: reserve a native id, then create exactly it. */
@@ -216,6 +216,38 @@ describe("host workspace creation with automation off", () => {
 
     // Nothing written outside the profile, the repository and the test's own files.
     expect(fs.readdirSync(w.t).sort()).toEqual(["home", "profile", "remote.git", "repo", "seed", "upload-pack"]);
+  });
+
+  it("creates a workspace in a repository with no origin, keyed by a slug made from the repository id", async () => {
+    const w = world();
+    git(w.repo, "remote", "remove", "origin");
+    w.repositories.approve("Web.App_1", w.repo);
+    w.repositories.approve("web-app-1", path.join(w.t, "seed"));
+    const port = new RealHostEnginePort(w.repositories, () => {});
+    const made: Array<{ path: string; repoSlug: string }> = [];
+    for (const repositoryId of ["Web.App_1", "web-app-1"]) {
+      const reserved = port.allocateNativeWorkspaceId("task");
+      const reservation = { operationId: randomUUID(), workspaceId: randomUUID(), nativeWorkspaceId: reserved, repositoryId, reservedAt: Date.now() };
+      await port.createWorkspace({ operationId: reservation.operationId, workspaceId: reservation.workspaceId, nativeWorkspaceId: reserved, repositoryId });
+      expect(await port.workspaceCreation(reservation)).toBe("complete");
+      made.push(getWorkspaceById(reserved)!);
+    }
+    // Two ids that read alike once lowercased and sanitized still get slugs of their own.
+    expect(made.map(ws => ws.repoSlug)).toEqual([hostRepositorySlug("Web.App_1"), hostRepositorySlug("web-app-1")]);
+    expect(made[0]!.repoSlug).toMatch(/^web-app-1-[0-9a-f]{12}$/);
+    expect(made[0]!.repoSlug).not.toBe(made[1]!.repoSlug);
+    expect(git(made[0]!.path, "rev-parse", "HEAD")).toBe(w.localBase);
+    expect(probes.fetchRemote).toBe(0);
+  });
+
+  it("makes a repository slug only of lowercase letters, digits and dashes, bounded and stable", () => {
+    for (const id of ["a", "..", "-x", "Ünïcode name/../x", "x".repeat(256), "web"]) {
+      const slug = hostRepositorySlug(id);
+      expect(slug, id).toMatch(/^[a-z0-9][a-z0-9-]*$/);
+      expect(slug.length, id).toBeLessThanOrEqual(45);
+      expect(hostRepositorySlug(id)).toBe(slug);
+    }
+    expect(hostRepositorySlug("web")).not.toBe(hostRepositorySlug("Web"));
   });
 
   it("returns automation off and no setup command from the engine create", async () => {

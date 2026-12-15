@@ -541,7 +541,7 @@ struct StoreTests {
         }
         #expect(String(list.characters) == "• item")
         #expect(table.map { $0.map { String($0.characters) } } == [["H", "X"], ["a", "b"]])
-        #expect(blocks[2] == .code("*x*\n"))
+        #expect(blocks[2] == .code("*x*\n", language: nil))
     }
 
     @Test func transcriptCopiesOnlyPresentedFields() {

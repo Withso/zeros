@@ -31,6 +31,8 @@ nonisolated struct TranscriptTool: Equatable, Sendable {
     let detail: TranscriptText
     let preview: String
     let fullOutput: String
+    /// The row as the Mac draws it.
+    let face: ToolFace
 }
 
 /// A photo or file sent with a message. History keeps only its name, never the bytes.
@@ -52,9 +54,12 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
     let id: String
     let parent: String?
     let content: Content
+    /// When the row was stored, in milliseconds; nil when unknown.
+    var createdAt: Int?
 
-    init(id: String, kind: String, payload: String, markdown: (String, String) -> [MarkdownBlock]) {
+    init(id: String, kind: String, payload: String, createdAt: Int? = nil, markdown: (String, String) -> [MarkdownBlock]) {
         self.id = id
+        self.createdAt = createdAt
         guard let f = try? JSONDecoder().decode([String: CloudJSONValue].self, from: Data(payload.utf8)) else {
             parent = nil
             content = .unsupported
@@ -90,7 +95,8 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
             content = .tool(.init(callID: callID, mergeKey: f["mergeKey"]?.string,
                                   title: TranscriptText(title, limit: 200).visible,
                                   kind: f["toolKind"]?.string.map { TranscriptText($0, limit: 40).visible },
-                                  detail: detail, preview: String(preview), fullOutput: output.isEmpty ? detail.full : output))
+                                  detail: detail, preview: String(preview), fullOutput: output.isEmpty ? detail.full : output,
+                                  face: ToolFace(fields: f)))
         case "question":
             guard case let .array(questions) = f["questions"] else { content = .unsupported; return }
             let prompts = questions.compactMap { question -> String? in
@@ -195,9 +201,11 @@ nonisolated struct TranscriptPage: Sendable {
         for index in snapshot.rows.keys.sorted() {
             guard let row = snapshot.rows[index] else { continue }
             if let opening = snapshot.turnOpenings[index], !ids.contains(opening.msgId), openings.insert(opening.msgId).inserted {
-                entries.append((nil, .init(id: opening.msgId, kind: opening.kind, payload: opening.payload, markdown: markdown)))
+                entries.append((nil, .init(id: opening.msgId, kind: opening.kind, payload: opening.payload,
+                                           createdAt: opening.createdAt, markdown: markdown)))
             }
-            entries.append((index, .init(id: row.msgId, kind: row.kind, payload: row.payload, markdown: markdown)))
+            entries.append((index, .init(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt,
+                                         markdown: markdown)))
         }
         struct MergeSlot: Hashable { let parent: String?; let key: String }
         var latest: [MergeSlot: String] = [:]

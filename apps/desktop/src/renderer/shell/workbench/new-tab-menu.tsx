@@ -286,7 +286,7 @@ export function WorkbenchNewTabMenu({
         >
           <CommandInput
             autoFocus
-            placeholder="Search files, URLs, or actions…"
+            placeholder="Search files, URLs or actions"
             value={query}
             onValueChange={(value) => {
               setQuery(value);

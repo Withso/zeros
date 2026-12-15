@@ -3,6 +3,7 @@
   "icons": [
     "archive",
     "arrow-down",
+    "arrow-left-right",
     "arrow-up",
     "arrow-up-right",
     "audio-lines",
@@ -69,6 +70,7 @@
     "shield",
     "sliders-horizontal",
     "sparkle",
+    "sparkles",
     "square",
     "square-check",
     "square-pen",
@@ -77,6 +79,7 @@
     "trash-2",
     "triangle-alert",
     "wifi-off",
+    "wrench",
     "x"
   ],
   "sfSymbols": {

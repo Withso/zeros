@@ -6738,8 +6738,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const activeElement = document.activeElement;
       // A committed field can blur all the way to BODY. With no other focus
       // owner, the visible design surface still owns its canvas shortcuts.
+      // The directory and page menus hand focus back to their triggers; keys
+      // pressed there must not delete, nudge or switch tools on the canvas.
       const designSurfaceFocused =
         activeElement instanceof Element &&
+        !activeElement.closest("[data-design-directory-trigger], [data-design-page-trigger]") &&
         (Boolean(activeElement.closest(DESIGN_SURFACE_SELECTOR)) ||
           (activeElement === document.body && designFocusOwnerRef.current));
       const shortcutView = designWorkspaceView(workspaceId);

@@ -159,7 +159,10 @@ export async function runHostCli(args: readonly string[], deps: HostCliDeps = {}
 
 /** Serves in the foreground until stopped. Controllers are admitted only once recovery finished. */
 async function start(profile: string, io: HostCliIo, deps: HostCliDeps): Promise<number> {
-  const running = await serveHost(hostServeSteps({ root: profile }));
+  const running = await serveHost(hostServeSteps({
+    root: profile,
+    diagnostic: entry => io.err(JSON.stringify({ type: "host-diagnostic", ...entry })),
+  }));
   const startedAt = Date.now();
   const { admin } = running.services;
   let channel: HostAdminChannel | null = null;

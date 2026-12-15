@@ -189,6 +189,42 @@ export type HostResult =
   | { ok: true; result: unknown; replayed?: true }
   | { ok: false; reason: HostRefusal; error?: { code: string; message: string } };
 
+/**
+ * Why a host operation failed, for the host's own log only: never sent to a
+ * controller. Fixed fields: an error code, never the error's text, which can
+ * hold paths, repository details or Git's own output.
+ */
+export interface HostDiagnostic {
+  operationId: string;
+  operation: "workspace.create";
+  stage: "engine-create" | "bind";
+  /** The failing error's code when it is one of DIAGNOSTIC_CATEGORIES, else UNEXPECTED. */
+  category: string;
+  /** What the controller was told: failed (nothing kept) or unknown (reconciled at the next start). */
+  outcome: "failed" | "unknown";
+}
+
+/** The only error codes a diagnostic may name: a code is data the error's maker chose, so anything else is UNEXPECTED. */
+const DIAGNOSTIC_CATEGORIES: ReadonlySet<string> = new Set([
+  // The engine's Git errors a create can raise.
+  "NOT_A_REPO", "VALIDATION_FAILED", "WORKSPACE_ALREADY_EXISTS", "GIT_COMMAND_FAILED", "WORKTREE_NOT_FOUND", "WORKTREE_MISSING",
+  "BRANCH_IN_USE", "MERGE_IN_PROGRESS", "REBASE_IN_PROGRESS", "CONTAINMENT_TEARDOWN_FAILED",
+  // The host's own refusals.
+  "HOST_ENGINE_PORT", "HOST_REPOSITORY_REFUSED",
+  // File system.
+  "ENOENT", "EACCES", "EPERM", "EEXIST", "ENOTDIR", "EISDIR", "ENOTEMPTY", "EROFS", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE",
+  "ENAMETOOLONG", "ELOOP", "EIO", "EBUSY", "ETIMEDOUT",
+  // SQLite (extended codes count as their primary code).
+  "SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_FULL", "SQLITE_IOERR", "SQLITE_CONSTRAINT", "SQLITE_CORRUPT", "SQLITE_READONLY", "SQLITE_CANTOPEN",
+]);
+
+export function hostDiagnosticCategory(error: unknown): string {
+  const code = error !== null && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  if (typeof code !== "string") return "UNEXPECTED";
+  const primary = /^SQLITE_[A-Z]+/.exec(code)?.[0] ?? code;
+  return DIAGNOSTIC_CATEGORIES.has(primary) ? primary : "UNEXPECTED";
+}
+
 export interface HostAdapterDeps {
   hostId: string;
   profileId: string;
@@ -213,6 +249,8 @@ export interface HostAdapterDeps {
   transcript?: Pick<HostTranscript, "append" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded">;
   /** Receipt-backed fixture edit records (host.db). Without them no edit is ever written. */
   fixtureEdits?: Pick<HostFixtureEdits, "claim" | "settle">;
+  /** The host's own log; see HostDiagnostic. */
+  diagnostic?: (entry: HostDiagnostic) => void;
   /** Tests only: smaller snapshot bounds. */
   snapshotLimits?: { maxBytes: number; chatsPerWorkspace: number; transcriptEntries: number };
 }
@@ -1220,8 +1258,9 @@ export class HostAdapter {
           operationId, workspaceId: reservation.workspaceId, nativeWorkspaceId: reservation.nativeWorkspaceId,
           repositoryId, ...input,
         });
-      } catch {
+      } catch (error) {
         const state = await this.deps.port.workspaceCreation(reservation).catch(() => "unverified" as const);
+        if (state !== "complete") this.diagnose(operationId, "engine-create", error, state === "absent" ? "failed" : "unknown");
         if (state === "absent") {
           this.deps.bindings.abandonReservation(operationId);
           throw new HostFailure("host-operation-failed");
@@ -1234,14 +1273,23 @@ export class HostAdapter {
       try {
         this.deps.bindings.bindReservation(operationId);
         this.membershipRevision += 1;
-      } catch {
+      } catch (error) {
         // The workspace exists and its reservation still names it: reconciling
         // at the next start binds it, so the outcome is unknown, not failed.
+        this.diagnose(operationId, "bind", error, "unknown");
         throw new OutcomeUnknown();
       }
       return reservation.workspaceId;
     } finally {
       this.creating.delete(operationId);
+    }
+  }
+
+  private diagnose(operationId: string, stage: HostDiagnostic["stage"], error: unknown, outcome: HostDiagnostic["outcome"]): void {
+    try {
+      this.deps.diagnostic?.({ operationId, operation: "workspace.create", stage, category: hostDiagnosticCategory(error), outcome });
+    } catch {
+      // A log that can't be written never changes the operation's outcome.
     }
   }
 }

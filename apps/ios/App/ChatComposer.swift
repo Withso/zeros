@@ -45,6 +45,7 @@ struct ChatComposerArea: View {
                             if !text.isEmpty { store.draft = store.draft.isEmpty ? text : text + "\n\n" + store.draft }
                             store.restore(attachments)
                         }
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                     stopNotice
                     if sendFailed {
@@ -70,6 +71,7 @@ struct ChatComposerArea: View {
                     }
                 }
                 .padding(.horizontal, 12).padding(.bottom, 8)
+                .animation(.snappy(duration: 0.25), value: sender.card(inChat: inChat))
                 .task(id: store.key) {
                     #if DEBUG
                     if ProcessInfo.processInfo.arguments.contains("-fixture-attachments"), store.attachments.isEmpty {
@@ -162,17 +164,21 @@ private struct ChatComposer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !store.attachments.isEmpty { AttachmentStrip(store: store) }
+            // One field in one place, so focus survives the switch. Writing gives the text the full width, with +, the
+            // agent and Send on the row below, as on the board.
+            let writing = agentChoice != nil && (focused || hasContent)
             HStack(alignment: .bottom, spacing: 0) {
-                AttachmentAddMenu(composer: store).padding(.leading, 4).padding(.bottom, 2)
-                TextField(placeholder, text: $store.draft, axis: .vertical)
-                    .lineLimit(1...8)
-                    .focused($focused)
-                    .padding(.vertical, 12)
-                    .accessibilityIdentifier("composer")
-                trailing.padding(6)
+                if !writing { AttachmentAddMenu(composer: store).padding(.leading, 4).padding(.bottom, 2) }
+                field.padding(.vertical, writing ? 0 : 12).padding(.leading, writing ? 14 : 0).padding(.top, writing ? 12 : 0)
+                if !writing { trailing.padding(6) }
             }
-            if let agentChoice, focused || hasContent {
-                agentChip(agentChoice.options, agentChoice.choice).padding(.leading, 8).padding(.bottom, 4)
+            if writing, let agentChoice {
+                HStack(spacing: 0) {
+                    AttachmentAddMenu(composer: store).padding(.leading, 4)
+                    agentChip(agentChoice.options, agentChoice.choice)
+                    Spacer(minLength: 0)
+                    trailing.padding(6)
+                }
             }
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
@@ -187,13 +193,20 @@ private struct ChatComposer: View {
         .onChange(of: agentChoice == nil) { _, gone in if gone { choosingAgent = false } }
     }
 
+    private var field: some View {
+        TextField(placeholder, text: $store.draft, axis: .vertical)
+            .lineLimit(1...8)
+            .focused($focused)
+            .accessibilityIdentifier("composer")
+    }
+
     private func agentChip(_ options: CloudAgentOptions, _ choice: AgentChoice) -> some View {
         let model = options.model(choice)?.label ?? choice.model
         return Button { choosingAgent = true } label: {
             HStack(spacing: 5) {
-                Image(systemName: "sparkle").imageScale(.small)
-                Text(model).font(.subheadline).fixedSize()
-                Image(systemName: "chevron.down").imageScale(.small).accessibilityHidden(true)
+                Image("lucide-sparkle").font(.footnote).foregroundStyle(Color("orange-text"))
+                Text(model).font(.subheadline).foregroundStyle(ZerosColor.secondary).fixedSize()
+                Image("lucide-chevron-down").font(.caption2).foregroundStyle(ZerosColor.secondary).accessibilityHidden(true)
             }
             .padding(.horizontal, 10).frame(minHeight: 44).contentShape(.rect)
         }

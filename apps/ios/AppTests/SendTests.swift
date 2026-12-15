@@ -9,13 +9,13 @@ struct SendTests {
                                           organizationID: "22222222-2222-4222-8222-222222222222",
                                           workspaceID: "44444444-4444-4444-8444-444444444444", chatID: "chat")
 
-    private func sender(_ transport: SendScript, journal: any SendJournal) -> ChatSender {
+    private func sender(_ transport: SendScript, journal: any SendJournal, settleDelay: Duration = .zero) -> ChatSender {
         var counter: UInt8 = 0
         return ChatSender(key: Self.key, transport: transport, journal: journal, now: { Date(timeIntervalSince1970: 1) },
                           uuid: {
                               counter += 1
                               return UUID(uuid: (0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, counter))
-                          }, settleDelay: .zero)
+                          }, settleDelay: settleDelay)
     }
 
     @Test func aMessageIsSavedWithItsIDBeforeItIsPosted() async throws {
@@ -52,6 +52,27 @@ struct SendTests {
         await sender.retry(first.savedID)
         try await waitUntil { await transport.posts.count == 2 }
         #expect(await transport.posts.last?.body == first.body)
+    }
+
+    @Test func aLostAnswerShowsAsSendingUntilTheReadThatSettlesItFails() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        await transport.answer(.lost)
+        let waiting = sender(transport, journal: journal, settleDelay: .seconds(600))
+        try await waiting.send("hello", options: SendOptions())
+        try await waitUntil { waiting.queue.entries.first?.state == .unconfirmed }
+        // Waiting for a request still on its way to land: no warning card, the bubble still says Sending.
+        #expect(waiting.confirming)
+        #expect(waiting.card(inChat: false) == nil)
+        #expect(SendCardStatus.outgoing(waiting.queue, held: waiting.held, confirming: waiting.confirming).first?.sending == true)
+
+        let failing = SendScript(journal: GRDBChatCache.inMemory(), key: Self.key)
+        await failing.failReads(true)
+        await failing.answer(.lost)
+        let unread = sender(failing, journal: GRDBChatCache.inMemory())
+        try await unread.send("hello", options: SendOptions())
+        try await waitUntil { unread.queue.entries.first?.state == .unconfirmed && !unread.confirming }
+        #expect(unread.card(inChat: false) == .unconfirmed)
     }
 
     @Test func aLostAnswerThatArrivedBecomesTheDeliveredTurn() async throws {

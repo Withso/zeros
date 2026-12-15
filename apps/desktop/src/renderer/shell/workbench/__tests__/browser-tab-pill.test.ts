@@ -11,6 +11,7 @@ import {
 import {
   BROWSER_AGENT_DONE_MS,
   browserAgentFinished,
+  browserSessionAwaitingApproval,
   browserTabPillMark,
   useBrowserAgentDone,
 } from "../browser-tab-pill";
@@ -41,6 +42,21 @@ describe("browserTabPillMark", () => {
     expect(browserTabPillMark({ agentWorking: false, loading: true, agentDone: true })).toBe("loading");
     expect(browserTabPillMark({ agentWorking: false, loading: false, agentDone: true })).toBe("done");
     expect(browserTabPillMark({ agentWorking: false, loading: false, agentDone: false })).toBe("page");
+  });
+
+  it("shows the waiting dot only while the agent's browser waits on an approval", () => {
+    expect(browserTabPillMark({ agentWorking: true, agentWaiting: true, loading: true, agentDone: false })).toBe("waiting");
+    expect(browserTabPillMark({ agentWorking: false, agentWaiting: true, loading: false, agentDone: false })).toBe("page");
+  });
+});
+
+describe("browserSessionAwaitingApproval", () => {
+  it("is true only for an agent session held on a confirmation", () => {
+    expect(browserSessionAwaitingApproval(session({ status: "awaiting-confirmation" }))).toBe(true);
+    expect(browserSessionAwaitingApproval(session())).toBe(false);
+    expect(browserSessionAwaitingApproval(session({ status: "awaiting-confirmation", actor: "user" }))).toBe(false);
+    expect(browserSessionAwaitingApproval(session({ status: "closed" }))).toBe(false);
+    expect(browserSessionAwaitingApproval(null)).toBe(false);
   });
 });
 
