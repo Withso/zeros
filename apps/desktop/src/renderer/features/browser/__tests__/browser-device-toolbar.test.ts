@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import {
+  BROWSER_DEVICE_PRESETS,
   BROWSER_DEVICE_MAX_SIZE,
   BROWSER_DEVICE_MIN_HEIGHT,
   BROWSER_DEVICE_MIN_WIDTH,
@@ -27,9 +28,21 @@ describe("device presets", () => {
     expect(normalizeBrowserDevicePreset(42)).toBe("custom");
     expect(normalizeBrowserDevicePreset(undefined)).toBe("custom");
     expect(browserDevicePresetLabel("custom")).toBe("Custom");
-    expect(browserDevicePresetLabel("galaxy-s24-ultra")).toBe(
-      "Samsung Galaxy S24 Ultra",
-    );
+    expect(browserDevicePresetLabel("galaxy-s24-ultra")).toBe("Galaxy S24 Ultra");
+  });
+
+  it("lists the presets frame 07 draws, and reads the old Laptop id as Desktop", () => {
+    expect(BROWSER_DEVICE_PRESETS.map((preset) => `${preset.label} ${preset.width}×${preset.height}`)).toEqual([
+      "Desktop 1440×900",
+      "Laptop 1280×800",
+      "Tablet 820×1180",
+      "iPhone 15 Pro 393×852",
+      "Galaxy S24 Ultra 384×824",
+      "iPhone SE 375×667",
+      "4K 3840×2160",
+    ]);
+    expect(normalizeBrowserDevicePreset("laptop")).toBe("desktop");
+    expect(normalizeBrowserDevicePreset("constructor")).toBe("custom");
   });
 
   it("keeps a preset in either orientation and falls back to Custom otherwise", () => {
@@ -412,14 +425,15 @@ describe("BrowserDeviceToolbar", () => {
         ),
       );
     const custom = render("custom", 0.5);
-    expect(custom).toContain("Dimensions:");
-    expect(custom).toContain('aria-label="Dimensions: Custom"');
+    // No "Dimensions:" label (frame 07); the trigger names the device.
+    expect(custom).not.toContain("Dimensions");
+    expect(custom).toContain('aria-label="Device: Custom"');
     expect(custom).toContain('aria-label="Viewport width"');
     expect(custom).toContain('value="375"');
     expect(custom).toContain('value="667"');
-    expect(custom).toContain('aria-label="Zoom: 50%"');
+    expect(custom).toContain('aria-label="Zoom: Fit · 50%"');
     expect(custom).toContain('aria-label="Rotate viewport"');
     expect(custom).toContain('aria-label="Close device toolbar"');
-    expect(render("iphone-se", 1)).toContain('aria-label="Dimensions: iPhone SE"');
+    expect(render("iphone-se", 1)).toContain('aria-label="Device: iPhone SE"');
   });
 });
