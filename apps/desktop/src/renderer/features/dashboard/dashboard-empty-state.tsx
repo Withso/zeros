@@ -1,5 +1,6 @@
 import { Folder } from "lucide-react";
 import { Button } from "../../shared/ui/primitives/button";
+import { ButtonShortcut } from "../../shared/ui/primitives/kbd";
 
 export type DashboardArchiveFilter = "active" | "all" | "archived";
 
@@ -12,6 +13,8 @@ export interface DashboardEmptyStateProps {
   query: string;
   repoFilter: string | null;
   refreshArchives: () => void;
+  /** The sidebar's Create action; absent where no create flow is mounted. */
+  onCreate?: () => void;
   onClearFilters: () => void;
 }
 
@@ -26,6 +29,7 @@ export function DashboardEmptyState({
   query,
   repoFilter,
   refreshArchives,
+  onCreate,
   onClearFilters,
 }: DashboardEmptyStateProps) {
   const archivesPending = includesArchives && !archivesComplete;
@@ -40,6 +44,7 @@ export function DashboardEmptyState({
     );
   }
 
+  const filtered = Boolean(query.trim() || repoFilter);
   return (
     <div
       className={EMPTY_STATE_CLASS}
@@ -53,7 +58,7 @@ export function DashboardEmptyState({
       <p className="text-fg2 text-xs">
         {archiveError
           ? "Couldn't load archived workspaces"
-          : query.trim() || repoFilter
+          : filtered
             ? "No matching workspaces"
             : archive === "archived"
               ? "No archived workspaces"
@@ -66,6 +71,12 @@ export function DashboardEmptyState({
           aria-label="Retry loading archived workspaces"
         >
           Retry
+        </Button>
+      )}
+      {onCreate && !archiveError && !filtered && archive !== "archived" && (
+        <Button variant="primary" onClick={onCreate} aria-keyshortcuts="Meta+N">
+          Create workspace
+          <ButtonShortcut keys="⌘N" />
         </Button>
       )}
       {(query || repoFilter) && (

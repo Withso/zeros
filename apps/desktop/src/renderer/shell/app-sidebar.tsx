@@ -159,11 +159,8 @@ import {
 } from "./sidebar-workspace-model";
 import { SidebarWorkspaceMenu, type SidebarWorkspaceMenuGroups } from "./sidebar-workspace-menu";
 import { SidebarGroupHeader } from "./sidebar-group-header";
-import { useCloudAsleepWorkspaceIds, useCloudErrorWorkspaceIds } from "./sidebar-cloud-mark";
-import { useCloudLiveTurns } from "./sidebar-cloud-live";
 import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositories/repository-icon";
-import { setupFailureShown, useSetupFailureAcknowledgements } from "../state/setup-failure-acknowledgements";
-import { sidebarChatIdsByWorkspace, useSidebarWorkspaceSignals } from "./use-sidebar-workspace-signals";
+import { sidebarChatIdsByWorkspace, useSidebarWorkspaceSignals, useWorkspaceStatusSignals } from "./use-sidebar-workspace-signals";
 import { SidebarArchivedSection } from "./sidebar-archived-section";
 import {
   ARCHIVED_STATUS_GROUP,
@@ -172,7 +169,6 @@ import {
   orderSidebarGroups,
   sidebarDefaultGroups,
   pendingGroupOf,
-  type SidebarWorkspaceSignal,
   filterSidebarWorkspaces,
   sidebarViewFilters,
   workspacePullRequests,
@@ -508,22 +504,8 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
   }), []);
   const view = preferences.view;
   const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, !hidden);
-  const setupAcknowledgements = useSetupFailureAcknowledgements();
-  const cloudErrorIds = useCloudErrorWorkspaceIds(realWorkspaces);
-  const cloudLiveTurns = useCloudLiveTurns(realWorkspaces);
-  const cloudAsleepIds = useCloudAsleepWorkspaceIds(realWorkspaces);
   // The row's own status inputs, so Group and Filter › Status agree with it.
-  const signalOfWorkspace = useCallback((workspace: Workspace): SidebarWorkspaceSignal => {
-    const signal = signalLookup(workspace.id), liveTurn = cloudLiveTurns.get(workspace.id);
-    return {
-      ...signal,
-      awaiting: signal.awaiting ?? (liveTurn === "waiting" ? "input" : null),
-      // A stopping or stopped machine runs nothing unless this Mac is waking it or holds a send, as the row shows.
-      working: (signal.working || liveTurn === "working") && (!cloudAsleepIds.has(workspace.id) || !!signal.sending),
-      setupFailed: setupFailureShown(workspace, setupAcknowledgements.has(workspace.id)),
-      cloudError: cloudErrorIds.has(workspace.id),
-    };
-  }, [cloudAsleepIds, cloudErrorIds, cloudLiveTurns, setupAcknowledgements, signalLookup]);
+  const signalOfWorkspace = useWorkspaceStatusSignals(realWorkspaces, signalLookup);
   // "Setup failed" reports one event: once an agent starts working on the
   // workspace or another status takes its place, it has been answered. Only a
   // change seen after the failure counts, so a failure that lands while an

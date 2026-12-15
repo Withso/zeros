@@ -60,6 +60,7 @@ vi.mock("../../state/pending-workspaces", () => ({ usePendingCreatesAll: () => [
 vi.mock("../../shell/pr/use-workspace-has-changes", () => ({ useWorkspaceHasChanges: () => false }));
 vi.mock("../../features/repositories/use-repository-remote", () => ({ useRepositoryRemote: () => ({ remoteUrl: null }) }));
 vi.mock("../../state/use-open-workspace", () => ({ useOpenWorkspace: () => vi.fn() }));
+vi.mock("../../shell/add-project-provider", () => ({ useOptionalAddProject: () => null }));
 vi.mock("../../features/dashboard/preferences", () => ({
   saveDashboardRepoFilter: vi.fn(),
   useDashboardRepoFilter: () => null,

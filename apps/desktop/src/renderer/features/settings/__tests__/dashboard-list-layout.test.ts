@@ -131,3 +131,36 @@ it("wraps archived copy to content height and measures the virtualized table row
     act(() => root.unmount());
   }
 });
+
+it("shows a row's number beside its branch and the sidebar's agent status mark", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const row = {
+    ...archivedRow,
+    workspace: { ...archivedRow.workspace, archivedAt: null, number: 310 },
+    title: "Fix login",
+    branch: "fix/login",
+  } as DashboardRow;
+  const render = (agentStatus: { label: string; tone: "attention" | "working" } | null) =>
+    act(async () => {
+      root.render(createElement("table", null, createElement("tbody", null, createElement(DashboardListRow, {
+        row, display, ownerName: "Owner", active: true, onOpen: vi.fn(), actions: null, agentStatus,
+      }))));
+    });
+  try {
+    await render({ label: "Needs input", tone: "attention" });
+    const button = container.querySelector("button");
+    expect(button?.textContent).toContain("w-310");
+    expect(button?.textContent).toContain("fix/login");
+    expect(button?.getAttribute("aria-label")).toBe("Open Fix login, Needs input");
+    const mark = container.querySelector('[data-dashboard-agent-status="Needs input"]');
+    expect(mark?.getAttribute("aria-label")).toBe("Needs input");
+    expect(mark?.querySelector(".bg-orange-text")).not.toBeNull();
+
+    await render(null);
+    expect(container.querySelector("[data-dashboard-agent-status]")).toBeNull();
+    expect(container.querySelector("button")?.getAttribute("aria-label")).toBe("Open Fix login");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

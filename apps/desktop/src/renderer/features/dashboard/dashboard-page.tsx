@@ -12,6 +12,10 @@ import { useCloudArchiveLine } from "../../state/cloud-retention";
 import { projectGroupLookup } from "../../state/project-identity";
 import { ArchiveLineText } from "./archive-line";
 import { DashboardEmptyState } from "./dashboard-empty-state";
+import { DashboardAgentStatusMark, useDashboardAgentStatus } from "./dashboard-agent-status";
+import type { SidebarRowStatus } from "../../shell/sidebar-workspace-row-meta";
+import { workspaceNumberName } from "../../shared/lib/workspace-name";
+import { useOptionalAddProject } from "../../shell/add-project-provider";
 import React, { useEffect, useMemo, useState } from "react";
 import { useWarmWorkspaceHistory } from "../../state/use-warm-workspace-history";
 import {
@@ -173,6 +177,7 @@ const CARD_CLS =
   "border-border1 bg-bg2 hover:border-border3 hover:bg-selected-bg focus-visible:outline-accent flex cursor-pointer flex-col rounded-xl border p-3 text-left transition-colors duration-fast ease-out select-none focus-visible:outline-1 focus-visible:-outline-offset-2";
 const CARD_TOP_CLS = "flex h-5 items-center gap-2";
 const CARD_BRANCH_CLS = "text-fg2 min-w-0 flex-1 truncate text-xs leading-4.5";
+const CARD_NUMBER_CLS = "text-fg3 text-3xxs shrink-0 leading-4.5 tabular-nums";
 const CARD_TITLE_CLS = "text-fg1 mt-1 truncate text-xs leading-4.5 font-medium";
 const CARD_ACTIONS_CLS = "mt-2 flex min-h-4 items-center gap-2";
 const CARD_END_CLS = "text-fg3 ml-auto flex items-center gap-2 text-3xxs leading-4 tabular-nums";
@@ -357,6 +362,8 @@ export function DashboardPage() {
     [projects, chats, activity, projectGroupOf],
   );
   const rows = useMemo(() => workspaces.map(toRow), [workspaces, toRow]);
+  const agentStatusOf = useDashboardAgentStatus(workspaces, chats, active);
+  const addProject = useOptionalAddProject();
   // In-flight optimistic creates as board placeholders, deduped against the real
   // union so a placeholder vanishes the instant its real row lands.
   const dedupedPending = useMemo(
@@ -462,6 +469,7 @@ export function DashboardPage() {
         view={preferences.view}
         display={preferences.display}
         ownerName={ownerName(row.workspace)}
+        agentStatus={agentStatusOf(row.workspace)}
         rowIndex={rowIndex}
         measurement={measurement}
         onOpen={() => openWorkspace(row.workspace)}
@@ -543,6 +551,7 @@ export function DashboardPage() {
           query={query}
           repoFilter={repoFilter}
           refreshArchives={retryArchiveSources}
+          onCreate={addProject ? () => addProject.openDispatcher() : undefined}
           onClearFilters={() => {
             setQuery("");
             setRepoFilter(null);
@@ -1040,6 +1049,7 @@ function DashboardCard({
   view,
   display,
   ownerName,
+  agentStatus,
   rowIndex,
   measurement,
 }: {
@@ -1051,10 +1061,12 @@ function DashboardCard({
   view: DashboardView;
   display: DashboardDisplay;
   ownerName: string;
+  agentStatus: SidebarRowStatus | null;
   rowIndex?: number;
   measurement?: DashboardListMeasurement;
 }) {
   const w = row.workspace;
+  const number = workspaceNumberName(w);
   const archiveWorkspace = useArchiveWorkspace();
   const mutating = useWorkspaceArchiving(w.id);
   const prTarget = pullRequestTarget(w);
@@ -1189,6 +1201,7 @@ function DashboardCard({
         aria-rowindex={rowIndex}
         display={display}
         ownerName={ownerName}
+        agentStatus={agentStatus}
         active={active}
         onOpen={onOpen}
         onWarm={warm}
@@ -1215,7 +1228,7 @@ function DashboardCard({
         role="button"
         tabIndex={0}
         data-dashboard-workspace={w.id}
-        aria-label={`Open ${row.title}`}
+        aria-label={`Open ${row.title}${agentStatus ? `, ${agentStatus.label}` : ""}`}
         onPointerEnter={warm}
         onFocus={warm}
         onClick={() => {
@@ -1239,7 +1252,9 @@ function DashboardCard({
             />
           )}
           <span className={CARD_BRANCH_CLS}>{row.branch}</span>
+          {number && <span className={CARD_NUMBER_CLS}>{number}</span>}
           <DashboardPlacement workspace={w} active={active} />
+          <DashboardAgentStatusMark status={agentStatus} />
           {localFolder ? (
             <Folder className="text-fg2 size-3.5" strokeWidth={1.5} />
           ) : missing ? (
