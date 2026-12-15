@@ -347,7 +347,7 @@ export function ConversationPane({
           workspace, and this row still registers the ⌘O / ⌘C shortcuts. */}
       {!readOnly && (
         <div className="hidden">
-          <ConversationHeader />
+          <ConversationHeader sidePanelOpen={!workbenchCollapsed} />
         </div>
       )}
 

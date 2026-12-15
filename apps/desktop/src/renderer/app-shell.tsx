@@ -93,7 +93,8 @@ import { BrowserSessionNoticeController } from "./features/browser/browser-sessi
 import { KeepAwakeController } from "./features/settings/keep-awake-controller";
 import { QuitConfirmController } from "./features/settings/quit-confirm-setting";
 import { AppSidebar } from "./shell/app-sidebar";
-import { useSidebarCollapsed } from "./shell/sidebar-collapsed";
+import { toggleSidebarCollapsed, useSidebarCollapsed } from "./shell/sidebar-collapsed";
+import { useMenuAppCommands } from "./shell/menu-app-commands";
 import { ShellFrame } from "./shell/shell-frame";
 import { ShellTabStrip } from "./shell/shell-tab-strip";
 import { recordShellTabWorkbench } from "./shell/shell-tabs-store";
@@ -711,6 +712,14 @@ function ShellRouter() {
       window.removeEventListener("keydown", handler);
     };
   }, [toggleWorkbench]);
+
+  // Zeros → Settings… (⌘,) and the View menu's panel toggles.
+  const dispatchMenuCommand = useWorkspaceDispatch();
+  useMenuAppCommands({
+    openSettings: () => dispatchMenuCommand({ type: "SET_ACTIVE_PAGE", page: "settings" }),
+    toggleSidebar: toggleSidebarCollapsed,
+    toggleRightPanel: toggleWorkbench,
+  });
 
   // ⇧⌥⌘T flips the resolved variant, not the stored mode: with the OS in dark
   // mode, "system" and "dark" look identical, so cycling modes could look dead.

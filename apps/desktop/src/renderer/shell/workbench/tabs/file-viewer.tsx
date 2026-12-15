@@ -65,6 +65,8 @@ import { forgetEditorDraft } from "./code-editor/draft-journal";
 import { FileEditorOptions, type FileEditorControls } from "./code-editor/file-editor-options";
 import { useFileEditorPreferences } from "./code-editor/editor-preferences";
 import { parseContextAttachmentPath } from "@zeros/protocol/attachment-policy";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/renderer/shared/ui/primitives/context-menu";
+import { FileItemMenuItems } from "../file-item-menu";
 import { useScrollMemory, useScrollMemoryRef } from "../../scroll-memory";
 import {
   Checkbox,
@@ -262,26 +264,36 @@ function isBinaryGitPatch(patch: string): boolean {
 
 /** The open file's repo-relative path as breadcrumbs: the colored file-type
  *  glyph + parent dirs (muted, ellipsised when long) + filename (emphasised,
- *  never clipped). Display-only; the full path shows on hover. */
-function PathBreadcrumbs({ path, truncateFilename = false }: { path: string; truncateFilename?: boolean }) {
+ *  never clipped). The full path shows on hover; with a `cwd`, right-click
+ *  opens the same file menu as its tab and tree row. */
+export function PathBreadcrumbs({ path, truncateFilename = false, cwd }: { path: string; truncateFilename?: boolean; cwd?: string }) {
   const file = baseOf(path);
   const dir =
     path.length > file.length ? path.slice(0, -(file.length + 1)) : "";
-  return (
-    <Tooltip label={path}>
-      <div className={WORKBENCH_TITLE_CHIP_CLS}>
-        <FileTypeIcon name={path} size={14} />
-        <div className="flex min-w-0 items-center text-xs">
-          {dir && (
-            <>
-              <span className="text-fg2 truncate">{dir}</span>
-              <span className="text-fg3 shrink-0">/</span>
-            </>
-          )}
-          <span className={cn("text-fg1 font-medium", truncateFilename ? "min-w-0 truncate" : "shrink-0")}>{file}</span>
-        </div>
+  const chip = (
+    <div className={WORKBENCH_TITLE_CHIP_CLS}>
+      <FileTypeIcon name={path} size={14} />
+      <div className="flex min-w-0 items-center text-xs">
+        {dir && (
+          <>
+            <span className="text-fg2 truncate">{dir}</span>
+            <span className="text-fg3 shrink-0">/</span>
+          </>
+        )}
+        <span className={cn("text-fg1 font-medium", truncateFilename ? "min-w-0 truncate" : "shrink-0")}>{file}</span>
       </div>
-    </Tooltip>
+    </div>
+  );
+  if (!cwd) return <Tooltip label={path}>{chip}</Tooltip>;
+  return (
+    <ContextMenu>
+      <Tooltip label={path}>
+        <ContextMenuTrigger asChild>{chip}</ContextMenuTrigger>
+      </Tooltip>
+      <ContextMenuContent aria-label="File actions">
+        <FileItemMenuItems cwd={cwd} path={path} />
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 
@@ -807,7 +819,7 @@ export function FileViewer({
           data-testid="file-path-actions"
           className="flex min-w-0 items-center gap-1"
         >
-          {path && <PathBreadcrumbs path={path} truncateFilename={isMedia || isDocument} />}
+          {path && <PathBreadcrumbs key={JSON.stringify([cwd, path])} path={path} truncateFilename={isMedia || isDocument} cwd={skillSource ? undefined : cwd} />}
           {(isMedia || isDocument) && <span ref={setMediaActionsContainer} className="flex shrink-0 items-center gap-1" />}
           {canCopy && (
             <CodeBlockCopyButton

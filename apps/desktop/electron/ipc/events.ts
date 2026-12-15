@@ -14,6 +14,7 @@
 //   project-opening    { root: string } (early "folder picked" signal, pre-respawn)
 //   menu-open-project  {} (File → Open Folder / Cmd+O → renderer openProject)
 //   menu-edit-history  { direction: "undo" | "redo" } (focused app surface)
+//   menu-app-command   { command, fromKey } (Settings…, View sidebar toggles; renderer shell/menu-app-commands.ts)
 //   deep-link          string
 //   local-navigation   string (validated Local chat/workspace, cloud workspace or Create link; navigation only)
 //   engine-restarted   { port: number }

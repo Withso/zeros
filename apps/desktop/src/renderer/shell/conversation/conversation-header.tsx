@@ -42,6 +42,7 @@ import {
   detectedIdeApps,
   findOpenApp,
   getDetectedOpenApps,
+  openItemWithApp,
   openPathWithApp,
   refreshDetectedOpenApps,
   resolveOpenInDefault,
@@ -51,6 +52,7 @@ import {
   type DetectedOpenApp,
 } from "../../platform/open-apps";
 import { canOpenPathLocally } from "../../platform/app";
+import { shownWorkbenchFile } from "../workbench/shown-file";
 import { OpenAppIcon } from "../../features/agent/open-app-icon";
 import { RepositoryIcon } from "../../features/repositories/repository-icon";
 import { useProjectDisplayName } from "../../state/use-project-display-name";
@@ -123,6 +125,16 @@ interface OpenInDropdownProps {
   /** Target path — the workspace path when one is active, the project
    *  root otherwise. */
   path: string;
+}
+
+/** A file the side panel shows opens on its own; Finder reveals it. */
+async function openShownFileWith(app: DetectedOpenApp, file: { folder: string; path: string }) {
+  try {
+    await openItemWithApp(app.id, { path: file.path, root: { kind: "local", folder: file.folder } });
+  } catch (err: unknown) {
+    toast.error(`Couldn't open ${file.path} in ${app.name}: ${err instanceof Error ? err.message : String(err)}`);
+    void refreshDetectedOpenApps();
+  }
 }
 
 /** Everything the "Open in" surfaces need for a given target `path`: the
@@ -262,15 +274,16 @@ function OpenInMenuRows({ menu, shortcuts = true }: { menu: OpenInMenu; shortcut
  *  default and its logo takes over the trigger. Also the sole owner of
  *  the ⌘O / ⌘C shortcuts (the pane-menu submenu is a pure visual entry
  *  point; see OpenInSubmenu). */
-function OpenInDropdown({ path }: OpenInDropdownProps) {
+export function OpenInDropdown({ path, sidePanelOpen }: OpenInDropdownProps & { sidePanelOpen: boolean }) {
   const menu = useOpenInMenu(path);
   const { defaultApp, defaultId, openWith, handleCopyPath } = menu;
   const workspacePageActive = useWorkspaceStore(
     (state) => state.activePage === "workspace",
   );
 
-  // ⌘O — open in the current default app. Reaches the renderer because
-  // the native menu's Open Folder… accelerator moved to ⌘⇧O (menu.ts).
+  // ⌘O — open in the current default app: the file the side panel shows,
+  // else the workspace. Reaches the renderer because the native menu's
+  // Open Folder… accelerator moved to ⌘⇧O (menu.ts).
   useEffect(() => {
     if (!menu.canOpenLocally) return;
     const handler = (e: KeyboardEvent) => {
@@ -279,11 +292,14 @@ function OpenInDropdown({ path }: OpenInDropdownProps) {
       if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       if (!matchesShortcutLetter(e, "o")) return;
       e.preventDefault();
-      void openWith(resolveOpenInDefault(getDetectedOpenApps(), defaultId));
+      const app = resolveOpenInDefault(getDetectedOpenApps(), defaultId);
+      const file = sidePanelOpen ? shownWorkbenchFile(useWorkspaceStore.getState()) : null;
+      if (file && canOpenPathLocally(file.folder)) void openShownFileWith(app, file);
+      else void openWith(app);
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [defaultId, openWith, workspacePageActive, menu.canOpenLocally]);
+  }, [defaultId, openWith, workspacePageActive, menu.canOpenLocally, sidePanelOpen]);
 
   // ⌘C — copy the worktree path, but ONLY when it can't be a real copy.
   useEffect(() => {
@@ -419,11 +435,14 @@ export interface ConversationHeaderProps {
    *  collapse button can live as a real DOM descendant of this drag
    *  region; sibling overlays do not subtract from it. */
   onToggleWorkbench?: () => void;
+  /** ⌘O opens the file the open side panel shows instead of the workspace. */
+  sidePanelOpen?: boolean;
 }
 
 export function ConversationHeader({
   workbenchCollapsed = false,
   onToggleWorkbench,
+  sidePanelOpen = false,
 }: ConversationHeaderProps = {}) {
   // Resolve the folder inside the selector, so the topbar re-renders only when it
   // changes. selectActiveFolder falls back to the persisted folder, so a fresh
@@ -475,7 +494,7 @@ export function ConversationHeader({
         </span>
         <span className={WORKSPACE_NAME_CLS}>{workspaceLabel}</span>
       </div>
-      {nativeReady && <OpenInDropdown path={openInPath} />}
+      {nativeReady && <OpenInDropdown path={openInPath} sidePanelOpen={sidePanelOpen} />}
       {workbenchCollapsed && onToggleWorkbench && (
         <WorkbenchToggleButton
           workbenchCollapsed

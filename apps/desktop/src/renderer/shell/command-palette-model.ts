@@ -296,6 +296,7 @@ const ACTIONS = [
     label: "Toggle sidebar",
     group: "View",
     icon: "sidebar",
+    shortcut: "⌘B",
   },
   {
     id: "toggle-workbench",
@@ -315,6 +316,11 @@ const ACTIONS = [
   keywords?: readonly string[];
 }[];
 export type PaletteAction = (typeof ACTIONS)[number]["id"];
+
+/** Every chord a palette row can show, for the shortcuts list's drift check. */
+export const PALETTE_ACTION_SHORTCUTS: readonly string[] = ACTIONS.flatMap(
+  (action) => ("shortcut" in action ? [action.shortcut] : []),
+);
 
 const SETTINGS = [
   {
