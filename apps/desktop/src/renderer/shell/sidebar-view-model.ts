@@ -91,13 +91,18 @@ export function agentStatusOf(workspace: Workspace, signal: SidebarWorkspaceSign
 }
 
 export type PrMarkTone = Exclude<SidebarPrFilter, "none">;
-export const PR_MARK_TONES: readonly PrMarkTone[] = ["open", "conflicts", "draft", "merged", "closed"];
+/** A mark's colour: filters and groups know one Open state, the marks split
+ *  off the open pull requests that are ready to merge. */
+export type PrMarkDisplayTone = PrMarkTone | "ready";
+export const PR_MARK_TONES: readonly PrMarkDisplayTone[] = ["ready", "open", "conflicts", "draft", "merged", "closed"];
 
 export interface SidebarPullRequest {
   number: number;
   url: string | null;
   repository: string | null;
   tone: PrMarkTone;
+  /** An open pull request the island last saw ready to merge. */
+  ready?: true;
 }
 
 /** Every pull request a workspace holds: one per repository, the primary one
@@ -117,15 +122,18 @@ export function workspacePullRequests(workspace: Workspace, islandKind: string |
     if (row.prNumber == null) return [];
     const tone = row.prState === "draft" ? "draft" : workspacePrTone(row, row.island);
     if (!tone) return [];
-    return [{ number: row.prNumber, url: row.prUrl, repository: row.repository, tone: tone === "ready" ? "open" : tone }];
+    return [{
+      number: row.prNumber, url: row.prUrl, repository: row.repository,
+      ...(tone === "ready" ? { tone: "open" as const, ready: true as const } : { tone }),
+    }];
   });
 }
 
-export interface PrMarkGroup { tone: PrMarkTone; pulls: SidebarPullRequest[] }
+export interface PrMarkGroup { tone: PrMarkDisplayTone; pulls: SidebarPullRequest[] }
 
 export function prMarkGroups(pulls: readonly SidebarPullRequest[]): PrMarkGroup[] {
   return PR_MARK_TONES.flatMap((tone) => {
-    const group = pulls.filter((pull) => pull.tone === tone);
+    const group = pulls.filter((pull) => (pull.ready ? "ready" : pull.tone) === tone);
     return group.length ? [{ tone, pulls: group }] : [];
   });
 }

@@ -86,6 +86,26 @@ describe("pull request checks", () => {
     expect(counts).toEqual(["1failed", "1running", "1expected", "1passed"]);
   });
 
+  it("shows runs waiting for approval with a clock and their own count, not as running or failed", async () => {
+    await render(result([
+      check("test", "failure"),
+      check("deploy", null, { status: "waiting", startedAt: 1 }),
+      check("ci (fork)", "action_required"),
+      check("build", null),
+      check("lint", "success"),
+    ]));
+    const groups = [...host.querySelectorAll("section[aria-label]")].map((section) => section.getAttribute("aria-label"));
+    expect(groups).toEqual(["Failed checks", "Checks waiting for approval", "Running checks", "Passed checks"]);
+    const counts = [...host.querySelectorAll("[data-review-checks-count]")].map((count) => count.textContent);
+    expect(counts).toEqual(["1failed", "2waiting", "1running", "1passed"]);
+    for (const name of ["deploy", "ci (fork)"]) {
+      const row = host.querySelector(`[data-review-check="${name}"]`);
+      expect(row?.textContent).toContain("Waiting for approval");
+      expect(row?.querySelector('[aria-label="Waiting for approval"]')).not.toBeNull();
+      expect(row?.textContent).not.toContain("Add to chat");
+    }
+  });
+
   it("shows a branch whose required checks haven't started instead of No checks", async () => {
     await render(result([], [{ name: "test" }]));
     expect(host.textContent).not.toContain("No checks reported yet");

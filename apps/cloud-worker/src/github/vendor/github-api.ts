@@ -206,6 +206,34 @@ function projection(p: Pull) {
 }
 export type CloudGithubPullRequest = ReturnType<typeof projection>;
 
+// Keep in sync with apps/desktop/src/engine/git/pr-merge-state.ts.
+const mergeStateSchema = z.object({
+  data: z.object({
+    node: z
+      .object({
+        id: z.string().max(256),
+        reviewDecision: z.string().max(64).nullable().optional(),
+        mergeQueueEntry: z.object({ position: z.number().int().nullable().optional() }).nullable().optional(),
+      })
+      .nullable(),
+  }),
+});
+type MergeState = {
+  reviewDecision?: "approved" | "changes_requested" | "review_required" | null;
+  mergeQueue?: { position: number | null } | null;
+};
+function projectMergeState(node: NonNullable<z.infer<typeof mergeStateSchema>["data"]["node"]>): MergeState {
+  const decision = node.reviewDecision?.toLowerCase() ?? null;
+  const position = node.mergeQueueEntry?.position;
+  return {
+    reviewDecision:
+      decision === "approved" || decision === "changes_requested" || decision === "review_required" ? decision : null,
+    mergeQueue: node.mergeQueueEntry
+      ? { position: position != null && Number.isSafeInteger(position) && position > 0 ? position : null }
+      : null,
+  };
+}
+
 /** Stateless GitHub operations. The caller owns the connection generation,
  * workspace authorization and confirmed branch; this service never wakes a VM. */
 export class CloudGithubApi {
@@ -280,12 +308,29 @@ export class CloudGithubApi {
 
   async get(target: CloudGithubPrTarget, number: number) {
     const { repo, pull } = await this.readPull(target, number);
+    const mergeState = pull.state === "open" && !pull.merged_at && !pull.draft ? await this.mergeState(pull.node_id) : {};
     return {
       ...projection(pull),
       canMerge: repo.canPush,
       baseRepositoryPrivate: repo.private,
       ...(repo.allowedMergeMethods === undefined ? {} : { allowedMergeMethods: repo.allowedMergeMethods }),
+      ...mergeState,
     };
+  }
+
+  /** The review decision and merge queue entry, which REST does not report. A field GitHub refuses (a token without
+   *  merge queue access) reads as null; a failed read leaves both unknown rather than failing the PR read. */
+  private async mergeState(nodeId: string): Promise<MergeState> {
+    const query = `query ($id: ID!) { node(id: $id) { ... on PullRequest { id reviewDecision mergeQueueEntry { position } } } }`;
+    try {
+      const result = await this.http.json("/graphql", mergeStateSchema, {
+        method: "POST",
+        body: { query, variables: { id: nodeId } },
+      });
+      return result.data.node?.id === nodeId ? projectMergeState(result.data.node) : {};
+    } catch {
+      return {};
+    }
   }
 
   async list(

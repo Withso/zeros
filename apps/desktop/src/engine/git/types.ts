@@ -248,6 +248,19 @@ export interface PR {
   requestedReviewers?: PrPerson[];
   assignees?: PrPerson[];
   labels?: PrLabel[];
+  /** GitHub's review decision; null when the base branch requires no review.
+   *  Absent when it could not be read (older engines included). */
+  reviewDecision?: PrReviewDecision | null;
+  /** The PR's place in its base branch's merge queue; null when it is not
+   *  queued. Absent when it could not be read (older engines included). */
+  mergeQueue?: PrMergeQueueEntry | null;
+}
+
+export type PrReviewDecision = "approved" | "changes_requested" | "review_required";
+
+export interface PrMergeQueueEntry {
+  /** 1-based; null when GitHub did not report it. */
+  position: number | null;
 }
 
 export interface PrPerson {

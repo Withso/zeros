@@ -16,6 +16,7 @@ import {
   CircleSlash,
   CircleX,
   ArrowUpRight,
+  Clock,
 } from "lucide-react";
 
 import type { PR, PrCheck, PrCommitChecks } from "../../../platform/git";
@@ -70,6 +71,8 @@ export function OutcomeGlyph({ outcome }: { outcome: CheckOutcome }) {
     return <CircleCheck className="text-green-text size-3.5 shrink-0" />;
   if (outcome === "failed")
     return <CircleX className="text-red-text size-3.5 shrink-0" />;
+  if (outcome === "waiting")
+    return <Clock aria-label="Waiting for approval" className="text-fg2 size-3.5 shrink-0" />;
   return (
     <ZerosSpinner
       size={14}

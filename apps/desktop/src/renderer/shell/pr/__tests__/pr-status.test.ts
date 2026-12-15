@@ -514,3 +514,101 @@ describe("deriveGitStatus — the local half of the island", () => {
     expect(deriveGitStatus(base({ prState: "draft" })).kind).toBe("up-to-date");
   });
 });
+
+describe("derivePrIslandState — waiting states", () => {
+  it.each([
+    ["an environment approval", { status: "waiting", conclusion: null }],
+    ["an outside contributor's workflow", { status: "completed", conclusion: "action_required" }],
+  ])("says checks wait for approval for %s, not failed or running", (_case, run) => {
+    // Engines count `action_required` as failed and `waiting` as pending; the rows decide.
+    const failedByEngine = run.conclusion === "action_required" ? 1 : 0;
+    const state = derivePrIslandState(base({
+      pr: readyPr("blocked", null),
+      checks: { pending: 1 - failedByEngine, failed: failedByEngine, total: 2, checks: [
+        { name: "build", status: "completed", conclusion: "success", required: true },
+        { name: "deploy", ...run, required: true },
+      ] },
+    }));
+    expect(state).toMatchObject({
+      kind: "checks-waiting",
+      label: "1 check waiting for approval",
+      tone: "neutral",
+      actions: [{ kind: "show-checks" }],
+    });
+  });
+
+  it("keeps a real failure ahead of a check waiting for approval", () => {
+    expect(derivePrIslandState(base({
+      pr: readyPr("blocked", null),
+      checks: { pending: 1, failed: 1, total: 2, checks: [
+        { name: "lint", status: "completed", conclusion: "failure", required: true },
+        { name: "deploy", status: "waiting", conclusion: null, required: true },
+      ] },
+    }))).toMatchObject({ kind: "unable-to-merge", label: "1/2 checks failed" });
+  });
+
+  it("does not offer Merge while a required check waits for approval", () => {
+    expect(derivePrIslandState(base({
+      pr: readyPr("unstable"),
+      checks: { pending: 1, failed: 0, total: 1, checks: [
+        { name: "deploy", status: "waiting", conclusion: null, required: true },
+      ] },
+    })).kind).toBe("checks-waiting");
+  });
+
+  it("puts a queued PR above ready to merge and hides Merge", () => {
+    const state = derivePrIslandState(base({
+      pr: { ...readyPr("clean"), mergeQueue: { position: 3 } },
+      checks: { pending: 0, failed: 0, total: 2 },
+    }));
+    expect(state).toEqual({
+      kind: "merge-queue",
+      label: "In merge queue",
+      note: "position 3",
+      tone: "neutral",
+      actions: [],
+    });
+  });
+
+  it("shows a queued PR without a position, and keeps local blockers first", () => {
+    expect(derivePrIslandState(base({
+      pr: { ...readyPr("blocked"), mergeQueue: { position: null } },
+      checks: { pending: 0, failed: 1, total: 1 },
+    }))).toMatchObject({ kind: "merge-queue", label: "In merge queue", actions: [] });
+    expect(derivePrIslandState(base({
+      status: { ...cleanStatus, ahead: 1 },
+      pr: { ...readyPr("clean"), mergeQueue: { position: 1 } },
+    })).kind).toBe("ahead");
+    expect(derivePrIslandState(base({
+      pr: { ...readyPr("clean"), mergeQueue: null },
+    })).kind).toBe("ready-to-merge");
+  });
+
+  it("says Waiting for review with the requested reviewers when a review is required", () => {
+    const people = (...logins: string[]) => logins.map((login) => ({ login, avatarUrl: null }));
+    const waiting = (requestedReviewers: { login: string; avatarUrl: string | null }[]) =>
+      derivePrIslandState(base({
+        pr: { ...readyPr("blocked", null), reviewDecision: "review_required", requestedReviewers },
+        checks: { pending: 0, failed: 0, total: 1 },
+      }));
+    expect(waiting(people("priya-shah", "sam-lee"))).toEqual({
+      kind: "review-required",
+      label: "Waiting for review",
+      note: "priya-shah, sam-lee",
+      tone: "neutral",
+      actions: [],
+    });
+    expect(waiting(people("a", "b", "c", "d")).note).toBe("a, b +2");
+    expect(waiting([])).not.toHaveProperty("note");
+  });
+
+  it("keeps the generic blocked label for other requirements and running checks ahead of review", () => {
+    expect(derivePrIslandState(base({
+      pr: { ...readyPr("blocked", null), reviewDecision: "approved" },
+    })).label).toBe("Blocked from merging");
+    expect(derivePrIslandState(base({
+      pr: { ...readyPr("blocked", null), reviewDecision: "review_required" },
+      checks: { pending: 1, failed: 0, total: 1 },
+    })).kind).toBe("checks-pending");
+  });
+});

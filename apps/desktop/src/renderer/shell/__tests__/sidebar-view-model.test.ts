@@ -142,6 +142,35 @@ describe("sidebar PR marks", () => {
   });
 });
 
+describe("sidebar PR marks: only ready is green", () => {
+  const open = ws("o", { prNumber: 9, prState: "ready", prUrl: null } as unknown as Partial<Workspace>);
+
+  it("keeps a ready PR apart from one still waiting, while both stay Open for filters and groups", () => {
+    const ready = workspacePullRequests(open, "ready-to-merge");
+    expect(ready).toEqual([{ number: 9, url: null, repository: null, tone: "open", ready: true }]);
+    for (const kind of ["review-required", "merge-queue", "checks-waiting", "checks-pending", "blocked", null]) {
+      expect(workspacePullRequests(open, kind)).toEqual([{ number: 9, url: null, repository: null, tone: "open" }]);
+    }
+    expect(prMarkGroups([...ready, { number: 10, url: null, repository: null, tone: "open" }]).map((group) => group.tone))
+      .toEqual(["ready", "open"]);
+    expect(extraGroupOf("pr", open, { signal: NO_SIGNAL, island: "ready-to-merge" }).key).toBe("open");
+    expect(filterSidebarWorkspaces([open], view({ prStates: ["open"] }), signals({}), undefined, () => "ready-to-merge"))
+      .toEqual([open]);
+  });
+
+  it("colours the ready mark green and a waiting one neutral", () => {
+    const groups = prMarkGroups([
+      { number: 1, url: null, repository: null, tone: "open", ready: true },
+      { number: 2, url: null, repository: null, tone: "open" },
+    ]);
+    const markup = renderToStaticMarkup(createElement(SidebarPrMarks, { groups, layout: "separate" }));
+    const cls = (label: string) => markup.match(new RegExp(`aria-label="${label}"[^>]*class="([^"]*)"`))?.[1].split(" ") ?? [];
+    expect(cls("1 ready pull request")).toContain("text-green-text");
+    expect(cls("1 open pull request")).toContain("text-fg2");
+    expect(cls("1 open pull request")).not.toContain("text-green-text");
+  });
+});
+
 describe("sidebar row status", () => {
   const base = { archiving: false, setupFailed: false, cloudStatus: null, awaiting: null, working: false, unread: false } as const;
   it("follows the agreed priority and colours", () => {

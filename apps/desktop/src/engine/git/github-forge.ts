@@ -165,7 +165,40 @@ function requestFromPr(
     ...(Object.prototype.hasOwnProperty.call(pr, "behindBy")
       ? { behindBy: pr.behindBy }
       : {}),
+    ...(pr.requestedReviewers !== undefined
+      ? { requestedReviewers: reviewers(pr.requestedReviewers) }
+      : {}),
+    ...(pr.reviewDecision !== undefined
+      ? { reviewDecision: reviewDecision(pr.reviewDecision) }
+      : {}),
+    ...(pr.mergeQueue !== undefined ? { mergeQueue: mergeQueue(pr.mergeQueue) } : {}),
   };
+}
+
+function reviewers(people: NonNullable<PR["requestedReviewers"]>): NonNullable<PR["requestedReviewers"]> {
+  if (!Array.isArray(people) || people.length > 100) {
+    throw new ForgeContractError("GitHub returned malformed reviewers.");
+  }
+  return people.map((person) => ({
+    login: boundedText(person.login, "reviewer", 256),
+    avatarUrl: person.avatarUrl === null ? null : boundedText(person.avatarUrl, "reviewer avatar", 2_048),
+  }));
+}
+
+function reviewDecision(value: PR["reviewDecision"]): PR["reviewDecision"] {
+  if (value === null || value === "approved" || value === "changes_requested" || value === "review_required") {
+    return value;
+  }
+  throw new ForgeContractError("GitHub returned a malformed review decision.");
+}
+
+function mergeQueue(value: Exclude<PR["mergeQueue"], undefined>): PR["mergeQueue"] {
+  if (value === null) return null;
+  const position = value.position;
+  if (position !== null && (!Number.isSafeInteger(position) || position < 1)) {
+    throw new ForgeContractError("GitHub returned a malformed merge queue entry.");
+  }
+  return { position };
 }
 
 function providerTarget(

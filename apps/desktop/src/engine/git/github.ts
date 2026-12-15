@@ -47,6 +47,7 @@ import { push } from "./ops";
 import type { PR, PrLabel, PrPerson, PrState } from "./types";
 import { setGitCredentialSource } from "./credential-broker";
 import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunReason } from "../../../shared/check-run-reason";
+import { projectPrMergeState } from "./pr-merge-state";
 import {
   GITHUB_GIT_HOST,
   GITHUB_GIT_HTTP_USERNAME,
@@ -2116,6 +2117,45 @@ function readRepositorySettings(owner: string, repo: string): Promise<Repository
   }).catch(() => null);
 }
 
+const PR_MERGE_STATE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { reviewDecision mergeQueueEntry { position } }
+  }
+}`;
+
+type PrMergeStateReply = {
+  repository?: {
+    pullRequest?: {
+      reviewDecision?: string | null;
+      mergeQueueEntry?: { position?: number | null } | null;
+    } | null;
+  } | null;
+};
+
+/** GitHub's review decision and merge queue entry, which REST does not report.
+ *  A field GitHub refuses (a token without merge queue access) reads as null;
+ *  a failed read leaves both unknown. */
+function readPrMergeState(
+  owner: string,
+  repo: string,
+  number: number,
+): Promise<Pick<PR, "reviewDecision" | "mergeQueue">> {
+  return withAuthRetry(
+    (oct) =>
+      oct
+        .graphql<PrMergeStateReply | undefined>(PR_MERGE_STATE_QUERY, { owner, name: repo, number })
+        .catch((error: unknown) => {
+          const partial = (error as { data?: PrMergeStateReply } | null)?.data;
+          if (partial?.repository?.pullRequest) return partial;
+          throw error;
+        }),
+    ["pulls.mergeState", owner, repo, number],
+  ).then(
+    (reply) => projectPrMergeState(reply?.repository?.pullRequest),
+    () => ({}),
+  );
+}
+
 export async function getPr(
   opts: GetPrOptions,
   repository?: { owner: string; repo: string },
@@ -2124,14 +2164,16 @@ export async function getPr(
     opts.workspaceId,
     repository,
   );
-  const [pr, settings] = await Promise.all([
+  const [pr, settings, mergeState] = await Promise.all([
     withAuthRetry((oct) =>
       oct.pulls.get({ owner, repo, pull_number: opts.prNumber }),
       ["pulls.get", owner, repo, opts.prNumber],
     ),
     readRepositorySettings(owner, repo),
+    readPrMergeState(owner, repo, opts.prNumber),
   ]);
   const parsed = octoPrToPr(pr.data);
+  if (parsed.state === "ready") Object.assign(parsed, mergeState);
   if (settings) {
     parsed.baseRepositoryPrivate ??= settings.private;
     const push = settings.permissions?.push;

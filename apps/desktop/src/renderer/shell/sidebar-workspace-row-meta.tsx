@@ -25,8 +25,8 @@ import {
   prMarkGroups,
   prMarkLayout,
   prMarkWidth,
+  type PrMarkDisplayTone,
   type PrMarkGroup,
-  type PrMarkTone,
   type SidebarPullRequest,
 } from "./sidebar-view-model";
 import "./sidebar-workspace-status.css";
@@ -37,15 +37,19 @@ import "./sidebar-workspace-status.css";
 export const SIDEBAR_ROW_META_TEXT_CLS =
   "text-fg3 group-hover/workspace:text-fg2 group-has-focus-visible/workspace:text-fg2 group-data-[active=true]/workspace:text-fg2";
 
-const PR_TONE_CLS: Record<PrMarkTone, string> = {
+// Only a pull request ready to merge is green; one still waiting (on checks,
+// a review or the queue) is neutral, a step above Draft.
+const PR_TONE_CLS: Record<PrMarkDisplayTone, string> = {
   draft: SIDEBAR_ROW_META_TEXT_CLS,
-  open: "text-green-text",
+  ready: "text-green-text",
+  open: "text-fg2",
   conflicts: "text-yellow-text",
   merged: "text-violet-text",
   closed: "text-red-text",
 };
-const PR_TONE_LABEL: Record<PrMarkTone, string> = {
+const PR_TONE_LABEL: Record<PrMarkDisplayTone, string> = {
   draft: "Draft",
+  ready: "Ready",
   open: "Open",
   conflicts: "Needs attention",
   merged: "Merged",
