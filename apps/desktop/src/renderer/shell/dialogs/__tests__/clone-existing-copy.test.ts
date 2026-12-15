@@ -1,0 +1,114 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  clone: vi.fn(),
+  inspect: vi.fn(),
+  pick: vi.fn(async () => "/code"),
+  toast: Object.assign(vi.fn(), { error: vi.fn(), info: vi.fn(), success: vi.fn() }),
+}));
+vi.mock("../../../features/team/team-store", async (original) => ({
+  ...(await original<typeof import("../../../features/team/team-store")>()),
+  useActiveOrganization: () => null,
+  getActiveOrganizationSnapshot: () => null,
+  useTeams: () => ({ me: null }),
+}));
+vi.mock("../../../features/team/cloud-workspace-pause", () => ({ useOrganizationCloudPaused: () => false }));
+vi.mock("../../../platform/git", async (original) => ({
+  ...(await original<typeof import("../../../platform/git")>()),
+  workspaceClone: mocks.clone,
+  workspaceInspectFolder: mocks.inspect,
+  dialogPickFolder: mocks.pick,
+}));
+vi.mock("../../../shared/ui/primitives/elements", async (original) => ({
+  ...(await original<typeof import("../../../shared/ui/primitives/elements")>()),
+  toast: mocks.toast,
+}));
+
+import { OpenGithubProjectDialog } from "../open-github-project";
+import { sameRepository } from "../clone-error-guidance";
+import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
+
+const exists = Object.assign(new Error("A folder already exists at /code/zeros."), {
+  code: "WORKSPACE_ALREADY_EXISTS",
+  remediation: "Pick a different name (or remove the existing folder) before cloning.",
+});
+const repo = (originUrl: string | null, extra: object = {}) => ({
+  isRepo: true, isWorktree: false, originUrl, branch: "main", sourceTool: "unknown",
+  mainRoot: "/code/zeros", hasCommits: true, ...extra,
+});
+
+let container: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  mocks.clone.mockRejectedValue(exists);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  document.body.replaceChildren();
+  vi.clearAllMocks();
+});
+
+async function clone(url: string) {
+  const onCloned = vi.fn();
+  const onOpenChange = vi.fn();
+  await act(async () => {
+    root.render(createElement(TooltipProvider, null, createElement(OpenGithubProjectDialog, {
+      open: true, onOpenChange, onCloned, initialUrl: url,
+    })));
+  });
+  const button = (label: string) =>
+    [...document.querySelectorAll("button")].find(item => item.textContent?.includes(label))!;
+  await act(async () => button("Browse").click());
+  await act(async () => button("Clone").click());
+  return { onCloned, onOpenChange };
+}
+
+describe("cloning a repository that is already in the folder", () => {
+  it("offers to open the existing copy of the same repository", async () => {
+    mocks.inspect.mockResolvedValue(repo("git@github.com:Acme/Zeros.git"));
+    const { onCloned, onOpenChange } = await clone("https://github.com/acme/zeros");
+    expect(mocks.inspect).toHaveBeenCalledWith("/code/zeros");
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith("This repository is already cloned here", expect.objectContaining({
+      description: "/code/zeros",
+      action: expect.objectContaining({ label: "Open it" }),
+    }));
+    const [, options] = mocks.toast.mock.calls[0] as [string, { action: { onClick: () => void } }];
+    act(() => options.action.onClick());
+    expect(onCloned).toHaveBeenCalledWith({ repoRoot: "/code/zeros" });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it.each([
+    ["another repository", repo("https://github.com/acme/other")],
+    ["a folder without a remote", repo(null)],
+    ["a folder inside another repository", repo("https://github.com/acme/zeros", { mainRoot: "/code" })],
+    ["a linked worktree", repo("https://github.com/acme/zeros", { isWorktree: true })],
+  ])("keeps today's message for %s", async (_label, inspect) => {
+    mocks.inspect.mockResolvedValue(inspect);
+    await clone("https://github.com/acme/zeros");
+    expect(mocks.toast).not.toHaveBeenCalled();
+    expect(mocks.toast.error).toHaveBeenCalledWith(
+      "Couldn't clone repository: A folder already exists at /code/zeros.",
+      { description: exists.remediation },
+    );
+  });
+});
+
+describe("sameRepository", () => {
+  it("matches the same host, owner and name across URL forms", () => {
+    expect(sameRepository("git@github.com:acme/zeros.git", "https://github.com/Acme/Zeros")).toBe(true);
+    expect(sameRepository("https://www.github.com/acme/zeros.git", "ssh://git@ssh.github.com/acme/zeros")).toBe(true);
+    expect(sameRepository("https://gitlab.com/acme/zeros", "https://github.com/acme/zeros")).toBe(false);
+    expect(sameRepository("https://github.com/acme/zeros-2", "https://github.com/acme/zeros")).toBe(false);
+    expect(sameRepository(null, "https://github.com/acme/zeros")).toBe(false);
+  });
+});

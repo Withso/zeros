@@ -348,6 +348,17 @@ const bridge = {
       ? ipcRenderer.invoke("zeros:attachment-source", { path, size: file.size, id })
       : Promise.resolve(null);
   },
+  /** A dropped DOM File's path when it is a folder; null for a file. */
+  droppedFolderPath(file: File): Promise<string | null> {
+    const path = webUtils.getPathForFile(file);
+    return path
+      ? ipcRenderer.invoke("zeros:dropped-folder", path)
+      : Promise.resolve(null);
+  },
+  /** The given absolute paths that are still folders on disk. */
+  existingFolders(paths: string[]): Promise<string[]> {
+    return ipcRenderer.invoke("zeros:existing-folders", paths);
+  },
   /** Numbers only, for the `[Zeros rendermem]` line: this renderer's native
    *  memory that the page's JS heap figure leaves out. */
   memoryBreakdown(): RendererNativeMemory {

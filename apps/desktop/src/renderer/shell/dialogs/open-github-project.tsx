@@ -26,12 +26,13 @@ import {
   dialogPickFolder,
   isGitErrorShape,
   workspaceClone,
+  workspaceInspectFolder,
 } from "../../platform/git";
 import {
   notifyProjectsChanged,
   notifyWorkspacesChanged,
 } from "../../state/use-projects";
-import { upsertProject } from "../../state/projects-store";
+import { normalizeProjectRoot, upsertProject } from "../../state/projects-store";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { getActiveOrganizationSnapshot, getOrganizationStoreGeneration, useActiveOrganization, useTeams } from "../../features/team/team-store";
 import { cloudOrganizationFor } from "../../features/team/cloud-owner";
@@ -47,7 +48,7 @@ import { cloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { useWorkspaceDispatch } from "../../state/store";
 import { spawnPreparedDefaultChat } from "../../state/spawn-default-chat";
 import { useOrganizationCloudPaused } from "../../features/team/cloud-workspace-pause";
-import { cloneErrorGuidance } from "./clone-error-guidance";
+import { cloneErrorGuidance, sameRepository } from "./clone-error-guidance";
 
 interface OpenGithubProjectDialogProps {
   open: boolean;
@@ -82,6 +83,23 @@ function previewDirName(url: string): string {
     if (last) return last;
   }
   return "";
+}
+
+/** The folder a clone would create, when it already holds this repository. */
+async function existingCopy(parentFolder: string, url: string): Promise<string | null> {
+  const name = previewDirName(url);
+  if (!name) return null;
+  const target = `${parentFolder.trim().replace(/\/+$/, "")}/${name}`;
+  try {
+    const inspect = await workspaceInspectFolder(target);
+    // Only a primary checkout of the same repository, not a folder inside
+    // another repository or a linked worktree.
+    const own = inspect.isRepo && !inspect.isWorktree && inspect.mainRoot !== null &&
+      normalizeProjectRoot(inspect.mainRoot) === normalizeProjectRoot(target);
+    return own && sameRepository(inspect.originUrl, url) ? target : null;
+  } catch {
+    return null;
+  }
 }
 
 export function OpenGithubProjectDialog(props: OpenGithubProjectDialogProps) {
@@ -197,6 +215,23 @@ function ScopedOpenGithubProjectDialog({
         });
       } catch (err) {
         if (!mounted.current) return;
+        if (isGitErrorShape(err) && err.code === "WORKSPACE_ALREADY_EXISTS") {
+          const existing = await existingCopy(parentFolder, url.trim());
+          if (!mounted.current) return;
+          if (existing) {
+            toast("This repository is already cloned here", {
+              description: existing,
+              action: {
+                label: "Open it",
+                onClick: () => {
+                  onCloned?.({ repoRoot: existing });
+                  onOpenChange(false);
+                },
+              },
+            });
+            return;
+          }
+        }
         const guidance = cloneErrorGuidance(err, "local");
         if (!guidance) throw err;
         toast.error("Couldn't clone repository", { description: guidance });

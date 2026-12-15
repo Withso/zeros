@@ -397,7 +397,7 @@ describe("sidebar collapse and geometry", () => {
     for (const cls of ["text-3xxs", "leading-4", "font-medium", "hover:bg-(--surface-hover)"]) expect(header, cls).toContain(cls);
     expect(GROUP_HEADER).toContain('section: "pl-2 text-fg3"');
     // The scroller's 4px top inset keeps the first header's focus ring whole.
-    expect(SIDEBAR).toContain('className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2"');
+    expect(SIDEBAR).toContain('"min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2",');
   });
 });
 

@@ -28,3 +28,18 @@ export function rememberProject(path: string): RecentProject {
   setSetting(KEY, next);
   return entry;
 }
+
+/** Recent folders, newest first, that are not registered projects now. */
+export function unregisteredRecentFolders(
+  registeredRoots: ReadonlySet<string>,
+  normalize: (path: string) => string,
+): RecentProject[] {
+  const seen = new Set<string>();
+  return getSetting<RecentProject[]>(KEY, []).filter((entry) => {
+    if (!entry || typeof entry.path !== "string" || !entry.path) return false;
+    const root = normalize(entry.path);
+    if (registeredRoots.has(root) || seen.has(root)) return false;
+    seen.add(root);
+    return true;
+  });
+}

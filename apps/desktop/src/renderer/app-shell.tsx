@@ -116,6 +116,7 @@ import {
   AddProjectProvider,
   useAddProject,
 } from "./shell/add-project-provider";
+import { PROJECT_DROP_CLS, useProjectFolderDrop } from "./shell/project-folder-drop";
 import { DispatcherPage } from "./shell/dispatcher/dispatcher-modal";
 import { useActiveWorkspace } from "./state/use-active-workspace";
 import { LocalLinkNavigation } from "./shell/local-link-navigation";
@@ -902,6 +903,7 @@ function MainShellBody({
   const activeRepoId = useActiveRepoId();
   const createWorkspaceProjectId = useCreateWorkspaceProjectId();
   const { openProject, openGithubProject, quickStart } = useAddProject();
+  const homeFolderDrop = useProjectFolderDrop();
   const {
     workspace: activeWorkspace,
     repositoryWorkspace: activeRepositoryWorkspace,
@@ -1084,11 +1086,13 @@ function MainShellBody({
                 {homePageIdsToRender.includes("dashboard") && (
                   <div
                     {...(activeHomePageId !== "dashboard" ? { inert: "" } : {})}
+                    {...homeFolderDrop.handlers}
                     className={[
                       "absolute inset-0 flex min-h-0 min-w-0",
                       activeHomePageId === "dashboard"
                         ? "pointer-events-auto visible"
                         : "pointer-events-none invisible",
+                      homeFolderDrop.over ? PROJECT_DROP_CLS : "",
                     ].join(" ")}
                     aria-hidden={activeHomePageId !== "dashboard"}
                   >

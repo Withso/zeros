@@ -12,6 +12,8 @@ interface ZerosNativeBridge {
   beforeQuit?(prepare: () => Promise<void>): () => void;
   prepareAttachmentFile?(file: File, id: string): Promise<string | null>;
   pathForFile?(file: File): string | null;
+  droppedFolderPath?(file: File): Promise<string | null>;
+  existingFolders?(paths: string[]): Promise<string[]>;
   memoryBreakdown?(): unknown;
   processMemory?(): Promise<unknown>;
   invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T>;
@@ -40,6 +42,17 @@ export function nativePathForFile(file: File): string | null {
   } catch {
     return null;
   }
+}
+
+/** The dropped item's path when it is a folder; null for a file or outside the Mac app. */
+export async function nativeDroppedFolderPath(file: File): Promise<string | null> {
+  return (typeof window !== "undefined" && window.__ZEROS_NATIVE__?.droppedFolderPath?.(file)) || null;
+}
+
+/** The paths that are still folders on this Mac; none outside the Mac app. */
+export async function nativeExistingFolders(paths: string[]): Promise<string[]> {
+  if (paths.length === 0) return [];
+  return (typeof window !== "undefined" && window.__ZEROS_NATIVE__?.existingFolders?.(paths)) || [];
 }
 
 function wholeBytes<F extends string>(fields: readonly F[], read: unknown): Record<F, number> {
