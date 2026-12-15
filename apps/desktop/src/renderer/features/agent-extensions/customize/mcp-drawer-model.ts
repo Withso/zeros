@@ -220,3 +220,29 @@ export function repositoryAccountChoice(cloud: Pick<CloudMcpExtension, "accounts
     selected: accounts.some((account) => account.id === chosen) ? chosen! : fallback.id,
   };
 }
+
+/** Names only: a record's keys with empty values, so no key or token is copied. */
+function namesOnly(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const keys = Object.keys(value as Record<string, unknown>);
+  return keys.length ? Object.fromEntries(keys.map((key) => [key, ""])) : undefined;
+}
+
+/** "Copy configuration" in the drawer's ··· menu (Cust-MCP-Accounts): the
+ * server as `.mcp.json`, with every env and header value left empty, since
+ * keys and tokens never leave secure storage. */
+export function mcpConfigurationText(server: RawServer): string {
+  const name = asString(server.name) || "server";
+  const entry: Record<string, unknown> = transportOf(server) === "stdio"
+    ? {
+      command: asString(server.command),
+      ...(Array.isArray(server.args) && server.args.length ? { args: server.args.filter((arg) => typeof arg === "string") } : {}),
+      ...(namesOnly(server.env) ? { env: namesOnly(server.env) } : {}),
+    }
+    : {
+      type: transportOf(server),
+      url: asString(server.url),
+      ...(namesOnly(server.headers) ? { headers: namesOnly(server.headers) } : {}),
+    };
+  return JSON.stringify({ mcpServers: { [name]: entry } }, null, 2);
+}

@@ -12,7 +12,9 @@ let host: HTMLDivElement;
 let root: Root;
 const ITEMS = ["alpha", "beta"];
 
-function List({ mode, active = true, tooltip = false }: { mode: SideDrawerMode; active?: boolean; tooltip?: boolean }) {
+interface ListProps { mode: SideDrawerMode; active?: boolean; tooltip?: boolean; initialFocus?: "title" | "first-control"; control?: boolean }
+
+function List({ mode, active = true, tooltip = false, initialFocus, control = false }: ListProps) {
   const [open, setOpen] = useState<string | null>(null);
   const last = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -29,14 +31,17 @@ function List({ mode, active = true, tooltip = false }: { mode: SideDrawerMode; 
       }, item))),
     createElement(SideDrawer, {
       open: open !== null, mode, active, onClose: () => setOpen(null), escapeScope: listRef,
+      ...(initialFocus ? { initialFocus } : {}),
       returnFocusTo: () => host.querySelector<HTMLElement>(`[data-row="${last.current}"]`),
     }, open ? [
       createElement(SideDrawerHeader, { key: "header", title: open }),
-      createElement(SideDrawerBody, { key: "body" }, createElement("p", { "data-content": open }, `${open} details`)),
+      createElement(SideDrawerBody, { key: "body" },
+        createElement("p", { "data-content": open }, `${open} details`),
+        control ? createElement("button", { type: "button", "data-control": "" }, "Use") : null),
     ] : null));
 }
 
-const render = (mode: SideDrawerMode, props: { active?: boolean; tooltip?: boolean } = {}) =>
+const render = (mode: SideDrawerMode, props: Omit<ListProps, "mode"> = {}) =>
   act(() => root.render(createElement(TooltipProvider, null, createElement(List, { mode, ...props }))));
 const row = (item: string) => host.querySelector<HTMLButtonElement>(`[data-row="${item}"]`)!;
 const dialog = () => host.querySelector<HTMLElement>('[role="dialog"]');
@@ -65,16 +70,27 @@ describe("sideDrawerMode", () => {
 });
 
 describe("a side drawer", () => {
-  it("is a non-modal 520px dialog named by its title, which takes focus on open", () => {
+  it("is a non-modal dialog half the host wide, named by its title, which takes focus on open", () => {
     render("side");
     click(row("alpha"));
     const drawer = dialog()!;
     expect(drawer.hasAttribute("aria-modal")).toBe(false);
-    expect(drawer.classList).toContain("w-130");
+    expect(drawer.classList).toContain("w-1/2");
     expect(drawer.classList).toContain("absolute");
     expect(drawer.className).not.toMatch(/scrim|z-modal|fixed/);
     expect(document.getElementById(drawer.getAttribute("aria-labelledby")!)!.textContent).toBe("alpha");
     expect(document.activeElement?.textContent).toBe("alpha");
+    expect(document.activeElement?.tagName).toBe("H2");
+  });
+
+  it("with first-control focus lands on the body's first control, else on its title", () => {
+    render("side", { initialFocus: "first-control", control: true });
+    click(row("alpha"));
+    expect(document.activeElement?.getAttribute("data-control")).toBe("");
+    act(() => root.unmount());
+    root = createRoot(host);
+    render("side", { initialFocus: "first-control" });
+    click(row("alpha"));
     expect(document.activeElement?.tagName).toBe("H2");
   });
 
@@ -174,7 +190,7 @@ describe("a side drawer", () => {
     expect(document.activeElement).toBe(row("alpha"));
   });
 
-  it("switching to full mode keeps the same item open, with Back instead of ×", () => {
+  it("switching to full mode keeps the same item open, with ← before the title and × kept", () => {
     render("side");
     click(row("beta"));
     const drawer = dialog();
@@ -182,9 +198,10 @@ describe("a side drawer", () => {
     expect(dialog()).toBe(drawer);
     expect(drawer!.dataset.sideDrawer).toBe("full");
     expect(drawer!.classList).toContain("inset-0");
-    expect(drawer!.classList).not.toContain("w-130");
+    expect(drawer!.classList).not.toContain("w-1/2");
     expect(host.querySelector("[data-content]")!.getAttribute("data-content")).toBe("beta");
-    expect(button("Close")).toBeUndefined();
+    expect(button("Back")).toBeDefined();
+    expect(button("Close")).toBeDefined();
     expect(host.querySelector("[data-list]")!.hasAttribute("inert")).toBe(true);
     render("side");
     expect(dialog()).toBe(drawer);
@@ -224,13 +241,13 @@ describe("SideDrawerHeader status", () => {
 });
 
 describe("SideDrawerHeader onBack", () => {
-  it.each([["side", "Close"], ["full", null]] as const)("goes back a step in %s mode and keeps the drawer open", (mode, close) => {
+  it.each(["side", "full"] as const)("goes back a step in %s mode and keeps the drawer open", (mode) => {
     const steps: string[] = [];
     act(() => root.render(createElement(SideDrawer, { open: true, mode, onClose: () => steps.push("closed") },
       createElement(SideDrawerHeader, { title: "Custom server", onBack: () => steps.push("back") }))));
     act(() => button("Back")!.click());
     expect(steps).toEqual(["back"]);
-    expect(!!(close && button(close))).toBe(!!close);
+    expect(button("Close")).toBeDefined();
     expect(host.querySelector("h2")!.textContent).toBe("Custom server");
   });
 });

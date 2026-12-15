@@ -71,6 +71,7 @@ import { CustomizeViewPicker } from "./customize-view-picker";
 import { McpServerDrawerContent, statusLine } from "./mcp-server-drawer";
 import { McpAddDrawerContent } from "./mcp-add-drawer";
 import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
+import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
 import { thisComputerOnly } from "./mcp-drawer-model";
@@ -816,7 +817,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   };
 
   const renderRow = (row: McpRow) => {
-    const name = asString(row.server.name) || "(unnamed)";
+    const name = mcpDisplayName(row.server) || "(unnamed)";
     const selected = !!openRow && openRow.key === row.key;
     const origin = viewRepository && row.storage !== "found" && row.storage !== "inherited" ? `${rowOrigin(row, organizationName)} · ` : "";
     const usedHere = viewRepository && canSwitchUsedIn(row)
@@ -1001,6 +1002,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           : lastOpenKey.current === null ? addButton.current : rowButtons.current.get(lastOpenKey.current) ?? null}
         escapeScope={listRef}
         active={surfaceActive}
+        initialFocus={skillDrawerOpen ? "title" : "first-control"}
       >
         {skillDrawerOpen ? skills.drawer : openRow ? (
           <McpServerDrawerContent

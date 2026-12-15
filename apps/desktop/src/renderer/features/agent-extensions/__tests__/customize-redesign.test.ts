@@ -236,7 +236,9 @@ describe("the Customize redesign", () => {
     await render();
     await act(async () => rowButton("docs")!.click());
     expect(dialog()).not.toBeNull();
-    expect(document.activeElement?.tagName).toBe("H2");
+    // Focus lands on the drawer's first control, as the Keyboard frame shows.
+    expect(dialog()!.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.tagName).toBe("BUTTON");
 
     fixture.doc = { mcp: { servers: [{ name: "other", transport: "http", url: "https://other.example/mcp" }] } };
     await render();
