@@ -35,6 +35,8 @@ import { upsertProject } from "../../state/projects-store";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { getActiveOrganizationSnapshot, getOrganizationStoreGeneration, useActiveOrganization, useTeams } from "../../features/team/team-store";
 import { cloudOrganizationFor } from "../../features/team/cloud-owner";
+import { cloudCreateSeatReason } from "../../features/team/organization-capabilities";
+import { UpgradeToProButton } from "../../features/team/organization-plan";
 import { parseRemote } from "../pr/github-url";
 import { createCloudWorkspaceDocument } from "../../platform/cloud-workspaces";
 import { useCloudBranchPrefix } from "../../features/settings/use-cloud-branch-prefix";
@@ -249,7 +251,11 @@ function ScopedOpenGithubProjectDialog({
         <DialogBody className="gap-5">
           {cloudReason && (computer.required
             ? <CloudComputerV2CreateNotice required reason={computer.reason} canManage={computer.canManage} warm={computer.warm} onOpenSettings={() => onOpenChange(false)} />
-            : <p className="text-fg2 text-xs" role="status">{cloudReason}</p>)}
+            : <div className="flex flex-col gap-2">
+              <p className="text-fg2 text-xs" role="status">{cloudReason}</p>
+              {cloudReason === cloudCreateSeatReason(availability.cloudOrganization) &&
+                <UpgradeToProButton organization={availability.cloudOrganization} />}
+            </div>)}
           {cloud && me && organization && <CloudRepositoryPicker userId={me.user.id} organizationId={organization.id}
             active={open} disabled={busy} value={repositories} onManageConnections={() => onOpenChange(false)} onChange={(selected, fixtureOnly) => {
               setRepositories(selected);

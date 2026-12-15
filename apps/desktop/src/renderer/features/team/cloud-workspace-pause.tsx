@@ -3,6 +3,7 @@ import { getActiveOrganizationIdSnapshot, useActiveOrganization } from "./team-s
 import { PERSONAL_ORGANIZATION_ID } from "./personal-organization";
 import { getKnownPersonalOrganizationIds } from "./organization-membership-history";
 import { ORGANIZATION_HOLD_MESSAGE } from "./organization-capabilities";
+import { UpgradeToProButton } from "./organization-plan";
 
 /** Retained routes can outlive an owner switch or come from a saved selection.
  * Keep their cloud forms unmounted while preserving Local entry points. A
@@ -17,6 +18,13 @@ export function useOrganizationCloudPaused(): boolean {
 }
 
 export function CloudWorkspacePausedNotice() {
-  const held = useActiveOrganization()?.seat === "hold" && isFeatureEnabled("cloud-workspaces");
-  return <p className="text-fg2 text-sm">{held ? ORGANIZATION_HOLD_MESSAGE : "Cloud workspaces are paused"}</p>;
+  const organization = useActiveOrganization();
+  const held = organization?.seat === "hold" && isFeatureEnabled("cloud-workspaces");
+  if (!held) return <p className="text-fg2 text-sm">Cloud workspaces are paused</p>;
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-fg2 text-sm">{ORGANIZATION_HOLD_MESSAGE}</p>
+      <UpgradeToProButton organization={organization} />
+    </div>
+  );
 }

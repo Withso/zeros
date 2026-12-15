@@ -110,7 +110,11 @@ import {
   startEngineCodeWatcher,
   startWatchdog,
   pushGithubCredentialToEngine,
+  resolveClaudeCliPaths,
+  resolveCodexCliPaths,
+  resolveCursorSdkVersion,
 } from "./sidecar";
+import { agentRuntimeCredits } from "./agent-runtime-versions";
 import { seedCloudWorkspaceDesktopCapabilityEnvironment } from "../src/engine/cloud-workspace-capability";
 import { installAppMenu } from "./menu";
 import { appendLogRecord, flushLogStore, initLogStore } from "./log-store";
@@ -1201,7 +1205,7 @@ app.whenReady().then(async () => {
   // setAboutPanelOptions overrides the bundle's NSHumanReadableCopyright, so an
   // empty string shows no copyright row at all. Name + version still render
   // (macOS fills them from the bundle).
-  app.setAboutPanelOptions({ copyright: "" });
+  app.setAboutPanelOptions({ copyright: "", ...aboutRuntimeCredits() });
 
   // IPC plumbing BEFORE the window loads so any command fired during
   // boot (ws-client's `get_engine_port` probe, store rehydrate, etc.)
@@ -2151,3 +2155,20 @@ app.on("before-quit", (event) => {
   // Flush after sidecar shutdown so the final coalesced count reaches the log.
   flushLogStore();
 });
+
+/** The bundled agent runtimes for About Zeros; omitted when none resolve. */
+function aboutRuntimeCredits(): { credits?: string } {
+  const read = (resolve: () => string | null) => {
+    try {
+      return resolve();
+    } catch {
+      return null;
+    }
+  };
+  const credits = agentRuntimeCredits({
+    claude: read(() => resolveClaudeCliPaths().version),
+    codex: read(() => resolveCodexCliPaths().version),
+    cursor: read(resolveCursorSdkVersion),
+  });
+  return credits ? { credits } : {};
+}
