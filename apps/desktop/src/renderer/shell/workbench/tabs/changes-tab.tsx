@@ -6,7 +6,6 @@
 // only write control; commit, push and pull are agent-driven.
 
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
-import { copyToClipboard } from "../../../shared/lib/clipboard";
 import { plainGitFailure } from "../../../platform/plain-git-failure";
 import { FileItemContextMenu } from "../file-item-menu";
 import { upsertProject } from "../../../state/projects-store";
@@ -1104,7 +1103,7 @@ export function useChangesModel({
           setError(failure.summary);
           toast.error(`Couldn't discard ${pathBaseName(file.path)}`, {
             description: failure.summary,
-            action: { label: "Copy details", onClick: () => copyToClipboard(failure.detail) },
+            details: failure.detail,
           });
           // Staged-new discard is unstage → clean. If clean fails, the index
           // still changed; refresh the authoritative generation on failures as

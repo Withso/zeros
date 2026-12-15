@@ -84,6 +84,7 @@ const commandTable: Record<string, CommandHandler> = {
   notify_user_permission: notImpl("notify_user_permission", 1),
   notify_user_open_settings: notImpl("notify_user_open_settings", 1),
   notify_user_view: notImpl("notify_user_view", 1),
+  notify_user_badge: notImpl("notify_user_badge", 1),
   notify_user_take_open: notImpl("notify_user_take_open", 1),
   workspace_sync_statuses: notImpl("workspace_sync_statuses", 1),
   workspace_sync_archived_cleanups: notImpl("workspace_sync_archived_cleanups", 1),

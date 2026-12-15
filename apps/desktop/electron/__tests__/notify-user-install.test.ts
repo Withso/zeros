@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   focused: false,
   permission: vi.fn(async (_request?: boolean): Promise<string> => "authorized"),
   openSettings: vi.fn(),
+  badge: vi.fn((_count: number) => true),
   listeners: new Set<() => void>(),
   commands: new Map<string, (args: Record<string, unknown>, event: unknown) => unknown>(),
   open: [] as Array<{ title: string; body?: string; id?: string; groupId?: string; click?: () => void; closed: boolean }>,
@@ -31,6 +32,7 @@ vi.mock("../ipc/commands/app", () => ({
   setAppSetting: (key: string, value: string) => h.settings.set(key, value),
 }));
 vi.mock("electron", () => ({
+  app: { setBadgeCount: h.badge },
   BrowserWindow: { getFocusedWindow: () => h.focused ? h.window : null },
   shell: { openExternal: h.openSettings },
   Notification: class {
@@ -73,7 +75,7 @@ function invoke(name: string, args: Record<string, unknown> = {}) {
   return h.commands.get(name)?.(args, { sender: webContents, senderFrame: webContents.mainFrame });
 }
 
-beforeEach(() => { h.account = "account-a"; h.window = null; h.focused = false; h.settings.clear(); h.notificationSupported.mockClear(); h.permission.mockClear(); h.openSettings.mockClear(); h.listeners.clear(); h.commands.clear(); h.open.length = 0; });
+beforeEach(() => { h.account = "account-a"; h.window = null; h.focused = false; h.settings.clear(); h.notificationSupported.mockClear(); h.permission.mockClear(); h.openSettings.mockClear(); h.badge.mockClear(); h.listeners.clear(); h.commands.clear(); h.open.length = 0; });
 
 it("reports suppression for every kind when a chat is on screen in the focused window", async () => {
   const notify = installNotifyUser();
@@ -87,17 +89,36 @@ it("reports suppression for every kind when a chat is on screen in the focused w
   notify.dispose();
 });
 
-it("uses lock-screen-safe text and replaces the previous alert's click target by chat key", async () => {
+it("names the chat in fixed text and replaces the previous alert's click target by chat key", async () => {
   const notify = installNotifyUser();
-  const send = (kind: string) => invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", chatTitle: "private", kind });
-  send("approval");
+  const send = (kind: string, chatTitle?: string) => invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", ...(chatTitle === undefined ? {} : { chatTitle }), kind });
+  send("approval", "Fix login");
   await vi.waitFor(() => expect(h.open).toHaveLength(1));
-  send("finished");
+  send("finished", "Fix login");
   await vi.waitFor(() => expect(h.open).toHaveLength(2));
+  // Untitled chats keep today's text.
+  send("finished", "New chat");
+  await vi.waitFor(() => expect(h.open).toHaveLength(3));
+  send("finished");
+  await vi.waitFor(() => expect(h.open).toHaveLength(4));
   expect(h.open).toMatchObject([
-    { title: "Zeros · Worktree", body: "Needs your approval", id: "local:local-chat", groupId: "local:local-chat", closed: true },
-    { title: "Zeros · Worktree", body: "Agent finished", id: "local:local-chat", groupId: "local:local-chat", closed: false },
+    { title: "Zeros · Worktree", body: "Fix login · Needs your approval", id: "local:local-chat", groupId: "local:local-chat", closed: true },
+    { title: "Zeros · Worktree", body: "Fix login · Agent finished", id: "local:local-chat", groupId: "local:local-chat", closed: true },
+    { title: "Zeros · Worktree", body: "Agent finished", closed: true },
+    { title: "Zeros · Worktree", body: "Agent finished", closed: false },
   ]);
+  notify.dispose();
+});
+
+it("names the cloud chat from the device event and from an attached app", async () => {
+  const notify = installNotifyUser();
+  notify.receiveDevice(event("0f0e0d0c-0b0a-4908-8706-050403020107"));
+  await vi.waitFor(() => expect(h.open).toHaveLength(1));
+  const device = event("0f0e0d0c-0b0a-4908-8706-050403020108");
+  invoke("notify_user_attention", { notificationId: device.notificationId, workspaceId: device.workspace.id,
+    chatId: "chat-b", workspaceName: "w-1", chatTitle: "Ship docs", kind: "blocked" });
+  await vi.waitFor(() => expect(h.open).toHaveLength(2));
+  expect(h.open.map(row => row.body)).toEqual(["A's private chat · Ready for review", "Ship docs · Has a question"]);
   notify.dispose();
 });
 
@@ -163,7 +184,7 @@ it("shows only the approval already sent for that turn while a new turn can noti
     await Promise.resolve();
     await Promise.resolve();
     notify.receiveDevice(later);
-    await vi.waitFor(() => expect(h.open.map(row => row.body)).toEqual(["Needs your approval", "Ready for review"]));
+    await vi.waitFor(() => expect(h.open.map(row => row.body)).toEqual(["Needs your approval", "A's private chat · Ready for review"]));
   } finally {
     notify.dispose();
   }
@@ -223,4 +244,22 @@ it("retires one account's notifications and pending open before the next account
   expect(h.open[0]!.closed).toBe(true);
   expect(takeOpen()).toBeNull();
   notify.dispose();
+});
+
+it("shows the Dock badge count while agent notifications are on, and clears it for another account", () => {
+  const notify = installNotifyUser();
+  expect(invoke("notify_user_badge", { count: 2 })).toBe(true);
+  expect(h.badge).toHaveBeenLastCalledWith(2);
+  invoke("notify_user_enabled", { enabled: false });
+  expect(h.badge).toHaveBeenLastCalledWith(0);
+  invoke("notify_user_badge", { count: 3 });
+  expect(h.badge).toHaveBeenLastCalledWith(0);
+  invoke("notify_user_enabled", { enabled: true });
+  expect(h.badge).toHaveBeenLastCalledWith(3);
+  for (const count of [-1, 1.5, "2", undefined]) expect(() => invoke("notify_user_badge", { count })).toThrow();
+  sessionChanged("account-b");
+  expect(h.badge).toHaveBeenLastCalledWith(0);
+  invoke("notify_user_badge", { count: 1 });
+  notify.dispose();
+  expect(h.badge).toHaveBeenLastCalledWith(0);
 });

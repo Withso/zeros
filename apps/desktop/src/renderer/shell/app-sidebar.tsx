@@ -49,7 +49,8 @@ import {
 
 import { type Workspace } from "../platform/git";
 import { trackWorkspaceOpened } from "../platform/observability/analytics/agent-events";
-import { isLocalDevelopment, useNativeRuntime } from "../platform/runtime";
+import { isElectron, isLocalDevelopment, useNativeRuntime } from "../platform/runtime";
+import { dockBadgeCount, useDockBadge } from "./dock-badge";
 import { isFeatureEnabled } from "../config/release-channel";
 import { useAuth } from "../features/auth";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
@@ -511,9 +512,16 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     return next;
   }), []);
   const view = preferences.view;
-  const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, !hidden);
+  // The Dock badge reads these signals while the sidebar is collapsed or Settings shows.
+  const dockBadge = isElectron();
+  const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, !hidden || dockBadge);
   // The row's own status inputs, so Group and Filter › Status agree with it.
   const signalOfWorkspace = useWorkspaceStatusSignals(realWorkspaces, signalLookup);
+  const dockBadgeTotal = useMemo(
+    () => dockBadge ? dockBadgeCount(rowsShownForPlacements(realWorkspaces, hiddenPlacements), signalOfWorkspace) : 0,
+    [dockBadge, hiddenPlacements, realWorkspaces, signalOfWorkspace],
+  );
+  useDockBadge(dockBadgeTotal);
   // "Setup failed" reports one event: once an agent starts working on the
   // workspace or another status takes its place, it has been answered. Only a
   // change seen after the failure counts, so a failure that lands while an

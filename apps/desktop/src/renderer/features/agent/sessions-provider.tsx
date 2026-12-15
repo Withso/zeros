@@ -12,6 +12,7 @@ import { withoutQueueSkillMetadata } from "./composer-editor/segments";
 import { localQueueJournal, localQueuedPrompt, restoredLocalQueue } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
+import { backgroundChatToast } from "../../platform/notify-user";
 import { hasPromptAttachmentReferences, refreshPromptAttachments } from "./refresh-prompt-attachments";
 import { reconcileHistoryMessages } from "./history-message-identity";
 import { localTranscriptPerformance } from "./local-transcript-performance";
@@ -1851,10 +1852,10 @@ export function AgentSessionsProvider({
           } else {
             pauseQueue(chatId, "send-failed");
             // The message stays queued, so Retry is its Send now.
-            toast.error("Queued message wasn't sent", {
+            toast.error("Queued message wasn't sent", backgroundChatToast(chatId, {
               description: error instanceof Error ? error.message : String(error),
               action: { label: "Retry", onClick: () => void steerQueuedRef.current?.(chatId, entry.bubbleId, true) },
-            });
+            }));
           }
         }
         return false;
@@ -2053,11 +2054,11 @@ export function AgentSessionsProvider({
           n === 1
             ? "A queued message wasn’t sent"
             : `${n} queued messages weren’t sent`,
-          {
+          backgroundChatToast(chatId, {
             description: restored
               ? "This chat hit an error before your follow-up could go out — the text is back in the composer."
               : "This chat hit an error before your follow-up could go out — resend once it reconnects.",
-          },
+          }),
         );
       }
     },
@@ -5604,10 +5605,10 @@ export function AgentSessionsProvider({
           if (ownsEntry() && !stoppedLocalSteer()) {
             pauseQueue(chatId, "send-failed");
             // The message stays queued, so Retry is its Send now.
-            toast.error("Queued message wasn't sent", {
+            toast.error("Queued message wasn't sent", backgroundChatToast(chatId, {
               description: error instanceof Error ? error.message : String(error),
               action: { label: "Retry", onClick: () => void steerQueuedRef.current?.(chatId, messageId, true) },
-            });
+            }));
           }
           return false;
         } finally {

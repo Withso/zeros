@@ -226,6 +226,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     cancelStalledAdmission: vi.fn(),
     evictUnretainedTranscripts: vi.fn(),
     toast: { error: vi.fn() },
+    backgroundChatToast: (_chatId: string, options: object) => options,
     queueMicrotask,
     activeProviderTurnId: () => "A",
     hasPromptAttachmentReferences: (payload: { bubbleAttachments?: unknown[] }) => !!payload.bubbleAttachments?.length,

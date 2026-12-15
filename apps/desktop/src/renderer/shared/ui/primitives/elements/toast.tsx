@@ -11,7 +11,8 @@
 //   • Anchored bottom-right of the viewport, ~24px inset
 //   • Fixed 360px card — every toast is the same width regardless of
 //     text length — bg3, border2, 12px corners and the dropdown shadow
-//   • Close × is a 24px IconButton inside the top-right corner
+//   • Close × is a 24px IconButton inside the top-right corner; an error
+//     toast adds a Copy icon beside it (title, description and details)
 //   • A status toast leads with its tone's 16px icon; info is accent-text
 //   • An optional action renders as a PRIMARY button (no icon) BELOW the text
 //   • Title 13/18 medium, description 12/16 fg2; both wrap if long
@@ -35,10 +36,11 @@
 // ──────────────────────────────────────────────────────────
 
 import * as React from "react";
-import { X, CircleCheck, CircleX, TriangleAlert, Info } from "lucide-react";
+import { Check, Copy, X, CircleCheck, CircleX, TriangleAlert, Info } from "lucide-react";
 import { Toaster as SonnerToaster, toast as sonnerToast, useSonner } from "sonner";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { copyToClipboardWithFallback } from "@/renderer/shared/lib/clipboard";
 import { FLOATING_SURFACE } from "@/renderer/shared/ui/layout/surface";
 import { MENU_SURFACE_RADIUS } from "@/renderer/shared/ui/menu-surface";
 import { Button } from "@/renderer/shared/ui/primitives/button";
@@ -82,6 +84,16 @@ export interface ToastCardProps {
   actions?: React.ReactNode;
   /** Runs before the × dismisses the toast. */
   onDismiss?: () => void;
+  /** Raw text (an error's full output) the Copy icon adds after the title
+   *  and description; never shown. */
+  details?: string;
+}
+
+const COPIED_MS = 1500;
+
+/** What an error toast's Copy icon puts on the clipboard. */
+export function toastCopyText(parts: { title: string | null | undefined; description?: string | null; details?: string | null }): string {
+  return [parts.title, parts.description, parts.details].map((part) => part?.trim()).filter(Boolean).join("\n");
 }
 
 const VARIANT_ICON: Record<Exclude<ToastVariant, "default">, React.ComponentType<{ className?: string }>> = {
@@ -108,9 +120,29 @@ export function ToastCard({
   action,
   actions,
   onDismiss,
+  details,
 }: ToastCardProps) {
   const Icon = variant !== "default" ? VARIANT_ICON[variant] : null;
   const iconTone = variant !== "default" ? VARIANT_ICON_TONE[variant] : "";
+  const titleRef = React.useRef<HTMLDivElement>(null);
+  const descriptionRef = React.useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = React.useState(false);
+  const copiedTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  React.useEffect(() => () => {
+    if (copiedTimer.current) clearTimeout(copiedTimer.current);
+  }, []);
+  // Reads the rendered text, so a title or description given as JSX copies as shown.
+  const copy = async () => {
+    const text = toastCopyText({
+      title: titleRef.current?.textContent,
+      description: descriptionRef.current?.textContent,
+      details,
+    });
+    if (!(await copyToClipboardWithFallback(text))) return;
+    setCopied(true);
+    if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    copiedTimer.current = setTimeout(() => setCopied(false), COPIED_MS);
+  };
 
   return (
     <div
@@ -127,11 +159,11 @@ export function ToastCard({
         />
       )}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="text-fg1 text-xs leading-4.5 font-medium break-words select-text">
+        <div ref={titleRef} className="text-fg1 text-xs leading-4.5 font-medium break-words select-text">
           {message}
         </div>
         {description && (
-          <div className="text-fg2 text-3xxs leading-4 break-words select-text">
+          <div ref={descriptionRef} className="text-fg2 text-3xxs leading-4 break-words select-text">
             {description}
           </div>
         )}
@@ -152,17 +184,23 @@ export function ToastCard({
       {/* Only the front toast shows its × while the stack is collapsed:
           sonner marks the stacked-behind <li>s data-front="false" +
           data-expanded="false". Hover expands the stack and every × returns. */}
-      <IconButton
-        size="compact"
-        label="Dismiss"
-        onClick={() => {
-          onDismiss?.();
-          sonnerToast.dismiss(id);
-        }}
-        className="-mt-1 -mr-1 [[data-front=false][data-expanded=false]_&]:hidden"
-      >
-        <X aria-hidden="true" />
-      </IconButton>
+      <div className="-mt-1 -mr-1 flex shrink-0 items-center [[data-front=false][data-expanded=false]_&]:hidden">
+        {variant === "error" && (
+          <IconButton size="compact" label={copied ? "Copied" : "Copy"} onClick={() => void copy()}>
+            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          </IconButton>
+        )}
+        <IconButton
+          size="compact"
+          label="Dismiss"
+          onClick={() => {
+            onDismiss?.();
+            sonnerToast.dismiss(id);
+          }}
+        >
+          <X aria-hidden="true" />
+        </IconButton>
+      </div>
     </div>
   );
 }
@@ -177,6 +215,8 @@ interface ToastOptions {
   action?: ToastAction;
   actions?: React.ReactNode;
   onDismiss?: () => void;
+  /** Error toasts: raw text the Copy icon adds; never shown. */
+  details?: string;
   /** Stable key: a re-emit with the same id REPLACES the visible toast
    *  instead of stacking an identical copy (sonner dedupe). Use for
    *  repeatable failures (e.g. one slot per chat's agent error). */
@@ -202,6 +242,7 @@ function emit(
         action={opts?.action}
         actions={opts?.actions}
         onDismiss={opts?.onDismiss}
+        details={opts?.details}
       />
     ),
     {

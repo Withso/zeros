@@ -45,6 +45,14 @@ describe("NotifyUserCenter", () => {
     expect(f.shown).toHaveLength(2);
   });
 
+  it("puts a named chat's title before the fixed copy, and leaves an untitled one out", () => {
+    const f = fixture();
+    f.center.receive("app", { ...arrival, chatTitle: "Fix login" });
+    f.center.receive("app", { ...arrival, notificationId: "3f0e0d0c-0b0a-4908-8706-050403020100", chatTitle: "Untitled" });
+    f.center.receive("app", { ...arrival, notificationId: "4f0e0d0c-0b0a-4908-8706-050403020100", chatTitle: `${"x".repeat(100)}\nmore` });
+    expect(f.shown.map(row => row.body)).toEqual(["Fix login · Ready for review", "Ready for review", `${"x".repeat(79)}… · Ready for review`]);
+  });
+
   it("uses fixed question copy for blocked requests", () => {
     const f = fixture();
     f.center.receive("app", { ...arrival, kind: "blocked" });

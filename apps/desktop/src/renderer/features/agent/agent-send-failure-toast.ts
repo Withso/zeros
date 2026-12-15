@@ -2,6 +2,7 @@ import { toast } from "../../shared/ui/primitives/elements/toast";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useSessionsStore } from "./sessions-store";
 import { logEvent } from "../../platform/observability/logging/renderer-log";
+import { backgroundChatToast } from "../../platform/notify-user";
 
 /** Closed renderer reasons. Queue readiness maps its terminal causes here. */
 export type AgentSendFailureReason =
@@ -103,7 +104,7 @@ export function notifyAgentSendFailure(input: AgentSendFailureInput): boolean {
   if (input.onRetry && ["queued_timeout", "history_unavailable", "workspace_start_timeout", "workspace_stopped", "workspace_unavailable"].includes(reason)) {
     action = { label: "Retry", onClick: input.onRetry };
   }
-  toast.error(message, { id: `agent-send-failure:${key}`, description, action });
+  toast.error(message, { id: `agent-send-failure:${key}`, ...backgroundChatToast(input.chatId, { description, action }) });
   return true;
 }
 
