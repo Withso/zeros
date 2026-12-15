@@ -545,7 +545,7 @@ final class LaunchTests: XCTestCase {
 
     /// One audit pass that fails the test on each issue the system doesn't own, naming it in the log.
     @MainActor private func audit(_ app: XCUIApplication, _ types: XCUIAccessibilityAuditType,
-                                  systemOwned: (XCUIAccessibilityAuditIssue) -> Bool) throws {
+                                  systemOwned: @escaping (XCUIAccessibilityAuditIssue) -> Bool) throws {
         try app.performAccessibilityAudit(for: types) { issue in
             let element = issue.element
             if systemOwned(issue) { return true }
