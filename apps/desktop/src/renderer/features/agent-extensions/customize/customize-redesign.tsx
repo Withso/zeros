@@ -38,7 +38,6 @@ import { SettingsList } from "../../settings/settings-ui";
 import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory } from "../customize-model";
 import { prefetchExtensions } from "../extensions-cache";
 import { HeadlessAuthModal } from "../customize-mcp";
-import { McpImportDialog } from "../mcp-import-dialog";
 import { saveMcpDraft, type McpSecretChanges } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
 import { cloudMcpCache, probeCloudMcp, readCloudMcp, setCloudMcpRequired } from "../mcp-cloud-api";
@@ -204,7 +203,7 @@ export function moveRowFocus(container: HTMLElement | null, from: Element, key: 
   return next ?? null;
 }
 
-type Opened = { kind: "server"; owner: string; key: string } | { kind: "add"; owner: string; view: CustomizeViewId };
+type Opened = { kind: "server"; owner: string; key: string } | { kind: "add"; owner: string; view: CustomizeViewId; step?: "import" };
 
 /** The redesigned Customize page (dev channel). */
 export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: boolean }) {
@@ -407,7 +406,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const drawerOpen = (!!openRow || addOpen) && category === "mcp" || skillDrawerOpen;
   // Adding in a repository view: Myself, or the organization for those who share (D44).
   const [addOwner, setAddOwner] = useState<"organization" | "user">("user");
-  const openAdd = () => { lastOpenKey.current = null; setAddOwner("user"); setOpened({ kind: "add", owner: (cloudView ? cloud.key : localOwner) ?? "", view }); };
+  const openAdd = (step?: "import") => { lastOpenKey.current = null; setAddOwner("user"); setOpened({ kind: "add", owner: (cloudView ? cloud.key : localOwner) ?? "", view, ...(step ? { step } : {}) }); };
   const covered = drawerOpen && mode === "full";
 
   // ── Sign-in, one at a time ──
@@ -661,7 +660,6 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       at: Date.now(),
     });
   }, "Couldn’t add this MCP server.");
-  const [importing, setImporting] = useState(false);
 
   // ── Connection checks: the last check of the open server's exact owner and
   // definition. Cloud servers check once when the drawer opens; This computer
@@ -1001,7 +999,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 </div>
                 {canAdd ? (
                   <Button ref={addButton} variant="primary" className="shrink-0" disabled={busy || !!locked}
-                    onClick={openAdd}>
+                    onClick={() => openAdd()}>
                     <Plus aria-hidden="true" />{view === "org" ? "Share a server" : "Add server"}
                   </Button>
                 ) : null}
@@ -1074,13 +1072,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                                 <span className="text-fg1 truncate text-xs leading-4.5">{importOffer.title}</span>
                                 <span className="text-fg3 truncate text-3xxs leading-4">{importOffer.names}</span>
                               </span>
-                              <Button onClick={() => setImporting(true)}>Import</Button>
+                              <Button onClick={() => openAdd("import")}>Import</Button>
                             </div>
                           ) : null}
                           {/* One quiet row; only someone who can share gets the action (D31). */}
                           <div className="flex min-h-12 items-center justify-between gap-4" data-customize-empty="">
                             <p className="text-fg3 m-0 text-xs leading-4.5">{emptyText}</p>
-                            {view === "org" && canAdd ? <Button variant="secondary" disabled={busy} onClick={openAdd}>Share a server</Button> : null}
+                            {view === "org" && canAdd ? <Button variant="secondary" disabled={busy} onClick={() => openAdd()}>Share a server</Button> : null}
                           </div>
                         </>) : restRows.map(renderRow)}
                     </ListSection>
@@ -1161,7 +1159,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           />
         ) : addOpen ? (
           <McpAddDrawerContent
-            key={`${view}:${opened?.owner ?? ""}`}
+            key={`${view}:${opened?.owner ?? ""}:${opened?.kind === "add" ? opened.step ?? "" : ""}`}
             targetLabel={currentLabel}
             targetHint={addTargetHint(view, organizationName)}
             takenNames={takenNamesFor(addTargetRows)}
@@ -1171,14 +1169,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               onOwnerChange: setAddOwner,
             } : {})}
             canImport={view === "local"}
-            onImport={() => setImporting(true)}
+            {...(opened?.kind === "add" && opened.step ? { initialStep: opened.step } : {})}
             findDuplicate={(server) => findDuplicateAddress(server, addressEntries, view)}
             onAdd={addServer}
             onCancel={() => setOpened(null)}
           />
         ) : null}
       </SideDrawer>
-      {importing && category === "mcp" && view === "local" ? <McpImportDialog open onClose={() => setImporting(false)} /> : null}
       <HeadlessAuthModal
         // The drawer shows it inline when it is open on that server (Cust-MCP-Signin #2).
         state={noBrowserHere ? null : signIn.headless}

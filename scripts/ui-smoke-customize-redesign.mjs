@@ -358,6 +358,14 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(pick).toContainText("Adds to This computer: only on this computer, in every organization.");
     await settled(pick);
     await shot(page, "add-drawer");
+    // Import is a step of the same drawer, with Back (Cust-MCP-Add-flows #4).
+    await pick.getByRole("button", { name: /^Import from other tools/ }).click();
+    const importing = page.getByRole("dialog", { name: "Import from other tools", exact: true });
+    await expect(importing.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+    await settled(importing);
+    await shot(page, "add-import");
+    await importing.getByRole("button", { name: "Back", exact: true }).click();
+    await expect(pick.getByRole("button", { name: /^Custom server/ })).toBeVisible();
     const paste = pick.getByLabel("Paste a URL or a config", { exact: true });
     await paste.fill("https://shared.example.test/mcp");
     await paste.press("Enter");

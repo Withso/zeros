@@ -18,6 +18,7 @@ import { mcpDraftError } from "../mcp-form-save";
 import { secureDraftFromServer, serverFromDraft, type Draft, type RawServer } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft } from "./mcp-connection-form";
 import { catalogForHost, type McpCatalogEntry } from "./mcp-logo-catalog";
+import { McpImportStep } from "./mcp-import-step";
 import { McpLogo } from "./mcp-logo";
 import { urlWithoutScheme } from "./mcp-drawer-model";
 import type { McpAddressEntry } from "./customize-view-model";
@@ -34,7 +35,7 @@ function RowIcon({ children }: { children: ReactNode }) {
   return <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-3.5">{children}</span>;
 }
 
-export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, onImport, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange }: {
+export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange }: {
   /** The view the server is added to. */
   targetLabel: string;
   /** Who gets it there, after "Adds to <view>:". */
@@ -45,7 +46,8 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   onOwnerChange?: (owner: AddOwner) => void;
   takenNames: ReadonlySet<string>;
   canImport: boolean;
-  onImport: () => void;
+  /** Opens on Import from other tools (the first-run offer). */
+  initialStep?: "import";
   findDuplicate: (server: RawServer) => McpAddressEntry | null;
   /** Resolves true once the server is saved. */
   onAdd: (draft: Draft) => Promise<boolean>;
@@ -65,7 +67,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
 
   // Two steps (Cust-MCP-Add, Cust-MCP-Add-flows): the paste box and Custom
   // server, then the server's form, with Back.
-  const [step, setStep] = useState<"pick" | "custom">("pick");
+  const [step, setStep] = useState<"pick" | "custom" | "import">(() => (initialStep === "import" && canImport ? "import" : "pick"));
   const fill = (server: RawServer) => {
     setConnection(connectionDraftFrom(secureDraftFromServer(server)));
     setDuplicate(null);
@@ -108,6 +110,8 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   };
 
   const note = `Adds to ${targetLabel}${targetHint ? `: ${targetHint}` : "."}`;
+
+  if (step === "import") return <McpImportStep onBack={() => setStep("pick")} onDone={onCancel} />;
 
   if (step === "pick") {
     return (
@@ -168,7 +172,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
             <SettingsLinkRow label="Custom server" hint="A URL or a command" leading={<RowIcon><Plus /></RowIcon>}
               onClick={() => { setConnection(connectionDraftFrom(newDraft())); setDuplicate(null); setError(null); setCandidates([]); setStep("custom"); }} />
             {canImport ? (
-              <SettingsLinkRow label="Import from other tools" hint="Cursor, Claude Code and more" leading={<RowIcon><Download /></RowIcon>} onClick={onImport} />
+              <SettingsLinkRow label="Import from other tools" hint="Cursor, Claude Code and more" leading={<RowIcon><Download /></RowIcon>} onClick={() => { setError(null); setStep("import"); }} />
             ) : null}
           </SettingsList>
           <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">{note}</p>
