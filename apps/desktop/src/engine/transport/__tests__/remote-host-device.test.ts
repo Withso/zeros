@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { REMOTE_PROTOCOL } from "@zeros/protocol/remote-host";
@@ -20,6 +21,7 @@ import {
   type RemoteIntroduction,
 } from "@zeros/protocol/remote-pairing";
 import { generateDeviceKey, newRemoteNonce, nodeRemoteCrypto as crypto } from "../../host/device-keys";
+import { HostTranscript, TRANSCRIPT_WINDOW_MAX_BYTES } from "../../host/transcript";
 import {
   Client, FULL, HOST, PROFILE, helloFrame, operation, repoDestination, settle, startHarness, startTurn, tempDir, workspaceDestination,
   type EventFrame, type Frame, type Harness,
@@ -595,5 +597,71 @@ describe("remote host transport: structured refusals by negotiated version", () 
     expect(await snapshotOf(restartedV2, turn.chatId)).toEqual(asVersion2(structured));
     await restartedV3.close();
     await restartedV2.close();
+  });
+
+  it("keeps messages.window and snapshot transcripts within the byte cap for a version 2 controller, counting each refusal at its text", async () => {
+    const h = await device();
+    const owner = await paired(h);
+    const reader = await paired(h);
+    const v3 = await live(h, owner, [...REMOTE_DEVICE_KEY_VERSIONS]);
+    const v2 = await live(h, reader, [2]);
+    const turn = await startTurn(v3.client, principalOf(owner.controllerId), "web");
+    h.port.finish(turn.turnId);
+
+    // Three turns whose stored bodies fit the cap, and whose version 2 text would not:
+    // each refusal is stored as `edit` and sent to version 2 as the longer fallback text.
+    const prompt = Math.floor((TRANSCRIPT_WINDOW_MAX_BYTES - 3 * ("edit".length + "end_turn".length)) / 3);
+    const transcript = new HostTranscript(h.db, () => h.clock.now);
+    const bindingGeneration = h.bindings.get(turn.workspaceId)!.generation;
+    for (let i = 0; i < 3; i += 1) {
+      const at = { workspaceId: turn.workspaceId, bindingGeneration, chatId: turn.chatId, turnId: randomUUID() };
+      transcript.append({ ...at, kind: "user", text: "x".repeat(prompt) });
+      transcript.append({ ...at, kind: "refused", capability: "edit", reason: "capability-not-granted" });
+      transcript.append({ ...at, kind: "done", stopReason: "end_turn" });
+    }
+    const appended = h.db.prepare("SELECT seq, body FROM host_transcript WHERE chat_id = ? AND seq > 2 ORDER BY seq").all(turn.chatId) as Array<{ seq: number; body: string }>;
+    expect(appended).toHaveLength(9);
+    expect(appended.reduce((sum, row) => sum + Buffer.byteLength(row.body, "utf8"), 0)).toBeLessThanOrEqual(TRANSCRIPT_WINDOW_MAX_BYTES);
+
+    type Window = { entries: Entry[]; hasOlder: boolean };
+    const bytesAsSent = (entries: Entry[]) => entries.reduce((sum, entry) =>
+      sum + Buffer.byteLength(String(entry.text ?? entry.stopReason ?? entry.capability), "utf8"), 0);
+    const expectWithinCap = (structured: Window, version2: Window) => {
+      // The newest eight: the oldest prompt would carry the version 2 text past the cap.
+      expect(structured.entries.map(entry => entry.seq)).toEqual([4, 5, 6, 7, 8, 9, 10, 11]);
+      expect(structured.hasOlder).toBe(true);
+      expect(version2).toEqual({ ...structured, entries: asVersion2(structured.entries) });
+      expect(bytesAsSent(version2.entries)).toBeLessThanOrEqual(TRANSCRIPT_WINDOW_MAX_BYTES);
+      expect(bytesAsSent(version2.entries) + prompt).toBeGreaterThan(TRANSCRIPT_WINDOW_MAX_BYTES);
+    };
+
+    const windowRead = async (client: Client, controllerId: string) => {
+      const read = await client.call("read", {
+        request: { principal: principalOf(controllerId), operation: "messages.window", destination: workspaceDestination(turn.workspaceId), params: { chatId: turn.chatId } },
+      }) as { ok: true; result: Window };
+      expect(read.ok).toBe(true);
+      return { entries: read.result.entries, hasOlder: read.result.hasOlder };
+    };
+    expectWithinCap(await windowRead(v3.client, owner.controllerId), await windowRead(v2.client, reader.controllerId));
+
+    // A snapshot is taken by a session that has not resumed.
+    const snapshotWindow = async (who: typeof owner, versions: number[]) => {
+      const { client } = await admit(h, who.key, who.controllerId, versions);
+      const snapshot = await client.call("snapshot", {}) as { ok: true; result: { transcripts: Array<{ chatId: string } & Window>; transcriptsTruncated: boolean } };
+      expect(snapshot.ok).toBe(true);
+      expect(snapshot.result.transcriptsTruncated).toBe(false);
+      await client.close();
+      const found = snapshot.result.transcripts.find(window => window.chatId === turn.chatId)!;
+      return { entries: found.entries, hasOlder: found.hasOlder };
+    };
+    const snapshotV3 = await snapshotWindow(owner, [...REMOTE_DEVICE_KEY_VERSIONS]);
+    const snapshotV2 = await snapshotWindow(reader, [2]);
+    expectWithinCap(snapshotV3, snapshotV2);
+
+    // A snapshot's own byte budget is taken on the structured form, which is never smaller than the version 2 text it stands for.
+    const refusal = snapshotV3.entries.find(entry => entry.kind === "refused")!;
+    expect(JSON.stringify(asVersion2([refusal])[0]).length).toBeLessThanOrEqual(JSON.stringify(refusal).length);
+    await v3.client.close();
+    await v2.client.close();
   });
 });

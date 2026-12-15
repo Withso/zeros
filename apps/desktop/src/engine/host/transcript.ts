@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { REMOTE_REFUSAL_FALLBACK_TEXT } from "@zeros/protocol/remote-pairing";
 import { withImmediate } from "./host-db";
 import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
 
@@ -42,6 +43,17 @@ export const TRANSCRIPT_WINDOW_LIMIT = 200;
 export const TRANSCRIPT_WINDOW_MAX_BYTES = 256 * 1024;
 
 type Row = { seq: number; turn_id: string; kind: HostTranscriptEntry["kind"]; body: string; recorded_at: number };
+
+/**
+ * What one row costs against the window's byte cap. A version 2 session is
+ * sent the fixed fallback text in a refusal's place, so a refusal costs the
+ * larger of its stored body and that text: one window fits every recipient.
+ */
+const REFUSAL_FALLBACK_BYTES = Buffer.byteLength(REMOTE_REFUSAL_FALLBACK_TEXT, "utf8");
+const windowBytes = (row: Row) => {
+  const stored = Buffer.byteLength(row.body, "utf8");
+  return row.kind === "refused" ? Math.max(stored, REFUSAL_FALLBACK_BYTES) : stored;
+};
 
 export type HostTranscriptTurn = { workspaceId: string; bindingGeneration: number; chatId: string; turnId: string };
 
@@ -119,7 +131,7 @@ export class HostTranscript {
     const picked: Row[] = [];
     let bytes = 0;
     for (const row of rows.slice(0, limit)) {
-      bytes += Buffer.byteLength(row.body, "utf8");
+      bytes += windowBytes(row);
       // The newest entry is always returned; older ones stop at the byte cap.
       if (picked.length && bytes > TRANSCRIPT_WINDOW_MAX_BYTES) break;
       picked.push(row);

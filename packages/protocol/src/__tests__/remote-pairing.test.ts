@@ -10,6 +10,7 @@ import {
   REMOTE_DEVICE_KEY_VERSION,
   REMOTE_DEVICE_KEY_VERSIONS,
   REMOTE_FIXTURE_VERSION,
+  REMOTE_REFUSAL_FALLBACK_TEXT,
   REMOTE_SIGNATURE_CONTEXTS,
   REMOTE_STRUCTURED_REFUSALS_VERSION,
   remoteComparisonCode,
@@ -363,6 +364,8 @@ describe('remote version negotiation', () => {
   it('negotiates only versions this code implements, never one both sides merely offer', () => {
     expect(REMOTE_DEVICE_KEY_VERSIONS).toEqual([2, REMOTE_STRUCTURED_REFUSALS_VERSION]);
     expect(REMOTE_STRUCTURED_REFUSALS_VERSION).toBe(3);
+    // What a version 2 controller shows for a refusal: fixed, and part of the version 3 contract.
+    expect(REMOTE_REFUSAL_FALLBACK_TEXT).toBe('Edit was not granted for this turn.');
     expect(negotiateDeviceKeyVersion([4], [4])).toBeNull();
     expect(negotiateDeviceKeyVersion([2, 3, 4], [2, 3, 4])).toBe(3);
     expect(issueRemoteChallenge(intro({ versions: [4] }), { ...identity, versions: [4] }, nonce(9), NOW)).toBeNull();

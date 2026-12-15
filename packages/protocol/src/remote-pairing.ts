@@ -36,7 +36,7 @@ export const REMOTE_STRUCTURED_REFUSALS_VERSION = 3;
 /** The device-key versions this code implements: the only ones either side may negotiate. */
 export const REMOTE_DEVICE_KEY_VERSIONS: readonly number[] = Object.freeze([REMOTE_DEVICE_KEY_VERSION, REMOTE_STRUCTURED_REFUSALS_VERSION]);
 /** What a version 2 controller is shown for a structured refusal. Fixed: it never carries host detail. */
-export const REMOTE_REFUSAL_FALLBACK_TEXT = 'Editing was refused: this device was not granted Edit.';
+export const REMOTE_REFUSAL_FALLBACK_TEXT = 'Edit was not granted for this turn.';
 const implemented = (value: number) => REMOTE_DEVICE_KEY_VERSIONS.includes(value);
 /**
  * What Read covers, told wherever capabilities are chosen or shown: a grant
