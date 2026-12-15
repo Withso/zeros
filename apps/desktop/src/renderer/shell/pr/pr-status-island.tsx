@@ -38,7 +38,6 @@ import {
   gitPull,
   gitPush,
   isGitErrorShape,
-  workspaceContinueOnNewBranch,
   type PR,
   type ChangeCounts,
   type PrChecksResult,
@@ -103,6 +102,12 @@ import { isCloudWorkspace, parseCloudScopedId } from "../../platform/bridge/clou
 import { cloudPrRefVersion } from "../../platform/cloud-github-pr";
 import { documentIsForeground } from "../../shared/lib/element-activity";
 import { CloudPrStatusReads } from "./cloud-pr-status-reads";
+import {
+  canContinueOnNewBranch,
+  continueWorkspaceOnNewBranch,
+  stageContinueNote,
+  toastContinued,
+} from "./continue-on-new-branch";
 import {
   claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim,
   type WorkspaceGitActionClaim,
@@ -645,25 +650,23 @@ export function PrStatusIsland({
           }
           case "continue": {
             if (!localDesktop) break;
-            // Same worktree + chats, fresh branch: the engine creates and
-            // checks it out from the target generation, then clears the PR
-            // fields. GitHub's merge SHA is the exact offline fallback.
-            const res = await workspaceContinueOnNewBranch({
-              workspaceId: workspace.id,
-              baseBranch: data?.pr?.baseBranch ?? workspace.baseBranch,
+            // Same worktree + chats, fresh branch from the target generation;
+            // GitHub's merge SHA is the exact offline fallback for Local.
+            const baseBranch = data?.pr?.baseBranch ?? workspace.baseBranch;
+            const res = await continueWorkspaceOnNewBranch(workspace, {
+              baseBranch,
               mergedSha: data?.pr?.mergeCommitSha ?? undefined,
             });
             notifyWorkspacesChanged(workspace.repoSlug);
-            // Uncommitted edits are carried; ones the target also changed
-            // can come back as conflicts (older engines omit the list).
-            const conflicts = res.conflicts ?? [];
-            if (conflicts.length > 0) {
-              toast.warning(`Continuing on ${res.branch} with conflicts`, {
-                description: `${conflicts.length} file(s) have conflict markers — resolve them in the worktree. Your previous edits are also in the Git stash list.`,
-              });
-            } else {
-              toast.success(`Continuing on ${res.branch}`);
-            }
+            const noted = stageContinueNote(workspace, {
+              previousBranch: workspace.branch,
+              branch: res.branch,
+              baseBranch,
+              mergedPr: prNumber,
+              startCommit: res.startCommit,
+              conflicts: res.conflicts,
+            });
+            toastContinued(res, noted);
             break;
           }
         }
@@ -704,9 +707,7 @@ export function PrStatusIsland({
       data?.pr,
       stabilityKey,
       localDesktop,
-      workspace.id,
-      workspace.baseBranch,
-      workspace.repoSlug,
+      workspace,
       prNumber,
       applyOptimistic,
       actionErrorToast,
@@ -810,7 +811,7 @@ export function PrStatusIsland({
           checks,
       }
     : null;
-  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, { allowContinue: localDesktop && local }) : null;
+  const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, { allowContinue: localDesktop && nativeReads && canContinueOnNewBranch(workspace) }) : null;
   // A raw "checking" derivation (GitHub recomputing mergeability) is masked by
   // the generation's last definitive state, so a resume never flaps the row
   // (pr-status-stability.ts). Before the first settled batch, render the durable

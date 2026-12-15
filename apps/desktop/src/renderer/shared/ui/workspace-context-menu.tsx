@@ -1,6 +1,6 @@
 import React, { useRef, type MouseEvent, type ReactNode } from "react";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
-import { BellOff, BellRing, Check, CircleStop, Link, Pin, PinOff, RotateCw, ShieldCheck, SquarePlus, UserRoundCog } from "lucide-react";
+import { BellOff, BellRing, Check, CircleStop, GitBranchPlus, Link, Pin, PinOff, RotateCw, ShieldCheck, SquarePlus, UserRoundCog } from "lucide-react";
 import { ArchiveIcon } from "./archive-icon";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
 import { useCloudFolderSharedDocument } from "../../state/cloud-workspace-creators";
@@ -47,6 +47,10 @@ export interface WorkspaceContextMenuProps {
   restartDisabledReason?: string;
   /** Optional placement-owned Stop; only a running cloud row passes it. */
   onStop?: () => void;
+  /** Git workspaces: start a fresh branch from the target in this workspace. */
+  onContinue?: () => void;
+  /** Shown inert while an agent works in the workspace. */
+  continueDisabled?: boolean;
   /** Sidebar rows: "Open in new tab", or "Go to tab" when it is already open. */
   openInTab?: { label: string; onSelect: () => void };
   /** The right-click target — wrapped as the menu trigger via `asChild`. */
@@ -78,6 +82,8 @@ export function WorkspaceContextMenu({
   onRestart,
   restartDisabledReason,
   onStop,
+  onContinue,
+  continueDisabled = false,
   openInTab,
   children,
   placement = "pointer",
@@ -189,6 +195,13 @@ export function WorkspaceContextMenu({
             ))}
           </ContextMenuSubContent>
         </ContextMenuSub>}
+
+        {!folderWorkspace && !reader && onContinue && (
+          <ContextMenuItem onSelect={onContinue} disabled={continueDisabled || archiving}>
+            <GitBranchPlus />
+            <span>Continue on new branch</span>
+          </ContextMenuItem>
+        )}
 
         {(canCopyLink || canCopyCloudLink) && (
           <ContextMenuItem
