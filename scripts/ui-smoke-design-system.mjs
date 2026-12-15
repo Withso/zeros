@@ -180,6 +180,35 @@ export async function runDesignSystemSmoke({ page, check }) {
   );
   await colors.click();
   await shot(page, "narrow");
+  const scroller = view.locator('[data-design-system-table] [role="table"]').first();
+  const columns = await scroller.evaluate((node) => ({
+    scrolls: node.scrollWidth > node.clientWidth,
+    rows: [...node.querySelectorAll('[role="row"]')].map((row) => Math.round(row.getBoundingClientRect().width)),
+    width: node.scrollWidth,
+    dark: node.querySelector('[role="columnheader"]:nth-child(2)')?.getBoundingClientRect().right ?? Infinity,
+    right: node.getBoundingClientRect().right,
+  }));
+  check(
+    "a narrow table keeps Name and Dark in view and scrolls sideways; every row, group rows too, runs its full width",
+    columns.scrolls && columns.dark <= columns.right && columns.rows.length > 0 && columns.rows.every((width) => Math.abs(width - columns.width) <= 1),
+    JSON.stringify(columns),
+  );
+  const scrolledNames = await scroller.evaluate((node) => {
+    node.scrollLeft = node.scrollWidth;
+    const left = node.getBoundingClientRect().left;
+    const name = node.querySelector('[data-design-system-token] [role="rowheader"]');
+    const group = node.querySelector('[data-design-system-group] [role="rowheader"]');
+    const box = (cell) => cell ? Math.round(cell.getBoundingClientRect().left - left) : null;
+    const covered = name ? document.elementFromPoint(name.getBoundingClientRect().left + 20, name.getBoundingClientRect().top + 20) : null;
+    const result = { scrollLeft: node.scrollLeft, name: box(name), group: box(group), top: Boolean(covered && name?.contains(covered)) };
+    node.scrollLeft = 0;
+    return result;
+  });
+  check(
+    "scrolled sideways, token and group names stay at the left edge, above the values",
+    scrolledNames.scrollLeft > 0 && scrolledNames.name === 0 && scrolledNames.group !== null && scrolledNames.group <= 16 && scrolledNames.top,
+    JSON.stringify(scrolledNames),
+  );
   await view.getByRole("button", { name: "Search the design system" }).click();
   const narrowSearch = view.locator("[data-design-system-search]");
   await expect(narrowSearch).toBeFocused();
