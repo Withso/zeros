@@ -38,11 +38,18 @@ function describedTitle(name: string, title: string | undefined): string | undef
   return trimmed && trimmed !== name ? trimmed : undefined;
 }
 
+/** A Local folder's last segment, unless the title or name already says it. */
+function describedFolder(folder: string | undefined, name: string, title: string | undefined): string | undefined {
+  const last = folder?.split(/[\\/]/).filter(Boolean).pop();
+  return last && last !== name && last !== title?.trim() ? last : undefined;
+}
+
 /** Where the workspace lives, then its name (`w-310`): a laptop for every
  * Local workspace (branch, folder or unpublished), a cloud for cloud. One ghost
  * control inside a Popover that opens the workspace's details. Its tooltip and
- * accessible name carry the title, which matches the sidebar. */
-export function WorkspaceIdentityTrigger({ name, title, placement, open, warning, linkActions }: {
+ * accessible name carry the title, which matches the sidebar; a Local
+ * workspace's tooltip also names its folder (`Fix login · w-310 · lupine-1a2b`). */
+export function WorkspaceIdentityTrigger({ name, title, placement, open, warning, linkActions, folder }: {
   name: string;
   title?: string;
   placement: WorkspacePlacement;
@@ -50,9 +57,11 @@ export function WorkspaceIdentityTrigger({ name, title, placement, open, warning
   warning?: string;
   /** Right-click on the number copies the workspace's link or ID. */
   linkActions?: WorkspaceLinkActions;
+  /** A Local workspace's folder on this computer. */
+  folder?: string;
 }) {
   const described = describedTitle(name, title);
-  const tooltip = [described, name, warning].filter(Boolean).join(" · ");
+  const tooltip = [described, name, describedFolder(folder, name, title), warning].filter(Boolean).join(" · ");
   const menu = hasWorkspaceLinkActions(linkActions) ? linkActions : null;
   const button = (
     <Button

@@ -83,7 +83,7 @@ export function LocalWorkspaceDetails({ folder, name, title, branch, workspaceId
   const checkedOutBranch = checkout?.data;
   return (
     <Popover open={shown} onOpenChange={setOpen}>
-      <WorkspaceIdentityTrigger name={name} title={title} placement="local" open={shown} linkActions={linkActions} />
+      <WorkspaceIdentityTrigger name={name} title={title} placement="local" open={shown} linkActions={linkActions} folder={folder} />
       <PopoverContent align="start" sideOffset={6} aria-label="Local workspace details">
         <LocalWorkspaceDetailsCard name={name} title={title} branch={branch} checkedOutBranch={checkedOutBranch} folder={folder} onRename={onRename}
           onCopyLink={linkActions.copyLink}

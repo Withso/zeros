@@ -33,14 +33,15 @@
 //     truncate. Click → activate. Hover → ×. Right-click → Rename /
 //     Close. Drag a tab onto a pane body to move it there (or onto the
 //     right/bottom band to split — see PaneDropOverlay).
-//   - The active tab pins to whichever strip edge it reaches.
+//   - The active tab pins to whichever strip edge it reaches; the shared
+//     sticky strip (use-sticky-tab-strip.tsx) owns scrolling, fades, edge
+//     arrows and wheel scrolling.
 
 import { AgentActivityIndicator } from "../../features/agent/agent-activity-indicator";
 import { editChat } from "../../state/cloud-chat-edits";
 import React, {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -116,11 +117,12 @@ import {
   useTabDragStore,
 } from "./pane-portal-store";
 import {
-  horizontalOverflow,
-  workspaceFadeVisibility as stickyTabFadeVisibility,
-  workspacePinSide as stickyTabPinSide,
-  workspaceScrollLeftForTab as scrollLeftForStickyTab,
-} from "../workspace-tabs";
+  STICKY_TAB_NAV_CLS,
+  STICKY_TAB_ROW_CLS,
+  STICKY_TAB_VIEWPORT_CLS,
+  StickyTabStripFades,
+  useStickyTabStrip,
+} from "../use-sticky-tab-strip";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 
 // ── className constants ──────────────────────────────────
@@ -174,13 +176,6 @@ const PLUS_CONTROL_CLS = "flex h-full shrink-0 items-center";
 /** Both menu controls are pinned at the far right, after the flexible filler,
  *  so they stay put no matter how many tabs are open. */
 const PANE_MENU_CONTROL_CLS = "flex h-full shrink-0 items-center pr-2";
-const TAB_VIEWPORT_CLS = "relative h-full min-w-0 shrink overflow-hidden";
-const TAB_NAV_CLS =
-  "h-full min-w-0 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
-
-/** The scrollable lane holds only chat tabs. Its 4px inner gutters and 4px
- *  tab gap match the workspace strip; History and "+" stay outside it. */
-const TAB_ROW_CLS = "relative flex h-full w-max items-center gap-1 px-1";
 
 /** The one Zeros tab — content-sized from 70px through a 176px cap (then
  *  truncates), no divider, and doesn't shrink (the strip scrolls instead).
@@ -215,47 +210,6 @@ const TITLE_INPUT_CLS = cn(
  *  visible chats (the selection keeper is mid-spawn). */
 const TAB_UNTITLED_CLS =
   "group/tab relative flex h-7 min-w-[70px] max-w-44 shrink-0 cursor-default select-none items-center gap-2 overflow-hidden rounded-md bg-bg2 px-2 text-xs font-medium text-fg1";
-
-const CHAT_CONTENT_INSET_PX = 4;
-const CHAT_STICKY_EDGE_INSET_PX = 4;
-const CHAT_TAB_GAP_PX = 4;
-const CHAT_FADE_WIDTH_PX = 24;
-
-function setChatFadeVisible(
-  fade: HTMLDivElement | null,
-  visible: boolean,
-): void {
-  if (!fade) return;
-  const opacity = visible ? "1" : "0";
-  if (fade.style.opacity !== opacity) fade.style.opacity = opacity;
-}
-
-function placeChatFade(
-  fade: HTMLDivElement | null,
-  visible: boolean,
-  left: number,
-): void {
-  if (!fade) return;
-  const transform = `translate3d(${left}px, 0, 0)`;
-  if (fade.style.transform !== transform) fade.style.transform = transform;
-  setChatFadeVisible(fade, visible);
-}
-
-/** Chromium reports a sticky tab's clamped offsetLeft. Its preceding regular
- * tab still exposes the active tab's natural flow position. */
-function chatTabNaturalOffsetLeft(tab: HTMLDivElement): number {
-  let sibling = tab.previousElementSibling;
-  while (sibling) {
-    if (
-      sibling instanceof HTMLDivElement &&
-      sibling.dataset.chatTab === "true"
-    ) {
-      return sibling.offsetLeft + sibling.offsetWidth + CHAT_TAB_GAP_PX;
-    }
-    sibling = sibling.previousElementSibling;
-  }
-  return CHAT_CONTENT_INSET_PX;
-}
 
 // ── Props ────────────────────────────────────────────────
 
@@ -313,195 +267,14 @@ export function ChatTabs({
   const canCopyLocalLink = useCanCopyLocalLink(workspace);
   const canCopyCloudLink = useCanCopyCloudChatLink(workspace);
   const linkWorkspace = canCopyLocalLink || canCopyCloudLink ? workspace : null;
-  // Sticky strip refs + compositor-synced fade/hover machinery. All of
-  // this is unchanged from the single-strip era — just scoped per pane.
-  const chatNavRef = useRef<HTMLDivElement | null>(null);
-  const tabRefs = useRef(new Map<string, HTMLDivElement>());
-  const outerLeftFadeRef = useRef<HTMLDivElement | null>(null);
-  const outerRightFadeRef = useRef<HTMLDivElement | null>(null);
-  const afterPinnedLeftFadeRef = useRef<HTMLDivElement | null>(null);
-  const beforePinnedRightFadeRef = useRef<HTMLDivElement | null>(null);
-  const chatPointerRef = useRef<{
-    clientX: number;
-    clientY: number;
-  } | null>(null);
-  const hoveredTabRef = useRef<HTMLDivElement | null>(null);
-
-  const setHoveredTab = useCallback((nextTab: HTMLDivElement | null) => {
-    const currentTab = hoveredTabRef.current;
-    if (currentTab === nextTab) return;
-    currentTab?.removeAttribute("data-hovered");
-    if (nextTab) nextTab.dataset.hovered = "true";
-    hoveredTabRef.current = nextTab;
-  }, []);
-
-  /** Native :hover can remain attached to the element that used to be under a
-   * stationary cursor during compositor scrolling. Re-hit-test the stored
-   * viewport coordinate on every scroll event so hover follows the visible tab
-   * synchronously, without a React render. */
-  const retargetChatHover = useCallback(() => {
-    const nav = chatNavRef.current;
-    const pointer = chatPointerRef.current;
-    if (!nav || !pointer) {
-      setHoveredTab(null);
-      return;
-    }
-
-    const navRect = nav.getBoundingClientRect();
-    const insideHoverArea =
-      pointer.clientX >= navRect.left + CHAT_STICKY_EDGE_INSET_PX &&
-      pointer.clientX < navRect.right - CHAT_STICKY_EDGE_INSET_PX &&
-      pointer.clientY >= navRect.top &&
-      pointer.clientY < navRect.bottom;
-    if (!insideHoverArea) {
-      setHoveredTab(null);
-      return;
-    }
-
-    const hit = document.elementFromPoint(pointer.clientX, pointer.clientY);
-    const candidate = hit?.closest('[data-chat-tab="true"]') ?? null;
-    setHoveredTab(
-      candidate instanceof HTMLDivElement && nav.contains(candidate)
-        ? candidate
-        : null,
-    );
-  }, [setHoveredTab]);
-
-  const handleChatPointer = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      if (event.pointerType === "touch") {
-        chatPointerRef.current = null;
-        setHoveredTab(null);
-        return;
-      }
-      chatPointerRef.current = {
-        clientX: event.clientX,
-        clientY: event.clientY,
-      };
-      retargetChatHover();
-    },
-    [retargetChatHover, setHoveredTab],
-  );
-
-  const handleChatWheel = useCallback(
-    (event: React.WheelEvent<HTMLDivElement>) => {
-      chatPointerRef.current = {
-        clientX: event.clientX,
-        clientY: event.clientY,
-      };
-      retargetChatHover();
-    },
-    [retargetChatHover],
-  );
-
-  const clearChatPointer = useCallback(() => {
-    chatPointerRef.current = null;
-    setHoveredTab(null);
-  }, [setHoveredTab]);
-
-  const registerChatTab = useCallback(
-    (chatId: string, node: HTMLDivElement | null) => {
-      if (node) tabRefs.current.set(chatId, node);
-      else tabRefs.current.delete(chatId);
-    },
-    [],
-  );
-
-  const measureChatStrip = useCallback(() => {
-    const nav = chatNavRef.current;
-    if (!nav) return;
-
-    const overflow = horizontalOverflow({
-      scrollLeft: nav.scrollLeft,
-      scrollWidth: nav.scrollWidth,
-      clientWidth: nav.clientWidth,
-    });
-    const activeTab = activeChatId ? tabRefs.current.get(activeChatId) : null;
-    const activeTabWidth = activeTab?.offsetWidth ?? 0;
-    const pinSide = activeTab
-      ? stickyTabPinSide({
-          scrollLeft: nav.scrollLeft,
-          scrollWidth: nav.scrollWidth,
-          clientWidth: nav.clientWidth,
-          tabOffsetLeft: chatTabNaturalOffsetLeft(activeTab),
-          tabWidth: activeTabWidth,
-          edgeInset: CHAT_STICKY_EDGE_INSET_PX,
-        })
-      : null;
-    const fades = stickyTabFadeVisibility(overflow, pinSide);
-
-    setChatFadeVisible(outerLeftFadeRef.current, fades.outerLeft);
-    setChatFadeVisible(outerRightFadeRef.current, fades.outerRight);
-    placeChatFade(
-      afterPinnedLeftFadeRef.current,
-      fades.afterPinnedLeft,
-      CHAT_STICKY_EDGE_INSET_PX + activeTabWidth,
-    );
-    placeChatFade(
-      beforePinnedRightFadeRef.current,
-      fades.beforePinnedRight,
-      Math.max(
-        0,
-        nav.clientWidth -
-          CHAT_STICKY_EDGE_INSET_PX -
-          activeTabWidth -
-          CHAT_FADE_WIDTH_PX,
-      ),
-    );
-  }, [activeChatId]);
-
-  const syncChatStrip = useCallback(() => {
-    measureChatStrip();
-    retargetChatHover();
-  }, [measureChatStrip, retargetChatHover]);
-
-  // Each workspace owns an independent logical chat list. Start a newly opened
-  // workspace at the leading edge before revealing its active tab below.
-  useLayoutEffect(() => {
-    if (chatNavRef.current) chatNavRef.current.scrollLeft = 0;
-  }, [workspaceFolder]);
-
-  // Track responsive viewport changes and content-width changes (renames,
-  // activity glyph swaps, newly-created or closed tabs).
-  useLayoutEffect(() => {
-    const nav = chatNavRef.current;
-    if (!nav) return;
-    syncChatStrip();
-    const frame = window.requestAnimationFrame(syncChatStrip);
-    const observer =
-      typeof ResizeObserver === "undefined"
-        ? null
-        : new ResizeObserver(syncChatStrip);
-    observer?.observe(nav);
-    if (nav.firstElementChild) observer?.observe(nav.firstElementChild);
-    window.addEventListener("resize", syncChatStrip);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      observer?.disconnect();
-      window.removeEventListener("resize", syncChatStrip);
-    };
-  }, [workspaceFolder, chats.length, syncChatStrip]);
-
-  // Reveal an externally selected/new/restored tab by its NATURAL flow slot.
-  // scrollIntoView sees the sticky visual box and can incorrectly no-op.
-  useLayoutEffect(() => {
-    if (!activeChatId) return;
-    const nav = chatNavRef.current;
-    const activeTab = tabRefs.current.get(activeChatId);
-    if (!nav || !activeTab) return;
-    const targetScrollLeft = scrollLeftForStickyTab({
-      scrollLeft: nav.scrollLeft,
-      scrollWidth: nav.scrollWidth,
-      clientWidth: nav.clientWidth,
-      tabOffsetLeft: chatTabNaturalOffsetLeft(activeTab),
-      tabWidth: activeTab.offsetWidth,
-      edgeInset: CHAT_CONTENT_INSET_PX,
-    });
-    if (Math.abs(nav.scrollLeft - targetScrollLeft) > 0.5) {
-      nav.scrollLeft = targetScrollLeft;
-    }
-    syncChatStrip();
-  }, [activeChatId, workspaceFolder, chats.length, syncChatStrip]);
+  // Sticky strip: scroll, pin, fades, arrows and hover, scoped per pane.
+  const strip = useStickyTabStrip({
+    activeKey: activeChatId,
+    resetKey: workspaceFolder,
+    tabCount: chats.length,
+    tabAttr: "data-chat-tab",
+  });
+  const { getTab } = strip;
 
   // Roving-tabIndex keyboard navigation within THIS pane's tabs.
   const handleTabKeyDown = useCallback(
@@ -521,10 +294,10 @@ export function ChatTabs({
       if (!nextId) return;
       onSelectChat(nextId);
       window.requestAnimationFrame(() => {
-        tabRefs.current.get(nextId)?.focus();
+        getTab(nextId)?.focus();
       });
     },
-    [chats, onSelectChat],
+    [chats, onSelectChat, getTab],
   );
 
   // Gate the "Open in" submenu the same way the top bar gates its split button:
@@ -548,20 +321,15 @@ export function ChatTabs({
 
       {/* Without a leading control the lane starts 8px in, like the header
           icon and the workbench strip. */}
-      <div className={cn(TAB_VIEWPORT_CLS, !leading && "ml-1")}>
+      <div className={cn(STICKY_TAB_VIEWPORT_CLS, !leading && "ml-1")}>
         <div
-          ref={chatNavRef}
-          className={TAB_NAV_CLS}
+          ref={strip.navRef}
+          className={STICKY_TAB_NAV_CLS}
           role="tablist"
           aria-label="Chat sessions"
-          onScroll={syncChatStrip}
-          onPointerEnter={handleChatPointer}
-          onPointerMove={handleChatPointer}
-          onPointerLeave={clearChatPointer}
-          onPointerCancel={clearChatPointer}
-          onWheelCapture={handleChatWheel}
+          {...strip.navProps}
         >
-          <div className={TAB_ROW_CLS}>
+          <div className={STICKY_TAB_ROW_CLS}>
             {showSyntheticUntitled ? (
               <UntitledTab onSelect={onSelectUntitled} />
             ) : (
@@ -577,43 +345,18 @@ export function ChatTabs({
                   onPrefetch={onPrefetchChat}
                   onClose={onCloseTab}
                   onArrowKey={handleTabKeyDown}
-                  registerRef={(node) => registerChatTab(chat.id, node)}
+                  registerRef={(node) => strip.registerTab(chat.id, node)}
                 />
               ))
             )}
           </div>
         </div>
 
-        {/* The active chat sits above the fades. When pinned, its edge fade
-            relocates beside the tab; solid four-pixel gutters preserve spacing
-            while preventing scrolled labels from leaking through. */}
-        <div
-          ref={outerLeftFadeRef}
-          className="pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r from-(--pane-bg) to-transparent opacity-0"
-          aria-hidden="true"
-        />
-        <div
-          ref={outerRightFadeRef}
-          className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-(--pane-bg) to-transparent opacity-0"
-          aria-hidden="true"
-        />
-        <div
-          ref={afterPinnedLeftFadeRef}
-          className="pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-r from-(--pane-bg) to-transparent opacity-0 will-change-transform"
-          aria-hidden="true"
-        />
-        <div
-          ref={beforePinnedRightFadeRef}
-          className="pointer-events-none absolute inset-y-0 left-0 z-10 w-6 bg-gradient-to-l from-(--pane-bg) to-transparent opacity-0 will-change-transform"
-          aria-hidden="true"
-        />
-        <div
-          className="pointer-events-none absolute inset-y-0 left-0 z-30 w-1 bg-(--pane-bg)"
-          aria-hidden="true"
-        />
-        <div
-          className="pointer-events-none absolute inset-y-0 right-0 z-30 w-1 bg-(--pane-bg)"
-          aria-hidden="true"
+        {/* The chat strip sits on its pane's fill, not bg1. */}
+        <StickyTabStripFades
+          fades={strip.fadeRefs}
+          fromClass="from-(--pane-bg)"
+          surfaceClass="bg-(--pane-bg)"
         />
       </div>
 
