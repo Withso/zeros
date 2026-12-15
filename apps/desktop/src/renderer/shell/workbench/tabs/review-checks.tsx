@@ -40,7 +40,7 @@ import {
 } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { buildFixCheckPrompt } from "../../pr/pr-action-prompts";
-import { bucketChecks, checkOutcome, formatDuration } from "./review-model";
+import { bucketChecks, checkOutcome, deploymentState, formatDuration } from "./review-model";
 import {
   CheckGlyph,
   ErrorCallout,
@@ -468,20 +468,8 @@ function ChecksSummaryCard({
   );
 }
 
-const DEPLOYMENT_STATE: Record<
-  string,
-  { label: string; variant: "success" | "failure" | "neutral" }
-> = {
-  success: { label: "Ready", variant: "success" },
-  failure: { label: "Failed", variant: "failure" },
-  error: { label: "Failed", variant: "failure" },
-};
-
 function DeploymentCard({ deployment: d }: { deployment: PrDeployment }) {
-  const state = DEPLOYMENT_STATE[d.state] ?? {
-    label: "Deploying",
-    variant: "neutral" as const,
-  };
+  const state = deploymentState(d);
   return (
     <div
       data-review-deployment={d.environment}

@@ -12,6 +12,7 @@ import React, { useMemo, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
+  ChevronDown,
   CircleCheck,
   CircleDot,
   CircleX,
@@ -23,11 +24,12 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   GitPullRequestDraft,
+  Globe,
   MessageSquare,
   MoreHorizontal,
 } from "lucide-react";
 
-import type { PR, PrLabel, PrPerson, PrTimelineItem } from "../../../platform/git";
+import type { PR, PrDeployment, PrLabel, PrPerson, PrTimelineItem } from "../../../platform/git";
 import {
   GITHUB_MERGE_METHODS,
   GITHUB_REVIEW_KEY,
@@ -64,11 +66,13 @@ import type { ReviewSubtab } from "../tab-model";
 import { AuthorAvatar, OutcomeGlyph } from "./review-shared-components";
 import {
   appDisplayName,
+  deploymentState,
   isBotLogin,
   latestReviewsByAuthor,
   mergeMethodDetail,
   relTime,
   reviewActionBlockReason,
+  viewableDeployments,
   type ChecksSummary,
   type PrStatusView,
 } from "./review-model";
@@ -119,15 +123,57 @@ function BranchChip({ children, title, shrink }: { children: string; title: stri
   );
 }
 
+/** Opens the head commit's deployment: one opens directly, several list in a menu. Hidden without an address. */
+function ViewDeployment({ deployments }: { deployments: readonly PrDeployment[] | undefined }) {
+  const viewable = useMemo(() => viewableDeployments(deployments), [deployments]);
+  if (viewable.length === 0) return null;
+  if (viewable.length === 1) {
+    const only = viewable[0]!;
+    return (
+      <Tooltip label={only.url!.replace(/^https?:\/\//, "")}>
+        <Button asChild variant="ghost" size="standard" className="text-fg2 mr-0.5" data-review-view-deployment="">
+          <a href={only.url!} target="_blank" rel="noreferrer">
+            <Globe aria-hidden />
+            View deployment
+          </a>
+        </Button>
+      </Tooltip>
+    );
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="standard" className="text-fg2 mr-0.5" data-review-view-deployment="">
+          <Globe aria-hidden />
+          View deployment
+          <ChevronDown aria-hidden className="text-fg3" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-56">
+        {viewable.map((d) => (
+          <DropdownMenuItem key={d.url} asChild data-review-deployment-option={d.environment}>
+            <a href={d.url!} target="_blank" rel="noreferrer">
+              <Globe aria-hidden />
+              <span className="min-w-0 truncate">{d.environment}</span>
+              <span className="text-fg3 ml-auto shrink-0 pl-4 text-xs">{deploymentState(d).label}</span>
+            </a>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 /** State; repo and number; title; author and branches; age and size. Only
- * Open on the host and More stay in the header: Merge, Ready for review and
- * Archive live in PR status. */
+ * View deployment, Open on the host and More stay in the header: Merge,
+ * Ready for review and Archive live in PR status. */
 export function ReviewHeader({
   pr,
   repoSlug,
   hostLabel,
   prUrl,
   changes,
+  deployments,
   savedAt = null,
   onRefresh,
 }: {
@@ -136,6 +182,8 @@ export function ReviewHeader({
   hostLabel: string;
   prUrl: string | null;
   changes: ReviewChangeCounts | null;
+  /** The head commit's deployments, from its checks read. */
+  deployments?: readonly PrDeployment[];
   /** When the shown copy was saved, if GitHub could not confirm it this launch. */
   savedAt?: number | null;
   onRefresh: () => void;
@@ -163,6 +211,7 @@ export function ReviewHeader({
           {chip.label}
         </span>
         <span className="flex-1" />
+        <ViewDeployment deployments={deployments} />
         {url ? (
           <IconButton size="standard" label={`Open pull request #${pr.number} on ${hostLabel}`} asChild>
             <a href={url} target="_blank" rel="noreferrer">

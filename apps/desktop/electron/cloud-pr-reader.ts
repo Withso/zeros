@@ -16,6 +16,7 @@ import { mainCloudRequestCensus } from "./cloud-request-census";
 import type { CloudPrDeclineReason } from "../shared/cloud-request-census";
 import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunExplained, checkRunReason } from "../shared/check-run-reason";
 import { projectPrMergeState } from "../src/engine/git/pr-merge-state";
+import { DEPLOYMENT_CONTEXT, DEPLOYMENTS_SELECTION, mergeDeploymentCards, type DeploymentCard, type GithubDeploymentNode } from "../shared/pr-deployments";
 import { z } from "zod";
 import type { PrCodeAnnotation, PrInlineReview, PrReviewThread } from "@zeros/protocol/github-review";
 
@@ -199,6 +200,7 @@ function queryFor(parts: ReadonlySet<CloudPrPart>): string {
         rules(first:100){pageInfo{hasNextPage} nodes{type parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}
       }
       commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){${contexts(inline)}}}}}}
+      ${parts.has("status") ? `${DEPLOYMENTS_FIELD}: commits(last:1){nodes{commit{oid ${DEPLOYMENTS_SELECTION}}}}` : ""}
       ${parts.has("commits") ? COMMITS : ""}
       ${parts.has("timeline") ? TIMELINE : ""}
       ${inline ? THREADS : ""}
@@ -206,9 +208,12 @@ function queryFor(parts: ReadonlySet<CloudPrPart>): string {
   }
 }`;
 }
+/** The head commit's GitHub deployments, on their own field: an error there (a token without deployment access) leaves
+ * only those cards out, as on the server. */
+const DEPLOYMENTS_FIELD = "headDeployments";
 /** Fields a token may be refused (merge queues are their own App permission): GitHub nulls them, which reads as
- * neither waiting for review nor queued, as on the server. */
-const OPTIONAL_FIELDS = new Set(["reviewDecision", "mergeQueueEntry"]);
+ * neither waiting for review nor queued, nor deployed, as on the server. */
+const OPTIONAL_FIELDS = new Set(["reviewDecision", "mergeQueueEntry", DEPLOYMENTS_FIELD]);
 /** Fields whose failure leaves only the not-yet-reported required checks unknown, as on the server. */
 const REQUIRED_SOURCES = [["repository", "pullRequest", "baseRef", "branchProtectionRule"], ["repository", "pullRequest", "baseRef", "rules"]];
 
@@ -310,7 +315,7 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
   if (commits.length !== 1 || (rollup && (!contexts || record(contexts.pageInfo)?.hasNextPage !== false ||
       typeof contexts.totalCount !== "number" || nodes(contexts).length !== contexts.totalCount))) throw failure.fallback();
   const checks: Check[] = [];
-  const deployments: Array<{ environment: string; state: string; description: string | null; url: string | null }> = [];
+  const statusDeployments: DeploymentCard[] = [];
   for (const node of nodes<Record<string, unknown>>(contexts)) {
     if (node.__typename === "CheckRun" && typeof node.name === "string") {
       const conclusion = typeof node.conclusion === "string" ? node.conclusion.toLowerCase() : null;
@@ -324,14 +329,17 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
     } else if (node.__typename === "StatusContext" && typeof node.context === "string") {
       const githubStatus = String(node.state ?? "").toLowerCase(), pending = githubStatus === "pending" || githubStatus === "expected";
       const url = typeof node.targetUrl === "string" ? node.targetUrl : null;
-      if (/deploy|pages|vercel|netlify|cloudflare|preview/i.test(node.context)) {
-        deployments.push({ environment: node.context, state: githubStatus, description: typeof node.description === "string" ? node.description : null, url });
+      if (DEPLOYMENT_CONTEXT.test(node.context)) {
+        statusDeployments.push({ environment: node.context, state: githubStatus, description: typeof node.description === "string" ? node.description : null, url });
         if (node.isRequired !== true) continue;
       }
       checks.push({ name: node.context, status: pending ? "in_progress" : "completed", conclusion: pending ? null : githubStatus,
         detailsUrl: url, startedAt: null, completedAt: null, required: node.isRequired === true });
     } else throw failure.fallback();
   }
+  const deploymentCommit = nodes<{ commit?: { oid?: unknown; deployments?: unknown } }>(raw[DEPLOYMENTS_FIELD])[0]?.commit;
+  const deployments = mergeDeploymentCards(statusDeployments, deploymentCommit && deploymentCommit.oid === raw.headRefOid
+    ? nodes<GithubDeploymentNode>(deploymentCommit.deployments) : []);
   // Required checks that have not reported yet, as the server lists them; unknown when neither source was readable.
   const required = requiredNames(raw.baseRef, failedRequiredSources);
   const reported = new Set(checks.map(check => check.name));
