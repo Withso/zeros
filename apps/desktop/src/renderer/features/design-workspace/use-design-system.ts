@@ -10,7 +10,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { readWorkspaceFile, type ReadFileResult } from "../../platform/files";
+import { readWorkspaceFile, writeWorkspaceFile, type ReadFileResult } from "../../platform/files";
+import { applyDesignSystemTokenEdit, type DesignSystemTokenEdit } from "./design-system-edit";
 import { designSystemPaths, parseDesignSystemTokens, type DesignSystemTokens } from "./design-system-files";
 
 export type DesignSystemRead =
@@ -18,13 +19,16 @@ export type DesignSystemRead =
   | { status: "missing" }
   | { status: "invalid"; readme: string | null }
   | { status: "error"; message: string }
-  | { status: "ready"; tokens: DesignSystemTokens; readme: string | null };
+  /** `source` is tokens.json as read: an edit writes over exactly this text. */
+  | { status: "ready"; tokens: DesignSystemTokens; readme: string | null; source: string };
 
 export interface DesignSystemState {
   read: DesignSystemRead;
   /** True while a reload runs behind a confirmed read. */
   refreshing: boolean;
   reload: () => void;
+  /** Shows a tokens.json this view just wrote, without waiting for the read. */
+  adopt: (source: string) => void;
 }
 
 const MISSING = /no longer exists|ENOENT|not found/i;
@@ -57,7 +61,7 @@ export async function readDesignSystem(folder: string, directory: string): Promi
     return { status: "error", message: tokens?.error ?? "tokens.json could not be read." };
   }
   const parsed = parseDesignSystemTokens(source);
-  return parsed ? { status: "ready", tokens: parsed, readme: readmeText } : { status: "invalid", readme: readmeText };
+  return parsed ? { status: "ready", tokens: parsed, readme: readmeText, source } : { status: "invalid", readme: readmeText };
 }
 
 export function useDesignSystem(folder: string | null, directory: string | null, enabled: boolean, revision: unknown): DesignSystemState {
@@ -88,10 +92,22 @@ export function useDesignSystem(folder: string | null, directory: string | null,
   }, [enabled, key, folder, directory, revision, reloads]);
 
   const reload = useCallback(() => setReloads((count) => count + 1), []);
+  const adopt = useCallback((source: string) => {
+    if (!key) return;
+    setState((current) => {
+      if (current.key !== key || current.read.status !== "ready") return current;
+      const tokens = parseDesignSystemTokens(source);
+      if (!tokens) return current;
+      const read: DesignSystemRead = { ...current.read, tokens, source };
+      confirm(key, read);
+      return { ...current, read };
+    });
+  }, [key]);
   return {
     read: state.key === key ? state.read : { status: "loading" },
     refreshing: state.key === key && state.refreshing,
     reload,
+    adopt,
   };
 }
 
@@ -130,4 +146,63 @@ export function useDesignSystemComponent(
     return () => { current = false; };
   }, [key, folder, directory, name, revision]);
   return state && state.key === key ? state.files : null;
+}
+
+export interface DesignSystemEdits {
+  /** Writes one edit to tokens.json; resolves to the error shown, or null. */
+  apply: (edit: DesignSystemTokenEdit) => Promise<string | null>;
+  error: string | null;
+  dismiss: () => void;
+}
+
+/** Edits from the view, one at a time, each over the text the last one
+ * wrote. A file changed elsewhere since the read is never overwritten: the
+ * write is refused and the view reads the file again. */
+export function useDesignSystemEdits(
+  folder: string | null,
+  directory: string | null,
+  system: DesignSystemState,
+): DesignSystemEdits {
+  const [error, setError] = useState<string | null>(null);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const source = system.read.status === "ready" ? system.read.source : null;
+  const base = useRef(source);
+  base.current = source;
+  const { adopt, reload } = system;
+
+  const apply = useCallback((edit: DesignSystemTokenEdit) => {
+    const run = queue.current.then(async (): Promise<string | null> => {
+      const current = base.current;
+      if (!folder || !directory || current === null) return "The design system isn't loaded.";
+      const next = applyDesignSystemTokenEdit(current, edit);
+      if (!next.ok) {
+        setError(next.message);
+        return next.message;
+      }
+      try {
+        const result = await writeWorkspaceFile(folder, designSystemPaths(directory).tokens, next.source, { expectedContent: current });
+        if (!result || result.kind === "error") {
+          const changed = !result || /changed|expected|modified/i.test(result.error ?? "");
+          const message = changed
+            ? "tokens.json changed since it was read. Showing the latest; make the change again."
+            : result.error ?? "tokens.json could not be saved.";
+          setError(message);
+          if (changed) reload();
+          return message;
+        }
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        setError(message);
+        return message;
+      }
+      base.current = next.source;
+      adopt(next.source);
+      setError(null);
+      return null;
+    });
+    queue.current = run.catch(() => null);
+    return run;
+  }, [adopt, directory, folder, reload]);
+
+  return { apply, error, dismiss: useCallback(() => setError(null), []) };
 }

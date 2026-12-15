@@ -7,7 +7,7 @@
 // persists fixture mutations while rendering, selection, and editing use the
 // production components.
 
-import { harnessDesignSystemRead } from "./harness-design-system-fixture";
+import { harnessDesignSystemRead, harnessDesignSystemWrite } from "./harness-design-system-fixture";
 import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY } from "@zeros/protocol/design-catalog";
 import "../../../../../styles/zeros-tokens.css";
@@ -1548,6 +1548,11 @@ async function main() {
       if (message.op === "file.read") {
         const read = harnessDesignSystemRead(message.params?.path, new URLSearchParams(location.search).has("designSystem"));
         if (read) return { type: "WORKSPACE_RESPONSE", result: read };
+      }
+      if (message.op === "file.write") {
+        const params = message.params ?? {};
+        const written = harnessDesignSystemWrite(params.path, params.content, params.expectedContent, new URLSearchParams(location.search).has("designSystem"));
+        if (written) return { type: "WORKSPACE_RESPONSE", result: written };
       }
       if (workbenchHarness && message.op === "file.tree") return { type: "WORKSPACE_RESPONSE", result: { files: [], truncated: false, designDirectories: ["North One - Design"] } };
       if (workbenchHarness && message.op === "file.ignored") return { type: "WORKSPACE_RESPONSE", result: { files: [], truncated: false } };

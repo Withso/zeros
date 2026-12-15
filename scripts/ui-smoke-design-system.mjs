@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-/* global getComputedStyle */
+/* global getComputedStyle, window */
 
 // DESIGN_SYSTEM_SHOTS=<dir> saves a picture of each state for review.
 const shot = (page, name) =>
@@ -74,17 +74,97 @@ export async function runDesignSystemSmoke({ page, check }) {
     rows.map((row) => `${row.getAttribute("data-design-system-section")}:${getComputedStyle(row).backgroundColor}`),
   );
   check("only the open section's row is selected", pressed.length === 1 && pressed[0].startsWith("color:"), JSON.stringify(pressed));
-  const accent = view.locator('[data-design-system-token="accent"]');
+  const tokensFile = "North One - Design/design-system/tokens.json";
+  const readTokens = () => page.evaluate((rel) => JSON.parse(window.__zerosHarnessDesignSystemFiles.read(rel)), tokensFile);
+  const colorsCard = view.locator('[data-design-system-table="color"]');
+  check(
+    "colours are one card with its title, Add and the file's groups",
+    (await colorsCard.locator("[data-design-system-title]").innerText()) === "Colors" &&
+      (await colorsCard.locator("[data-design-system-add]").isVisible()) &&
+      JSON.stringify(await colorsCard.locator("[data-design-system-group]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-design-system-group")))) ===
+        JSON.stringify(["Surfaces and text", "Accent"]),
+  );
+  const accentLight = view.getByRole("textbox", { name: "accent, Light" });
   check(
     "a theme with no value of its own inherits the first theme's",
-    (await accent.innerText()).includes("Inherits Dark"),
-    await accent.innerText(),
+    (await accentLight.inputValue()) === "" && (await accentLight.getAttribute("placeholder")) === "Inherits Dark",
   );
   const swatch = await view
-    .locator('[data-design-system-token="bg1"] [role="cell"] span[aria-hidden]')
+    .locator('[data-design-system-token="bg1"] [data-design-system-value="bg1, Dark"] [aria-hidden="true"]')
     .first()
-    .evaluate((node) => getComputedStyle(node).backgroundColor);
+    .evaluate((node) => getComputedStyle(node.firstElementChild ?? node).backgroundColor);
   check("colour tokens draw their value as a swatch", swatch === "rgb(0, 0, 0)", swatch);
+  const rowHeight = (await view.locator('[data-design-system-token="bg1"]').boundingBox())?.height ?? 0;
+  check("token rows are 40px", Math.round(rowHeight) === 40, String(rowHeight));
+
+  // In-place edits write tokens.json.
+  const bg1Light = view.getByRole("textbox", { name: "bg1, Light" });
+  await bg1Light.fill("tomato");
+  await bg1Light.press("Escape");
+  check("Escape puts the written value back", (await bg1Light.inputValue()) === "white" && (await view.count()) === 1);
+  await bg1Light.fill("ivory");
+  await bg1Light.press("Enter");
+  await expect.poll(async () => (await readTokens()).color.tokens[0].value.light).toBe("ivory");
+  check("a value typed in place is written to tokens.json", (await bg1Light.inputValue()) === "ivory");
+  await accentLight.fill("skyblue");
+  await accentLight.press("Enter");
+  await expect.poll(async () => (await readTokens()).color.tokens[1].value).toEqual({ dark: "royalblue", light: "skyblue" });
+  check("an inherited theme gets its own value", true);
+
+  await view.getByRole("button", { name: "Usage note for bg1" }).click();
+  const note = page.locator("[data-design-system-note-popover]");
+  await expect(note).toBeVisible();
+  await shot(page, "note");
+  await note.getByRole("textbox").fill("Every pane's backdrop.");
+  await note.getByRole("button", { name: "Close" }).click();
+  await expect.poll(async () => (await readTokens()).color.tokens[0].usage).toBe("Every pane's backdrop.");
+  check("a usage note is saved when its popover closes", true);
+
+  await colorsCard.getByRole("button", { name: "Add to Accent" }).click();
+  const newName = view.getByRole("textbox", { name: "New token name" });
+  await newName.fill("bad name");
+  await newName.press("Enter");
+  check("a new token's name is checked before it is written", /letters, digits/.test(await view.locator("[data-design-system-new]").innerText()));
+  await newName.fill("accent-hover");
+  await newName.press("Enter");
+  await expect(view.locator('[data-design-system-token="accent-hover"]')).toBeVisible();
+  const added = (await readTokens()).color.tokens.at(-1);
+  check("Add writes the token into its group with the last value to start from",
+    added.name === "accent-hover" && added.group === "Accent", JSON.stringify(added));
+
+  await view.locator('[data-design-system-token="accent-hover"]').hover();
+  await view.getByRole("button", { name: "Delete accent-hover" }).click();
+  await expect(view.locator('[data-design-system-token="accent-hover"]')).toHaveCount(0);
+  await shot(page, "deleted");
+  await view.locator("[data-design-system-undo]").getByRole("button", { name: "Undo" }).click();
+  await expect(view.locator('[data-design-system-token="accent-hover"]')).toBeVisible();
+  check("Undo puts a deleted token back", (await readTokens()).color.tokens.at(-1).name === "accent-hover");
+
+  // Someone else saves the file: the edit is refused and the view reads it again.
+  await page.evaluate((rel) => {
+    const files = window.__zerosHarnessDesignSystemFiles;
+    const json = JSON.parse(files.read(rel));
+    json.color.tokens[0].value.dark = "dimgray";
+    files.touch(rel, `${JSON.stringify(json, null, 2)}\n`);
+  }, tokensFile);
+  await bg1Light.fill("linen");
+  await bg1Light.press("Enter");
+  await expect(view.locator("[data-design-system-edit-error]")).toBeVisible();
+  check("an edit over a file changed elsewhere is refused, not written",
+    (await readTokens()).color.tokens[0].value.light === "ivory");
+  await expect(view.getByRole("textbox", { name: "bg1, Dark" })).toHaveValue("dimgray");
+  check("the view reads the changed file again", true);
+  await view.locator("[data-design-system-edit-error]").getByRole("button", { name: "Dismiss" }).click();
+
+  await view.locator('[data-design-system-section="radius"]').click();
+  const radius = view.getByRole("textbox", { name: "radius-md" });
+  check("a px value edits as a number with its unit", (await radius.inputValue()) === "6" &&
+    (await view.locator('[data-design-system-value="radius-md"]').innerText()).includes("px"));
+  await radius.fill("8");
+  await radius.press("Enter");
+  await expect.poll(async () => (await readTokens()).radius.tokens[0].value).toBe("8px");
+  check("a number keeps the value's unit when written", true);
+  await shot(page, "radius");
 
   await view.locator('[data-design-system-section="components"]').click();
   await view.locator('[data-design-system-component="Button"]').click();

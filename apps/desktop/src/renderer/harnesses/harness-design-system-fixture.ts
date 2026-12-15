@@ -11,8 +11,8 @@ const TOKENS = {
   color: {
     themes: [{ id: "dark", name: "Dark" }, { id: "light", name: "Light" }],
     tokens: [
-      { name: "bg1", value: { dark: "black", light: "white" }, usage: "App backdrop and every pane." },
-      { name: "accent", value: { dark: "royalblue" }, usage: "Focus, checked controls and links." },
+      { name: "bg1", value: { dark: "black", light: "white" }, usage: "App backdrop and every pane.", group: "Surfaces and text" },
+      { name: "accent", value: { dark: "royalblue" }, usage: "Focus, checked controls and links.", group: "Accent" },
     ],
   },
   spacing: { note: "4px steps.", tokens: [{ name: "space-1", value: "4px", usage: "Gaps inside controls." }] },
@@ -23,8 +23,9 @@ const TOKENS = {
   },
 };
 
-const FILES: Readonly<Record<string, string>> = {
-  [`${ROOT}/tokens.json`]: JSON.stringify(TOKENS),
+// Writes from the view land here, so a smoke can read back what was saved.
+const FILES: Record<string, string> = {
+  [`${ROOT}/tokens.json`]: `${JSON.stringify(TOKENS, null, 2)}\n`,
   [`${ROOT}/README.md`]: "North One is quiet and dense.\n\n## Principles\n\n- Tokens only.",
   [`${ROOT}/preview.css`]: ".n1-btn{font:13px system-ui;padding:4px 8px;border-radius:6px}",
   [`${ROOT}/components/Button/README.md`]: "# Button\n\nThe one button for every text action.",
@@ -39,3 +40,26 @@ export function harnessDesignSystemRead(path: unknown, present: boolean) {
     ? { kind: "error", path: rel, bytes: 0, error: "file no longer exists on disk" }
     : { kind: "text", path: rel, bytes: content.length, content };
 }
+
+/** file.write for the design-system folder: refuses a stale expectedContent
+ * like the engine does. */
+export function harnessDesignSystemWrite(path: unknown, content: unknown, expectedContent: unknown, present: boolean) {
+  const rel = typeof path === "string" ? path : "";
+  if (!rel.startsWith(`${ROOT}/`) || !present || typeof content !== "string") return undefined;
+  if (typeof expectedContent === "string" && FILES[rel] !== expectedContent)
+    return { kind: "error", path: rel, bytes: 0, error: "The file changed on disk since it was read." };
+  FILES[rel] = content;
+  const writes = ((window as typeof window & { __zerosHarnessDesignSystemWrites?: string[] }).__zerosHarnessDesignSystemWrites ??= []);
+  writes.push(rel);
+  return { kind: "success", path: rel, bytes: content.length };
+}
+
+/** Changes a file as if someone else saved it, for the conflict check. */
+export function harnessDesignSystemTouch(rel: string, content: string) {
+  FILES[rel] = content;
+}
+
+(window as typeof window & { __zerosHarnessDesignSystemFiles?: unknown }).__zerosHarnessDesignSystemFiles = {
+  read: (rel: string) => FILES[rel] ?? null,
+  touch: harnessDesignSystemTouch,
+};
