@@ -279,6 +279,8 @@ struct ApprovalCard: View {
                 Button(option.name, role: option.kind == .rejectAlways ? .destructive : nil) {
                     answer(.approve(approval, optionId: option.id))
                 }
+                // Named apart from the system's "Cancel", which a provider option may also be called.
+                Button("Keep waiting", role: .cancel) {}
             }
             AnswerStatus(state: state)
         }
