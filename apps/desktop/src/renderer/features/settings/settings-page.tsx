@@ -113,6 +113,7 @@ import { AllModelsSection, FavoritesSection } from "./models-dock";
 import { useConnectedAgentModels } from "../agent/connected-agent-models";
 import { AgentIcon } from "../agent/agent-icon";
 import { GitDefaultsSection, TaskBranchNamesSection } from "./git-defaults-section";
+import { MergingSection } from "./merging-section";
 import { useExperimentalFeature } from "./experimental-features";
 import {
   setShowHiddenWorkspaces,
@@ -1750,12 +1751,13 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   );
 }
 
-// Branch naming is personal; remote and base branch belong to the repository.
+// Branch naming and merge defaults are personal; remote and base branch belong to the repository.
 function GitDefaultsPanel() {
   return (
     <div className="flex flex-col gap-8">
       <GitDefaultsSection />
       <TaskBranchNamesSection />
+      <MergingSection />
     </div>
   );
 }

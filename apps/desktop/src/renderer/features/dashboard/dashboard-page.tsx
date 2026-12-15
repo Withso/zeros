@@ -111,6 +111,7 @@ import { PrPill } from "../../shell/pr/pr-pill";
 import { usePrIslandKind } from "../../shell/pr/pr-island-state-store";
 import { usePrMergeDenied } from "../../platform/pr-merge-access";
 import { mergeButtonTooltip, usePrMergeMethods } from "../../platform/pr-merge-method";
+import { allChecksHoldReason, getWaitForAllChecks } from "../settings/wait-for-all-checks";
 import { workspacePrTone } from "../../shell/workspace-glyph";
 import { DashboardToolbar, DashboardViewToggle } from "./dashboard-toolbar";
 import {
@@ -136,6 +137,7 @@ import {
 import { formatCompactAge } from "../agent/format-age";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import {
+  ghPrChecks,
   ghPrMergeDefault,
   workspaceDeleteSnapshot,
   type Workspace,
@@ -1095,6 +1097,10 @@ function DashboardCard({
     if (w.prNumber == null || mergeDenied) return;
     setBusy("merge");
     try {
+      if (getWaitForAllChecks()) {
+        const hold = allChecksHoldReason(await ghPrChecks({ workspaceId: prTarget, prNumber: w.prNumber }));
+        if (hold) throw new Error(hold);
+      }
       await ghPrMergeDefault({
         workspaceId: prTarget,
         prNumber: w.prNumber,

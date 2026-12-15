@@ -181,6 +181,38 @@ describe("derivePrIslandState — open PR readiness (needs GitHub metadata)", ()
     });
   });
 
+  describe("with Wait for every check", () => {
+    const optionalFailed = { pending: 0, failed: 1, total: 2, checks: [
+      { name: "build", status: "completed", conclusion: "success", required: true },
+      { name: "lint", status: "completed", conclusion: "failure", required: false },
+    ] };
+    const optionalRunning = { pending: 1, failed: 0, total: 2, checks: [
+      { name: "build", status: "completed", conclusion: "success", required: true },
+      { name: "preview", status: "in_progress", conclusion: null, required: false },
+    ] };
+
+    it.each(["clean", "unstable"])("holds Merge for a failed optional check when GitHub is %s", (mergeableState) => {
+      expect(derivePrIslandState(base({ pr: readyPr(mergeableState), checks: optionalFailed }), { waitForAllChecks: true }))
+        .toMatchObject({ kind: "unable-to-merge", label: "1/2 checks failed", actions: [{ kind: "show-checks" }] });
+    });
+
+    it("holds Merge while an optional check still runs", () => {
+      expect(derivePrIslandState(base({ pr: readyPr("unstable"), checks: optionalRunning }), { waitForAllChecks: true }))
+        .toMatchObject({ kind: "checks-pending", label: "1 check pending…", actions: [] });
+    });
+
+    it("keeps today's behaviour when off", () => {
+      expect(derivePrIslandState(base({ pr: readyPr("unstable"), checks: optionalRunning })).kind).toBe("ready-to-merge");
+      expect(derivePrIslandState(base({ pr: readyPr("clean"), checks: optionalFailed }), { waitForAllChecks: false }).kind)
+        .toBe("ready-to-merge");
+    });
+
+    it("still offers Merge once every check passed", () => {
+      expect(derivePrIslandState(base({ pr: readyPr("clean"), checks: { pending: 0, failed: 0, total: 3 } }), { waitForAllChecks: true }).kind)
+        .toBe("ready-to-merge");
+    });
+  });
+
   it("keeps Merge available on unstable PRs whose optional check was cancelled", () => {
     const state = derivePrIslandState(base({
       pr: readyPr("unstable"),

@@ -50,6 +50,7 @@ import {
   useReviewLiveData,
 } from "./review-data";
 import { useReviewGithubFailure } from "../../pr/review-github-failure";
+import { useWaitForAllChecks } from "../../../features/settings/wait-for-all-checks";
 import { activityCount, composerChatFor, derivePrStatusView, isPrStatusViewChecking, reviewCommentViewer, summarizeChecks } from "./review-model";
 import {
   githubPullRequestRepository,
@@ -571,14 +572,15 @@ export function ReviewView({
       { files: 0, additions: 0, deletions: 0 },
     );
   }, [snap.pr, files, filesLoading]);
+  const waitForAllChecks = useWaitForAllChecks();
   const statusStabilityKey = `${workspaceId}#${provider.cacheKey}#${prNumber}@${snap.pr?.baseBranch ?? baseBranch}:${snap.pr?.headSha ?? "unknown"}`;
   const statusResolution = useMemo(() => {
     if (!snap.pr) return { view: null, coldChecking: false, mergeabilityChecking: false };
-    const derived = derivePrStatusView({ pr: snap.pr, branch, checks: snap.checks, timeline: snap.timeline, fixInstructions });
+    const derived = derivePrStatusView({ pr: snap.pr, branch, checks: snap.checks, timeline: snap.timeline, fixInstructions, waitForAllChecks });
     const mergeabilityChecking = isPrStatusViewChecking(derived);
     const stable = stabilizeReviewPrStatusView(statusStabilityKey, derived);
     return { view: stable ?? derived, coldChecking: stable === null, mergeabilityChecking };
-  }, [statusStabilityKey, snap.pr, branch, snap.checks, snap.timeline, fixInstructions]);
+  }, [statusStabilityKey, snap.pr, branch, snap.checks, snap.timeline, fixInstructions, waitForAllChecks]);
   const statusView = statusResolution.view;
   const statusUnavailable = savedCopy ? !!snap.error : reviewStatusUnavailable(snap);
   const statusLoading = savedCopy

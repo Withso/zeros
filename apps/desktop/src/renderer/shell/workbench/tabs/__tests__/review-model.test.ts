@@ -370,6 +370,27 @@ describe("derivePrStatusView", () => {
       expect(view).toMatchObject({ title, action: "merge" });
     },
   );
+  it("holds Merge for optional checks that fail or run when Wait for every check is on", () => {
+    const failed = derivePrStatusView({
+      pr: pr({ mergeableState: "unstable", isMergeable: true }),
+      branch,
+      checks: checks([check({ name: "lint", conclusion: "failure", required: false }), check()]),
+      timeline: [],
+      waitForAllChecks: true,
+    });
+    expect([failed.title, failed.detail, failed.blockers.map((b) => b.title)]).toEqual([
+      "Merge blocked", "1 failing check", ["lint failed"],
+    ]);
+    const running = derivePrStatusView({
+      pr: pr({ mergeableState: "unstable", isMergeable: true }),
+      branch,
+      checks: checks([check({ name: "preview", status: "in_progress", conclusion: null, required: false }), check()]),
+      timeline: [],
+      waitForAllChecks: true,
+    });
+    expect([running.title, running.detail]).toEqual(["Checks running", "1 of 2 checks running"]);
+  });
+
   it("blocks Merge on a failing check and requested changes, each with Add to chat", () => {
     const view = derivePrStatusView({
       pr: pr(),
