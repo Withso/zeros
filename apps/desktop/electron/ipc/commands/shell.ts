@@ -16,6 +16,7 @@ import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, statSync,
 import os from "node:os";
 import path from "node:path";
 import type { CommandHandler } from "../router";
+import { openMediaFile, openSavedMedia } from "../../media-saves";
 import { isKnownInstallCommand, trustedInstallLogin } from "../../../src/engine/agents/install-commands";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { withoutLocalDevelopment } from "../../../src/engine/env/local-development";
@@ -184,6 +185,13 @@ export const revealInFinder: CommandHandler = async (args, event) => {
   ]);
   if (isPackage !== "false") throw new Error("Finder can't open a package as a workspace folder.");
   await runFinderHelper("/usr/bin/open", ["-a", "/System/Library/CoreServices/Finder.app", "--", folder]);
+};
+
+/** Open a workspace image or video, or one the person just saved from this
+ * window, in the Mac's default app for it. */
+export const openMediaDefault: CommandHandler = async (args, event) => {
+  if (args.item === true) return openMediaFile(resolveWorkspaceItem(args, event).path);
+  return openSavedMedia(args.saved);
 };
 
 /** Launch macOS Terminal.app at the given directory.
