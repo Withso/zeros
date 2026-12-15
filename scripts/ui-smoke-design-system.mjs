@@ -48,8 +48,8 @@ export async function runDesignSystemSmoke({ page, check }) {
   const setupModule = "/apps/desktop/src/renderer/features/design-workspace/design-system-setup.tsx";
   await page.evaluate(async ([key, module]) => {
     const { designSystemSetupRuns } = await import(module);
-    designSystemSetupRuns.start(key);
-    designSystemSetupRuns.sent(key, "chat_setup_harness");
+    const run = designSystemSetupRuns.start(key);
+    designSystemSetupRuns.sent(key, run, "chat_setup_harness");
   }, [setupKey, setupModule]);
   const progress = view.locator('[data-design-system-setup="progress"]');
   await expect(progress).toBeVisible();

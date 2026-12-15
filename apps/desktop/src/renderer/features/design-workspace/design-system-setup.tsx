@@ -1,38 +1,73 @@
 // Setting up a design system (frame Design-Simple-DS-06): the start screen
 // inside the normal list, and the agent's progress section by section, read
 // from what it has written so far.
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { Braces, Check, Component, FileText, Image, Sparkles, Square, SwatchBook } from "lucide-react";
 import { Button } from "../../shared/ui/primitives";
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
-import { useChatWorkingActivity } from "../agent/sessions-store";
+import { useChatAgentActivity } from "../agent/sessions-store";
 import { useOptionalAgentSessions } from "../agent/sessions-hooks";
 import type { DesignSystemTokens } from "./design-system-files";
 
-/** A setup run by checkout and Design directory. The chat id lands once the
- * brief is sent; until then the run is starting. */
+/** A setup run by checkout and Design directory. `id` tells this run from a
+ * later one for the same folder. The chat id lands once the brief is sent.
+ * A stopped run stays, hidden, until its chat is quiet: Stop can land before
+ * the turn starts, and the turn is cancelled again when it does. */
 interface DesignSystemSetupRun {
+  id: number;
   chatId: string | null;
   /** When the brief was sent; a chat that never starts working ends the run. */
   sentAt: number | null;
+  /** The chat has worked at least once, so going quiet means it finished. */
+  worked: boolean;
+  stopped: boolean;
 }
 
 const runs = new Map<string, DesignSystemSetupRun>();
 const listeners = new Set<() => void>();
+let nextRunId = 0;
 const emit = () => listeners.forEach((listener) => listener());
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
+const update = (key: string, id: number, change: Partial<DesignSystemSetupRun>) => {
+  const run = runs.get(key);
+  if (!run || run.id !== id) return false;
+  runs.set(key, { ...run, ...change });
+  emit();
+  return true;
+};
 
 export const designSystemSetupRuns = {
-  start(key: string) {
-    runs.set(key, { chatId: null, sentAt: null });
+  /** Starts a run and returns its id for the calls that follow. */
+  start(key: string): number {
+    const id = ++nextRunId;
+    runs.set(key, { id, chatId: null, sentAt: null, worked: false, stopped: false });
     emit();
+    return id;
   },
-  sent(key: string, chatId: string) {
-    if (!runs.has(key)) return;
-    runs.set(key, { chatId, sentAt: Date.now() });
-    emit();
+  /** The brief went to this chat. False when the run is gone or replaced:
+   * the caller cancels that chat, since nothing watches it. */
+  sent(key: string, id: number, chatId: string): boolean {
+    const run = runs.get(key);
+    if (!run || run.id !== id) return false;
+    update(key, id, { chatId, sentAt: Date.now() });
+    return !run.stopped;
   },
-  end(key: string) {
-    if (runs.delete(key)) emit();
+  worked(key: string, id: number) {
+    update(key, id, { worked: true });
+  },
+  stop(key: string, id: number) {
+    const run = runs.get(key);
+    if (!run || run.id !== id) return;
+    // Before the brief is sent there is nothing to watch: sent() refuses it.
+    if (run.chatId === null) this.end(key, id);
+    else update(key, id, { stopped: true });
+  },
+  end(key: string, id: number) {
+    const run = runs.get(key);
+    if (run && run.id === id && runs.delete(key)) emit();
   },
   peek(key: string): DesignSystemSetupRun | null {
     return runs.get(key) ?? null;
@@ -44,42 +79,42 @@ export function designSystemSetupKey(folder: string | null, directory: string | 
 }
 
 /** A sent brief whose chat has not started working within this long ended
- * without running (the agent refused it or the chat closed). */
-const START_GRACE_MS = 20_000;
+ * without running (the agent refused it or the chat closed). A cold agent
+ * start with MCP servers can take most of a minute. */
+const START_GRACE_MS = 90_000;
 
-/** The run for this folder, while its chat works. Stop cancels the chat's
- * turn; the files it already wrote stay. */
+/** The run for this folder while its chat works. The chat's activity counts
+ * a question or permission prompt as working: the setup is not over. Stop
+ * cancels the turn, now and again if it starts after Stop; files it already
+ * wrote stay. */
 export function useDesignSystemSetup(key: string | null): { running: boolean; stop: () => void } {
-  const run = useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => (key ? runs.get(key) ?? null : null),
-  );
-  const activity = useChatWorkingActivity(run?.chatId ?? null);
+  const run = useSyncExternalStore(subscribe, () => (key ? runs.get(key) ?? null : null));
+  const activity = useChatAgentActivity(run?.chatId ?? null);
   const sessions = useOptionalAgentSessions();
-  const [seenWorking, setSeenWorking] = useState<string | null>(null);
-  const chatId = run?.chatId ?? null;
-  if (chatId && activity !== null && seenWorking !== chatId) setSeenWorking(chatId);
-  const working = chatId !== null && seenWorking === chatId;
+  const busy = activity !== null;
   useEffect(() => {
     if (!key || !run?.chatId) return;
-    // The turn finished: the run is over.
-    if (working && activity === null) {
-      designSystemSetupRuns.end(key);
+    if (busy) {
+      if (!run.worked) designSystemSetupRuns.worked(key, run.id);
+      // A turn that starts after Stop is cancelled as it starts.
+      if (run.stopped) void sessions?.cancel(run.chatId).catch(() => {});
       return;
     }
-    if (working || run.sentAt === null) return;
-    const id = window.setTimeout(() => designSystemSetupRuns.end(key), Math.max(0, run.sentAt + START_GRACE_MS - Date.now()));
+    // The turn finished: the run is over.
+    if (run.worked) {
+      designSystemSetupRuns.end(key, run.id);
+      return;
+    }
+    if (run.sentAt === null) return;
+    const id = window.setTimeout(() => designSystemSetupRuns.end(key, run.id), Math.max(0, run.sentAt + START_GRACE_MS - Date.now()));
     return () => window.clearTimeout(id);
-  }, [activity, key, run, working]);
+  }, [busy, key, run, sessions]);
   return {
-    running: run !== null,
+    running: run !== null && !run.stopped,
     stop: () => {
-      if (!key) return;
-      if (chatId) void sessions?.cancel(chatId).catch(() => {});
-      designSystemSetupRuns.end(key);
+      if (!key || !run) return;
+      if (run.chatId) void sessions?.cancel(run.chatId).catch(() => {});
+      designSystemSetupRuns.stop(key, run.id);
     },
   };
 }

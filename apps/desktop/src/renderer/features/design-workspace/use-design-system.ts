@@ -45,7 +45,8 @@ function confirm(key: string, read: DesignSystemRead) {
   if (confirmedReads.size > CACHE_LIMIT) confirmedReads.delete(confirmedReads.keys().next().value!);
 }
 
-const isMissing = (result: ReadFileResult | null) => !result || (result.kind === "error" && MISSING.test(result.error ?? ""));
+/** No such file: a read that found nothing, not one that failed. */
+export const designSystemFileMissing = (result: ReadFileResult | null) => !result || (result.kind === "error" && MISSING.test(result.error ?? ""));
 const textOf = (result: ReadFileResult | null) => result?.kind === "text" && typeof result.content === "string" ? result.content : null;
 
 export async function readDesignSystem(folder: string, directory: string): Promise<DesignSystemRead> {
@@ -55,7 +56,7 @@ export async function readDesignSystem(folder: string, directory: string): Promi
     readWorkspaceFile(folder, paths.readme).catch(() => null),
   ]);
   const readmeText = textOf(readme);
-  if (isMissing(tokens)) return readmeText === null ? { status: "missing" } : { status: "invalid", readme: readmeText };
+  if (designSystemFileMissing(tokens)) return readmeText === null ? { status: "missing" } : { status: "invalid", readme: readmeText };
   const source = textOf(tokens);
   if (source === null) {
     if (tokens?.kind === "too-large") return { status: "error", message: "tokens.json is too large to show." };
@@ -124,7 +125,7 @@ export interface DesignSystemComponentFiles {
 }
 
 const readError = (result: ReadFileResult | null) =>
-  result && result.kind !== "text" && !isMissing(result) ? result.error ?? "This file could not be read." : null;
+  result && result.kind !== "text" && !designSystemFileMissing(result) ? result.error ?? "This file could not be read." : null;
 
 /** Confirmed component reads by checkout, directory and name, so a card
  * that mounts again shows its last read at once while it revalidates. */

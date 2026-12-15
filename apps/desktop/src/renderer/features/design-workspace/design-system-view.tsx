@@ -32,7 +32,8 @@ import { DesignSystemTokenTable, designSystemSwatch, type DesignSystemApplyEdit 
 
 export { designSystemSwatch };
 import { DesignSystemFilesView } from "./design-system-files-view";
-import { useDesignSystem, useDesignSystemComponent, useDesignSystemEdits, useDesignSystemFolderListing } from "./use-design-system";
+import { designSystemFileMissing, useDesignSystem, useDesignSystemComponent, useDesignSystemEdits, useDesignSystemFolderListing } from "./use-design-system";
+import { useOptionalAgentSessions } from "../agent/sessions-hooks";
 import type { DesignAskAgentHooks } from "./design-agent-sync";
 import {
   DesignSystemSetupProgress,
@@ -191,15 +192,28 @@ export function DesignSystemView({
   const rootRef = useRef<HTMLDivElement>(null);
   const read = system.read;
   const tokens = read.status === "ready" ? read.tokens : null;
-  // A folder with no system yet keeps the list, every section empty (DS-06).
-  const listTokens = tokens ?? (read.status === "missing" ? EMPTY_TOKENS : null);
   const setupKey = designSystemSetupKey(folder, directory);
   const setup = useDesignSystemSetup(setupKey);
+  const sessions = useOptionalAgentSessions();
+  // A half-written tokens.json reads as invalid for a moment; the steps keep
+  // the last good read until the next one lands.
+  const [lastReady, setLastReady] = useState<typeof read | null>(null);
+  if (read.status === "ready" && read !== lastReady) setLastReady(read);
+  const stepsFrom = read.status === "ready" ? read : read.status === "missing" ? null : lastReady;
   const setupSteps = useMemo(
-    () => designSystemSetupSteps(tokens, read.status === "ready" ? read.readme : null),
-    [read, tokens],
+    () => designSystemSetupSteps(stepsFrom?.status === "ready" ? stepsFrom.tokens : null, stepsFrom?.status === "ready" ? stepsFrom.readme : null),
+    [stepsFrom],
   );
+  // The run ended: read what it wrote last.
+  const wasRunning = useRef(setup.running);
+  useEffect(() => {
+    if (wasRunning.current && !setup.running) system.reload();
+    wasRunning.current = setup.running;
+  }, [setup.running, system]);
   const [startingBlank, setStartingBlank] = useState(false);
+  // A folder with no system yet keeps the list, every section empty (DS-06).
+  const listTokens = tokens ?? (read.status === "missing" || (setup.running && read.status !== "loading") ? EMPTY_TOKENS : null);
+
   const folderFiles = useDesignSystemFolderListing(folder, directory, revision, active && read.status === "ready");
   const guessed = useMemo(() => (tokens && directory ? designSystemFileList(tokens, directory) : []), [directory, tokens]);
   // The repo's own listing once it lands; until then the files tokens.json
@@ -237,10 +251,14 @@ export function DesignSystemView({
     const brief = designSystemSetupBrief(directory, existing);
     // A first setup shows its progress until the agent's turn ends.
     if (existing || !setupKey) return ask(brief);
-    designSystemSetupRuns.start(setupKey);
+    const run = designSystemSetupRuns.start(setupKey);
     onAskAgent(brief, {
-      onSent: (chatId) => designSystemSetupRuns.sent(setupKey, chatId),
-      onFailed: () => designSystemSetupRuns.end(setupKey),
+      // Stopped or replaced before the brief went out: nothing shows this
+      // chat's progress, so it does not run.
+      onSent: (chatId) => {
+        if (!designSystemSetupRuns.sent(setupKey, run, chatId)) void sessions?.cancel(chatId).catch(() => {});
+      },
+      onFailed: () => designSystemSetupRuns.end(setupKey, run),
     });
   };
   // Start blank writes a tokens.json with nothing in it yet; every section
@@ -252,6 +270,8 @@ export function DesignSystemView({
       const target = designSystemPaths(directory).tokens;
       const existing = await readWorkspaceFile(folder, target);
       if (existing?.kind !== "text") {
+        // A file that is there but unreadable is the person's: never replace it.
+        if (!designSystemFileMissing(existing)) throw new Error(existing?.kind === "error" && existing.error ? existing.error : "tokens.json is already there.");
         const result = await writeWorkspaceFile(folder, target, `${JSON.stringify({ name: designSystemBlankName(directory), version: 1 }, null, 2)}\n`);
         if (result?.kind !== "success") throw new Error(result?.error ?? "The file could not be written.");
       }
@@ -273,7 +293,7 @@ export function DesignSystemView({
         <SkeletonLine className="w-56" />
       </div>
     );
-  } else if (setup.running && (read.status === "missing" || read.status === "ready")) {
+  } else if (setup.running) {
     body = <DesignSystemSetupProgress steps={setupSteps} active={active} onStop={setup.stop} />;
   } else if (read.status === "missing") {
     body = (
