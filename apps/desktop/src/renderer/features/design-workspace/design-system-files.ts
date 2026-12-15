@@ -90,7 +90,7 @@ const SECTION_LABELS: Readonly<Record<string, string>> = {
 };
 
 /** Keys that are not token sections, including the view's own section ids. */
-const RESERVED_KEYS = new Set(["name", "description", "version", "meta", "type", "typography", "$schema", "components", "overview", "files"]);
+const RESERVED_KEYS = new Set(["name", "description", "version", "meta", "type", "typography", "$schema", "components", "overview", "assets", "files"]);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);

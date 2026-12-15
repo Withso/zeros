@@ -31,7 +31,7 @@ const FILES: Record<string, string> = {
   [`${ROOT}/preview.css`]: ".n1-btn{font:13px system-ui;padding:4px 8px;border-radius:6px}",
   [`${ROOT}/components/Button/README.md`]: "# Button\n\nThe one button for every text action.\n\n## Sizes\n\nStandard 28, compact 24.",
   [`${ROOT}/assets/logo.svg`]:
-    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><rect x=\"6\" y=\"6\" width=\"52\" height=\"52\" rx=\"14\" fill=\"#ebebeb\"/><path d=\"M22 44V20l20 24V20\" fill=\"none\" stroke=\"#141414\" stroke-width=\"5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>",
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><rect x=\"6\" y=\"6\" width=\"52\" height=\"52\" rx=\"14\" fill=\"gainsboro\"/><path d=\"M22 44V20l20 24V20\" fill=\"none\" stroke=\"black\" stroke-width=\"5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>",
   // A picture the engine reads as an image, and a font it reads as binary.
   [`${ROOT}/assets/app-icon.png`]: `data:image/png;base64,${"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABkklEQVR4nO2bUZKCMBBER8uT4D3Ww+ix8DB4j92r6FcsxCSObDLdJNNflgVx+tEzQAkirr61W7PTz/n3XrqQErpdj1/7Ue/AajolLYy9ZqOtmRfR15yltEXjMeXSkExAK+ZF8l6iAFoyH5TypJoBLesNQItHPyjmbf9pg9a09OgtgC4ArSeAHuIfNPfqCUAXgJYDQBeAVhUA0zjINA41li6u4gCWxtlBHGouHsxP4yCny9+/1phr7Voxmc0A1iT4ELT8McYUmCeADQKkBZggwGYACwToEGSAYAKg5Hm7tMwSkIKAToFpCzBCoLkQQkEwB5CbBwgIkAQwQYC1AMuZAToDGIYifAiiIcAB5GQBgQIAch5QABDBQaABIIKBQAVAxB4CHQARWwiUACxFC8AqBc/n51ifD5hfC5SEEp4drPrPUAnVTgJtC1jJAaALQMsBhA9rXjbYquZePQHoAtB6AdBDGyw9viWgZQgxb94CsS9bTEHKUzIBLUHIeVGZZL1T/CTNQVTNgC2mQVtz96/OunrXA0ZRhHMeZT7aAAAAAElFTkSuQmCC"}`,
   [`${ROOT}/assets/Inter-Variable.woff2`]: "wOF2",
@@ -67,6 +67,8 @@ export function harnessDesignSystemRead(path: unknown, present: boolean) {
   const content = present ? FILES[rel] : undefined;
   if (content === undefined) return { kind: "error", path: rel, bytes: 0, error: "file no longer exists on disk" };
   if (content.startsWith("data:image/")) return { kind: "image", path: rel, bytes: content.length, dataUrl: content };
+  // The engine reads an SVG as an image: a base64 data URL, not text.
+  if (rel.endsWith(".svg")) return { kind: "image", path: rel, bytes: content.length, dataUrl: `data:image/svg+xml;base64,${btoa(content)}` };
   if (rel.endsWith(".woff2")) return { kind: "binary", path: rel, bytes: 312_000 };
   return { kind: "text", path: rel, bytes: content.length, content };
 }

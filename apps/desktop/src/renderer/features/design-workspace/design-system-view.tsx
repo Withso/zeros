@@ -32,7 +32,7 @@ import { DesignSystemTokenTable, designSystemSwatch, type DesignSystemApplyEdit 
 
 export { designSystemSwatch };
 import { DesignSystemFilesView } from "./design-system-files-view";
-import { DesignSystemAssetsView, designSystemAssetPaths } from "./design-system-assets-view";
+import { DesignSystemAssetsView, designSystemAssetPaths, useSeen } from "./design-system-assets-view";
 import { designSystemFileMissing, useDesignSystem, useDesignSystemComponent, useDesignSystemEdits, useDesignSystemFolderListing } from "./use-design-system";
 import { useOptionalAgentSessions } from "../agent/sessions-hooks";
 import type { DesignAskAgentHooks } from "./design-agent-sync";
@@ -113,7 +113,7 @@ function designSystemScaleKey(id: string): string {
 /** The list: Overview, Colors, Typography, every scale in a fixed order,
  * other scales, Components, then Files with its count. Only Files shows a
  * number (frame DS-01); the rest mark only whether they are empty. */
-export function designSystemViewSections(tokens: DesignSystemTokens, fileCount: number, assetCount = 0): DesignSystemViewSection[] {
+export function designSystemViewSections(tokens: DesignSystemTokens, fileCount: number, assetCount: number | null = 0): DesignSystemViewSection[] {
   const row = (id: string, label: string, empty: boolean): DesignSystemViewSection => ({ id, label, count: null, empty });
   const colors = tokens.sections.filter((section) => section.kind === "color");
   const values = tokens.sections.filter((section) => section.kind !== "color");
@@ -130,6 +130,7 @@ export function designSystemViewSections(tokens: DesignSystemTokens, fileCount: 
     }),
     ...values.filter((section) => !fixed.has(section)).map(({ id, label, tokens: list }) => row(id, label, list.length === 0)),
     row("components", "Components", tokens.components.length === 0),
+    // Unknown until the folder's listing lands: never "empty" for a logo that is there.
     row("assets", "Assets", assetCount === 0),
     { id: "files", label: "Files", count: fileCount, empty: false },
   ];
@@ -236,7 +237,8 @@ export function DesignSystemView({
     const known = [paths.tokens, ...(read.status === "ready" && read.readme !== null ? [paths.readme] : [])];
     return [...new Set([...folderFiles, ...known])];
   }, [directory, folderFiles, guessed, read]);
-  const assetCount = useMemo(() => (directory && (tokens || folderFiles) ? designSystemAssetPaths(files, designSystemPaths(directory).root).length : 0), [directory, files, folderFiles, tokens]);
+  const assetPaths = useMemo(() => (directory && folderFiles ? designSystemAssetPaths(folderFiles, designSystemPaths(directory).root) : null), [directory, folderFiles]);
+  const assetCount = assetPaths ? assetPaths.length : tokens ? null : 0;
   const sections = useMemo(
     () => (listTokens ? designSystemViewSections(listTokens, tokens || folderFiles ? files.length : 0, assetCount) : []),
     [assetCount, files.length, folderFiles, listTokens, tokens],
@@ -256,8 +258,9 @@ export function DesignSystemView({
       section.label.toLowerCase().includes(needle) ||
       listTokens.sections.some((candidate) => candidate.id === section.id && candidate.tokens.some((token) => token.name.toLowerCase().includes(needle))) ||
       (section.id === "typography" && (listTokens.typography?.styles ?? []).some((style) => style.name.toLowerCase().includes(needle))) ||
-      (section.id === "components" && listTokens.components.some((component) => component.name.toLowerCase().includes(needle))));
-  }, [query, sections, listTokens]);
+      (section.id === "components" && listTokens.components.some((component) => component.name.toLowerCase().includes(needle))) ||
+      (section.id === "assets" && (assetPaths ?? []).some((path) => (path.split("/").at(-1) ?? "").toLowerCase().includes(needle))));
+  }, [query, sections, listTokens, assetPaths]);
   const readAt = useReadTime(read.status === "ready" && !system.refreshing ? read : null);
   const now = useMinuteClock(active && readAt !== null);
 
@@ -391,6 +394,7 @@ export function DesignSystemView({
           onEdit={edits.apply}
           onAddComponent={() => ask(designSystemAddBrief({ directory, section: "Components" }))}
           onAddAsset={() => ask(designSystemAddBrief({ directory, section: "Assets" }))}
+          assets={assetPaths}
           onGoTo={goTo}
         />
       </>
@@ -668,6 +672,7 @@ function DesignSystemSectionBody({
   onEdit,
   onAddComponent,
   onAddAsset,
+  assets,
   onGoTo,
 }: {
   sectionId: string;
@@ -684,6 +689,8 @@ function DesignSystemSectionBody({
   onEdit: DesignSystemApplyEdit;
   onAddComponent: () => void;
   onAddAsset: () => void;
+  /** null until the folder's listing lands. */
+  assets: readonly string[] | null;
   onGoTo: (section: string) => void;
 }) {
   if (sectionId === "overview")
@@ -724,7 +731,7 @@ function DesignSystemSectionBody({
     );
   }
   if (sectionId === "assets")
-    return <DesignSystemAssetsView files={files} root={designSystemPaths(directory).root} folder={folder} revision={revision} editable={editable} onOpenFile={onOpenFile} onAdd={onAddAsset} />;
+    return <DesignSystemAssetsView assets={assets} folder={folder} root={designSystemPaths(directory).root} revision={revision} editable={editable} onOpenFile={onOpenFile} onAdd={onAddAsset} />;
   if (sectionId === "files")
     return <DesignSystemFilesView files={files} root={designSystemPaths(directory).root} folder={folder} revision={revision} onOpenFile={onOpenFile} onGoTo={onGoTo} />;
   const section = tokens.sections.find((candidate) => candidate.id === sectionId);
@@ -901,20 +908,6 @@ export function designSystemCheckoutPath(path: string): string | null {
   return clean;
 }
 
-/** True once the element has come near the screen; it stays true. */
-function useSeen(ref: React.RefObject<Element>): boolean {
-  const [seen, setSeen] = useState(() => typeof IntersectionObserver === "undefined");
-  useEffect(() => {
-    const element = ref.current;
-    if (seen || !element) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) setSeen(true);
-    }, { rootMargin: "400px 0px" });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [ref, seen]);
-  return seen;
-}
 
 /** One component in the list: name, kind and source, its preview, and the
  * opening of its README. The name opens the full card. */

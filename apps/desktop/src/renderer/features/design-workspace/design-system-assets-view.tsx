@@ -7,13 +7,14 @@
 // USED IN: DesignSystemView
 // ============================================
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Copy, FileImage, Image as ImageIcon, Plus, Sparkles } from "lucide-react";
 
 import { Button, Tile, toast } from "../../shared/ui/primitives";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
+import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { cn } from "../../shared/ui/cn";
-import { readWorkspaceFile } from "../../platform/files";
+import { readWorkspaceFile, readWorkspaceImageThumbnail, type ReadFileResult, type ReadImageThumbnailResult } from "../../platform/files";
 import { designSystemFileSize } from "./design-system-files-view";
 
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i;
@@ -36,7 +37,8 @@ interface AssetRead {
   src: string | null;
   bytes: number | null;
   error: string | null;
-  /** An SVG's own size, from its width and height or its viewBox. */
+  /** The source's pixel size when the read says it (an SVG's own, or a
+   * thumbnail's source); null when unknown; absent when the img can measure it. */
   size?: string | null;
 }
 
@@ -54,33 +56,77 @@ export function designSystemSvgSize(source: string): string | null {
   return box?.length === 4 && box[2]! > 0 && box[3]! > 0 ? `${Math.round(box[2]!)} × ${Math.round(box[3]!)}` : null;
 }
 
-/** Reads one asset; an SVG that arrives as text is drawn from that text, in an
- * img, where its scripts never run. */
-function useDesignSystemAsset(folder: string | null, path: string, revision: unknown): AssetRead | null {
+/** An SVG's text from a data URL the engine sent, or null. */
+function svgText(dataUrl: string): string | null {
+  const match = /^data:image\/svg\+xml(;charset=[^;,]+)?(;base64)?,(.*)$/is.exec(dataUrl);
+  if (!match) return null;
+  try {
+    if (!match[2]) return decodeURIComponent(match[3]!);
+    const binary = atob(match[3]!);
+    return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
+  } catch {
+    return null;
+  }
+}
+
+function assetRead(path: string, result: ReadFileResult | ReadImageThumbnailResult | null): AssetRead {
+  const svg = /\.svg$/i.test(path);
+  if (!result) return { src: null, bytes: null, error: "Couldn’t read this file." };
+  if (result.kind === "error") return { src: null, bytes: null, error: result.error ?? "Couldn’t read this file." };
+  const bytes = result.bytes ?? null;
+  if (result.kind === "image" && result.dataUrl) {
+    const thumbnail = result as ReadImageThumbnailResult;
+    const size = svg
+      ? designSystemSvgSize(svgText(result.dataUrl) ?? "")
+      : thumbnail.sourceWidth && thumbnail.sourceHeight ? `${thumbnail.sourceWidth} × ${thumbnail.sourceHeight}`
+      // A whole file: the img measures it once it loads.
+      : thumbnail.fullResolution === false ? null : undefined;
+    return { src: result.dataUrl, bytes, error: null, size };
+  }
+  // An engine that sends an SVG as text: drawn from that text, in an img.
+  if (result.kind === "text" && svg && "content" in result && typeof result.content === "string")
+    return { src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.content)}`, bytes, error: null, size: designSystemSvgSize(result.content) };
+  return { src: null, bytes, error: null };
+}
+
+/** Reads one asset once it is wanted: a tile takes the bounded thumbnail (the
+ * whole file where there is none), the pane the whole file. A re-read keeps
+ * the last picture until the new one lands. Pictures draw in an img, where an
+ * SVG's scripts never run. */
+function useDesignSystemAsset(folder: string | null, path: string, revision: unknown, wanted: boolean, whole: boolean): AssetRead | null {
   const [read, setRead] = useState<AssetRead | null>(null);
   useEffect(() => {
-    if (!folder) return;
-    let current = true;
-    setRead(null);
+    if (!folder || !wanted) return;
     if (!IMAGE.test(path)) {
       setRead({ src: null, bytes: null, error: null });
       return;
     }
-    readWorkspaceFile(folder, path).then(
-      (result) => {
-        if (!current) return;
-        const bytes = result?.bytes ?? null;
-        if (result?.kind === "image" && result.dataUrl) setRead({ src: result.dataUrl, bytes, error: null });
-        else if (result?.kind === "text" && typeof result.content === "string" && /\.svg$/i.test(path))
-          setRead({ src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(result.content)}`, bytes, error: null, size: designSystemSvgSize(result.content) });
-        else if (result?.kind === "error") setRead({ src: null, bytes: null, error: result.error ?? "Couldn’t read this file." });
-        else setRead({ src: null, bytes, error: null });
-      },
-      (error: unknown) => current && setRead({ src: null, bytes: null, error: error instanceof Error ? error.message : String(error) }),
+    let current = true;
+    const load = whole
+      ? readWorkspaceFile(folder, path)
+      : readWorkspaceImageThumbnail(folder, path, 256).then((thumbnail) => thumbnail ?? readWorkspaceFile(folder, path));
+    load.then(
+      (result) => { if (current) setRead(assetRead(path, result)); },
+      (error: unknown) => { if (current) setRead({ src: null, bytes: null, error: error instanceof Error ? error.message : String(error) }); },
     );
     return () => { current = false; };
-  }, [folder, path, revision]);
+  }, [folder, path, revision, wanted, whole]);
   return read;
+}
+
+/** True once the element has come near the screen; it stays true. */
+export function useSeen(ref: React.RefObject<Element | null>): boolean {
+  const [seen, setSeen] = useState(() => typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    const element = ref.current;
+    if (seen || !element) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setSeen(true);
+    }, { rootMargin: "400px 0px" });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref, seen]);
+  return seen;
 }
 
 /** A quiet checkerboard (design-workspace-ui.css), so a transparent logo still reads. */
@@ -96,7 +142,8 @@ function AssetPicture({ name, read, large, onSize }: { name: string; read: Asset
         alt=""
         className={cn("max-h-full max-w-full object-contain", large ? "p-6" : "p-4")}
         onLoad={(event) => {
-          if (/\.svg$/i.test(name)) return;
+          // A thumbnail is smaller than its source, and an img sizes a viewBox-only SVG 150 × 150.
+          if (read.size !== undefined || /\.svg$/i.test(name)) return;
           const image = event.currentTarget;
           if (image.naturalWidth && image.naturalHeight) onSize?.(`${image.naturalWidth} × ${image.naturalHeight}`);
         }}
@@ -124,11 +171,14 @@ function DesignSystemAssetTile({
   onSelect: () => void;
 }) {
   const name = path.split("/").at(-1) ?? path;
-  const read = useDesignSystemAsset(folder, path, revision);
+  const tileRef = useRef<HTMLButtonElement>(null);
+  const seen = useSeen(tileRef);
+  const read = useDesignSystemAsset(folder, path, revision, seen, false);
   const [size, setSize] = useState<string | null>(null);
   const meta = read?.error ?? assetMeta(name, read, size);
   return (
     <Tile
+      ref={tileRef}
       aria-pressed={selected}
       aria-label={name}
       data-design-system-asset={path}
@@ -161,11 +211,11 @@ function DesignSystemAssetPane({
   onOpenFile?: (path: string) => void;
 }) {
   const name = path.split("/").at(-1) ?? path;
-  const read = useDesignSystemAsset(folder, path, revision);
+  const read = useDesignSystemAsset(folder, path, revision, true, true);
   const [size, setSize] = useState<string | null>(null);
   const shownPath = `design-system/${path.slice(root.length + 1)}`;
   return (
-    <aside aria-label={`${name} preview`} className="border-border1 flex w-60 shrink-0 flex-col items-center gap-2 overflow-y-auto border-l px-3 py-4 text-center" data-design-system-asset-preview={path}>
+    <aside aria-label={`${name} preview`} className="border-border1 flex w-60 shrink-0 flex-col items-center gap-2 overflow-y-auto border-l px-3 pt-4 pb-12 text-center" data-design-system-asset-preview={path}>
       <div className={cn("border-border1 flex h-44 w-full items-center justify-center overflow-hidden rounded-lg border", CHECKER)}>
         <AssetPicture name={name} read={read} large onSize={setSize} />
       </div>
@@ -191,7 +241,7 @@ function DesignSystemAssetPane({
 }
 
 export function DesignSystemAssetsView({
-  files,
+  assets,
   root,
   folder,
   revision,
@@ -199,7 +249,8 @@ export function DesignSystemAssetsView({
   onOpenFile,
   onAdd,
 }: {
-  files: readonly string[];
+  /** null while the folder listing is still loading. */
+  assets: readonly string[] | null;
   root: string;
   folder: string | null;
   revision: unknown;
@@ -207,17 +258,30 @@ export function DesignSystemAssetsView({
   onOpenFile?: (path: string) => void;
   onAdd: () => void;
 }) {
-  const assets = designSystemAssetPaths(files, root);
   const [picked, setPicked] = useState<string | null>(null);
-  const open = picked && assets.includes(picked) ? picked : null;
+  const open = picked && assets?.includes(picked) ? picked : null;
   const header = (
     <header className="flex h-10 items-center gap-2 px-1">
       <h2 className="text-fg1 m-0 text-base font-medium" data-design-system-title="">Assets</h2>
-      <span className="text-fg3 text-xs tabular-nums" data-design-system-count="">{assets.length}</span>
+      {assets ? <span className="text-fg3 text-xs tabular-nums" data-design-system-count="">{assets.length}</span> : null}
       <span className="flex-1" />
       <Button variant="secondary" disabled={!editable} onClick={onAdd}><Plus aria-hidden />Add</Button>
     </header>
   );
+  if (!assets)
+    return (
+      <section aria-label="Assets" aria-busy="true" className="flex h-full max-w-5xl flex-col p-4" data-design-system-assets="">
+        {header}
+        <div className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-3 px-1">
+          {[0, 1, 2].map((n) => (
+            <span key={n} className="border-border1 flex flex-col overflow-hidden rounded-lg border">
+              <span className="border-border1 h-30 border-b" />
+              <span className="flex flex-col gap-1.5 px-2.5 py-2.5"><SkeletonLine className="w-20" /><SkeletonLine className="w-28" /></span>
+            </span>
+          ))}
+        </div>
+      </section>
+    );
   if (!assets.length)
     return (
       <section aria-label="Assets" className="flex h-full max-w-5xl flex-col p-4" data-design-system-assets="">
@@ -233,7 +297,17 @@ export function DesignSystemAssetsView({
       </section>
     );
   return (
-    <section aria-label="Assets" className="flex h-full min-h-0" data-design-system-assets="">
+    <section
+      aria-label="Assets"
+      className="flex h-full min-h-0"
+      data-design-system-assets=""
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !open) return;
+        // The view's own Escape leaves the design system; with a pick open it closes the pick first.
+        event.preventDefault();
+        setPicked(null);
+      }}
+    >
       <div className="min-w-0 flex-1 overflow-y-auto p-4 pb-12">
         <div className="max-w-5xl">
         {header}

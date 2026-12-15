@@ -464,6 +464,11 @@ export async function runDesignSystemSmoke({ page, check }) {
   );
   await assetsView.locator('[data-design-system-asset$="logo.svg"]').click();
   await expect(assetPane).toHaveCount(0);
+  await assetsView.locator('[data-design-system-asset$="app-icon.png"]').click();
+  await expect(assetPane).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(assetPane).toHaveCount(0);
+  check("Escape closes the picked asset first and keeps the design system open", (await view.count()) === 1);
 
   await page.getByRole("button", { name: "Toggle properties panel" }).click();
   await expect(view).toHaveCount(0);
