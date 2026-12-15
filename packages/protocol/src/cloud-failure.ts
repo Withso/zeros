@@ -22,8 +22,22 @@ export type CloudProviderFailure = z.infer<typeof CloudProviderFailureSchema>;
 export type CloudMcpFailure = z.infer<typeof CloudMcpFailureSchema>;
 export type CloudFailure = z.infer<typeof CloudFailureSchema>;
 
-/** Public copy is derived from bounded evidence, never from upstream prose. */
-export function cloudFailureMessage(failure: CloudFailure): string {
+/** A configured MCP server name as one short line, or null when unusable. */
+export function mcpServerLabel(name: string | null | undefined): string | null {
+  const line = (name ?? "").replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+  return line ? (line.length > 80 ? `${line.slice(0, 79)}…` : line) : null;
+}
+
+/** Public copy is derived from bounded evidence, never from upstream prose.
+ * An MCP failure may name its server by the name configured in Zeros. */
+export function cloudFailureMessage(failure: CloudFailure, mcpServerName?: string | null): string {
+  const server = failure.source === "mcp" ? mcpServerLabel(mcpServerName) : null;
+  if (server) switch (failure.reason) {
+    case "sign-in-required": return `${server} needs sign-in. Connect the server to continue.`;
+    case "sign-in-refused": return `Access to ${server} was refused. Check the server connection and account permissions.`;
+    case "server-error": return `${server} could not complete the request. Retry the server connection.`;
+    case "unreachable": return `The connection to ${server} is unavailable. Retry when it is reachable.`;
+  }
   switch (failure.reason) {
     case "auth-required": return "The provider rejected its credentials. Reconnect the provider account, then try again.";
     case "verification-required": return "The provider requires account verification. Check the provider account before trying again.";

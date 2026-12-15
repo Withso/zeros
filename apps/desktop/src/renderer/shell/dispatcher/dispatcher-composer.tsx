@@ -40,6 +40,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import {
@@ -72,6 +73,8 @@ import {
 } from "../../features/agent/composer-shell";
 import { cn } from "../../shared/ui/cn";
 import { AddedDirectories } from "../../features/agent/added-directories";
+import { useAttachFilesShortcut } from "../../features/agent/use-attach-files-shortcut";
+import { ComposerResizeEdge } from "../../features/agent/composer-resize-edge";
 import { WorkspaceDirectoryPicker } from "../../features/agent/workspace-directory-picker";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 import type { AvailableCommand } from "../../platform/bridge/agent-events";
@@ -251,6 +254,9 @@ export function DispatcherComposer({
   const linkedDirsRef = useRef(linkedDirs);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const openFilePicker = useCallback(() => fileInputRef.current?.click(), []);
+  useAttachFilesShortcut(cardRef, active && !designMode && !busy && draftKey !== null, openFilePicker);
 
   // Model and permission choices belong to the open Create page, so replacing
   // its scoped document must not silently reset the selected agent or model.
@@ -558,6 +564,7 @@ export function DispatcherComposer({
 
   return (
     <div
+      ref={cardRef}
       data-dispatcher-composer=""
       className={cn(
         "relative flex w-full min-w-0 flex-col border px-3.5 py-3",
@@ -566,6 +573,7 @@ export function DispatcherComposer({
       )}
       {...(designMode ? {} : (dragHandlers ?? {}))}
     >
+      <ComposerResizeEdge enabled={active && !designMode} />
       {/* @ / # / slash pickers anchor to this surface (position: relative). */}
       {!designMode && suggestionPopup}
       {!designMode && dragActive && (
@@ -657,14 +665,8 @@ export function DispatcherComposer({
                   </IconButton>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" side="top">
-                  <DropdownMenuItem
-                    onSelect={() =>
-                      window.setTimeout(() => fileInputRef.current?.click(), 0)
-                    }
-                  >
-                    <Paperclip size={14} />
-                    Add attachment
-                  </DropdownMenuItem>
+                  {/* Opens upward: the usual action sits next to the button
+                      and starts highlighted. */}
                   {allowAdditionalDirectories && <DropdownMenuItem
                     onSelect={() =>
                       window.setTimeout(() => setWorkspacePickerOpen(true), 0)
@@ -673,6 +675,15 @@ export function DispatcherComposer({
                     <FolderInput size={14} />
                     Link workspaces
                   </DropdownMenuItem>}
+                  <DropdownMenuItem
+                    data-initial-focus=""
+                    aria-keyshortcuts="Meta+U"
+                    onSelect={() => window.setTimeout(openFilePicker, 0)}
+                  >
+                    <Paperclip size={14} />
+                    Add attachment
+                    <DropdownMenuShortcut aria-hidden="true">⌘U</DropdownMenuShortcut>
+                  </DropdownMenuItem>
                   {/* Permission modes moved OUT of this menu (2026-07-10):
                   they're cycled by the PermissionToggle in the pill row. */}
                 </DropdownMenuContent>

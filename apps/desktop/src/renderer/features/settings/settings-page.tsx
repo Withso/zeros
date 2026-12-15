@@ -23,6 +23,7 @@ import { KeepAwakeSetting } from "./keep-awake-setting";
 import { QuitConfirmSetting } from "./quit-confirm-setting";
 import { AgentNotificationsSetting } from "./agent-notifications-setting";
 import { TerminalHistorySetting } from "./terminal-history-setting";
+import { TerminalScrollbackSetting } from "./terminal-scrollback-setting";
 
 import { createPortal } from "react-dom";
 import React, {
@@ -1082,6 +1083,7 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
         <AgentNotificationsSetting />
         <RestartOnUpdateRow />
         <QuitConfirmSetting surfaceActive={surfaceActive} />
+        <TerminalScrollbackSetting />
         <TerminalHistorySetting surfaceActive={surfaceActive} />
       </SettingsGroup>
       <ComputerUseSettingsSection surfaceActive={surfaceActive} />
@@ -1109,6 +1111,7 @@ function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
         <QuitConfirmSetting surfaceActive={surfaceActive} />
         <AnalyticsRow />
         <FullDiskAccessRow surfaceActive={surfaceActive} />
+        <TerminalScrollbackSetting />
         <TerminalHistorySetting surfaceActive={surfaceActive} />
       </SettingsGroup>
     </div>

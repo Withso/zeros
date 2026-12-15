@@ -4,6 +4,7 @@ import {
   archiveWorkspaceWithFeedback,
   deleteWorkspacePermanently,
   restoreWorkspaceWithFeedback,
+  unarchiveWorkspaceForFolder,
   undoArchiveInFlight,
   useArchiveWorkspace,
 } from "../archive-actions";
@@ -18,12 +19,14 @@ import {
   usePendingWorkspacesStore,
 } from "../pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "../store";
-import { peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
+import { peekArchivedWorkspaces, peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
 import { resetSidebarView, setSidebarGroupHidden, setSidebarGroupOrder, setSidebarRepositoryIds, setSidebarView, setSidebarWorkspaceSort } from "../sidebar-list-preferences";
 import { useComposerDraftPresence } from "../composer-draft-presence";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
 import { useTerminalStore } from "../../shell/terminal/terminal-store";
 import { useTerminalPanelLayoutStore } from "../../shell/terminal/terminal-panel-layout";
+import { registerShellTabsActions } from "../../shell/shell-tabs-actions";
+import { useSessionsStore } from "../../features/agent/sessions-store";
 import {
   workspaceArchive,
   workspaceDelete,
@@ -43,7 +46,7 @@ import {
 } from "../../features/code-review/review-cache";
 
 vi.mock("../../shared/ui/primitives/elements", () => ({
-  toast: { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() },
+  toast: Object.assign(vi.fn(), { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() }),
 }));
 vi.mock("../cloud-workspace-catalog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cloud-workspace-catalog")>()),
@@ -60,6 +63,10 @@ vi.mock("../../platform/git", async (importOriginal) => ({
   workspaceGet: vi.fn(),
   workspaceLifecycleStatus: vi.fn(),
   workspaceRestore: vi.fn(),
+}));
+vi.mock("../use-projects", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../use-projects")>()),
+  peekArchivedWorkspaces: vi.fn(() => []),
 }));
 vi.mock("../projects-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../projects-store")>()),
@@ -721,6 +728,19 @@ describe("an archive the user undoes before it finishes", () => {
     expect(description).not.toContain("ws_8f3a");
   });
 
+  it("unarchives the archived workspace that owns a chat folder, as the sidebar does", async () => {
+    const archived = { ...target, archivedAt: 100, present: false };
+    const cloud = { ...workspace("cloud://org/ws", 4), path: "cloud://org/ws", archivedAt: 100 };
+    vi.mocked(peekArchivedWorkspaces).mockReturnValue([{ ...left, archivedAt: null }, cloud, archived]);
+    vi.mocked(workspaceRestore).mockResolvedValue({ restoredAt: 300, conflicts: [], path: target.path, branch: target.branch,
+      adaptations: [], workspace: { ...target, lastActiveAt: 300 } } as RestoreResult);
+    expect(unarchiveWorkspaceForFolder(`${left.path}/src`)).toBe(false);
+    expect(unarchiveWorkspaceForFolder(`${target.path}/src`)).toBe(true);
+    await vi.waitFor(() => expect(workspaceRestore).toHaveBeenCalledExactlyOnceWith({ workspaceId: target.id }));
+    expect(unarchiveWorkspaceForFolder("cloud://org/ws")).toBe(true);
+    await vi.waitFor(() => expect(workspaceRestore).toHaveBeenLastCalledWith({ workspaceId: "cloud://org/ws" }));
+  });
+
   // A lost restore reply is followed through the engine's exact row, not
   // reported as a failed Unarchive.
   it("follows a timed-out restore after an undone archive until the row is live", async () => {
@@ -845,5 +865,107 @@ describe("an archive the user undoes before it finishes", () => {
     expect(pending().archivingIds).toEqual({});
     expect(toast.error).not.toHaveBeenCalled();
     expect(workspaceRestore).not.toHaveBeenCalled();
+  });
+});
+
+describe("the Archived toast", () => {
+  type ToastAction = { label: string; onClick(): void };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const archivedToast = () => vi.mocked(toast).mock.calls.find(([title]) => String(title).startsWith("Archived "));
+  const restored = (): RestoreResult => ({
+    path: target.path, branch: target.branch, restoredAt: 200, conflicts: [], adaptations: [],
+    workspace: { ...target, lastActiveAt: 200 },
+  });
+  afterEach(() => registerShellTabsActions(null));
+
+  // Every manual archive says so, with Undo, whether or not it had a tab.
+  it("offers Undo after a manual archive, which restores the archived row and reopens the open workspace", async () => {
+    const reopenTabs = vi.fn();
+    const openWorkspace = vi.fn(() => true);
+    registerShellTabsActions({ closeTabsForWorkspace: () => reopenTabs, showTabNumber: () => false, goBack: () => false, openWorkspace });
+    vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
+    vi.mocked(workspaceRestore).mockResolvedValueOnce(restored());
+    await archiveWorkspaceWithFeedback(target, dispatch);
+
+    const [title, options] = archivedToast()!;
+    expect(title).toBe('Archived "target"');
+    expect(options).toEqual(expect.objectContaining({ id: "archived-target" }));
+    (options as { action: ToastAction }).action.onClick();
+    await settle();
+    // The archived row restores; the live one would only be recovered.
+    expect(workspaceRestore).toHaveBeenCalledWith({ workspaceId: target.id });
+    expect(reopenTabs).toHaveBeenCalledOnce();
+    expect(openWorkspace).toHaveBeenCalledWith(expect.objectContaining({ id: target.id, archivedAt: null }));
+  });
+
+  it("offers Undo without a tab and leaves the view where it is for a workspace that was not open", async () => {
+    const openWorkspace = vi.fn(() => true);
+    registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber: () => false, goBack: () => false, openWorkspace });
+    vi.mocked(workspaceArchive).mockResolvedValueOnce(result(left));
+    vi.mocked(workspaceRestore).mockResolvedValueOnce({ ...restored(), workspace: left });
+    await archiveWorkspaceWithFeedback(left, dispatch);
+
+    (archivedToast()![1] as { action: ToastAction }).action.onClick();
+    await settle();
+    expect(workspaceRestore).toHaveBeenCalledWith({ workspaceId: left.id });
+    expect(openWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("takes the toast back when the workspace stays live", async () => {
+    vi.mocked(workspaceArchive).mockRejectedValueOnce(new Error("blocked"));
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    expect(archivedToast()).toBeDefined();
+    expect(toast.dismiss).toHaveBeenCalledWith("archived-target");
+  });
+
+  it("leaves the automatic archive after a merge to its own notice", async () => {
+    vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
+    await archiveWorkspaceWithFeedback(target, dispatch, { mergedPullRequest: { number: 1, head: "a".repeat(40) } });
+    expect(archivedToast()).toBeUndefined();
+  });
+});
+
+describe("archiving while an agent works", () => {
+  type Actions = ReactElement<{ children: ReactElement<{ children: string; onClick(): void }>[] }>;
+  let archiveFromSurface!: ReturnType<typeof useArchiveWorkspace>;
+  beforeEach(() => {
+    renderToStaticMarkup(createElement(() => {
+      archiveFromSurface = useArchiveWorkspace();
+      return null;
+    }));
+    useWorkspaceStore.setState({ chats: [{ id: "chat-target", folder: target.path, title: "Chat" }] as never });
+    useSessionsStore.setState({ pendingLocalTurns: { "chat-target": "turn-1" } });
+  });
+  afterEach(() => useSessionsStore.setState({ pendingLocalTurns: {} }));
+
+  it("asks first, and archives only after Stop and archive", async () => {
+    vi.mocked(workspaceArchive).mockResolvedValue(result());
+    await archiveFromSurface(target);
+    expect(workspaceArchive).not.toHaveBeenCalled();
+    expect(visible()).toEqual([left, target, right]);
+    const [title, options] = vi.mocked(toast.info).mock.lastCall!;
+    expect(title).toBe("An agent is still working. Stop it and archive?");
+    const buttons = (options as { actions: Actions }).actions.props.children;
+    expect(buttons.map((button) => button.props.children)).toEqual(["Cancel", "Stop and archive"]);
+
+    buttons[0]!.props.onClick();
+    expect(workspaceArchive).not.toHaveBeenCalled();
+    buttons[1]!.props.onClick();
+    await vi.waitFor(() => expect(visible()).toEqual([left, right]));
+    expect(workspaceArchive).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: target.id }));
+  });
+
+  it("archives an idle workspace at once", async () => {
+    vi.mocked(workspaceArchive).mockResolvedValue(result(left));
+    await archiveFromSurface(left);
+    expect(workspaceArchive).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: left.id }));
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it("does not ask for the automatic archive after a merge, which waits instead", async () => {
+    vi.mocked(workspaceArchive).mockResolvedValue(result());
+    await archiveFromSurface(target, { mergedPullRequest: { number: 1, head: "a".repeat(40) } });
+    expect(workspaceArchive).toHaveBeenCalledOnce();
+    expect(toast.info).not.toHaveBeenCalled();
   });
 });

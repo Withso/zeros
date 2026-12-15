@@ -85,6 +85,12 @@ export function resolveModelPickerShortcut(event: NavigationKey): ModelPickerSho
   return null;
 }
 
+/** ⌘U opens the composer's file picker. ⇧⌘U stays "next chat needs you". */
+export function isAttachFilesShortcut(event: NavigationKey): boolean {
+  return !event.isComposing && event.metaKey && !event.ctrlKey && !event.altKey &&
+    !event.shiftKey && matchesShortcutLetter(event, "u");
+}
+
 /** Tabs wrap like the existing roving tab strip. Workspace lists stop at
  * their ends. With no selected row, Down starts first and Up starts last. */
 export function adjacentNavigationIndex(

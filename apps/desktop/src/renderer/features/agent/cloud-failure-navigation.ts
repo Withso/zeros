@@ -6,7 +6,8 @@ import { getActiveCloudOrganizationIdSnapshot, getOrganizationStoreGeneration, g
 import { requestProviderSettings } from "../settings/settings-navigation";
 
 let selection = 0;
-interface McpRecovery { id: string; owner: string; folder: string; organizationId: string; serverId: string }
+/** `folder` is null for a request from outside a chat (the sign-in toast). */
+interface McpRecovery { id: string; owner: string; folder: string | null; organizationId: string; serverId: string }
 let pending: McpRecovery | null = null;
 const listeners = new Set<() => void>();
 const publish = () => { for (const listener of listeners) listener(); };
@@ -17,7 +18,7 @@ function observeOwner(): void {
   // The team/store import graph can still be initializing on a cold mount.
   subscribeActiveTeam(() => { selection++; pending = null; publish(); });
   subscribeOrganizationSnapshots(() => {
-    if (pending && pending.owner !== captureCloudFailureOwner(pending.folder)) { pending = null; publish(); }
+    if (pending && pending.owner !== recoveryOwner(pending)) { pending = null; publish(); }
   });
 }
 
@@ -28,6 +29,16 @@ export function captureCloudFailureOwner(folder: string | null | undefined): str
   if (!target || !userId || getActiveCloudOrganizationIdSnapshot() !== target.organizationId) return null;
   return JSON.stringify([userId, getOrganizationStoreGeneration(), selection, folder]);
 }
+
+/** The same owner check for the active cloud organization itself. */
+export function captureOrganizationMcpOwner(organizationId: string): string | null {
+  observeOwner();
+  const userId = getTeamStoreState().me?.user.id;
+  if (!userId || getActiveCloudOrganizationIdSnapshot() !== organizationId) return null;
+  return JSON.stringify([userId, getOrganizationStoreGeneration(), selection, organizationId]);
+}
+const recoveryOwner = (request: McpRecovery) =>
+  request.folder ? captureCloudFailureOwner(request.folder) : captureOrganizationMcpOwner(request.organizationId);
 
 export function requestCloudProviderRecovery(folder: string, provider: string, owner: string | null): boolean {
   if (!owner || owner !== captureCloudFailureOwner(folder) || !agentProviderHas(provider, "cloud")) return false;
@@ -43,8 +54,16 @@ export function requestCloudMcpRecovery(folder: string, failure: CloudMcpFailure
   return true;
 }
 
+/** Connect from outside a chat: opens the server in Customize like the chat's note. */
+export function requestOrganizationMcpConnect(organizationId: string, serverId: string, owner: string | null): boolean {
+  if (!owner || owner !== captureOrganizationMcpOwner(organizationId) || !CloudMcpFailureSchema.shape.serverId.safeParse(serverId).success) return false;
+  pending = { id: crypto.randomUUID(), owner, folder: null, organizationId, serverId };
+  publish();
+  return true;
+}
+
 export function cloudMcpRecoverySnapshot(organizationId: string): McpRecovery | null {
-  return pending?.organizationId === organizationId && pending.owner === captureCloudFailureOwner(pending.folder) ? pending : null;
+  return pending?.organizationId === organizationId && pending.owner === recoveryOwner(pending) ? pending : null;
 }
 export function subscribeCloudMcpRecovery(listener: () => void): () => void { observeOwner(); listeners.add(listener); return () => listeners.delete(listener); }
 export function consumeCloudMcpRecovery(request: McpRecovery): void { if (pending === request) { pending = null; publish(); } }

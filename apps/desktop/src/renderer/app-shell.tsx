@@ -136,7 +136,9 @@ import {
 } from "./features/team/team-sync";
 import { refreshTeams } from "./features/team/team-store";
 import { useAuth } from "./features/auth";
+import { McpSignInNotifications } from "./features/agent-extensions/mcp-sign-in-notifications";
 import { nativeListen } from "./platform/runtime";
+import { listenForMediaSaves } from "./shell/media-saved-toast";
 import { rememberProject } from "./platform/recent-projects";
 import {
   dbReplaceAllChats,
@@ -1137,6 +1139,7 @@ export function AppShellBody() {
           <CloudWorkspaceLifecycle />
           <ChatUnreadTracking />
           <ChatTitleBackfill />
+          <McpSignInNotifications />
           <BrowserConfirmationController />
           <AgentControlConfirmationController />
           <ComputerUseController />
@@ -1259,7 +1262,8 @@ function ArchivedSyncCleanupNotifications() {
 export function AppShell() {
   useEffect(() => {
     const unlisten = nativeListen("image-save-failed", () => toast.error("Couldn’t save image"));
-    return () => { void unlisten.then((off) => off()); };
+    const unlistenSaved = listenForMediaSaves();
+    return () => { void unlisten.then((off) => off()); void unlistenSaved.then((off) => off()); };
   }, []);
   return (
     <AppearanceProvider>

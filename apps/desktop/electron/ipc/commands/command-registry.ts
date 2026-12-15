@@ -42,6 +42,7 @@ import {
   openInTerminal,
   resolveOpenItem,
   revealInFinder,
+  openMediaDefault,
   shellOpenUrl,
 } from "./shell";
 import { detectOpenApps, openInApp } from "./open-apps";
@@ -235,6 +236,7 @@ export function registerAllCommands(): void {
   setCommand("file_media_close", closeFileMediaSource);
   setCommand("file_media_reply", replyFileMediaRange);
   setCommand("file_media_download", downloadFileMediaSource);
+  setCommand("open_media_default", openMediaDefault);
   setCommand("read_image_thumbnail", readImageThumbnail);
   setCommand("write_file", writeFile);
   setCommand("skills_list", skillsList);

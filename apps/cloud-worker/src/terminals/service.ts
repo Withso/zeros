@@ -40,7 +40,7 @@ const as = <T>(failure: PtySpawnFailure, work: () => T | Promise<T>): Promise<T>
 export interface TerminalSpawnOptions { shell: string; args: string[]; cwd: string; cols: number; rows: number; env: NodeJS.ProcessEnv }
 interface Options {
   spawn?: (options: TerminalSpawnOptions) => Promise<TerminalProcess>;
-  mirror?: (cols: number, rows: number) => TerminalMirror;
+  mirror?: (cols: number, rows: number, scrollbackBytes?: number) => TerminalMirror;
   environment?: NodeJS.ProcessEnv;
   gitEnvironment?: NodeJS.ProcessEnv;
   currentGitEnvironment?(): NodeJS.ProcessEnv;
@@ -86,6 +86,8 @@ const withoutApi = (values: Readonly<Record<string, string>> = {}): Record<strin
   return rest;
 };
 const RECORD_DELAY_MS = 2_000, RECORD_MAX_AGE_MS = 7 * 24 * 60 * 60_000, RECORD_LIMIT = 64, RECORD_MAX_BYTES = 1024 * 1024;
+// A kept screen stays well inside RECORD_MAX_BYTES whatever scrollback size the client chose.
+const RECORD_SCREEN_BYTES = 256 * 1024;
 // Output held per shell for a resume after a dropped connection: at most 64 shells, so about 8 MB of UTF-16 in all.
 const TERMINAL_RESUME_WINDOW = 64 * 1024;
 // Matches the desktop's own line for a shell it had to start again.
@@ -315,6 +317,7 @@ export class Terminals {
     const current = await this.open(client, message);
     await this.enqueue(current, async () => {
       if (current.removed || this.retiredClients.has(client)) return;
+      if (message.scrollbackBytes !== undefined) current.mirror.setScrollbackBytes(message.scrollbackBytes);
       this.resize(current, message.cols, message.rows);
       // A restored shell is new, but its first client gets the saved screen
       // as a reattach, so the desktop repaints it and never relaunches a command.
@@ -370,7 +373,7 @@ export class Terminals {
           PROMPT_COMMAND: setupPrompt(terminalName(this.scope.workspace.id, [this.scope.workspace.repository])) },
       }));
       await as("cwd_unavailable", () => this.files.assertDescriptor(descriptor));
-      const mirror = await this.mirror(cols, rows, record);
+      const mirror = await this.mirror(cols, rows, message.scrollbackBytes, record);
       const session: Session = { sessionId: message.sessionId, workspaceId: this.scope.workspace.id, cwd, createdAt: Date.now(), cols, rows,
         action, native, descriptor, mirror, owner: pending.owner,
         subscribers: new Set(), disposers: [], tail: Promise.resolve(), pendingBytes: 0, paused: false, removed: false,
@@ -480,10 +483,11 @@ export class Terminals {
     if (!session.owner) this.changed(!!session.action);
     return retirement;
   }
-  private async mirror(cols: number, rows: number, record?: TerminalRecord): Promise<TerminalMirror> {
-    if (!record) return this.options.mirror?.(cols, rows) ?? new TerminalMirror(cols, rows);
+  private async mirror(cols: number, rows: number, scrollbackBytes?: number, record?: TerminalRecord): Promise<TerminalMirror> {
+    if (!record) return this.options.mirror?.(cols, rows, scrollbackBytes) ?? new TerminalMirror(cols, rows, scrollbackBytes);
     // Parse the saved screen at the size it was serialized at, then fit it.
-    const mirror = this.options.mirror?.(dim(record.cols, cols), dim(record.rows, rows)) ?? new TerminalMirror(dim(record.cols, cols), dim(record.rows, rows));
+    const savedCols = dim(record.cols, cols), savedRows = dim(record.rows, rows);
+    const mirror = this.options.mirror?.(savedCols, savedRows, scrollbackBytes) ?? new TerminalMirror(savedCols, savedRows, scrollbackBytes);
     mirror.write(record.screen + RESTORED_NOTICE); await mirror.flush(); mirror.resize(cols, rows);
     return mirror;
   }
@@ -503,7 +507,7 @@ export class Terminals {
     const path = this.recordPath(session.sessionId);
     if (!path || !session.restorable || session.removed || session.exit) return;
     // The program that owned an alternate screen or modes dies with the VM.
-    const screen = await session.mirror.snapshot(undefined, { restore: true });
+    const screen = await session.mirror.snapshot(RECORD_SCREEN_BYTES, { restore: true });
     let cwd = session.cwd;
     try { cwd = this.scope.path(await (this.options.workingDirectory ?? (pid => readlink(`/proc/${pid}/cwd`)))(session.native.pid), true); }
     catch { /* Outside the checkout or unreadable: keep where it started. */ }

@@ -813,6 +813,7 @@ function ActiveDispatcherPage({
 
   return (
     <main
+      data-composer-pane=""
       className="bg-bg1 flex min-h-0 min-w-0 flex-1 overflow-hidden"
       aria-labelledby="create-workspace-title"
       aria-describedby="create-workspace-description"

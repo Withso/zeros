@@ -62,6 +62,7 @@ import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { partitionTurn } from "./turn-partition";
 import { AgentNoticeText } from "./agent-notice";
 import { TurnFailureCard } from "./turn-failure-card";
+import { ContextFullCard } from "./context-full-card";
 import { turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
 import { openCodeCommandCompletionLabel } from "./transcript-notices";
 import { useSessionsStore } from "./sessions-store";
@@ -184,6 +185,7 @@ export function settledTurnFailurePresentation(
 ): { card: TurnFailure | null; label: string | null } {
   if (!failure) return { card: null, label: null };
   if (isLatestTurn) return { card: failure, label: null };
+  if (failure.contextFull) return { card: null, label: "PROMPT TOO LONG" };
   if (failure.kind === WORKSPACE_START_FAILED) return { card: null, label: "WORKSPACE FAILED TO START" };
   const label = turnFooterFailureLabel({
     kind: failure.kind as AgentFailure["kind"],
@@ -192,6 +194,15 @@ export function settledTurnFailurePresentation(
     ...(failure.cloud ? { cloud: failure.cloud } : {}),
   });
   return { card: null, label: label ?? "AGENT STOPPED" };
+}
+
+/** The turn ended because the conversation no longer fits the model's
+ *  context: Claude's prompt_too_long stop or Codex's contextWindowExceeded. */
+export function contextFullEnding(
+  stopReasons: readonly (string | null | undefined)[],
+  failure: TurnFailure | null,
+): boolean {
+  return stopReasons.includes("prompt_too_long") || !!failure?.contextFull;
 }
 
 /** Recoverable endings that get a one-click Continue on
@@ -473,6 +484,9 @@ interface TurnFooterProps {
   receiptState?: CloudV2PromptState;
   presentation?: CloudTurnEnding;
   onRetry?: () => Promise<void>;
+  /** Compacts the provider's context, then retries this turn. Absent when the
+   *  agent has no compaction; a full-context ending then offers Retry. */
+  onCompactAndRetry?: () => Promise<void>;
   onRetryNewChat?: () => Promise<void>;
   onRetryNewChatIntent?: () => void;
   onReconnect?: (provider?: string) => void;
@@ -519,6 +533,7 @@ export const TurnFooter = memo(function TurnFooter({
   receiptState,
   presentation,
   onRetry,
+  onCompactAndRetry,
   onRetryNewChat,
   onRetryNewChatIntent,
   onReconnect,
@@ -784,6 +799,10 @@ export const TurnFooter = memo(function TurnFooter({
   // follows a turn that already did work; other providers resend.
   const continueTurn = !!settledFailure.card && agentFamily(turn?.agentId ?? provider ?? null) === "cursor" &&
     !isCloudWorkspace(folder ?? undefined) && turnProducedWork(events);
+  // A full context ends the last turn with one recovery card instead of the
+  // failure card or the PROMPT TOO LONG pill.
+  const contextFull = !readOnly && !!isLastTurn && !retrying && (!!onCompactAndRetry || !!onRetry) &&
+    contextFullEnding([footerTurn?.stopReason, fallbackStopReason], cardFailure);
   // The below-footer Continue row (last turn only).
   const continueReason =
     !readOnly && isLastTurn && onContinue
@@ -791,7 +810,7 @@ export const TurnFooter = memo(function TurnFooter({
       : null;
   const footer = (
     <>
-      {settledFailure.card && (
+      {settledFailure.card && !contextFull && (
         <TurnFailureCard
           failure={settledFailure.card}
           providerName={providerName}
@@ -806,7 +825,7 @@ export const TurnFooter = memo(function TurnFooter({
         />
       )}
       <div className="mt-1 flex flex-wrap items-center gap-x-0.5 gap-y-1.5 text-xs">
-        {statusLabel && !settledFailure.card && (
+        {statusLabel && !settledFailure.card && !contextFull && (
           <div className="basis-full">
             <Badge variant="outline">{statusLabel}</Badge>
           </div>
@@ -931,6 +950,10 @@ export const TurnFooter = memo(function TurnFooter({
           onReviewIntent={() => warmTurnChanges(turn)}
           previewEnabled={surfaceActive && checkpoints}
         />
+      )}
+
+      {contextFull && (
+        <ContextFullCard onCompactAndRetry={onCompactAndRetry} onRetry={onRetry} />
       )}
 
       {/* Turn-end action on its OWN row below the footer, only for the

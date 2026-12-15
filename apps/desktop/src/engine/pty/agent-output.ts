@@ -4,6 +4,8 @@ import { TerminalMirror } from "./mirror";
 
 const LOG_COLUMNS = 200;
 const LOG_ROWS = 50;
+// Enough rows at this width for the tool's largest line request.
+const LOG_SCROLLBACK_BYTES = 5 * 1024 * 1024;
 
 export interface LocalTerminalOutputSources {
   /** Registered terminals (shells and run scripts) this workspace owns. */
@@ -19,7 +21,7 @@ export interface LocalTerminalOutputSources {
 
 /** Terminal bytes (with escapes) as the text lines a terminal would show. */
 export async function renderTerminalLog(log: string, maxLines: number, maxBytes: number): Promise<{ lines: string[]; truncated: boolean }> {
-  const mirror = new TerminalMirror(LOG_COLUMNS, LOG_ROWS);
+  const mirror = new TerminalMirror(LOG_COLUMNS, LOG_ROWS, LOG_SCROLLBACK_BYTES);
   try {
     mirror.write(log);
     return await mirror.lines(maxLines, maxBytes);

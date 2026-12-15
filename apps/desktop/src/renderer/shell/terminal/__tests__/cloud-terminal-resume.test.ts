@@ -37,6 +37,7 @@ function harness(cwd = folder, engine = "new-engine", visible = true, commandsRa
     createOutputRef: { current: null }, localOutputRef: { current: undefined },
     keyboardRef: { current: { resetAfterOutput: vi.fn() } },
     isDirectPty: () => false, outputPositionRef: { current: null }, noteOutputPosition: vi.fn(),
+    getTerminalScrollbackBytes: () => 5 * 1024 * 1024,
   };
   vm.runInNewContext(code, context);
   context.row = row;
@@ -50,7 +51,7 @@ describe("cloud terminal resume", () => {
   });
   it("spawns a fresh shell in the existing cwd and writes one dim resume line after engine replacement", async () => {
     const h = harness(); await h.actions.spawn(h.term, true);
-    expect(h.ptyCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "shell", cwd: folder }));
+    expect(h.ptyCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "shell", cwd: folder, scrollbackBytes: 5 * 1024 * 1024 }));
     expect(h.term.writeln).toHaveBeenCalledExactlyOnceWith(RESUMED_LINE);
     expect(h.markExited).not.toHaveBeenCalled(); expect(h.setReadFailure).not.toHaveBeenCalledWith(expect.any(Error));
     expect(h.keyboardRef.current.resetAfterOutput).toHaveBeenCalledBefore(h.ptyCreate);

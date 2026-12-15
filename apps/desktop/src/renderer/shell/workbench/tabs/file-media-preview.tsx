@@ -12,6 +12,7 @@ import {
   VolumeX,
   MoreHorizontal,
   Film,
+  ExternalLink,
 } from "lucide-react";
 import { IconButton, Tooltip, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, Toolbar, ToolbarSeparator, ToolbarText, Slider } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
@@ -22,7 +23,9 @@ import { copyFileMediaImage } from "./file-media-actions";
 import { useFileMediaViewport } from "./file-media-viewport";
 import { cn } from "@/renderer/shared/ui/cn";
 import { withImageDownloadFilename, type FileMediaDescriptor } from "@zeros/protocol/file-media";
-import { openWorkspaceMedia, type FileMediaLease } from "@/renderer/platform/file-media";
+import { openMediaInDefaultApp, openWorkspaceMedia, type FileMediaLease } from "@/renderer/platform/file-media";
+import { isNativeRuntime } from "@/renderer/platform/runtime";
+import { isCloudWorkspace, parseCloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
 import { useWorkspaceStore } from "@/renderer/state/store";
 import { workspaceFileAccessKey } from "@/renderer/platform/workspace-file-scope";
 import { deliverFilesToChat } from "@/renderer/features/agent/composer-file-attachment-delivery";
@@ -130,6 +133,33 @@ export function FileMediaPreview({
     };
   }, [media, identity, visible]);
 
+  const [opening, setOpening] = useState(false);
+  const cloud = isCloudWorkspace(workspaceCwd);
+  const canOpenInApp = isNativeRuntime() && !!workspaceCwd && (!cloud || !!lease);
+  const openInApp = async () => {
+    if (!workspaceCwd || opening) return;
+    setOpening(true);
+    try {
+      const folder = cloud ? parseCloudWorkspaceKey(workspaceCwd) : null;
+      const root = folder
+        ? { kind: "cloud" as const, workspaceId: folder.workspaceId, relativePath: folder.relativePath }
+        : { kind: "local" as const, folder: workspaceCwd };
+      try {
+        await openMediaInDefaultApp({ path, root });
+        return;
+      } catch (error) {
+        // A cloud file opens from its synced copy on this Mac; without one,
+        // the person saves a copy and that copy opens.
+        if (!cloud || !lease) throw error;
+      }
+      const saved = await lease.download(path.split("/").pop() ?? path);
+      if (saved) await openMediaInDefaultApp({ saved });
+    } catch {
+      toast.error("Couldn't open this file.");
+    } finally {
+      setOpening(false);
+    }
+  };
   const copy = () => {
     if (!media || !visible || !ready || !displayedSource || pendingCopy.current) return;
     const controller = new AbortController();
@@ -189,6 +219,17 @@ export function FileMediaPreview({
                 <Copy className="size-3.5" />
               </IconButton>
             </Tooltip>
+            {canOpenInApp && <Tooltip label="Open in default app">
+              <IconButton
+                label="Open in default app"
+                size="standard"
+                className={WORKBENCH_TITLE_ACTION_CLS}
+                disabled={opening || !visible}
+                onClick={() => void openInApp()}
+              >
+                <ExternalLink className="size-3.5" />
+              </IconButton>
+            </Tooltip>}
             {kind === "video" ? <DropdownMenu>
               <DropdownMenuTrigger asChild><IconButton label="Video actions" size="standard" className={WORKBENCH_TITLE_ACTION_CLS}><MoreHorizontal className="size-3.5" /></IconButton></DropdownMenuTrigger>
               <DropdownMenuContent align="start">

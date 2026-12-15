@@ -358,7 +358,7 @@ export function PrStatusIsland({
     void archiveWorkspace(workspace, {
       mergedPullRequest: { number: prNumber, head: mergedHead },
       onDeferred: () => setDeferred(workspace.id),
-      onArchived: () => announceMergedArchive(workspace),
+      onArchived: announceMergedArchive,
     });
   }, [foreground, archiveEnabled, retry, agentWorking, workspace, prNumber, mergedHead, refreshKey, archiveWorkspace]);
   const pushRetryKey = active && !agentWorking ? `${dataKey}@${workspace.branch}` : null;

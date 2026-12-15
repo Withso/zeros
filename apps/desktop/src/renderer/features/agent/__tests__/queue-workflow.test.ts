@@ -1335,6 +1335,13 @@ describe("queue pause reasons", () => {
     if (action === "drain") h.actions.drainNextQueued("chat");
     else await h.actions.steerQueued("chat", "B");
     await vi.waitFor(() => expect(reason(h)).toBe("send-failed"));
+    // The message is still queued: the toast's Retry is its Send now.
+    const [title, options] = h.context.toast.error.mock.calls.at(-1)!;
+    expect(title).toBe("Queued message wasn't sent");
+    expect(options.action.label).toBe("Retry");
+    const steer = vi.spyOn(h.context.steerQueuedRef, "current");
+    options.action.onClick();
+    expect(steer).toHaveBeenCalledExactlyOnceWith("chat", "B", true);
   });
 
   it("says the send failed when the agent refuses a first steering attempt", async () => {

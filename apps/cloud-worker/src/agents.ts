@@ -218,12 +218,17 @@ export class Agents {
     if (route.mcpFailures.has(key)) return;
     route.mcpFailures.add(key);
     const notification: SessionNotification = { sessionId: route.id, update: { sessionUpdate: "error_notice", noticeId: `mcp:${randomUUID()}`,
-      severity: "warning", recoverable: true, message: cloudFailureMessage(cloud), cloud, at: Date.now() } };
+      severity: "warning", recoverable: true, message: cloudFailureMessage(cloud, this.mcpServerName(route, cloud.serverId)), cloud, at: Date.now() } };
     route.events = route.events.then(async () => {
       if (!ownsFailure()) return;
       await this.store.fold(route.chatId, notification, ownsFailure);
       if (ownsFailure()) await this.update(route, notification);
     }).catch(() => { if (ownsFailure()) this.cancelForInput(route, INPUT_CANCELLED); });
+  }
+  /** The name the server was configured with, for the chat's note. */
+  private mcpServerName(route: Runtime, serverId: string): string | undefined {
+    for (const server of route.mcpServers?.values() ?? []) if (server.id === serverId) return server.name;
+    return (route.context?.lease.mcpServers ?? this.config.mcpServers ?? []).find(server => server.id === serverId)?.name;
   }
   mcpConnection(executionId: string, serverId: string, outcome: McpConnectionOutcome): void {
     const route = [...this.routes.values()].find(value => value.mcpExecutionId === executionId);

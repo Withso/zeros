@@ -115,6 +115,7 @@ import { seedCloudWorkspaceDesktopCapabilityEnvironment } from "../src/engine/cl
 import { installAppMenu } from "./menu";
 import { appendLogRecord, flushLogStore, initLogStore } from "./log-store";
 import { setupContextMenu } from "./context-menu";
+import { installMediaSaveNotices } from "./media-saves";
 import { installDevToolsGuard } from "./devtools";
 import { installDevMainRestartCheck } from "./dev-main-restart";
 import { setupDeepLink } from "./deep-link";
@@ -1105,6 +1106,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   // Right-click menu; links that resolve back into the app document get no
   // link actions. Identical in dev and prod.
   setupContextMenu(win, { isAppUrl: isAppDocumentUrl });
+  installMediaSaveNotices(win);
 
   return win;
 }

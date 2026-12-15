@@ -81,7 +81,7 @@ import {
   type ChatEffort,
 } from "../../state/store";
 import { newChatId } from "../../state/chat-id";
-import { retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
+import { compactAndRetryAgentTurn, retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
 import { cloudPromptTurnActivity } from "./cloud-prompt-presentation";
 import { shouldRenderTranscriptTurnInitially } from "./transcript-content-policy";
 import { promptTerminal } from "./cloud-prompt-channel";
@@ -157,6 +157,8 @@ import {
 } from "./composer-shell";
 import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
 import { ComposerAttachmentMenu } from "./composer-attachment-menu";
+import { useAttachFilesShortcut } from "./use-attach-files-shortcut";
+import { ComposerResizeEdge } from "./composer-resize-edge";
 import { ComposerDesignFramePill, useComposerDesignFrame } from "./composer-design-frame";
 import { prepareDesignFrameAttachments, withoutAutomaticDesignFrames, type DesignFrameAttachmentSelection } from "./design-frame-attachment";
 import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
@@ -1035,6 +1037,17 @@ function AgentChatBody({
         // The source card is hidden after navigation to the fresh chat.
         if (newChat) toast.error(error instanceof Error ? error.message : "Could not retry in a new chat.");
         throw error;
+      });
+    },
+    [agentSessions, chatId, dispatch, interactive],
+  );
+  const compactAndRetryTurn = useCallback(
+    (prompt: AgentTextMessage, events: AgentMessage[]) => {
+      if (!chatId || !interactive) return Promise.resolve();
+      return compactAndRetryAgentTurn({ chatId, prompt, events }, {
+        sessions: agentSessions,
+        getChat: (id) => useWorkspaceStore.getState().chats.find((chat) => chat.id === id),
+        publishChat: (chat) => dispatch({ type: "ADD_CHAT", chat }),
       });
     },
     [agentSessions, chatId, dispatch, interactive],
@@ -4328,8 +4341,18 @@ function AgentChatBody({
         notifyAgentSendFailure({ folder, chatId, attemptId, agentId: chatThread?.agentId ?? session.agentId, model: chatThread?.model, error });
         return false;
       }
+      // A composer send that failed before it cleared the editor still holds
+      // the message, so Retry is the same Send.
+      let draftReady = false;
+      if (override === undefined) {
+        try {
+          const draft = serializeComposerState();
+          draftReady = !!draft && (!!draft.displayText.trim() || draft.attachments.length > 0);
+        } catch { /* the editor itself failed; nothing to resend */ }
+      }
       toast.error("Message wasn't sent", {
         description: error instanceof Error ? error.message : String(error),
+        ...(draftReady ? { action: { label: "Retry", onClick: () => submitRef.current() } } : {}),
       });
       return false;
     } finally {
@@ -4956,6 +4979,12 @@ function AgentChatBody({
     () => fileInputRef.current?.click(),
     [],
   );
+  useAttachFilesShortcut(
+    composerCardRef,
+    interactive && !askCollapsed && editingMessageId === null &&
+      composerOwnsFocus({ chatId, activeChatId, composerConcealed, cardHoldsKeyboard }),
+    handleAttachFiles,
+  );
   const openTranscriptPicker = useCallback(
     () => setTranscriptPickerOpen(true),
     [],
@@ -4973,6 +5002,7 @@ function AgentChatBody({
   // every settled turn (transcript-turn.tsx). Tail-only state reaches only the
   // visual tail.
   const retryTurnThroughRef = useLatestCallback(retryTurn);
+  const compactAndRetryTurnThroughRef = useLatestCallback(compactAndRetryTurn);
   const warmRetryTranscriptThroughRef = useLatestCallback(
     (prompt: AgentTextMessage, events: AgentMessage[]) => {
       if (chatThread) warmRetryTranscript(chatThread, prompt, events);
@@ -4992,6 +5022,7 @@ function AgentChatBody({
     () => ({
       editAndResubmit: editAndResubmitThroughRef,
       retryTurn: retryTurnThroughRef,
+      compactAndRetryTurn: compactAndRetryTurnThroughRef,
       warmRetryTranscript: warmRetryTranscriptThroughRef,
       continueTurn: continueTurnThroughRef,
       forkToNewTab: forkToNewTabThroughRef,
@@ -5005,6 +5036,7 @@ function AgentChatBody({
     [
       editAndResubmitThroughRef,
       retryTurnThroughRef,
+      compactAndRetryTurnThroughRef,
       warmRetryTranscriptThroughRef,
       continueTurnThroughRef,
       forkToNewTabThroughRef,
@@ -5036,6 +5068,7 @@ function AgentChatBody({
       interactive,
       hasChatThread: transcriptHasChatThread,
       designRole: transcriptDesignRole,
+      compactionAvailable: supportsCompactNow,
       setEditingMessageId,
       ctx: transcriptCtx,
       actions: transcriptActions,
@@ -5053,6 +5086,7 @@ function AgentChatBody({
       interactive,
       transcriptHasChatThread,
       transcriptDesignRole,
+      supportsCompactNow,
       setEditingMessageId,
       transcriptCtx,
       transcriptActions,
@@ -5124,6 +5158,7 @@ function AgentChatBody({
       // Runtime-generated markdown and scrollbars require this style scope.
       // Own it here so saved history matches chats mounted through ChatDeck.
       data-zeros-root=""
+      data-composer-pane=""
       className="zeros-agent-surface text-fg1 [container-type:inline-size] flex h-full min-h-0 flex-col bg-transparent text-sm [container-name:agent-chat]"
     >
       {childTabs}
@@ -5596,6 +5631,7 @@ function AgentChatBody({
               {/* Guarded-mode dotted frame (spaced round dots) — overlays the
               card edge; anchors to this relative card. */}
               {composerGuarded && !dragActive && !askCollapsed && <PlanModeFrame />}
+              <ComposerResizeEdge enabled={interactive && !composerConcealed && !askCollapsed} />
               {/* Slash / @ / # pickers anchor to THIS card (position: relative)
               so the popover matches the composer width,
               not the full-width wrapper above. */}

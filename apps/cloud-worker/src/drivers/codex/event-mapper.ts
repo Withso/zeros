@@ -1,4 +1,4 @@
-import { codexModeration, codexModerationHeld, moderationNotice, codexTerminalAdvice, type CodexModeration } from "@zeros/protocol/codex-chat";
+import { codexModeration, codexModerationHeld, moderationNotice, codexTerminalAdvice, codexNoticeCode, type CodexModeration } from "@zeros/protocol/codex-chat";
 import { codexAdvisoryText, codexHookLabel, codexHookMessage, distinctProviderLog, quietProviderNotice, type CodexAdvisory } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 // Ported from apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts
@@ -1763,7 +1763,7 @@ export class CodexEventMapper {
         noticeId: `${this.turnPrefix}-error-${this.noticeSeq++}`,
         severity: "error",
         failureKind: category,
-        ...(codexTerminalAdvice(code) ? { code } : {}),
+        ...(codexNoticeCode(code) ? { code } : {}),
         message: category === "model-unavailable"
           ? codexModelUnavailableMessage(sanitizeProviderDisplayText(message))
           : `Codex: ${sanitizeProviderDisplayText(message) || "The turn failed."}`,

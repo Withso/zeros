@@ -65,6 +65,36 @@ describe("TerminalMirror", () => {
     m.dispose();
   });
 
+  it("keeps the chosen scrollback size as rows from its width and replays it on reattach", async () => {
+    const MB = 1024 * 1024;
+    const fill = (m: TerminalMirror) => { for (let i = 0; i < 9000; i++) m.write(`line ${i}\r\n`); };
+    const oldest = (data: string) => Number(/line (\d+)/.exec(data)?.[1]);
+
+    const small = new TerminalMirror(120, 24);
+    fill(small);
+    // 2 MB default at 120 columns: 1,456 rows of history.
+    expect(oldest((await small.snapshot()).data)).toBe(9000 - 24 - 1456 + 1);
+    small.dispose();
+
+    const large = new TerminalMirror(120, 24, 10 * MB);
+    fill(large);
+    const snap = await large.snapshot();
+    expect(snap.truncated).toBe(false);
+    expect(oldest(snap.data)).toBe(9000 - 24 - 7281 + 1);
+    large.dispose();
+  });
+
+  it("follows a reattaching client's size and keeps rows bounded when the width grows", async () => {
+    const m = new TerminalMirror(80, 24);
+    m.setScrollbackBytes(1024 * 1024);
+    for (let i = 0; i < 3000; i++) m.write(`line ${i}\r\n`);
+    m.resize(160, 24);
+    const data = (await m.snapshot()).data;
+    expect(data).toContain("line 2999");
+    expect(data.match(/line \d+/g)!.length).toBeLessThanOrEqual(24 + Math.floor((1024 * 1024) / (160 * 12)));
+    m.dispose();
+  });
+
   it("dispose is idempotent", () => {
     const m = new TerminalMirror(80, 24);
     m.dispose();

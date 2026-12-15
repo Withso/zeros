@@ -4,7 +4,7 @@ import { ghPrSync, type PR, type Workspace } from "../../platform/git";
 import { branchDisplayName } from "../../shared/lib/branch-name";
 import { pollWhileForeground } from "../../shared/lib/element-activity";
 import { toast } from "../../shared/ui/primitives/elements";
-import { useArchiveWorkspace } from "../../state/archive-actions";
+import { unarchiveAndOpenWorkspace, useArchiveWorkspace } from "../../state/archive-actions";
 import { useLiveWorkspaces } from "../../state/use-projects";
 import { loadResolvedSettings } from "../../features/settings/use-settings";
 import {
@@ -16,12 +16,15 @@ import {
 type MergedArchiveOptions = {
   mergedPullRequest: { number: number; head: string };
   onDeferred: () => void;
-  onArchived: () => void;
+  onArchived: (archived: Workspace) => void;
 };
 
 /** The one confirmation for an automatic archive, wherever the merge was seen. */
-export function announceMergedArchive(workspace: Pick<Workspace, "title" | "branch">): void {
-  toast.info(`Archived ${workspace.title || branchDisplayName(workspace.branch)} after its PR merged.`);
+export function announceMergedArchive(archived: Workspace): void {
+  toast.info(`Archived ${archived.title || branchDisplayName(archived.branch)} after its PR merged.`, {
+    id: `archived-${archived.id}`,
+    action: { label: "Unarchive", onClick: () => unarchiveAndOpenWorkspace(archived) },
+  });
 }
 
 /** An opted-in workspace still in review is read again on return to Zeros, at most once a minute. */
@@ -74,7 +77,7 @@ export function createMergedArchiveCoordinator(deps: MergedArchiveDeps) {
         }, DEFERRED_RETRY_MS);
         timers.add(cancel);
       },
-      onArchived: () => announceMergedArchive(workspace),
+      onArchived: announceMergedArchive,
     }).catch(() => undefined);
   };
 

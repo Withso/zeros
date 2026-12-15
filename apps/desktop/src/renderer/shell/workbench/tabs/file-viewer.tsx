@@ -11,6 +11,8 @@ import {
 // Fetches one file via the `read_file` IPC and renders it:
 //   • text   → shiki-highlighted source with a line-number gutter
 //   • md     → Preview (rendered) / Code (highlighted source) toggle
+//   • svg    → Preview (the image viewer) / Code (its XML source) toggle
+//   • html   → Code / Preview (a sandboxed, scriptless render) toggle
 //   • image/video → bounded media with zoom, pan, copy and download
 //   • binary / too-large / error → a quiet placeholder
 //
@@ -123,6 +125,8 @@ import type { SkillSource } from "../../../platform/skill-source";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { FileMediaPreview } from "./file-media-preview";
 import { MarkdownPreview } from "./markdown-preview";
+import { HtmlPreview } from "./html-preview";
+import { PREVIEW_SHORTCUT, usePreviewHotkey } from "./use-preview-hotkey";
 import { fileMediaType } from "@zeros/protocol/file-media";
 const FilePdfPreview = React.lazy(() => import("./file-pdf-preview").then(module => ({ default: module.FilePdfPreview })));
 const FileWordPreview = React.lazy(() => import("./file-word-preview").then(module => ({ default: module.FileWordPreview })));
@@ -227,6 +231,7 @@ interface FileViewerProps {
 }
 
 const MARKDOWN_EXT = new Set(["md", "markdown", "mdx"]);
+const HTML_EXT = new Set(["html", "htm"]);
 
 /** The view switch's labels; a skill or attachment calls its source Code. */
 const VIEWER_MODE_LABEL = {
@@ -379,6 +384,15 @@ export function FileViewer({
     }),
     [cwd, path, contentRevision, skillSource],
   );
+  // An SVG is read as an image for Preview and as text for Code; each view
+  // keeps its own exact-key snapshot, so switching back never re-reads.
+  const isSvg = !skillSource && extOf(path) === "svg";
+  const svgCode = isSvg && viewerMode === "edit";
+  const sourceQuery = useMemo<WorkspaceFileReadQuery>(
+    () => ({ ...readQuery, source: true }),
+    [readQuery],
+  );
+  const shownQuery = svgCode ? sourceQuery : readQuery;
   const diffQuery = useMemo<WorkspaceFileDiffQuery>(
     () => ({
       workspaceId: workspaceId ?? "",
@@ -402,7 +416,9 @@ export function FileViewer({
   );
   // useSyncExternalStore gives the destination its exact cached snapshot in
   // the selection render. There is no component-local "loading reset" paint.
-  const readSnapshot = useWorkspaceFileReadSnapshot(readQuery);
+  const imageSnapshot = useWorkspaceFileReadSnapshot(readQuery);
+  const sourceSnapshot = useWorkspaceFileReadSnapshot(isSvg ? sourceQuery : readQuery);
+  const readSnapshot = svgCode ? sourceSnapshot : imageSnapshot;
   const visible = useDocumentActive(active);
   const blameQuery = useMemo<WorkspaceFileBlameQuery | undefined>(
     () =>
@@ -414,13 +430,14 @@ export function FileViewer({
   const pendingPreview = usePendingFilePreview(cwd, path, active);
   const hasPendingPreview = pendingPreview !== null;
   const diffSnapshot = useWorkspaceFileDiffSnapshot(diffQuery);
-  const readKey = workspaceFileReadKey(readQuery);
+  const readKey = workspaceFileReadKey(shownQuery);
   useInstantViewSwitch(
     active ? `file:${cwd ?? ""}:${readKey}` : "file:hidden",
     viewerRef,
   );
 
   const isMarkdown = MARKDOWN_EXT.has(extOf(path));
+  const isHtml = !skillSource && HTML_EXT.has(extOf(path));
 
   // Unified vs split is one synchronized global preference; every retained
   // viewer observes the same external-store snapshot immediately.
@@ -456,8 +473,8 @@ export function FileViewer({
     // Explicit pointer/workspace intent owns prefetch. Hidden viewers only
     // observe those results, including on a cold mount; fetching here would
     // bypass the speculative request bound while moving across Changes rows.
-    if (!hasPendingPreview) void loadWorkspaceFileRead(readQuery, { maxAgeMs: 15_000 }).catch(() => {});
-  }, [visible, cwd, readQuery, readKey, refreshKey, hasPendingPreview]);
+    if (!hasPendingPreview) void loadWorkspaceFileRead(shownQuery, { maxAgeMs: 15_000 }).catch(() => {});
+  }, [visible, cwd, shownQuery, readKey, refreshKey, hasPendingPreview]);
 
   // Fetch the file's diff for the filter it was opened from: "all" = worktree vs
   // base (committed + uncommitted), "uncommitted" = worktree vs HEAD, "commit" =
@@ -481,6 +498,12 @@ export function FileViewer({
     diskResult?.kind === "error" &&
     diskResult.error === "file no longer exists on disk";
   const result = pendingPreview ?? diskResult;
+  // The editable source stays mounted while an SVG shows its preview, so a
+  // draft survives the switch like Markdown's does.
+  const svgSource =
+    isSvg && !pendingPreview && sourceSnapshot.data?.path === path && sourceSnapshot.data.kind === "text"
+      ? sourceSnapshot.data
+      : null;
   const isDocument = fileMediaType(path)?.kind === "document";
   const DocumentPreview = /\.docx$/i.test(path) ? FileWordPreview : FilePdfPreview;
   const isText = result?.kind === "text" && !isDocument;
@@ -497,7 +520,7 @@ export function FileViewer({
       pending: !hasPendingPreview && (readSnapshot.loading || readSnapshot.refreshing),
       primary: true,
       hasContent: !!result && result.kind !== "error",
-      retry: () => loadWorkspaceFileRead(readQuery, { force: true }),
+      retry: () => loadWorkspaceFileRead(shownQuery, { force: true }),
     },
     JSON.stringify([cwd, path, "read"]),
   );
@@ -595,21 +618,25 @@ export function FileViewer({
       : isMarkdown
         ? "preview"
         : "edit";
+  const hasPreview = isMarkdown || isHtml || isSvg;
   // If the source disappeared but Git has a deletion patch, Diff is the only
   // meaningful surface — switch there even if Edit had been explicitly chosen.
   let mode: ViewerMode =
     missingDisposition === "review-diff" ? "diff" : (fileEditor && viewerMode === "diff" ? "edit" : viewerMode ?? autoMode);
   if (mode === "diff" && !diffAvailable) mode = isMarkdown ? "preview" : "edit";
+  // An SVG is an image unless its code was asked for (it has no Diff here).
+  if (isSvg) mode = svgCode ? "edit" : "preview";
 
   const diffShown =
     missingDisposition !== "show-missing" &&
     canRenderDiff &&
     mode === "diff" &&
     diffAvailable;
-  const previewShown = isText && mode === "preview" && isMarkdown;
+  const previewShown = isText && mode === "preview" && (isMarkdown || isHtml);
   // No same-key content yet, including the render before the read starts: the body would otherwise stay blank.
   const coldRead = !result && !readFailed && !!cwd && !diffShown && missingDisposition !== "show-missing";
   const sourceShown = isText && !diffShown && !previewShown;
+  const editorSource = isSvg ? svgSource : isText ? result : null;
 
   // ── Viewed + Discard (header review actions) ──
   const viewed = !!workspaceId && !!path && isFileViewed(workspaceId, path);
@@ -735,21 +762,31 @@ export function FileViewer({
     };
   }, [sourceReadOnly, isGitConflict, sourceShown, result?.content]);
 
-  // Mode toggle: markdown → Preview/Edit (+ Diff when a diff is available); other
-  // text → Edit (+ Diff). "Diff" stays available for notInCommit so the user can
+  // Mode toggle: Markdown and HTML → Preview/Edit (+ Diff when a diff is
+  // available); SVG → Preview/Edit; other text → Edit (+ Diff). "Diff" stays available for notInCommit so the user can
   // see the "not part of this commit" explanation. A lone option renders no toggle.
-  const modeOptions: ViewerMode[] = fileEditor
-    ? isMarkdown ? ["preview", "edit"] : ["edit"]
-    : isMarkdown
+  const modeOptions: ViewerMode[] = isSvg
+    ? ["preview", "edit"]
+    : fileEditor
+    ? hasPreview ? ["preview", "edit"] : ["edit"]
+    : hasPreview
     ? diffAvailable
       ? ["diff", "preview", "edit"]
       : ["preview", "edit"]
     : diffAvailable
       ? ["diff", "edit"]
       : ["edit"];
-  const showToggle = showModeToggle && isText && modeOptions.length > 1;
+  const showToggle =
+    showModeToggle &&
+    (isText || (isSvg && result?.kind === "image")) &&
+    modeOptions.length > 1;
   // Preview and source alone are one button that shows the other view.
   const previewToggle = showToggle && !modeOptions.includes("diff");
+  const togglePreview = useCallback(
+    () => onViewerModeChange?.(mode === "preview" ? "edit" : "preview"),
+    [onViewerModeChange, mode],
+  );
+  usePreviewHotkey(active && showToggle && modeOptions.includes("preview"), togglePreview);
   const headerIconSize = denseHeader ? "dense" : "standard";
 
   // Changes hosts this row above its retained viewer deck and stable sidebar.
@@ -848,13 +885,14 @@ export function FileViewer({
           </Tabs>
         )}
         {previewToggle && (
-          <Tooltip label={mode === "preview" ? "Show code" : "Show preview"}>
+          <Tooltip
+            label={mode === "preview" ? "Show code" : "Show preview"}
+            shortcut={PREVIEW_SHORTCUT}
+          >
             <IconButton
               size={headerIconSize}
               label={mode === "preview" ? "Show code" : "Show preview"}
-              onClick={() =>
-                onViewerModeChange?.(mode === "preview" ? "edit" : "preview")
-              }
+              onClick={togglePreview}
             >
               {mode === "preview" ? <Code /> : <Eye />}
             </IconButton>
@@ -936,7 +974,7 @@ export function FileViewer({
             {missingDisposition === "show-missing" && !diffShown && (
               <Placeholder Icon={FileX2} text="file no longer exists on disk" />
             )}
-            {(result?.kind === "image" || result?.kind === "video") && !diffShown && (
+            {(result?.kind === "image" || result?.kind === "video") && !diffShown && !svgCode && (
               result.dataUrl || result.media || hasPendingPreview ? (
                 <FileMediaPreview key={JSON.stringify([tabId, readKey])} kind={result.kind}
                   sourceIdentity={hasPendingPreview ? readKey : undefined}
@@ -965,7 +1003,16 @@ export function FileViewer({
                   active={active}
                 />
               ))}
-            {previewShown && (
+            {previewShown && isHtml && (
+              <HtmlPreview
+                key={readKey}
+                html={result?.content ?? ""}
+                cwd={cwd}
+                path={path}
+                active={active}
+              />
+            )}
+            {previewShown && !isHtml && (
               <div
                 ref={previewScrollRef}
                 className="h-full overflow-x-hidden overflow-y-auto px-5 py-4"
@@ -1012,7 +1059,7 @@ export function FileViewer({
             draft + dirty registration then survive every workbench view switch;
             only the owning File tab closing (or a destructive reset revision)
             intentionally unmounts it. */}
-            {isText && !sourceReadOnly && (
+            {editorSource && !sourceReadOnly && (
               <div
                 className={cn("h-full", !sourceShown && "hidden")}
                 aria-hidden={!sourceShown || !active || undefined}
@@ -1023,7 +1070,7 @@ export function FileViewer({
                   editorId={tabId}
                   cwd={cwd ?? ""}
                   path={path}
-                  content={result?.content ?? ""}
+                  content={editorSource.content ?? ""}
                   offscreen={!sourceShown || !active}
                   active={active}
                   autoSave={fileEditor && editorPreferences.autoSave}

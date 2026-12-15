@@ -136,6 +136,13 @@ if (params.has("dashboard")) {
   if (params.has("large-dashboard")) rows.push(...Array.from({ length: 250 }, (_, index) => ({ ...rows[0],
     id: `ws-bulk-${index}`, branch: `zeros/task-${String(index).padStart(3, "0")}`, path: `/fixture-workspaces/zeros/bulk-${index}` })));
 }
+// ?many-archived: more archives than the sidebar's Archived section first shows.
+if (params.has("many-archived")) {
+  const now = Date.now();
+  rows.push(...Array.from({ length: 25 }, (_, index) => ({ ...rows[0], id: `ws-old-${index}`,
+    branch: `zeros/old-task-${String(index + 1).padStart(2, "0")}`, path: `/fixture-workspaces/zeros/old-${index}`,
+    status: "done" as const, archivedAt: now - (index + 1) * 86400000, present: false })));
+}
 if (hoverCards) {
   const now = Date.now();
   for (const row of rows) {
