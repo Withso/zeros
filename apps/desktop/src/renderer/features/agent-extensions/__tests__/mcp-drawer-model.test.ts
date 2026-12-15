@@ -107,12 +107,21 @@ describe("This computer only", () => {
     expect(cloudSecretChanges(fields, values)).toBeNull();
     expect(cloudSecretChanges(fields, { ...values, [cloudSecretFieldId(fields[2]!)]: " " })).toBeNull();
     expect(cloudSecretChanges(fields, { ...values, [cloudSecretFieldId(fields[2]!)]: "s" })).toEqual({ env: { TOKEN: "t" }, headers: { "X-Key": "k" }, oauthClientSecret: "s" });
-    expect(moveConfirmText(docs, true, true)).toEqual({ title: "Keep on this computer only?", body: "Enter its keys and values again; Zeros never sends them back." });
+    expect(moveConfirmText(docs, true, true)).toEqual({
+      title: "Keep on this computer only?",
+      body: "docs will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it. Enter its keys and values again; Zeros never sends them back.",
+      action: "Keep on this computer only",
+    });
   });
 
-  it("says keys are uploaded when unticking, and that sign-in servers need a fresh sign-in", () => {
-    expect(moveConfirmText(docs, false)).toEqual({ title: "Store in Zeros?", body: "Its API keys are uploaded to Zeros, and it runs here and in cloud chats." });
-    expect(moveConfirmText({ ...docs, auth: "oauth" }, true).body).toBe("It moves out of Zeros and stops running in cloud chats. You’ll need to sign in again.");
+  it("says where it goes when unticking, and that sign-in servers need a fresh sign-in (Cust-MCP-RunsIn #1, #2)", () => {
+    expect(moveConfirmText(docs, false)).toEqual({
+      title: "Move to Myself?",
+      body: "docs will be saved to your Zeros account, encrypted, so cloud chats and your other computers can use it.",
+      action: "Move to Myself",
+    });
+    expect(moveConfirmText({ ...docs, auth: "oauth" }, false).body).toContain("Your sign-in here isn’t uploaded, so you’ll sign in once more.");
+    expect(moveConfirmText({ ...docs, auth: "oauth" }, true).body).toBe("docs will be removed from your Zeros account, your cloud chats and your other computers. This computer keeps it, and you’ll sign in again here.");
   });
 });
 

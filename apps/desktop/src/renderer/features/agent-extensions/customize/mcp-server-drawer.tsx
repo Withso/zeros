@@ -5,7 +5,7 @@
 // Changes save as you go; Edit is its own step with Cancel and Save.
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { ChevronDown, Ellipsis, RefreshCw } from "lucide-react";
+import { ChevronDown, Ellipsis, Lock, RefreshCw } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { Input } from "../../../shared/ui";
@@ -43,6 +43,7 @@ import {
   type ThisComputerOnly,
 } from "./mcp-drawer-model";
 import { McpLogo } from "./mcp-logo";
+import { McpNoBrowserSignIn } from "./mcp-no-browser-sign-in";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { copyToClipboardWithFallback } from "../../../shared/lib/clipboard";
 import { toast } from "../../../shared/ui/primitives/elements";
@@ -135,7 +136,7 @@ export interface McpDrawerRepositories {
   error: string | null;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, placement = null, repository = null, repositories, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, placement = null, repository = null, repositories, noBrowser = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -153,6 +154,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** The repository view the drawer opened from, if any. */
   repository?: string | null;
   repositories?: McpDrawerRepositories;
+  /** Signing this server in without a browser: the link, and whether the code is being checked. */
+  noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
   actions: McpServerDrawerActions;
 }) {
   const name = mcpDisplayName(row.server) || "(unnamed)";
@@ -186,6 +189,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   // D81: admins require it, so no one turns it off for themselves. Control
   // planes before this choice send no `required`.
   const required = shared && row.cloud?.required === true;
+  const fixedOn = required && !row.canEdit && enabled;
   const usedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
   const usedInEditable = editable && !!actions.onUsedIn;
   const [repoQuery, setRepoQuery] = useState("");
@@ -208,6 +212,55 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     try { await actions.onMove(toThisComputer, typedSecrets); }
     finally { setMoving(false); closeConfirm(); }
   };
+
+  // Used in (D45, D85). An admin's sits in the first card, under the
+  // switches for everyone (Cust-MCP-Roles #1); others get their own section.
+  const usedInRow = usedIn ? (
+    <SettingsRow label="Used in" hint={usedInEditable ? shared ? "Shared for these repositories" : "Turn it off for single repositories" : "Set by whoever manages it"}>
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button variant="secondary" size="compact" aria-label={`Used in: ${usedInSummary(usedIn)}`} className="max-w-56">
+            <span className="min-w-0 truncate">{usedInSummary(usedIn)}</span>
+            <ChevronDown aria-hidden="true" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" size="md" className="flex max-h-96 flex-col gap-2" data-mcp-used-in="">
+          {repositories?.error && !repositories.data ? <MessageRow tone="error" role="alert" flush>{repositories.error}</MessageRow>
+            : !repositories?.data ? (
+              <div aria-busy="true" className="flex flex-col">
+                {["46%", "34%"].map((width) => (
+                  <div key={width} aria-hidden className="flex h-8 items-center"><SkeletonLine style={{ width }} /></div>
+                ))}
+              </div>
+            ) : (
+              <>
+                {repoChoices.length >= TOOL_SEARCH_FROM ? (
+                  <Input aria-label="Search repositories" placeholder="Search repositories" value={repoQuery}
+                    onChange={(event) => { setRepoQuery(event.target.value); setRepoLimit(TOOL_PAGE); }}
+                    className="text-fg1 font-sans text-xs" spellCheck={false} />
+                ) : null}
+                <ul aria-label={`Use ${name} in`} className="m-0 flex list-none flex-col p-0">
+                  {matchingRepos.slice(0, repoLimit).map((choice) => (
+                    <li key={choice.repository} className="flex min-h-8 items-center">
+                      <Checkbox checked={choice.used} disabled={!usedInEditable || busy}
+                        onChange={() => actions.onUsedIn?.(choice.repository, !choice.used)} label={choice.label} />
+                    </li>
+                  ))}
+                  {repoChoices.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories yet.</li>
+                    : matchingRepos.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories match.</li> : null}
+                </ul>
+                {matchingRepos.length > repoLimit ? (
+                  <Button variant="ghost" size="compact" className="self-start" onClick={() => setRepoLimit((limit) => limit + TOOL_PAGE)}>
+                    {`Show ${Math.min(TOOL_PAGE, matchingRepos.length - repoLimit)} more`}
+                  </Button>
+                ) : null}
+              </>
+            )}
+        </PopoverContent>
+      </Popover>
+    </SettingsRow>
+  ) : null;
+  const usedInFirst = memberUse && row.canEdit;
 
   // Edit is its own step (Cust-MCP-Edit-flows): Cancel drops the draft,
   // a saved draft returns to the details.
@@ -241,7 +294,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     if (await copyToClipboardWithFallback(mcpConfigurationText(row.server))) toast.success("Configuration copied");
     else toast.error("Couldn’t copy the configuration.");
   };
-  const statusText = signingIn ? "Waiting for the browser…" : statusLine(row);
+  const statusText = signingIn ? noBrowser ? "Waiting for the code…" : "Waiting for the browser…" : statusLine(row);
   const statusAction = actions.onCheck ? (
     <Button variant="secondary" size="compact" loading={checking} disabled={busy || !enabled} onClick={actions.onCheck}>
       {row.status.tone === "error" ? "Check again" : "Check connection"}
@@ -289,7 +342,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         status={(
           <Badge variant="neutral" className="font-normal" data-mcp-status="">
             {STATUS_DOT[signingIn ? "warning" : row.tone] ? <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[signingIn ? "warning" : row.tone])} /> : null}
-            {signingIn ? "Signing in" : statusPill(row)}
+            {signingIn ? "Signing in" : shared && row.canEdit && row.tone === "success" ? "Shared" : statusPill(row)}
           </Badge>
         )}
         actions={readOnly ? undefined : (
@@ -338,12 +391,19 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             <SettingsList>
               {memberUse ? (
                 <>
-                  <SettingsRow htmlFor={`use-${row.key}`} label={`Use ${name}`}
+                  <SettingsRow {...(fixedOn ? {} : { htmlFor: `use-${row.key}` })} label={`Use ${name}`}
                     hint={required && !row.canEdit ? `Required by ${organizationName ?? "your organization"} admins`
                       : !enabled && !row.canEdit ? "An admin turned it off for everyone."
                         : row.memberOff ? "Off for you" : "Agents get its tools in new chats"}>
-                    <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled || required}
-                      onCheckedChange={actions.onUse} />
+                    {fixedOn ? (
+                      // Admins require it (Cust-MCP-Roles #2): a fixed On, not a switch that never moves.
+                      <span className="text-fg2 inline-flex items-center gap-1 text-xs leading-4.5" data-mcp-required="">
+                        <Lock aria-hidden="true" className="size-3.5" />On
+                      </span>
+                    ) : (
+                      <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={!row.memberOff} disabled={!!locked || busy || signingIn || !enabled || required}
+                        onCheckedChange={actions.onUse} />
+                    )}
                   </SettingsRow>
                   {row.canEdit ? (
                     <SettingsRow htmlFor={`share-${row.key}`} label="Share with members"
@@ -358,6 +418,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                         onCheckedChange={(membersCanTurnOff) => actions.onRequired?.(!membersCanTurnOff)} />
                     </SettingsRow>
                   ) : null}
+                  {usedInFirst ? usedInRow : null}
                 </>
               ) : (
                 <SettingsRow htmlFor={`use-${row.key}`} label={`Use ${name}`} hint={enabled ? "Agents get its tools in new chats" : "Off"}>
@@ -367,7 +428,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               )}
               {placement && actions.onMove ? (
                 <SettingsRow label="This computer only"
-                  hint={placement.lock ?? ((confirmMove ?? placement.checked) ? "Cloud chats and your other computers don’t get it" : "Off: runs here and in your cloud chats")}>
+                  hint={placement.lock ?? (confirmMove !== null ? (placement.checked ? "Was on" : "Was off")
+                    : placement.checked ? "Cloud chats and your other computers don’t get it" : "Off: runs here and in your cloud chats")}>
                   <Checkbox
                     aria-label="This computer only"
                     checked={confirmMove ?? placement.checked}
@@ -378,8 +440,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               ) : null}
               {placement && actions.onMove && confirm ? (
                 <div role="group" aria-label={confirm.title} className="flex flex-col gap-2">
-                  <p className="text-fg1 m-0 text-xs leading-4.5 font-medium">{confirm.title}</p>
-                  <p className="text-fg2 m-0 text-3xxs leading-4">{confirm.body}</p>
+                  <p className="text-fg2 m-0 text-xs leading-4.5">{confirm.body}</p>
                   {secretFields.map((field) => {
                     const fieldId = cloudSecretFieldId(field);
                     return (
@@ -395,7 +456,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   <div className="flex items-center justify-end gap-2">
                     <Button variant="ghost" size="compact" disabled={moving} onClick={closeConfirm}>Cancel</Button>
                     <Button variant="primary" size="compact" loading={moving} disabled={busy || signingIn || !!placement.lock || typedSecrets === null}
-                      onClick={() => void move(confirmMove!)}>Move</Button>
+                      onClick={() => void move(confirmMove!)}>{confirm.action}</Button>
                   </div>
                 </div>
               ) : null}
@@ -406,12 +467,18 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         {oauth && !readOnly ? (
           <Section title="Account">
             <SettingsList>
-              <SettingsRow label={accountText}>
-                {!signingIn && actions.onSignInWithoutBrowser && row.status.action === "connect" ? (
-                  <Button variant="ghost" size="compact" disabled={signInWaiting || busy || !enabled} onClick={actions.onSignInWithoutBrowser}>Without a browser</Button>
-                ) : null}
-                {accountAction}
-              </SettingsRow>
+              {noBrowser && signingIn ? (
+                <div className="py-3">
+                  <McpNoBrowserSignIn name={name} url={noBrowser.url} busy={noBrowser.busy} onCancel={actions.onCancelSignIn} onComplete={noBrowser.onComplete} />
+                </div>
+              ) : (
+                <SettingsRow label={accountText}>
+                  {!signingIn && actions.onSignInWithoutBrowser && row.status.action === "connect" ? (
+                    <Button variant="ghost" size="compact" disabled={signInWaiting || busy || !enabled} onClick={actions.onSignInWithoutBrowser}>Without a browser</Button>
+                  ) : null}
+                  {accountAction}
+                </SettingsRow>
+              )}
               {account && repository ? (
                 <SettingsRow htmlFor={`account-${row.key}`} label={`In ${repository}`}>
                   <Select value={account.selected} disabled={!!locked || busy || signingIn || !actions.onRepositoryAccount}
@@ -427,52 +494,10 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           </Section>
         ) : null}
 
-        {usedIn ? (
+        {usedIn && !usedInFirst ? (
           <Section title="Repositories">
             <SettingsList>
-              <SettingsRow label="Used in" hint={usedInEditable ? shared ? "Shared for these repositories" : "Turn it off for single repositories" : "Set by whoever manages it"}>
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <Button variant="secondary" size="compact" aria-label={`Used in: ${usedInSummary(usedIn)}`} className="max-w-56">
-                      <span className="min-w-0 truncate">{usedInSummary(usedIn)}</span>
-                      <ChevronDown aria-hidden="true" />
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" size="md" className="flex max-h-96 flex-col gap-2" data-mcp-used-in="">
-                    {repositories?.error && !repositories.data ? <MessageRow tone="error" role="alert" flush>{repositories.error}</MessageRow>
-                      : !repositories?.data ? (
-                        <div aria-busy="true" className="flex flex-col">
-                          {["46%", "34%"].map((width) => (
-                            <div key={width} aria-hidden className="flex h-8 items-center"><SkeletonLine style={{ width }} /></div>
-                          ))}
-                        </div>
-                      ) : (
-                        <>
-                          {repoChoices.length >= TOOL_SEARCH_FROM ? (
-                            <Input aria-label="Search repositories" placeholder="Search repositories" value={repoQuery}
-                              onChange={(event) => { setRepoQuery(event.target.value); setRepoLimit(TOOL_PAGE); }}
-                              className="text-fg1 font-sans text-xs" spellCheck={false} />
-                          ) : null}
-                          <ul aria-label={`Use ${name} in`} className="m-0 flex list-none flex-col p-0">
-                            {matchingRepos.slice(0, repoLimit).map((choice) => (
-                              <li key={choice.repository} className="flex min-h-8 items-center">
-                                <Checkbox checked={choice.used} disabled={!usedInEditable || busy}
-                                  onChange={() => actions.onUsedIn?.(choice.repository, !choice.used)} label={choice.label} />
-                              </li>
-                            ))}
-                            {repoChoices.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories yet.</li>
-                              : matchingRepos.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No repositories match.</li> : null}
-                          </ul>
-                          {matchingRepos.length > repoLimit ? (
-                            <Button variant="ghost" size="compact" className="self-start" onClick={() => setRepoLimit((limit) => limit + TOOL_PAGE)}>
-                              {`Show ${Math.min(TOOL_PAGE, matchingRepos.length - repoLimit)} more`}
-                            </Button>
-                          ) : null}
-                        </>
-                      )}
-                  </PopoverContent>
-                </Popover>
-              </SettingsRow>
+              {usedInRow}
             </SettingsList>
           </Section>
         ) : null}

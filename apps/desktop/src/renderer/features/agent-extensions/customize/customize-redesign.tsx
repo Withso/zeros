@@ -515,7 +515,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           ? await moveCloudServerToLocal(bridge, local.execution, { key: cloudKey, row, secrets })
           : await moveLocalServerToCloud(bridge, local.execution, { previous: row.server, organizationId: cloudOrganization.id, key: cloudKey });
         local.refreshGateway();
-        toast.success(toThisComputer ? `Moved ${name} to This computer` : `Moved ${name} to Myself`);
+        toast.success(toThisComputer ? `${name} moved to This computer` : `${name} moved to Myself`);
         // This computer's list is primed by the write; Myself lists the server once Zeros is read again.
         let arrived = true;
         if (toThisComputer) cloud.refresh();
@@ -710,6 +710,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     }
   };
 
+  const noBrowserHere = !!signIn.headless && !!openRow && signIn.signingIn === openRow.key && opened?.kind === "server";
   // A finished check is the open server's status, as in today's editor;
   // sign-in servers keep their account status.
   const checkedRow = openRow && lastCheck && openRow.server.auth !== "oauth" && (cloudToolsKey || localCheckable) ? (() => {
@@ -1099,6 +1100,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             placement={thisComputerOnly(openRow, placementContext)}
             repository={viewRepository}
             repositories={{ data: repositories.data, error: repositories.error?.message ?? null }}
+            noBrowser={noBrowserHere ? { url: signIn.headless!.url, busy: signIn.headlessBusy, onComplete: (code) => void signIn.completeHeadless(code) } : null}
             actions={{
               onToggle: (enabled) => toggle(openRow, enabled),
               onToolChange: (tool, allow) => setTool(openRow, tool, allow),
@@ -1154,7 +1156,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       </SideDrawer>
       {importing && category === "mcp" && view === "local" ? <McpImportDialog open onClose={() => setImporting(false)} /> : null}
       <HeadlessAuthModal
-        state={signIn.headless}
+        // The drawer shows it inline when it is open on that server (Cust-MCP-Signin #2).
+        state={noBrowserHere ? null : signIn.headless}
         busy={signIn.headlessBusy}
         onCancel={signIn.cancel}
         onComplete={(code) => void signIn.completeHeadless(code)}
