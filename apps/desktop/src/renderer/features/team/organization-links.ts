@@ -45,7 +45,7 @@ export function organizationDashboardUrl(
   appBaseUrl: string | null | undefined,
   options: {
     organizationId?: string;
-    section?: "general" | "members" | "teams" | "billing" | "profile";
+    section?: "general" | "members" | "teams" | "api-keys" | "billing" | "profile";
     action?: "create-organization";
   } = {},
   routerPath = ROUTER_PATH,

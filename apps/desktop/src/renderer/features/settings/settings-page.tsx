@@ -63,6 +63,7 @@ import {
   Building2,
   MousePointerClick,
   Users,
+  CreditCard,
   ArrowUpRight,
   type LucideIcon,
 } from "lucide-react";
@@ -809,7 +810,10 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                     return section ? [section] : [];
                   });
                   const members = group.key === "organization" && organization && !organizationMembers;
-                  if (sections.length === 0 && !members) return null;
+                  // The web dashboard offers API keys and Billing to members of a
+                  // real organization only; a default organization has neither.
+                  const webPages = group.key === "organization" && organization && !organization.isPersonal;
+                  if (sections.length === 0 && !members && !webPages) return null;
                   return (
                     <React.Fragment key={group.key}>
                       <div className={SETTINGS_GROUP_HEADER_CLS}>{group.label}</div>
@@ -818,6 +822,14 @@ function ScopedSettingsPage({ owner, personal }: { owner: string; personal: bool
                         {members && (
                           <SectionNavButton icon={Users} label="Members" isActive={false} external
                             onClick={() => void shellOpenUrl(organizationDashboardUrl(APP_BASE_URL, { organizationId: organization.id, section: "members" }))} />
+                        )}
+                        {webPages && (
+                          <>
+                            <SectionNavButton icon={KeyRound} label="API keys" isActive={false} external
+                              onClick={() => void shellOpenUrl(organizationDashboardUrl(APP_BASE_URL, { organizationId: organization.id, section: "api-keys" }))} />
+                            <SectionNavButton icon={CreditCard} label="Billing" isActive={false} external
+                              onClick={() => void shellOpenUrl(organizationDashboardUrl(APP_BASE_URL, { organizationId: organization.id, section: "billing" }))} />
+                          </>
                         )}
                         {sections.filter((section) => section.id !== "org-general").map((section) => renderSectionNav(section))}
                       </div>
