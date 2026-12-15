@@ -38,17 +38,17 @@ const button = (label: string) =>
   [...document.querySelectorAll("button")].find(item => item.textContent === label)!;
 
 describe("Initialize a folder", () => {
-  it("offers to publish to GitHub, on by default", () => {
+  it("offers to publish to GitHub, off until asked", () => {
     const onConfirm = vi.fn();
     act(() => root.render(createElement(InitializeProjectDialog, { folder: "/code/app", onClose: vi.fn(), onConfirm })));
     expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe("Create a workspace?");
     const toggle = document.querySelector<HTMLButtonElement>('[role="switch"]')!;
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    act(() => button("Initialize git and create").click());
-    expect(onConfirm).toHaveBeenLastCalledWith("/code/app", { publish: true });
-    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
     act(() => button("Initialize git and create").click());
     expect(onConfirm).toHaveBeenLastCalledWith("/code/app", { publish: false });
+    act(() => toggle.click());
+    act(() => button("Initialize git and create").click());
+    expect(onConfirm).toHaveBeenLastCalledWith("/code/app", { publish: true });
   });
 });
 

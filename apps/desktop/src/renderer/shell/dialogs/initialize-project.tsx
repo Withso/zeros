@@ -21,11 +21,11 @@ export function InitializeProjectDialog({
   onClose: () => void;
   onConfirm: (folder: string, options: { publish: boolean }) => void;
 }) {
-  // Same default as Start from scratch: a new repository usually wants a
-  // remote, and the Publish dialog still asks before creating it.
-  const [publish, setPublish] = useState(true);
+  // Opt-in, unlike Start from scratch: this folder already has content, and
+  // initializing should not chain into another dialog unless asked.
+  const [publish, setPublish] = useState(false);
   useEffect(() => {
-    if (folder !== null) setPublish(true);
+    if (folder !== null) setPublish(false);
   }, [folder]);
 
   return (
@@ -45,7 +45,7 @@ export function InitializeProjectDialog({
                 Publish to GitHub
               </span>
               <span className="text-fg2 text-xs">
-                Create a private repo after setup. Turn off to keep it local.
+                Create a private repo after setup.
               </span>
             </span>
             <Switch checked={publish} onCheckedChange={setPublish} />
