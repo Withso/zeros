@@ -262,6 +262,27 @@ describe("cloud PR status read on the Mac", () => {
     expect(read.checks?.total).toBe(2);
   });
 
+  it("adds the head commit's GitHub deployments, and keeps the checks when they cannot be read", async () => {
+    const deployed = (oid: string) => ({ headDeployments: { nodes: [{ commit: { oid, deployments: { nodes: [
+      { environment: "staging", state: "ACTIVE", description: null,
+        latestStatus: { state: "SUCCESS", environmentUrl: "https://staging.example.test", description: "Deployed" } },
+      { environment: "Preview", state: "ACTIVE", description: null, latestStatus: { state: "SUCCESS", environmentUrl: "https://example.test/", description: null } },
+    ] } } }] } });
+    expect(projectCloudPrStatus(graph(deployed(head))).checks.deployments).toEqual([
+      { environment: "vercel preview", state: "success", description: null, url: "https://example.test" },
+      { environment: "staging", state: "success", description: "Deployed", url: "https://staging.example.test" },
+    ]);
+    expect(projectCloudPrStatus(graph(deployed("c".repeat(40)))).checks.deployments.map((d) => d.environment)).toEqual(["vercel preview"]);
+    const { reader, githubFetch } = harness();
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph({ headDeployments: { nodes: [{ commit: { oid: head, deployments: null } }] } }),
+      errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "headDeployments", "nodes", 0, "commit", "deployments"] }] }));
+    const read = await reader.read(request);
+    expect(read.checks?.total).toBe(2);
+    expect(read.checks?.deployments.map((d) => d.environment)).toEqual(["vercel preview"]);
+    const query = (JSON.parse(String(githubFetch.mock.calls[0]![1]!.body)) as { query: string }).query;
+    expect(query).toContain("headDeployments: commits(last:1){nodes{commit{oid deployments(first:20,orderBy:{field:CREATED_AT,direction:DESC})");
+  });
+
   it("honors GitHub's backoff across every view, and treats other refusals as the control plane's to explain", async () => {
     const { reader, githubFetch, advance } = harness();
     githubFetch.mockResolvedValueOnce(new Response("ghu_leak upstream text", { status: 403, headers: { "retry-after": "30", "x-ratelimit-remaining": "12" } }));

@@ -734,6 +734,7 @@ export function ReviewView({
           hostLabel={provider.hostLabel}
           prUrl={prUrl}
           changes={changeCounts}
+          deployments={snap.checks?.deployments}
           savedAt={savedCopy && snap.error ? snap.restoredAt : null}
           onRefresh={() => void refresh()}
         />

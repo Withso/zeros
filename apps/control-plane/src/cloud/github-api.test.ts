@@ -568,6 +568,50 @@ describe("cloud GitHub API", () => {
     expect(result.deployments).toMatchObject([{ environment: "Preview deployment", state: "success" }]);
     expect(result.checks).toMatchObject([{ name: "Preview deployment", required: true, conclusion: "success" }]);
   });
+  it("adds the head commit's GitHub deployments without repeating a deployment status", async () => {
+    let asked: unknown;
+    const deployments = (oid: string) => Response.json({ data: { node: { commits: { nodes: [{ commit: { oid, deployments: { nodes: [
+      { environment: "staging", state: "ACTIVE", description: null,
+        latestStatus: { state: "SUCCESS", environmentUrl: "https://staging.example.test", description: "Deployed" } },
+      { environment: "staging", state: "INACTIVE", description: null, latestStatus: { state: "INACTIVE", environmentUrl: null, description: null } },
+      { environment: "Preview deployment", state: "ACTIVE", description: null, latestStatus: { state: "SUCCESS", environmentUrl: null, description: null } },
+      { environment: "docs", state: "WAITING", description: null, latestStatus: { state: "WAITING", environmentUrl: "javascript:alert(1)", description: null } },
+    ] } } }] } } } });
+    let headOid = head;
+    const { api } = fixture((path, init) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path === "/graphql") { asked = JSON.parse(String(init.body)); return deployments(headOid); }
+      if (path.includes("/check-runs")) return Response.json({ total_count: 0, check_runs: [] });
+      if (path.includes("/statuses")) return Response.json([
+        { context: "Preview deployment", state: "success", target_url: "https://preview.example.test", description: null },
+      ]);
+      if (path.includes("/branches/")) return new Response(null, { status: 404 });
+      return Response.json(pull);
+    });
+    const result = await api.checks(target, 7);
+    expect(asked).toMatchObject({ variables: { id: "PR_example" } });
+    expect(result.deployments).toEqual([
+      { environment: "Preview deployment", state: "success", description: null, url: "https://preview.example.test" },
+      { environment: "staging", state: "success", description: "Deployed", url: "https://staging.example.test" },
+      { environment: "docs", state: "waiting", description: null, url: null },
+    ]);
+    headOid = "c".repeat(40);
+    expect((await api.checks(target, 7)).deployments.map((d) => d.environment)).toEqual(["Preview deployment"]);
+  });
+
+  it("keeps the checks when the head commit's GitHub deployments cannot be read", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path === "/graphql") return Response.json({ data: { node: { commits: { nodes: [{ commit: { oid: head, deployments: null } }] } } },
+        errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] });
+      if (path.includes("/check-runs")) return Response.json({ total_count: 0, check_runs: [] });
+      if (path.includes("/statuses")) return Response.json([]);
+      if (path.includes("/branches/")) return new Response(null, { status: 404 });
+      return Response.json(pull);
+    });
+    await expect(api.checks(target, 7)).resolves.toMatchObject({ deployments: [] });
+  });
+
   it("re-runs the failed Actions runs of the head it was asked about", async () => {
     const posted: string[] = [];
     const { api } = fixture((path, init) => {

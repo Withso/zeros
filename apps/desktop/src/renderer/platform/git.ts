@@ -2229,8 +2229,10 @@ export interface PrCheckAnnotations {
   reason: string | null;
 }
 
+/** A deploy-like commit status or a GitHub deployment of the head commit. */
 export interface PrDeployment {
   environment: string;
+  /** Commit status state, or a GitHub deployment's latest status state, lowercase. */
   state: string;
   description: string | null;
   url: string | null;

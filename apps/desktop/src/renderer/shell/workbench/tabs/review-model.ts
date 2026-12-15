@@ -12,6 +12,7 @@ import type {
   PrCheck,
   PrChecksResult,
   PrCommitSummary,
+  PrDeployment,
   PrTimelineItem,
 } from "../../../platform/git";
 import {
@@ -197,6 +198,29 @@ export function summarizeChecks(data: PrChecksResult | null): ChecksSummary {
   if (counts.waiting > 0)
     return { tone: "waiting", label: "Waiting for approval", fraction };
   return { tone: "success", label: "All checks passed", fraction };
+}
+
+const DEPLOYMENT_STATE: Record<string, { label: string; variant: "success" | "failure" | "neutral" }> = {
+  success: { label: "Ready", variant: "success" },
+  failure: { label: "Failed", variant: "failure" },
+  error: { label: "Failed", variant: "failure" },
+  inactive: { label: "Inactive", variant: "neutral" },
+  waiting: { label: "Waiting", variant: "neutral" },
+};
+
+/** A deployment's state as its card and the header's menu name it. */
+export function deploymentState(d: PrDeployment): { label: string; variant: "success" | "failure" | "neutral" } {
+  return DEPLOYMENT_STATE[d.state] ?? { label: "Deploying", variant: "neutral" };
+}
+
+/** The deployments View deployment opens: one per web address, in the Checks tab's order. */
+export function viewableDeployments(deployments: readonly PrDeployment[] | undefined): PrDeployment[] {
+  const seen = new Set<string>();
+  return (deployments ?? []).filter((d) => {
+    if (!d.url || !/^https?:\/\//i.test(d.url) || seen.has(d.url)) return false;
+    seen.add(d.url);
+    return true;
+  });
 }
 
 // ── shared PR action gates ──────────────────────────────────

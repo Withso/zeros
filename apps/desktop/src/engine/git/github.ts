@@ -49,6 +49,12 @@ import { setGitCredentialSource } from "./credential-broker";
 import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunReason } from "../../../shared/check-run-reason";
 import { projectPrMergeState } from "./pr-merge-state";
 import {
+  DEPLOYMENT_CONTEXT,
+  DEPLOYMENTS_SELECTION,
+  mergeDeploymentCards,
+  type GithubDeploymentNode,
+} from "../../../shared/pr-deployments";
+import {
   GITHUB_GIT_HOST,
   GITHUB_GIT_HTTP_USERNAME,
   sanitizeGithubCredential,
@@ -2394,9 +2400,24 @@ export async function rerunFailedPrChecks(opts: {
   return { rerun };
 }
 
+/** The head commit's GitHub deployments, read with the PR's GraphQL ID. Empty when they cannot be read (a token
+ *  without deployment access, say): they never fail the checks. */
+async function headCommitDeployments(nodeId: string, sha: string): Promise<GithubDeploymentNode[]> {
+  const reply = await withAuthRetry(
+    (oct) => oct.graphql<{ node?: { commits?: { nodes?: Array<{ commit?: { oid?: string; deployments?: { nodes?: GithubDeploymentNode[] } | null } }> } } | null }>(
+      `query($id:ID!){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{oid ${DEPLOYMENTS_SELECTION}}}}}}}`,
+      { id: nodeId },
+    ),
+    ["graphql.headDeployments", nodeId, sha],
+  );
+  const commit = reply.node?.commits?.nodes?.[0]?.commit;
+  return commit?.oid === sha ? commit.deployments?.nodes ?? [] : [];
+}
+
 /** CI checks + deploy/preview statuses for a PR's head commit. Combines
  *  the Checks API (GitHub Actions etc.) with commit statuses (where
- *  external preview-deploy providers report, carrying target_url). */
+ *  external preview-deploy providers report, carrying target_url) and the
+ *  commit's GitHub deployments. */
 export async function getPrChecks(opts: {
   workspaceId: string;
   prNumber: number;
@@ -2409,7 +2430,9 @@ export async function getPrChecks(opts: {
   const sha = (pr.data as { head: { sha: string } }).head.sha;
   const base = (pr.data as { base?: { ref?: string } }).base?.ref;
   const requiredNames = base ? requiredCheckNames(owner, repo, base).catch(() => null) : Promise.resolve(null);
-  const [runs, statuses, required] = await Promise.all([
+  const nodeId = (pr.data as { node_id?: string }).node_id;
+  const githubDeployments = nodeId ? headCommitDeployments(nodeId, sha).catch(() => []) : Promise.resolve([]);
+  const [runs, statuses, required, deploymentNodes] = await Promise.all([
     withAuthRetry((oct) =>
       oct.checks.listForRef({ owner, repo, ref: sha, per_page: 100 }),
       ["checks.listForRef", owner, repo, sha, 100],
@@ -2424,6 +2447,7 @@ export async function getPrChecks(opts: {
       ["repos.listCommitStatusesForRef", owner, repo, sha, 100],
     ),
     requiredNames,
+    githubDeployments,
   ]);
   const checks: PrCheck[] = runs.data.check_runs.map((c) => {
     const reason = checkRunReason(c.conclusion, c.output);
@@ -2442,13 +2466,13 @@ export async function getPrChecks(opts: {
   // Commit statuses: keep only the latest per context (the API returns
   // newest-first). Surface deploy-like contexts as deployment cards.
   const seen = new Set<string>();
-  const deployments: PrDeployment[] = [];
+  const statusDeployments: PrDeployment[] = [];
   for (const s of statuses.data) {
     if (seen.has(s.context)) continue;
     seen.add(s.context);
-    const isDeployment = /deploy|pages|vercel|netlify|cloudflare|preview/i.test(s.context);
+    const isDeployment = DEPLOYMENT_CONTEXT.test(s.context);
     if (isDeployment) {
-      deployments.push({
+      statusDeployments.push({
         environment: s.context,
         state: s.state,
         description: s.description ?? null,
@@ -2466,6 +2490,7 @@ export async function getPrChecks(opts: {
       });
     }
   }
+  const deployments = mergeDeploymentCards(statusDeployments, deploymentNodes);
   let expected: Array<{ name: string }> | undefined;
   if (required) {
     for (const check of checks) check.required = required.has(check.name);

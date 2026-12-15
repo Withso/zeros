@@ -154,6 +154,53 @@ function checkRunAnnotationsReason(
   return bounded([...lines].join("\n"));
 }
 
+/** The head commit's GitHub deployments, newest first, in the pull request's own query. */
+const DEPLOYMENTS_SELECTION = `deployments(first:20,orderBy:{field:CREATED_AT,direction:DESC}){nodes{
+  environment state description latestStatus{state environmentUrl description}}}`;
+const DEPLOYMENTS_SHOWN = 10;
+const DEPLOYMENT_TEXT_MAX = 512;
+/** Commit status contexts shown as deployments rather than checks. */
+const DEPLOYMENT_CONTEXT = /deploy|pages|vercel|netlify|cloudflare|preview/i;
+
+type DeploymentCard = { environment: string; state: string; description: string | null; url: string | null };
+type GithubDeploymentNode = {
+  environment?: unknown; state?: unknown; description?: unknown;
+  latestStatus?: { state?: unknown; environmentUrl?: unknown; description?: unknown } | null | undefined;
+} | null;
+
+const deploymentText = (value: unknown) =>
+  typeof value === "string" && value.trim() ? value.trim().slice(0, DEPLOYMENT_TEXT_MAX) : null;
+/** Only a web address opens from a card. */
+const deploymentUrl = (value: unknown) =>
+  typeof value === "string" && value.length <= 2048 && /^https?:\/\/[^\s]+$/i.test(value) ? value : null;
+
+/** GitHub deployments (GraphQL, newest first) as deployment cards: the newest per environment, with its latest status's
+ * state and address. A deployment's own state stands in until it has a status. */
+function githubDeploymentCards(nodes: readonly GithubDeploymentNode[]): DeploymentCard[] {
+  const cards = new Map<string, DeploymentCard>();
+  for (const node of nodes) {
+    const environment = deploymentText(node?.environment);
+    if (!environment || cards.has(environment)) continue;
+    const status = node?.latestStatus ?? null;
+    const raw = (typeof status?.state === "string" ? status.state : typeof node?.state === "string" ? node.state : "pending")
+      .toLowerCase().slice(0, 32);
+    const state = raw === "active" ? "success" : raw === "abandoned" || raw === "destroyed" ? "inactive" : raw;
+    cards.set(environment, { environment, state, description: deploymentText(status?.description) ?? deploymentText(node?.description),
+      url: deploymentUrl(status?.environmentUrl) });
+    if (cards.size === DEPLOYMENTS_SHOWN) break;
+  }
+  return [...cards.values()];
+}
+
+/** Deployment cards from commit statuses, then the GitHub deployments that repeat none of them by name or address. */
+function mergeDeploymentCards(fromStatuses: DeploymentCard[], githubNodes: readonly GithubDeploymentNode[]): DeploymentCard[] {
+  const address = (url: string | null) => url?.toLowerCase().replace(/\/+$/, "") ?? null;
+  const names = new Set(fromStatuses.map(card => card.environment.toLowerCase()));
+  const urls = new Set(fromStatuses.map(card => address(card.url)).filter(Boolean));
+  return [...fromStatuses, ...githubDeploymentCards(githubNodes)
+    .filter(card => !names.has(card.environment.toLowerCase()) && !(card.url && urls.has(address(card.url))))];
+}
+
 function projection(p: Pull) {
   return {
     number: p.number,
@@ -882,6 +929,39 @@ export class CloudGithubApi {
     return { reason: checkRunAnnotationsReason(rows) ?? null };
   }
 
+  /** The head commit's GitHub deployments, read with the PR's GraphQL ID. Empty when they cannot be read (a token
+   * without deployment access, say): they never fail the checks. */
+  private async headDeployments(nodeId: string, sha: string): Promise<GithubDeploymentNode[]> {
+    const text = z.unknown();
+    const result = await this.http.json("/graphql", z.object({
+      data: z.object({
+        node: z.object({
+          commits: z.object({
+            nodes: z.array(z.object({
+              commit: z.object({
+                oid: z.string().max(64),
+                deployments: z.object({
+                  nodes: z.array(z.object({
+                    environment: text, state: text, description: text,
+                    latestStatus: z.object({ state: text, environmentUrl: text, description: text }).nullable().optional(),
+                  }).nullable()).max(20),
+                }).nullable().optional(),
+              }),
+            })).max(1),
+          }),
+        }).nullable(),
+      }),
+    }), {
+      method: "POST",
+      body: {
+        query: `query($id:ID!){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{oid ${DEPLOYMENTS_SELECTION}}}}}}}`,
+        variables: { id: nodeId },
+      },
+    });
+    const commit = result.data.node?.commits.nodes[0]?.commit;
+    return commit?.oid === sha ? commit.deployments?.nodes ?? [] : [];
+  }
+
   async checks(target: CloudGithubPrTarget, number: number) {
     const { repo, pull } = await this.readPull(target, number),
       path = repoPath(repo),
@@ -924,6 +1004,7 @@ export class CloudGithubApi {
           "The check list is incomplete. Open it in GitHub.",
         );
     }
+    const githubDeployments = this.headDeployments(pull.node_id, sha).catch(() => []);
     const statuses = await this.http.pages(
       `${path}/commits/${sha}/statuses`,
       z.object({
@@ -958,20 +1039,15 @@ export class CloudGithubApi {
         ...(reason ? { reason } : {}),
       };
     });
-    const deployments: {
-        environment: string;
-        state: string;
-        description: string | null;
-        url: string | null;
-      }[] = [],
+    const statusDeployments: DeploymentCard[] = [],
       seen = new Set<string>();
     const required = await requiredNames;
     for (const row of statuses) {
       if (seen.has(row.context)) continue;
       seen.add(row.context);
-      const isDeployment = /deploy|pages|vercel|netlify|cloudflare|preview/i.test(row.context);
+      const isDeployment = DEPLOYMENT_CONTEXT.test(row.context);
       if (isDeployment)
-        deployments.push({
+        statusDeployments.push({
           environment: row.context,
           state: row.state,
           description: row.description,
@@ -993,6 +1069,7 @@ export class CloudGithubApi {
       const reported = new Set(checks.map((row) => row.name));
       expected = [...required].filter((name) => !reported.has(name)).map((name) => ({ name }));
     }
+    const deployments = mergeDeploymentCards(statusDeployments, await githubDeployments);
     await this.sameRevision(target, repo, pull);
     const passed = checks.filter((row) =>
       ["success", "neutral", "skipped"].includes(row.conclusion ?? ""),
