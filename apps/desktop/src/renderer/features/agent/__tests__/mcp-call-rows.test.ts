@@ -20,6 +20,12 @@ describe("MCP call labels", () => {
     expect(metaForEvent(claude("mcp__zeros-gateway__github__list_prs")).mcp?.server).toBe("github");
   });
 
+  it("keeps a provider title that says more than the server and tool as the preview", () => {
+    expect(metaForEvent(call({ title: "linear:create_issue", rawInput: { server: "linear", tool: "create_issue" } })).target).toBeUndefined();
+    expect(metaForEvent(call({ title: "Inspect the release board", rawInput: { server: "linear", tool: "inspect" } })))
+      .toMatchObject({ label: "linear · inspect", target: "Inspect the release board" });
+  });
+
   it("keeps a call without a native identity as today", () => {
     const meta = metaForEvent(call({ title: "Some tool", rawInput: {} }));
     expect(meta).toMatchObject({ label: "MCP", target: "Some tool" });

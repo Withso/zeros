@@ -459,7 +459,7 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
       return {
         Icon: Plug,
         label: `${call.serverLabel} · ${call.toolLabel}`,
-        target: failed ? `${call.serverLabel} · ${call.toolLabel}` : undefined,
+        target: failed ? `${call.serverLabel} · ${call.toolLabel}` : call.description,
         trailing: mcpErrorLine(tool) ?? undefined,
         expandable: true,
         mcp: call,

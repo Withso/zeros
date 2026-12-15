@@ -107,7 +107,7 @@ export const EventRow = memo(function EventRow({
   const meta = useMemo(() => {
     const computed = metaOverride ?? metaForEvent(message, { streaming });
     const original = computed.mcp && computed.mcp.server === ctx.foldedMcpServer
-      ? { ...computed, label: computed.mcp.toolLabel, target: computed.target && computed.mcp.toolLabel }
+      ? { ...computed, label: computed.mcp.toolLabel, target: computed.target === computed.mcp.description ? computed.target : computed.target && computed.mcp.toolLabel }
       : computed;
     return localCli ? { ...original, Icon: Terminal, label: localCli.label, target: localCli.preview, targetFile: false } : original;
   }, [metaOverride, message, localCli, streaming, ctx.foldedMcpServer]);
