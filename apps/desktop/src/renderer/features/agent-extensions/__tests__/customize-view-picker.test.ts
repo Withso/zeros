@@ -50,7 +50,11 @@ describe("the Install MCPs for menu", () => {
     expect(trigger().getAttribute("aria-label")).toBe("Install MCPs for user, another view needs attention");
     await openMenu();
     const rows = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
-    expect(rows.map((row) => row.textContent)).toEqual(["This computer", "Myself", "AcmeNeeds attention"]);
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "This computerSessions on this computer only",
+      "Myselfin AcmeYour own sessions, here and in the cloud",
+      "AcmeNeeds attentionEveryone in Acme",
+    ]);
     expect(document.querySelectorAll('[role="menuitemradio"] svg')).toHaveLength(0);
     expect(rows[1]!.getAttribute("aria-checked")).toBe("true");
     expect(rows[1]!.getAttribute("data-state")).toBe("checked");

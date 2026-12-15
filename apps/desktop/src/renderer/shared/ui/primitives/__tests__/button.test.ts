@@ -149,3 +149,14 @@ describe("Button inline size", () => {
     expect(classesFor({ variant: "destructive" })).toContain("hover:opacity-90");
   });
 });
+
+describe("Button accent title trigger", () => {
+  it("sets accent words in a 16/24 heading line with 16px glyphs and no resting edge or fill", () => {
+    const classes = classesFor({ variant: "accent", size: "title" });
+    expect(classes).toEqual(expect.arrayContaining(["text-accent-text", "bg-transparent", "text-base", "leading-6", "py-0",
+      "hover:bg-bg1-hover", "data-[state=open]:bg-selected-bg", "[&_:where(svg:not([class*='size-']))]:size-4"]));
+    expect(classes).not.toContain("text-xs");
+    expect(classes).not.toContain("py-1");
+    expect(classes.filter((name) => /^border-(?!transparent)/.test(name))).toEqual([]);
+  });
+});
