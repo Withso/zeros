@@ -577,6 +577,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
 
   // Its layers, place and text stay the main's: those writes are refused.
   await at(sendPart, "click");
+  await leaveLayers();
   await expect(line).toHaveAttribute("data-design-component-of", "part");
   const partSource = await home();
   const partWrites = await writes();
