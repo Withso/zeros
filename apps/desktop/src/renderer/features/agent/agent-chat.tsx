@@ -157,6 +157,8 @@ import {
 } from "./composer-shell";
 import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
 import { ComposerAttachmentMenu } from "./composer-attachment-menu";
+import { useAttachFilesShortcut } from "./use-attach-files-shortcut";
+import { ComposerResizeEdge } from "./composer-resize-edge";
 import { ComposerDesignFramePill, useComposerDesignFrame } from "./composer-design-frame";
 import { prepareDesignFrameAttachments, withoutAutomaticDesignFrames, type DesignFrameAttachmentSelection } from "./design-frame-attachment";
 import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
@@ -4977,6 +4979,12 @@ function AgentChatBody({
     () => fileInputRef.current?.click(),
     [],
   );
+  useAttachFilesShortcut(
+    composerCardRef,
+    interactive && !askCollapsed && editingMessageId === null &&
+      composerOwnsFocus({ chatId, activeChatId, composerConcealed, cardHoldsKeyboard }),
+    handleAttachFiles,
+  );
   const openTranscriptPicker = useCallback(
     () => setTranscriptPickerOpen(true),
     [],
@@ -5150,6 +5158,7 @@ function AgentChatBody({
       // Runtime-generated markdown and scrollbars require this style scope.
       // Own it here so saved history matches chats mounted through ChatDeck.
       data-zeros-root=""
+      data-composer-pane=""
       className="zeros-agent-surface text-fg1 [container-type:inline-size] flex h-full min-h-0 flex-col bg-transparent text-sm [container-name:agent-chat]"
     >
       {childTabs}
@@ -5622,6 +5631,7 @@ function AgentChatBody({
               {/* Guarded-mode dotted frame (spaced round dots) — overlays the
               card edge; anchors to this relative card. */}
               {composerGuarded && !dragActive && !askCollapsed && <PlanModeFrame />}
+              <ComposerResizeEdge enabled={interactive && !composerConcealed && !askCollapsed} />
               {/* Slash / @ / # pickers anchor to THIS card (position: relative)
               so the popover matches the composer width,
               not the full-width wrapper above. */}
