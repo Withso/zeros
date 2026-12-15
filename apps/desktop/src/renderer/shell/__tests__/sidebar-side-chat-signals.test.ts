@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
+import { chatCompacting } from "../../features/agent/agent-activity";
 import { BLANK, useSessionsStore } from "../../features/agent/sessions-store";
 import type { Workspace } from "../../platform/git";
 import { agentSignalOfChats, readSidebarWorkspaceSignals, sidebarChatIdsByWorkspace } from "../use-sidebar-workspace-signals";
@@ -27,7 +28,7 @@ const inputs = rowAttributes.properties.flatMap((attribute) =>
   ts.isJsxAttribute(attribute) && inputNames.has(attribute.name.getText(sidebar))
     ? [attribute.getText(sidebar).replace(/=\{([\s\S]*)\}$/, ": ($1)")]
     : []);
-const signalNames = new Set(["liveTurn", "activity", "working", "awaitingKind", "unread", "rowStatus"]);
+const signalNames = new Set(["liveTurn", "compacting", "activity", "working", "awaitingKind", "unread", "rowStatus"]);
 const statements = rowFunction.body!.statements.filter((statement) =>
   ts.isVariableStatement(statement) &&
   statement.declarationList.declarations.some((declaration) => signalNames.has(declaration.name.getText(row))));
@@ -75,6 +76,7 @@ it.each([
   const context = {
     chatIdsByWorkspace, activityIdsByWorkspace, item: { workspace }, EMPTY_WORKSPACE_CHAT_IDS: [],
     useAnyChatWorkingActivity: (ids: readonly string[]) => signal(ids).working ? "running" : null,
+    useAnyChatCompacting: (ids: readonly string[]) => ids.some((id) => chatCompacting(useSessionsStore.getState().sessions[id])),
     useAnyChatAwaitingKind: (ids: readonly string[]) => signal(ids).awaiting,
     useAnyChatUnread: unread, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => null,
     setupAcknowledged: false, runFailed: false, setupFailureShown: () => false, cloudStatus: null, cloudAsleep: false, cloudSending: false,
@@ -93,7 +95,13 @@ it.each([
     pendingQuestions: [{ request: { blocking: true } }] as never,
   });
   expect(read()).toMatchObject({ rowStatus: { label: "Needs input" }, unread: false });
-  useSessionsStore.getState().setSession("closed-side", { ...BLANK, status: "ready" });
+  // Compact now outside a turn: the chat is ready, its compaction row runs.
+  const compaction = { id: "compact", kind: "tool", toolCallId: "compact", title: "Compacting..", toolKind: "compaction", rawInput: { trigger: "manual" } };
+  useSessionsStore.getState().setSession("closed-side", { ...BLANK, status: "ready", agentId: "codex", messages: [{ ...compaction, status: "in_progress" }] as never });
+  expect(read()).toMatchObject({ rowStatus: { label: "Compacting" }, working: true });
+  useSessionsStore.getState().setSession("closed-side", { ...BLANK, status: "streaming", agentId: "codex", messages: [{ ...compaction, status: "in_progress" }] as never });
+  expect(read()).toMatchObject({ rowStatus: { label: "Compacting" }, working: true });
+  useSessionsStore.getState().setSession("closed-side", { ...BLANK, status: "ready", messages: [{ ...compaction, status: "completed" }] as never });
   expect(read()).toEqual({ rowStatus: null, unread: false, working: false });
   expect(harness.read({ workspace, chatIds: ["closed-side"] }).unread).toBe(true);
 });
@@ -103,7 +111,7 @@ it("shows another Mac's cloud turn on the row when this Mac knows none of its ch
   let liveTurn: "working" | "waiting" | null = "working";
   const context = {
     chatIdsByWorkspace: new Map([[workspace.id, []]]), activityIdsByWorkspace: new Map([[workspace.id, []]]), item: { workspace },
-    EMPTY_WORKSPACE_CHAT_IDS: [], useAnyChatWorkingActivity: () => null, useAnyChatAwaitingKind: () => null,
+    EMPTY_WORKSPACE_CHAT_IDS: [], useAnyChatWorkingActivity: () => null, useAnyChatAwaitingKind: () => null, useAnyChatCompacting: () => false,
     useAnyChatUnread: () => false, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => liveTurn,
     setupAcknowledged: false, runFailed: false, setupFailureShown: () => false, cloudStatus: null, cloudAsleep: false, cloudSending: false,
   };
@@ -126,7 +134,7 @@ it("shows a stopped cloud row asleep while a stale chat says working, and workin
   let cloudStatus: string | null = "ready", cloudAsleep = false, cloudSending = false;
   const context = {
     chatIdsByWorkspace: new Map([[workspace.id, ["chat"]]]), activityIdsByWorkspace: new Map([[workspace.id, ["chat"]]]), item: { workspace },
-    EMPTY_WORKSPACE_CHAT_IDS: [], useAnyChatWorkingActivity: () => "running", useAnyChatAwaitingKind: () => null,
+    EMPTY_WORKSPACE_CHAT_IDS: [], useAnyChatWorkingActivity: () => "running", useAnyChatAwaitingKind: () => null, useAnyChatCompacting: () => false,
     useAnyChatUnread: () => false, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => "working",
     setupAcknowledged: false, runFailed: false, setupFailureShown: () => false,
     get cloudStatus() { return cloudStatus; }, get cloudAsleep() { return cloudAsleep; }, get cloudSending() { return cloudSending; },

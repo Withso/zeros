@@ -30,7 +30,7 @@ import {
   nativeInvoke,
   nativeListen,
 } from "@/renderer/platform/runtime";
-import { shellOpenUrl } from "@/renderer/platform/app";
+import { openChangelog } from "./changelog";
 import { useUpdater } from "@/renderer/platform/updater";
 import { useDocumentActive } from "@/renderer/state/use-document-active";
 import {
@@ -51,8 +51,6 @@ import { useRequiredUpdateStore } from "./required-update-state";
 import { RequiredUpdateScreen } from "./required-update-screen";
 import { readLocalWork, useLocalWork, type LocalWork } from "./local-setup-activity";
 import { mergeClientUpgradeRequired } from "../../../../shared/client-compatibility";
-
-const CHANGELOG_URL = "https://zeros.build/changelog";
 
 // How long to suppress the toast after the user dismisses it (×): re-surfacing
 // every hour just nags — a few hours strikes the balance. Tune freely.
@@ -87,10 +85,6 @@ const LOCAL_WORK_ACTIVITY: Record<LocalWork, { running: string; still: string; w
     withAgents: "Agents, setup and run action running",
   },
 };
-
-function openChangelog(): void {
-  void shellOpenUrl(CHANGELOG_URL).catch(() => {});
-}
 
 export function UpdateNotifications(): ReactElement | null {
   const { status, install } = useUpdater();

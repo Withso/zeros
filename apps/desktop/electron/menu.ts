@@ -254,6 +254,32 @@ export function installAppMenu(): void {
         label: "Window",
         submenu: [{ role: "minimize" }, { role: "zoom" }],
       },
+
+      // The renderer owns these dialogs and chords: the accelerators are shown,
+      // not registered, so ⌥⌘/ and ⌥⌘F keep reaching the renderer first.
+      // About Zeros (app menu) carries the version.
+      {
+        label: "Help",
+        role: "help",
+        submenu: [
+          {
+            label: "Keyboard Shortcuts",
+            accelerator: "Alt+CmdOrCtrl+/",
+            registerAccelerator: false,
+            click: () => emitEvent("menu-help", { item: "shortcuts" }),
+          },
+          {
+            label: "Send Feedback…",
+            accelerator: "Alt+CmdOrCtrl+F",
+            registerAccelerator: false,
+            click: () => emitEvent("menu-help", { item: "feedback" }),
+          },
+          {
+            label: "What's New",
+            click: () => emitEvent("menu-help", { item: "whats-new" }),
+          },
+        ],
+      },
     ];
 
     const menu = Menu.buildFromTemplate(template);

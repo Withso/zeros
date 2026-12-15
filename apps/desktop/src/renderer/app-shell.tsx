@@ -73,6 +73,8 @@ import { CommandPaletteController } from "./shell/command-palette-controller";
 import { useCommandPaletteHotkey } from "./shell/use-command-palette-hotkey";
 import { FeedbackDialog } from "./shell/dialogs/feedback-dialog";
 import { onFeedbackDialogRequest } from "./shell/feedback-controller";
+import { onAppPaletteRequest } from "./shell/palette-requests";
+import { openChangelog } from "./features/update/changelog";
 import {
   nextWorkbenchColumnState,
   onWorkbenchCollapseRequest,
@@ -123,7 +125,7 @@ import { DashboardPage } from "./features/dashboard/dashboard-page";
 import { CustomizePage } from "./features/agent-extensions/customize-page";
 import { RepoPage } from "./features/repositories/repo-page";
 import { usePublishRepositoryIconProjects, useWarmAutomaticRepositoryIcons } from "./features/repositories/repository-icons";
-import { onProjectChanged } from "./platform/app";
+import { onMenuHelp, onProjectChanged } from "./platform/app";
 import {
   loadStickyDefaults,
   saveStickyDefaults,
@@ -794,6 +796,24 @@ function ShellRouter() {
     [],
   );
   useCommandPaletteHotkey(toggleCommands, toggleFileSearch);
+  // The sidebar's Search and Help buttons, and the menu bar's Help menu.
+  React.useEffect(() => onAppPaletteRequest(setPalette), []);
+  React.useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void onMenuHelp((item) => {
+      if (item === "shortcuts") setPalette("shortcuts");
+      else if (item === "feedback") { if (isFeedbackConfigured()) setFeedbackOpen(true); }
+      else openChangelog();
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
   // ⇧⌘H goes Home from every page, Settings included.
   useGoHomeHotkey();
 
