@@ -14,8 +14,8 @@ import {
 } from "@zeros/protocol/remote-host";
 import type Database from "better-sqlite3";
 import {
-  HostAdapter, HOST_IMPLEMENTED_OPERATIONS,
-  type HostAnswerResponse, type HostDiffView, type HostEnginePort, type HostChatView, type RemoteHostEvent,
+  HostAdapter, HOST_IMPLEMENTED_OPERATIONS, hostDiagnosticCategory,
+  type HostAnswerResponse, type HostDiagnostic, type HostDiffView, type HostEnginePort, type HostChatView, type RemoteHostEvent,
 } from "../adapter";
 import { HostWorkspaceBindings } from "../bindings";
 import { EDIT_FIXTURE_SCRIPT, FixtureProvider, type FixtureStep } from "../fixture-provider";
@@ -213,12 +213,14 @@ function setup(
   const port = reuse?.port ?? new FakePort(event => sink.adapter?.onAgentEvent(event), script);
   const transcript = new HostTranscript(db, () => NOW);
   const edits = new HostFixtureEdits(db, () => NOW);
+  const diagnostics: HostDiagnostic[] = [];
   const adapter = sink.adapter = new HostAdapter({
     hostId: HOST, profileId: PROFILE, ledger, bindings, port,
     grant: controllerId => grants[controllerId], publish: (scope, event) => events.push({ scope, event }),
     digest: sha256, now: () => clock.now, transcript, fixtureEdits: edits,
+    diagnostic: entry => diagnostics.push(entry),
   });
-  return { adapter, port, bindings, ledger, events, grants, db, dir, sink, transcript, edits };
+  return { adapter, port, bindings, ledger, events, grants, db, dir, sink, transcript, edits, diagnostics };
 }
 
 let ops = 100;
@@ -904,6 +906,7 @@ describe("host adapter creation crash safety", () => {
     expect(host.ledger.get(operationId)).toMatchObject({ state: "unknown" });
     expect(host.bindings.list(HOST, PROFILE)).toEqual([]);
     expect(host.bindings.unboundReservations(HOST, PROFILE)).toMatchObject([{ operationId, nativeWorkspaceId: native }]);
+    expect(host.diagnostics).toEqual([{ operationId, operation: "workspace.create", stage: "engine-create", category: "UNEXPECTED", outcome: "unknown" }]);
   });
 
   it("never binds a workspace the engine can't prove this reservation made", async () => {
@@ -927,6 +930,7 @@ describe("host adapter creation crash safety", () => {
     const bind = vi.spyOn(host.bindings, "bindReservation").mockImplementationOnce(() => { throw new Error("SQLITE_BUSY"); });
     expect(await host.adapter.operate(me, built.input, built.params)).toEqual({ ok: false, reason: "outcome-unknown" });
     expect(host.ledger.get(operationId)).toMatchObject({ state: "unknown" });
+    expect(host.diagnostics).toEqual([{ operationId, operation: "workspace.create", stage: "bind", category: "UNEXPECTED", outcome: "unknown" }]);
     bind.mockRestore();
     expect(await host.adapter.reconcileReservations()).toEqual({ bound: 1, abandoned: 0, unresolved: 0 });
     expect(host.bindings.list(HOST, PROFILE)).toHaveLength(1);
@@ -994,6 +998,34 @@ describe("host adapter status", () => {
     expect(await host.adapter.status(me, create.input, create.params)).toEqual({ ok: true, result: { state: "succeeded", result: { workspaceId } } });
     expect(await host.adapter.status(me, prompt.input, prompt.params)).toEqual({ ok: true, result: { state: "succeeded", result: started.result } });
     expect(footprint(host)).toEqual(settled);
+  });
+
+  it("logs why a create failed on the host only, as its error code, never the error's text", async () => {
+    const host = setup();
+    host.port.createWorkspace = async () => {
+      throw Object.assign(new Error("Could not read origin URL from /Users/me/web. Run `git remote add origin <url>` first."), { code: "NOT_A_REPO" });
+    };
+    const operationId = randomUUID();
+    const create = request("workspace.create", repo(), { baseBranch: "main" }, me, operationId);
+    const result = await host.adapter.operate(me, create.input, create.params);
+    expect(result).toMatchObject({ ok: false, reason: "failed", error: { code: "host-operation-failed" } });
+    expect(JSON.stringify(result)).not.toMatch(/origin|Users/);
+    expect(host.diagnostics).toEqual([{ operationId, operation: "workspace.create", stage: "engine-create", category: "NOT_A_REPO", outcome: "failed" }]);
+    expect(JSON.stringify(host.diagnostics)).not.toMatch(/origin|Users/);
+    expect(host.events.map(entry => JSON.stringify(entry.event)).join("")).not.toMatch(/NOT_A_REPO/);
+
+    // A code that isn't a plain constant is not passed through, and a log that throws changes nothing.
+    expect(hostDiagnosticCategory(Object.assign(new Error("x"), { code: "/Users/me" }))).toBe("UNEXPECTED");
+    // A well-formed code that isn't a known one carries data too: refused.
+    expect(hostDiagnosticCategory(Object.assign(new Error("x"), { code: "MY_SECRET_REPO_NAME" }))).toBe("UNEXPECTED");
+    expect(hostDiagnosticCategory(Object.assign(new Error("x"), { code: "SQLITE_CONSTRAINT_TRIGGER" }))).toBe("SQLITE_CONSTRAINT");
+    expect(hostDiagnosticCategory(Object.assign(new Error("x"), { code: "ENOSPC" }))).toBe("ENOSPC");
+    expect(hostDiagnosticCategory("text")).toBe("UNEXPECTED");
+    const throwing = setup();
+    (throwing.adapter as unknown as { deps: { diagnostic: () => void } }).deps.diagnostic = () => { throw new Error("log full"); };
+    throwing.port.explode.add("createWorkspace");
+    const again = request("workspace.create", repo(), { baseBranch: "main" });
+    expect(await throwing.adapter.operate(me, again.input, again.params)).toMatchObject({ ok: false, reason: "failed" });
   });
 
   it("returns a failed outcome as its fixed error, with no host path", async () => {

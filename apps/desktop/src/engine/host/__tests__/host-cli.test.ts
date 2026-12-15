@@ -16,7 +16,7 @@ import { HostRepositories } from "../repositories";
 import { openHostProfile } from "../start";
 import { markHostFixtureProfile } from "../device-key-store";
 import { Client, FULL } from "../../transport/__tests__/remote-host-fixtures";
-import { cleanUpHostProcesses, connectController, createRequest, markFixtureProfile, provisioned } from "./host-process-fixtures";
+import { cleanUpHostProcesses, connectController, createRequest, markFixtureProfile, provisioned, remoteRequest } from "./host-process-fixtures";
 import { openSqlite } from "../../db/sqlite";
 import { hostStateDbFile } from "../profile";
 import { randomUUID } from "node:crypto";
@@ -202,6 +202,45 @@ describe("zeros host start and the admin channel", () => {
     await startHost(profile);
     const stale = await adminExchange(paths.socketPath, [{ type: "admin", id: "a", token, profileRoot: profile, op: "status" }]);
     expect(stale).toEqual({ results: [], closed: true });
+  });
+
+  it("prints why a create failed on the host's error output once, and never tells the controller", async () => {
+    const profile = tempProfile();
+    const { identity } = provision(profile);
+    // A repository with no commits: the engine refuses to create a workspace in it.
+    const empty = path.join(path.dirname(profile), "empty");
+    fs.mkdirSync(empty);
+    git(empty, "init", "-q", "-b", "main");
+    const opened = openHostProfile({ root: profile });
+    let issued: { controllerId: string; secret: string };
+    try {
+      const repositories = new HostRepositories(opened.hostDb, { profileRoot: opened.layout.root, desktopRoots: opened.desktopRoots });
+      repositories.approve("empty", empty);
+      issued = new HostControllers(opened.hostDb, identity, { repositoryActive: id => repositories.isActive(id) })
+        .issue({ repositories: { empty: FULL } });
+    } finally {
+      opened.release();
+    }
+    const host = await startHost(profile);
+    const { client, principal } = await connectController(host.status.controllerSocket!, identity, issued);
+    const operationId = randomUUID();
+    const create = remoteRequest(principal, "workspace.create", { kind: "repository", hostId: principal.hostId, repositoryId: "empty" }, {}, operationId);
+    const first = await client.call("operate", create, 10_000);
+    expect(first).toMatchObject({ ok: false, reason: "failed" });
+    // The replayed receipt and the status read say the same, and nothing more.
+    expect(await client.call("operate", create, 10_000)).toMatchObject({ ok: false, reason: "failed" });
+    await client.call("status", create, 10_000);
+    const told = JSON.stringify(client.frames);
+    expect(told).toContain("host-operation-failed");
+    expect(told).not.toMatch(/VALIDATION_FAILED|host-diagnostic|engine-create|empty\/|commits/i);
+
+    const diagnostics = host.err.filter(line => line.includes("host-diagnostic")).map(line => JSON.parse(line));
+    expect(diagnostics).toEqual([{
+      type: "host-diagnostic", operationId, operation: "workspace.create", stage: "engine-create", category: "VALIDATION_FAILED", outcome: "failed",
+    }]);
+    expect(host.err.join("\n")).not.toContain(empty);
+    await client.close();
+    await host.end();
   });
 
   it("revokes a connected controller through the running host: its session closes and its credential stops admitting", async () => {
