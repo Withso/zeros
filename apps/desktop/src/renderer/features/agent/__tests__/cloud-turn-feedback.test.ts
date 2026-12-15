@@ -42,7 +42,7 @@ function render(index = 0) {
       recovered: false, initialContent: true, editing: false,
       tail: activity.current ? { failure: slot.failure, failureKind: slot.failure?.kind, sessionStreaming: slot.status === "streaming",
         lastStopReason: slot.lastStopReason, activeTurnStartedAt: slot.activeTurnStartedAt, backgroundContinuationActive: false,
-        backgroundStartedAt: null, backgroundTasks: [], workflow: null } : null,
+        backgroundStartedAt: null, workflow: null } : null,
     }))));
 }
 function terminal(turnId = "one", state: "completed" | "cancelled" | "failed" = "completed") {

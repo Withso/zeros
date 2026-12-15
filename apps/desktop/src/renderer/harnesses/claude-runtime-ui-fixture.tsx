@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { AgentMessage, AgentToolMessage } from "@zeros/protocol/agent-messages";
 import { CLAUDE_ORGANIZATION_STARTUP_MESSAGES } from "@zeros/protocol/claude-startup-notice";
 import { TurnEventList } from "../features/agent/turn-event-list";
+import { BackgroundTasksCard } from "../features/agent/background-task-activity";
 import { BackgroundTaskRecord } from "../features/agent/renderers/background-task-record";
 import { SubagentCard } from "../features/agent/renderers/tool-subagent";
 import { EventRowRenderer } from "../features/agent/renderers/event-row-renderer";
@@ -118,8 +119,9 @@ export function ClaudeRuntimeUiFixture({ ctx, connected, openProviderSettings }:
               <span className="text-fg3 text-xs">{state.label}</span>
               <BackgroundTaskRecord message={background(state.ordinal, state.status)} ctx={ctx} />
               <TurnEventList events={[]} activityEvents={[background(state.ordinal, state.status)]} isActive isStreaming={false}
-                activityStartedAt={startedAt} ctx={{ ...ctx, activeTurnStartedAt: startedAt }}
-                backgroundTasks={state.waiting ? [{ taskId: "b7k2m9", name: "pnpm dev --watch", startedAt: Date.now() - 12_000, updatedAt: startedAt }] : []} />
+                activityStartedAt={startedAt} ctx={{ ...ctx, activeTurnStartedAt: startedAt }} />
+              <BackgroundTasksCard waiting onStop={async () => {}}
+                tasks={state.waiting ? [{ taskId: "b7k2m9", name: "pnpm dev --watch", startedAt, updatedAt: startedAt }] : []} />
             </div>
           ))}
         </div>
@@ -183,7 +185,8 @@ function MonitorActivityFixture({ ctx, startedAt }: { ctx: RendererContext; star
           : state === "one" ? "One check has finished. The remaining check is still running."
           : state === "watcher" ? "Both checks have finished." : "The watcher reported the results. I’m reviewing them.",
       }]} isActive isStreaming={activity === "running"} activityStartedAt={startedAt}
-        backgroundTasks={activity === "waiting" ? tasks : []} ctx={{ ...ctx, activeTurnStartedAt: startedAt }} />
+        ctx={{ ...ctx, activeTurnStartedAt: startedAt }} />
+      <BackgroundTasksCard tasks={tasks} waiting={activity === "waiting"} onStop={async () => {}} />
     </section>
   );
 }

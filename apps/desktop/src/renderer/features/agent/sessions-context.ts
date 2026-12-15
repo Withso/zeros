@@ -151,7 +151,8 @@ export interface SessionsActions {
   stopBrowserUse(chatId: string, browserSessionId: string): Promise<void>;
   /** Stop one background task while leaving the foreground turn and sibling
    * tasks alone. Fire-and-forget; the next provider snapshot removes it. */
-  stopBackgroundTask(chatId: string, taskId: string): void;
+  /** Resolves once the agent accepted Stop; the task leaves with its next snapshot. */
+  stopBackgroundTask(chatId: string, taskId: string): Promise<void>;
   openBoundaryPort(
     chatId: string,
     portId: string,

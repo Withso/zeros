@@ -25,6 +25,8 @@ export class FakeQuery extends Channel<unknown> {
   constructor(readonly args: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) { super(); this.input = args.prompt[Symbol.asyncIterator](); }
   async read(): Promise<SDKUserMessage> { const next = await this.input.next(); if (next.done) throw new Error("Input ended"); return next.value; }
   async interrupt(): Promise<void> { this.interrupts++; }
+  stoppedTasks: string[] = [];
+  async stopTask(taskId: string): Promise<void> { this.stoppedTasks.push(taskId); }
   async setModel(model: string): Promise<void> { this.models.push(model); }
   async applyFlagSettings(settings: Record<string, unknown>): Promise<void> { this.flagSettings.push(settings); }
   close(): void { this.closed = true; this.end(); }
