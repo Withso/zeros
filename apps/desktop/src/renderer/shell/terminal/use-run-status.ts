@@ -21,6 +21,7 @@ import {
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { isNativeRuntime } from "../../platform/runtime";
 import { useGitRefreshKey } from "../use-git-refresh-key";
+import { clearRunPending } from "./run-pending-store";
 
 export type RunStatusMap = Record<string, WorkspaceRunActionStatus>;
 
@@ -142,6 +143,12 @@ export function useRunStatuses(
           },
           refreshKey,
         );
+        // A Stop stays pending until a read shows the run is no longer live,
+        // even a superseded read: at worst it re-enables Stop early.
+        actionIds.forEach((id, index) => {
+          if (res.actions[id]?.state !== "running")
+            clearRunPending(sessionIds[index]!, "stopping");
+        });
         if (!cancelled) {
           cacheRunStatuses(cacheKey, res.actions);
           failedKeysRef.current.delete(cacheKey);

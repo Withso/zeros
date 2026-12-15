@@ -96,6 +96,8 @@ import { useOpenBrowserInWorkbench } from "../use-open-browser";
 import { prefetchSettingsForRepo } from "../../../features/settings/use-settings";
 import { useRunControl } from "../../terminal/use-run-control";
 import { useRunStatuses } from "../../terminal/use-run-status";
+import { useRunPending } from "../../terminal/run-pending-store";
+import { runSessionId } from "../../../platform/workspace-run-identity";
 import { publishRunActivity } from "../../terminal/run-activity-store";
 import { SETUP_SUBTAB } from "../../terminal/use-setup-control";
 import { useRetainedViewKeys } from "../../use-retained-view-keys";
@@ -414,7 +416,7 @@ export function TerminalPanel({
     if (!actionsReady || !runStatusesReady) return;
     publishRunActivity(folderKey, anyRunActionRunning);
   }, [actionsReady, runStatusesReady, anyRunActionRunning, folderKey]);
-  // The Run sub-tab shows its "Add run script" state when the repo (verifiably)
+  // The Run sub-tab shows its "Add run action" state when the repo (verifiably)
   // defines no actions — the affordance must never fully disappear.
   const showRunAdd = actionsReady && actions.length === 0;
 
@@ -923,6 +925,7 @@ export function TerminalPanel({
                 panelEntry.runActionId && (
                   <RunSessionButtons
                     folderKey={folderKey}
+                    runActionId={panelEntry.runActionId}
                     title={panelEntry.title}
                     previewUrl={panelEntry.previewUrl}
                     showLabels
@@ -1086,7 +1089,7 @@ export function TerminalPanel({
           </RetainedTerminalSurface>
         );
       })}
-      {/* Run — the zero-actions "Add run script" state (the affordance
+      {/* Run — the zero-actions "Add run action" state (the affordance
             never fully disappears; also what a removed action falls back to —
             no stale badge/Rerun for a script that no longer exists). */}
       <RetainedTerminalSurface target={targetFor(folderKey, RUN_ADD_SUBTAB)}>
@@ -1347,8 +1350,9 @@ function useAutoDismissRunBadge(
  *   • no session + unknown     → skeleton while reading; Start if the read fails
  *   • no session + last result → Setup-style last-run layout (badge pinned
  *                                 bottom-right, "Run again")
- *   • no session + running     → "Starting …" beat (engine spawned it; the
- *                                 registry sync is about to attach the tab)
+ *   • no session + running     → "Starting …" beat (from the click until the
+ *     or starting                  engine answers, then until the registry
+ *                                 sync attaches the tab)
  *   • session + running        → output only; live controls stay in the header
  *   • session + outcome        → bottom-right badge (auto-dismiss 15s after
  *                                 viewed; "stopped" persists) + 24px "Rerun" */
@@ -1374,6 +1378,7 @@ export function RunActionOverlay({
   const state = status?.state ?? null;
   const running = state === "running";
   const outcome: RunOutcome | null = isRunOutcome(state) ? state : null;
+  const starting = useRunPending(runSessionId(folderKey, action.id)) === "starting";
 
   // A NEW run resets this action's badge dismissal — its outcome deserves its
   // own 15s.
@@ -1388,7 +1393,7 @@ export function RunActionOverlay({
   const badgeVisible = useAutoDismissRunBadge(slot, dismissKey, visible);
 
   if (!session) {
-    if (!runStatusesReady && !runStatusesFailed) {
+    if (!runStatusesReady && !runStatusesFailed && !starting) {
       return (
         <div className="pointer-events-auto absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden">
           <EmptyState
@@ -1413,7 +1418,7 @@ export function RunActionOverlay({
       // state. (The wrapper above is pointer-events-none, so each branch opts
       // itself back in — see the note there.)
       <div className="pointer-events-auto absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden">
-        {running ? (
+        {running || starting ? (
           <Stack
             gap={3}
             align="center"
@@ -1498,8 +1503,8 @@ export function RunActionOverlay({
       {outcome && (outcome === "stopped" || badgeVisible) && (
         <RunStatusBadge outcome={outcome} />
       )}
-      <Button variant="secondary" onClick={onStart}>
-        <RotateCw />
+      <Button variant="secondary" loading={starting} onClick={onStart}>
+        {!starting && <RotateCw />}
         Rerun
       </Button>
     </div>
@@ -1583,7 +1588,7 @@ function RunActionControlSkeleton({ action }: { action: RunAction }) {
 }
 
 /** The Run sub-tab's body when no run actions are configured: the
- *  affordance stays discoverable — illustration → "Add run script" (opens
+ *  affordance stays discoverable — illustration → "Add run action" (opens
  *  Settings → Run actions) → one-line description. Also the state a repo
  *  falls back to when its last action is REMOVED: no stale outcome badge or
  *  Rerun for a script that no longer exists. */
@@ -1595,7 +1600,7 @@ function RunAddEmpty() {
       title="Run"
       action={
         <Button variant="secondary" onClick={() => openRunActions()}>
-          Add run script
+          Add run action
         </Button>
       }
     >
@@ -1659,7 +1664,7 @@ function TerminalSubTabStrip({
    *  stopped); null while Setup is active or there's nothing to signal. */
   setupDot: "running" | SetupOutcome | null;
   actions: RunAction[];
-  /** Render the zero-actions "Run" tab (the "Add run script" state). */
+  /** Render the zero-actions "Run" tab (the "Add run action" state). */
   showRunAdd: boolean;
   runIdFor(actionId: string): string;
   runStatuses: Record<string, WorkspaceRunActionStatus>;

@@ -16,7 +16,7 @@
 // upgrades the repo to the actions model without hand-editing TOML.
 // ──────────────────────────────────────────────────────────
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Plus, Trash2 } from "lucide-react";
 import { parseRunActions, type RunAction } from "@zeros/protocol/run-actions";
@@ -148,11 +148,14 @@ export function RunActionsSection({
   layer,
   root,
   mainRepoRoot,
+  children,
 }: {
   project: Project;
   layer: EditableRepoLayer;
   root: string;
   mainRepoRoot?: string;
+  /** Rows that govern every run action (auto-run, run mode), after the list. */
+  children?: ReactNode;
 }) {
   const resolved = useResolvedSettings(root, mainRepoRoot);
   const repo = useSettingsLayer(layer, root);
@@ -354,6 +357,7 @@ export function RunActionsSection({
           ))}
         </div>
       )}
+      {children}
     </SettingsSection>
   );
 }
