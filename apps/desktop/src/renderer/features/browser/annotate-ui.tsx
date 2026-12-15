@@ -156,7 +156,13 @@ export function AnnotateToggleButton({
 
 // ── Notes list (Send's menu) ───────────────────────────────
 
-function AnnotateNotesMenu({ session, pageUrl }: { session: AnnotateSession; pageUrl: string }) {
+/** A listed note's own words. Its tags show as pins on the page, so the row
+ * leaves them out (frame 08b); a note of only picks falls back to them. */
+export function annotateNoteListText(note: Pick<AnnotateNote, "segments" | "items">): string {
+  return segmentsText(note.segments).replace(/\s+/g, " ").trim() || annotateNotePreview(note);
+}
+
+export function AnnotateNotesMenu({ session, pageUrl }: { session: AnnotateSession; pageUrl: string }) {
   const groups = React.useMemo(() => {
     const byPage = new Map<string, AnnotateNote[]>();
     for (const note of session.notes) {
@@ -169,7 +175,20 @@ function AnnotateNotesMenu({ session, pageUrl }: { session: AnnotateSession; pag
   const currentKey = session.pageNotes[0]?.pageUrl ?? null;
   return (
     <DropdownMenuContent align="end" className="w-80">
-      <DropdownMenuLabel>{countLabel(session.notes.length)}</DropdownMenuLabel>
+      {/* "4 notes" with Clear all beside it (frame 08b). Clear all is a menu
+          row so the arrow keys still reach it. */}
+      <div className="flex items-center justify-between gap-2">
+        <DropdownMenuLabel className="min-w-0 flex-1 truncate">
+          {countLabel(session.notes.length)}
+        </DropdownMenuLabel>
+        <DropdownMenuItem
+          onSelect={session.clearNotes}
+          className="text-fg3 data-[highlighted]:text-fg1 w-auto shrink-0"
+          data-annotate-clear-all=""
+        >
+          Clear all
+        </DropdownMenuItem>
+      </div>
       <div className="max-h-80 overflow-y-auto">
         {groups.map(([page, notes]) => (
           <DropdownMenuGroup key={page}>
@@ -179,31 +198,56 @@ function AnnotateNotesMenu({ session, pageUrl }: { session: AnnotateSession; pag
             </DropdownMenuLabel>
             {notes.map((note) => {
               const missing = session.missingNoteIds.has(note.id);
-              const preview = annotateNotePreview(note) || segmentsText(note.segments);
+              const text = annotateNoteListText(note);
               return (
                 <DropdownMenuItem
                   key={note.id}
                   onSelect={() => session.openListedNote(note)}
                   onPointerEnter={() => session.highlightPin(note.id)}
                   onPointerLeave={() => session.highlightPin(null)}
-                  className={cn(missing && "text-fg3")}
+                  onKeyDown={(event) => {
+                    // The row's own delete, for keyboards (the ✕ is pointer only).
+                    if (event.key !== "Delete" && event.key !== "Backspace") return;
+                    event.preventDefault();
+                    session.deleteNoteById(note.id);
+                  }}
+                  className={cn("group/note-row", missing && "text-fg3")}
+                  data-annotate-note-row={note.id}
                 >
                   <NoteNumber value={note.number} muted={missing} />
-                  <span className="min-w-0 flex-1 truncate">{preview}</span>
                   {missing ? (
                     <Unlink aria-label="Not found on this page" className="text-fg3" />
                   ) : null}
+                  <span className="min-w-0 flex-1 truncate">{text}</span>
+                  <span className="-my-1 flex shrink-0 items-center opacity-0 transition-opacity duration-fast group-hover/note-row:opacity-100 group-data-[highlighted]/note-row:opacity-100 motion-reduce:transition-none">
+                    <IconButton
+                      size="compact"
+                      label="Edit note"
+                      tabIndex={-1}
+                      // Its click reaches the row, which opens the note.
+                    >
+                      <Pencil aria-hidden="true" />
+                    </IconButton>
+                    <IconButton
+                      size="compact"
+                      label="Delete note"
+                      tabIndex={-1}
+                      onClick={(event) => {
+                        // Deleting keeps the menu open on the rest.
+                        event.preventDefault();
+                        event.stopPropagation();
+                        session.deleteNoteById(note.id);
+                      }}
+                    >
+                      <X aria-hidden="true" />
+                    </IconButton>
+                  </span>
                 </DropdownMenuItem>
               );
             })}
           </DropdownMenuGroup>
         ))}
       </div>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem variant="destructive" onSelect={session.clearNotes}>
-        <Trash2 aria-hidden="true" />
-        Clear all
-      </DropdownMenuItem>
     </DropdownMenuContent>
   );
 }
