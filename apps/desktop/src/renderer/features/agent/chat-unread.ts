@@ -82,6 +82,11 @@ export function subscribeChatsInView(listener: (chatIds: ReadonlySet<string>) =>
   };
 }
 
+/** Whether the chat is on screen now (in the deck or a mounted Workbench view). */
+export function chatInView(chatId: string): boolean {
+  return inView.has(chatId);
+}
+
 export function chatUnread(chatId: string): boolean {
   return current().has(chatId);
 }

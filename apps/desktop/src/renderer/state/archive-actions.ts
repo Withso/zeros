@@ -112,13 +112,13 @@ const WORKSPACE_FAILURE_FALLBACK = "Refresh the workspace list, then try again."
 
 /** A restore or unarchive failure in plain words: the engine's remediation or
  * a known Git failure's next step, with the raw text (which can name ids and
- * paths) in the log and behind Copy details. */
+ * paths) in the log and in what the toast's Copy icon copies. */
 function toastWorkspaceFailure(title: string, err: unknown, workspace: Workspace): void {
   const failure = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK, { cloud: workspace.placement === "cloud" });
   console.warn(`[workspaces] ${title}: ${failure.detail}`);
   toast.error(title, {
     description: failure.summary,
-    action: { label: "Copy details", onClick: () => copyToClipboard(failure.detail) },
+    details: failure.detail,
   });
 }
 
@@ -851,10 +851,9 @@ function settleArchiveLive(
   if (!failure) return;
   trackGitOp({ op: "workspace_archive", outcome: "error", error: failure.error });
   if (flight?.desired !== "live") {
-    const detail = failure.detail;
     toast.error(failure.title, {
       description: failure.description,
-      ...(detail ? { action: { label: "Copy details", onClick: () => copyToClipboard(detail) } } : {}),
+      ...(failure.detail ? { details: failure.detail } : {}),
     });
   }
 }

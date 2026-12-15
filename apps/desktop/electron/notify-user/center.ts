@@ -1,5 +1,5 @@
 import { NOTIFY_USER_LIMITS, type NotifyUserKind } from "@zeros/protocol/notify-user";
-import { notifyUserViewKey, type NotifyUserChat } from "../../shared/notify-user";
+import { notifyUserBody, notifyUserViewKey, type NotifyUserChat } from "../../shared/notify-user";
 
 /** One NotifyUser, from the device channel or an attached app's bridge. */
 export interface NotifyUserArrival {
@@ -9,6 +9,8 @@ export interface NotifyUserArrival {
   /** The worker's chat id (not the renderer's scoped id). */
   chatId: string;
   workspaceName: string;
+  /** Names the chat in the body when it has a title. */
+  chatTitle?: string;
   kind: NotifyUserKind;
   turnKey?: string;
   /** Device events carry it; a stale one is dropped. */
@@ -47,7 +49,8 @@ export class NotifyUserCenter {
     if (this.isInFocusedView(arrival)) return true;
     const { organizationId, workspaceId, chatId } = arrival;
     const target = { workspaceId, chatId, ...(organizationId ? { organizationId } : {}) };
-    this.deps.show(target, arrival.workspaceName, arrival.kind === "review" ? "Ready for review" : "Has a question", arrival.turnKey);
+    const message = arrival.kind === "review" ? "Ready for review" : "Has a question";
+    this.deps.show(target, arrival.workspaceName, notifyUserBody(message, arrival.chatTitle), arrival.turnKey);
     return true;
   }
 }

@@ -31,7 +31,10 @@ vi.mock("../team-sharing-state", () => ({ myUserId: () => "my-user" }));
 import { chatUnread, resetChatUnreadForTests, setChatsInView } from "../../features/agent/chat-unread";
 import { useSessionsStore } from "../../features/agent/sessions-store";
 import { cloudScopedId } from "../bridge/cloud-workspace-key";
-import { noteAttention, openNotifiedChat, startNotifyUser } from "../notify-user";
+import { useWorkspaceStore } from "../../state/workspace-store";
+import { isNamedChatTitle } from "../../shared/lib/workspace-name";
+import { notifyUserBody } from "../../../../shared/notify-user";
+import { backgroundChatToast, noteAttention, openNotifiedChat, startNotifyUser } from "../notify-user";
 
 const update = { sessionUpdate: "attention", notificationId: "0f0e0d0c-0b0a-4908-8706-050403020100", kind: "review", title: "Ready for review", message: "Done." };
 const scoped = (chatId: string) => cloudScopedId({ organizationId: org, workspaceId: ws }, chatId);
@@ -46,6 +49,59 @@ describe("NotifyUser in the renderer", () => {
     state.docs = [{ id: ws, organizationId: org, name: "branch-slug", title }];
     noteAttention(scoped(workspaceName), update);
     expect(state.invokes[0]).toMatchObject({ cmd: "notify_user_attention", args: { workspaceName } });
+  });
+  it.each(["", " ", "Untitled", "New chat", " New chat ", "Fix login", "untitled"])("names chat %j in a notification exactly when the app calls it named", title => {
+    expect(notifyUserBody("Agent finished", title) !== "Agent finished").toBe(isNamedChatTitle(title));
+  });
+  it("names the chat for Local and cloud notifications and leaves an untitled chat unnamed", () => {
+    const real = useWorkspaceStore.getState();
+    const getState = vi.spyOn(useWorkspaceStore, "getState").mockReturnValue({ ...real, chats: [
+      { id: "local-titled", folder: "/repo", title: "Fix login" },
+      { id: scoped("cloud-titled"), folder: `cloud://${org}/${ws}`, title: "Ship docs" },
+      { id: "local-untitled", folder: "/repo", title: "  " },
+    ] } as never);
+    const store = useSessionsStore.getState();
+    const stop = startNotifyUser();
+    try {
+      state.docs = [{ id: ws, organizationId: org, name: "branch-slug", title: "Cloud workspace" }];
+      noteAttention(scoped("cloud-titled"), update);
+      expect(state.invokes.find(call => call.cmd === "notify_user_attention")?.args).toMatchObject({ chatTitle: "Ship docs" });
+      for (const id of ["local-titled", "local-untitled"]) {
+        store.patchSession(id, { cwd: "/repo", status: "streaming" });
+        store.patchSession(id, { pendingPermission: { permissionId: `${id}-p`, request: {} } as never });
+      }
+      const sent = state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args);
+      expect(sent).toEqual([
+        expect.objectContaining({ chatId: "local-titled", chatTitle: "Fix login" }),
+        expect.not.objectContaining({ chatTitle: expect.anything() }),
+      ]);
+    } finally {
+      stop();
+      getState.mockRestore();
+    }
+  });
+  it("names the workspace of an off-screen chat in its toast and opens that chat, for Local and cloud", async () => {
+    const store = useSessionsStore.getState();
+    state.workspaces = [{ path: "/fixture/app", id: "app", branch: "zeros/app", title: "App work" }];
+    store.patchSession("toast-local", { cwd: "/fixture/app" });
+    const local = backgroundChatToast("toast-local", { description: "disk full" });
+    expect(local).toMatchObject({ description: "App work · disk full", action: { label: "Open" } });
+    local.action!.onClick();
+    await vi.waitFor(() => expect(state.open).toHaveBeenCalledWith({ scheme: "zeros", kind: "chat", id: "toast-local", source: "notification" }));
+
+    state.docs = [{ id: ws, organizationId: org, name: "branch-slug", title: "Cloud work" }];
+    const cloud = backgroundChatToast(scoped("toast-cloud"), {});
+    expect(cloud.description).toBe("Cloud work");
+    cloud.action!.onClick();
+    await vi.waitFor(() => expect(state.open).toHaveBeenLastCalledWith({ scheme: "zeros", kind: "cloud-workspace", organizationId: org, workspaceId: ws, chatId: "toast-cloud" }));
+
+    // Retry keeps the one action slot; the workspace is still named.
+    const retry = { label: "Retry", onClick: vi.fn() };
+    expect(backgroundChatToast("toast-local", { description: "x", action: retry })).toEqual({ description: "App work · x", action: retry });
+    // A chat on screen keeps its toast as it is.
+    setChatsInView(["toast-local"]);
+    expect(backgroundChatToast("toast-local", { description: "x" })).toEqual({ description: "x" });
+    setChatsInView([]);
   });
   it("uses the rendered branch label for a legacy Cloud sidebar row", () => {
     state.workspaces = [{ id: `cloud://${org}/${ws}`, branch: "zeros/visible", placement: "cloud" }];
