@@ -3,7 +3,7 @@ import {
   useDesignCheckoutStatus,
 } from "./design-checkout-state";
 import React, { useCallback, useState } from "react";
-import { Frame } from "lucide-react";
+import { PenTool } from "lucide-react";
 import type {
   Workspace,
   DesignWorkspaceSnapshotWire,
@@ -154,7 +154,7 @@ export function DesignWorkbenchSurface({
     // and shows the spinner.
     return (
       <EmptyState
-        icon={Frame}
+        icon={PenTool}
         title="Design"
         data-design-tab-empty=""
         action={
@@ -188,7 +188,7 @@ export function DesignWorkbenchSurface({
       </div>
     );
   return (
-    <EmptyState icon={Frame} data-design-tab-empty="">
+    <EmptyState icon={PenTool} data-design-tab-empty="">
       {localMain ? "Open a workspace to edit Design." : "No Design directory available."}
     </EmptyState>
   );

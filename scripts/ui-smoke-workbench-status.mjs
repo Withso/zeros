@@ -800,14 +800,17 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
       await window.workbenchStatusFixture.refreshFeature();
     });
     await expect(banner()).toHaveCount(0);
-    if (type === "design")
+    if (type === "design") {
       await expect(
         page.getByRole("button", {
           name: "Create design directory",
           exact: true,
         }),
       ).toBeVisible();
-    else
+      // Design's own glyph is PenTool; Frame is only the Frame tool (D1).
+      await expect(page.locator("[data-design-tab-empty] svg.lucide-pen-tool")).toBeVisible();
+      check("design: the empty Design tab shows the PenTool glyph", true);
+    } else
       await expect(
         page.getByText(
           type === "files" ? "Confirmed file content" : "Confirmed description",
