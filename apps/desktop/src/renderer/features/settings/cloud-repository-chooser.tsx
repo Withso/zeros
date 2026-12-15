@@ -85,11 +85,12 @@ export function CloudRepositoryChooser({ userId, organizationId, active, disable
     if (connecting && generation && generation !== connecting.generation) setConnecting(null);
   }, [connecting, generation]);
 
-  const connectOrganization = async () => {
+  // Connected: install the Zeros App on another organization. Not connected: sign in, as Settings does.
+  const connectOrganization = async (install = true) => {
     if (!generation) return;
     setError(null);
     try {
-      const started = await beginCloudGithubConnection(userId, organizationId, generation, true);
+      const started = await beginCloudGithubConnection(userId, organizationId, generation, install);
       setConnecting({ generation: started.generation, until: Date.now() + CONNECT_WAIT_MS });
       await shellOpenUrl(started.url);
     } catch (cause) {
@@ -130,7 +131,16 @@ export function CloudRepositoryChooser({ userId, organizationId, active, disable
               <p className="text-fg2 m-0 text-xs">
                 {connection.loading ? "Loading GitHub connections…" : cloudGithubHealthMessage(connection.data, summary?.health ?? "not-connected")}
               </p>
-              <Button variant="ghost" onClick={manageConnections}>Manage GitHub connections</Button>
+              {error && <p className="text-red-text m-0 text-xs" role="alert">{error}</p>}
+              <div className="flex items-center gap-1">
+                {!connection.data?.fixtureOnly && (
+                  <Button variant="secondary" disabled={!generation || !!connecting} onClick={() => void connectOrganization(false)}>
+                    <GithubIcon className="size-3.5 shrink-0" aria-hidden />
+                    {connecting ? "Finish on GitHub…" : "Connect GitHub"}
+                  </Button>
+                )}
+                <Button variant="ghost" className="text-fg2" onClick={manageConnections}>Manage connections</Button>
+              </div>
             </div>
           ) : (
             <div className="border-border2 flex h-80 border-t">
@@ -179,6 +189,9 @@ export function CloudRepositoryChooser({ userId, organizationId, active, disable
                   {listing.data && !listing.data.complete && (
                     <p className="text-fg3 m-0 text-3xxs">Showing the first {PAGE_LIMIT * 100} repositories. Search to narrow the list.</p>
                   )}
+                </div>
+                <div className="border-border2 flex justify-end border-t p-1">
+                  <Button variant="ghost" size="compact" className="text-fg2" onClick={manageConnections}>Manage connections</Button>
                 </div>
               </div>
             </div>

@@ -840,7 +840,8 @@ function ActiveDispatcherPage({
           </p>
 
           {projectDialog === "new" && cloud.projects && projectOwner && (
-            <NewProjectDialog organization={projectOwner} userKey={cloud.githubLevels.key} connections={cloud.githubLevels.connections}
+            <NewProjectDialog organization={projectOwner} canManage={activeOrganization?.role === "owner" || activeOrganization?.role === "admin"}
+              userKey={cloud.githubLevels.key} connections={cloud.githubLevels.connections}
               projects={cloud.projects} active={active} onClose={() => setProjectDialog(null)}
               onCreated={created => {
                 setProjectDialog(null);
@@ -850,7 +851,8 @@ function ActiveDispatcherPage({
               }} />
           )}
           {projectDialog === "add" && cloud.project && cloud.projects && activeOrganization && (
-            <AddRepositoriesDialog project={cloud.project} organizationId={activeOrganization.id} userKey={cloud.githubLevels.key}
+            <AddRepositoriesDialog project={cloud.project} organizationId={activeOrganization.id} organizationName={activeOrganization.name}
+              canManage={activeOrganization.role === "owner" || activeOrganization.role === "admin"} userKey={cloud.githubLevels.key}
               connections={cloud.githubLevels.connections} limits={cloud.projects.limits} active={active} onClose={() => setProjectDialog(null)}
               onAdd={async repositories => {
                 try {
