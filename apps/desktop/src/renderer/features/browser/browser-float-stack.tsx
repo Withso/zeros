@@ -523,11 +523,11 @@ export function BrowserFloatStack({
   };
   const frontCard = cards.find((card) => card.key === order[0])!;
   const frontBody = bodyOf(frontCard);
+  // One bar each: a float's title bar, or an agent's status bar (the agent's
+  // title bar shows only while its card is tucked behind, Q1).
   const box = {
     width: frontBody.width,
-    height:
-      frontBody.height +
-      (frontCard.kind === "agent" ? 2 : 1) * BROWSER_DECK_BAR_PX,
+    height: frontBody.height + BROWSER_DECK_BAR_PX,
   };
 
   const startDrag = (event: React.PointerEvent<HTMLElement>) => {
@@ -747,6 +747,7 @@ function DeckAgentCard({
   });
   const { pending, resume } = useBrowserTakeOver(activity.browserSessionId);
   const [stopping, setStopping] = useState(false);
+  const [stopFailed, setStopFailed] = useState(false);
   const openChat = () => openSession(dispatch, conversationId);
   const open = () => {
     openChat();
@@ -767,16 +768,23 @@ function DeckAgentCard({
       onOpen={open}
       onOpenChat={openChat}
       stopping={stopping}
+      stopFailed={
+        // A page that finished or was handed back has nothing left to stop.
+        stopFailed && card.state !== "done" && card.state !== "paused"
+          ? {
+              ...browserStopFailedCopy(browserAgentDisplayName(activity)),
+              onDismiss: () => setStopFailed(false),
+            }
+          : null
+      }
       onStop={() => {
         setStopping(true);
         void sessions
           .stopBrowserUse(conversationId, activity.browserSessionId)
-          .catch(() => {
-            // The picture in picture gets its own card with the PiP bars
-            // (frame 6); until then the same words go in a toast.
-            const copy = browserStopFailedCopy(browserAgentDisplayName(activity));
-            toast.error(copy.title, { description: copy.description });
-          })
+          .then(
+            () => setStopFailed(false),
+            () => setStopFailed(true),
+          )
           .finally(() => setStopping(false));
       }}
       onResume={resume}

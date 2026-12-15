@@ -1,18 +1,23 @@
 // An agent's page in the deck (N10, N14). The card's bars are renderer DOM
-// around the live native page, so they never cover it: the title bar names
-// the site and the card's state, and the status bar at the bottom says who is
-// working, what they are doing, and offers the one action that fits. Only the
-// deck's front card attaches the native page; the page parks under any
-// overlay that crosses it (14A) and while the deck is dragged.
+// around the live native page, so they never cover it. The status bar at the
+// bottom is always there: who is working, what they are doing, and the one
+// action that fits (frame 6). The front card's status bar is also its handle:
+// drag it to move the deck, and hover it for Hide and Restore. A title bar
+// naming the site shows only on cards tucked behind the front one, where it
+// is the part that peeks out (frame 10, decision Q1). Only the deck's front
+// card attaches the native page; the page parks under any overlay that
+// crosses it (14A) and while the deck is dragged.
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   Check,
+  CircleAlert,
   CircleStop,
   Globe2,
   Maximize2,
   Minus,
   MousePointer2,
+  X,
 } from "lucide-react";
 import {
   browserControlBarCopy,
@@ -212,6 +217,8 @@ export interface BrowserDeckAgentCardProps {
   onOpenChat: () => void;
   onStop: () => void;
   stopping: boolean;
+  /** Stop failed: the status bar shows it with Try again (frame 6). */
+  stopFailed?: { title: string; description?: string; onDismiss: () => void } | null;
   onResume: () => void;
   resuming: boolean;
 }
@@ -232,6 +239,7 @@ export function BrowserDeckAgentCard({
   onOpenChat,
   onStop,
   stopping,
+  stopFailed = null,
   onResume,
   resuming,
 }: BrowserDeckAgentCardProps) {
@@ -273,45 +281,30 @@ export function BrowserDeckAgentCard({
       data-state={state}
       onPointerDown={front ? undefined : onBringToFront}
     >
-      <header
-        className="group/deck-bar border-border1 bg-bg2 flex h-7 shrink-0 items-center gap-1.5 border-b px-2"
-        onPointerDown={front ? onTitlePointerDown : undefined}
-      >
-        {activity.faviconDataUrl ? (
-          <img
-            src={activity.faviconDataUrl}
-            alt=""
-            className="size-3 shrink-0 rounded-sm"
-          />
-        ) : (
-          <Globe2 className="text-fg2 size-3 shrink-0" aria-hidden="true" />
-        )}
-        <span className="text-fg1 min-w-0 flex-1 truncate text-3xxs">
-          {title}
-        </span>
-        {front ? (
-          <span className="flex shrink-0 items-center opacity-0 transition-opacity duration-fast group-focus-within/deck-bar:opacity-100 group-hover/deck-bar:opacity-100 motion-reduce:transition-none">
-            <Tooltip label="Hide">
-              <IconButton size="compact" onClick={onHide} label="Hide browser picture in picture">
-                <Minus aria-hidden="true" />
-              </IconButton>
-            </Tooltip>
-            <Tooltip label="Restore browser column">
-              <IconButton size="compact" onClick={onOpen} label="Restore browser column">
-                <Maximize2 aria-hidden="true" />
-              </IconButton>
-            </Tooltip>
-          </span>
-        ) : null}
-        <span
-          className={cn(
-            "shrink-0 text-3xxs",
-            waiting ? "text-yellow-text" : "text-fg3",
+      {front ? null : (
+        <header className="border-border1 bg-bg2 flex h-7 shrink-0 items-center gap-1.5 border-b px-2">
+          {activity.faviconDataUrl ? (
+            <img
+              src={activity.faviconDataUrl}
+              alt=""
+              className="size-3 shrink-0 rounded-sm"
+            />
+          ) : (
+            <Globe2 className="text-fg2 size-3 shrink-0" aria-hidden="true" />
           )}
-        >
-          {BROWSER_DECK_AGENT_STATE_LABEL[state]}
-        </span>
-      </header>
+          <span className="text-fg1 min-w-0 flex-1 truncate text-3xxs">
+            {title}
+          </span>
+          <span
+            className={cn(
+              "shrink-0 text-3xxs",
+              waiting ? "text-yellow-text" : "text-fg3",
+            )}
+          >
+            {BROWSER_DECK_AGENT_STATE_LABEL[state]}
+          </span>
+        </header>
+      )}
       <div
         ref={hostRef}
         className="bg-bg1 relative shrink-0"
@@ -327,45 +320,86 @@ export function BrowserDeckAgentCard({
         ) : null}
       </div>
       <footer
-        className="border-border1 bg-bg2 flex h-7 shrink-0 items-center gap-1.5 border-t pr-1 pl-2 text-3xxs"
-        data-testid="browser-deck-agent-status"
-      >
-        {state === "done" ? (
-          <Check className="text-fg2 size-3 shrink-0" aria-hidden="true" />
-        ) : waiting ? (
-          <span aria-hidden="true" className="bg-yellow-text size-1.5 shrink-0 rounded-full" />
-        ) : (
-          <MousePointer2 className="text-fg2 size-3 shrink-0" aria-hidden="true" />
+        className={cn(
+          "group/deck-bar border-border1 bg-bg2 flex h-7 shrink-0 items-center gap-1.5 border-t pr-1 pl-2 text-3xxs",
+          front && "cursor-grab active:cursor-grabbing",
         )}
-        <span className="text-fg1 shrink-0 font-medium">
-          {state === "done" ? "Done" : agentName}
-        </span>
-        <span className="text-fg2 min-w-0 flex-1 truncate">{detail}</span>
-        {state === "done" ? (
-          <Button size="compact" variant="ghost" onClick={onOpen}>
-            Open
-          </Button>
-        ) : waiting ? (
-          <Button size="compact" variant="ghost" onClick={onOpenChat}>
-            Open chat
-          </Button>
-        ) : state === "paused" ? (
-          <Button size="compact" variant="ghost" loading={resuming} onClick={onResume}>
-            Resume
-          </Button>
-        ) : null}
-        {state !== "done" && state !== "paused" ? (
-          <Tooltip label="Stop">
-            <IconButton
-              size="compact"
-              label={`Stop ${agentName}`}
-              disabled={stopping}
-              onClick={onStop}
-            >
-              <CircleStop aria-hidden="true" />
+        data-testid="browser-deck-agent-status"
+        onPointerDown={front ? onTitlePointerDown : undefined}
+      >
+        {stopFailed ? (
+          <>
+            <Tooltip label={stopFailed.description ?? stopFailed.title}>
+              <CircleAlert className="text-red-text size-3 shrink-0" aria-hidden="true" />
+            </Tooltip>
+            <span className="text-fg1 min-w-0 flex-1 truncate font-medium" role="alert">
+              {stopFailed.title}
+              {stopFailed.description ? (
+                <span className="sr-only">. {stopFailed.description}</span>
+              ) : null}
+            </span>
+            <Button size="compact" variant="ghost" loading={stopping} onClick={onStop}>
+              Try again
+            </Button>
+            <IconButton size="compact" label="Dismiss" onClick={stopFailed.onDismiss}>
+              <X aria-hidden="true" />
             </IconButton>
-          </Tooltip>
-        ) : null}
+          </>
+        ) : (
+          <>
+            {state === "done" ? (
+              <Check className="text-fg2 size-3 shrink-0" aria-hidden="true" />
+            ) : waiting ? (
+              <span aria-hidden="true" className="bg-yellow-text size-1.5 shrink-0 rounded-full" />
+            ) : (
+              <MousePointer2 className="text-fg2 size-3 shrink-0" aria-hidden="true" />
+            )}
+            <span className="text-fg1 shrink-0 font-medium">
+              {state === "done" ? "Done" : agentName}
+            </span>
+            <span className="text-fg2 min-w-0 flex-1 truncate">{detail}</span>
+            {front ? (
+              // Hide and Restore show while the bar is hovered or focused.
+              <span className="flex shrink-0 items-center opacity-0 transition-opacity duration-fast group-focus-within/deck-bar:opacity-100 group-hover/deck-bar:opacity-100 motion-reduce:transition-none">
+                <Tooltip label="Hide">
+                  <IconButton size="compact" onClick={onHide} label="Hide browser picture in picture">
+                    <Minus aria-hidden="true" />
+                  </IconButton>
+                </Tooltip>
+                <Tooltip label="Restore browser column">
+                  <IconButton size="compact" onClick={onOpen} label="Restore browser column">
+                    <Maximize2 aria-hidden="true" />
+                  </IconButton>
+                </Tooltip>
+              </span>
+            ) : null}
+            {state === "done" ? (
+              <Button size="compact" variant="ghost" onClick={onOpen}>
+                Open
+              </Button>
+            ) : waiting ? (
+              <Button size="compact" variant="ghost" onClick={onOpenChat}>
+                Open chat
+              </Button>
+            ) : state === "paused" ? (
+              <Button size="compact" variant="ghost" loading={resuming} onClick={onResume}>
+                Resume
+              </Button>
+            ) : null}
+            {state !== "done" && state !== "paused" ? (
+              <Tooltip label="Stop">
+                <IconButton
+                  size="compact"
+                  label={`Stop ${agentName}`}
+                  disabled={stopping}
+                  onClick={onStop}
+                >
+                  <CircleStop aria-hidden="true" />
+                </IconButton>
+              </Tooltip>
+            ) : null}
+          </>
+        )}
       </footer>
       {children}
     </section>

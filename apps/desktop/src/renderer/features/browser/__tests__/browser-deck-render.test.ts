@@ -10,6 +10,7 @@ import type { BrowserSessionState } from "@zeros/protocol/browser-tools";
 const native = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: unknown) => Promise<unknown>>(),
   frames: [] as FrameRequestCallback[],
+  stopBrowserUse: vi.fn(async (..._args: unknown[]) => undefined as unknown),
 }));
 
 vi.mock("../../../platform/runtime", async (importOriginal) => ({
@@ -18,7 +19,7 @@ vi.mock("../../../platform/runtime", async (importOriginal) => ({
 }));
 vi.mock("../../agent/sessions-hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agent/sessions-hooks")>()),
-  useAgentSessions: () => ({ stopBrowserUse: vi.fn(async () => undefined) }),
+  useAgentSessions: () => ({ stopBrowserUse: native.stopBrowserUse }),
 }));
 
 const FOLDER = "/Users/dev/zeros/deck";
@@ -110,6 +111,7 @@ beforeEach(async () => {
     toJSON: () => ({}),
   } as DOMRect);
   native.invoke.mockReset();
+  native.stopBrowserUse.mockClear();
   native.invoke.mockImplementation(async (command) =>
     command === "browser_session_capture" ? { dataUrl: null } : true,
   );
@@ -157,8 +159,10 @@ describe("browser deck", () => {
     expect(card!.className).not.toMatch(/accent/);
     const status = host.querySelector('[data-testid="browser-deck-agent-status"]')!;
     expect(status.textContent).toContain("Clicking Continue");
-    expect(host.textContent).toContain("staging.example.dev");
-    expect(host.textContent).toContain("Working");
+    // In front, only the status bar (frame 6, Q1): no title bar above the page.
+    expect(card!.querySelector("header")).toBeNull();
+    expect(card!.getAttribute("aria-label")).toContain("staging.example.dev");
+    expect(status.querySelector('button[aria-label="Hide browser picture in picture"]')).not.toBeNull();
     // The front card attaches the live page under its own surface.
     expect(attachCalls(page.browserSessionId).at(-1)?.[1]).toMatchObject({
       surfaceId: `browser-agent-pip:${page.browserSessionId}`,
@@ -222,8 +226,44 @@ describe("browser deck", () => {
     )!;
     expect(card.dataset.state).toBe("waiting");
     expect(card.className).toContain("ring-yellow-text");
-    expect(host.textContent).toContain("Needs approval");
     expect(host.textContent).toContain("Open chat");
+  });
+
+  it("gives cards tucked behind a title bar, and only them", async () => {
+    const { publishBrowserSessionActivity } = await import(
+      "../browser-session-activity-store"
+    );
+    publishBrowserSessionActivity(agentPage({ status: "awaiting-confirmation", action: undefined }));
+    publishBrowserSessionActivity(agentPage());
+    await renderDeck();
+
+    const cards = [
+      ...host.querySelectorAll<HTMLElement>('[data-testid="browser-deck-agent-card"]'),
+    ].sort((a, b) => Number(b.style.zIndex) - Number(a.style.zIndex));
+    expect(cards).toHaveLength(2);
+    expect(cards[0]!.querySelector("header")).toBeNull();
+    const behind = cards[1]!.querySelector("header");
+    expect(behind?.textContent).toContain("staging.example.dev");
+    expect(behind?.textContent).toContain("Needs approval");
+  });
+
+  it("says in the status bar when Stop fails, with Try again", async () => {
+    const { publishBrowserSessionActivity } = await import(
+      "../browser-session-activity-store"
+    );
+    publishBrowserSessionActivity(agentPage());
+    await renderDeck();
+    native.stopBrowserUse.mockRejectedValueOnce(new Error("engine gone"));
+    const status = () => host.querySelector('[data-testid="browser-deck-agent-status"]')!;
+    const stop = status().querySelector<HTMLButtonElement>('button[aria-label^="Stop"]')!;
+    await act(async () => stop.click());
+    expect(status().textContent).toContain("Couldn’t stop");
+    const retry = [...status().querySelectorAll("button")].find(
+      (button) => button.textContent === "Try again",
+    )!;
+    await act(async () => retry.click());
+    expect(native.stopBrowserUse).toHaveBeenCalledTimes(2);
+    expect(status().textContent).not.toContain("Couldn’t stop");
   });
 
   it("offers Resume for a page the person took over", async () => {
