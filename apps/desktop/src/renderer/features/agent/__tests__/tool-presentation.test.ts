@@ -508,6 +508,18 @@ describe("tool presentation contract", () => {
     },
   );
 
+  it("names the exit code of a failed command that printed nothing", () => {
+    const html = row(tool({
+      status: "failed",
+      rawInput: { command: "test -f nope" },
+      rawOutput: { exitCode: 1, output: "" },
+    }));
+    expect(html).toContain("Exited with code 1. No output.");
+    expect(html).not.toContain("without an explanation");
+    expect(row(tool({ status: "failed", rawInput: { command: "x" }, rawOutput: { exitCode: null, output: "" } })))
+      .toContain("The tool failed without an explanation.");
+  });
+
   it("does not render a successful read's native metadata envelope as source code", () => {
     const value = tool({
       toolKind: "read",

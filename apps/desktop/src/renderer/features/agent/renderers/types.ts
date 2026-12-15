@@ -114,6 +114,10 @@ export interface RendererContext {
    *  so the per-card lookup is O(1). Empty map when no subagent is
    *  active. */
   subagentChildren: Map<string, AgentMessage[]>;
+  /** Claude's task list across the chat's own TaskCreate / TaskUpdate rows;
+   *  the latest of those rows expands to it. Kept referentially stable while
+   *  the list is unchanged. */
+  claudeTaskChecklist?: import("./claude-task-list").ClaudeTaskChecklist | null;
   openChild?: (parentToolId: string, childSessionId?: string) => void;
   /** Click-to-edit on past user messages. The renderer calls this with
    *  `(messageId, editedText)`;

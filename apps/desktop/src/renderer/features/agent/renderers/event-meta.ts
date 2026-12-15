@@ -48,6 +48,8 @@ import {
   TriangleAlert,
   Wrench,
   ArrowLeftRight,
+  CircleStop,
+  SquareCheckBig,
 } from "lucide-react";
 
 import type { ComponentType } from "react";
@@ -244,6 +246,9 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
     return { Icon: ChromeIcon, label: "Chrome setup", target: pickString(input.reason) ?? undefined,
       expandable: tool.status === "failed" || toolCompletionUnreported(tool.rawOutput) };
   }
+
+  const claudeTask = claudeTaskToolMeta(tool, input);
+  if (claudeTask) return claudeTask;
 
   if (isImageGenerationTool(tool)) {
     const path = generatedImagePath(tool);
@@ -540,6 +545,30 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
     trailing: undefined,
     expandable: true,
   };
+}
+
+/** Claude's background-task and to-do tools. Both Claude translators title a
+ *  tool they don't describe with its native name; KillShell and KillBash are
+ *  TaskStop's older names. */
+function claudeTaskToolMeta(tool: AgentToolMessage, input: Record<string, unknown>): EventMeta | null {
+  if (tool.toolKind !== "other" && tool.toolKind !== undefined) return null;
+  switch (tool.title) {
+    case "Monitor":
+      return { Icon: Terminal, label: "Watching task output", target: pickString(input.description) ?? undefined, expandable: true };
+    case "TaskStop":
+    case "KillShell":
+    case "KillBash":
+      return { Icon: CircleStop, label: "Stopped task", target: pickString(input.task_id, input.shell_id) ?? undefined, expandable: true };
+    case "TaskList":
+      return { Icon: SquareCheckBig, label: "Listed tasks", expandable: true };
+    case "TaskGet":
+      return { Icon: SquareCheckBig, label: "Checked task", target: pickString(input.taskId) ?? undefined, expandable: true };
+    case "Updating plan":
+    case "TodoWrite":
+      return Array.isArray(input.todos) ? { Icon: SquareCheckBig, label: "Plan updated", expandable: true } : null;
+    default:
+      return null;
+  }
 }
 
 /** Detect the official Codex Browser plugin's batched Node REPL calls without
