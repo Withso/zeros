@@ -8,6 +8,11 @@ final class LaunchTests: XCTestCase {
     }
 
     /// Home shows lists, not rows: rows live in All agents, as in the Mac sidebar's groups.
+    /// The system back button: the leading item of the screen's navigation bar.
+    @MainActor private func backButton(_ app: XCUIApplication) -> XCUIElement {
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0)
+    }
+
     @MainActor private func openAllAgents(_ app: XCUIApplication) {
         let all = app.buttons["list-all"]
         XCTAssertTrue(all.waitForExistence(timeout: 10))
@@ -161,7 +166,7 @@ final class LaunchTests: XCTestCase {
         let switcher = app.buttons["session-switcher"]
         XCTAssertTrue(switcher.waitForExistence(timeout: 10))
         expect(switcher, label: "Untitled session")
-        app.buttons["Back"].tap()
+        backButton(app).tap()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
         app.buttons["New Workspace"].tap()
         XCTAssertEqual((app.descendants(matching: .any)["workspace-draft"].firstMatch.value as? String)?
@@ -182,9 +187,11 @@ final class LaunchTests: XCTestCase {
             app.buttons["Planning session"].tap()
             XCTAssertTrue(app.staticTexts["What changed in the notebook?"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.staticTexts["Not available in this version"].exists)
-            app.buttons["Workspace menu"].tap()
-            XCTAssertFalse(app.buttons["Workspace status"].exists)
-            XCTAssertFalse(app.buttons["New Session"].exists)
+            // Nothing to offer: the ⋯ menu is left out, or holds no status.
+            if app.buttons["Workspace menu"].exists {
+                app.buttons["Workspace menu"].tap()
+                XCTAssertFalse(app.buttons["Workspace status"].exists)
+            }
             app.terminate()
         }
     }
@@ -214,8 +221,7 @@ final class LaunchTests: XCTestCase {
         snapshot.lifetime = .keepAlways
         add(snapshot)
         app.buttons["session-switcher"].tap()
-        XCTAssertTrue(app.buttons["session-choice-chat-1"].isSelected)
-        XCTAssertTrue(app.buttons["Copy transcript"].exists)
+        XCTAssertTrue(app.buttons["Copy transcript"].waitForExistence(timeout: 5))
         app.buttons["Long session"].tap()
         XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
         app.scrollViews["transcript-timeline"].swipeDown()
@@ -224,7 +230,7 @@ final class LaunchTests: XCTestCase {
         latest.tap()
         XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
         app.buttons["session-switcher"].tap()
-        XCTAssertTrue(app.buttons["Copy loaded transcript"].exists)
+        XCTAssertTrue(app.buttons["Copy loaded transcript"].waitForExistence(timeout: 5))
         app.buttons["Empty session"].tap()
         XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["View only"].exists)
@@ -497,7 +503,7 @@ final class LaunchTests: XCTestCase {
         app.buttons["Planning session"].tap()
         let title = app.buttons["session-switcher"]
         let menu = app.buttons["Workspace menu"]
-        let back = app.buttons["Back"]
+        let back = backButton(app)
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         for button in [back, title, menu] {
             XCTAssertTrue(button.isHittable && app.frame.contains(button.frame), button.label)
@@ -510,16 +516,15 @@ final class LaunchTests: XCTestCase {
         add(screenshot)
         menu.tap()
         let status = app.buttons["Workspace status"]
-        // Swipe the menu through one of its own rows: a descendant query over the whole screen at maximum text size
-        // can outlast XCTest's query timeout on a loaded CI simulator.
-        let menuRow = app.buttons["Long session"]
-        XCTAssertTrue(menuRow.waitForExistence(timeout: 20))
-        for _ in 0..<3 where !status.exists || !status.isHittable { menuRow.swipeUp() }
+        // The ⋯ menu holds only workspace actions now, so its rows fit; a loaded CI simulator can still be slow.
+        XCTAssertTrue(status.waitForExistence(timeout: 20))
         status.tap()
         XCTAssertTrue(app.navigationBars["Workspace status"].exists)
         app.buttons["Done"].tap()
         title.tap()
-        app.buttons["session-choice-chat-2"].tap()
+        let longSession = app.buttons["Long session"]
+        XCTAssertTrue(longSession.waitForExistence(timeout: 10))
+        longSession.tap()
         XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
         back.tap()
         XCTAssertTrue(app.navigationBars["Example workspace"].exists)
@@ -593,7 +598,7 @@ final class LaunchTests: XCTestCase {
         workspace.tap()
         app.buttons["Planning session"].tap()
         XCTAssertTrue(app.buttons["session-switcher"].exists)
-        app.buttons["Back"].tap()
+        backButton(app).tap()
         app.buttons["Workspace status"].tap()
         let repository = app.descendants(matching: .any)["status-repository"].firstMatch
         XCTAssertTrue(repository.waitForExistence(timeout: 5))

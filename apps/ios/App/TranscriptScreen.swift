@@ -6,13 +6,9 @@ struct TranscriptScreen: View {
     let workspaces: WorkspaceStore
     let showStatus: () -> Void
     let select: (ChatCacheKey) -> Void
-    @State private var switching = false
     @State private var position = ScrollPosition(idType: String.self)
     @State private var placedTimeline = false
     @State private var atBottom = true
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.verticalSizeClass) private var verticalSize
     @State private var expanded: Set<String> = []
     @State private var expandedRuns: Set<String> = []
 
@@ -51,7 +47,6 @@ struct TranscriptScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
             if case .unavailableInThisVersion = workspaces.detail(key)?.value {
                 Label("Not available in this version", systemImage: "lock")
             }
@@ -87,104 +82,64 @@ struct TranscriptScreen: View {
             ChatComposerArea(store: store, workspaces: workspaces)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .toolbarVisibility(.hidden, for: .navigationBar)
-        .sheet(isPresented: $switching) {
-            NavigationStack {
-                List {
-                    ForEach(workspaces.sessions(in: key)?.value?.chats ?? [], id: \.id) { chat in
-                        Button {
-                            switching = false
-                            if chat.id != store.key.chatID { select(.init(workspace: key, chatID: chat.id)) }
-                        } label: {
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(sessionTitle(chat)).font(.body).foregroundStyle(ZerosColor.ink)
-                                    if case .string(let model) = chat.fields["model"] {
-                                        Text(model).font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                                if chat.id == store.key.chatID {
-                                    Image("lucide-check").font(.body).foregroundStyle(ZerosColor.ink)
-                                }
-                            }
-                            .frame(minHeight: 44).contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(chat.id == store.key.chatID ? .isSelected : [])
-                        .accessibilityIdentifier("session-choice-" + chat.id)
-                    }
-                }
-                .tint(ZerosColor.ink)
-                .navigationTitle("Sessions")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    if let page = store.transcript.value, !page.groups.isEmpty {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button {
-                                guard store.metadata != nil, let current = store.transcript.value else { return }
-                                copy(current.copyText)
-                                switching = false
-                            } label: {
-                                Label {
-                                    Text(page.read.nextRangeRequest == nil ? "Copy transcript" : "Copy loaded transcript")
-                                } icon: { Image("lucide-copy") }
-                            }
-                        }
-                    }
-                    ToolbarItem(placement: .confirmationAction) { Button("Done") { switching = false } }
-                }
-            }
-            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
-        }
-    }
-
-    private var header: some View {
-        Group {
-            if typeSize.isAccessibilitySize && verticalSize != .compact {
-                VStack(spacing: 4) {
-                    HStack { back; Spacer(); workspaceMenu }
-                    switcher
-                }
-            } else {
-                HStack(spacing: 8) { back; switcher.frame(maxWidth: .infinity); workspaceMenu }
+        .background(ZerosColor.canvas)
+        // The system bar: back, the session title as a dropdown, and the workspace ⋯ menu, all in Liquid Glass.
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) { switcher }
+            if hasWorkspaceActions {
+                ToolbarItem(placement: .topBarTrailing) { workspaceMenu }
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 4)
-        .frame(maxWidth: .infinity).background(ZerosColor.canvas)
     }
 
-    /// A 44 pt glass circle, as iOS 26 draws a navigation bar's buttons.
-    private func circle(_ systemName: String) -> some View {
-        Image(systemName: systemName).font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
-            .accessibilityHidden(true)
-            .frame(width: 44, height: 44)
-            .glassEffect(.regular, in: .circle)
-            .contentShape(.circle)
+    private var hasWorkspaceActions: Bool {
+        if workspaces.canStartSession(in: key) { return true }
+        if case .available = workspaces.detail(key)?.value { return true }
+        return false
     }
 
-    private var back: some View {
-        Button { dismiss() } label: {
-            circle("chevron.backward")
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Back")
-    }
+    private var sessions: [CloudChatSummary] { workspaces.sessions(in: key)?.value?.chats ?? [] }
 
+    /// The session title opens a native menu of this workspace's sessions, as `toolbarTitleMenu` does,
+    /// keeping the working mark beside the title while a message is on its way.
     private var switcher: some View {
-        Button { switching = true } label: {
+        Menu {
+            Picker("Sessions", selection: Binding(
+                get: { store.key.chatID },
+                set: { id in if id != store.key.chatID { select(.init(workspace: key, chatID: id)) } }
+            )) {
+                ForEach(sessions, id: \.id) { chat in
+                    Text(sessionTitle(chat)).tag(chat.id)
+                }
+            }
+            .pickerStyle(.inline)
+            if let page = store.transcript.value, !page.groups.isEmpty, store.metadata != nil {
+                Section {
+                    Button {
+                        copy(page.copyText)
+                    } label: {
+                        Label {
+                            Text(page.read.nextRangeRequest == nil ? "Copy transcript" : "Copy loaded transcript")
+                        } icon: { Image("lucide-copy") }
+                    }
+                }
+            }
+        } label: {
             HStack(spacing: 6) {
                 if store.sender.busy || !outgoing.isEmpty {
                     ActivityLead(subject: .session(id: store.key.chatID), working: true)
                 }
-                Text(title).font(.headline).foregroundStyle(ZerosColor.ink)
-                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(title).font(.headline).foregroundStyle(ZerosColor.ink).lineLimit(1)
                 Image("lucide-chevron-down").font(.caption).foregroundStyle(ZerosColor.secondary)
+                    .accessibilityHidden(true)
             }
             .frame(minHeight: 44).contentShape(.rect)
+            // Bar items don't grow with text size; a long press shows the title large instead.
+            .accessibilityShowsLargeContentViewer { Text(title) }
         }
-        .buttonStyle(.plain)
+        .menuOrder(.fixed)
         .accessibilityLabel(title)
         .accessibilityHint("Switch sessions")
         .accessibilityIdentifier("session-switcher")
@@ -192,28 +147,22 @@ struct TranscriptScreen: View {
 
     private var workspaceMenu: some View {
         Menu {
-            Section("Sessions") {
-                ForEach(workspaces.sessions(in: key)?.value?.chats ?? [], id: \.id) { chat in
-                    Button {
-                        if chat.id != store.key.chatID { select(.init(workspace: key, chatID: chat.id)) }
-                    } label: {
-                        if chat.id == store.key.chatID { Label(sessionTitle(chat), systemImage: "checkmark") }
-                        else { Text(sessionTitle(chat)) }
-                    }
-                }
-            }
             if workspaces.canStartSession(in: key) {
-                Button("New session", systemImage: "square.and.pencil") {
+                Button {
                     if let next = workspaces.startSession(in: key) { select(next) }
+                } label: {
+                    Label { Text("New session") } icon: { Image("lucide-square-pen") }
                 }
             }
             if case .available = workspaces.detail(key)?.value {
-                Button("Workspace status", systemImage: "info.circle", action: showStatus)
+                Button(action: showStatus) {
+                    Label { Text("Workspace status") } icon: { Image("lucide-info") }
+                }
             }
         } label: {
-            circle("ellipsis")
+            Label { Text("Workspace menu") } icon: { Image("lucide-ellipsis") }
         }
-        .buttonStyle(.plain)
+        .menuOrder(.fixed)
         .accessibilityLabel("Workspace menu")
     }
 
@@ -270,14 +219,13 @@ struct TranscriptScreen: View {
         }
         .overlay(alignment: .bottom) {
             if !atBottom {
-                Button { position.scrollTo(edge: .bottom) } label: {
-                    Image("lucide-arrow-down").font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
+                Button { withAnimation(.snappy) { position.scrollTo(edge: .bottom) } } label: {
+                    Image("lucide-arrow-down").font(.body.weight(.medium)).foregroundStyle(ZerosColor.ink)
                         .accessibilityHidden(true)
-                        .frame(width: 44, height: 44)
-                        .glassEffect(.regular, in: .circle)
-                        .contentShape(.circle)
+                        .frame(width: 32, height: 32)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
                 .accessibilityLabel("Latest messages")
                 .padding(.bottom, 8)
                 .transition(.opacity)

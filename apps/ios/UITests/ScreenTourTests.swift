@@ -94,9 +94,10 @@ final class ScreenTourTests: XCTestCase {
         timeline.swipeUp()
         shoot(app, "chat-05-scrolled")
         app.buttons["session-switcher"].tap()
-        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 5))
-        shoot(app, "chat-06-sessions-sheet")
-        app.buttons["session-choice-chat-1"].tap()
+        let planningChoice = app.buttons["Planning session"]
+        XCTAssertTrue(planningChoice.waitForExistence(timeout: 5))
+        shoot(app, "chat-06-sessions-menu")
+        planningChoice.tap()
         XCTAssertTrue(app.buttons["Workspace menu"].waitForExistence(timeout: 10))
         shoot(app, "chat-07-planning")
         app.buttons["Workspace menu"].tap()
