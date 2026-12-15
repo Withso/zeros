@@ -277,8 +277,8 @@ struct ApprovalCard: View {
             }
             CardActions {
                 if let deny = approval.deny {
-                    Button(role: .destructive) { answer(.approve(approval, optionId: deny.id)) } label: { ActionTitle("Deny") }
-                        .buttonStyle(.glass).foregroundStyle(Color("red-text"))
+                    Button { answer(.approve(approval, optionId: deny.id)) } label: { ActionTitle("Deny") }
+                        .buttonStyle(.glass).foregroundStyle(ZerosColor.ink)
                 }
                 if let once = approval.allowOnce {
                     Button { answer(.approve(approval, optionId: once.id)) } label: { ActionTitle("Allow once") }

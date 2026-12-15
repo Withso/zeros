@@ -539,7 +539,8 @@ final class LaunchTests: XCTestCase {
             let element = issue.element
             if systemOwned(issue) { return true }
             XCTContext.runActivity(named: "Audit issue: \(issue.compactDescription) on \(element?.elementType.rawValue ?? 0) "
-                + "'\(element?.identifier ?? "")' '\(element?.label ?? "")' \(element?.frame ?? .zero)") { _ in }
+                + "'\(element?.identifier ?? "")' '\(element?.label ?? "")' \(element?.frame ?? .zero)"
+                + (element == nil ? " (no element: \(issue.detailedDescription))" : "")) { _ in }
             return false
         }
     }
