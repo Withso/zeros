@@ -1117,6 +1117,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             signingIn={signIn.signingIn === openRow.key}
             signInWaiting={signIn.busy && signIn.signingIn !== openRow.key}
             tools={openRow.tools ?? lastCheck?.tools}
+            toolsUpdatedAt={openRow.tools ? openLocalSource?.gatewayUpdatedAt : checkKey ? mcpConnectionCache.getSnapshot(checkKey).updatedAt : undefined}
             checking={checking === openRow.key}
             placement={thisComputerOnly(openRow, placementContext)}
             repository={viewRepository}

@@ -319,7 +319,7 @@ describe("member choices and repository views in the redesign", () => {
     ]);
   });
 
-  it("a member turns a shared server off for themselves and reads its Used in", async () => {
+  it("a member turns a shared server off for themselves, and admins keep its Used in (Cust-MCP-Roles #2)", async () => {
     setSetting(`customize:view:${ORG}`, "org");
     await render();
     await act(async () => rowButton("notion").click());
@@ -329,8 +329,7 @@ describe("member choices and repository views in the redesign", () => {
     await act(async () => use.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
     await flush();
     expect(fixture.choices).toEqual([["use", KEY, SERVER, false]]);
-    expect((await openUsedIn(host)).map((box) => [box.checked, box.disabled]))
-      .toEqual([[true, true], [true, true]]);
+    expect(host.querySelector("[role='dialog'] button[aria-label^='Used in']")).toBeNull();
   });
 
   it("an admin changes where a shared server is used, through the chosen GitHub placement", async () => {
