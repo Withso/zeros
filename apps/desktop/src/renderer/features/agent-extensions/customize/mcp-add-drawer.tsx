@@ -12,15 +12,21 @@ import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/primitives/select";
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
-import { SettingsLinkRow, SettingsList, SettingsRow } from "../../settings/settings-ui";
+import { SettingsField, SettingsLinkRow, SettingsList, SettingsRow } from "../../settings/settings-ui";
+import { Checkbox } from "../../../shared/ui/primitives/checkbox";
 import { parseMcpConfiguration } from "../mcp-configuration-import";
 import { mcpDraftError } from "../mcp-form-save";
 import { secureDraftFromServer, serverFromDraft, type Draft, type RawServer } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft } from "./mcp-connection-form";
+import { catalogForHost, type McpCatalogEntry } from "./mcp-logo-catalog";
+import { McpImportStep } from "./mcp-import-step";
+import { McpLogo } from "./mcp-logo";
+import { urlWithoutScheme } from "./mcp-drawer-model";
 import type { McpAddressEntry } from "./customize-view-model";
 
+/** A new remote server signs in by default (Cust-MCP-Add-flows #2). */
 function newDraft(): Draft {
-  return { ...secureDraftFromServer(null), transport: "http", auth: "none" };
+  return { ...secureDraftFromServer(null), transport: "http", auth: "oauth" };
 }
 
 type AddOwner = "organization" | "user";
@@ -30,7 +36,7 @@ function RowIcon({ children }: { children: ReactNode }) {
   return <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-3.5">{children}</span>;
 }
 
-export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, onImport, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange }: {
+export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange }: {
   /** The view the server is added to. */
   targetLabel: string;
   /** Who gets it there, after "Adds to <view>:". */
@@ -41,10 +47,13 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   onOwnerChange?: (owner: AddOwner) => void;
   takenNames: ReadonlySet<string>;
   canImport: boolean;
-  onImport: () => void;
+  /** Opens on Import from other tools (the first-run offer). */
+  initialStep?: "import";
   findDuplicate: (server: RawServer) => McpAddressEntry | null;
-  /** Resolves true once the server is saved. */
-  onAdd: (draft: Draft) => Promise<boolean>;
+  /** Myself: "Install for: This computer only" (Cust-MCP-Add-flows #2). */
+  thisComputerOption?: boolean;
+  /** Resolves true once the server is saved; `thisComputer` when it goes to This computer instead. */
+  onAdd: (draft: Draft, where: { thisComputer: boolean }) => Promise<boolean>;
   onCancel: () => void;
 }) {
   const id = useId();
@@ -55,10 +64,14 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   const [error, setError] = useState<string | null>(null);
   const [duplicate, setDuplicate] = useState<McpAddressEntry | null>(null);
   const [saving, setSaving] = useState(false);
+  const [thisComputer, setThisComputer] = useState(false);
+  // A pasted address waits on the first step: a known product first, then
+  // "Add as a custom server" (Cust-MCP-Add-flows #1).
+  const [found, setFound] = useState<{ server: RawServer; entry: McpCatalogEntry | null } | null>(null);
 
   // Two steps (Cust-MCP-Add, Cust-MCP-Add-flows): the paste box and Custom
   // server, then the server's form, with Back.
-  const [step, setStep] = useState<"pick" | "custom">("pick");
+  const [step, setStep] = useState<"pick" | "custom" | "import">(() => (initialStep === "import" && canImport ? "import" : "pick"));
   const fill = (server: RawServer) => {
     setConnection(connectionDraftFrom(secureDraftFromServer(server)));
     setDuplicate(null);
@@ -68,6 +81,14 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
     if (!text.trim()) return;
     const result = parseMcpConfiguration(text);
     if (result.error || !result.servers.length) { setError(result.error ?? "Nothing to add in that text."); return; }
+    if (/^https?:\/\//i.test(text.trim()) && result.servers.length === 1) {
+      const server = result.servers[0]!;
+      const entry = catalogForHost(new URL(String(server.url)).hostname);
+      setFound({ server: { ...server, auth: "oauth" }, entry });
+      setPaste(text.trim());
+      return;
+    }
+    setFound(null);
     setCandidates(result.servers);
     setCandidate("0");
     fill(result.servers[0]!);
@@ -86,11 +107,17 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
     }
     setDuplicate(null);
     setSaving(true);
-    try { await onAdd(draft); }
-    finally { setSaving(false); }
+    // Saved: the drawer stays busy until it turns into the new server's.
+    let saved = false;
+    try { saved = await onAdd(draft, { thisComputer: !!thisComputerOption && thisComputer }); }
+    finally { if (!saved) setSaving(false); }
   };
 
-  const note = `Adds to ${targetLabel}${targetHint ? `: ${targetHint}` : "."}`;
+  const note = thisComputerOption && thisComputer && step === "custom"
+    ? "Adds to This computer: only on this computer, in every organization."
+    : `Adds to ${targetLabel}${targetHint ? `: ${targetHint}` : "."}`;
+
+  if (step === "import") return <McpImportStep onBack={() => setStep("pick")} onDone={onCancel} />;
 
   if (step === "pick") {
     return (
@@ -106,7 +133,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
               placeholder="Paste a URL or a config"
               spellCheck={false}
               autoComplete="off"
-              onChange={(event) => { setPaste(event.target.value); setError(null); }}
+              onChange={(event) => { setPaste(event.target.value); setError(null); setFound(null); }}
               onPaste={(event) => {
                 const text = event.clipboardData.getData("text");
                 if (!text) return;
@@ -119,6 +146,27 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
             />
           </InputGroup>
           {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
+          {found ? (
+            <>
+              {found.entry ? (
+                <section aria-label="Found" className="flex flex-col gap-2">
+                  <h3 className="text-fg1 m-0 px-0.5 text-xs leading-4.5 font-medium">Found</h3>
+                  <SettingsList>
+                    <SettingsRow label={found.entry.name} hint={`${new URL(String(found.server.url)).hostname} · known server`}
+                      leading={<McpLogo server={found.server} size="tile" />}>
+                      <Button variant="secondary" size="compact" onClick={() => { fill({ ...found.server, name: found.entry!.id }); setCandidates([]); setStep("custom"); }}>Add</Button>
+                    </SettingsRow>
+                  </SettingsList>
+                </section>
+              ) : null}
+              <SettingsList>
+                <SettingsLinkRow label="Add as a custom server" hint={<span className="font-mono">{urlWithoutScheme(String(found.server.url))}</span>}
+                  leading={<RowIcon><Plus /></RowIcon>}
+                  onClick={() => { fill(found.server); setCandidates([]); setStep("custom"); }} />
+              </SettingsList>
+              <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">Pasting JSON or TOML from another tool lists every server it holds, ready to import.</p>
+            </>
+          ) : null}
           {owner && owners && onOwnerChange ? (
             <SettingsList>
               <SettingsRow label="Owner" hint="Who manages it">
@@ -130,7 +178,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
             <SettingsLinkRow label="Custom server" hint="A URL or a command" leading={<RowIcon><Plus /></RowIcon>}
               onClick={() => { setConnection(connectionDraftFrom(newDraft())); setDuplicate(null); setError(null); setCandidates([]); setStep("custom"); }} />
             {canImport ? (
-              <SettingsLinkRow label="Import from other tools" hint="Cursor, Claude Code and more" leading={<RowIcon><Download /></RowIcon>} onClick={onImport} />
+              <SettingsLinkRow label="Import from other tools" hint="Cursor, Claude Code and more" leading={<RowIcon><Download /></RowIcon>} onClick={() => { setError(null); setStep("import"); }} />
             ) : null}
           </SettingsList>
           <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">{note}</p>
@@ -153,6 +201,12 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
         ) : null}
         <section aria-label="Custom server" className="flex flex-col gap-4">
           <McpConnectionForm value={connection} onChange={(next) => { setConnection(next); setDuplicate(null); }} disabled={saving} />
+          {thisComputerOption ? (
+            <SettingsField label="Install for" className="py-0">
+              <Checkbox checked={thisComputer} disabled={saving} onChange={() => setThisComputer((value) => !value)}
+                label="This computer only" hint="Off: Myself, runs here and in your cloud chats" />
+            </SettingsField>
+          ) : null}
         </section>
         <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">{note}</p>
       </SideDrawerBody>
@@ -175,7 +229,9 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
         ) : null}
         <div className="flex items-center justify-end gap-2">
           <Button variant="ghost" onClick={onCancel} disabled={saving}>Cancel</Button>
-          <Button variant="primary" loading={saving} disabled={!!duplicate} onClick={() => void submit(false)}>Add server</Button>
+          <Button variant="primary" loading={saving} disabled={!!duplicate} onClick={() => void submit(false)}>
+            {connection.draft.transport !== "stdio" && connection.draft.auth === "oauth" ? "Add and sign in" : "Add"}
+          </Button>
         </div>
       </SideDrawerFooter>
     </>

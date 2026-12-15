@@ -38,7 +38,6 @@ import { SettingsList } from "../../settings/settings-ui";
 import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory } from "../customize-model";
 import { prefetchExtensions } from "../extensions-cache";
 import { HeadlessAuthModal } from "../customize-mcp";
-import { McpImportDialog } from "../mcp-import-dialog";
 import { saveMcpDraft, type McpSecretChanges } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
 import { cloudMcpCache, probeCloudMcp, readCloudMcp, setCloudMcpRequired } from "../mcp-cloud-api";
@@ -204,7 +203,7 @@ export function moveRowFocus(container: HTMLElement | null, from: Element, key: 
   return next ?? null;
 }
 
-type Opened = { kind: "server"; owner: string; key: string } | { kind: "add"; owner: string; view: CustomizeViewId };
+type Opened = { kind: "server"; owner: string; key: string } | { kind: "add"; owner: string; view: CustomizeViewId; step?: "import" };
 
 /** The redesigned Customize page (dev channel). */
 export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: boolean }) {
@@ -407,7 +406,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const drawerOpen = (!!openRow || addOpen) && category === "mcp" || skillDrawerOpen;
   // Adding in a repository view: Myself, or the organization for those who share (D44).
   const [addOwner, setAddOwner] = useState<"organization" | "user">("user");
-  const openAdd = () => { lastOpenKey.current = null; setAddOwner("user"); setOpened({ kind: "add", owner: (cloudView ? cloud.key : localOwner) ?? "", view }); };
+  const openAdd = (step?: "import") => { lastOpenKey.current = null; setAddOwner("user"); setOpened({ kind: "add", owner: (cloudView ? cloud.key : localOwner) ?? "", view, ...(step ? { step } : {}) }); };
   const covered = drawerOpen && mode === "full";
 
   // ── Sign-in, one at a time ──
@@ -424,6 +423,22 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const mutating = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const [pendingAdd, setPendingAdd] = useState<{ name: string; storage: McpRow["storage"]; owner: "organization" | "user" | null; signIn: boolean; at: number } | null>(null);
+  // A server just added: open it when its row arrives; give up after a while.
+  useEffect(() => {
+    if (!pendingAdd) return;
+    const row = allRows.find((candidate) => candidate.storage === pendingAdd.storage && asString(candidate.server.name) === pendingAdd.name
+      && (pendingAdd.owner === null || candidate.owner === pendingAdd.owner));
+    if (row) {
+      setPendingAdd(null);
+      open(row);
+      if (pendingAdd.signIn) { const target = signInTarget(row); if (target) void signIn.signIn(target); }
+      return;
+    }
+    const timer = setTimeout(() => { setPendingAdd(null); setOpened((current) => current?.kind === "add" ? null : current); }, Math.max(0, pendingAdd.at + 8000 - Date.now()));
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- open and signInTarget are recreated each render; the row list drives it.
+  }, [pendingAdd, allRows]);
   const run = async (work: () => Promise<void>, failure: string): Promise<boolean> => {
     if (mutating.current) return false;
     mutating.current = true;
@@ -618,26 +633,36 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       return { view: target, viewLabel: row.repository ?? viewLabel(target, { organization: organizationName }), server: row.server };
     }),
   ], [local.rows, repoProject, repoLocal.rows, view, cloudRows, organizationName]);
-  const addServer = (draft: Draft) => run(async () => {
-    await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(addTargetRows), persist: async (server, secrets) => {
-      if (cloudView) {
+  const addServer = (draft: Draft, where: { thisComputer: boolean } = { thisComputer: false }) => run(async () => {
+    // Myself's "This computer only" writes where the This computer view does.
+    const toCloud = cloudView && !where.thisComputer;
+    const targetView: CustomizeViewId = where.thisComputer ? "local" : view;
+    await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(where.thisComputer ? local.rows : addTargetRows), persist: async (server, secrets) => {
+      if (toCloud) {
         if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to add a server here.");
         await writeCloudServer(githubRepo ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: githubRepo, config: server, secrets });
         cloud.refresh();
         return;
       }
-      const source = view === "local" ? local : repoLocal;
+      const source = targetView === "local" ? local : repoLocal;
       if (!source.bridge) throw new Error("Connect to the local engine to add this server.");
       if (draft.transport === "stdio" && draft.cwd.trim()) await bridgeMcpValidateWorkingDirectory(source.bridge, draft.cwd.trim(), repoProject?.repoRoot);
       await writeLocalServer(source.bridge, source.execution, {
-        repoRoot: view === "local" ? undefined : repoProject?.repoRoot, previous: null, server: { ...server, credential_id: crypto.randomUUID() }, secrets,
+        repoRoot: targetView === "local" ? undefined : repoProject?.repoRoot, previous: null, server: { ...server, credential_id: crypto.randomUUID() }, secrets,
       });
       source.refreshGateway();
     } });
     toast.success("MCP server added");
-    if (mounted.current) setOpened(null);
+    // The drawer stays and turns into the new server's once its row arrives
+    // (Cust-MCP-Add-flows #3); a sign-in server starts its sign-in there.
+    if (mounted.current) setPendingAdd({
+      name: asString(draft.name).trim(),
+      storage: toCloud ? "cloud" : targetView === "local" ? "local" : "repo-local",
+      owner: toCloud ? addTargetOwner : null,
+      signIn: draft.transport !== "stdio" && draft.auth === "oauth",
+      at: Date.now(),
+    });
   }, "Couldn’t add this MCP server.");
-  const [importing, setImporting] = useState(false);
 
   // ── Connection checks: the last check of the open server's exact owner and
   // definition. Cloud servers check once when the drawer opens; This computer
@@ -977,7 +1002,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 </div>
                 {canAdd ? (
                   <Button ref={addButton} variant="primary" className="shrink-0" disabled={busy || !!locked}
-                    onClick={openAdd}>
+                    onClick={() => openAdd()}>
                     <Plus aria-hidden="true" />{view === "org" ? "Share a server" : "Add server"}
                   </Button>
                 ) : null}
@@ -1050,13 +1075,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                                 <span className="text-fg1 truncate text-xs leading-4.5">{importOffer.title}</span>
                                 <span className="text-fg3 truncate text-3xxs leading-4">{importOffer.names}</span>
                               </span>
-                              <Button onClick={() => setImporting(true)}>Import</Button>
+                              <Button onClick={() => openAdd("import")}>Import</Button>
                             </div>
                           ) : null}
                           {/* One quiet row; only someone who can share gets the action (D31). */}
                           <div className="flex min-h-12 items-center justify-between gap-4" data-customize-empty="">
                             <p className="text-fg3 m-0 text-xs leading-4.5">{emptyText}</p>
-                            {view === "org" && canAdd ? <Button variant="secondary" disabled={busy} onClick={openAdd}>Share a server</Button> : null}
+                            {view === "org" && canAdd ? <Button variant="secondary" disabled={busy} onClick={() => openAdd()}>Share a server</Button> : null}
                           </div>
                         </>) : restRows.map(renderRow)}
                     </ListSection>
@@ -1137,7 +1162,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           />
         ) : addOpen ? (
           <McpAddDrawerContent
-            key={`${view}:${opened?.owner ?? ""}`}
+            key={`${view}:${opened?.owner ?? ""}:${opened?.kind === "add" ? opened.step ?? "" : ""}`}
             targetLabel={currentLabel}
             targetHint={addTargetHint(view, organizationName)}
             takenNames={takenNamesFor(addTargetRows)}
@@ -1147,14 +1172,14 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               onOwnerChange: setAddOwner,
             } : {})}
             canImport={view === "local"}
-            onImport={() => setImporting(true)}
+            thisComputerOption={view === "user"}
+            {...(opened?.kind === "add" && opened.step ? { initialStep: opened.step } : {})}
             findDuplicate={(server) => findDuplicateAddress(server, addressEntries, view)}
             onAdd={addServer}
             onCancel={() => setOpened(null)}
           />
         ) : null}
       </SideDrawer>
-      {importing && category === "mcp" && view === "local" ? <McpImportDialog open onClose={() => setImporting(false)} /> : null}
       <HeadlessAuthModal
         // The drawer shows it inline when it is open on that server (Cust-MCP-Signin #2).
         state={noBrowserHere ? null : signIn.headless}
