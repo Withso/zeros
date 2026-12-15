@@ -61,6 +61,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["keyboard", "keys", "cheatsheet", "help", "palette"],
       },
       {
+        id: "open-settings",
+        label: "Open Settings",
+        keys: ["⌘,"],
+        keywords: ["preferences", "options", "configuration"],
+      },
+      {
         id: "open-folder",
         label: "Open folder…",
         keys: ["⇧⌘O"],
@@ -118,6 +124,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Open Browser",
         keys: ["⇧⌘B"],
         keywords: ["web", "url", "site", "internet", "right panel"],
+      },
+      {
+        id: "browser-design-mode",
+        label: "Toggle Design Mode (in Browser)",
+        keys: ["⇧⌘D"],
+        keywords: ["browser", "annotate", "pick", "element", "inspect"],
       },
       {
         id: "focus-terminal",
@@ -221,6 +233,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["agent", "conversation", "switch", "cycle", "composer", "bracket"],
       },
       {
+        id: "parent-session",
+        label: "Previous or next parent session",
+        keys: ["⌘[", "⌘]"],
+        keywords: ["session", "child", "subagent", "switch", "bracket"],
+      },
+      {
         id: "next-chat-needs-you",
         label: "Next chat that needs you",
         keys: ["⇧⌘U"],
@@ -237,6 +255,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Next user message (outside composer)",
         keys: ["⌘↓"],
         keywords: ["jump", "scroll", "down"],
+      },
+      {
+        id: "add-selection-to-chat",
+        label: "Add selected text to the chat",
+        keys: ["⌘L"],
+        keywords: ["selection", "quote", "reply", "context", "file", "code"],
       },
       {
         id: "open-model-picker",
@@ -408,9 +432,9 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
       },
       {
         id: "open-worktree",
-        label: "Open workspace in default app",
+        label: "Open the shown file, or the workspace, in default app",
         keys: ["⌘O"],
-        keywords: ["editor", "external", "worktree", "reveal"],
+        keywords: ["editor", "external", "worktree", "reveal", "file"],
       },
       {
         id: "copy-workspace-path",
@@ -435,6 +459,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         label: "Switch between preview and code",
         keys: ["⌘E"],
         keywords: ["files", "markdown", "svg", "html", "source", "rendered", "view"],
+      },
+      {
+        id: "save-file",
+        label: "Save file (in the file editor)",
+        keys: ["⌘S"],
+        keywords: ["write", "editor", "source"],
       },
     ],
   },

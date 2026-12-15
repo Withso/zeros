@@ -4,6 +4,7 @@ import {
   SHORTCUT_CATEGORIES,
   shortcutSearchValue,
 } from "../shortcuts-catalog";
+import { PALETTE_ACTION_SHORTCUTS } from "../command-palette-model";
 
 describe("SHORTCUT_CATEGORIES", () => {
   it("exposes the four review categories in order", () => {
@@ -105,6 +106,24 @@ describe("SHORTCUT_CATEGORIES", () => {
     ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
     expect(shortcuts.get("close-terminal")?.label).toBe("Close terminal (in a terminal)");
     expect(shortcuts.get("new-terminal")?.label).toBe("New terminal (in a terminal)");
+  });
+
+  it("lists every chord the command palette shows", () => {
+    const listed = new Set(SHORTCUT_CATEGORIES.flatMap((category) => category.shortcuts.flatMap((shortcut) => shortcut.keys)));
+    expect(PALETTE_ACTION_SHORTCUTS.length).toBeGreaterThan(0);
+    expect(PALETTE_ACTION_SHORTCUTS.filter((chord) => !listed.has(chord))).toEqual([]);
+  });
+
+  it("lists Settings, parent sessions, Add to chat, Design Mode and Save", () => {
+    const shortcuts = new Map(SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts).map(shortcut => [shortcut.id, shortcut]));
+    for (const [id, keys] of [
+      ["open-settings", ["⌘,"]],
+      ["parent-session", ["⌘[", "⌘]"]],
+      ["add-selection-to-chat", ["⌘L"]],
+      ["browser-design-mode", ["⇧⌘D"]],
+      ["save-file", ["⌘S"]],
+      ["toggle-right-panel", ["⌥⌘B"]],
+    ] as const) expect(shortcuts.get(id)?.keys).toEqual(keys);
   });
 
   it("gives every shortcut a label and non-empty key chords", () => {
