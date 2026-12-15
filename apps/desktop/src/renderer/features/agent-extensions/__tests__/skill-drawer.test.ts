@@ -11,7 +11,7 @@ import { drawerMenu } from "./mcp-drawer-helpers";
 
 let host: HTMLDivElement;
 let root: Root;
-let actions: { [K in keyof SkillDrawerActions]-?: ReturnType<typeof vi.fn> };
+let actions: { [K in Exclude<keyof SkillDrawerActions, "use">]-?: ReturnType<typeof vi.fn> };
 
 const entry = (extra: Partial<ExtensionEntry> = {}): ExtensionEntry => ({
   id: "review", name: "review", description: "Review changes", body: "Read the diff.", revision: "r1",
