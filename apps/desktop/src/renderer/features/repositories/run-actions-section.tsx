@@ -35,7 +35,7 @@ import type { Project } from "../../state/projects-store";
 import type { EditableRepoLayer } from "./repositories-panel";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 
-interface ActionDraft {
+export interface ActionDraft {
   id: string;
   name: string;
   command: string;
@@ -44,11 +44,11 @@ interface ActionDraft {
   isDefault: boolean;
 }
 
-function mintActionId(): string {
+export function mintActionId(): string {
   return `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function toDraft(a: RunAction): ActionDraft {
+export function toDraft(a: RunAction): ActionDraft {
   return {
     id: a.id,
     name: a.name,
@@ -60,7 +60,7 @@ function toDraft(a: RunAction): ActionDraft {
 }
 
 /** The snake_case TOML table one draft persists as. */
-function toTomlTable(d: ActionDraft): Record<string, unknown> {
+export function toTomlTable(d: ActionDraft): Record<string, unknown> {
   return {
     id: d.id,
     name: d.name.trim(),
@@ -83,7 +83,7 @@ function sameDraft(a: ActionDraft | undefined, b: ActionDraft): boolean {
 }
 
 /** Names are user-facing identifiers, unique after trimming and case-folding. */
-function findDuplicateActionName(drafts: ActionDraft[]): string | null {
+export function findDuplicateActionName(drafts: ActionDraft[]): string | null {
   const seen = new Set<string>();
   for (const draft of drafts) {
     const name = draft.name.trim();
@@ -128,7 +128,7 @@ function mergeSeedChange(
   return merged;
 }
 
-function withSingleDefault(
+export function withSingleDefault(
   drafts: ActionDraft[],
   preferredId?: string,
 ): ActionDraft[] {
@@ -362,7 +362,7 @@ export function RunActionsSection({
   );
 }
 
-function ActionCard({
+export function ActionCard({
   projectId,
   draft,
   savedDraft,
@@ -378,7 +378,8 @@ function ActionCard({
   busy: boolean;
   onChange: (patch: Partial<ActionDraft>) => void;
   onMakeDefault: () => void;
-  onDelete: () => void;
+  /** Absent for a card that is not saved anywhere yet. */
+  onDelete?: () => void;
   onSave: () => void;
 }) {
   const dirty = !savedDraft || !sameDraft(savedDraft, draft);
@@ -428,15 +429,17 @@ function ActionCard({
             </label>
           </div>
           <Inline gap={1} align="center" className="shrink-0">
-            <IconButton
-              size="standard"
-              label={`Delete ${draft.name || "action"}`}
-              onClick={onDelete}
-              disabled={busy}
-              className="text-fg2 hover:text-red-text"
-            >
-              <Trash2 strokeWidth={1} />
-            </IconButton>
+            {onDelete && (
+              <IconButton
+                size="standard"
+                label={`Delete ${draft.name || "action"}`}
+                onClick={onDelete}
+                disabled={busy}
+                className="text-fg2 hover:text-red-text"
+              >
+                <Trash2 strokeWidth={1} />
+              </IconButton>
+            )}
             <Button
               variant="secondary"
               onClick={onSave}
