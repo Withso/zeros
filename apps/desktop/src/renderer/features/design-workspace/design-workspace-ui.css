@@ -940,7 +940,12 @@
   opacity: 0.4;
 }
 
-/* "Directory / page": the page picker follows the directory in the top bar. */
+/* "Directory / page": the page picker follows the directory in the top bar.
+ * The directory gives way first, so the page name stays readable. */
+[data-design-directory-trigger] {
+  flex-shrink: 2;
+}
+
 .zd-design-breadcrumb-separator {
   flex-shrink: 0;
   color: var(--fg3);

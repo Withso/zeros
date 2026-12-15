@@ -371,8 +371,8 @@ export function DesignWorkspaceColumn({
 
   // A frame revalidating its source keeps its last confirmed generation in the
   // inspector instead of dropping to an empty panel; edits stay engine-checked.
-  // The page picker maps files to frame IDs; another frame's preparation or
-  // geometry must not re-render the whole inspector.
+  // The top bar's page picker maps files to frame IDs; another frame's
+  // preparation or geometry must not re-render it.
   const pageFrameIdentities = useDesignFrameIdentities(designFrameViews(snapshot.data));
   const selectedFrame = useMemo(
     () => {
