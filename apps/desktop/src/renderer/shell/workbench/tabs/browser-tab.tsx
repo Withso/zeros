@@ -90,6 +90,11 @@ import {
 import { applyForkManifestFields } from "../../../features/browser/variant-artifact";
 import { BrowserAppearanceMenu } from "../../../features/browser/browser-appearance-menu";
 import {
+  BrowserAddressAtRest,
+  browserAddressParts,
+} from "../../../features/browser/browser-address-display";
+import { cn } from "@/renderer/shared/ui/cn";
+import {
   BrowserClearDataDialog,
   type BrowserClearDataKind,
 } from "../../../features/browser/browser-clear-data-dialog";
@@ -309,6 +314,9 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const tabClosedRef = useRef(false);
   const [address, setAddress] = useState(tab.url ?? "");
   const [editingAddress, setEditingAddress] = useState(false);
+  const agentAddressAtRest = editingAddress
+    ? null
+    : browserAddressParts(address);
   const [restoring, setRestoring] = useState(false);
   const [restorePending, setRestorePending] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -945,23 +953,31 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   aria-hidden="true"
                 />
               )}
-              <input
-                ref={addressInputRef}
-                aria-label="Browser URL"
-                value={address}
-                onChange={(event) => setAddress(event.target.value)}
-                onFocus={(event) => {
-                  setEditingAddress(true);
-                  event.currentTarget.select();
-                }}
-                onBlur={() => setEditingAddress(false)}
-                disabled={addressDisabled}
-                spellCheck={false}
-                autoCorrect="off"
-                autoCapitalize="off"
-                placeholder="Search or enter URL"
-                className="text-fg1 placeholder:text-fg3 min-w-0 flex-1 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed"
-              />
+              <span className="relative flex min-w-0 flex-1">
+  <input
+                  ref={addressInputRef}
+                  aria-label="Browser URL"
+                  value={address}
+                  onChange={(event) => setAddress(event.target.value)}
+                  onFocus={(event) => {
+                    setEditingAddress(true);
+                    event.currentTarget.select();
+                  }}
+                  onBlur={() => setEditingAddress(false)}
+                  disabled={addressDisabled}
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  placeholder="Search or enter URL"
+                  className={cn(
+                    "text-fg1 placeholder:text-fg3 w-full min-w-0 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed",
+                    agentAddressAtRest && "text-transparent",
+                  )}
+                />
+                {agentAddressAtRest && (
+                  <BrowserAddressAtRest parts={agentAddressAtRest} />
+                )}
+              </span>
             </div>
           </form>
           {/* Appearance is a tab preference, so the menu stays available while
@@ -2799,6 +2815,8 @@ function BrowserChrome({
   const feedback = useBrowserTabFeedback();
   const [address, setAddress] = useState(() => displayUrl);
   const [focused, setFocused] = useState(false);
+  const addressAtRest =
+    !focused && address === displayUrl ? browserAddressParts(address) : null;
 
   // Sync the address to the webview's canonical URL when the user isn't editing.
   // Without this guard, an internal navigation would yank the cursor
@@ -2888,26 +2906,32 @@ function BrowserChrome({
               aria-hidden="true"
             />
           )}
-          <input
-            ref={inputRef}
-            type="text"
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            onFocus={(e) => {
-              setFocused(true);
-              e.currentTarget.select();
-            }}
-            onBlur={() => {
-              setFocused(false);
-            }}
-            placeholder={electron ? "Search or enter URL" : "Mac app only"}
-            disabled={!electron}
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="off"
-            aria-label="Browser URL"
-            className="text-fg1 placeholder:text-fg3 min-w-0 flex-1 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed"
-          />
+          <span className="relative flex min-w-0 flex-1">
+  <input
+              ref={inputRef}
+              type="text"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              onFocus={(e) => {
+                setFocused(true);
+                e.currentTarget.select();
+              }}
+              onBlur={() => {
+                setFocused(false);
+              }}
+              placeholder={electron ? "Search or enter URL" : "Mac app only"}
+              disabled={!electron}
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              aria-label="Browser URL"
+              className={cn(
+                "text-fg1 placeholder:text-fg3 w-full min-w-0 border-0 bg-transparent p-0 text-xs leading-4.5 outline-none disabled:cursor-not-allowed",
+                addressAtRest && "text-transparent",
+              )}
+            />
+            {addressAtRest && <BrowserAddressAtRest parts={addressAtRest} />}
+          </span>
         </div>
       </form>
 
