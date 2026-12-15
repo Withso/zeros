@@ -1,5 +1,6 @@
 // `?designSystem`: the Design directory holds a design-system folder, read
 // through the bridge's file.read. Without the flag the folder is missing.
+// `?designSystemEmpty`: the folder is missing but writable, for setup.
 
 const ROOT = "North One - Design/design-system";
 
@@ -32,6 +33,15 @@ const FILES: Record<string, string> = {
   [`${ROOT}/assets/logo.svg`]: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\"><circle cx=\"4\" cy=\"4\" r=\"4\"/></svg>",
   [`${ROOT}/components/Button/preview.html`]: "<!-- @dsCard height=120 -->\n<!doctype html><button class=\"n1-btn\">Create pull request</button>",
 };
+
+if (new URLSearchParams(location.search).has("designSystemEmpty"))
+  for (const key of Object.keys(FILES)) delete FILES[key];
+
+/** Whether the harness serves the folder: present, or empty and writable. */
+export function harnessDesignSystemServed(): boolean {
+  const params = new URLSearchParams(location.search);
+  return params.has("designSystem") || params.has("designSystemEmpty");
+}
 
 export function harnessDesignSystemRead(path: unknown, present: boolean) {
   const rel = typeof path === "string" ? path : "";

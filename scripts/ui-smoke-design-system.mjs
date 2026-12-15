@@ -21,10 +21,87 @@ export async function runDesignSystemSmoke({ page, check }) {
     "a directory with no design-system folder offers Set up from this repo",
     await view.getByRole("button", { name: "Set up from this repo" }).isVisible(),
   );
+  check(
+    "with no system yet the list stays, every section empty, and the foot says Not set up",
+    (await view.locator("[data-design-system-section]").count()) === 12 &&
+      (await view.locator("[data-design-system-section-empty]").count()) === 10 &&
+      (await view.locator("[data-design-system-foot]").innerText()) === "Not set up",
+    `${await view.locator("[data-design-system-section]").count()} ${await view.locator("[data-design-system-foot]").innerText()}`,
+  );
+  const start = view.locator('[data-design-system-setup="start"]');
+  check(
+    "the start screen offers Start blank and says what the agent reads and writes",
+    (await start.getByRole("button", { name: "Start blank" }).isVisible()) &&
+      (await start.getByRole("region", { name: "The agent reads" }).locator("li").count()) === 4 &&
+      (await start.getByText("North One - Design/design-system/").isVisible()),
+  );
   await shot(page, "missing");
   await view.press("Escape");
   await expect(view).toHaveCount(0);
   check("Escape returns to the canvas", await page.locator("[data-design-canvas-viewport]").isVisible());
+
+  // Setting up: each section shows what the agent has written so far.
+  await page.goto(`${harness}?designSystemEmpty`, { waitUntil: "networkidle" });
+  await trigger.click();
+  await expect(view).toHaveAttribute("data-design-system-status", "missing");
+  const setupKey = "/Users/demo/zeros/design workspaces/north-one/launch-system\0North One - Design";
+  const setupModule = "/apps/desktop/src/renderer/features/design-workspace/design-system-setup.tsx";
+  await page.evaluate(async ([key, module]) => {
+    const { designSystemSetupRuns } = await import(module);
+    designSystemSetupRuns.start(key);
+    designSystemSetupRuns.sent(key, "chat_setup_harness");
+  }, [setupKey, setupModule]);
+  const progress = view.locator('[data-design-system-setup="progress"]');
+  await expect(progress).toBeVisible();
+  const steps = () => progress.locator("[data-design-system-setup-step]").evaluateAll((rows) =>
+    rows.map((row) => `${row.getAttribute("data-design-system-setup-step")}:${row.getAttribute("data-state")}`).join(" "));
+  check(
+    "setting up lists five sections, the first one being written",
+    (await steps()) === "colors:working scales:waiting components:waiting usage:waiting overview:waiting" &&
+      (await view.locator("[data-design-system-foot]").innerText()) === "Setting up, 0 of 5",
+    await steps(),
+  );
+  await page.evaluate(async () => {
+    window.__zerosHarnessDesignSystemFiles.touch("North One - Design/design-system/tokens.json", JSON.stringify({
+      name: "North One",
+      color: { themes: [{ id: "dark", name: "Dark" }, { id: "light", name: "Light" }], tokens: [{ name: "bg1", value: { dark: "black", light: "white" } }] },
+    }));
+    const { designWorkspaceSnapshotCache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    const snapshot = designWorkspaceSnapshotCache.peekSnapshot("ws_design_harness").data;
+    designWorkspaceSnapshotCache.setData("ws_design_harness", { ...snapshot });
+  });
+  await expect(progress.locator('[data-design-system-setup-step="colors"]')).toHaveAttribute("data-state", "done");
+  check(
+    "a written section turns done with what it found, and the next one is being written",
+    (await steps()) === "colors:done scales:working components:waiting usage:waiting overview:waiting" &&
+      (await progress.locator('[data-design-system-setup-step="colors"]').innerText()).replace(/\s+/g, " ").trim() === "Colors 1 token, Dark and Light" &&
+      (await view.locator("[data-design-system-foot]").innerText()) === "Setting up, 1 of 5",
+    await steps(),
+  );
+  await shot(page, "setting-up");
+  await progress.getByRole("button", { name: "Stop" }).click();
+  await expect(progress).toHaveCount(0);
+  check(
+    "Stop ends the setup and keeps what it wrote",
+    (await view.getAttribute("data-design-system-status")) === "ready" &&
+      (await view.locator("[data-design-system-overview] h2").first().innerText()) === "North One",
+  );
+
+  // Start blank writes an empty tokens.json named after the directory.
+  await page.goto(`${harness}?designSystemEmpty`, { waitUntil: "networkidle" });
+  await trigger.click();
+  await expect(view).toHaveAttribute("data-design-system-status", "missing");
+  await view.getByRole("button", { name: "Start blank" }).click();
+  await expect(view).toHaveAttribute("data-design-system-status", "ready");
+  const blank = await page.evaluate(() => window.__zerosHarnessDesignSystemFiles.read("North One - Design/design-system/tokens.json"));
+  check(
+    "Start blank writes tokens.json named after the directory, and every section offers Add",
+    JSON.parse(blank).name === "North One" &&
+      (await view.locator("[data-design-system-overview] h2").first().innerText()) === "North One" &&
+      (await view.locator("[data-design-system-section-empty]").count()) === 10,
+    blank,
+  );
+  await view.press("Escape");
 
   await page.goto(`${harness}?designSystem`, { waitUntil: "networkidle" });
   await trigger.click();
