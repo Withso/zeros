@@ -11,7 +11,7 @@
 
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft, ArrowUpRight, Bold, BookOpen, CircleAlert, Box, Folder, Hash, Layers, Layers2, Palette, Plus,
+  ArrowLeft, ArrowUpRight, Bold, BookOpen, CircleAlert, Box, Folder, Hash, Image as ImageIcon, Layers, Layers2, Palette, Plus,
   RectangleHorizontal, RefreshCw, Ruler, Search, Sparkles, SquareRoundCorner, StickyNote, Timer, Type, X, type LucideIcon,
 } from "lucide-react";
 
@@ -32,6 +32,7 @@ import { DesignSystemTokenTable, designSystemSwatch, type DesignSystemApplyEdit 
 
 export { designSystemSwatch };
 import { DesignSystemFilesView } from "./design-system-files-view";
+import { DesignSystemAssetsView, designSystemAssetPaths } from "./design-system-assets-view";
 import { designSystemFileMissing, useDesignSystem, useDesignSystemComponent, useDesignSystemEdits, useDesignSystemFolderListing } from "./use-design-system";
 import { useOptionalAgentSessions } from "../agent/sessions-hooks";
 import type { DesignAskAgentHooks } from "./design-agent-sync";
@@ -76,6 +77,7 @@ const SECTION_ICONS: Readonly<Record<string, LucideIcon>> = {
   zIndex: Layers,
   duration: Timer,
   components: Box,
+  assets: ImageIcon,
   files: Folder,
 };
 
@@ -111,7 +113,7 @@ function designSystemScaleKey(id: string): string {
 /** The list: Overview, Colors, Typography, every scale in a fixed order,
  * other scales, Components, then Files with its count. Only Files shows a
  * number (frame DS-01); the rest mark only whether they are empty. */
-export function designSystemViewSections(tokens: DesignSystemTokens, fileCount: number): DesignSystemViewSection[] {
+export function designSystemViewSections(tokens: DesignSystemTokens, fileCount: number, assetCount = 0): DesignSystemViewSection[] {
   const row = (id: string, label: string, empty: boolean): DesignSystemViewSection => ({ id, label, count: null, empty });
   const colors = tokens.sections.filter((section) => section.kind === "color");
   const values = tokens.sections.filter((section) => section.kind !== "color");
@@ -128,6 +130,7 @@ export function designSystemViewSections(tokens: DesignSystemTokens, fileCount: 
     }),
     ...values.filter((section) => !fixed.has(section)).map(({ id, label, tokens: list }) => row(id, label, list.length === 0)),
     row("components", "Components", tokens.components.length === 0),
+    row("assets", "Assets", assetCount === 0),
     { id: "files", label: "Files", count: fileCount, empty: false },
   ];
 }
@@ -233,7 +236,11 @@ export function DesignSystemView({
     const known = [paths.tokens, ...(read.status === "ready" && read.readme !== null ? [paths.readme] : [])];
     return [...new Set([...folderFiles, ...known])];
   }, [directory, folderFiles, guessed, read]);
-  const sections = useMemo(() => (listTokens ? designSystemViewSections(listTokens, tokens || folderFiles ? files.length : 0) : []), [files.length, folderFiles, listTokens, tokens]);
+  const assetCount = useMemo(() => (directory && (tokens || folderFiles) ? designSystemAssetPaths(files, designSystemPaths(directory).root).length : 0), [directory, files, folderFiles, tokens]);
+  const sections = useMemo(
+    () => (listTokens ? designSystemViewSections(listTokens, tokens || folderFiles ? files.length : 0, assetCount) : []),
+    [assetCount, files.length, folderFiles, listTokens, tokens],
+  );
   // A section picked from the names-only list maps onto the file's own id
   // ("color" to "colors", "spacing" to "space").
   const shown = sections.find((section) => section.id === sectionId) ??
@@ -355,7 +362,8 @@ export function DesignSystemView({
       </EmptyState>
     );
   } else if (tokens && shown) {
-    body = shown.empty ? (
+    // Assets draws its own empty state (frame DS-08).
+    body = shown.empty && shown.id !== "assets" ? (
       <EmptyState
         icon={SECTION_ICONS[shown.id] ?? Hash}
         title={`No ${shown.label.toLowerCase()} yet`}
@@ -365,7 +373,7 @@ export function DesignSystemView({
       </EmptyState>
     ) : (
       <>
-        {shown.id === "overview" || shown.id === "components" || shown.id === "files" || tokens.sections.some((section) => section.id === shown.id) ? null : (
+        {shown.id === "overview" || shown.id === "components" || shown.id === "assets" || shown.id === "files" || tokens.sections.some((section) => section.id === shown.id) ? null : (
           <h2 className="text-fg1 m-0 px-6 pt-5 text-sm font-medium" data-design-system-title="">{shown.label}</h2>
         )}
         <DesignSystemSectionBody
@@ -382,6 +390,7 @@ export function DesignSystemView({
           editable={active && Boolean(folder)}
           onEdit={edits.apply}
           onAddComponent={() => ask(designSystemAddBrief({ directory, section: "Components" }))}
+          onAddAsset={() => ask(designSystemAddBrief({ directory, section: "Assets" }))}
           onGoTo={goTo}
         />
       </>
@@ -524,7 +533,7 @@ export function DesignSystemView({
             <IconButton label="Dismiss" size="compact" onClick={edits.dismissDeleted}><X aria-hidden /></IconButton>
           </div>
         ) : null}
-        <div className={cn("isolate min-h-0 flex-1 overflow-y-auto", shownSection !== "files" && "pb-12")} aria-busy={system.refreshing || undefined}>{body}</div>
+        <div className={cn("isolate min-h-0 flex-1 overflow-y-auto", shownSection !== "files" && shownSection !== "assets" && "pb-12")} aria-busy={system.refreshing || undefined}>{body}</div>
         {tokens && directory && shown ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-4 z-1 flex justify-center">
             <Button
@@ -658,6 +667,7 @@ function DesignSystemSectionBody({
   editable,
   onEdit,
   onAddComponent,
+  onAddAsset,
   onGoTo,
 }: {
   sectionId: string;
@@ -673,6 +683,7 @@ function DesignSystemSectionBody({
   editable: boolean;
   onEdit: DesignSystemApplyEdit;
   onAddComponent: () => void;
+  onAddAsset: () => void;
   onGoTo: (section: string) => void;
 }) {
   if (sectionId === "overview")
@@ -712,6 +723,8 @@ function DesignSystemSectionBody({
       </section>
     );
   }
+  if (sectionId === "assets")
+    return <DesignSystemAssetsView files={files} root={designSystemPaths(directory).root} folder={folder} revision={revision} editable={editable} onOpenFile={onOpenFile} onAdd={onAddAsset} />;
   if (sectionId === "files")
     return <DesignSystemFilesView files={files} root={designSystemPaths(directory).root} folder={folder} revision={revision} onOpenFile={onOpenFile} onGoTo={onGoTo} />;
   const section = tokens.sections.find((candidate) => candidate.id === sectionId);

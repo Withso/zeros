@@ -33,7 +33,7 @@ describe("file words", () => {
     expect(designSystemFileKind("logo.svg")).toBe("Image");
     expect(designSystemFileShownIn("README.md")).toEqual({ label: "Overview", section: "overview" });
     expect(designSystemFileShownIn("components/Button/README.md")?.section).toBe("components");
-    expect(designSystemFileShownIn("assets/logo.svg")).toBeNull();
+    expect(designSystemFileShownIn("assets/logo.svg")).toEqual({ label: "Assets", section: "assets" });
     expect(designSystemFileSize(719)).toBe("719 B");
     expect(designSystemFileSize(18 * 1024)).toBe("18 KB");
   });
