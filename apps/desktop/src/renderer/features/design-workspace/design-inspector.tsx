@@ -89,7 +89,6 @@ import {
 } from "./design-auto-layout-values";
 import { normalizeDesignCanvasBackground } from "./design-canvas-background";
 import { DesignCanvasBackgroundEditor } from "./design-canvas-background-editor";
-import { DesignPagePicker } from "./design-page-picker";
 import { restoreDesignPageHistorySelection } from "./state/design-page-history";
 import { designCanvasItemOwner, setDesignCanvasItemSelection } from "./state/design-canvas-item-selection";
 import { DesignComputedCssEditor } from "./design-computed-css-editor";
@@ -1763,7 +1762,6 @@ export const DesignInspector = React.memo(function DesignInspector({
   workspaceId,
   pages,
   activePageId,
-  pageFrames,
   folder,
   frame,
   frameSelected,
@@ -3781,9 +3779,14 @@ export const DesignInspector = React.memo(function DesignInspector({
         data-design-component-of={componentHeader ? componentHeader.slot !== null ? "slot" : componentHeader.part ? "part" : "instance" : undefined}
         className="flex h-10 min-w-0 items-center gap-2 pr-1.5 pl-3"
       >
-        {selectionName === "Page" && workspaceId && pages?.length ? (
-          <DesignPagePicker workspaceId={workspaceId} directoryId={previewDirectoryId} pages={pages}
-            activePageId={activePageId} frames={pageFrames ?? []} active={active} />
+        {selectionName === "Page" && pages?.length ? (
+          // The page is picked in the top bar; the header only names it.
+          <>
+            <File className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
+            <span data-design-inspector-title="" className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">
+              {(pages.find((page) => page.id === activePageId) ?? pages[0]).title}
+            </span>
+          </>
         ) : <>
           {componentHeader || optionsTarget?.kind === "main" || missingComponent
             ? componentHeader

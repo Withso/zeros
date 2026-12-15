@@ -1,4 +1,4 @@
-import { ChevronDown, File } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   DESIGN_MAX_PAGES,
@@ -121,7 +121,7 @@ export function DesignPagePicker({
     }
   };
   const captureRenameFocus = () => captureDeferredFocus(
-    inputRef.current?.closest<HTMLElement>("[data-design-inspector-header]") ?? null,
+    inputRef.current?.closest<HTMLElement>("[data-design-directory-header]") ?? null,
   );
   const finishRename = (mayRestoreFocus?: () => boolean) => {
     // The trigger replaces the input; its mounting commit owns restoration.
@@ -216,13 +216,12 @@ export function DesignPagePicker({
   return (
     <>
       {rename ? (
-        <div className="flex h-7 min-w-0 flex-1 items-center gap-2">
-          <File className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
+        <div className="flex h-7 min-w-0 items-center">
           <Input
             ref={inputRef}
             autoFocus
             aria-label="Page title"
-            className="h-7 min-w-0 flex-1 text-xs"
+            className="h-7 w-48 min-w-0 text-xs"
             value={rename.draft}
             disabled={pending}
             maxLength={120}
@@ -249,19 +248,15 @@ export function DesignPagePicker({
           <DropdownMenuTrigger asChild>
             <Button
               ref={triggerRef}
+              type="button"
               variant="ghost"
-              className="h-7 min-w-0 flex-1 justify-start gap-2 px-0 text-xs"
+              className="zd-design-directory-trigger"
               aria-label={`Page: ${page.title}`}
+              data-design-page-trigger=""
               disabled={!active || pending}
             >
-              <File className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate text-left">
-                {page.title}
-              </span>
-              <ChevronDown
-                className="text-fg2 size-3.5 shrink-0"
-                aria-hidden="true"
-              />
+              <span className="min-w-0 truncate">{page.title}</span>
+              <ChevronDown aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent

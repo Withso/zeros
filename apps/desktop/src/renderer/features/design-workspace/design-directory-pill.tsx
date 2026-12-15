@@ -1,7 +1,8 @@
 // ============================================
 // COMPONENT: DesignDirectoryPill
 // PURPOSE: Secondary Design toolbar: the directory switcher on the left; zoom,
-//          Design system and the Properties toggle on the right. The
+//          Design system and the Properties toggle on the right. The page
+//          picker follows the directory as "/ <page>". The
 //          component name and DOM hooks remain compatible.
 // USED IN: DesignWorkspaceColumn
 // ============================================
@@ -33,6 +34,7 @@ export function DesignDirectoryPill({
   onToggleDesignSystem,
   zoomActionsRef,
   onActionsSlot,
+  page,
 }: {
   workspace: Workspace;
   /** Hidden retained surfaces keep their directory read and menu inert. */
@@ -46,6 +48,8 @@ export function DesignDirectoryPill({
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
   /** Where the canvas mounts the tools it owns: their state lives with it. */
   onActionsSlot: (slot: HTMLElement | null) => void;
+  /** The active page's picker; absent until the directory's pages load. */
+  page?: React.ReactNode;
 }) {
   const directory = useDesignDirectoryTarget(
     designDirectoryTargetKeyForWorkspace(workspace.id),
@@ -68,6 +72,12 @@ export function DesignDirectoryPill({
           active={active}
           name={directory.data?.directory ?? "Design"}
         />
+        {page ? (
+          <>
+            <span aria-hidden="true" className="zd-design-breadcrumb-separator">/</span>
+            {page}
+          </>
+        ) : null}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
           <DesignZoomMenu
             workspaceId={workspace.id}

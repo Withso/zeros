@@ -940,6 +940,19 @@
   opacity: 0.4;
 }
 
+/* "Directory / page": the page picker follows the directory in the top bar.
+ * The directory gives way first, so the page name stays readable. */
+[data-design-directory-trigger] {
+  flex-shrink: 2;
+}
+
+.zd-design-breadcrumb-separator {
+  flex-shrink: 0;
+  color: var(--fg3);
+  font-size: 13px;
+  user-select: none;
+}
+
 /* The agent activity chip: what a Local agent is writing on this canvas.
  * Centred one row above the tools. */
 .zd-design-agent-activity {
