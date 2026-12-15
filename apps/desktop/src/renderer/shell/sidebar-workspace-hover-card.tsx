@@ -188,7 +188,7 @@ export function SidebarWorkspaceHoverCard({
           <Button onClick={onSelect}><FolderOpen />Open workspace</Button>
         )}
         {workspace.prNumber != null && prUrl && (
-          <PrPill number={workspace.prNumber} url={prUrl} tone={prTone ?? "open"} />
+          <PrPill number={workspace.prNumber} url={prUrl} tone={prTone ?? "open"} onMenuOpenChange={onMenuOpenChange} />
         )}
         {age && <time className="text-fg3 ml-auto shrink-0 text-xs tabular-nums" dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()}>
           {age === "now" ? age : `${age} ago`}

@@ -55,6 +55,8 @@ import { notifyWorkspacesChanged } from "../../state/use-projects";
 import { useArchiveWorkspace } from "../../state/archive-actions";
 import { useGitRefreshKey } from "../use-git-refresh-key";
 import { useShowReviewTab } from "./use-open-review-tab";
+import { openPrOnGithub, PrBadgeMenu } from "./pr-badge-menu";
+import { isMacPlatform } from "../../platform/external-links";
 import { GitStatusCard } from "./git-status-card";
 import {
   deriveGitStatus,
@@ -170,6 +172,42 @@ const CHIP_TONE: Record<PrIslandTone, string> = {
   closed:
     "border-[var(--pr-status-chip-border-closed)] text-red-on-bg hover:text-red-text",
 };
+
+/** The island's View PR chip. A click shows Review; ⌘-click (Ctrl-click off
+ * Mac) and middle-click open the PR on GitHub; right-click is the PR badge menu. */
+export function ViewPrChip({ prNumber, url, className, onShow }: {
+  prNumber: number | null;
+  url: string | null;
+  className: string;
+  onShow: () => void;
+}) {
+  const label = url
+    ? `Show pull request #${prNumber} · ${isMacPlatform() ? "⌘" : "Ctrl"}-click to open on GitHub`
+    : `Show pull request #${prNumber}`;
+  return (
+    <Tooltip label={label}>
+      <PrBadgeMenu pulls={prNumber != null ? [{ number: prNumber, url }] : []}>
+        <button
+          type="button"
+          data-pr-view-chip=""
+          onClick={(event) => {
+            if (url && (isMacPlatform() ? event.metaKey : event.ctrlKey)) openPrOnGithub(url);
+            else onShow();
+          }}
+          onAuxClick={(event) => {
+            if (event.button !== 1 || !url) return;
+            event.preventDefault();
+            openPrOnGithub(url);
+          }}
+          className={cn(CHIP_BASE, className)}
+        >
+          View PR
+          <ArrowUpRight className="size-3" />
+        </button>
+      </PrBadgeMenu>
+    </Tooltip>
+  );
+}
 
 const ACTION_ICON: Partial<
   Record<
@@ -965,6 +1003,7 @@ export function PrStatusIsland({
   }
 
   const tone: PrIslandTone = island?.tone ?? "neutral";
+  const prWebUrl = data?.pr?.url || workspace.prUrl || null;
   const wakingForMerge = acting?.kind === "merge" && (cloudDocument?.status === "stopped" || cloudDocument?.status === "waking");
 
   return (
@@ -980,16 +1019,7 @@ export function PrStatusIsland({
     >
       {/* View PR ↗ — focuses the Review tab (the in-app review surface); the
           tab's own header keeps the "Open on GitHub" external link. */}
-      <Tooltip label={`Show pull request #${prNumber}`}>
-        <button
-          type="button"
-          onClick={() => showPr()}
-          className={cn(CHIP_BASE, CHIP_TONE[tone])}
-        >
-          View PR
-          <ArrowUpRight className="size-3" />
-        </button>
-      </Tooltip>
+      <ViewPrChip prNumber={prNumber} url={prWebUrl} className={CHIP_TONE[tone]} onShow={() => showPr()} />
       {island ? (
         <span
           className={cn(

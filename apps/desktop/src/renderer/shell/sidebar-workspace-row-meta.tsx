@@ -10,6 +10,7 @@ import { Cloud, CloudOff, GitPullRequest, Laptop } from "lucide-react";
 import type { Workspace } from "../platform/git";
 import { shellOpenUrl } from "../platform/app";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
+import { PrBadgeMenu } from "./pr/pr-badge-menu";
 import { formatCompactAge } from "../features/agent/format-age";
 import { useVisibleClockValue } from "../state/use-visible-clock";
 import { cn } from "../shared/ui/cn";
@@ -187,21 +188,25 @@ function PrMark({ pulls, label, className, children }: { pulls: readonly Sidebar
   if (pulls.length === 1 && pulls[0]!.url) {
     return (
       <Tooltip label={tooltip} className="whitespace-pre-line">
-        <Button type="button" variant="ghost" size="compact" className={cls} aria-label={label} data-pr-mark
-          onClick={(event) => { stop(event); openPull(pulls[0]!); }} onKeyDown={stop} onPointerDown={stop}>
-          {children}
-        </Button>
+        <PrBadgeMenu pulls={pulls}>
+          <Button type="button" variant="ghost" size="compact" className={cls} aria-label={label} data-pr-mark
+            onClick={(event) => { stop(event); openPull(pulls[0]!); }} onKeyDown={stop} onPointerDown={stop}>
+            {children}
+          </Button>
+        </PrBadgeMenu>
       </Tooltip>
     );
   }
   return (
     <DropdownMenu>
       <Tooltip label={tooltip} className="whitespace-pre-line">
-        <DropdownMenuTrigger asChild>
-          <Button type="button" variant="ghost" size="compact" className={cls} aria-label={label} data-pr-mark onClick={stop} onKeyDown={stop} onPointerDown={stop}>
-            {children}
-          </Button>
-        </DropdownMenuTrigger>
+        <PrBadgeMenu pulls={pulls}>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="ghost" size="compact" className={cls} aria-label={label} data-pr-mark onClick={stop} onKeyDown={stop} onPointerDown={stop}>
+              {children}
+            </Button>
+          </DropdownMenuTrigger>
+        </PrBadgeMenu>
       </Tooltip>
       <DropdownMenuContent align="start" className="w-56" onClick={stop}>
         <DropdownMenuLabel className="text-fg3 text-3xxs font-medium">Pull requests</DropdownMenuLabel>

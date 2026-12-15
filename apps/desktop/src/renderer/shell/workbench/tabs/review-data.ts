@@ -531,6 +531,8 @@ export interface ReviewLiveData {
   markReady: () => Promise<void>;
   /** Absent when the provider can't write the description. */
   updateBody: ((body: string) => Promise<void>) | null;
+  /** Absent when the provider can't rename the pull request. */
+  updateTitle: ((title: string) => Promise<void>) | null;
   /** Start the head commit's failed runs again and reread the checks; resolves
    *  to how many runs restarted. Absent when the provider can't. */
   rerunFailedChecks: (() => Promise<number>) | null;
@@ -796,11 +798,12 @@ export function useReviewLiveData(args: {
     [provider, key, refresh, shownPr],
   );
 
-  const writeBody = useCallback(
-    async (body: string) => {
+  const writePr = useCallback(
+    async (patch: { body: string } | { title: string }) => {
       const entry = entryFor(key);
       if (!currentReviewEntry(provider, target, key, entry)) throw new Error("Your GitHub connection changed. Refresh before continuing.");
-      const pr = await provider.updateBody!(shownTarget(target, shownPr), body);
+      const shown = shownTarget(target, shownPr);
+      const pr = "title" in patch ? await provider.updateTitle!(shown, patch.title) : await provider.updateBody!(shown, patch.body);
       if (!currentReviewEntry(provider, target, key, entry)) return;
       if (livePr(pr)) patchAuthoritative(key, { pr });
       void refresh();
@@ -808,6 +811,8 @@ export function useReviewLiveData(args: {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
     [provider, key, refresh, shownPr],
   );
+  const writeBody = useCallback((body: string) => writePr({ body }), [writePr]);
+  const writeTitle = useCallback((title: string) => writePr({ title }), [writePr]);
 
   const rerunFailed = useCallback(
     async () => {
@@ -839,6 +844,7 @@ export function useReviewLiveData(args: {
     merge,
     markReady,
     updateBody: provider.updateBody ? writeBody : null,
+    updateTitle: provider.updateTitle ? writeTitle : null,
     rerunFailedChecks: provider.rerunFailedChecks ? rerunFailed : null,
   };
 }

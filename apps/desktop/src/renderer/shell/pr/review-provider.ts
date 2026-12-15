@@ -106,6 +106,8 @@ export interface ReviewProvider {
   markReady(target: ReviewTarget): Promise<PR>;
   /** Replace the description; Description offers Edit only when present. */
   updateBody?(target: ReviewTarget, body: string): Promise<PR>;
+  /** Rename the pull request; the header title is editable only when present. */
+  updateTitle?(target: ReviewTarget, title: string): Promise<PR>;
   /** Start the head commit's failed runs again; Checks offers Re-run failed
    *  only when present. */
   rerunFailedChecks?(target: ReviewTarget, headSha: string): Promise<{ rerun: number }>;
@@ -167,6 +169,7 @@ const githubProvider: ReviewProvider = {
   },
   markReady: (target) => ghPrMarkReady(githubArgs(target)),
   updateBody: (target, body) => ghPrUpdate({ ...githubArgs(target), body }),
+  updateTitle: (target, title) => ghPrUpdate({ ...githubArgs(target), title }),
   rerunFailedChecks: (target, headSha) => ghPrRerunFailed({ ...githubArgs(target), headSha }),
 };
 

@@ -230,7 +230,7 @@ export function ReviewView({
 }) {
   const repositoryLabel = reviewRepositoryLabel(workspaceId, repoSlug);
   const filesKey = reviewFilesKey(provider.cacheKey, workspaceId, prNumber, baseBranch);
-  const { snap, refresh, postComment, merge, markReady, updateBody, rerunFailedChecks } = useReviewLiveData({
+  const { snap, refresh, postComment, merge, markReady, updateBody, updateTitle, rerunFailedChecks } = useReviewLiveData({
     provider,
     workspaceId,
     prNumber,
@@ -742,6 +742,7 @@ export function ReviewView({
           deployments={snap.checks?.deployments}
           savedAt={savedCopy && snap.error ? snap.restoredAt : null}
           onRefresh={() => void refresh()}
+          onSaveTitle={savedCopy ? null : updateTitle}
         />
         <ReviewSubnav
           sub={sub}
