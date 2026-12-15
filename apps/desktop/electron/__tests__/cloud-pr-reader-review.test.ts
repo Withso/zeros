@@ -19,7 +19,7 @@ const thread = (id: string, overrides: Record<string, unknown> = {}) => ({
   id, path: "src/todo.ts", diffSide: "RIGHT", startLine: null, line: 3, originalStartLine: null, originalLine: 3,
   isResolved: false, isOutdated: false, viewerCanResolve: true, viewerCanUnresolve: false,
   comments: { pageInfo: { hasNextPage: false }, nodes: [{ id: `${id}-c1`, databaseId: 900, body: "Rename this", url: `https://github.com/withso/zeros-dev-fixture/pull/56#discussion_r900`,
-    createdAt: "2026-12-02T15:00:00Z", updatedAt: "2026-12-02T15:00:00Z", diffHunk: "@@ -1,2 +1,3 @@\n a\n+b\n+c",
+    createdAt: "2026-12-02T15:00:00Z", updatedAt: "2026-12-02T15:10:00Z", lastEditedAt: "2026-12-02T15:10:00Z", diffHunk: "@@ -1,2 +1,3 @@\n a\n+b\n+c",
     author: { login: "coderabbitai", avatarUrl: "https://avatars.githubusercontent.com/in/347564?v=4", __typename: "Bot" },
     originalCommit: { oid: head } }] },
   ...overrides,
@@ -58,7 +58,7 @@ const graph = (overrides: Record<string, unknown> = {}, top: Partial<Graph> = {}
           submittedAt: null, author: user("contributor", 77) },
       ] },
       comments: { totalCount: 1, nodes: [{ databaseId: 21, body: "Summary", url: "https://github.com/withso/zeros-dev-fixture/pull/56#issuecomment-21",
-        createdAt: "2026-12-02T15:30:00Z", author: user("reviewer", 88) }] },
+        createdAt: "2026-12-02T15:30:00Z", updatedAt: "2026-12-02T15:45:00Z", author: user("reviewer", 88) }] },
       reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [thread("T1"), thread("T2", { path: "../escape.ts" })] },
       ...overrides,
     },
@@ -104,6 +104,8 @@ describe("Review's commits, reviews and threads read on the Mac", () => {
       ["review", 11, "coderabbitai[bot]", "https://avatars.githubusercontent.com/in/347564?v=4"],
     ]);
     expect(read.timeline![2]).toMatchObject({ state: "commented", body: "Looks fine", createdAt: Date.parse("2026-12-02T16:00:00Z") });
+    // As the control plane reads them: a comment's edit time, and none for a review.
+    expect(read.timeline!.map(({ id, editedAt }) => [id, editedAt])).toEqual([[12, null], [21, Date.parse("2026-12-02T15:45:00Z")], [11, null]]);
   });
 
   it("answers the inline review: threads, the newest runs' annotations first, and the replying account", async () => {
@@ -117,7 +119,9 @@ describe("Review's commits, reviews and threads read on the Mac", () => {
       viewer: { login: "contributor", avatarUrl: "https://avatars.githubusercontent.com/u/77?v=4" } });
     // An unsafe path is left out, as the control plane leaves it out.
     expect(inline.threads.map(t => t.id)).toEqual(["T1"]);
-    expect(inline.threads[0]).toMatchObject({ context: "c", comments: [{ author: { login: "coderabbitai", kind: "bot" }, databaseId: 900 }] });
+    expect(inline.threads[0]).toMatchObject({ context: "c", comments: [{ author: { login: "coderabbitai", kind: "bot" }, databaseId: 900,
+      editedAt: Date.parse("2026-12-02T15:10:00Z") }] });
+    expect(queries()[0]).toContain("lastEditedAt");
     expect(inline.annotations.map(a => [a.id, a.level, a.source])).toEqual([["300:0", "notice", "test"], ["100:0", "warning", "lint"], ["100:1", "failure", "lint"]]);
     expect(inline.annotations[0]).toMatchObject({ commitSha: head, url: "https://github.com/withso/zeros-dev-fixture/actions/runs/1/job/300" });
   });

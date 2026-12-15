@@ -75,6 +75,13 @@ function deferred<T>() {
 }
 
 describe("GitHub review cache and presentation", () => {
+  it("marks a line comment edited only when GitHub reports an edit", () => {
+    const read = snapshot();
+    const [comment] = read.threads[0]!.comments;
+    expect(githubReviewItems(read, target)[0]!.comments[0]).not.toHaveProperty("editedAt");
+    const edited = { ...read, threads: [{ ...read.threads[0]!, comments: [{ ...comment!, editedAt: 20 }] }] };
+    expect(githubReviewItems(edited, target)[0]!.comments[0]).toMatchObject({ editedAt: 20 });
+  });
   it("refuses retained drafts after base, head or destination changes and maps renamed old paths once", () => {
     const first = snapshot();
     const anchor = {

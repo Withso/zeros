@@ -16,9 +16,11 @@ import {
   type ReviewCommentItem,
 } from "@/renderer/features/code-review/review-comment-reference";
 import {
+  hiddenReviewCommentKey,
   setReviewCommentHidden,
   useHiddenReviewComments,
 } from "@/renderer/features/code-review/review-comment-hidden";
+import { ReviewEditedMark } from "@/renderer/features/code-review/review-edited-mark";
 import { ReviewCommentPreviewDialog } from "@/renderer/features/code-review/review-comment-preview";
 import { revealReviewComment } from "@/renderer/features/code-review/review-comment-open";
 import { AuthorAvatar } from "./review-shared-components";
@@ -139,6 +141,7 @@ function CommentRow({
         <span className={cn("min-w-0 truncate text-xs", hidden || ref.resolved ? "text-fg3" : "text-fg2")}>
           <CommentTitle text={ref.title} />
         </span>
+        <ReviewEditedMark createdAt={ref.createdAt} editedAt={ref.editedAt} className="text-3xxs" />
       </ListRow>
       {location ? (
         <span className="text-fg3 text-3xxs max-w-[30%] shrink-0 truncate font-mono">
@@ -215,7 +218,7 @@ export function CommentsSection({
       hidden: [] as ReviewCommentItem[],
     };
     for (const item of visibleItems) {
-      if (hiddenKeys.has(item.reference.key)) groups.hidden.push(item);
+      if (hiddenKeys.has(hiddenReviewCommentKey(item.reference))) groups.hidden.push(item);
       else if (item.reference.resolved) groups.resolved.push(item);
       else groups.open.push(item);
     }
@@ -273,8 +276,8 @@ export function CommentsSection({
                 key={item.reference.key}
                 item={item}
                 cwd={cwd}
-                hidden={hiddenKeys.has(item.reference.key)}
-                onHide={(value) => setReviewCommentHidden(owner, prNumber, item.reference.key, value)}
+                hidden={hiddenKeys.has(hiddenReviewCommentKey(item.reference))}
+                onHide={(value) => setReviewCommentHidden(owner, prNumber, hiddenReviewCommentKey(item.reference), value)}
                 onAddToChat={() => onAddToChat([item])}
                 onPreview={() => setPreview(item)}
               />
