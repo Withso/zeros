@@ -32,7 +32,7 @@ import { DesignFramePill, validMessageDesignFrame } from "../design-frame-pill";
 // ──────────────────────────────────────────────────────────
 
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
-import { AlarmClock, ChevronDown, ChevronUp, CornerDownRight } from "lucide-react";
+import { AlarmClock, ChevronDown, ChevronUp, CornerDownRight, Play } from "lucide-react";
 import type { Renderer, RendererContext } from "./types";
 import type {
   AgentTextMessage,
@@ -80,6 +80,10 @@ import { canOpenPathLocally, getLocalHomeDirectory, revealInFinder, shellOpenUrl
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { chatMarkdownPathTarget } from "../chat-markdown-path";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import { isContextMenuKey, useChatFileLinkMenu } from "../chat-file-link-menu";
+import { ImageHoverCard, imagePreviewMimeType } from "../image-hover-card";
+import { isVideoFile } from "../composer-editor/video-key-frames";
+import { useVideoPoster } from "../video-poster";
 
 type ChatRole = "user" | "assistant" | "system";
 
@@ -97,7 +101,7 @@ function filePathFromMarkdownTarget(target: EventTarget | null): string | null {
   return fileRefFromMarkdownTarget(target)?.path ?? null;
 }
 
-function fileRefFromMarkdownTarget(target: EventTarget | null): { path: string; location?: FileRefLocation } | null {
+function fileRefFromMarkdownTarget(target: EventTarget | null): { path: string; location?: FileRefLocation; element: HTMLElement } | null {
   if (!(target instanceof HTMLElement)) return null;
   const chip = target.closest<HTMLElement>("[data-file-path]");
   if (chip) {
@@ -105,13 +109,13 @@ function fileRefFromMarkdownTarget(target: EventTarget | null): { path: string; 
     if (!path) return null;
     const line = Number(chip.getAttribute("data-file-line"));
     const column = Number(chip.getAttribute("data-file-column"));
-    if (!Number.isSafeInteger(line) || line < 1) return { path };
-    return { path, location: Number.isSafeInteger(column) && column > 0 ? { line, column } : { line } };
+    if (!Number.isSafeInteger(line) || line < 1) return { path, element: chip };
+    return { path, element: chip, location: Number.isSafeInteger(column) && column > 0 ? { line, column } : { line } };
   }
   const anchor = target.closest("a");
   const href = anchor?.getAttribute("href") ?? "";
   const path = anchor ? fileRefPath(href, true, { allowHome: true }) : null;
-  return path ? { path, location: fileRefLocation(href) } : null;
+  return anchor && path ? { path, element: anchor, location: fileRefLocation(href) } : null;
 }
 
 function warmMarkdownTarget(event: SyntheticEvent, ctx: RendererContext): void {
@@ -232,6 +236,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     const useMarkdown = message.role === "agent" && !message.modelFallback && !message.wakeupNotice;
     const text = message.modelFallback ? fallbackDisplayText(message.modelFallback) : message.text;
     const proseRef = useRef<HTMLDivElement>(null);
+    const fileMenu = useChatFileLinkMenu(ctx.attachmentCwd, ctx.attachmentImagesActive !== false);
     const reportHeld = useContext(RevealHeldContext);
     // The live tail message renders everything received and is revealed unit
     // by unit (render first, then reveal); an in-between one appears whole.
@@ -375,7 +380,16 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                     onPointerOver={(event) => warmMarkdownTarget(event, ctx)}
                     onFocus={(event) => warmMarkdownTarget(event, ctx)}
                     onClick={(e) => handleMarkdownActivate(e, ctx)}
+                    onContextMenu={(e) => {
+                      const reference = fileRefFromMarkdownTarget(e.target);
+                      if (reference) fileMenu.open(e, reference.path, reference.element);
+                    }}
                     onKeyDown={(e) => {
+                      if (isContextMenuKey(e)) {
+                        const reference = fileRefFromMarkdownTarget(e.target);
+                        if (reference) fileMenu.open(e, reference.path, reference.element);
+                        return;
+                      }
                       if (e.key !== "Enter" && e.key !== " ") return;
                       handleMarkdownActivate(e, ctx);
                     }}
@@ -418,6 +432,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
             )}
           </MessageContent>
         </Message>
+        {fileMenu.menu}
         {/* No "Summary" divider: summaryBoundary still cuts the replay preamble
           (replay.ts), but compaction points get no visible boundary UI in the
           timeline. */}
@@ -666,13 +681,23 @@ function MessageAttachmentPill({
     legacyUri: seg.thumbnailUri,
     enabled: active !== false && seg.kind === "image",
   });
-  if (saved.path && cwd) return <Tooltip label={seg.name}><Button variant="ghost" data-attachment-pill=""
-    disabled={active === false || saved.resolving} aria-label={`Open ${seg.name}`} className={cn(PILL_SHELL, PILL_HOVER, COMPOSER_PILL_SPACING)}
-    onPointerEnter={() => warmFilePill(cwd, saved.path!)} onFocus={() => warmFilePill(cwd, saved.path!)}
-    onClick={event => { event.stopPropagation(); openFilePill(cwd, saved.path!); }}>
-    {seg.kind === "image" && source ? <img src={source} alt="" loading="lazy" decoding="async" className="size-4 shrink-0 rounded-sm object-cover" />
-      : <FileTypeIcon name={seg.name} kind="file" size={13} />}<span className="max-w-[16rem] truncate">{seg.name}</span>
-  </Button></Tooltip>;
+  const video = seg.kind !== "image" && isVideoFile({ name: seg.name, mimeType: seg.mimeType ?? "" });
+  const poster = useVideoPoster({ cwd, path: saved.path, enabled: active !== false && video && !saved.resolving });
+  if (saved.path && cwd) {
+    const pill = <Button variant="ghost" data-attachment-pill=""
+      disabled={active === false || saved.resolving} aria-label={`Open ${seg.name}`} className={cn(PILL_SHELL, PILL_HOVER, COMPOSER_PILL_SPACING)}
+      onPointerEnter={() => warmFilePill(cwd, saved.path!)} onFocus={() => warmFilePill(cwd, saved.path!)}
+      onClick={event => { event.stopPropagation(); openFilePill(cwd, saved.path!); }}>
+      {seg.kind === "image" && source ? <img src={source} alt="" loading="lazy" decoding="async" className="size-4 shrink-0 rounded-sm object-cover" />
+        : poster ? <VideoPoster source={poster} />
+        : <FileTypeIcon name={seg.name} kind="file" size={13} />}<span className="max-w-[16rem] truncate">{seg.name}</span>
+    </Button>;
+    const imageMime = seg.kind === "image" ? imagePreviewMimeType(seg.name, seg.mimeType) : null;
+    // The composer's hover card, reading the saved file as the composer does.
+    if (imageMime) return <ImageHoverCard name={seg.name} mimeType={imageMime} cwd={cwd} path={saved.path}
+      enabled={active !== false && !saved.resolving}>{pill}</ImageHoverCard>;
+    return <Tooltip label={seg.name}>{pill}</Tooltip>;
+  }
   return (
     <AttachmentPillView
       name={seg.name}
@@ -680,6 +705,18 @@ function MessageAttachmentPill({
       thumbnailUri={source ?? undefined}
       onPreview={onPreview}
     />
+  );
+}
+
+/** A video's first frame at the pill's 16px, with a small play mark. */
+function VideoPoster({ source }: { source: string }) {
+  return (
+    <span data-video-poster="" className="relative inline-flex size-4 shrink-0 overflow-hidden rounded-sm">
+      <img src={source} alt="" decoding="async" className="size-full object-cover" />
+      <span aria-hidden="true" className="bg-scrim absolute inset-0 flex items-center justify-center">
+        <Play className="fill-accent-fg text-accent-fg size-2" strokeWidth={0} />
+      </span>
+    </span>
   );
 }
 
