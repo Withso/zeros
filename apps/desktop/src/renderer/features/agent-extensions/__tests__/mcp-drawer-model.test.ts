@@ -11,6 +11,7 @@ import {
   moveConfirmText,
   repositoryAccountChoice,
   thisComputerOnly,
+  toolsUpdatedText,
   usedInChoices,
   usedInSummary,
   type ThisComputerOnlyContext,
@@ -169,5 +170,24 @@ describe("mcpConfigurationText", () => {
     const text = mcpConfigurationText({ name: "fs", transport: "stdio", command: "npx", args: ["fs-mcp", "--root", "."], env: { TOKEN: "t0k3n" } });
     expect(JSON.parse(text)).toEqual({ mcpServers: { fs: { command: "npx", args: ["fs-mcp", "--root", "."], env: { TOKEN: "" } } } });
     expect(text).not.toContain("t0k3n");
+  });
+});
+
+describe("the tools' read time (Cust-MCP-States #1)", () => {
+  const now = new Date(2026, 11, 15, 15, 0, 0).getTime();
+  it("says when the tools were read, in the day's words", () => {
+    expect(toolsUpdatedText(now - 20_000, now)).toBe("Updated just now");
+    expect(toolsUpdatedText(now - 5 * 60_000, now)).toBe("Updated 5 min ago");
+    expect(toolsUpdatedText(new Date(2026, 11, 15, 9, 0).getTime(), now)).toBe("Updated today");
+    expect(toolsUpdatedText(new Date(2026, 11, 14, 23, 0).getTime(), now)).toBe("Updated yesterday");
+    expect(toolsUpdatedText(new Date(2026, 11, 11, 12, 0).getTime(), now)).toBe("Updated 4 days ago");
+    // A clock that runs behind still reads "just now".
+    expect(toolsUpdatedText(now + 60_000, now)).toBe("Updated just now");
+  });
+
+  it("is unknown before any read", () => {
+    expect(toolsUpdatedText(0, now)).toBeNull();
+    expect(toolsUpdatedText(undefined, now)).toBeNull();
+    expect(toolsUpdatedText(null, now)).toBeNull();
   });
 });

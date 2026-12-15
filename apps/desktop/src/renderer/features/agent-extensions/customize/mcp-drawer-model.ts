@@ -262,6 +262,21 @@ export function mcpConfigurationText(server: RawServer): string {
 
 export const toolText = (count: number) => `${count} ${count === 1 ? "tool" : "tools"}`;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const startOfDay = (at: number) => { const day = new Date(at); day.setHours(0, 0, 0, 0); return day.getTime(); };
+
+/** Tools › meta: when the tool list was last read (Cust-MCP-States #1), or
+ * null when that time is unknown. */
+export function toolsUpdatedText(updatedAt: number | null | undefined, now: number): string | null {
+  if (!updatedAt || !Number.isFinite(updatedAt) || updatedAt <= 0) return null;
+  const minutes = Math.floor(Math.max(0, now - updatedAt) / 60_000);
+  if (minutes < 1) return "Updated just now";
+  if (minutes < 60) return `Updated ${minutes} min ago`;
+  const days = Math.round((startOfDay(now) - startOfDay(updatedAt)) / DAY_MS);
+  if (days <= 0) return "Updated today";
+  return days === 1 ? "Updated yesterday" : `Updated ${days} days ago`;
+}
+
 /** What a row that needs attention says, one kind each (Cust-MCP-Signin #3). */
 export function attentionText(row: Pick<McpRow, "status" | "tone"> & { server?: RawServer }): string {
   if (row.status.action === "connect") return "Sign-in needed";

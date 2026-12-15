@@ -361,7 +361,8 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio", { name: "Off" })).toBeDisabled();
     await expect(shared.locator("dl")).toContainText("Everyone in Acme");
     await expect(shared.locator("[data-mcp-status]")).toHaveText("Connected");
-    await expect(shared.getByRole("heading", { name: "Tools" })).toContainText("2 tools");
+    // The tools say when they were read, and what a member's limits mean (Cust-MCP-States #1, Roles #2).
+    await expect(shared.getByRole("heading", { name: "Tools" })).toContainText("Updated just now");
     await settled(shared);
     await shot(page, "org-member");
     check("Members see the organization's servers read-only, without Add", true);
