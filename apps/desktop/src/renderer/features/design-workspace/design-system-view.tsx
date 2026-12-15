@@ -87,30 +87,46 @@ export function designSystemPreviewHeight(preview: string): number {
   return Math.min(480, Math.max(80, height));
 }
 
+/** A scale's key as files write it: "shadows", "z-index" and "font_weight"
+ * name the fixed rows "shadow", "zIndex" and "fontWeight". */
+function designSystemScaleKey(id: string): string {
+  const key = id.toLowerCase().replace(/[-_\s]/g, "");
+  if (key === "radii") return "radius";
+  if (key === "space") return "spacing";
+  return key.endsWith("s") && key !== "radius" ? key.slice(0, -1) : key;
+}
+
 /** The list: Overview, Colors, Typography, every scale in a fixed order,
- * other scales, Components, then Files with its count. */
+ * other scales, Components, then Files with its count. Only Files shows a
+ * number (frame DS-01); the rest mark only whether they are empty. */
 export function designSystemViewSections(tokens: DesignSystemTokens, fileCount: number): DesignSystemViewSection[] {
-  const row = (id: string, label: string, count: number): DesignSystemViewSection => ({ id, label, count: null, empty: count === 0 });
+  const row = (id: string, label: string, empty: boolean): DesignSystemViewSection => ({ id, label, count: null, empty });
   const colors = tokens.sections.filter((section) => section.kind === "color");
   const values = tokens.sections.filter((section) => section.kind !== "color");
-  const scale = (id: string) => values.find((section) => section.id === id);
+  const scale = (id: string) => values.find((section) => designSystemScaleKey(section.id) === designSystemScaleKey(id));
+  const fixed = new Set(SCALE_ORDER.map((id) => scale(id)).filter(Boolean));
   return [
     { id: "overview", label: "Overview", count: null, empty: false },
-    ...(colors.length ? colors.map(({ id, label, tokens: list }) => row(id, label, list.length)) : [row("color", "Colors", 0)]),
-    row("typography", "Typography", tokens.typography?.styles.length ?? 0),
-    ...SCALE_ORDER.map((id) => row(id, scale(id)?.label ?? SCALE_LABELS[id], scale(id)?.tokens.length ?? 0)),
-    ...values.filter((section) => !(SCALE_ORDER as readonly string[]).includes(section.id)).map(({ id, label, tokens: list }) => row(id, label, list.length)),
-    row("components", "Components", tokens.components.length),
+    ...(colors.length ? colors.map(({ id, label, tokens: list }) => row(id, label, list.length === 0)) : [row("color", "Colors", true)]),
+    // Families alone still make a typography section.
+    row("typography", "Typography", !tokens.typography),
+    ...SCALE_ORDER.map((id) => {
+      const found = scale(id);
+      return row(found?.id ?? id, found?.label ?? SCALE_LABELS[id], !found?.tokens.length);
+    }),
+    ...values.filter((section) => !fixed.has(section)).map(({ id, label, tokens: list }) => row(id, label, list.length === 0)),
+    row("components", "Components", tokens.components.length === 0),
     { id: "files", label: "Files", count: fileCount, empty: false },
   ];
 }
 
-/** "just now", "4m ago", "2h ago". */
+/** "just now", "4m ago", "2h ago", "3d ago". */
 export function designSystemReadAgo(readAt: number, now: number): string {
   const minutes = Math.floor(Math.max(0, now - readAt) / 60_000);
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${minutes}m ago`;
-  return `${Math.floor(minutes / 60)}h ago`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h ago`;
+  return `${Math.floor(minutes / (24 * 60))}d ago`;
 }
 
 /** The files the Files section lists. */
@@ -163,6 +179,7 @@ export function DesignSystemView({
     return sections.filter((section) =>
       section.label.toLowerCase().includes(needle) ||
       tokens.sections.some((candidate) => candidate.id === section.id && candidate.tokens.some((token) => token.name.toLowerCase().includes(needle))) ||
+      (section.id === "typography" && (tokens.typography?.styles ?? []).some((style) => style.name.toLowerCase().includes(needle))) ||
       (section.id === "components" && tokens.components.some((component) => component.name.toLowerCase().includes(needle))));
   }, [query, sections, tokens]);
   const readAt = useReadTime(read.status === "ready" && !system.refreshing ? read : null);
@@ -255,7 +272,8 @@ export function DesignSystemView({
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         event.preventDefault();
-        if (componentName) setComponentName(null);
+        if (query) setQuery("");
+        else if (componentName) setComponentName(null);
         else onClose();
       }}
     >
@@ -271,6 +289,12 @@ export function DesignSystemView({
               className="h-7 pl-7 text-xs"
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
+                if (event.key === "Enter" && listed[0]) {
+                  event.preventDefault();
+                  setSectionId(listed[0].id);
+                  setComponentName(null);
+                  return;
+                }
                 if (event.key !== "Escape" || !query) return;
                 // The first Escape clears the search; the next leaves the view.
                 event.preventDefault();
@@ -279,9 +303,9 @@ export function DesignSystemView({
             />
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-            {listed.map((section) => (
+            {listed.map((section, index) => (
               <React.Fragment key={section.id}>
-                {section.id === "files" ? <div aria-hidden className="border-border1 mx-1 my-1.5 border-t" /> : null}
+                {section.id === "files" && index > 0 ? <div aria-hidden className="border-border1 mx-1 my-1.5 border-t" /> : null}
                 <DesignSystemSectionRow
                   section={section}
                   selected={section.id === shownSection}
@@ -297,9 +321,11 @@ export function DesignSystemView({
             {listed.length === 0 ? <p className="text-fg3 m-0 px-2 py-1.5 text-xs">No matches</p> : null}
           </div>
           <div className="border-border1 flex h-9 shrink-0 items-center gap-1 border-t pr-1 pl-3" data-design-system-foot="">
-            <span className="text-fg3 min-w-0 flex-1 truncate text-xs" aria-live="polite">
+            <span className="text-fg3 min-w-0 flex-1 truncate text-xs">
               {system.refreshing ? "Reading…" : readAt !== null ? `Read ${designSystemReadAgo(readAt, now)}` : ""}
             </span>
+            {/* Announce the read, not the clock ticking. */}
+            <span className="sr-only" aria-live="polite">{system.refreshing ? "Reading the design system" : ""}</span>
             <Tooltip label="Update from this repo" side="top">
               <IconButton label="Update from this repo" size="compact" disabled={!active} onClick={() => setUp(true)}>
                 <RefreshCw aria-hidden />

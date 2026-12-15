@@ -87,7 +87,7 @@ export function DesignDirectoryPill({
               zoomActionsRef={zoomActionsRef}
             />
           )}
-          <Tooltip label={designSystemOpen ? "Back to canvas" : "Design system"} side="bottom">
+          <Tooltip label={designSystemOpen ? "Back to canvas" : "Design system"} shortcut={designSystemOpen ? "Esc" : undefined} side="bottom">
             <IconButton
               label="Design system"
               size="standard"

@@ -34,6 +34,23 @@ describe("designSystemViewSections", () => {
     expect(sections.find((section) => section.id === "shadow")?.label).toBe("Shadows");
   });
 
+  it("puts files' spellings of known scales on their fixed rows", () => {
+    const aliased = parseDesignSystemTokens(JSON.stringify({
+      name: "Aliased",
+      shadows: { tokens: [{ name: "shadow-1", value: "0 1px 2px black" }] },
+      "z-index": { tokens: [{ name: "z-menu", value: "10" }] },
+      radii: { tokens: [] },
+      typography: { families: { sans: "Inter" } },
+    }))!;
+    const sections = designSystemViewSections(aliased, 0);
+    expect(sections.filter((section) => section.label === "Shadows")).toEqual([{ id: "shadows", label: "Shadows", count: null, empty: false }]);
+    expect(sections.find((section) => section.id === "z-index")?.empty).toBe(false);
+    expect(sections.find((section) => section.label === "Corner radius")?.empty).toBe(true);
+    // Families alone are typography.
+    expect(sections.find((section) => section.id === "typography")?.empty).toBe(false);
+    expect(sections.map((section) => section.id).slice(-2)).toEqual(["components", "files"]);
+  });
+
   it("reads the description under the name", () => {
     expect(system.description).toBe("Quiet and dense.");
   });
@@ -53,6 +70,7 @@ describe("designSystemReadAgo", () => {
     expect(designSystemReadAgo(0, 30_000)).toBe("just now");
     expect(designSystemReadAgo(0, 4 * 60_000)).toBe("4m ago");
     expect(designSystemReadAgo(0, 125 * 60_000)).toBe("2h ago");
+    expect(designSystemReadAgo(0, 50 * 60 * 60_000)).toBe("2d ago");
   });
 });
 
