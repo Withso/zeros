@@ -51,6 +51,7 @@ describe("browser session notice events", () => {
     expect(
       parse({ kind: "approval-timed-out", confirmationId: "8f14e45f-ceea-467a-9575-0c3f4f1a2b3c" })?.notice.kind,
     ).toBe("approval-timed-out");
+    expect(parse({ kind: "approvals-denied" })?.notice).toEqual({ kind: "approvals-denied" });
   });
 
   it("rejects ids, addresses and text a page could abuse", () => {

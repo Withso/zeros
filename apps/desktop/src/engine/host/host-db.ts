@@ -439,6 +439,44 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         BEGIN SELECT RAISE(ABORT, 'An approved repository only changes by being retired'); END;
     `,
   },
+  {
+    version: 8,
+    name: "transcript refusals",
+    sql: `
+      -- 'refused': the agent asked for a capability its turn's owner isn't
+      -- granted, so the host never offered it; the body names the
+      -- capability, and Edit is the only one that can be refused. SQLite cannot widen a CHECK in place, so host_transcript
+      -- is rebuilt inside this migration's transaction: every row is copied
+      -- as it was (sequence, binding generation and gaps included), and the
+      -- append-only protections are recreated unchanged.
+      CREATE TABLE host_transcript_v8 (
+        workspace_id       TEXT NOT NULL,
+        binding_generation INTEGER NOT NULL CHECK (binding_generation > 0),
+        chat_id            TEXT NOT NULL,
+        seq                INTEGER NOT NULL CHECK (seq > 0),
+        turn_id            TEXT NOT NULL,
+        kind               TEXT NOT NULL CHECK (kind IN ('user', 'text', 'done', 'gap', 'refused')),
+        body               TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 100000),
+        recorded_at        INTEGER NOT NULL,
+        PRIMARY KEY (workspace_id, chat_id, seq),
+        CHECK (kind <> 'refused' OR body = 'edit')
+      ) WITHOUT ROWID;
+      INSERT INTO host_transcript_v8 (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at)
+        SELECT workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at FROM host_transcript;
+      DROP TABLE host_transcript;
+      ALTER TABLE host_transcript_v8 RENAME TO host_transcript;
+      CREATE TRIGGER host_transcript_appended
+        BEFORE INSERT ON host_transcript
+        WHEN EXISTS (SELECT 1 FROM host_transcript WHERE workspace_id = NEW.workspace_id AND chat_id = NEW.chat_id AND seq >= NEW.seq)
+        BEGIN SELECT RAISE(ABORT, 'A transcript only grows at its end'); END;
+      CREATE TRIGGER host_transcript_fixed
+        BEFORE UPDATE ON host_transcript
+        BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot change'); END;
+      CREATE TRIGGER host_transcript_kept
+        BEFORE DELETE ON host_transcript
+        BEGIN SELECT RAISE(ABORT, 'A transcript entry cannot be removed'); END;
+    `,
+  },
 ]);
 
 /** The host's migrations, in order. A shipped migration never changes: a

@@ -518,6 +518,21 @@ describe("real engine port: the controlled fixture edit and the bounded diff", (
     return { w, port, native, checkout, readme: path.join(checkout, "README.md"), events, write, editRequest };
   }
 
+  it("declares Edit on the edit's permission, and on a refusal for want of it skips the edit without any text", async () => {
+    const e = await setupEdit();
+    const original = fs.readFileSync(e.readme, "utf8");
+    await e.port.startTurn({ nativeWorkspaceId: e.native, chatId: "chat-1", turnId: "t-refused", prompt: "edit it", authorize: () => true });
+    const permission = e.events.find(event => event.kind === "permission" && event.turnId === "t-refused")!;
+    expect(permission).toMatchObject({ title: "Edit README.md", needs: "edit" });
+    e.port.refuseForCapability(permission.providerRequestId!);
+    const turn = e.events.filter(event => event.turnId === "t-refused");
+    expect(turn.map(event => [event.kind, event.text ?? null])).toEqual([
+      ["text", "Looking at the workspace."], ["permission", null], ["text", "Done."], ["done", null],
+    ]);
+    expect(fs.readFileSync(e.readme, "utf8")).toBe(original);
+    expect(e.port.provider.received).toEqual([]);
+  });
+
   it("writes the tracked fixture file only when authorized immediately before the write", async () => {
     const e = await setupEdit();
     const original = fs.readFileSync(e.readme, "utf8");
@@ -1506,6 +1521,100 @@ describe("a served host runs the whole fixture proof on the real port", () => {
       ]);
       const window = await again.read("messages.window", turn.workspaceId, { chatId: turn.chatId }) as { ok: true; result: { entries: unknown[] } };
       expect(window.result.entries).toEqual(restored.entries);
+      await again.client.close();
+    } finally {
+      await restarted.stop();
+    }
+    host = openHostProfile({ root: w.profile });
+  });
+});
+
+describe("a served host refuses an edit its turn's owner isn't granted", () => {
+  const REFUSED = { kind: "refused", capability: "edit", reason: "capability-not-granted" } as const;
+
+  it("never offers the prompt, and shows one refusal live, on replay, in snapshots, in messages.window and after a restart", async () => {
+    const w = world();
+    host!.release();
+    host = null;
+    const steps = {
+      ...hostServeSteps({ root: w.profile, hostId: HOST, profileId: PROFILE }),
+      composeServices: (profile: Parameters<typeof composeHostServices>[0]) => composeHostServices(profile, { hostId: HOST, profileId: PROFILE }),
+    };
+    const running = await serveHost(steps);
+    running.services.admin.approveRepository("repo-1", w.repo);
+    const runner = running.services.admin.issueController({ repositories: { "repo-1": FULL } });
+    const reader = running.services.admin.issueController({ repositories: { "repo-1": ["read"] } });
+    const socketPath = running.services.transport.socketPath!;
+    const a = await controllerOn(socketPath, runner.controllerId, runner.secret);
+    const b = await controllerOn(socketPath, reader.controllerId, reader.secret);
+    expect((await a.client.call("resume", {})).ok).toBe(true);
+    expect((await b.client.call("resume", {})).ok).toBe(true);
+
+    const { workspaceId } = await a.operate("workspace.create", repoDestination("repo-1"), {}) as { workspaceId: string };
+    const chatId = randomUUID();
+    await a.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
+    const { turnId } = await a.operate("AGENT_PROMPT", workspaceDestination(workspaceId), { chatId, prompt: "fix it" }) as { turnId: string };
+    const doneOn = (client: Client) => client.waitFor(frame => frame.type === "event" && (frame as unknown as EventFrame).event.kind === "done", 10_000);
+    await doneOn(a.client);
+    await doneOn(b.client);
+
+    // Live: the owner gets no prompt to answer, and both controllers see exactly one refusal, before done.
+    const kinds = (client: Client) => client.events().map(frame => frame.event.kind);
+    const textsOf = (client: Client) => client.events().flatMap(frame => frame.event.kind === "text" ? [frame.event.text] : []);
+    const refusal = { ...REFUSED, workspaceId, chatId, turnId };
+    for (const who of [a, b]) {
+      expect(kinds(who.client)).toEqual(["text", "refused", "text", "done"]);
+      expect(who.client.events().map(frame => frame.event).filter(event => event.kind === "refused")).toEqual([refusal]);
+      expect(textsOf(who.client)).toEqual(["Looking at the workspace.", "Done."]);
+    }
+    expect((await a.client.call("pending", {}) as { ok: true; result: { requests: unknown[] } }).result.requests).toEqual([]);
+    // Nothing was written or claimed.
+    const native = new HostWorkspaceBindings(hostDbOf(running)).get(workspaceId)!.nativeWorkspaceId;
+    expect(execFileSync("git", ["status", "--porcelain"], { cwd: getWorkspaceById(native)!.path, encoding: "utf8" })).toBe("");
+    expect(hostDbOf(running).prepare("SELECT COUNT(*) AS n FROM host_fixture_edits").get()).toEqual({ n: 0 });
+
+    // Replay after a reconnect, from before the turn.
+    const first = b.client.events()[0];
+    await b.client.close();
+    const back = await controllerOn(socketPath, reader.controllerId, reader.secret);
+    const resumed = await back.client.call("resume", { bootId: first.cursor.bootId, cursor: { ...first.cursor, sequence: first.cursor.sequence - 1 } });
+    expect(resumed).toMatchObject({ ok: true, result: { replayed: 4 } });
+    expect(back.client.events().map(frame => frame.event).filter(event => event.kind === "refused")).toEqual([refusal]);
+    expect(kinds(back.client)).not.toContain("permission");
+    await back.client.close();
+
+    const expected = [
+      ["user", null], ["text", "Looking at the workspace."], ["refused", "edit"], ["text", "Done."], ["done", null],
+    ];
+    type Entry = { kind: string; text?: string; capability?: string; reason?: string };
+    const shape = (entries: Entry[]) => entries.map(entry => [entry.kind, entry.text === "fix it" ? null : entry.text ?? entry.capability ?? null]);
+    const checkRecorded = async (who: Awaited<ReturnType<typeof controllerOn>>) => {
+      const snapshot = await who.client.call("snapshot", {}) as { ok: true; result: { requests: unknown[]; transcripts: Array<{ chatId: string; entries: Entry[] }> } };
+      expect(snapshot.ok).toBe(true);
+      expect(snapshot.result.requests).toEqual([]);
+      const recorded = snapshot.result.transcripts.find(entry => entry.chatId === chatId)!;
+      expect(shape(recorded.entries)).toEqual(expected);
+      expect(recorded.entries.find(entry => entry.kind === "refused")).toEqual({
+        seq: 3, turnId, recordedAt: expect.any(Number), kind: "refused", capability: "edit", reason: "capability-not-granted",
+      });
+      const window = await who.read("messages.window", workspaceId, { chatId }) as { ok: true; result: { entries: unknown[] } };
+      expect(window.result.entries).toEqual(recorded.entries);
+    };
+    // Snapshots and messages.window, for the owner and for a Read-only controller alike.
+    const owner = await controllerOn(socketPath, runner.controllerId, runner.secret);
+    await checkRecorded(owner);
+    const readOnly = await controllerOn(socketPath, reader.controllerId, reader.secret);
+    await checkRecorded(readOnly);
+    await owner.client.close();
+    await readOnly.client.close();
+    await a.client.close();
+    await running.stop();
+
+    // Restart: the refusal comes back from the host's own record.
+    const restarted = await serveHost(steps);
+    try {
+      const again = await controllerOn(restarted.services.transport.socketPath!, reader.controllerId, reader.secret);
+      await checkRecorded(again);
       await again.client.close();
     } finally {
       await restarted.stop();

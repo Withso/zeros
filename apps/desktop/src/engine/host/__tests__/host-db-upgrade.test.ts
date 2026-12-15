@@ -92,6 +92,62 @@ describe("host.db upgrades from every schema version", () => {
     expect(() => db.prepare("UPDATE host_repositories SET retired_at = NULL").run()).toThrow(/only changes by being retired/);
   });
 
+  it("keeps every schema 7 transcript row, gap and open turn through the rebuild that admits refusals, with the same protections", () => {
+    const target = file();
+    hostDbAt(target, 7);
+    const old = openSqlite(target);
+    const triggers = () => old.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'host_transcript' ORDER BY name").all();
+    const before = triggers();
+    expect(before.map(row => (row as { name: string }).name)).toEqual(["host_transcript_appended", "host_transcript_fixed", "host_transcript_kept"]);
+    const insert = old.prepare(`INSERT INTO host_transcript (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+    insert.run("w1", 1, "c1", 1, "t1", "user", "go", 10);
+    insert.run("w1", 1, "c1", 2, "t1", "text", "Looking.", 11);
+    insert.run("w1", 1, "c1", 3, "t1", "gap", "2", 12);
+    insert.run("w1", 1, "c1", 4, "t1", "done", "end_turn", 13);
+    insert.run("w1", 2, "c2", 1, "t2", "user", "again", 14);
+    expect(() => insert.run("w1", 2, "c2", 2, "t2", "refused", "edit", 15)).toThrow(/CHECK/);
+    // A turn an earlier run left open: the next start records its gap, in the rebuilt table.
+    old.prepare("INSERT INTO host_transcript_turns (turn_id, workspace_id, binding_generation, chat_id, unrecorded, opened_at) VALUES ('t2', 'w1', 2, 'c2', 3, 14)").run();
+    const rows = old.prepare("SELECT * FROM host_transcript ORDER BY workspace_id, chat_id, seq").all();
+    old.close();
+
+    const db = openHostStateDb(target, { bootId: randomUUID(), now: () => 99 });
+    handles.push(db);
+    expect(db.prepare("SELECT * FROM host_transcript ORDER BY workspace_id, chat_id, seq").all()).toEqual([
+      ...rows,
+      { workspace_id: "w1", binding_generation: 2, chat_id: "c2", seq: 2, turn_id: "t2", kind: "gap", body: "3", recorded_at: 99 },
+    ]);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM host_transcript_turns").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'host_transcript' ORDER BY name").all()).toEqual(before);
+    expect(db.prepare("SELECT sql FROM sqlite_master WHERE name = 'host_transcript'").get()).toEqual({ sql: expect.stringMatching(/WITHOUT ROWID$/) });
+    expect(db.prepare("SELECT name FROM pragma_index_list('host_transcript') WHERE origin = 'pk'").all()).toHaveLength(1);
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'host_transcript_v8'").all()).toEqual([]);
+
+    const append = db.prepare(`INSERT INTO host_transcript (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at)
+      VALUES ('w1', 2, 'c2', ?, 't3', ?, ?, 100)`);
+    append.run(3, "refused", "edit");
+    expect(() => append.run(4, "denied", "edit")).toThrow(/CHECK/);
+    expect(() => append.run(3, "text", "again")).toThrow(/only grows at its end/);
+    expect(() => db.prepare("UPDATE host_transcript SET body = 'x' WHERE seq = 3 AND chat_id = 'c2'").run()).toThrow(/cannot change/);
+    expect(() => db.prepare("DELETE FROM host_transcript").run()).toThrow(/cannot be removed/);
+  });
+
+  it("admits a refusal row only for Edit, and leaves every other kind's body free", () => {
+    const db = openHostStateDb(file(), { bootId: randomUUID(), now: () => 1 });
+    handles.push(db);
+    const append = db.prepare(`INSERT INTO host_transcript (workspace_id, binding_generation, chat_id, seq, turn_id, kind, body, recorded_at)
+      VALUES ('w1', 1, 'c1', ?, 't1', ?, ?, 1)`);
+    for (const body of ["run-agent", "terminal", "Edit", "edit ", ""]) expect(() => append.run(1, "refused", body), body).toThrow(/CHECK/);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM host_transcript").get()).toEqual({ n: 0 });
+    append.run(1, "refused", "edit");
+    append.run(2, "text", "run-agent");
+    append.run(3, "done", "end_turn");
+    expect(db.prepare("SELECT kind, body FROM host_transcript ORDER BY seq").all()).toEqual([
+      { kind: "refused", body: "edit" }, { kind: "text", body: "run-agent" }, { kind: "done", body: "end_turn" },
+    ]);
+  });
+
   it("gives the device key signer its intent table in the same migration that adds the device key", () => {
     // Whichever migration introduces host_device_key also introduces the
     // provisioning intent the signer writes first, so no merged revision has one without the other.

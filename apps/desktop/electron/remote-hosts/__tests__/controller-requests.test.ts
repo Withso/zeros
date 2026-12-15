@@ -208,6 +208,30 @@ describe("a request leaves only in a shape the host admits", () => {
   });
 });
 
+describe("a structured refusal reaches the controller", () => {
+  it("accepts a refusal live and in messages.window, and never shows the prompt it replaced", async () => {
+    const h = await deviceHarness();
+    const c = await testController(socketCarrier(() => h.socketPath));
+    await pairWithHarness(h, c, { web: FULL });
+    const events: RemoteHostEventView[] = [];
+    const session = await connected(c, { onEvent: event => events.push(event) });
+    const turn = await startTurn(session);
+    const providerRequestId = h.port.editPermission(turn.turnId);
+    h.port.finish(turn.turnId);
+    await until(() => events.some(event => event.kind === "done"), "the turn's end");
+    expect(h.port.capabilityRefusals).toEqual([providerRequestId]);
+    const refusal = { kind: "refused", workspaceId: turn.workspaceId, chatId: turn.chatId, turnId: turn.turnId, capability: "edit", reason: "capability-not-granted" };
+    expect(events.map(event => event.kind)).toEqual(["refused", "done"]);
+    expect(events[0]).toEqual(refusal);
+    const window = await session.read("messages.window", workspaceDestination(turn.workspaceId), { chatId: turn.chatId });
+    expect(window).toMatchObject({ ok: true });
+    expect((window as { result: { entries: unknown[] } }).result.entries).toContainEqual(
+      { seq: expect.any(Number), turnId: turn.turnId, recordedAt: expect.any(Number), kind: "refused", capability: "edit", reason: "capability-not-granted" },
+    );
+    expect(session.closed).toBe(false);
+  });
+});
+
 describe("a reply settles only what was asked", () => {
   it("refuses a well-formed reply about another workspace or chat, and learns nothing from it", async () => {
     const h = await deviceHarness();

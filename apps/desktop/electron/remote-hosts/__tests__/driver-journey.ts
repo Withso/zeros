@@ -121,8 +121,12 @@ export async function initAndPair(input: DriverJourneyInput, extra: Partial<Driv
   await waitConfirmed(input.host.profile);
   expect(await reviewOnHost(input.host.profile, [code, "read create-workspace run-agent edit", "yes"])).toBe(0);
   expect(await pairing.exit).toBe(DRIVER_EXIT.ok);
-  const paired = pairing.terminal.out.find(value => value.type === "paired") as { host: { hostId: string; grant: { repositories: Record<string, string[]> } } };
+  const paired = pairing.terminal.out.find(value => value.type === "paired") as { host: { hostId: string; grant: { repositories: Record<string, string[]> } }; readScope: string };
   expect(paired.host.grant.repositories).toEqual({ web: ["read", "create-workspace", "run-agent", "edit"] });
+  // Beside the capabilities, what Read covers.
+  expect(paired.readScope).toBe(
+    "Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices.",
+  );
   const hostId = paired.host.hostId;
   expect(hostId).toBe(input.host.identity.hostId);
   return { profile, hostId, run };

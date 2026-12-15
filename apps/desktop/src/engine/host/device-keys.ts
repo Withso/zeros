@@ -91,6 +91,8 @@ export type HostAdmission =
     ok: true;
     controllerId: string;
     controllerKey: string;
+    /** The device-key version the signed challenge negotiated. */
+    version: number;
     welcome: (body: { principal: RemotePrincipal; grant: RemoteGrantSummary }) => RemoteDeviceWelcome;
     accessEnded: (reason: RemoteAccessEndedReason) => RemoteAccessEnded;
   }
@@ -151,6 +153,7 @@ export class HostHandshake {
       ok: true,
       controllerId: checked.controllerId,
       controllerKey: checked.controllerKey,
+      version: state.challenge.version,
       welcome: body => signRemoteWelcome(this.crypto, this.deps.signer, transcript, body),
       accessEnded: reason => signRemoteAccessEnded(this.crypto, this.deps.signer, transcript, reason),
     };

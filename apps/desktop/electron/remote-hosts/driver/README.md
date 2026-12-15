@@ -92,10 +92,10 @@ Start the host in its own tab and leave it running. A fresh profile can only app
 ZEROS_HOST_DEVICE_ADMISSION=1 node --import tsx apps/desktop/src/cli.ts host start --profile "$P/host"
 ```
 
-No `origin` remote is required. When a workspace create fails, the host prints one `host-diagnostic` JSON line to its error output with the operation id, the stage, a known error code (or `UNEXPECTED`, never the error's text) and the outcome. The controller sees one of two outcomes:
+No `origin` remote is required. When a workspace create fails, the host prints one `host-diagnostic` JSON line to its error output with the operation id, the stage (`reserve`, `engine-create` or `bind`), a known error code (or `UNEXPECTED`, never the error's text) and the outcome. The controller sees one of two outcomes:
 
 - `host-operation-failed`: nothing was created.
-- `outcome-unknown`: the create or its record could not be confirmed. The host settles it at its next start.
+- `outcome-unknown`: the create or its record could not be confirmed. The host tries to reconcile the reservation at its next start, but the operation keeps reporting `outcome-unknown` either way, and a reservation the host can't verify may stay unresolved.
 
 In another tab, approve the repository:
 
@@ -162,6 +162,8 @@ Then, on the host Mac:
 3. Grant `read create-workspace run-agent edit`.
 4. Answer `yes`.
 
+Read access includes all existing and future remote workspaces, conversations and diffs in this repository, including those created by other paired devices. The review prints this right after the capability list, and the driver's `paired` line carries it as `readScope`.
+
 The controller prints `paired` with the host id. `zr hosts --profile "$P/controller"` lists it.
 
 ## 7. Controller Mac: one long connection
@@ -203,7 +205,7 @@ To prove refusal without Edit:
 1. Revoke the grant on the host: `node --import tsx apps/desktop/src/cli.ts host grants revoke <controller-id> --profile "$P/host"`.
 2. Quit the driver (`{"op":"quit"}`), then `zr forget <host-id> --profile "$P/controller"`.
 3. Pair again from the pairing command in section 6 (not `init`: the controller profile is still there, and `init` refuses it), granting `read create-workspace run-agent`.
-4. Repeat the steps above. The edit must be refused.
+4. Send ids 1 to 3 above and skip the answer (id 4): no `permission` event arrives, so there is nothing to answer. Expect exactly one event of kind `refused` with `"capability":"edit","reason":"capability-not-granted"` before `done`, no denial text, an empty `git.diff` (id 5), and the same `refused` entry in `messages.window` (id 6).
 
 ## 8. Exit checks
 

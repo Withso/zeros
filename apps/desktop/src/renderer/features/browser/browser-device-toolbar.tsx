@@ -23,20 +23,23 @@ import {
   Tooltip,
 } from "../../shared/ui/primitives";
 
-/** CSS-pixel viewports, portrait for handheld devices. */
+/** CSS-pixel viewports, portrait for handheld devices, in the order and with
+ * the names frame 07 draws ("Presets, shared with Canvas"). */
 export const BROWSER_DEVICE_PRESETS = [
-  { id: "4k", label: "4K", width: 3840, height: 2160 },
-  { id: "laptop", label: "Laptop", width: 1440, height: 900 },
-  { id: "ipad-air", label: "iPad Air", width: 820, height: 1180 },
+  { id: "desktop", label: "Desktop", width: 1440, height: 900 },
+  { id: "laptop-1280", label: "Laptop", width: 1280, height: 800 },
+  { id: "ipad-air", label: "Tablet", width: 820, height: 1180 },
   { id: "iphone-15-pro", label: "iPhone 15 Pro", width: 393, height: 852 },
-  {
-    id: "galaxy-s24-ultra",
-    label: "Samsung Galaxy S24 Ultra",
-    width: 384,
-    height: 824,
-  },
+  { id: "galaxy-s24-ultra", label: "Galaxy S24 Ultra", width: 384, height: 824 },
   { id: "iphone-se", label: "iPhone SE", width: 375, height: 667 },
+  { id: "4k", label: "4K", width: 3840, height: 2160 },
 ] as const;
+
+/** Ids saved by earlier builds whose preset was renamed: "laptop" was the
+ * 1440 × 900 row, now Desktop. */
+const LEGACY_DEVICE_PRESET_IDS: Readonly<Record<string, BrowserDevicePreset["id"]>> = {
+  laptop: "desktop",
+};
 
 export type BrowserDevicePreset = (typeof BROWSER_DEVICE_PRESETS)[number];
 export type BrowserDevicePresetId = "custom" | BrowserDevicePreset["id"];
@@ -61,8 +64,9 @@ export function browserDevicePreset(
 export function normalizeBrowserDevicePreset(
   value: unknown,
 ): BrowserDevicePresetId {
-  return typeof value === "string" &&
-    BROWSER_DEVICE_PRESETS.some((preset) => preset.id === value)
+  if (typeof value !== "string") return "custom";
+  if (Object.hasOwn(LEGACY_DEVICE_PRESET_IDS, value)) return LEGACY_DEVICE_PRESET_IDS[value]!;
+  return BROWSER_DEVICE_PRESETS.some((preset) => preset.id === value)
     ? (value as BrowserDevicePresetId)
     : "custom";
 }
@@ -344,6 +348,9 @@ export function BrowserDeviceToolbar({
   onZoomChange,
   onClose,
 }: BrowserDeviceToolbarProps) {
+  // "Fit · 88%" while it fits the panel, else the chosen zoom (frame 07).
+  const percent = `${Math.round(effectiveZoom * 100)}%`;
+  const zoomLabel = zoom === "fit" ? `Fit · ${percent}` : percent;
   return (
     <div
       role="toolbar"
@@ -351,14 +358,13 @@ export function BrowserDeviceToolbar({
       className="border-border1 bg-bg1 flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b px-2"
       data-testid="browser-device-toolbar"
     >
-      <span className="text-fg3 shrink-0 pl-1 text-xs">Dimensions:</span>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
             variant="ghost"
             size="compact"
             className="text-fg1 data-[state=open]:bg-selected-bg shrink-0"
-            aria-label={`Dimensions: ${browserDevicePresetLabel(presetId)}`}
+            aria-label={`Device: ${browserDevicePresetLabel(presetId)}`}
           >
             {browserDevicePresetLabel(presetId)}
             <ChevronDown aria-hidden="true" />
@@ -382,7 +388,7 @@ export function BrowserDeviceToolbar({
               >
                 <span className="min-w-0 flex-1 truncate">{preset.label}</span>
                 <span className="text-fg3 pl-4 tabular-nums">
-                  {preset.width}×{preset.height}
+                  {preset.width} × {preset.height}
                 </span>
               </DropdownMenuRadioItem>
             ))}
@@ -417,6 +423,7 @@ export function BrowserDeviceToolbar({
         </IconButton>
       </Tooltip>
 
+      <div className="min-w-0 flex-1" />
       <DropdownMenu>
         <Tooltip label="Zoom">
           <DropdownMenuTrigger asChild>
@@ -424,14 +431,14 @@ export function BrowserDeviceToolbar({
               variant="ghost"
               size="compact"
               className="text-fg2 data-[state=open]:bg-selected-bg data-[state=open]:text-fg1 shrink-0 tabular-nums"
-              aria-label={`Zoom: ${Math.round(effectiveZoom * 100)}%`}
+              aria-label={`Zoom: ${zoomLabel}`}
             >
-              {Math.round(effectiveZoom * 100)}%
+              {zoomLabel}
               <ChevronDown aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
         </Tooltip>
-        <DropdownMenuContent align="start" className="min-w-[160px]">
+        <DropdownMenuContent align="end" className="min-w-[160px]">
           <DropdownMenuRadioGroup
             value={String(zoom)}
             onValueChange={(value) => {
@@ -461,15 +468,16 @@ export function BrowserDeviceToolbar({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <div className="min-w-0 flex-1" />
-      <IconButton
-        size="compact"
-        className="text-fg2 hover:text-fg1 shrink-0"
-        onClick={onClose}
-        label="Close device toolbar"
-      >
-        <X aria-hidden="true" />
-      </IconButton>
+      <Tooltip label="Close device toolbar">
+        <IconButton
+          size="compact"
+          className="text-fg2 hover:text-fg1 shrink-0"
+          onClick={onClose}
+          label="Close device toolbar"
+        >
+          <X aria-hidden="true" />
+        </IconButton>
+      </Tooltip>
     </div>
   );
 }

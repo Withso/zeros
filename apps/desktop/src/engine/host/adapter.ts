@@ -28,7 +28,7 @@ import type { WorkspaceReservation } from "./bindings";
 import {
   HOST_OPERATION_PARAMS, HOST_READ_PARAMS, REMOTE_PROMPT_LIMITS, boundRemoteText, type HostOperationName, type HostReadName,
 } from "./operation-params";
-import type { HostFixtureEdits, HostTranscript, HostTranscriptWindow } from "./transcript";
+import type { HostFixtureEdits, HostTranscript, HostTranscriptEntryInput, HostTranscriptWindow } from "./transcript";
 
 /**
  * The gate 1 host adapter: the only path from an authenticated controller to
@@ -122,6 +122,12 @@ export interface HostEnginePort {
   }): Promise<"written" | "refused" | "uncertain">;
   /** Answers an edit request as refused without touching any checkout: the host is stopping. */
   declineFixtureEdit(providerRequestId: string): void;
+  /**
+   * Answers a permission the host never offered, because the turn's owner
+   * lacks the capability it `needs`: denied, and the work it guards skipped
+   * without being reported as agent text.
+   */
+  refuseForCapability(providerRequestId: string): void;
 }
 
 export interface HostDiffView {
@@ -155,10 +161,12 @@ export interface HostChatView {
 export type HostAnswerResponse = { decision: "allow" | "deny" } | { text: string };
 
 /** Agent activity the engine reports for a turn the adapter started. A
- * prompt's `deadline` is the provider's own, when it has one. */
+ * prompt's `deadline` is the provider's own, when it has one. A permission's
+ * `needs` is the capability it asks for, stated by the provider and never
+ * inferred from its title. */
 export type HostAgentEvent =
   | { kind: "text"; turnId: string; text: string }
-  | { kind: "permission"; turnId: string; providerRequestId: string; title: string; deadline?: number }
+  | { kind: "permission"; turnId: string; providerRequestId: string; title: string; needs?: "edit"; deadline?: number }
   | { kind: "question"; turnId: string; providerRequestId: string; prompt: string; deadline?: number }
   /** The provider asks for its one controlled edit; the adapter decides through writeFixtureFile. */
   | { kind: "edit"; turnId: string; providerRequestId: string; path: string }
@@ -169,7 +177,9 @@ export type RemoteHostEvent =
   | { kind: "text"; workspaceId: string; chatId: string; turnId: string; text: string }
   | { kind: "permission"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; title: string }
   | { kind: "question"; workspaceId: string; chatId: string; turnId: string; requestId: string; resolverEpoch: number; expiresAt: number; prompt: string }
-  | { kind: "done"; workspaceId: string; chatId: string; turnId: string; stopReason: "end_turn" | "cancelled" };
+  | { kind: "done"; workspaceId: string; chatId: string; turnId: string; stopReason: "end_turn" | "cancelled" }
+  /** The agent asked for something the turn's owner isn't granted, so the host never offered it. Visible like text. */
+  | { kind: "refused"; workspaceId: string; chatId: string; turnId: string; capability: "edit"; reason: "capability-not-granted" };
 
 /**
  * What routing needs beyond the scope to decide, at every delivery and replay,
@@ -197,7 +207,7 @@ export type HostResult =
 export interface HostDiagnostic {
   operationId: string;
   operation: "workspace.create";
-  stage: "engine-create" | "bind";
+  stage: "reserve" | "engine-create" | "bind";
   /** The failing error's code when it is one of DIAGNOSTIC_CATEGORIES, else UNEXPECTED. */
   category: string;
   /** What the controller was told: failed (nothing kept) or unknown (reconciled at the next start). */
@@ -584,8 +594,10 @@ export class HostAdapter {
     // The host-owned transcript records each entry in the same synchronous
     // step that publishes it, so a snapshot and its cursor always agree.
     const record = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
-      if (payload.kind === "text" || payload.kind === "done")
-        this.recordTranscript(turn, payload.kind === "text" ? { kind: "text", text: payload.text } : { kind: "done", stopReason: payload.stopReason });
+      if (payload.kind === "text") this.recordTranscript(turn, { kind: "text", text: payload.text });
+      else if (payload.kind === "done") this.recordTranscript(turn, { kind: "done", stopReason: payload.stopReason });
+      else if (payload.kind === "refused")
+        this.recordTranscript(turn, { kind: "refused", capability: payload.capability, reason: payload.reason });
       this.deps.publish?.(eventScope, payload, routing);
     };
     const publish = (eventScope: RemoteEventScope, payload: RemoteHostEvent) => {
@@ -613,6 +625,27 @@ export class HostAdapter {
         const offer = () => {
           // A turn that ended while its start was in flight leaves no prompt behind.
           if (this.turns.get(turn.turnId) !== turn) return;
+          const standing = event.kind === "permission" && event.needs === "edit" ? this.editStanding(turn) : "granted";
+          if (standing === "missing") {
+            // Never offered: no prompt, nothing pending, no write. The refusal
+            // is recorded first, because the provider may finish the turn
+            // synchronously once it hears it.
+            record(scope("transcript"), { kind: "refused", ...base, capability: "edit", reason: "capability-not-granted" });
+            try {
+              this.deps.port.refuseForCapability(event.providerRequestId);
+            } catch {
+              // The provider can't hear the refusal, so nothing could ever answer it: end the turn.
+              this.abandonTurn(turn);
+            }
+            return;
+          }
+          // The owner's authority can't be established, so Edit can't be
+          // either: never offered, and not a refusal. The turn ends as one
+          // whose prompt expired does; a later successful check can't revive it.
+          if (standing === "unestablished") {
+            this.abandonTurn(turn);
+            return;
+          }
           this.pending.set(requestId, pending);
           this.deps.publish?.(scope(event.kind), shown, routing);
         };
@@ -640,6 +673,27 @@ export class HostAdapter {
       case "done":
         publish(scope("transcript"), { kind: "done", ...base, stopReason: event.stopReason });
     }
+  }
+
+  /**
+   * `missing` only when the owner's authority otherwise stands (grant, epoch,
+   * binding and repository, for Run agent) and Edit alone is absent, now or at
+   * the turn's start. Any other failure, a repository that can't be verified
+   * included, is `unestablished`: not a refusal, and never a prompt.
+   */
+  private editStanding(turn: Turn): "granted" | "missing" | "unestablished" {
+    const owner: RemotePrincipal = {
+      hostId: this.deps.hostId, profileId: this.deps.profileId, controllerId: turn.ownerId, grantEpoch: turn.grantEpoch,
+    };
+    const target: RemoteResolvedTarget = {
+      kind: "workspace", repositoryId: turn.repositoryId, nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration,
+    };
+    if (!this.recheck(owner, "run-agent", target, turn.workspaceId).ok) return "unestablished";
+    if (!turn.editAtStart) return "missing";
+    // Repository approval was just verified; the grant and clock are read again last.
+    const edit = this.finalCheck(owner, "edit", target, turn.workspaceId);
+    if (edit.ok) return "granted";
+    return edit.reason === "capability-not-granted" ? "missing" : "unestablished";
   }
 
   /**
@@ -702,7 +756,7 @@ export class HostAdapter {
    */
   private recordTranscript(
     turn: Pick<Turn, "workspaceId" | "bindingGeneration" | "chatId" | "turnId">,
-    entry: { kind: "user" | "text"; text: string } | { kind: "done"; stopReason: string },
+    entry: HostTranscriptEntryInput,
   ): void {
     if (!this.deps.transcript) return;
     const key = transcriptKey(turn.workspaceId, turn.bindingGeneration, turn.chatId);
@@ -1095,6 +1149,11 @@ export class HostAdapter {
     }
   }
 
+  /** Ends a turn nothing can answer for, without waiting: its `done` arrives before it is forgotten. */
+  private abandonTurn(turn: Pick<Turn, "turnId" | "chatId" | "nativeWorkspaceId">): void {
+    void this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId).then(() => this.forgetTurn(turn.turnId));
+  }
+
   private forgetTurn(turnId: string): void {
     for (const [id, pending] of this.pending) if (pending.turnId === turnId) this.pending.delete(id);
     this.turns.delete(turnId);
@@ -1246,10 +1305,17 @@ export class HostAdapter {
    * create the engine cannot prove finished or absent reports `unknown`.
    */
   private async create(operationId: string, repositoryId: string, input: z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.create"]>): Promise<string> {
-    const reservation = this.deps.bindings.reserve({
-      operationId, workspaceId: this.newId(), hostId: this.deps.hostId, profileId: this.deps.profileId,
-      repositoryId, nativeWorkspaceId: this.deps.port.allocateNativeWorkspaceId(input.prompt),
-    });
+    let reservation: WorkspaceReservation;
+    try {
+      reservation = this.deps.bindings.reserve({
+        operationId, workspaceId: this.newId(), hostId: this.deps.hostId, profileId: this.deps.profileId,
+        repositoryId, nativeWorkspaceId: this.deps.port.allocateNativeWorkspaceId(input.prompt),
+      });
+    } catch (error) {
+      // Nothing was reserved, so the engine was never asked to create anything.
+      this.diagnose(operationId, "reserve", error, "failed");
+      throw error;
+    }
     this.creating.add(operationId);
     try {
       let created: { nativeWorkspaceId: string } | undefined;

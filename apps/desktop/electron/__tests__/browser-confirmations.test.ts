@@ -177,6 +177,19 @@ describe("Zeros browser consequential-action confirmations", () => {
     await expect(first).resolves.toBe("deny");
   });
 
+  it("tells the session each time a full queue denies a request", async () => {
+    const onRequest = vi.fn();
+    const onOverflow = vi.fn(() => {
+      throw new Error("notice channel closed");
+    });
+    const broker = new BrowserConfirmationBroker({ onRequest, onOverflow, maxPending: 1 });
+    void broker.confirm(request("browser-a", "payment"));
+    await expect(broker.confirm(request("browser-b", "publishing"))).resolves.toBe("deny");
+    await expect(broker.confirm(request("browser-b", "payment"))).resolves.toBe("deny");
+    expect(onOverflow.mock.calls).toEqual([["browser-b"], ["browser-b"]]);
+    expect(onRequest).toHaveBeenCalledTimes(1);
+  });
+
   it("fails closed without stranding work when a confirmation event callback throws", async () => {
     const broker = new BrowserConfirmationBroker({
       onRequest: () => {

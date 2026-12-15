@@ -366,7 +366,8 @@ describe("member choices and repository views in the redesign", () => {
       paste.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => paste.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent === "Add server")!.click());
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent?.startsWith("Add as a custom server"))!.click());
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent === "Add and sign in")!.click());
     await flush();
     expect(fixture.saved).toEqual([expect.objectContaining({ owner: offered ? "organization" : "user", repository: "acme/app" })]);
   });

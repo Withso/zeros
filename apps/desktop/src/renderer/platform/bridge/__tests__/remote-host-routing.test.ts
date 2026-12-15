@@ -29,6 +29,11 @@ const chatKey = remoteScopedId({ hostId: HOST_A, workspaceId: WS }, CHAT);
 const destination = { kind: "workspace", hostId: HOST_A, workspaceId: WS } as const;
 const PAIRING = "a".repeat(32);
 
+const WINDOW_ENTRIES = [
+  { seq: 1, turnId: CHAT, recordedAt: 1, kind: "user", text: "fix it" },
+  { seq: 2, turnId: CHAT, recordedAt: 2, kind: "refused", capability: "edit", reason: "capability-not-granted" },
+];
+
 /** What a host returns for each read, as main hands it back: a new object every time. */
 function hostRead(op: string, reads: number, params: Record<string, unknown> = {}): unknown {
   switch (op) {
@@ -41,7 +46,7 @@ function hostRead(op: string, reads: number, params: Record<string, unknown> = {
     case "chats.list":
       return { chats: [{ chatId: CHAT, title: "Fix", agentId: "fixture", updatedAt: 1 }] };
     case "messages.window":
-      return { chatId: params.chatId, entries: [{ seq: 1, turnId: CHAT, recordedAt: 1, kind: "user", text: "fix it" }], hasOlder: false };
+      return { chatId: params.chatId, entries: WINDOW_ENTRIES, hasOlder: false };
     default:
       return {};
   }
@@ -219,7 +224,7 @@ describe("typed remote reads", () => {
       });
       expect(await instance.chats(remoteKey)).toEqual([{ key: chatKey, chatId: CHAT, title: "Fix", agentId: "fixture", updatedAt: 1 }]);
       expect(await instance.messages(chatKey, { limit: 50 })).toEqual({
-        key: chatKey, entries: [{ seq: 1, turnId: CHAT, recordedAt: 1, kind: "user", text: "fix it" }], hasOlder: false,
+        key: chatKey, entries: WINDOW_ENTRIES, hasOlder: false,
       });
       expect(vi.mocked(fake.read).mock.calls).toEqual([
         [HOST_A, "workspace.get", destination, {}],

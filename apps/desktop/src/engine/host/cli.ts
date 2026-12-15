@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { RemoteCapabilitySchema, type RemoteCapability, type RemoteGrant } from "@zeros/protocol/remote-host";
+import { REMOTE_READ_SCOPE_NOTICE } from "@zeros/protocol/remote-pairing";
 import { callHostAdmin, HostAdminChannel, HostNotRunningError, type HostAdminResult, type HostStatus } from "./admin-channel";
 import type { PairingView } from "./pairing";
 import { HostControllers } from "./controllers";
@@ -392,6 +393,7 @@ async function pairingReview(profile: string, io: HostCliIo, prompt: HostCliDeps
   const active = reposResult.repositories.filter(row => !row.retired && row.state === "approved");
   if (!active.length) return refuse("this host has no approved repositories. Approve one with `zeros host repositories approve`.");
   io.out(`Capabilities: ${RemoteCapabilitySchema.options.join(", ")}. Each is separate; none is implied by another.`);
+  io.out(REMOTE_READ_SCOPE_NOTICE);
   const repositories: RemoteGrant["repositories"] = {};
   for (const row of active) {
     const typed = await prompt(`Capabilities for ${row.repositoryId} (Enter for none): `);

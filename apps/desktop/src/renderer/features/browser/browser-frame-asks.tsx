@@ -333,6 +333,7 @@ export function useIframeFrameAsks(input: {
           id: `${CRASH_NOTICE}:${crash.count}`,
           tone: BROWSER_FRAME_CRASH_COPY.tone,
           title: BROWSER_FRAME_CRASH_COPY.title,
+          description: BROWSER_FRAME_CRASH_COPY.description,
           actions: [{ label: BROWSER_FRAME_CRASH_COPY.action, onClick: reloadCrashed }],
         }
       : null,

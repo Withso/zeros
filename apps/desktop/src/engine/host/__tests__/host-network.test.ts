@@ -127,10 +127,10 @@ async function serveOneTurn(wrap: string[] = []): Promise<Run> {
       answered += 1;
     }
   }
-  // The proof script asks one permission (for its edit); this grant has no Edit, so the host refuses the write.
-  expect(answered).toBe(1);
-  expect(client.events().map(frame => frame.event).filter(event => event.kind === "text").map(event => (event as { text: string }).text))
-    .toContain("The host did not allow editing README.md.");
+  // The proof script's one permission needs Edit, which this grant lacks: the host never offers it and records a refusal.
+  expect(answered).toBe(0);
+  expect(client.events().map(frame => frame.event).filter(event => event.kind === "refused"))
+    .toEqual([expect.objectContaining({ capability: "edit", reason: "capability-not-granted" })]);
   const procSockets = LINUX ? procSocketsOf(hostPid) : null;
   await client.close();
 

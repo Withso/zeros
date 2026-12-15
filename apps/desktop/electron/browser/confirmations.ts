@@ -64,6 +64,9 @@ interface BrowserConfirmationBrokerOptions {
       reason: BrowserConfirmationSettleReason;
     },
   ) => void;
+  /** An approval refused without asking because `maxPending` were already
+   * waiting. Advisory: the request is denied either way. */
+  onOverflow?: (browserSessionId: string) => void;
   timeoutMs?: number;
   maxPending?: number;
 }
@@ -84,12 +87,14 @@ export class BrowserConfirmationBroker {
   private readonly siteGrants = new Set<string>();
   private readonly onRequest?: (request: BrowserConfirmationRequest) => void;
   private readonly onSettled?: BrowserConfirmationBrokerOptions["onSettled"];
+  private readonly onOverflow?: BrowserConfirmationBrokerOptions["onOverflow"];
   private readonly timeoutMs: number;
   private readonly maxPending: number;
 
   constructor(options: BrowserConfirmationBrokerOptions = {}) {
     this.onRequest = options.onRequest;
     this.onSettled = options.onSettled;
+    this.onOverflow = options.onOverflow;
     this.timeoutMs = boundedPositiveInteger(
       options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       "confirmation timeout",
@@ -104,11 +109,13 @@ export class BrowserConfirmationBroker {
     input: BrowserConfirmationInput,
   ): Promise<BrowserConfirmationDecision> {
     const normalized = normalizeInput(input);
-    if (
-      !normalized ||
-      !this.onRequest ||
-      this.pending.size >= this.maxPending
-    ) {
+    if (!normalized || !this.onRequest) return Promise.resolve("deny");
+    if (this.pending.size >= this.maxPending) {
+      try {
+        this.onOverflow?.(normalized.browserSessionId);
+      } catch {
+        // Telling the tab is advisory; the request is denied regardless.
+      }
       return Promise.resolve("deny");
     }
     if (
