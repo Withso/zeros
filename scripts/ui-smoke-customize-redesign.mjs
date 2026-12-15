@@ -26,9 +26,9 @@ async function runSkillsTabSmoke(page, check, url) {
   await expect(skills.getByRole("heading", { name: "Skills on this computer" })).toBeVisible();
   const attention = page.getByRole("region", { name: "Needs attention" });
   await expect(attention.getByRole("button", { name: /^release-notes/ })).toContainText("Front matter isn’t closed.");
-  await expect(attention.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Built in" }).getByRole("button", { name: /^zeros-design/ })).toBeVisible();
-  await expect(page.getByRole("region", { name: "From other tools" }).getByRole("button", { name: /^pdf-reader/ })).toContainText("Claude Code");
+  await expect(attention.getByRole("button", { name: "Fix", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Built into Zeros" }).getByRole("button", { name: /^zeros-design/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Also on this computer" }).getByRole("button", { name: /^pdf-reader/ })).toContainText("From Claude Code");
   const providers = JSON.parse(await page.locator("#inventory-providers").textContent());
   expect(providers).toEqual(expect.arrayContaining(["zeros", "claude", "codex", "cursor"]));
   await skillShot(page, "list");
@@ -81,14 +81,14 @@ async function runSkillsTabSmoke(page, check, url) {
   await expect(row(page, "triage-issues")).toBeFocused();
   check("New skill creates in the drawer and opens the saved skill", true);
 
-  // Unclosed front matter: Edit here opens its whole text with the warning.
-  await attention.getByRole("button", { name: "Edit here", exact: true }).click();
+  // Unclosed front matter: Fix opens its whole text with the warning.
+  await attention.getByRole("button", { name: "Fix", exact: true }).click();
   const broken = page.getByRole("dialog", { name: "release-notes", exact: true });
   await expect(broken.getByRole("status").first()).toContainText("Front matter isn’t closed.");
   await expect(broken.getByLabel("Instructions", { exact: true })).toHaveValue(/^---\nname: release-notes/);
   await settled(broken);
   await skillShot(page, "needs-attention");
-  check("Edit here opens a SKILL.md with unclosed front matter, its warning and whole text", true);
+  check("Fix opens a SKILL.md with unclosed front matter, its warning and whole text", true);
 
   // Read-only: a lock pill naming the source; another tool's skill copies to mine.
   // The drawer covers half the island, so close it before picking another row.
@@ -96,7 +96,7 @@ async function runSkillsTabSmoke(page, check, url) {
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await row(page, "zeros-design").click();
   const builtin = page.getByRole("dialog", { name: "zeros-design", exact: true });
-  await expect(builtin.locator("[data-skill-source]")).toHaveText("Built in");
+  await expect(builtin.locator("[data-skill-source]")).toHaveText("Built into Zeros");
   await expect(builtin.getByRole("button", { name: "Copy to mine", exact: true })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);

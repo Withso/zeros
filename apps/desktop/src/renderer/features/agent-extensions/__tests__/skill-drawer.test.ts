@@ -147,7 +147,7 @@ describe("the read-only skill drawer", () => {
     const onCopy = vi.fn();
     await act(async () => root.render(createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
       createElement(ReadOnlySkillDrawerContent, { row: lists.builtIn[0]!, busy: false }))));
-    expect(host.querySelector("[data-skill-source]")?.textContent).toBe("Built in");
+    expect(host.querySelector("[data-skill-source]")?.textContent).toBe("Built into Zeros");
     expect(button("Copy to mine")).toBeUndefined();
     expect(host.querySelector("textarea")?.readOnly).toBe(true);
     await act(async () => root.render(createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },

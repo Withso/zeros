@@ -85,13 +85,13 @@ describe("the Skills tab", () => {
     expect(region("Needs attention")?.textContent).toContain("Front matter isn’t closed.");
     expect(region("Your skills")?.textContent).not.toContain("broken");
     expect(region("Your skills")?.textContent).toContain("review");
-    expect(region("Built in")?.textContent).toContain("zeros-design");
-    expect(region("From other tools")?.textContent).toContain("Claude Code · Read PDFs");
+    expect(region("Built into Zeros")?.textContent).toContain("zeros-design");
+    expect(region("Also on this computer")?.textContent).toContain("From Claude Code");
     const native = fixture.calls.filter((call) => call.op === "extensions.list" && call.params.provider !== "zeros");
     expect(native.length).toBeGreaterThan(0);
     expect(native.every((call) => call.params.localOnly === true)).toBe(true);
-    // Edit here opens the broken file's raw text.
-    await click(button("Edit here"));
+    // Fix opens the broken file's raw text.
+    await click(button("Fix"));
     expect(host.querySelector("[role=dialog] h2")?.textContent).toBe("broken");
     expect(host.querySelector<HTMLTextAreaElement>("[role=dialog] textarea")?.value).toBe("---\nname: broken");
   });

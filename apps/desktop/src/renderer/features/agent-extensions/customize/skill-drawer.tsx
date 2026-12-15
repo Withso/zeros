@@ -255,7 +255,7 @@ export function ReadOnlySkillDrawerContent({ row, busy, copyBlocked, onCopy }: {
     <>
       <SideDrawerHeader
         title={row.entry.name}
-        actions={<Badge variant="neutral" data-skill-source=""><Lock aria-hidden="true" />{row.group === "builtin" ? "Built in" : row.tool}</Badge>}
+        actions={<Badge variant="neutral" data-skill-source=""><Lock aria-hidden="true" />{row.group === "builtin" ? "Built into Zeros" : row.tool}</Badge>}
       />
       <SideDrawerBody>
         <FocusTitleIfLost />

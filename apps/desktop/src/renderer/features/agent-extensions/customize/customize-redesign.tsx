@@ -9,7 +9,7 @@
 // for Myself and organization rows. The last view is remembered per
 // organization (`customize:view:<orgId|local>`), bounded and pruned.
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type HTMLAttributes, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Download, Lock, Plus, RefreshCw } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
@@ -69,6 +69,7 @@ import {
 import { CustomizeViewPicker } from "./customize-view-picker";
 import { McpServerDrawerContent, statusLine } from "./mcp-server-drawer";
 import { McpAddDrawerContent } from "./mcp-add-drawer";
+import { ListSection } from "./list-section";
 import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { useCustomizeSkills } from "./skills-tab";
@@ -151,21 +152,6 @@ export function viewDescription(view: CustomizeViewId, organizationName: string 
   if (view === "user") return "Yours. They run on this computer and in your cloud chats.";
   if (view === "org") return `Shared with everyone in ${organizationName ?? "your organization"}.`;
   return "Everything agents get in this repository. Add puts a server here only.";
-}
-
-/** A titled list (Set-Prop-customize-mcp): the title, a count or a note on the
- * right, then one card of rows. */
-function ListSection({ title, meta, note, children, ...props }: { title: string; meta?: string | undefined; note?: string; children: ReactNode } & HTMLAttributes<HTMLDivElement>) {
-  return (
-    <section aria-label={title} className="flex flex-col gap-2">
-      <h2 className="text-fg1 m-0 flex items-center gap-1.5 px-0.5 text-xs leading-4.5 font-medium">
-        {title}
-        {meta ? <span className="text-fg3 ml-auto text-3xxs leading-4 font-normal">{meta}</span> : null}
-      </h2>
-      {note ? <p className="text-fg3 m-0 -mt-1 px-0.5 text-3xxs leading-4">{note}</p> : null}
-      <SettingsList {...props}>{children}</SettingsList>
-    </section>
-  );
 }
 
 /** Who gets a server added in a view, after "Adds to <view>:" (Cust-MCP-Add). */
