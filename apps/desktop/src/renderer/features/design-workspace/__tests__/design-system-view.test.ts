@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+
+import { parseDesignSystemTokens } from "../design-system-files";
+import { designSystemAddBrief } from "../design-agent-brief";
+import { designSystemOverviewSwatches, designSystemReadAgo, designSystemViewSections } from "../design-system-view";
+
+const system = parseDesignSystemTokens(JSON.stringify({
+  name: "Acme",
+  description: "Quiet and dense.",
+  radius: { tokens: [{ name: "radius-sm", value: "4px" }] },
+  spacing: { tokens: [{ name: "space-1", value: "4px" }, { name: "space-2", value: "8px" }] },
+  elevation: { tokens: [{ name: "lift-1", value: "1" }] },
+  color: {
+    themes: [{ id: "dark", name: "Dark" }, { id: "light", name: "Light" }],
+    tokens: [
+      { name: "bg1", value: { dark: "black", light: "white" } },
+      { name: "accent", value: { dark: "royalblue" } },
+      { name: "accent-2", value: { dark: "royalblue" } },
+    ],
+  },
+}))!;
+
+describe("designSystemViewSections", () => {
+  it("lists every section in a fixed order; empty ones are marked and Files carries its count", () => {
+    const sections = designSystemViewSections(system, 3);
+    expect(sections.map((section) => section.id)).toEqual([
+      "overview", "color", "typography", "spacing", "radius", "shadow", "fontWeight", "controlSize", "zIndex", "duration",
+      "elevation", "components", "files",
+    ]);
+    expect(sections.filter((section) => section.empty).map((section) => section.id)).toEqual([
+      "typography", "shadow", "fontWeight", "controlSize", "zIndex", "duration", "components",
+    ]);
+    expect(sections.at(-1)).toEqual({ id: "files", label: "Files", count: 3, empty: false });
+    expect(sections.find((section) => section.id === "shadow")?.label).toBe("Shadows");
+  });
+
+  it("reads the description under the name", () => {
+    expect(system.description).toBe("Quiet and dense.");
+  });
+});
+
+describe("designSystemOverviewSwatches", () => {
+  it("draws each colour once, from the first theme", () => {
+    expect(designSystemOverviewSwatches(system)).toEqual(["black", "royalblue"]);
+  });
+});
+
+describe("designSystemReadAgo", () => {
+  it("says how long ago the folder was read", () => {
+    expect(designSystemReadAgo(0, 30_000)).toBe("just now");
+    expect(designSystemReadAgo(0, 4 * 60_000)).toBe("4m ago");
+    expect(designSystemReadAgo(0, 125 * 60_000)).toBe("2h ago");
+  });
+});
+
+describe("designSystemAddBrief", () => {
+  it("asks the agent to add a missing section and to ask first", () => {
+    const brief = designSystemAddBrief({ directory: "design", section: "Shadows" });
+    expect(brief.label).toBe("Add Shadows to the design system");
+    expect(brief.text).toContain('add "Shadows" to the design system "design/design-system"');
+    expect(brief.text).toContain("ask me what should go in before you edit");
+  });
+});

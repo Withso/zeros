@@ -9,14 +9,17 @@
 // ============================================
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, BookOpen, Component, FileText, RefreshCw, Sparkles, X } from "lucide-react";
+import {
+  ArrowLeft, Bold, BookOpen, Box, Component, FileText, Folder, Hash, Layers, Layers2, Palette, Plus,
+  RectangleHorizontal, RefreshCw, Ruler, Search, Sparkles, SquareRoundCorner, Timer, Type, type LucideIcon,
+} from "lucide-react";
 
 import { renderMarkdown } from "../agent/markdown";
-import { Button, IconButton, ListRow, Tile, Tooltip } from "../../shared/ui/primitives";
+import { Button, IconButton, Input, ListRow, Tile, Tooltip } from "../../shared/ui/primitives";
 import { EmptyState, EmptyStateError } from "../../shared/ui/layout/empty-state";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { cn } from "../../shared/ui/cn";
-import { designSystemChangeBrief, designSystemSetupBrief, type DesignAgentBrief } from "./design-agent-brief";
+import { designSystemAddBrief, designSystemChangeBrief, designSystemSetupBrief, type DesignAgentBrief } from "./design-agent-brief";
 import {
   designSystemPaths,
   designSystemTokenValue,
@@ -27,7 +30,36 @@ import {
 } from "./design-system-files";
 import { useDesignSystem, useDesignSystemComponent } from "./use-design-system";
 
-type ViewSection = { id: string; label: string };
+/** A row of the section list. An empty one names a section the system has
+ * nothing in yet: a muted 0, and Add asks the agent for it. */
+export type DesignSystemViewSection = { id: string; label: string; count: number | null; empty: boolean };
+
+/** Scales in the order the list shows them, after Colors and Typography. */
+const SCALE_ORDER = ["spacing", "radius", "shadow", "fontWeight", "controlSize", "zIndex", "duration"] as const;
+const SCALE_LABELS: Readonly<Record<(typeof SCALE_ORDER)[number], string>> = {
+  spacing: "Spacing",
+  radius: "Corner radius",
+  shadow: "Shadows",
+  fontWeight: "Font weight",
+  controlSize: "Control size",
+  zIndex: "Z index",
+  duration: "Duration",
+};
+const SECTION_ICONS: Readonly<Record<string, LucideIcon>> = {
+  overview: BookOpen,
+  color: Palette,
+  colors: Palette,
+  typography: Type,
+  spacing: Ruler,
+  radius: SquareRoundCorner,
+  shadow: Layers2,
+  fontWeight: Bold,
+  controlSize: RectangleHorizontal,
+  zIndex: Layers,
+  duration: Timer,
+  components: Box,
+  files: Folder,
+};
 
 /** A value the view may paint: a colour with no image, URL or reference. */
 export function designSystemSwatch(value: string | null): string | null {
@@ -55,14 +87,40 @@ export function designSystemPreviewHeight(preview: string): number {
   return Math.min(480, Math.max(80, height));
 }
 
-function viewSections(tokens: DesignSystemTokens): ViewSection[] {
+/** The list: Overview, Colors, Typography, every scale in a fixed order,
+ * other scales, Components, then Files with its count. */
+export function designSystemViewSections(tokens: DesignSystemTokens, fileCount: number): DesignSystemViewSection[] {
+  const row = (id: string, label: string, count: number): DesignSystemViewSection => ({ id, label, count: null, empty: count === 0 });
+  const colors = tokens.sections.filter((section) => section.kind === "color");
+  const values = tokens.sections.filter((section) => section.kind !== "color");
+  const scale = (id: string) => values.find((section) => section.id === id);
   return [
-    { id: "overview", label: "Overview" },
-    ...tokens.sections.filter((section) => section.kind === "color").map(({ id, label }) => ({ id, label })),
-    ...(tokens.typography ? [{ id: "typography", label: "Typography" }] : []),
-    ...tokens.sections.filter((section) => section.kind !== "color").map(({ id, label }) => ({ id, label })),
-    ...(tokens.components.length ? [{ id: "components", label: "Components" }] : []),
-    { id: "files", label: "Files" },
+    { id: "overview", label: "Overview", count: null, empty: false },
+    ...(colors.length ? colors.map(({ id, label, tokens: list }) => row(id, label, list.length)) : [row("color", "Colors", 0)]),
+    row("typography", "Typography", tokens.typography?.styles.length ?? 0),
+    ...SCALE_ORDER.map((id) => row(id, scale(id)?.label ?? SCALE_LABELS[id], scale(id)?.tokens.length ?? 0)),
+    ...values.filter((section) => !(SCALE_ORDER as readonly string[]).includes(section.id)).map(({ id, label, tokens: list }) => row(id, label, list.length)),
+    row("components", "Components", tokens.components.length),
+    { id: "files", label: "Files", count: fileCount, empty: false },
+  ];
+}
+
+/** "just now", "4m ago", "2h ago". */
+export function designSystemReadAgo(readAt: number, now: number): string {
+  const minutes = Math.floor(Math.max(0, now - readAt) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  return `${Math.floor(minutes / 60)}h ago`;
+}
+
+/** The files the Files section lists. */
+function designSystemFileList(tokens: DesignSystemTokens, directory: string): string[] {
+  const paths = designSystemPaths(directory);
+  return [
+    paths.readme,
+    paths.tokens,
+    paths.previewCss,
+    ...tokens.components.flatMap((component) => [paths.componentReadme(component.name), paths.componentPreview(component.name)]),
   ];
 }
 
@@ -90,11 +148,25 @@ export function DesignSystemView({
   const system = useDesignSystem(folder, directory, active, revision);
   const [sectionId, setSectionId] = useState("overview");
   const [componentName, setComponentName] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
   const read = system.read;
   const tokens = read.status === "ready" ? read.tokens : null;
-  const sections = useMemo(() => (tokens ? viewSections(tokens) : []), [tokens]);
-  const shownSection = sections.some((section) => section.id === sectionId) ? sectionId : "overview";
+  const files = useMemo(() => (tokens && directory ? designSystemFileList(tokens, directory) : []), [directory, tokens]);
+  const sections = useMemo(() => (tokens ? designSystemViewSections(tokens, files.length) : []), [files.length, tokens]);
+  const shown = sections.find((section) => section.id === sectionId) ?? sections[0] ?? null;
+  const shownSection = shown?.id ?? "overview";
+  const listed = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle || !tokens) return sections;
+    // A section matches by its name or by a token in it.
+    return sections.filter((section) =>
+      section.label.toLowerCase().includes(needle) ||
+      tokens.sections.some((candidate) => candidate.id === section.id && candidate.tokens.some((token) => token.name.toLowerCase().includes(needle))) ||
+      (section.id === "components" && tokens.components.some((component) => component.name.toLowerCase().includes(needle))));
+  }, [query, sections, tokens]);
+  const readAt = useReadTime(read.status === "ready" && !system.refreshing ? read : null);
+  const now = useMinuteClock(active && readAt !== null);
 
   useEffect(() => {
     if (active) rootRef.current?.focus({ preventScroll: true });
@@ -138,25 +210,38 @@ export function DesignSystemView({
         {paths?.tokens}
       </EmptyState>
     );
-  } else if (tokens) {
-    body = (
-      <DesignSystemSectionBody
-        sectionId={shownSection}
-        tokens={tokens}
-        readme={read.status === "ready" ? read.readme : null}
-        directory={directory}
-        folder={folder}
-        revision={revision}
-        componentName={componentName}
-        onComponent={setComponentName}
-        onAsk={ask}
-        onOpenFile={onOpenFile}
-        active={active}
-      />
+  } else if (tokens && directory && shown) {
+    body = shown.empty ? (
+      <EmptyState
+        icon={SECTION_ICONS[shown.id] ?? Hash}
+        title={`No ${shown.label.toLowerCase()} yet`}
+        action={<Button onClick={() => ask(designSystemAddBrief({ directory, section: shown.label }))} disabled={!active}><Sparkles aria-hidden />Ask agent to add</Button>}
+      >
+        The agent reads what this repo uses and asks you first.
+      </EmptyState>
+    ) : (
+      <>
+        {shown.id === "overview" || (shown.id === "components" && componentName) ? null : (
+          <h2 className="text-fg1 m-0 px-6 pt-5 text-sm font-medium" data-design-system-title="">{shown.label}</h2>
+        )}
+        <DesignSystemSectionBody
+          sectionId={shownSection}
+          tokens={tokens}
+          files={files}
+          readme={read.status === "ready" ? read.readme : null}
+          directory={directory}
+          folder={folder}
+          revision={revision}
+          componentName={componentName}
+          onComponent={setComponentName}
+          onAsk={ask}
+          onOpenFile={onOpenFile}
+          active={active}
+        />
+      </>
     );
   }
 
-  const shownLabel = sections.find((section) => section.id === shownSection)?.label ?? "Design system";
   return (
     <div
       ref={rootRef}
@@ -174,54 +259,136 @@ export function DesignSystemView({
         else onClose();
       }}
     >
-      {tokens ? (
-        <nav aria-label="Design system sections" className="border-border1 flex w-52 shrink-0 flex-col overflow-y-auto border-r py-2">
-          <div className="text-fg3 truncate px-3 pb-1 text-3xxs leading-4">{tokens.name ?? "Design system"}</div>
-          {sections.map((section) => (
-            <ListRow
-              key={section.id}
-              variant="panel"
-              data-design-system-section={section.id}
-              aria-current={section.id === shownSection ? "page" : undefined}
-              aria-pressed={section.id === shownSection}
-              onClick={() => {
-                setSectionId(section.id);
-                setComponentName(null);
+      {tokens && directory ? (
+        <nav aria-label="Design system sections" className="border-border1 flex w-44 shrink-0 flex-col border-r">
+          <div className="relative shrink-0 px-2 pt-2 pb-1">
+            <Search className="text-fg3 pointer-events-none absolute top-1/2 left-4 size-3.5 -translate-y-1/4" aria-hidden />
+            <Input
+              aria-label="Search the design system"
+              placeholder="Search"
+              value={query}
+              data-design-system-search=""
+              className="h-7 pl-7 text-xs"
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape" || !query) return;
+                // The first Escape clears the search; the next leaves the view.
+                event.preventDefault();
+                setQuery("");
               }}
-            >
-              <span className="truncate">{section.label}</span>
-            </ListRow>
-          ))}
+            />
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+            {listed.map((section) => (
+              <React.Fragment key={section.id}>
+                {section.id === "files" ? <div aria-hidden className="border-border1 mx-1 my-1.5 border-t" /> : null}
+                <DesignSystemSectionRow
+                  section={section}
+                  selected={section.id === shownSection}
+                  active={active}
+                  onOpen={() => {
+                    setSectionId(section.id);
+                    setComponentName(null);
+                  }}
+                  onAdd={() => ask(designSystemAddBrief({ directory, section: section.label }))}
+                />
+              </React.Fragment>
+            ))}
+            {listed.length === 0 ? <p className="text-fg3 m-0 px-2 py-1.5 text-xs">No matches</p> : null}
+          </div>
+          <div className="border-border1 flex h-9 shrink-0 items-center gap-1 border-t pr-1 pl-3" data-design-system-foot="">
+            <span className="text-fg3 min-w-0 flex-1 truncate text-xs" aria-live="polite">
+              {system.refreshing ? "Reading…" : readAt !== null ? `Read ${designSystemReadAgo(readAt, now)}` : ""}
+            </span>
+            <Tooltip label="Update from this repo" side="top">
+              <IconButton label="Update from this repo" size="compact" disabled={!active} onClick={() => setUp(true)}>
+                <RefreshCw aria-hidden />
+              </IconButton>
+            </Tooltip>
+          </div>
         </nav>
       ) : null}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="border-border1 flex h-10 shrink-0 items-center gap-1 border-b px-3">
-          <h2 className="text-fg1 m-0 min-w-0 flex-1 truncate text-xs font-medium">{tokens ? shownLabel : "Design system"}</h2>
-          {tokens && directory ? (
-            <>
-              <Button
-                variant="ghost"
-                disabled={!active}
-                data-design-system-change=""
-                onClick={() => ask(designSystemChangeBrief({ directory, section: componentName ? "Components" : shownLabel, item: componentName ?? undefined }))}
-              >
-                <Sparkles aria-hidden />Ask agent to change
-              </Button>
-              <Tooltip label="Update from this repo" side="bottom">
-                <IconButton label="Update from this repo" size="standard" disabled={!active} onClick={() => setUp(true)}>
-                  <RefreshCw aria-hidden />
-                </IconButton>
-              </Tooltip>
-            </>
-          ) : null}
-          <Tooltip label="Back to canvas" shortcut="Esc" side="bottom">
-            <IconButton label="Close design system" size="standard" data-design-system-close="" onClick={onClose}>
-              <X aria-hidden />
-            </IconButton>
-          </Tooltip>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto" aria-busy={system.refreshing || undefined}>{body}</div>
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1 overflow-y-auto pb-16" aria-busy={system.refreshing || undefined}>{body}</div>
+        {tokens && directory && shown ? (
+          <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
+            <Button
+              variant="secondary"
+              disabled={!active}
+              data-design-system-change=""
+              className="pointer-events-auto rounded-full shadow-[var(--shadow-dropdown)]"
+              onClick={() => ask(shown.empty
+                ? designSystemAddBrief({ directory, section: shown.label })
+                : designSystemChangeBrief({ directory, section: componentName ? "Components" : shown.id === "overview" ? "Overview" : shown.label, item: componentName ?? undefined }))}
+            >
+              <Sparkles aria-hidden />Ask agent
+            </Button>
+          </div>
+        ) : null}
       </div>
+    </div>
+  );
+}
+
+/** When the shown read last settled: a new read object is a new read. */
+function useReadTime(read: object | null): number | null {
+  const [state, setState] = useState<{ read: object | null; at: number | null }>({ read: null, at: null });
+  if (read && read !== state.read) setState({ read, at: Date.now() });
+  return state.at;
+}
+
+/** The time, a minute at a time, while the view is open. */
+function useMinuteClock(enabled: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!enabled) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [enabled]);
+  return now;
+}
+
+function DesignSystemSectionRow({ section, selected, active, onOpen, onAdd }: {
+  section: DesignSystemViewSection;
+  selected: boolean;
+  active: boolean;
+  onOpen: () => void;
+  onAdd: () => void;
+}) {
+  const Icon = SECTION_ICONS[section.id] ?? Hash;
+  return (
+    <div className="group/ds-row relative">
+      <ListRow
+        variant="panel"
+        data-design-system-section={section.id}
+        data-design-system-section-empty={section.empty ? "" : undefined}
+        aria-current={selected ? "page" : undefined}
+        aria-pressed={selected}
+        className={cn(section.empty && !selected && "text-fg3")}
+        onClick={onOpen}
+      >
+        <Icon className={cn("size-3.5 shrink-0", selected ? "text-fg1" : "text-fg3")} aria-hidden />
+        <span className="min-w-0 flex-1 truncate">{section.label}</span>
+        {section.empty ? (
+          <span className="text-fg3 shrink-0 text-xs tabular-nums group-focus-within/ds-row:invisible group-hover/ds-row:invisible">0</span>
+        ) : section.count !== null ? (
+          <span className="text-fg3 shrink-0 text-xs tabular-nums">{section.count}</span>
+        ) : null}
+      </ListRow>
+      {section.empty ? (
+        <Tooltip label={`Add ${section.label.toLowerCase()}`} side="right">
+          <IconButton
+            label={`Add ${section.label.toLowerCase()}`}
+            size="compact"
+            disabled={!active}
+            className="absolute top-1/2 right-1 -translate-y-1/2 opacity-0 group-focus-within/ds-row:opacity-100 group-hover/ds-row:opacity-100"
+            onClick={onAdd}
+          >
+            <Plus aria-hidden />
+          </IconButton>
+        </Tooltip>
+      ) : null}
     </div>
   );
 }
@@ -229,6 +396,7 @@ export function DesignSystemView({
 function DesignSystemSectionBody({
   sectionId,
   tokens,
+  files,
   readme,
   directory,
   folder,
@@ -241,6 +409,7 @@ function DesignSystemSectionBody({
 }: {
   sectionId: string;
   tokens: DesignSystemTokens;
+  files: readonly string[];
   readme: string | null;
   directory: string;
   folder: string | null;
@@ -281,7 +450,7 @@ function DesignSystemSectionBody({
       </div>
     );
   }
-  if (sectionId === "files") return <DesignSystemFiles tokens={tokens} directory={directory} onOpenFile={onOpenFile} />;
+  if (sectionId === "files") return <DesignSystemFiles files={files} directory={directory} onOpenFile={onOpenFile} />;
   const section = tokens.sections.find((candidate) => candidate.id === sectionId);
   return section ? <DesignSystemTokenTable section={section} directory={directory} onAsk={onAsk} active={active} /> : null;
 }
@@ -330,6 +499,22 @@ function DesignSystemMarkdown({ html, base, onOpenFile }: { html: string; base: 
   );
 }
 
+/** Up to 30 colours for the Overview's swatch grid, first theme first. */
+export function designSystemOverviewSwatches(tokens: DesignSystemTokens): string[] {
+  const swatches: string[] = [];
+  for (const section of tokens.sections) {
+    if (section.kind !== "color") continue;
+    for (const token of section.tokens) {
+      const { value } = designSystemTokenValue(token, section.themes[0]?.id ?? null, section.themes);
+      const swatch = designSystemSwatch(value);
+      if (swatch && !swatches.includes(swatch)) swatches.push(swatch);
+      if (swatches.length >= 30) return swatches;
+    }
+  }
+  return swatches;
+}
+
+/** The system's README in one card, under its name and colours. */
 function DesignSystemOverview({
   tokens,
   readme,
@@ -342,19 +527,31 @@ function DesignSystemOverview({
   onOpenFile?: (path: string) => void;
 }) {
   const html = useMemo(() => (readme ? renderMarkdown(readme, { images: false }) : ""), [readme]);
-  const count = tokens.sections.reduce((total, section) => total + section.tokens.length, 0);
+  const swatches = useMemo(() => designSystemOverviewSwatches(tokens), [tokens]);
   return (
-    <div className="flex max-w-3xl flex-col gap-4 p-6">
-      <p className="text-fg2 m-0 text-xs" data-design-system-summary="">
-        {count} tokens · {tokens.typography?.styles.length ?? 0} type styles · {tokens.components.length} components
-      </p>
-      {html ? <DesignSystemMarkdown html={html} base={base} onOpenFile={onOpenFile} /> : null}
-      {tokens.sourcePaths.length ? (
-        <div className="flex flex-col gap-1">
-          <h3 className="text-fg2 m-0 text-3xxs leading-4 font-medium">Set up from</h3>
-          {tokens.sourcePaths.map((path) => <span key={path} className="text-fg3 truncate font-mono text-3xxs leading-4">{path}</span>)}
-        </div>
-      ) : null}
+    <div className="p-4">
+      <article data-design-system-overview="" className="border-border1 bg-bg2 overflow-hidden rounded-lg border">
+        <header className="border-border1 flex min-h-48 items-stretch border-b">
+          <div className="flex min-w-0 flex-1 flex-col justify-center gap-2 px-6 py-8">
+            <h2 className="text-fg1 m-0 truncate text-4xl leading-tight font-semibold">{tokens.name ?? "Design system"}</h2>
+            <p className="text-fg2 m-0 max-w-sm text-xs" data-design-system-summary="">
+              {tokens.description ?? "Read from this repo."}
+            </p>
+          </div>
+          {swatches.length ? (
+            <div aria-hidden className="bg-bg1 grid shrink-0 grid-cols-5 content-center gap-3 px-6 py-6">
+              {swatches.map((swatch) => (
+                <span key={swatch} className="border-border2 size-3.5 rounded-full border" style={{ background: swatch }} />
+              ))}
+            </div>
+          ) : null}
+        </header>
+        {html ? (
+          <div className="px-6 py-5">
+            <DesignSystemMarkdown html={html} base={base} onOpenFile={onOpenFile} />
+          </div>
+        ) : null}
+      </article>
     </div>
   );
 }
@@ -521,21 +718,15 @@ function DesignSystemComponentDetail({
 }
 
 function DesignSystemFiles({
-  tokens,
+  files,
   directory,
   onOpenFile,
 }: {
-  tokens: DesignSystemTokens;
+  files: readonly string[];
   directory: string;
   onOpenFile?: (path: string) => void;
 }) {
   const paths = designSystemPaths(directory);
-  const files = [
-    paths.readme,
-    paths.tokens,
-    paths.previewCss,
-    ...tokens.components.flatMap((component) => [paths.componentReadme(component.name), paths.componentPreview(component.name)]),
-  ];
   return (
     <div className="flex flex-col py-2">
       {files.map((path) => (
