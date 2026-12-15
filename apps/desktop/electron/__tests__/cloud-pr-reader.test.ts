@@ -974,3 +974,54 @@ describe("a cloud PR's check annotations read on the Mac", () => {
     expect(await code(limited.reader.annotations(ask))).toBe("GITHUB_RATE_LIMITED");
   });
 });
+
+describe("a cloud PR's job log read on the Mac", () => {
+  const ask = { ...request, checkRunId: 9001 };
+  const storage = "https://logs.example.test/job/9001?sig=synthetic";
+  function logged(reply: () => Response = () => new Response("line one\nline two\n"), location = storage) {
+    const h = harness();
+    h.githubFetch.mockImplementation(async (url) => String(url).startsWith("https://logs.example.test/") ? reply()
+      : String(url).includes("/actions/jobs/") ? new Response(null, { status: 302, headers: { location } })
+      : Response.json({ data: graph() }));
+    return h;
+  }
+
+  it("checks the PR is the pinned branch's own, then reads the log from its storage without the token", async () => {
+    const { reader, githubFetch } = logged();
+    await expect(reader.log(ask)).resolves.toEqual({ log: "line one\nline two\n", truncated: false });
+    const urls = githubFetch.mock.calls.map(([url]) => String(url));
+    expect(urls).toEqual(["https://api.github.com/graphql", "https://api.github.com/repos/withso/zeros-dev-fixture/actions/jobs/9001/logs",
+      storage, "https://api.github.com/graphql"]);
+    expect(githubFetch.mock.calls[1]![1]).toMatchObject({ method: "GET", redirect: "manual" });
+    const stored = githubFetch.mock.calls[2]![1]!;
+    expect(stored).toMatchObject({ method: "GET", redirect: "error" });
+    expect(new Headers(stored.headers).has("authorization")).toBe(false);
+  });
+
+  it("leaves the read to the control plane for another branch's PR, a moved PR or an odd storage address", async () => {
+    const other = harness();
+    other.githubFetch.mockImplementation(async () => Response.json({ data: graph({ headRefName: "other" }) }));
+    expect(await code(other.reader.log(ask))).toBe("MAC_READ_UNAVAILABLE");
+    expect(other.githubFetch).toHaveBeenCalledTimes(1);
+    const moved = logged();
+    let revisions = 0;
+    moved.githubFetch.mockImplementation(async (url) => String(url).startsWith("https://logs.example.test/") ? new Response("x\n")
+      : String(url).includes("/actions/jobs/") ? new Response(null, { status: 302, headers: { location: storage } })
+      : Response.json({ data: graph(++revisions > 1 ? { headRefOid: "c".repeat(40) } : {}) }));
+    expect(await code(moved.reader.log(ask))).toBe("MAC_READ_UNAVAILABLE");
+    const plain = logged(undefined, "http://logs.example.test/job/9001");
+    expect(await code(plain.reader.log(ask))).toBe("GITHUB_API_ERROR");
+    expect(plain.githubFetch.mock.calls.map(([url]) => String(url))).not.toContain("http://logs.example.test/job/9001");
+    expect(await code(harness().reader.log({ ...ask, checkRunId: 0 }))).toBe("MAC_READ_UNAVAILABLE");
+  });
+
+  it("names a failed log read by its fixed codes", async () => {
+    const h = harness();
+    h.githubFetch.mockImplementation(async (url) => String(url).includes("/actions/jobs/") ? new Response(null, { status: 410 })
+      : Response.json({ data: graph() }));
+    const error = await h.reader.log(ask).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: "GITHUB_API_ERROR", failure: { lookup: "log", cause: "status", status: 410 } });
+    expect(describeCloudPrFailure("cloud_pr_check_log", ask, error))
+      .toBe("github_failed command=cloud_pr_check_log reads=gh.prCheckLog step=log cause=status status=410");
+  });
+});

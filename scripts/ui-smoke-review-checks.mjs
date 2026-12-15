@@ -97,6 +97,21 @@ export async function runReviewChecksSmoke({ page, harnessBase }) {
   await expect(page.locator('[data-review-check="e2e"]').getByRole("link", { name: "Open logs" })).toHaveCount(1);
   expect(await page.evaluate(() => window.__checkAnnotationReads)).toEqual([41, 43, 42]);
 
+  // A GitHub Actions run's log opens under its row with its reason, read once, from its end, with Copy.
+  const log = (name) => page.locator(`[data-review-check="${name}"] + div [data-review-check-log]`);
+  await expect(log("lint")).toHaveAttribute("data-review-check-log", "loaded");
+  await expect(log("lint").locator(".text-red-text")).toHaveText("Error: Process completed with exit code 1.");
+  await expect(log("lint").getByRole("button", { name: "Copy log" })).toBeVisible();
+  if (screenshots) await page.locator("main").screenshot({ path: join(screenshots, "review-checks-log.png") });
+  await lintDisclosure.click();
+  await expect(log("lint")).toHaveCount(0);
+  await page.locator('section[aria-label="Passed checks"] button[aria-expanded]').first().click();
+  await page.locator('[data-review-check="build"] button[aria-expanded]').click();
+  await expect(log("build").locator("pre > span")).toHaveCount(300);
+  await log("build").getByRole("button", { name: "Show all" }).click();
+  await expect(log("build").locator("pre > span")).toHaveCount(420);
+  expect(await page.evaluate(() => window.__checkLogReads)).toEqual([41, 44]);
+
   // A failed commit status has no check run to read: X, no toggle.
   const plain = page.locator('[data-review-check="legacy"]');
   await plain.hover();

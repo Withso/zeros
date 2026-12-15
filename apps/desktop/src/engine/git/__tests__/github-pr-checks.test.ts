@@ -20,7 +20,7 @@ vi.mock("../state", async (original) => ({
 vi.mock("../../settings/repo-git", () => ({ resolveRepoGit: () => ({ remote: "origin" }) }));
 
 import {
-  commitChecksFromRollup, getCheckRunAnnotations, getPrChecks, getPrCommits, rerunFailedPrChecks, setOctokitFactoryForTesting,
+  commitChecksFromRollup, getCheckRunAnnotations, getCheckRunLog, getPrChecks, getPrCommits, rerunFailedPrChecks, setOctokitFactoryForTesting,
   setTokenStoreForTesting,
 } from "../github";
 
@@ -139,6 +139,18 @@ describe("Local pull request checks", () => {
     expect(oct.checks.listAnnotations).toHaveBeenCalledWith({ owner: "fixture", repo: "repository", check_run_id: 104, per_page: 50 });
     oct.checks.listAnnotations.mockResolvedValue({ data: [] });
     await expect(getCheckRunAnnotations({ workspaceId: "ws-annotations", checkRunId: 105 })).resolves.toEqual({ reason: null });
+  });
+
+  it("reads a GitHub Actions job's log as it streams, keeping its end", async () => {
+    oct.request.mockImplementation((async (route: string) => route.endsWith("/logs")
+      ? { status: 200, data: new Response("2026-01-01T00:00:00.0000000Z ##[error]Process completed with exit code 1.\n").body }
+      : { data: [] }) as never);
+    await expect(getCheckRunLog({ workspaceId: "ws-log", checkRunId: 9001 })).resolves.toEqual({
+      log: "2026-01-01T00:00:00.0000000Z ##[error]Process completed with exit code 1.\n", truncated: false,
+    });
+    expect(oct.request).toHaveBeenCalledWith("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", {
+      owner: "fixture", repo: "repository", job_id: 9001, request: { parseSuccessResponseBody: false },
+    });
   });
 
   it("keeps the checks when branch protection and rules cannot be read", async () => {

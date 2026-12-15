@@ -48,6 +48,7 @@ import type { PR, PrLabel, PrPerson, PrState } from "./types";
 import { setGitCredentialSource } from "./credential-broker";
 import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunReason } from "../../../shared/check-run-reason";
 import { projectPrMergeState } from "./pr-merge-state";
+import { checkLogTail } from "../../../shared/check-run-log";
 import {
   DEPLOYMENT_CONTEXT,
   DEPLOYMENTS_SELECTION,
@@ -135,7 +136,9 @@ async function createOctokit(token: string, baseUrl?: string): Promise<OctokitCl
   octokit.hook.wrap("request", async (request, options) => {
     const read = options.method === "GET" || options.method === "HEAD";
     if (!read && (options.method !== "POST" || options.url !== "/graphql")) return request(options);
-    const timeout = read && options.mediaType?.format === "diff" ? 30_000 : 8_000;
+    // A diff, or a body streamed to its caller (a job log), is still arriving after the headers.
+    const timeout = read && (options.mediaType?.format === "diff" || options.request?.parseSuccessResponseBody === false)
+      ? 30_000 : 8_000;
     const requestOptions = options.request;
     const caller = requestOptions?.signal;
     for (let attempt = 0; ; attempt++) {
@@ -2540,6 +2543,22 @@ export async function getCheckRunAnnotations(opts: {
     ["checks.listAnnotations", owner, repo, opts.checkRunId, CHECK_ANNOTATIONS_PAGE],
   );
   return { reason: checkRunAnnotationsReason(annotations.data) ?? null };
+}
+
+/** A GitHub Actions job's log (its check run ID is the job's), read only when someone opens the check: its end, or null
+ *  when the log is too large to read. */
+export async function getCheckRunLog(opts: {
+  workspaceId: string;
+  checkRunId: number;
+}): Promise<{ log: string | null; truncated: boolean }> {
+  const { owner, repo } = await workspaceRemote(opts.workspaceId);
+  // GitHub answers with a redirect to the log's storage; the body is read as it streams, keeping only its end.
+  return withAuthRetry(async (oct) => {
+    const response = await oct.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", {
+      owner, repo, job_id: opts.checkRunId, request: { parseSuccessResponseBody: false },
+    });
+    return checkLogTail(response.data as unknown as ReadableStream<Uint8Array> | null);
+  });
 }
 
 export interface PrCommitAuthor {

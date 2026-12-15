@@ -373,6 +373,21 @@ function readCloudPrReviewDiffOnce<T>(workspaceId: string, prNumber: number, ser
  * lifetime it started in, as a PR read is. A rate limit keeps its own error. */
 export function readCloudPrCheckAnnotations<T>(workspaceId: string, prNumber: number, checkRunId: number,
   server: () => Promise<T> | null): Promise<T> | null {
+  return readCloudPrCheckRun(body => nativeInvoke<T | { declined: true }>("cloud_pr_check_annotations", body),
+    workspaceId, prNumber, checkRunId, server);
+}
+
+/** A GitHub Actions job's log for a cloud PR, read on this Mac when someone opens the check; otherwise as
+ * `readCloudPrCheckAnnotations` falls back. */
+export function readCloudPrCheckLog<T>(workspaceId: string, prNumber: number, checkRunId: number,
+  server: () => Promise<T> | null): Promise<T> | null {
+  return readCloudPrCheckRun(body => nativeInvoke<T | { declined: true }>("cloud_pr_check_log", body),
+    workspaceId, prNumber, checkRunId, server);
+}
+
+// Each caller names its command literally so the preload allowlist check sees it invoked.
+function readCloudPrCheckRun<T>(invoke: (body: Record<string, unknown>) => Promise<T | { declined: true }>,
+  workspaceId: string, prNumber: number, checkRunId: number, server: () => Promise<T> | null): Promise<T> | null {
   if (!isElectron()) return server();
   let body: (NonNullable<ReturnType<typeof request>> & { prNumber: number }) | null;
   try { const named = request(workspaceId); body = named && { ...named, prNumber }; } catch { return server(); }
@@ -383,7 +398,7 @@ export function readCloudPrCheckAnnotations<T>(workspaceId: string, prNumber: nu
     if (!current()) throw changed();
     return server() ?? Promise.reject(declinedReply());
   };
-  return nativeInvoke<T | { declined: true }>("cloud_pr_check_annotations", { ...body, checkRunId, hint: lifetime.markers })
+  return invoke({ ...body, checkRunId, hint: lifetime.markers })
     .then(reply => {
       if (!current()) throw changed();
       return reply && typeof reply === "object" && "declined" in reply ? throughZeros() : reply as T;

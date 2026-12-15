@@ -124,6 +124,15 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
     .strict(),
   z
     .object({
+      op: z.literal("gh.prCheckLog"),
+      params: z
+        .object({ prNumber: number, checkRunId: z.number().int().positive().safe() })
+        .strict(),
+      expected,
+    })
+    .strict(),
+  z
+    .object({
       op: z.literal("gh.prCreate"),
       expected: CloudGithubPrAuthoritySchema,
       params: z
@@ -247,6 +256,7 @@ export const CLOUD_GITHUB_PR_OPERATIONS: ReadonlySet<string> = new Set([
   "gh.prGet",
   "gh.prChecks",
   "gh.prCheckAnnotations",
+  "gh.prCheckLog",
   "gh.prCommits",
   "gh.prReviews",
   "gh.prInlineReview",

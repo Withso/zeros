@@ -301,6 +301,22 @@ describe("cloud PR service authority", () => {
     expect(f.deps.mutate).not.toHaveBeenCalled();
     expect(f.deps.recordPr).not.toHaveBeenCalled();
   });
+  it("reads a GitHub Actions job's log for the workspace branch's PR, from its storage without the token", async () => {
+    const f = fixture();
+    f.fetch.mockImplementation(async (url: string | URL | Request) => {
+      const parsed = new URL(String(url));
+      if (parsed.hostname === "logs.example.test") return new Response("##[error]Process completed with exit code 1.\n");
+      if (parsed.pathname === "/repositories/42") return Response.json(repository);
+      if (parsed.pathname === "/repositories/42/actions/jobs/9001/logs")
+        return new Response(null, { status: 302, headers: { location: "https://logs.example.test/job/9001?sig=synthetic" } });
+      return Response.json(pull);
+    });
+    await expect(f.service.execute("workspace", "creator", { op: "gh.prCheckLog", params: { prNumber: 7, checkRunId: 9001 } }))
+      .resolves.toMatchObject({ authority, result: { log: "##[error]Process completed with exit code 1.\n", truncated: false } });
+    const storage = f.fetch.mock.calls.find(([url]) => String(url).startsWith("https://logs.example.test/"))!;
+    expect(new Headers((storage[1] as RequestInit).headers).has("authorization")).toBe(false);
+    expect(f.deps.mutate).not.toHaveBeenCalled();
+  });
   it("rejects another creator before requesting a credential or GitHub data", async () => {
     const { service, deps, fetch } = fixture();
     await expect(
