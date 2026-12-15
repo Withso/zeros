@@ -21,6 +21,7 @@ import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import {
   PanelTop,
   ChevronDown,
+  MessageSquarePlus,
   ChevronUp,
   Play,
   Plus,
@@ -49,6 +50,8 @@ import {
 } from "../first-panel";
 import { TerminalPanelResizer } from "../../terminal/terminal-panel-resizer";
 import { RetainedTerminalSurface } from "../../terminal/retained-terminal-surface";
+import { setTerminalRunCommands } from "../../terminal/terminal-chat-output";
+import { addTerminalOutputToChat } from "../../terminal/terminal-chat-attach";
 import { CloudTerminalIndicator } from "../../terminal/cloud-terminal-indicator";
 import {
   TerminalWorkbenchLayout,
@@ -387,6 +390,10 @@ export function TerminalPanel({
   const runControl = useRunControl(folderKey, chatCwd);
   const openEnvironment = useOpenScriptsSettings("environment");
   const { actions, actionsReady, runIdFor, startRun, stopRun } = runControl;
+  // A Run tab's output goes to a chat after the command that produced it.
+  useEffect(() => {
+    setTerminalRunCommands(actions.map((action) => [runIdFor(action.id), action.command] as const));
+  }, [actions, runIdFor]);
   const {
     statuses: runStatuses,
     ready: runStatusesReady,
@@ -937,6 +944,17 @@ export function TerminalPanel({
                     onStop={() => stopRun(panelEntry.runActionId!)}
                   />
                 )}
+              {surfaceActive && expanded && panelEntry?.kind === "run" && (
+                <Tooltip label="Attach output">
+                  <IconButton
+                    size="standard"
+                    label={`Attach ${panelEntry.title} output to chat`}
+                    onClick={() => addTerminalOutputToChat(panelEntry.id)}
+                  >
+                    <MessageSquarePlus className="text-fg2 size-3.5" />
+                  </IconButton>
+                </Tooltip>
+              )}
               <Tooltip label="Undock terminal">
                 <IconButton
                   size="standard"
