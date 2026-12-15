@@ -513,6 +513,24 @@ describe("RunManager", () => {
     expect(created).toHaveLength(1);
   });
 
+  it("reports a running action until it exits or is stopped", async () => {
+    const { svc, live } = fakePty();
+    const mgr = make(svc);
+    expect(mgr.hasRunningAction()).toBe(false);
+    const started = mgr.start(startArgs());
+    expect(mgr.hasRunningAction()).toBe(true);
+    await started;
+    expect(mgr.hasRunningAction()).toBe(true);
+    live.delete(SID);
+    mgr.handleExit(SID, 143);
+    expect(mgr.hasRunningAction()).toBe(false);
+
+    await mgr.start(startArgs());
+    expect(mgr.hasRunningAction()).toBe(true);
+    mgr.stop(SID);
+    expect(mgr.hasRunningAction()).toBe(false);
+  });
+
   it("a live action is focused, not respawned (alreadyRunning)", async () => {
     const { svc, created } = fakePty();
     const mgr = make(svc);

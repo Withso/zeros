@@ -9,7 +9,7 @@
 //
 //   • A persistent "New update available" toast (See changes · [Restart when
 //     idle] · Restart) only after the platform installer confirms staging.
-//     Deferred restarts wait for agents and Local setup.
+//     Deferred restarts wait for agents, Local setup and Local run actions.
 //     The General preference can arm this automatically for staged updates.
 //   • Dismissing (×) suppresses the toast and re-surfaces it after
 //     RESHOW_INTERVAL_MS. An update installs only from Restart (or the
@@ -49,7 +49,7 @@ import {
 } from "@/renderer/shared/ui/primitives/elements";
 import { useRequiredUpdateStore } from "./required-update-state";
 import { RequiredUpdateScreen } from "./required-update-screen";
-import { readLocalSetupRunning, useLocalSetupRunning } from "./local-setup-activity";
+import { readLocalWork, useLocalWork, type LocalWork } from "./local-setup-activity";
 import { mergeClientUpgradeRequired } from "../../../../shared/client-compatibility";
 
 const CHANGELOG_URL = "https://zeros.build/changelog";
@@ -78,6 +78,16 @@ async function readUserIdleSeconds(): Promise<number> {
   }
 }
 
+const LOCAL_WORK_ACTIVITY: Record<LocalWork, { running: string; still: string; withAgents: string }> = {
+  setup: { running: "Setup script running", still: "Setup still running", withAgents: "Agents and setup running" },
+  run: { running: "Run action running", still: "Run action still running", withAgents: "Agents and run action running" },
+  "setup and run": {
+    running: "Setup and run action running",
+    still: "Setup and run action still running",
+    withAgents: "Agents, setup and run action running",
+  },
+};
+
 function openChangelog(): void {
   void shellOpenUrl(CHANGELOG_URL).catch(() => {});
 }
@@ -99,6 +109,7 @@ export function UpdateNotifications(): ReactElement | null {
   const [startingRestart, setStartingRestart] = useState(false);
   const [setupWaitExpiredVersion, setSetupWaitExpiredVersion] = useState<string | null>(null);
   const setupWait = useRef<{ version: string; deadline: number } | null>(null);
+  const [waitWork, setWaitWork] = useState<LocalWork>("setup");
   // Keep explicit one-time intent independent: disabling the preference only
   // cancels automatic restarts, not a restart the user separately requested.
   const shouldRestartWhenIdle = restartWhenIdle !== null || restartAutomatically;
@@ -116,10 +127,12 @@ export function UpdateNotifications(): ReactElement | null {
   const setupWaitExpired = setupWaitExpiredVersion === version;
   const showReadyToast = ready && !required && Date.now() >= suppressedUntil &&
     (!shouldRestartWhenIdle || setupWaitExpired) && !restarting;
-  const setupRunning = useLocalSetupRunning(useDocumentActive(showReadyToast && !setupWaitExpired));
+  const localWork = useLocalWork(useDocumentActive(showReadyToast && !setupWaitExpired));
   const activity = anyAgentRunning
-    ? (setupRunning && !setupWaitExpired ? "Agents and setup running" : "Agents running")
-    : setupWaitExpired ? "Setup still running" : setupRunning ? "Setup script running" : undefined;
+    ? (localWork && !setupWaitExpired ? LOCAL_WORK_ACTIVITY[localWork].withAgents : "Agents running")
+    : setupWaitExpired
+      ? LOCAL_WORK_ACTIVITY[waitWork].still
+      : localWork ? LOCAL_WORK_ACTIVITY[localWork].running : undefined;
 
   // ── Manual "Check for Updates" (macOS app menu) ──
   useEffect(() => {
@@ -149,7 +162,7 @@ export function UpdateNotifications(): ReactElement | null {
             setRestartWhenIdle(null);
             if (getRestartAutomaticallyOnUpdate()) {
               toast.info(
-                "Zeros will restart to update once agents and setup are idle and you've been away for 10 minutes.",
+                "Zeros will restart to update once agents, setup and run actions are idle and you've been away for 10 minutes.",
               );
             }
           }
@@ -173,9 +186,9 @@ export function UpdateNotifications(): ReactElement | null {
   }, [install, setupWaitExpired]);
 
   const handleRestartWhenIdle = useCallback(() => {
-    setRestartWhenIdle(setupRunning ? "setup" : "idle");
+    setRestartWhenIdle(localWork ? "setup" : "idle");
     dismissUpdateToast();
-  }, [setupRunning]);
+  }, [localWork]);
 
   const handleDismiss = useCallback(() => {
     setSuppressedUntil(Date.now() + RESHOW_INTERVAL_MS);
@@ -242,12 +255,13 @@ export function UpdateNotifications(): ReactElement | null {
       (restartWhenIdle || getRestartAutomaticallyOnUpdate()) &&
       !useRequiredUpdateStore.getState().required;
     const canRestart = () => stillWanted() && !anyAgentHasActiveWork(useSessionsStore.getState());
-    function setupBlocksRestart(setup: boolean | null): boolean {
+    function setupBlocksRestart(setup: LocalWork | false | null): boolean {
       if (setup === false || (setup === null && !setupWait.current)) {
         setupWait.current = null;
         setSetupWaitExpiredVersion(null);
         return false;
       }
+      if (setup) setWaitWork(setup);
       const now = Date.now();
       const waiting = setupWait.current ??= { version, deadline: now + SETUP_WAIT_LIMIT_MS };
       const remaining = waiting.deadline - now;
@@ -257,7 +271,7 @@ export function UpdateNotifications(): ReactElement | null {
     }
     async function waitForSetup() {
       if (!stillWanted()) return;
-      const setup = await readLocalSetupRunning();
+      const setup = await readLocalWork();
       if (!stillWanted()) return;
       if (!setupBlocksRestart(setup) && canRestart()) {
         id = window.setTimeout(attempt, IDLE_GRACE_MS);
@@ -273,7 +287,7 @@ export function UpdateNotifications(): ReactElement | null {
           return;
         }
       }
-      const setup = await readLocalSetupRunning();
+      const setup = await readLocalWork();
       if (!canRestart()) return;
       if (setupBlocksRestart(setup)) return;
       // A stale ready snapshot must never arm main's install-on-download latch.

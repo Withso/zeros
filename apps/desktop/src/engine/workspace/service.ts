@@ -1795,6 +1795,10 @@ export class WorkspaceService {
   setSetupActivityGetter(fn: () => boolean): void {
     this.setupActivityGetter = fn;
   }
+  private runActivityGetter: (() => boolean) | null = null;
+  setRunActivityGetter(fn: () => boolean): void {
+    this.runActivityGetter = fn;
+  }
   /** Starts a run-action PTY (RunManager). Wired by the engine; driven by the
    *  LOCAL-ONLY workspace.startRun op. */
   private runStarter: ((args: RunStartArgs) => Promise<RunStartResult>) | null =
@@ -3006,9 +3010,13 @@ export class WorkspaceService {
         });
       }
 
-      // App-wide activity includes rowless trunk setup. This op is local-only.
+      // App-wide activity includes rowless trunk setup and run actions. This op
+      // is local-only; `running` stays setup-only for older renderers.
       case "workspace.localSetupActivity":
-        return { running: this.setupActivityGetter?.() ?? null };
+        return {
+          running: this.setupActivityGetter?.() ?? null,
+          runActions: this.runActivityGetter?.() ?? null,
+        };
 
       // ── Setup tab: live setup output + state. LOCAL-ONLY (absent from every
       // remote allowlist) so a remote client can't read host setup output. The

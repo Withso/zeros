@@ -8,6 +8,7 @@ const fixture = vi.hoisted(() => ({
   enabled: false,
   working: false,
   setup: false as boolean | null,
+  run: false,
   readSetup: vi.fn(),
   readDeferredSetup: vi.fn(),
   page: new EventTarget() as EventTarget & { visibilityState: DocumentVisibilityState },
@@ -107,7 +108,7 @@ vi.mock("../local-setup-activity", async (original) => {
   const actual = await original<typeof import("../local-setup-activity")>();
   return {
     ...actual,
-    readLocalSetupRunning: fixture.readDeferredSetup,
+    readLocalWork: fixture.readDeferredSetup,
   };
 });
 vi.mock("../../../shared/ui/primitives/elements", () => ({
@@ -139,6 +140,7 @@ vi.mock("../required-update-state", () => ({
 }));
 
 import { UpdateNotifications } from "../update-notifications";
+import { localWorkFrom } from "../local-setup-activity";
 
 function render() {
   do {
@@ -166,9 +168,10 @@ beforeEach(() => {
   vi.stubGlobal("document", fixture.page);
   fixture.status = { kind: "idle", revision: 0 };
   fixture.enabled = fixture.working = fixture.dirty = false;
-  fixture.setup = false;
-  fixture.readSetup.mockImplementation(async () => ({ running: fixture.setup }));
-  fixture.readDeferredSetup.mockImplementation(async () => fixture.setup);
+  fixture.setup = fixture.run = false;
+  fixture.readSetup.mockImplementation(async () => ({ running: fixture.setup, runActions: fixture.run }));
+  fixture.readDeferredSetup.mockImplementation(async () =>
+    localWorkFrom({ running: fixture.setup, runActions: fixture.run }));
   fixture.required = null;
   fixture.idleSeconds = 600;
   fixture.invoke.mockImplementation(async (command: string) =>
@@ -364,6 +367,51 @@ describe("optional automatic update restarts", () => {
     ready();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("holds an automatic restart while a run action is running and says so", async () => {
+    fixture.enabled = fixture.run = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(330_000);
+    render();
+    const fallback = fixture.showToast.mock.lastCall?.[0];
+    expect(fallback).toMatchObject({ activity: "Run action still running", restartLabel: "Restart anyway" });
+    expect(fixture.install).not.toHaveBeenCalled();
+
+    fixture.run = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    render();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("restarts now from Restart anyway while a run action keeps running", async () => {
+    fixture.enabled = fixture.run = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(360_000);
+    render();
+    fixture.showToast.mock.lastCall![0].onRestart();
+    expect(fixture.install).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [false, false, true, "Run action running"],
+    [false, true, true, "Setup and run action running"],
+    [true, false, true, "Agents and run action running"],
+    [true, true, true, "Agents, setup and run action running"],
+  ])("names local run actions in the ready toast (agents %s, setup %s, run %s)", async (working, setup, run, activity) => {
+    fixture.working = working;
+    fixture.setup = setup;
+    fixture.run = run;
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      activity,
+      onRestartWhenIdle: expect.any(Function),
+    }));
   });
 
   it("shows when both an agent and setup are active", async () => {
@@ -577,7 +625,7 @@ describe("optional automatic update restarts", () => {
     await vi.advanceTimersByTimeAsync(0);
     render();
     expect(fixture.info).toHaveBeenCalledWith(
-      "Zeros will restart to update once agents and setup are idle and you've been away for 10 minutes.",
+      "Zeros will restart to update once agents, setup and run actions are idle and you've been away for 10 minutes.",
     );
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fixture.install).toHaveBeenCalledOnce();

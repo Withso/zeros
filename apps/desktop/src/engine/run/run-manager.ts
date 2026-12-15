@@ -452,6 +452,14 @@ export class RunManager {
     return false;
   }
 
+  /** A run action is starting or its process is still live. */
+  hasRunningAction(): boolean {
+    return (
+      [...this.starting.values()].some((pending) => !pending.cancelled) ||
+      [...this.entries.values()].some((entry) => entry.state === "running")
+    );
+  }
+
   hasRepositoryCodeAuthority(): boolean {
     return (
       this.starting.size > 0 ||
