@@ -102,7 +102,7 @@ export function DesignSystemTokenTable({
               <div role="row" className="border-border1 flex h-10 min-w-max items-center gap-2 border-b px-4" data-design-system-group={group}>
                 <span role="rowheader" className="text-fg1 sticky left-4 max-w-80 min-w-0 truncate text-xs font-medium">{group}</span>
                 <span aria-hidden className="flex-1" />
-                <span role="cell" className="flex">
+                <span role="cell" className="sticky right-4 flex">
                   <Tooltip label={`Add to ${group}`} side="left">
                     <IconButton label={`Add to ${group}`} size="compact" disabled={!editable} onClick={() => setAdding({ group })}>
                       <Plus aria-hidden />
@@ -172,10 +172,12 @@ function DesignSystemTokenRow({
       data-design-system-token={token.name}
       className="group/ds-token border-border1 hover:bg-bg1-hover flex h-10 min-w-max items-center gap-4 border-b px-4"
     >
-      <span role="rowheader" className="text-fg1 bg-bg1 group-hover/ds-token:bg-bg1-hover sticky left-0 z-2 -ml-4 flex w-40 shrink-0 items-center self-stretch truncate pl-4 font-mono text-3xxs">
-        {shown === token.name ? token.name : (
-          <Tooltip label={token.name} side="top"><span tabIndex={0} aria-label={token.name}>{shown}</span></Tooltip>
-        )}
+      <span role="rowheader" className="text-fg1 bg-bg1 group-hover/ds-token:bg-bg1-hover sticky left-0 z-2 -ml-4 flex w-40 shrink-0 items-center self-stretch pl-4 font-mono text-3xxs">
+        <span className="min-w-0 truncate">
+          {shown === token.name ? token.name : (
+            <Tooltip label={token.name} side="top"><span tabIndex={0} aria-label={token.name}>{shown}</span></Tooltip>
+          )}
+        </span>
       </span>
       {themes.map((theme, index) => {
         const { value, inheritedFrom } = designSystemTokenValue(token, themed ? theme.id : null, section.themes);

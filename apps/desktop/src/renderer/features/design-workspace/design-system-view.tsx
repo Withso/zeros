@@ -524,9 +524,9 @@ export function DesignSystemView({
             <IconButton label="Dismiss" size="compact" onClick={edits.dismissDeleted}><X aria-hidden /></IconButton>
           </div>
         ) : null}
-        <div className={cn("min-h-0 flex-1 overflow-y-auto", shownSection !== "files" && "pb-12")} aria-busy={system.refreshing || undefined}>{body}</div>
+        <div className={cn("isolate min-h-0 flex-1 overflow-y-auto", shownSection !== "files" && "pb-12")} aria-busy={system.refreshing || undefined}>{body}</div>
         {tokens && directory && shown ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
+          <div className="pointer-events-none absolute inset-x-0 bottom-4 z-1 flex justify-center">
             <Button
               variant="secondary"
               disabled={!active}

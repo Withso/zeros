@@ -186,11 +186,12 @@ export async function runDesignSystemSmoke({ page, check }) {
     rows: [...node.querySelectorAll('[role="row"]')].map((row) => Math.round(row.getBoundingClientRect().width)),
     width: node.scrollWidth,
     dark: node.querySelector('[role="columnheader"]:nth-child(2)')?.getBoundingClientRect().right ?? Infinity,
+    add: node.querySelector('[data-design-system-group] [role="cell"]')?.getBoundingClientRect().right ?? Infinity,
     right: node.getBoundingClientRect().right,
   }));
   check(
-    "a narrow table keeps Name and Dark in view and scrolls sideways; every row, group rows too, runs its full width",
-    columns.scrolls && columns.dark <= columns.right && columns.rows.length > 0 && columns.rows.every((width) => Math.abs(width - columns.width) <= 1),
+    "a narrow table keeps Name, Dark and each group's Add in view and scrolls sideways; every row, group rows too, runs its full width",
+    columns.scrolls && columns.dark <= columns.right && columns.add <= columns.right && columns.rows.length > 0 && columns.rows.every((width) => Math.abs(width - columns.width) <= 1),
     JSON.stringify(columns),
   );
   const scrolledNames = await scroller.evaluate((node) => {
