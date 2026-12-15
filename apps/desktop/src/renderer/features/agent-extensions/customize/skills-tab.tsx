@@ -41,6 +41,8 @@ import { ReadOnlySkillDrawerContent, SkillDrawerContent } from "./skill-drawer";
 import { copyInput, mineKey, skillLists, skillRowLine, type SkillRow } from "./skills-view-model";
 
 const NATIVE_SKILL_PROVIDERS = extensionProviders("skills").filter((provider) => provider !== "zeros");
+/** How long a removed skill can be put back. */
+const UNDO_TOAST_MS = 6000;
 const disconnected = createExtensionResource(() => Promise.reject(new Error("Connect to the local engine to view skills.")));
 
 type Opened = { kind: "skill"; owner: string; key: string } | { kind: "new"; owner: string };
@@ -178,8 +180,22 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
       // The row is gone; focus returns to New skill.
       lastOpened.current = null;
       setOpened(null);
-      toast.success("Skill removed");
     }
+    // Undo writes the same skill back (Cust-Skills-Drawer #3); one that
+    // couldn't be read has nothing well-formed to write.
+    const restore: ZerosSkillInput | null = entry.status !== "invalid" && entry.description.trim()
+      ? { name: entry.id, description: entry.description, body: entry.body ?? "" } : null;
+    if (!restore) { toast.success(`${entry.name} removed`); return true; }
+    toast(`${entry.name} removed`, {
+      duration: UNDO_TOAST_MS,
+      action: {
+        label: "Undo",
+        onClick: () => {
+          if (ownerNow.current !== startedFor) { toast.error("The connection changed. Add it again from New skill."); return; }
+          void save(restore, null).then((back) => { if (back) toast.success(`${back.name} restored`); });
+        },
+      },
+    });
     return true;
   }, "Couldn’t remove this skill.").then((done) => done === true);
   const reload = async (row: SkillRow): Promise<ExtensionEntry | null | undefined> => {

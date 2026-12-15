@@ -3,6 +3,7 @@ import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionEntry } from "@zeros/protocol/agent-extensions";
+import { drawerMenu } from "./mcp-drawer-helpers";
 
 const fixture = vi.hoisted(() => ({
   bridge: {
@@ -105,7 +106,7 @@ describe("the Skills tab", () => {
       name: "pdf", description: "Read PDFs", body: "Use pdftotext.", expectedRevision: null,
     });
     expect(host.querySelector("[role=dialog] h2")?.textContent).toBe("pdf");
-    expect(host.querySelector("[role=dialog]")?.textContent).toContain("zeros:pdf");
+    expect(host.querySelector("[role=dialog]")?.textContent).toContain("Stored");
     expect(region("Your skills")?.textContent).toContain("pdf");
   });
 
@@ -120,7 +121,7 @@ describe("the Skills tab", () => {
     expect(host.querySelector("[role=dialog] h2")?.textContent).toBe("pdf-2");
   });
 
-  it("creates in the repository layer and removes after confirming", async () => {
+  it("creates in the repository layer and removes from the menu", async () => {
     await render("/repo/a");
     expect(host.textContent).toContain("In Repo A");
     expect(host.textContent).toContain("No skills yet.");
@@ -137,8 +138,7 @@ describe("the Skills tab", () => {
     await click(button("Create skill"));
     expect(fixture.calls.find((call) => call.op === "skills.saveZeros")?.params).toMatchObject({ name: "notes", repoRoot: "/repo/a", expectedRevision: null });
     expect(dialog().querySelector("h2")?.textContent).toBe("notes");
-    await click(button("Remove"));
-    await click([...dialog().querySelectorAll("button")].filter((node) => node.textContent === "Remove").at(-1));
+    await drawerMenu(host, "Remove");
     expect(fixture.calls.find((call) => call.op === "skills.removeZeros")?.params).toEqual({ name: "notes", repoRoot: "/repo/a", expectedRevision: "saved" });
     expect(host.querySelector("[role=dialog]")).toBeNull();
     expect(host.textContent).toContain("No skills yet.");

@@ -34,34 +34,37 @@ async function runSkillsTabSmoke(page, check, url) {
   await skillShot(page, "list");
   check("Skills lists this computer's skills, Needs attention, Built in and From other tools", true);
 
-  // The drawer: edit, Reload against the revision, Metadata last.
+  // The drawer: saved as you leave a field, against its revision; Reload in ⋯; Stored last.
   await row(page, "review-changes").click();
   const drawer = page.getByRole("dialog", { name: "review-changes", exact: true });
   await expect(drawer).toBeVisible();
   await settled(drawer);
   await expect(drawer.getByRole("heading", { name: "review-changes" })).toBeFocused();
-  await expect(drawer.locator("section").last()).toContainText("Metadata");
-  await expect(drawer.locator("dl")).toContainText("zeros:review-changes");
+  await expect(drawer).toContainText(/Stored.*review-changes\/SKILL\.md/);
   await skillShot(page, "drawer");
+  const menu = async (item) => {
+    await drawer.getByRole("button", { name: "More for review-changes", exact: true }).click();
+    await page.getByRole("menuitem", { name: item }).click();
+  };
   await drawer.getByLabel("Instructions", { exact: true }).fill("Inspect the diff, then run the tests.");
-  await drawer.getByRole("button", { name: "Save changes", exact: true }).click();
+  await drawer.getByLabel("When to use it", { exact: true }).focus();
   await expect.poll(() => page.locator("#last-write").textContent()).toContain('"expectedRevision":"r1"');
-  await expect(drawer.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(0);
-  await drawer.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(drawer).toContainText("Saved");
+  await menu("Reload from disk");
   await expect(drawer.getByRole("status").filter({ hasText: "Up to date" })).toBeVisible();
   await page.evaluate(() => window.skillsFixture.touch("review-changes"));
-  await drawer.getByRole("button", { name: "Reload", exact: true }).click();
+  await menu("Reload from disk");
   await expect(drawer.getByRole("status").filter({ hasText: "Changed on disk" })).toBeVisible();
   await expect(drawer.getByLabel("Instructions", { exact: true })).toHaveValue(/Edited elsewhere\./);
-  check("The skill drawer saves against its revision and Reload reports a change on disk", true);
+  check("The skill drawer saves on leaving a field against its revision and Reload reports a change on disk", true);
 
-  // Remove asks inline first.
-  await drawer.getByRole("button", { name: "Remove", exact: true }).click();
-  await expect(drawer.getByText("Remove this skill?", { exact: true })).toBeVisible();
-  await drawer.getByRole("button", { name: "Remove", exact: true }).last().click();
+  // Remove from ⋯, with Undo (Cust-Skills-Drawer #3).
+  await menu("Remove review-changes");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(row(page, "review-changes")).toHaveCount(0);
-  check("Remove confirms inline, then takes the skill out", true);
+  await page.locator("[data-sonner-toast]").filter({ hasText: "review-changes removed" }).getByRole("button", { name: "Undo" }).click();
+  await expect(row(page, "review-changes")).toBeVisible();
+  check("Remove takes the skill out and Undo puts it back", true);
 
   // New skill: the drawer in create mode; the name is fixed once created.
   await page.getByRole("button", { name: "New skill", exact: true }).click();
@@ -75,7 +78,7 @@ async function runSkillsTabSmoke(page, check, url) {
   await create.getByRole("button", { name: "Create skill", exact: true }).click();
   const created = page.getByRole("dialog", { name: "triage-issues", exact: true });
   await expect(created).toBeVisible();
-  await expect(created.getByLabel("Name", { exact: true })).toHaveCount(0);
+  await expect(created.getByLabel("Name", { exact: true })).not.toBeEditable();
   await expect(page.locator("#last-write")).toContainText('"expectedRevision":null');
   await page.keyboard.press("Escape");
   await expect(row(page, "triage-issues")).toBeFocused();
@@ -107,7 +110,7 @@ async function runSkillsTabSmoke(page, check, url) {
   await skillShot(page, "read-only-drawer");
   await other.getByRole("button", { name: "Copy to mine", exact: true }).click();
   const copied = page.getByRole("dialog", { name: "pdf-reader", exact: true });
-  await expect(copied.locator("dl")).toContainText("zeros:pdf-reader");
+  await expect(copied.getByRole("button", { name: "More for pdf-reader", exact: true })).toBeVisible();
   await expect(page.locator('[aria-label="Your skills"]').getByRole("button", { name: /^pdf-reader/ })).toBeVisible();
   await expect.poll(() => page.locator("#last-write").textContent()).toContain('"name":"pdf-reader"');
   check("Read-only skills name their source; Copy to mine creates and opens a Zeros skill", true);

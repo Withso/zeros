@@ -1,24 +1,28 @@
-// The skill drawers. A Zeros skill: When to use it and Instructions (saved
-// with its revision), Reload (re-read; "Changed on disk" when the file moved),
-// Remove with an inline confirm, and Metadata last. New skill: the same
-// fields plus Name, fixed once created. A SKILL.md with unclosed front matter
-// opens with its warning and its whole text in Instructions, so saving
-// rewrites it well-formed; one that can't be read shows why.
-// Built-in and other tools' skills open read-only with a lock pill naming the
-// source; other tools' skills can be copied into this library.
+// The skill drawers (Cust-Skills-Drawer, Cust-Skills-More). A Zeros skill:
+// the book and name with ⋯ (Reload from disk, Show in Finder, Remove), When to
+// use it and Instructions saved as you leave a field against the revision they
+// were edited from, and where it is stored. A change on disk keeps your edit
+// and says so. New skill: Name too, fixed once created, then Create skill. A
+// SKILL.md agents skip opens with an Error pill, why, and its whole text, so
+// saving rewrites it well-formed. Built-in and other tools' skills open
+// read-only with a lock pill naming the source; other tools' skills can be
+// copied into this library.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Lock } from "lucide-react";
+import { Book, Ellipsis, Lock } from "lucide-react";
 import type { ExtensionEntry, ZerosSkillInput } from "@zeros/protocol/agent-extensions";
 
 import { cn } from "../../../shared/ui/cn";
 import { Input, Textarea } from "../../../shared/ui";
 import { Badge } from "../../../shared/ui/primitives/badge";
 import { Button } from "../../../shared/ui/primitives/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../../shared/ui/primitives/dropdown-menu";
 import { Field } from "../../../shared/ui/primitives/field";
+import { IconButton } from "../../../shared/ui/primitives/icon-button";
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
-import { skillDraftError, skillMetadata, type SkillField, type SkillRow } from "./skills-view-model";
+import { SettingsList, SettingsRow } from "../../settings/settings-ui";
+import { homeRelative, skillDraftError, skillMetadata, type SkillField, type SkillRow } from "./skills-view-model";
 
 function Section({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
   const id = useId();
@@ -42,6 +46,29 @@ function Metadata({ row }: { row: SkillRow }) {
         ))}
       </dl>
     </Section>
+  );
+}
+
+/** The drawer title: a book tile and the skill's name (Cust-Skills-Drawer #1). */
+function SkillTitle({ name }: { name: string }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-5 shrink-0 items-center justify-center rounded-sm"><Book className="size-3" /></span>
+      <span className="min-w-0 truncate">{name}</span>
+    </span>
+  );
+}
+
+/** "Stored": where the SKILL.md lives, or that it's saved on create. */
+function Stored({ path }: { path: string | null }) {
+  return (
+    <SettingsList>
+      <SettingsRow label="Stored">
+        <span className={cn("text-fg3 min-w-0 truncate text-3xxs leading-4", path && "font-mono")} title={path ?? undefined}>
+          {path ? homeRelative(path) : "Saved when you create it"}
+        </span>
+      </SettingsRow>
+    </SettingsList>
   );
 }
 
@@ -88,9 +115,8 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
   const [fieldError, setFieldError] = useState<{ field: SkillField; message: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [reloading, setReloading] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [notice, setNotice] = useState<"changed" | "current" | null>(null);
-  const [confirming, setConfirming] = useState(false);
   const dirty = creating
     ? !!(name || description || body)
     : description !== (base?.description ?? "") || body !== (base?.body ?? "");
@@ -102,7 +128,7 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
     setError(null);
   };
   // The file moved under the form: an untouched form takes the new version;
-  // edits stay, and saving would be refused until the person picks one.
+  // an edit is kept, and saves wait until the person picks one.
   const liveRevision = live?.revision ?? null;
   const moved = !creating && !!base && (live === null || liveRevision !== (base.revision ?? null));
   useEffect(() => {
@@ -110,14 +136,14 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
     setNotice("changed");
     if (!dirty && live) adopt(live);
   }, [moved, liveRevision]); // eslint-disable-line react-hooks/exhaustive-deps
+  const conflict = moved && dirty;
 
-  const issue = live?.status === "invalid"
-    ? live.statusDetail ?? "This SKILL.md can’t be read."
-    : live?.warning ?? null;
+  const invalid = live?.status === "invalid";
+  const issue = invalid ? live?.statusDetail ?? "This SKILL.md can’t be read." : live?.warning ?? null;
   const repairable = creating || base?.revision !== undefined;
   const title = creating ? "New skill" : row.entry.name;
 
-  const save = async () => {
+  const save = async (over?: ExtensionEntry) => {
     const draft = { name: creating ? name.trim() : base?.id ?? name, description, body };
     const problem = skillDraftError(draft);
     if (problem) {
@@ -129,108 +155,103 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
     setError(null);
     setSaving(true);
     try {
-      const saved = await actions.onSave(draft, creating ? null : base?.revision ?? null);
+      const result = await actions.onSave(draft, creating ? null : (over ?? base)?.revision ?? null);
       // The saved file is the form's new base, so its revision is not a move.
-      if (saved && !creating) { adopt(saved); setNotice(null); }
+      if (result && !creating) { adopt(result); setNotice(null); setSaved(true); }
     } finally {
       setSaving(false);
     }
   };
+  // Saved as you leave a field (Q4): nothing to press, and a change on disk
+  // holds the save until the person picks a version.
+  const saveOnLeave = () => { if (!creating && dirty && !conflict && !saving && !busy) void save(); };
   const reload = async () => {
-    setReloading(true);
-    try {
-      const current = await actions.onReload();
-      if (current === undefined) return;
-      const changed = (current?.revision ?? null) !== (base?.revision ?? null);
-      setNotice(changed ? "changed" : "current");
-    } finally {
-      setReloading(false);
-    }
+    const current = await actions.onReload();
+    if (current === undefined) return;
+    const changed = (current?.revision ?? null) !== (base?.revision ?? null);
+    setNotice(changed ? "changed" : "current");
   };
+  const edit = (set: (value: string) => void) => (value: string) => { set(value); setSaved(false); };
   const errorFor = (field: SkillField) => fieldError?.field === field ? fieldError.message : undefined;
 
   const fields = repairable ? (
     <>
       {creating ? (
         <Field label="Name" hint="Fixed once created." error={errorFor("name")}>
-          <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="review-changes"
-            maxLength={64} spellCheck={false} disabled={saving} />
+          <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="review-tests"
+            maxLength={64} spellCheck={false} disabled={saving} className="font-mono" />
         </Field>
-      ) : null}
-      <Field label="When to use it" error={errorFor("description")}>
-        <Input value={description} onChange={(event) => setDescription(event.target.value)}
-          placeholder="Review changes for correctness and missing tests" maxLength={1000} disabled={saving} />
+      ) : (
+        <Field label="Name">
+          <Input value={base?.id ?? row.entry.id} readOnly className="text-fg2 font-mono" />
+        </Field>
+      )}
+      <Field label="When to use it" hint="Agents read this to decide when to load the skill." error={errorFor("description")}>
+        <Input value={description} onChange={(event) => edit(setDescription)(event.target.value)} onBlur={saveOnLeave}
+          placeholder="Review changes for correctness and missing tests" maxLength={1000} disabled={saving && creating} />
       </Field>
-      <Field label="Instructions" error={errorFor("body")}>
-        <Textarea value={body} onChange={(event) => setBody(event.target.value)} rows={14} maxLength={65536}
-          className="font-mono text-3xxs leading-4" disabled={saving} />
+      <Field label="Instructions" hint={saved && !dirty ? "Saved" : undefined} error={errorFor("body")}>
+        <Textarea value={body} onChange={(event) => edit(setBody)(event.target.value)} onBlur={saveOnLeave} rows={14} maxLength={65536}
+          placeholder="Steps the agent should follow…" className={cn("min-h-48 text-xs leading-4.5", issue && "font-mono")} disabled={saving && creating} />
       </Field>
       {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
     </>
   ) : null;
 
+  const menu = !creating && live && live.revision ? (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <IconButton label={`More for ${row.entry.name}`}><Ellipsis /></IconButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem disabled={busy || saving} onSelect={() => void reload()}>Reload from disk</DropdownMenuItem>
+        {actions.onShowFile ? <DropdownMenuItem onSelect={() => actions.onShowFile?.(live)}>Show in Finder</DropdownMenuItem> : null}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" disabled={busy || saving} onSelect={() => void actions.onRemove(live)}>{`Remove ${row.entry.name}`}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : undefined;
+
   return (
     <>
-      <SideDrawerHeader title={title} />
+      <SideDrawerHeader
+        title={<SkillTitle name={title} />}
+        {...(invalid ? { status: <Badge variant="neutral" className="font-normal"><span aria-hidden="true" className="bg-red-text size-1.5 shrink-0 rounded-full" />Error</Badge> } : {})}
+        actions={menu}
+      />
       <SideDrawerBody>
         <FocusTitleIfLost />
         {creating ? (
           <p className="text-fg3 m-0 text-3xxs leading-4">
             {repositoryName ? `For ${repositoryName} on this computer.` : "For all your repositories on this computer."}
           </p>
-        ) : (
+        ) : issue || notice ? (
           <section aria-label="Status" className="flex flex-col gap-2">
-            {issue ? <MessageRow tone="warning" role="status" flush>{issue}</MessageRow> : null}
+            {issue ? (
+              <MessageRow tone={invalid ? "error" : "warning"} role="status" flush
+                actions={<Button variant="ghost" size="compact" disabled={busy || saving} onClick={() => void reload()}>Reload</Button>}>
+                {invalid ? `${issue} Agents skip this skill until it’s fixed.` : issue}
+              </MessageRow>
+            ) : null}
             {notice === "changed" ? (
-              <MessageRow tone={dirty ? "warning" : "neutral"} role="status" flush
-                actions={dirty && live ? <Button variant="ghost" size="compact" onClick={() => { adopt(live); setNotice("changed"); }}>Use disk version</Button> : undefined}>
-                {live ? "Changed on disk" : "Removed on disk"}
+              <MessageRow tone={conflict ? "warning" : "neutral"} role="status" flush
+                actions={conflict && live ? (
+                  <>
+                    <Button variant="ghost" size="compact" onClick={() => { adopt(live); setNotice("changed"); }}>Use disk version</Button>
+                    <Button variant="ghost" size="compact" disabled={busy || saving} onClick={() => void save(live)}>Save mine</Button>
+                  </>
+                ) : undefined}>
+                {!live ? "Removed on disk" : conflict ? "Changed on disk. Your edit is kept." : "Changed on disk"}
               </MessageRow>
             ) : notice === "current" ? (
               <p className="text-fg3 m-0 text-3xxs leading-4" role="status">Up to date</p>
             ) : null}
-            <div className="flex items-center gap-2">
-              <Button variant="secondary" size="compact" loading={reloading} disabled={busy || saving} onClick={() => void reload()}>Reload</Button>
-              {actions.onShowFile && live ? (
-                <Button variant="ghost" size="compact" onClick={() => actions.onShowFile?.(live)}>Show in Finder</Button>
-              ) : null}
-            </div>
-          </section>
-        )}
-
-        {creating ? fields : repairable ? (
-          <section aria-label="Skill" className="flex flex-col gap-4">
-            {fields}
-            {dirty ? (
-              <div className="flex items-center justify-end gap-2">
-                <Button variant="ghost" disabled={saving} onClick={() => { if (base) adopt(base); }}>Discard</Button>
-                <Button variant="primary" loading={saving} disabled={busy} onClick={() => void save()}>Save changes</Button>
-              </div>
-            ) : null}
           </section>
         ) : null}
 
-        {!creating && live && live.revision ? (
-          <Section title="Remove">
-            {confirming ? (
-              <div className="flex items-center justify-between gap-4">
-                <p className="text-fg2 m-0 text-xs leading-4.5">Remove this skill?</p>
-                <div className="flex shrink-0 items-center gap-2">
-                  <Button variant="ghost" size="compact" disabled={busy} onClick={() => setConfirming(false)}>Cancel</Button>
-                  <Button variant="destructive-secondary" size="compact" loading={busy}
-                    onClick={() => { void actions.onRemove(live).then((removed) => { if (!removed) setConfirming(false); }); }}>Remove</Button>
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-center justify-between gap-4">
-                <p className="text-fg3 m-0 text-3xxs leading-4">Agents stop using it in new chats.</p>
-                <Button variant="destructive-secondary" size="compact" disabled={busy || saving} onClick={() => setConfirming(true)}>Remove</Button>
-              </div>
-            )}
-          </Section>
-        ) : null}
+        {repairable ? <section aria-label="Skill" className="flex flex-col gap-4">{fields}</section> : null}
 
-        {row ? <Metadata row={row} /> : null}
+        <Stored path={creating ? null : row.entry.sourcePath} />
       </SideDrawerBody>
       {creating ? (
         <SideDrawerFooter>
@@ -243,7 +264,8 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
 }
 
 /** A built-in or another tool's skill: read-only, with a lock pill naming its
- * source. Another tool's skill can be copied into this library. */
+ * source (Cust-Skills-More #1, #2). Another tool's skill can be copied into
+ * this library. */
 export function ReadOnlySkillDrawerContent({ row, busy, copyBlocked, onCopy }: {
   row: SkillRow;
   busy: boolean;
@@ -254,23 +276,23 @@ export function ReadOnlySkillDrawerContent({ row, busy, copyBlocked, onCopy }: {
   return (
     <>
       <SideDrawerHeader
-        title={row.entry.name}
-        actions={<Badge variant="neutral" data-skill-source=""><Lock aria-hidden="true" />{row.group === "builtin" ? "Built into Zeros" : row.tool}</Badge>}
+        title={<SkillTitle name={row.entry.name} />}
+        status={<Badge variant="neutral" className="font-normal" data-skill-source=""><Lock aria-hidden="true" />{row.group === "builtin" ? "Built into Zeros" : row.tool}</Badge>}
       />
       <SideDrawerBody>
         <FocusTitleIfLost />
-        {row.entry.description ? <p className="text-fg2 m-0 text-xs leading-4.5">{row.entry.description}</p> : null}
         {onCopy ? (
-          <Section title="Read-only">
-            <div className="flex items-center justify-between gap-4">
-              <p className="text-fg3 m-0 min-w-0 text-3xxs leading-4">{copyBlocked ?? "Copy it to edit your own version."}</p>
-              <Button variant="secondary" size="compact" disabled={busy || !!copyBlocked} onClick={onCopy}>Copy to mine</Button>
-            </div>
-          </Section>
+          <MessageRow tone="neutral" flush
+            actions={<Button variant="secondary" size="compact" disabled={busy || !!copyBlocked} onClick={onCopy}>Copy to mine</Button>}>
+            {copyBlocked ?? `Edit it in ${row.tool}, or copy it to yours to change it here.`}
+          </MessageRow>
         ) : null}
+        <Field label="When to use it">
+          <Input value={row.entry.description} readOnly className="text-fg2" />
+        </Field>
         {row.entry.body ? (
           <Field label="Instructions">
-            <Textarea value={row.entry.body} readOnly rows={14} className="font-mono text-3xxs leading-4" />
+            <Textarea value={row.entry.body} readOnly rows={14} className="text-fg2 text-xs leading-4.5" />
           </Field>
         ) : null}
         <Metadata row={row} />

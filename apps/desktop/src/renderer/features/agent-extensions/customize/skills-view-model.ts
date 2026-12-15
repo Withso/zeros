@@ -85,6 +85,11 @@ export function skillLists(
   return lists;
 }
 
+/** A path with the home folder as ~ ("~/.zeros/skills/x/SKILL.md"). */
+export function homeRelative(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\/Users\/[^/]+)(?=\/|$)/, "~");
+}
+
 /** Where another tool keeps its skills, from one SKILL.md path: the folder
  * that holds the skill's folder, with the home folder as ~
  * ("~/.claude/skills"). */
@@ -92,8 +97,7 @@ export function skillLocation(sourcePath: string): string {
   const parts = sourcePath.replace(/\\/g, "/").split("/");
   if (/^skill\.md$/i.test(parts.at(-1) ?? "")) parts.pop();
   parts.pop();
-  const folder = parts.join("/") || "/";
-  return folder.replace(/^(\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\/Users\/[^/]+)(?=\/|$)/, "~");
+  return homeRelative(parts.join("/") || "/");
 }
 
 /** The row's one line (Set-Prop-customize-skills): what needs attention,
