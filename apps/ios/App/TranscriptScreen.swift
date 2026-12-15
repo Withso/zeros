@@ -751,10 +751,10 @@ private struct PlanCard: View {
     }
 
     @ViewBuilder private func buttons(_ actions: PlanActions, _ id: String) -> some View {
-        Button("Edit plan") { actions.answer(id, .reject) }
+        Button { actions.answer(id, .reject) } label: { ActionTitle("Edit plan") }
             .buttonStyle(.glass).foregroundStyle(ZerosColor.ink)
             .accessibilityHint("Keeps the agent in Plan mode so you can ask for changes")
-        Button("Approve and build") { actions.answer(id, .approve) }
+        Button { actions.answer(id, .approve) } label: { ActionTitle("Approve and build") }
             .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
     }
 }

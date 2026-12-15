@@ -35,12 +35,29 @@ struct NeedsYouCard<Content: View>: View {
 /// Actions bottom right, stacked when they don't fit on one line.
 struct CardActions<Content: View>: View {
     @ViewBuilder let content: Content
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { Spacer(minLength: 0); content }
+        if typeSize.isAccessibilitySize {
             VStack(alignment: .trailing, spacing: 8) { content }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { Spacer(minLength: 0); content }
+                VStack(alignment: .trailing, spacing: 8) { content }
+            }
         }
+    }
+}
+
+/// A card action's title. At the largest text sizes it wraps onto more lines instead of being cut off.
+struct ActionTitle: View {
+    let text: Text
+
+    init(_ key: LocalizedStringKey) { text = Text(key) }
+    init(verbatim name: String) { text = Text(verbatim: name) }
+
+    var body: some View {
+        text.lineLimit(3).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -129,7 +146,7 @@ struct QuestionCard: View {
             }
             if question.blocking {
                 CardActions {
-                    Button("Send answer") { if let answers { answer(.answer(question, answers)) } }
+                    Button { if let answers { answer(.answer(question, answers)) } } label: { ActionTitle("Send answer") }
                         .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
                         .disabled(answers == nil)
                 }
@@ -249,16 +266,16 @@ struct ApprovalCard: View {
             }
             CardActions {
                 if let deny = approval.deny {
-                    Button("Deny", role: .destructive) { answer(.approve(approval, optionId: deny.id)) }
-                        .buttonStyle(.glass)
+                    Button(role: .destructive) { answer(.approve(approval, optionId: deny.id)) } label: { ActionTitle("Deny") }
+                        .buttonStyle(.glass).foregroundStyle(Color("red-text"))
                 }
                 if let once = approval.allowOnce {
-                    Button("Allow once") { answer(.approve(approval, optionId: once.id)) }
+                    Button { answer(.approve(approval, optionId: once.id)) } label: { ActionTitle("Allow once") }
                         .buttonStyle(.glassProminent).tint(.white).foregroundStyle(.black)
                 }
                 // A provider with its own options and none of the usual kinds: offer them as it names them.
                 ForEach(approval.unknown) { option in
-                    Button(option.name) { answer(.approve(approval, optionId: option.id)) }
+                    Button { answer(.approve(approval, optionId: option.id)) } label: { ActionTitle(verbatim: option.name) }
                         .buttonStyle(.glass).foregroundStyle(ZerosColor.ink)
                 }
             }
