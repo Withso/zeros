@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, innerWidth, innerHeight, window */
+/* global document, innerWidth, innerHeight, window */
 export async function designFrameElementBox(iframe, element) {
   // Playwright's cross-frame boundingBox applies iframe CSS zoom twice. Map
   // the authored viewport into the actual outer rectangle, including the

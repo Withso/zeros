@@ -53,6 +53,7 @@ import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { cn } from "../../shared/ui/cn";
 import {
   Button,
+  IconButton,
   Input,
   Label,
   ScrollArea,
@@ -3782,12 +3783,10 @@ export const DesignInspector = React.memo(function DesignInspector({
     styleNodeIds.length <= 1 && frame.kind !== "text" ? frame : null;
   const playbackButton = (file: string, label: string, stop: boolean) => (
     <Tooltip label={stop ? "Stop playback" : "Play frame"} shortcut={stop ? "Esc" : undefined}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-compact"
+      <IconButton
+        size="compact"
         data-design-frame-play={file}
-        aria-label={label}
+        label={label}
         aria-pressed={stop}
         disabled={!stop && playback?.disabled}
         onClick={(event) => {
@@ -3807,7 +3806,7 @@ export const DesignInspector = React.memo(function DesignInspector({
         }}
       >
         {stop ? <Square className="fill-current" /> : <Play />}
-      </Button>
+      </IconButton>
     </Tooltip>
   );
   const inspectorSelectionHeader = (
