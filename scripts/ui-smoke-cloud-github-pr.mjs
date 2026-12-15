@@ -108,6 +108,18 @@ export async function runCloudGithubPrSmoke({
           ],
         },
       });
+    if (
+      route.request().method() === "GET" &&
+      url.pathname ===
+        `/v1/cloud-v2/organizations/${organizationId}/repository-behavior`
+    ) {
+      const repository = url.searchParams.get("repository");
+      if (!rows.some((row) => row.repository === repository))
+        unexpected.push(`${url.pathname}?repository=${repository}`);
+      return route.fulfill({
+        json: { repositoryId: "42", settings: {} },
+      });
+    }
     const index = ids.findIndex((id) => url.pathname.includes(id));
     if (index < 0) {
       unexpected.push(url.pathname);
