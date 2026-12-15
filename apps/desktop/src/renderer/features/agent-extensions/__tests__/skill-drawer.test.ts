@@ -57,9 +57,14 @@ afterEach(async () => {
 });
 
 describe("the skill drawer", () => {
-  it("creates a skill with a validated name and no expected revision", async () => {
+  it("creates a skill with a validated name and no expected revision, on unless switched off", async () => {
     await render(null);
     expect(host.querySelector("h2")?.textContent).toBe("New skill");
+    // The frame's card first, and no line about where it applies (Cust-Skills-Drawer #2).
+    const use = host.querySelector<HTMLButtonElement>("[role=dialog] [role=switch]")!;
+    expect(use.getAttribute("aria-label")).toBe("Use this skill");
+    expect(use.getAttribute("aria-checked")).toBe("true");
+    expect(host.textContent).not.toContain("on this computer");
     await type(field("Name") as HTMLInputElement, "Bad Name");
     await type(field("When to use it"), "Review changes");
     await type(field("Instructions"), "Read the diff.");
@@ -68,7 +73,11 @@ describe("the skill drawer", () => {
     expect(host.textContent).toContain("Use lowercase letters, numbers, and hyphens.");
     await type(field("Name") as HTMLInputElement, "review");
     await click(button("Create skill"));
-    expect(actions.onSave).toHaveBeenCalledWith({ name: "review", description: "Review changes", body: "Read the diff." }, null);
+    expect(actions.onSave).toHaveBeenCalledWith({ name: "review", description: "Review changes", body: "Read the diff." }, null, true);
+    await click(use);
+    expect(use.getAttribute("aria-checked")).toBe("false");
+    await click(button("Create skill"));
+    expect(actions.onSave).toHaveBeenLastCalledWith({ name: "review", description: "Review changes", body: "Read the diff." }, null, false);
     await click(button("Cancel"));
     expect(actions.onCancel).toHaveBeenCalled();
   });
@@ -123,24 +132,51 @@ describe("the skill drawer", () => {
     expect(host.querySelector("button[aria-label^='More for']")).toBeNull();
   });
 
-  it("opens a SKILL.md with unclosed front matter with its warning and whole text, and saves it well-formed", async () => {
-    const broken = mine(entry({ warning: "Front matter isn’t closed.", description: "", body: "---\nname: review\nBody", revision: "rb" }));
+  it("shows a SKILL.md with unclosed front matter on a card with Open file and Edit here, and saves it well-formed", async () => {
+    const broken = mine(entry({ warning: "Front matter isn’t closed.", description: "", body: "---\nname: review\n\nBody", revision: "rb" }));
     await render(broken);
-    expect(host.textContent).toContain("Front matter isn’t closed.");
-    expect((field("Instructions") as HTMLTextAreaElement).value).toBe("---\nname: review\nBody");
+    // Cust-Skills-More #3: a pill, the problem and its front matter, then the file's two ways out.
+    expect(host.querySelector("header")?.textContent).toContain("Needs a fix");
+    const problem = host.querySelector("[data-skill-problem]")!;
+    expect(problem.textContent).toContain("SKILL.md needs a fix");
+    expect(problem.textContent).toContain("Front matter isn’t closed.");
+    expect(problem.querySelector("pre")?.textContent).toBe("---\nname: review");
+    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector("[role=switch]")).toBeNull();
+    expect(host.textContent).toContain("Metadata");
+    expect(host.textContent).toContain("~/.zeros/skills/review/SKILL.md");
+    await click(button("Open file"));
+    expect(actions.onShowFile).toHaveBeenCalledWith(expect.objectContaining({ id: "review" }));
+    await click(button("Edit here"));
+    expect(button("Edit here")).toBeUndefined();
+    expect((field("Instructions") as HTMLTextAreaElement).value).toBe("---\nname: review\n\nBody");
+    expect(document.activeElement).toBe(field("Instructions"));
     await type(field("When to use it"), "Review changes");
     await type(field("Instructions"), "Body");
     await leave(field("Instructions"));
     expect(actions.onSave).toHaveBeenCalledWith({ name: "review", description: "Review changes", body: "Body" }, "rb");
-    // An unreadable file: an Error pill, why, and Reload; nothing to edit here (Cust-Skills-More #3).
-    await act(async () => root.unmount());
-    root = createRoot(host);
+  });
+
+  it("shows an unreadable SKILL.md with an Error pill and why; nothing to edit here", async () => {
     await render(mine(entry({ status: "invalid", statusDetail: "SKILL.md is larger than 128 KB.", body: undefined, revision: undefined })));
     expect(host.querySelector("header")?.textContent).toContain("Error");
-    expect(host.textContent).toContain("SKILL.md is larger than 128 KB. Agents skip this skill until it’s fixed.");
+    const problem = host.querySelector("[data-skill-problem]")!;
+    expect(problem.textContent).toContain("SKILL.md can’t be read");
+    expect(problem.textContent).toContain("SKILL.md is larger than 128 KB. Agents skip this skill until it’s fixed.");
+    expect(problem.querySelector("pre")).toBeNull();
     expect(host.querySelector("textarea")).toBeNull();
+    expect(button("Edit here")).toBeUndefined();
+    expect(button("Open file")).toBeDefined();
     await click(button("Reload"));
     expect(actions.onReload).toHaveBeenCalled();
+    // ⋯ reloads or shows the file; there's no revision to remove against.
+    await drawerMenu(host, "Show in Finder");
+    expect(actions.onShowFile).toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("Remove review");
+    // The engine's own wording isn't said twice.
+    await render(mine(entry({ status: "invalid", statusDetail: "SKILL.md can’t be read.", body: undefined, revision: undefined })));
+    expect(host.querySelector("[data-skill-problem]")?.textContent).not.toContain("can’t be read. Agents");
+    expect(host.querySelector("[data-skill-problem]")?.textContent).toContain("Agents skip this skill until it’s fixed.");
   });
 });
 
@@ -156,10 +192,21 @@ describe("the read-only skill drawer", () => {
     expect(host.querySelector("[data-skill-source]")?.textContent).toBe("Built into Zeros");
     expect(button("Copy to mine")).toBeUndefined();
     expect(host.querySelector("textarea")?.readOnly).toBe(true);
+    // Cust-Skills-More #1: on, as Zeros ships it; Read-only; Metadata as card rows.
+    const use = host.querySelector<HTMLButtonElement>("[role=switch]")!;
+    expect(use.getAttribute("aria-label")).toBe("Use zeros-design");
+    expect(use.getAttribute("aria-checked")).toBe("true");
+    expect(use.disabled).toBe(true);
+    expect(host.textContent).toContain("Read-only");
+    const metadata = [...host.querySelectorAll("section")].find((section) => section.querySelector("h3")?.textContent === "Metadata")!;
+    expect(metadata.querySelector("dl")).toBeNull();
+    expect(metadata.textContent).toContain("Stored atInside the app");
+    expect(metadata.textContent).toContain("Identifierzeros-design");
     await act(async () => root.render(createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
       createElement(ReadOnlySkillDrawerContent, { row: lists.other[0]!, busy: false, onCopy }))));
     expect(host.querySelector("[data-skill-source]")?.textContent).toBe("Claude Code");
     expect(host.textContent).toContain("Edit it in Claude Code, or copy it to yours to change it here.");
+    expect(host.querySelector("[role=switch]")).toBeNull();
     await click(button("Copy to mine"));
     expect(onCopy).toHaveBeenCalled();
   });

@@ -96,9 +96,11 @@ describe("the Skills tab", () => {
     const native = fixture.calls.filter((call) => call.op === "extensions.list" && call.params.provider !== "zeros");
     expect(native.length).toBeGreaterThan(0);
     expect(native.every((call) => call.params.localOnly === true)).toBe(true);
-    // Fix opens the broken file's raw text.
+    // Fix opens the broken file's problem; Edit here, its raw text.
     await click(button("Fix"));
     expect(host.querySelector("[role=dialog] h2")?.textContent).toBe("broken");
+    expect(host.querySelector("[role=dialog] [data-skill-problem] pre")?.textContent).toBe("---\nname: broken");
+    await click(button("Edit here"));
     expect(host.querySelector<HTMLTextAreaElement>("[role=dialog] textarea")?.value).toBe("---\nname: broken");
   });
 
@@ -137,12 +139,16 @@ describe("the Skills tab", () => {
       const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       await act(async () => { Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
     };
+    // New skill: the Use switch comes first; off, the skill is created off.
+    await click(dialog().querySelector<HTMLButtonElement>("[role=switch]")!);
     await set(0, "notes");
     await set(1, "Take notes");
     await set(2, "Write them down.");
     await click(button("Create skill"));
     expect(fixture.calls.find((call) => call.op === "skills.saveZeros")?.params).toMatchObject({ name: "notes", repoRoot: "/repo/a", expectedRevision: null });
     expect(dialog().querySelector("h2")?.textContent).toBe("notes");
+    expect(fixture.calls.find((call) => call.op === "skills.setZerosEnabled")?.params).toEqual({ name: "notes", enabled: false, repoRoot: "/repo/a" });
+    expect(dialog().querySelector("[aria-label='Use notes'][role=switch]")?.getAttribute("aria-checked")).toBe("false");
     await drawerMenu(host, "Remove");
     expect(fixture.calls.find((call) => call.op === "skills.removeZeros")?.params).toEqual({ name: "notes", repoRoot: "/repo/a", expectedRevision: "saved" });
     expect(host.querySelector("[role=dialog]")).toBeNull();
