@@ -31,18 +31,40 @@ export async function runDesignSystemSmoke({ page, check }) {
   await expect(view).toHaveAttribute("data-design-system-status", "ready");
   check("the trigger shows the view is open", (await trigger.getAttribute("aria-pressed")) === "true");
   check(
-    "the overview counts the folder and renders its README",
-    (await view.locator("[data-design-system-summary]").innerText()) === "4 tokens · 1 type styles · 2 components" &&
+    "the overview card shows the system's name, its line and its README",
+    (await view.locator("[data-design-system-overview] h2").first().innerText()) === "North One" &&
+      (await view.locator("[data-design-system-summary]").innerText()) === "A quiet, neutral-first system, read from this repo." &&
       (await view.getByRole("heading", { name: "Principles" }).isVisible()),
   );
   const sections = await view.locator("[data-design-system-section]").evaluateAll((rows) =>
-    rows.map((row) => row.getAttribute("data-design-system-section")),
+    rows.map((row) => `${row.getAttribute("data-design-system-section")}${row.hasAttribute("data-design-system-section-empty") ? ":0" : ""}`),
   );
   check(
-    "sections list colours, type and each scale before components and files",
-    JSON.stringify(sections) === JSON.stringify(["overview", "color", "typography", "spacing", "radius", "components", "files"]),
+    "the list shows every section in order; ones with nothing yet show 0",
+    JSON.stringify(sections) === JSON.stringify([
+      "overview", "color", "typography", "spacing", "radius", "shadow:0", "fontWeight:0", "controlSize:0", "zIndex:0", "duration:0",
+      "components", "files",
+    ]),
     JSON.stringify(sections),
   );
+  const header = page.locator("[data-design-directory-header]");
+  check(
+    "the top bar says Design system and hides the zoom",
+    (await header.locator("[data-design-system-crumb]").innerText()) === "Design system" &&
+      (await header.getByRole("button", { name: /zoom/i }).count()) === 0,
+  );
+  check("the list's foot says when the folder was read", /^Read (just now|\dm ago)$/.test(await view.locator("[data-design-system-foot]").innerText()),
+    await view.locator("[data-design-system-foot]").innerText());
+  check("Ask agent floats over the section", await view.locator("[data-design-system-change]").isVisible());
+  const search = view.getByRole("textbox", { name: "Search the design system" });
+  await search.fill("space");
+  const found = await view.locator("[data-design-system-section]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-design-system-section")));
+  check("search keeps the sections whose name or tokens match", JSON.stringify(found) === JSON.stringify(["spacing"]), JSON.stringify(found));
+  await search.press("Escape");
+  check("Escape in the search clears it and keeps the view", (await search.inputValue()) === "" && (await view.count()) === 1);
+  await view.locator('[data-design-system-section="shadow"]').click();
+  check("an empty section offers to ask the agent for it", await view.getByRole("button", { name: "Ask agent to add" }).isVisible());
+  await view.locator('[data-design-system-section="overview"]').click();
   check("the properties panel stays hidden behind the view", (await page.locator("[data-design-workspace-surface]").getAttribute("data-design-panel")) === "closed");
 
   await shot(page, "overview");

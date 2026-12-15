@@ -5,6 +5,7 @@ const ROOT = "North One - Design/design-system";
 
 const TOKENS = {
   name: "North One",
+  description: "A quiet, neutral-first system, read from this repo.",
   version: 1,
   meta: { paths: { tokens: ["src/styles/tokens.css"] }, components: { Button: "src/ui/button.tsx", Badge: "src/ui/badge.tsx" } },
   color: {

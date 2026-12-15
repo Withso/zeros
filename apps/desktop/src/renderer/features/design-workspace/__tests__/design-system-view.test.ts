@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { parseDesignSystemTokens } from "../design-system-files";
 import { designSystemAddBrief } from "../design-agent-brief";
@@ -40,6 +40,9 @@ describe("designSystemViewSections", () => {
 });
 
 describe("designSystemOverviewSwatches", () => {
+  // Node has no CSS.supports; every named colour here is a real one.
+  beforeEach(() => vi.stubGlobal("CSS", { supports: () => true }));
+  afterEach(() => vi.unstubAllGlobals());
   it("draws each colour once, from the first theme", () => {
     expect(designSystemOverviewSwatches(system)).toEqual(["black", "royalblue"]);
   });

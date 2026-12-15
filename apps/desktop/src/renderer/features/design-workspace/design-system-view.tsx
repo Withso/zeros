@@ -309,7 +309,7 @@ export function DesignSystemView({
         </nav>
       ) : null}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="min-h-0 flex-1 overflow-y-auto pb-16" aria-busy={system.refreshing || undefined}>{body}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto pb-12" aria-busy={system.refreshing || undefined}>{body}</div>
         {tokens && directory && shown ? (
           <div className="pointer-events-none absolute inset-x-0 bottom-4 flex justify-center">
             <Button
@@ -530,10 +530,10 @@ function DesignSystemOverview({
   const swatches = useMemo(() => designSystemOverviewSwatches(tokens), [tokens]);
   return (
     <div className="p-4">
-      <article data-design-system-overview="" className="border-border1 bg-bg2 overflow-hidden rounded-lg border">
+      <article data-design-system-overview="" className="border-border1 bg-bg2 max-w-4xl overflow-hidden rounded-lg border">
         <header className="border-border1 flex min-h-48 items-stretch border-b">
           <div className="flex min-w-0 flex-1 flex-col justify-center gap-2 px-6 py-8">
-            <h2 className="text-fg1 m-0 truncate text-4xl leading-tight font-semibold">{tokens.name ?? "Design system"}</h2>
+            <h2 className="text-fg1 m-0 truncate text-lg font-semibold">{tokens.name ?? "Design system"}</h2>
             <p className="text-fg2 m-0 max-w-sm text-xs" data-design-system-summary="">
               {tokens.description ?? "Read from this repo."}
             </p>
