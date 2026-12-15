@@ -20,16 +20,22 @@ vi.mock("../customize/mcp-import-step", async () => {
 
 let host: HTMLDivElement;
 let root: Root;
-const onAdd = vi.fn(async (_draft: Draft, _where: { thisComputer: boolean }) => true);
+const onAdd = vi.fn(async (_draft: Draft, _where: { thisComputer: boolean; required?: boolean }) => true);
 const onCancel = vi.fn();
 
-const render = (canImport = false, initialStep?: "import", thisComputerOption = false) => act(async () => root.render(
+type Extra = Partial<Parameters<typeof McpAddDrawerContent>[0]>;
+const render = (canImport = false, initialStep?: "import", thisComputerOption = false, extra: Extra = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpAddDrawerContent, {
       targetLabel: "Myself", targetHint: "runs on this computer and in your cloud chats.", takenNames: new Set<string>(),
-      canImport, ...(initialStep ? { initialStep } : {}), thisComputerOption, findDuplicate: () => null, onAdd, onCancel,
+      canImport, ...(initialStep ? { initialStep } : {}), thisComputerOption, findDuplicate: () => null, onAdd, onCancel, ...extra,
     })),
 ));
+const exact = (name: string) => [...host.querySelectorAll("button")].find((node) => node.textContent?.trim() === name);
+const before = (first: string, second: string) => {
+  const text = host.textContent ?? "";
+  return text.indexOf(first) >= 0 && text.indexOf(first) < text.indexOf(second);
+};
 const button = (name: string) => [...host.querySelectorAll("button")].find((node) => node.textContent?.trim().startsWith(name));
 const title = () => host.querySelector("h2")!.textContent;
 const paste = () => host.querySelector<HTMLInputElement>("input[aria-label='Paste a URL or a config']");
@@ -108,6 +114,12 @@ describe("the Add drawer", () => {
     const found = host.querySelector<HTMLElement>("[aria-label='Found']")!;
     expect(found.textContent).toContain("Linear");
     expect(found.textContent).toContain("mcp.linear.app · known server");
+    // One card holds the product and the custom fallback; Custom server and
+    // the note leave while a paste is found (Cust-MCP-Add-flows #1).
+    expect(found.textContent).toContain("Add as a custom server");
+    expect(found.textContent).toContain("https://mcp.linear.app/mcp");
+    expect(button("Custom server")).toBeUndefined();
+    expect(host.textContent).not.toContain("Adds to");
     await act(async () => [...found.querySelectorAll("button")].find((node) => node.textContent === "Add")!.click());
     expect(title()).toBe("Custom server");
     await act(async () => button("Add and sign in")!.click());
@@ -130,7 +142,10 @@ describe("the Add drawer", () => {
     expect(host.textContent).toContain("Install for");
     const box = [...host.querySelectorAll("label")].find((node) => node.textContent?.includes("This computer only"))!;
     await act(async () => box.click());
-    expect(host.textContent).toContain("Adds to This computer: only on this computer, in every organization.");
+    expect(host.textContent).toContain("Only on this computer, in every organization.");
+    // Install for sits above Advanced, and the step has no footnote (Cust-MCP-Add-flows #2).
+    expect(before("Install for", "Advanced client identity")).toBe(true);
+    expect(host.textContent).not.toContain("Adds to");
     await act(async () => button("Add and sign in")!.click());
     expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: "https://docs.example/mcp" }), { thisComputer: true });
   });
@@ -142,5 +157,68 @@ describe("the Add drawer", () => {
     expect(host.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!.value).toBe("");
     await act(async () => button("Cancel")!.click());
     expect(onCancel).toHaveBeenCalledOnce();
+  });
+
+  it("labels a command's variables, adds them from a card row and says Add server (Cust-MCP-States #3)", async () => {
+    await render(false, undefined, true);
+    await act(async () => button("Custom server")!.click());
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>("[role='radio'], button")].find((node) => node.textContent === "Command")!.click());
+    expect(host.textContent).toContain("Environment variables");
+    expect(host.querySelector("input[aria-label='Variable name 1']")).toBeNull();
+    await act(async () => button("Add variable")!.click());
+    expect(host.querySelector("input[aria-label='Variable name 1']")).not.toBeNull();
+    expect(before("Install for", "Advanced")).toBe(true);
+    expect(button("Add server")).toBeDefined();
+  });
+
+  it("shows the owner as a select members can't change, and the repository it adds to (Cust-MCP-Edit-flows #5)", async () => {
+    await render(false, undefined, false, {
+      targetLabel: "withso/zeros", targetHint: "only chats in this repository get it.", owner: "user",
+      owners: [{ value: "user", label: "Myself" }, { value: "organization", label: "Acme" }], repository: "withso/zeros",
+    });
+    const owner = host.querySelector<HTMLButtonElement>("button[aria-label='Owner']")!;
+    expect(owner.textContent).toContain("Myself");
+    expect(owner.disabled).toBe(true);
+    expect(host.textContent).toContain("Admins can pick Acme");
+    const repository = host.querySelector<HTMLInputElement>("input[aria-label='Repository']")!;
+    expect(repository.value).toBe("withso/zeros");
+    expect(repository.readOnly).toBe(true);
+    expect(host.textContent).toContain("Only chats in this repository get it");
+    expect(host.textContent).not.toContain("Adds to");
+  });
+
+  it("lets an admin pick the owner", async () => {
+    const onOwnerChange = vi.fn();
+    await render(false, undefined, false, {
+      owner: "user", owners: [{ value: "user", label: "Myself" }, { value: "organization", label: "Acme" }], onOwnerChange, repository: "withso/zeros",
+    });
+    expect(host.querySelector<HTMLButtonElement>("button[aria-label='Owner']")!.disabled).toBe(false);
+    expect(host.textContent).not.toContain("Admins can pick");
+  });
+
+  it("shares a server with the organization from its own form (Cust-MCP-Edit-flows #2)", async () => {
+    await render(false, undefined, false, { targetLabel: "Acme", shareWith: "Acme" });
+    expect(title()).toBe("Share a server with Acme");
+    expect(paste()).toBeNull();
+    expect(host.textContent).toContain("Each member signs in");
+    expect(host.textContent).toContain("Shared API key");
+    expect(host.textContent).toContain("All repositories");
+    const members = host.querySelector<HTMLInputElement>("input[type='checkbox']")!;
+    expect(members.checked).toBe(true);
+    await type(host.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://mcp.notion.com/mcp");
+    await type(host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
+    await act(async () => exact("Share")!.click());
+    expect(onAdd).toHaveBeenLastCalledWith(expect.objectContaining({ url: "https://mcp.notion.com/mcp", auth: "oauth" }), { thisComputer: false, required: false });
+  });
+
+  it("requires a shared server when members can't turn it off", async () => {
+    onAdd.mockResolvedValueOnce(false);
+    await render(false, undefined, false, { targetLabel: "Acme", shareWith: "Acme" });
+    await type(host.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://mcp.notion.com/mcp");
+    await type(host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
+    const box = [...host.querySelectorAll("label")].find((node) => node.textContent?.includes("Members can turn it off"))!;
+    await act(async () => box.click());
+    await act(async () => exact("Share")!.click());
+    expect(onAdd).toHaveBeenLastCalledWith(expect.anything(), { thisComputer: false, required: true });
   });
 });

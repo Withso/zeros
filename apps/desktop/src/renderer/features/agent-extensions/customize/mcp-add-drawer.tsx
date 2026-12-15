@@ -1,15 +1,18 @@
 // The Add drawer (Cust-MCP-Add): a paste box for a URL, command or
 // configuration and a Custom server row, each opening the server's form as a
 // second step with Back; Import from other tools on This computer only (D28).
-// An address another view already has asks first (D37).
+// An address another view already has asks first (D37). An admin's Share in
+// the organization view opens "Share a server with <Org>" instead
+// (Cust-MCP-Edit-flows #2).
 
 import { useId, useState, type ReactNode } from "react";
-import { Download, Plus, Search } from "lucide-react";
+import { Download, Globe, Plus, Search } from "lucide-react";
+
+import { Input } from "../../../shared/ui";
 
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../../../shared/ui/primitives/input-group";
 import { Button } from "../../../shared/ui/primitives/button";
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
-import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/primitives/select";
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
 import { SettingsField, SettingsLinkRow, SettingsList, SettingsRow } from "../../settings/settings-ui";
@@ -17,11 +20,10 @@ import { Checkbox } from "../../../shared/ui/primitives/checkbox";
 import { parseMcpConfiguration } from "../mcp-configuration-import";
 import { mcpDraftError } from "../mcp-form-save";
 import { secureDraftFromServer, serverFromDraft, type Draft, type RawServer } from "../mcp-server-model";
-import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft } from "./mcp-connection-form";
+import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type AuthOption } from "./mcp-connection-form";
 import { catalogForHost, type McpCatalogEntry } from "./mcp-logo-catalog";
 import { McpImportStep } from "./mcp-import-step";
 import { McpLogo } from "./mcp-logo";
-import { urlWithoutScheme } from "./mcp-drawer-model";
 import type { McpAddressEntry } from "./customize-view-model";
 
 /** A new remote server signs in by default (Cust-MCP-Add-flows #2). */
@@ -31,20 +33,32 @@ function newDraft(): Draft {
 
 type AddOwner = "organization" | "user";
 
+/** A shared server's sign-in, in members' terms (Cust-MCP-Edit-flows #2). */
+const SHARE_AUTH: readonly AuthOption[] = [
+  { value: "oauth", label: "Each member signs in" },
+  { value: "header", label: "Shared API key" },
+  { value: "none", label: "None" },
+];
+
 /** A row's 28px icon tile, as the server rows draw their logos. */
 function RowIcon({ children }: { children: ReactNode }) {
   return <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-3.5">{children}</span>;
 }
 
-export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, thisComputerNote, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange }: {
+export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, thisComputerNote, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange, repository, shareWith }: {
   /** The view the server is added to. */
   targetLabel: string;
   /** Who gets it there, after "Adds to <view>:". */
   targetHint?: string;
-  /** A repository view, for someone who can share: who the server is for. */
+  /** A repository view: who the server is for. Without `onOwnerChange` the
+   * choice is fixed, as for members (Cust-MCP-Edit-flows #5). */
   owner?: AddOwner;
   owners?: readonly { value: AddOwner; label: string }[];
   onOwnerChange?: (owner: AddOwner) => void;
+  /** A repository view: the repository it adds to, shown read-only. */
+  repository?: string;
+  /** The organization view, for an admin: opens "Share a server with <Org>". */
+  shareWith?: string;
   takenNames: ReadonlySet<string>;
   canImport: boolean;
   /** Opens on Import from other tools (the first-run offer). */
@@ -54,8 +68,10 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   thisComputerOption?: boolean;
   /** The note when This computer only is ticked, if not the This computer view's. */
   thisComputerNote?: string;
-  /** Resolves true once the server is saved; `thisComputer` when it goes to This computer instead. */
-  onAdd: (draft: Draft, where: { thisComputer: boolean }) => Promise<boolean>;
+  /** Resolves true once the server is saved; `thisComputer` when it goes to
+   * This computer instead; `required` when a shared server is on for every
+   * member (members can't turn it off). */
+  onAdd: (draft: Draft, where: { thisComputer: boolean; required?: boolean }) => Promise<boolean>;
   onCancel: () => void;
 }) {
   const id = useId();
@@ -67,13 +83,14 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   const [duplicate, setDuplicate] = useState<McpAddressEntry | null>(null);
   const [saving, setSaving] = useState(false);
   const [thisComputer, setThisComputer] = useState(false);
+  const [membersCanTurnOff, setMembersCanTurnOff] = useState(true);
   // A pasted address waits on the first step: a known product first, then
   // "Add as a custom server" (Cust-MCP-Add-flows #1).
   const [found, setFound] = useState<{ server: RawServer; entry: McpCatalogEntry | null } | null>(null);
 
   // Two steps (Cust-MCP-Add, Cust-MCP-Add-flows): the paste box and Custom
   // server, then the server's form, with Back.
-  const [step, setStep] = useState<"pick" | "custom" | "import">(() => (initialStep === "import" && canImport ? "import" : "pick"));
+  const [step, setStep] = useState<"pick" | "custom" | "import" | "share">(() => (shareWith ? "share" : initialStep === "import" && canImport ? "import" : "pick"));
   const fill = (server: RawServer) => {
     setConnection(connectionDraftFrom(secureDraftFromServer(server)));
     setDuplicate(null);
@@ -111,13 +128,14 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
     setSaving(true);
     // Saved: the drawer stays busy until it turns into the new server's.
     let saved = false;
-    try { saved = await onAdd(draft, { thisComputer: !!thisComputerOption && thisComputer }); }
+    try { saved = await onAdd(draft, step === "share" ? { thisComputer: false, required: !membersCanTurnOff } : { thisComputer: !!thisComputerOption && thisComputer }); }
     finally { if (!saved) setSaving(false); }
   };
 
-  const note = thisComputerOption && thisComputer && step === "custom"
-    ? thisComputerNote ?? "Adds to This computer: only on this computer, in every organization."
-    : `Adds to ${targetLabel}${targetHint ? `: ${targetHint}` : "."}`;
+  // The pick step says where it adds, unless a paste is found or the
+  // Repository field says it (Cust-MCP-Add-flows #1, Edit-flows #5).
+  const note = found || repository ? null : `Adds to ${targetLabel}${targetHint ? `: ${targetHint}` : "."}`;
+  const organizationOwner = owners?.find((option) => option.value === "organization")?.label;
 
   if (step === "import") return <McpImportStep onBack={() => setStep("pick")} onDone={onCancel} />;
 
@@ -150,48 +168,59 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
           {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
           {found ? (
             <>
-              {found.entry ? (
-                <section aria-label="Found" className="flex flex-col gap-2">
-                  <h3 className="text-fg1 m-0 px-0.5 text-xs leading-4.5 font-medium">Found</h3>
-                  <SettingsList>
+              {/* One card: the known product, then the address as a custom
+                  server (Cust-MCP-Add-flows #1). */}
+              <section aria-label={found.entry ? "Found" : "Pasted address"} className="flex flex-col gap-2">
+                {found.entry ? <h3 className="text-fg1 m-0 px-0.5 text-xs leading-4.5 font-medium">Found</h3> : null}
+                <SettingsList>
+                  {found.entry ? (
                     <SettingsRow label={found.entry.name} hint={`${new URL(String(found.server.url)).hostname} · known server`}
                       leading={<McpLogo server={found.server} size="tile" />}>
                       <Button variant="secondary" size="compact" onClick={() => { fill({ ...found.server, name: found.entry!.id }); setCandidates([]); setStep("custom"); }}>Add</Button>
                     </SettingsRow>
-                  </SettingsList>
-                </section>
-              ) : null}
-              <SettingsList>
-                <SettingsLinkRow label="Add as a custom server" hint={<span className="font-mono">{urlWithoutScheme(String(found.server.url))}</span>}
-                  leading={<RowIcon><Plus /></RowIcon>}
-                  onClick={() => { fill(found.server); setCandidates([]); setStep("custom"); }} />
-              </SettingsList>
+                  ) : null}
+                  <SettingsLinkRow label="Add as a custom server" hint={<span className="font-mono">{String(found.server.url)}</span>}
+                    leading={<RowIcon><Globe /></RowIcon>}
+                    onClick={() => { fill(found.server); setCandidates([]); setStep("custom"); }} />
+                </SettingsList>
+              </section>
               <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">Pasting JSON or TOML from another tool lists every server it holds, ready to import.</p>
             </>
           ) : null}
-          {owner && owners && onOwnerChange ? (
-            <SettingsList>
-              <SettingsRow label="Owner" hint="Who manages it">
-                <SegmentedControl aria-label="Add for" value={owner} options={owners} onValueChange={onOwnerChange} />
-              </SettingsRow>
-            </SettingsList>
+          {owner && owners ? (
+            <SettingsField label="Owner" className="py-0" hint={!onOwnerChange && organizationOwner ? `Admins can pick ${organizationOwner}` : undefined}>
+              <Select value={owner} disabled={!onOwnerChange} onValueChange={(next) => onOwnerChange?.(next as AddOwner)}>
+                <SelectTrigger aria-label="Owner" className="w-fit min-w-40"><SelectValue /></SelectTrigger>
+                <SelectContent>{owners.map((option) => <SelectItem value={option.value} key={option.value}>{option.label}</SelectItem>)}</SelectContent>
+              </Select>
+            </SettingsField>
           ) : null}
-          <SettingsList>
-            <SettingsLinkRow label="Custom server" hint="A URL or a command" leading={<RowIcon><Plus /></RowIcon>}
-              onClick={() => { setConnection(connectionDraftFrom(newDraft())); setDuplicate(null); setError(null); setCandidates([]); setStep("custom"); }} />
-            {canImport ? (
-              <SettingsLinkRow label="Import from other tools" hint="Cursor, Claude Code and more" leading={<RowIcon><Download /></RowIcon>} onClick={() => { setError(null); setStep("import"); }} />
-            ) : null}
-          </SettingsList>
-          <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">{note}</p>
+          {repository ? (
+            <SettingsField label="Repository" htmlFor={`${id}-repository`} className="py-0" hint="Only chats in this repository get it">
+              <Input id={`${id}-repository`} aria-label="Repository" value={repository} readOnly className="text-fg1 font-sans text-xs" />
+            </SettingsField>
+          ) : null}
+          {found ? null : (
+            <SettingsList>
+              <SettingsLinkRow label="Custom server" hint="A URL or a command" leading={<RowIcon><Plus /></RowIcon>}
+                onClick={() => { setConnection(connectionDraftFrom(newDraft())); setDuplicate(null); setError(null); setCandidates([]); setStep("custom"); }} />
+              {canImport ? (
+                <SettingsLinkRow label="Import from other tools" hint="Cursor, Claude Code and more" leading={<RowIcon><Download /></RowIcon>} onClick={() => { setError(null); setStep("import"); }} />
+              ) : null}
+            </SettingsList>
+          )}
+          {note ? <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">{note}</p> : null}
         </SideDrawerBody>
       </>
     );
   }
 
+  const sharing = step === "share";
   return (
     <>
-      <SideDrawerHeader title="Custom server" onBack={() => { setStep("pick"); setError(null); setDuplicate(null); }} />
+      {sharing
+        ? <SideDrawerHeader title={`Share a server with ${shareWith}`} />
+        : <SideDrawerHeader title="Custom server" onBack={() => { setStep("pick"); setError(null); setDuplicate(null); }} />}
       <SideDrawerBody>
         {candidates.length > 1 ? (
           <Select value={candidate} onValueChange={(value) => { setCandidate(value); fill(candidates[Number(value)]!); }}>
@@ -201,16 +230,32 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
             </SelectContent>
           </Select>
         ) : null}
-        <section aria-label="Custom server" className="flex flex-col gap-4">
-          <McpConnectionForm value={connection} onChange={(next) => { setConnection(next); setDuplicate(null); }} disabled={saving} />
-          {thisComputerOption ? (
-            <SettingsField label="Install for" className="py-0">
-              <Checkbox checked={thisComputer} disabled={saving} onChange={() => setThisComputer((value) => !value)}
-                label="This computer only" hint="Off: Myself, runs here and in your cloud chats" />
-            </SettingsField>
-          ) : null}
+        <section aria-label={sharing ? "Shared server" : "Custom server"} className="flex flex-col gap-4">
+          {/* Install for, or the Share form's own fields, come before
+              Advanced; the step has no footnote (Cust-MCP-Add-flows #2). */}
+          <McpConnectionForm value={connection} onChange={(next) => { setConnection(next); setDuplicate(null); }} disabled={saving}
+            {...(sharing ? { authOptions: SHARE_AUTH } : {})}>
+            {sharing ? (
+              <>
+                <SettingsField label="Members">
+                  <Checkbox checked={membersCanTurnOff} disabled={saving} onChange={() => setMembersCanTurnOff((value) => !value)}
+                    label="Members can turn it off" hint={membersCanTurnOff ? undefined : `On for everyone in ${shareWith}`} />
+                </SettingsField>
+                <SettingsField label="Used in" hint="Choose repositories once it’s shared.">
+                  <Select value="all" disabled>
+                    <SelectTrigger aria-label="Used in" className="w-fit min-w-40"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="all">All repositories</SelectItem></SelectContent>
+                  </Select>
+                </SettingsField>
+              </>
+            ) : thisComputerOption ? (
+              <SettingsField label="Install for">
+                <Checkbox checked={thisComputer} disabled={saving} onChange={() => setThisComputer((value) => !value)}
+                  label="This computer only" hint={thisComputer ? thisComputerNote ?? "Only on this computer, in every organization." : "Off: Myself, runs here and in your cloud chats"} />
+              </SettingsField>
+            ) : null}
+          </McpConnectionForm>
         </section>
-        <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">{note}</p>
       </SideDrawerBody>
       <SideDrawerFooter className="flex-col items-stretch">
         {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
@@ -232,7 +277,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
         <div className="flex items-center justify-end gap-2">
           <Button variant="ghost" onClick={onCancel} disabled={saving}>Cancel</Button>
           <Button variant="primary" loading={saving} disabled={!!duplicate} onClick={() => void submit(false)}>
-            {connection.draft.transport !== "stdio" && connection.draft.auth === "oauth" ? "Add and sign in" : "Add"}
+            {sharing ? "Share" : connection.draft.transport !== "stdio" && connection.draft.auth === "oauth" ? "Add and sign in" : "Add server"}
           </Button>
         </div>
       </SideDrawerFooter>

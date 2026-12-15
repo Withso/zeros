@@ -63,6 +63,7 @@ vi.mock("../mcp-cloud-api", async () => {
     removeCloudMcp: vi.fn(),
     setCloudMcpUse: async (...args: unknown[]) => { fixture.choices.push(["use", ...args]); return {}; },
     setCloudMcpUsedIn: async (...args: unknown[]) => { fixture.choices.push(["used-in", ...args]); return {}; },
+    setCloudMcpRequired: async (...args: unknown[]) => { fixture.choices.push(["required", ...args]); return {}; },
     setCloudMcpAccountRepository: async (...args: unknown[]) => { fixture.choices.push(["account", ...args]); return {}; },
   };
 });
@@ -84,6 +85,8 @@ const render = async () => {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // The owner select scrolls its picked option into view.
+  Element.prototype.scrollIntoView ??= () => {};
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(1200);
   setSetting("customize:selection", { category: "skills", provider: "zeros" });
   setSetting(`customize:view:${ORG}`, "local");
@@ -157,7 +160,22 @@ describe("cloud MCP failure recovery in the redesign", () => {
     expect([...host.querySelectorAll("button")].filter((button) => button.textContent === "Share a server")).toHaveLength(share ? 2 : 0);
     if (!share) return;
     await act(async () => [...empty.querySelectorAll("button")].find((button) => button.textContent === "Share a server")!.click());
-    expect(host.querySelector('[role="dialog"]')!.textContent).toContain("Adds to Acme: everyone in Acme gets it.");
+    // Share opens its own form (Cust-MCP-Edit-flows #2); unticking "Members
+    // can turn it off" requires the new server.
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.querySelector("h2")!.textContent).toBe("Share a server with Acme");
+    const type = async (input: HTMLInputElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!, "https://notion.example/mcp");
+    await type(dialog.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!, "notion");
+    await act(async () => [...dialog.querySelectorAll("label")].find((label) => label.textContent?.includes("Members can turn it off"))!.click());
+    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Share")!.click());
+    await flush();
+    expect(fixture.saved).toEqual([expect.objectContaining({ owner: "organization", repository: null })]);
+    const id = (fixture.saved[0] as { id: string }).id;
+    expect(fixture.choices).toContainEqual(["required", KEY, id, true]);
   });
 
   it("keeps the request while a retained list refreshes, and opens the server the refresh finds", async () => {
@@ -354,11 +372,17 @@ describe("member choices and repository views in the redesign", () => {
     await render();
     await render();
     await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Add server")!.click());
-    const owner = host.querySelector<HTMLElement>('[role="dialog"] [aria-label="Add for"]');
-    expect(!!owner).toBe(offered);
-    if (owner) {
-      expect(owner.querySelector('[aria-checked="true"]')!.textContent).toBe("Myself");
-      await act(async () => [...owner.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((radio) => radio.textContent === "Acme")!.click());
+    // Owner is a select, fixed to Myself for members (Cust-MCP-Edit-flows #5).
+    const owner = host.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Owner"]')!;
+    expect(owner.textContent).toContain("Myself");
+    expect(owner.disabled).toBe(!offered);
+    expect(host.querySelector('[role="dialog"]')!.textContent?.includes("Admins can pick Acme")).toBe(!offered);
+    expect(host.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Repository"]')!.value).toBe("acme/app");
+    if (offered) {
+      await act(async () => owner.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      const acme = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === "Acme")!;
+      await act(async () => acme.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      expect(owner.textContent).toContain("Acme");
     }
     const paste = host.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Paste a URL or a config"]')!;
     await act(async () => {
