@@ -21,6 +21,8 @@ import type { AvailableCommand } from "../../platform/bridge/agent-events";
 import { slashCommandKind } from "../../platform/bridge/agent-events";
 import { matchesSlashTab, type SlashTab } from "./composer-editor/suggestion";
 import { Button } from "../../shared/ui";
+import { nameMatchIndexes } from "../../shared/lib/name-match";
+import { MatchedText } from "../../shared/ui/matched-text";
 
 // NOTE: the ranked filter (filterSlashCommands) lives in
 // slash-command-filter.ts — exporting plain functions from this component
@@ -38,6 +40,8 @@ interface SlashCommandPickerProps {
   /** Agent id — used to tag terminal-kind commands with an "(opens terminal)"
    *  hint so the picker tells the user the command runs in a terminal. */
   agentId?: string | null;
+  /** The typed / query; its matched letters are bold in each name. */
+  query?: string;
   /** Active category tab. */
   slashTab: SlashTab;
   /** Switch tabs on click (keyboard Left/Right is handled in the store). */
@@ -59,6 +63,7 @@ const SLASH_TABS: { id: SlashTab; label: string }[] = [
 export function SlashCommandPicker({
   commands,
   agentId,
+  query = "",
   slashTab,
   onTab,
   highlightIndex,
@@ -77,6 +82,12 @@ export function SlashCommandPicker({
   }, [highlightIndex]);
 
   const menuWrap = PICKER_WRAP_CLS;
+  // filterSlashCommands matches a run of the name; bold that run.
+  const needle = query.trim().toLowerCase();
+  const matches = (name: string): ReadonlySet<number> =>
+    name.toLowerCase().length === name.length
+      ? new Set(nameMatchIndexes(needle, name.toLowerCase(), false) ?? [])
+      : new Set();
 
   // Per-tab counts off the query-filtered set, so each tab shows how many of
   // its kind match what the user typed. Items with no `kind` count as commands.
@@ -169,7 +180,7 @@ export function SlashCommandPicker({
                 </span>
                 {/* One line: name then the description inline. */}
                 <div className="flex min-w-0 flex-1 items-baseline gap-2">
-                  <span className={PICKER_NAME_CLS}>{cmd.name}</span>
+                  <span className={PICKER_NAME_CLS}><MatchedText text={cmd.name} matches={matches(cmd.name)} /></span>
                   {description && <span className={PICKER_HINT_CLS}>{description}</span>}
                 </div>
                 {cmd.input && <span className={PICKER_KIND_CLS}>takes input</span>}

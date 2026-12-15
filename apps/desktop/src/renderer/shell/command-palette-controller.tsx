@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { isFeatureEnabled } from "../config/release-channel";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
 import { toggleActiveChatSteps, useHasActiveChatSteps } from "../features/agent/step-disclosures";
@@ -32,9 +32,34 @@ import {
   useActiveOrganization,
   useTeams,
 } from "../features/team/team-store";
-import { revealInFinder } from "../platform/app";
+import { canOpenPathLocally, revealInFinder } from "../platform/app";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
-import { isNativeRuntime } from "../platform/runtime";
+import type { Workspace } from "../platform/git";
+import {
+  FINDER_APP_ID,
+  TERMINAL_APP_ID,
+  detectedIdeApps,
+  findOpenApp,
+  getDetectedOpenApps,
+  getOpenInDefaultId,
+  openPathWithApp,
+  refreshDetectedOpenApps,
+  resolveOpenInDefault,
+  useDetectedOpenApps,
+  type DetectedOpenApp,
+} from "../platform/open-apps";
+import { isElectron, isNativeRuntime } from "../platform/runtime";
+import {
+  startWorkspaceSyncStatus,
+  useWorkspaceSyncStatus,
+} from "../platform/workspace-sync";
+import { availableWorkspaceSyncFolder } from "../../../shared/workspace-sync";
+import { isSettingsSectionAvailable } from "../features/settings/settings-section-availability";
+import {
+  canRequestUpdateCheck,
+  requestUpdateCheck,
+} from "../features/update/update-actions";
+import { openChangelog } from "../features/update/changelog";
 import { copyToClipboardWithFallback } from "../shared/lib/clipboard";
 import { setPrefs } from "../shared/theme/store";
 import { toast } from "../shared/ui/primitives/elements";
@@ -50,6 +75,7 @@ import { spawnNewChatTab } from "../state/spawn-default-chat";
 import { spawnTerminalTab } from "../state/spawn-terminal-tab";
 import {
   selectActiveFolder,
+  useWorkspaceActivityByFolder,
   useActivePage,
   useActiveWorkbenchTabId,
   useChats,
@@ -58,6 +84,11 @@ import {
   useWorkspaceStore,
 } from "../state/store";
 import { useActiveWorkspace } from "../state/use-active-workspace";
+import {
+  restoreWorkspaceWithFeedback,
+  useArchiveWorkspace,
+} from "../state/archive-actions";
+import { pullRequestTarget } from "../state/workspace-repositories";
 import {
   cloudWorkspaceCanEdit,
   useCloudWorkspaceCanEdit,
@@ -86,6 +117,7 @@ import {
   chatPaletteEntries,
   filePaletteEntries,
   messagePaletteEntries,
+  openInPaletteEntries,
   paletteCapabilities,
   paletteWorkspaceForFolder,
   paletteWorkspacesForOwner,
@@ -103,8 +135,12 @@ import { requestCreateFromSource } from "./dispatcher/create-source-request";
 import { openNextChatNeedingYou } from "./next-chat-needs-you";
 import { requestFeedbackDialog } from "./feedback-controller";
 import { prefetchWorkspaceSurface } from "./prefetch-workspace-surface";
+import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-store";
 import { toggleSidebarCollapsed } from "./sidebar-collapsed";
+import { sidebarWorkspaceActivity } from "./sidebar-workspace-activity";
+import { canRequestRun, requestRun } from "./terminal/run-shortcut-request";
 import { useTerminalStore } from "./terminal/terminal-store";
+import { workspaceLabel } from "./workspace-tabs";
 import { buildDirectFileOpenAction } from "./workbench/direct-file-open";
 import {
   createChangesTab,
@@ -148,6 +184,18 @@ export function commandPaletteIdentity(): string {
   ]);
 }
 
+/** Team sharing: only people who can manage a cloud workspace archive or
+ * restore it, as in its right-click menu. Other rows are the account's own. */
+function workspaceCanManage(workspace: Workspace): boolean {
+  const target = parseCloudWorkspaceKey(workspace.path);
+  const document = target ? cloudWorkspaceDocument(target) : undefined;
+  return !document?.sharing || document.capabilities.canManage;
+}
+
+function joinPath(folder: string, path: string): string {
+  return path ? `${folder.replace(/\/+$/, "")}/${path}` : folder;
+}
+
 export function CommandPaletteController(props: Props) {
   // Subscriptions belong to the open overlay only. The key resets its search,
   // async consumers and selection synchronously on every destination change.
@@ -180,6 +228,7 @@ function CommandPaletteSession({
   const sessions = useAgentSessions();
   const addProject = useAddProject();
   const openWorkspace = useOpenWorkspace();
+  const archiveWorkspace = useArchiveWorkspace();
   const openBrowser = useOpenBrowserInWorkbench(revealWorkbench);
   const organization = useActiveOrganization();
   const ownerId = getActiveOrganizationIdSnapshot();
@@ -193,6 +242,9 @@ function CommandPaletteSession({
   const active = useActiveWorkspace();
   const page = useActivePage();
   const chats = useChats();
+  const activityByFolder = useWorkspaceActivityByFolder();
+  const prIslandVersion = usePrIslandKindsVersion();
+  const detectedApps = useDetectedOpenApps();
   const tabs = useWorkbenchTabs();
   const activeTabId = useActiveWorkbenchTabId();
   const activeFile = tabs.find((tab) => tab.id === activeTabId)?.filePath;
@@ -251,28 +303,27 @@ function CommandPaletteSession({
           originUrl: repositoryOriginUrl(active.workspace, active.repositoryWorkspace, active.project?.originUrl ?? null),
         }
       : null;
-  const capabilityInput = {
-    workspace: ownedActive,
-    folder: active.folder,
-    onWorkspacePage: page === "workspace",
-    loading: active.loading,
-    // Customize serves every owner where device work shows everywhere.
-    localOwner: localOwner || localWorkShowsEverywhere(),
-    native: isNativeRuntime(),
-    cloudCanEdit: canEdit,
-    cloudStatus,
-    createWorkspace: localOwner || localWorkShowsEverywhere() || canCreateWorkspaceIn(organization, "cloud"),
-    terminalAgents,
-    activeFile: !!activeFile,
-    activeChat,
-    feedback: isFeedbackConfigured(),
-    chatSteps,
-    gitShortcuts: gitShortcutsFor(gitTarget),
-  };
-  const capabilities = paletteCapabilities(capabilityInput);
-  const review = useRequestReview(ownedActive, capabilities.requestReview);
-  const category =
-    chosenCategory ?? (capabilities.workspace ? "files" : "all");
+  // The workspace's folder on this Mac: a Local checkout, or a cloud
+  // workspace's synced copy (as the Files tree's Open in uses it).
+  const activeCloud = parseCloudWorkspaceKey(ownedActive?.path);
+  const syncStatus = useWorkspaceSyncStatus(activeCloud?.workspaceId ?? null);
+  const syncWorkspaceId = activeCloud?.workspaceId ?? null;
+  useEffect(
+    () => (syncWorkspaceId ? startWorkspaceSyncStatus() : undefined),
+    [syncWorkspaceId],
+  );
+  const replica = availableWorkspaceSyncFolder(syncStatus);
+  const macFolder = activeCloud
+    ? replica && replica.startsWith("/")
+      ? joinPath(replica, activeCloud.relativePath)
+      : null
+    : ownedActive && canOpenPathLocally(ownedActive.path)
+      ? ownedActive.path
+      : null;
+  useEffect(() => {
+    if (macFolder && getDetectedOpenApps() === null)
+      void refreshDetectedOpenApps();
+  }, [macFolder]);
   const unifiedSettings = isFeatureEnabled("unified-workspaces");
   const cloudEnabled = isFeatureEnabled("cloud-workspaces");
   const { me } = useTeams();
@@ -303,6 +354,36 @@ function CommandPaletteSession({
     internalUser: false,
     localStorageSupported: isLocalStorageSupported(),
   };
+  const capabilityInput = {
+    workspace: ownedActive,
+    folder: active.folder,
+    onWorkspacePage: page === "workspace",
+    loading: active.loading,
+    // Customize serves every owner where device work shows everywhere.
+    localOwner: localOwner || localWorkShowsEverywhere(),
+    native: isNativeRuntime(),
+    cloudCanEdit: canEdit,
+    cloudStatus,
+    createWorkspace: localOwner || localWorkShowsEverywhere() || canCreateWorkspaceIn(organization, "cloud"),
+    terminalAgents,
+    activeFile: !!activeFile,
+    activeChat,
+    feedback: isFeedbackConfigured(),
+    chatSteps,
+    gitShortcuts: gitShortcutsFor(gitTarget),
+    canManage: !ownedActive || workspaceCanManage(ownedActive),
+    run: canRequestRun(),
+    macFolder,
+    updates: isElectron() && canRequestUpdateCheck(),
+    // Cloud organizations add repositories in Settings › Cloud Computer, like
+    // Create's Add repository item.
+    addRepository:
+      !localOwner && isSettingsSectionAvailable("cloud-computer", settingsAvailability),
+  };
+  const capabilities = paletteCapabilities(capabilityInput);
+  const review = useRequestReview(ownedActive, capabilities.requestReview);
+  const category =
+    chosenCategory ?? (capabilities.workspace ? "files" : "all");
   const filesEnabled =
     capabilities.workspace && (category === "all" || category === "files");
   const files = useCommandPaletteFiles(active.folder, filesEnabled);
@@ -310,16 +391,34 @@ function CommandPaletteSession({
     () => tabs.flatMap((tab) => (tab.filePath ? [tab.filePath] : [])),
     [tabs],
   );
-  const workspaceEntries = useMemo(
-    () =>
-      workspacePaletteEntries(
-        visible,
-        projects,
-        category === "workspaces" ? workspaceFilter : "active",
-        localWorkShowsEverywhere() ? projectGroupLookup(organizationProjects) : undefined,
-      ),
-    [visible, projects, organizationProjects, category, workspaceFilter],
+  const activeAt = useMemo(
+    () => sidebarWorkspaceActivity(visible, chats, activityByFolder),
+    [visible, chats, activityByFolder],
   );
+  const workspaceEntries = useMemo(() => {
+    void prIslandVersion;
+    return workspacePaletteEntries(
+      visible,
+      projects,
+      category === "workspaces" ? workspaceFilter : "active",
+      localWorkShowsEverywhere() ? projectGroupLookup(organizationProjects) : undefined,
+      {
+        activeAt,
+        islandOf: (workspace) =>
+          getPrIslandKind(pullRequestTarget(workspace), workspace.prNumber),
+        canRestore: workspaceCanManage,
+      },
+    );
+  }, [visible, projects, organizationProjects, category, workspaceFilter, activeAt, prIslandVersion]);
+  const openInApps = useMemo(() => {
+    const apps = [
+      // "Reveal workspace in Finder" already covers Finder for a Local folder.
+      ...(capabilities.revealFolder ? [] : [findOpenApp(detectedApps, FINDER_APP_ID)]),
+      ...detectedIdeApps(detectedApps),
+      findOpenApp(detectedApps, TERMINAL_APP_ID),
+    ];
+    return apps.filter((app): app is DetectedOpenApp => !!app);
+  }, [detectedApps, capabilities.revealFolder]);
   const chatEntries = useMemo(
     () => chatPaletteEntries(chats, visible, allWorkspaces, openedAt),
     [chats, visible, allWorkspaces, openedAt],
@@ -369,10 +468,26 @@ function CommandPaletteSession({
     ...messageEntries,
     ...fileEntries,
     ...actionPaletteEntries(capabilities),
+    ...(capabilities.macFolder ? openInPaletteEntries(openInApps) : []),
     ...settingsPaletteEntries(settingsAvailability),
     ...projectSettingsEntries,
   ];
   const current = () => identity === commandPaletteIdentity();
+
+  const openIn = async (app: DetectedOpenApp, path: string) => {
+    try {
+      await openPathWithApp(app.id, path);
+    } catch {
+      toast.error(`Couldn't open in ${app.name}`);
+      // Most likely a stale detection (app uninstalled): re-probe.
+      void refreshDetectedOpenApps();
+    }
+  };
+  const unarchive = (workspace: Workspace) =>
+    restoreWorkspaceWithFeedback(workspace, {
+      label: workspaceLabel(workspace),
+      onRestored: (result) => openWorkspace(result.workspace),
+    });
 
   const runAction = (action: PaletteAction): unknown => {
     const folder = active.folder;
@@ -466,6 +581,36 @@ function CommandPaletteSession({
         return copyActiveChat();
       case "reveal-folder":
         return folder && revealInFinder(folder, { open: true });
+      case "run":
+        return requestRun();
+      case "open-default-app":
+        return (
+          macFolder &&
+          openIn(
+            resolveOpenInDefault(getDetectedOpenApps(), getOpenInDefaultId()),
+            macFolder,
+          )
+        );
+      case "copy-workspace-path":
+        if (!macFolder) return;
+        return copyToClipboardWithFallback(macFolder).then((copied) => {
+          if (copied) toast.success("Path copied");
+          else if (current()) toast.error("Couldn't copy the workspace path");
+        });
+      case "archive-workspace":
+        return (
+          ownedActive &&
+          archiveWorkspace(ownedActive, { label: workspaceLabel(ownedActive) })
+        );
+      case "unarchive-workspace":
+        return ownedActive && unarchive(ownedActive);
+      case "check-updates":
+        return requestUpdateCheck();
+      case "whats-new":
+        return openChangelog();
+      case "add-repository":
+        requestUserSettingsSection("cloud-computer");
+        return dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
       case "toggle-sidebar":
         return toggleSidebarCollapsed();
       case "toggle-workbench":
@@ -507,6 +652,9 @@ function CommandPaletteSession({
         : undefined,
       terminalAgents: isExperimentalEnabled("terminalAgents"),
       activeChat: chatToCopy(useWorkspaceStore.getState()) !== null,
+      canManage: !latestWorkspace || workspaceCanManage(latestWorkspace),
+      run: canRequestRun(),
+      updates: isElectron() && canRequestUpdateCheck(),
     });
     const target = entry.target;
     if (
@@ -515,6 +663,8 @@ function CommandPaletteSession({
         (row) => row.id === entry.id,
       )
     )
+      return false;
+    if (target.type === "open-in" && !currentCapabilities.macFolder)
       return false;
     if (
       target.type === "file" &&
@@ -591,6 +741,8 @@ function CommandPaletteSession({
           return dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
         case "theme":
           return setPrefs({ mode: target.mode });
+        case "open-in":
+          return macFolder && openIn(target.app, macFolder);
       }
     };
     try {
@@ -603,6 +755,20 @@ function CommandPaletteSession({
       toast.error("Couldn't complete that command. Please try again.");
       return false;
     }
+  };
+
+  // ⌘Enter on an archived workspace restores it with the sidebar's feedback,
+  // then opens it.
+  const selectSecondary = (selected: PaletteEntry): boolean => {
+    if (!current()) return false;
+    const entry = entries.find((row) => row.id === selected.id);
+    if (entry?.secondary !== "unarchive" || entry.target.type !== "workspace")
+      return false;
+    const workspace = entry.target.workspace;
+    if (workspace.archivedAt == null || !workspaceCanManage(workspace))
+      return false;
+    void unarchive(workspace);
+    return true;
   };
 
   let notice: string | undefined;
@@ -643,6 +809,7 @@ function CommandPaletteSession({
       onRetry={retry}
       onDismiss={onDismiss}
       onSelect={select}
+      onSecondarySelect={selectSecondary}
       onIntent={(entry) => {
         if (!current()) return;
         if (entry.target.type === "workspace" || entry.target.type === "chat")

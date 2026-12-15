@@ -51,6 +51,7 @@ import { useRequiredUpdateStore } from "./required-update-state";
 import { RequiredUpdateScreen } from "./required-update-screen";
 import { readLocalWork, useLocalWork, type LocalWork } from "./local-setup-activity";
 import { mergeClientUpgradeRequired } from "../../../../shared/client-compatibility";
+import { onUpdateCheckRequest } from "./update-actions";
 
 // How long to suppress the toast after the user dismisses it (×): re-surfacing
 // every hour just nags — a few hours strikes the balance. Tune freely.
@@ -128,11 +129,11 @@ export function UpdateNotifications(): ReactElement | null {
       ? LOCAL_WORK_ACTIVITY[waitWork].still
       : localWork ? LOCAL_WORK_ACTIVITY[localWork].running : undefined;
 
-  // ── Manual "Check for Updates" (macOS app menu) ──
+  // ── Manual "Check for Updates" (macOS app menu, command palette) ──
   useEffect(() => {
     if (!isElectron()) return;
     let unlisten: (() => void) | null = null;
-    void nativeListen("menu-check-for-updates", () => {
+    const check = () => {
       void (async () => {
         // An explicit menu click means "show me the state now": let a still-
         // persisting failure toast again with this fresh attempt.
@@ -166,10 +167,18 @@ export function UpdateNotifications(): ReactElement | null {
           toast.error("Couldn't check for updates — try again in a bit.");
         }
       })();
-    }).then((fn) => {
-      unlisten = fn;
+    };
+    const offRequest = onUpdateCheckRequest(check);
+    let disposed = false;
+    void nativeListen("menu-check-for-updates", check).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      offRequest();
+      unlisten?.();
+    };
   }, []);
 
   // ── Action handlers (stable identities) ──

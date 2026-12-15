@@ -13,8 +13,16 @@ import { projectDisplayName } from "../state/project-identity";
 import type { ChatThread } from "../state/store";
 import { folderIsWithinRoot } from "../state/workspace-resolution";
 import { workspaceIsReadOnly } from "../state/workspace-history";
+import { isLocalMainWorkspace } from "../state/local-main-workspace";
+import type { DetectedOpenApp } from "../platform/open-apps";
+import {
+  workspacePullRequests,
+  workspaceUpdatedAt,
+  type SidebarPullRequest,
+} from "./sidebar-view-model";
 import { workspaceLabel } from "./workspace-tabs";
 import { workspaceNumberName } from "../shared/lib/workspace-name";
+import { branchDisplayName } from "../shared/lib/branch-name";
 import { searchWorkspaceFiles } from "./workbench/quick-open";
 import { GIT_SHORTCUTS, type GitShortcut } from "./pr/git-shortcuts";
 
@@ -58,7 +66,13 @@ export type PaletteIcon =
   | "customize"
   | "sun"
   | "moon"
-  | "system";
+  | "system"
+  | "archive"
+  | "unarchive"
+  | "run"
+  | "open"
+  | "update"
+  | "news";
 
 export interface PaletteCapabilities {
   createWorkspace: boolean;
@@ -82,6 +96,13 @@ export interface PaletteCapabilities {
   gitFixChecks: boolean;
   gitOpenOnGithub: boolean;
   gitShowUncommitted: boolean;
+  archive: boolean;
+  unarchive: boolean;
+  run: boolean;
+  /** The active workspace has a folder on this Mac: Local, or a synced cloud copy. */
+  macFolder: boolean;
+  updates: boolean;
+  addRepository: boolean;
 }
 
 export function paletteCapabilities(input: {
@@ -102,6 +123,16 @@ export function paletteCapabilities(input: {
   chatSteps: boolean;
   /** Git steps the side panel's PR row and Changes can take (git-shortcuts.ts). */
   gitShortcuts?: ReadonlySet<GitShortcut>;
+  /** The workspace's own manage right (cloud Team sharing); absent counts as yes. */
+  canManage?: boolean;
+  /** The workspace's default run action can start (⌘R). */
+  run?: boolean;
+  /** The active workspace's folder on this Mac, when it has one. */
+  macFolder?: string | null;
+  /** The native app can check for updates. */
+  updates?: boolean;
+  /** Cloud organizations add repositories in Settings › Cloud Computer. */
+  addRepository?: boolean;
 }): PaletteCapabilities {
   const cloud = isCloudWorkspace(input.folder ?? undefined);
   const workspace =
@@ -115,6 +146,8 @@ export function paletteCapabilities(input: {
         ["ready", "busy"].includes(input.cloudStatus ?? "")));
   const codeWorkspace = workspace && input.workspace?.kind !== "design";
   const git = (shortcut: GitShortcut) => codeWorkspace && !!input.gitShortcuts?.has(shortcut);
+  const managed =
+    input.onWorkspacePage && input.canManage !== false ? input.workspace : null;
   return {
     createWorkspace: input.createWorkspace,
     localOwner: input.localOwner,
@@ -137,6 +170,23 @@ export function paletteCapabilities(input: {
     gitFixChecks: git("fix-checks"),
     gitOpenOnGithub: git("open-on-github"),
     gitShowUncommitted: git("show-uncommitted"),
+    // The right-click menu's rules: the folder row has nothing to archive.
+    archive:
+      !!managed &&
+      !input.loading &&
+      !workspaceIsReadOnly(managed) &&
+      !isLocalMainWorkspace(managed),
+    unarchive: managed?.archivedAt != null,
+    run: codeWorkspace && !!input.run,
+    macFolder:
+      input.onWorkspacePage &&
+      !!input.workspace &&
+      !input.loading &&
+      !workspaceIsReadOnly(input.workspace) &&
+      !!input.macFolder &&
+      input.native,
+    updates: !!input.updates,
+    addRepository: !!input.addRepository,
   };
 }
 
@@ -205,12 +255,28 @@ const ACTIONS = [
     when: "feedback",
   },
   {
+    id: "check-updates",
+    label: "Check for updates",
+    group: "App",
+    icon: "update",
+    when: "updates",
+    keywords: ["upgrade", "version", "release"],
+  },
+  {
+    id: "whats-new",
+    label: "What's new",
+    group: "App",
+    icon: "news",
+    keywords: ["changelog", "release notes", "whats new", "updates"],
+  },
+  {
     id: "open-folder",
     label: "Open folder…",
     group: "Projects",
     icon: "folder",
     shortcut: "⇧⌘O",
     when: "localNative",
+    keywords: ["add project", "import", "repository"],
   },
   {
     id: "clone-repository",
@@ -218,7 +284,7 @@ const ACTIONS = [
     group: "Projects",
     icon: "folder",
     when: "localNative",
-    keywords: ["clone", "repository"],
+    keywords: ["clone", "repository", "add project", "import"],
   },
   {
     id: "quick-start",
@@ -226,7 +292,15 @@ const ACTIONS = [
     group: "Projects",
     icon: "plus",
     when: "localNative",
-    keywords: ["quick start", "scratch"],
+    keywords: ["quick start", "scratch", "add project", "repository"],
+  },
+  {
+    id: "add-repository",
+    label: "Add repository…",
+    group: "Projects",
+    icon: "plus",
+    when: "addRepository",
+    keywords: ["add project", "import", "github", "cloud computer"],
   },
   {
     id: "new-chat",
@@ -375,6 +449,49 @@ const ACTIONS = [
     keywords: ["pr", "repository", "browser", "web"],
   },
   {
+    id: "run",
+    label: "Run",
+    group: "Workspace actions",
+    icon: "run",
+    shortcut: "⌘R",
+    when: "run",
+    keywords: ["build", "start", "dev", "execute"],
+  },
+  {
+    id: "open-default-app",
+    label: "Open in default app",
+    group: "Workspace actions",
+    icon: "open",
+    shortcut: "⌘O",
+    when: "macFolder",
+    keywords: ["editor", "external", "worktree"],
+  },
+  {
+    id: "copy-workspace-path",
+    label: "Copy workspace path",
+    group: "Workspace actions",
+    icon: "copy",
+    shortcut: "⌘C",
+    when: "macFolder",
+    keywords: ["worktree", "clipboard", "directory", "folder"],
+  },
+  {
+    id: "archive-workspace",
+    label: "Archive workspace",
+    group: "Workspace actions",
+    icon: "archive",
+    when: "archive",
+    keywords: ["done", "finish", "close"],
+  },
+  {
+    id: "unarchive-workspace",
+    label: "Unarchive workspace",
+    group: "Workspace actions",
+    icon: "unarchive",
+    when: "unarchive",
+    keywords: ["restore"],
+  },
+  {
     id: "toggle-all-steps",
     label: "Open or fold all steps",
     group: "View",
@@ -518,7 +635,8 @@ export type PaletteTarget =
   | { type: "file"; folder: string; path: string }
   | { type: "action"; action: PaletteAction }
   | { type: "settings"; section: PaletteSettingsSection }
-  | { type: "theme"; mode: "light" | "dark" | "system" };
+  | { type: "theme"; mode: "light" | "dark" | "system" }
+  | { type: "open-in"; app: DetectedOpenApp };
 
 export interface PaletteEntry {
   id: string;
@@ -533,6 +651,21 @@ export interface PaletteEntry {
   /** Matched outside the palette (message search): shown for any query. */
   matched?: boolean;
   target: PaletteTarget;
+  /** Workspace rows: what the row draws besides its label and detail. */
+  workspace?: PaletteWorkspaceMeta;
+  /** ⌘Enter's action on this row, named in the footer. */
+  secondary?: "unarchive";
+}
+
+export interface PaletteWorkspaceMeta {
+  project: Project | null;
+  /** The detail's parts; the project drops first when the palette is narrow. */
+  number?: string;
+  branch?: string;
+  projectName: string;
+  placement: string;
+  state?: string;
+  pulls: readonly SidebarPullRequest[];
 }
 
 /** cmdk trims values. Encode identity parts so literal trailing spaces and
@@ -562,50 +695,110 @@ export function paletteWorkspacesForOwner(
   return filterRowsForOrganization(rows, organization ?? PERSONAL_ORGANIZATION);
 }
 
+export interface WorkspacePaletteOptions {
+  /** The sidebar's activity clock per workspace id (chat and metadata activity). */
+  activeAt?: ReadonlyMap<string, number>;
+  /** The PR island's live state for a workspace's primary pull request. */
+  islandOf?: (workspace: Workspace) => string | null;
+  /** Whether ⌘Enter may unarchive this archived workspace. */
+  canRestore?: (workspace: Workspace) => boolean;
+}
+
+/** The sidebar's activity time; an archive counts as the archived row's last use. */
+export function paletteWorkspaceUpdatedAt(
+  workspace: Workspace,
+  activeAt?: number,
+): number {
+  return Math.max(workspaceUpdatedAt(workspace, activeAt), workspace.archivedAt ?? 0);
+}
+
+/** Every pull request number a workspace holds, as `1234` and `#1234`, and
+ * every repository's branch. */
+function workspaceSearchWords(workspace: Workspace): string[] {
+  const words = [workspace.branch];
+  const numbers = new Set<number>();
+  if (workspace.prNumber != null) numbers.add(workspace.prNumber);
+  for (const repository of workspace.repositories ?? []) {
+    words.push(repository.branch);
+    if (repository.prNumber != null) numbers.add(repository.prNumber);
+  }
+  for (const number of numbers) words.push(String(number), `#${number}`);
+  return [...new Set(words.filter(Boolean))];
+}
+
 export function workspacePaletteEntries(
   rows: Workspace[],
   projects: readonly Project[],
   filter: PaletteWorkspaceFilter,
   /** unified-workspaces: a repository's sides read as its default folder. */
   projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
+  options: WorkspacePaletteOptions = {},
 ): PaletteEntry[] {
+  const updatedAt = (workspace: Workspace) =>
+    paletteWorkspaceUpdatedAt(workspace, options.activeAt?.get(workspace.id));
   return [...new Map(rows.map((row) => [row.id, row])).values()]
     .filter(
       (row) =>
         filter === "all" ||
         workspaceIsReadOnly(row) === (filter === "archived"),
     )
-    .sort(
-      (a, b) =>
-        (b.lastActiveAt ?? b.createdAt) - (a.lastActiveAt ?? a.createdAt) ||
-        a.id.localeCompare(b.id),
-    )
-    .map((workspace) => ({
-      id: dynamicEntryId("workspace", workspace.id),
-      category: "workspaces",
-      label: workspaceLabel(workspace),
-      group: workspaceIsReadOnly(workspace)
-        ? "Archived workspaces"
-        : "Workspaces",
-      detail: [
-        workspaceNumberName(workspace),
-        ((project) => project && projectDisplayName(projectGroupOf?.(project.id)?.[0] ?? project, projectGroupOf))(
-          projects.find((project) => project.repoSlug === workspace.repoSlug),
-        ) ?? workspace.repoSlug,
-        isCloudWorkspace(workspace.path) ? "Cloud" : localWorkShowsEverywhere() ? "This Mac" : "Local",
-        workspace.present === false
-          ? "Folder missing"
-          : workspace.archivedAt != null
-            ? "Archived"
-            : undefined,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      keywords: [workspace.branch, workspace.repoSlug, workspaceNumberName(workspace) ?? ""],
-      icon: isCloudWorkspace(workspace.path) ? "cloud" : "workspace",
-      timestamp: workspace.lastActiveAt ?? workspace.createdAt,
-      target: { type: "workspace", workspace },
-    }));
+    .map((workspace) => ({ workspace, at: updatedAt(workspace) }))
+    .sort((a, b) => b.at - a.at || a.workspace.id.localeCompare(b.workspace.id))
+    .map(({ workspace, at }) => {
+      const label = workspaceLabel(workspace);
+      const own = projects.find((project) => project.repoSlug === workspace.repoSlug);
+      const project = own ? (projectGroupOf?.(own.id)?.[0] ?? own) : null;
+      const branch = branchDisplayName(workspace.branch);
+      const meta: PaletteWorkspaceMeta = {
+        project,
+        number: workspaceNumberName(workspace) || undefined,
+        branch: branch && branch !== label ? branch : undefined,
+        projectName: project ? projectDisplayName(project, projectGroupOf) : workspace.repoSlug,
+        placement: isCloudWorkspace(workspace.path) ? "Cloud" : localWorkShowsEverywhere() ? "This Mac" : "Local",
+        state:
+          workspace.present === false
+            ? "Folder missing"
+            : workspace.archivedAt != null
+              ? "Archived"
+              : undefined,
+        pulls: workspacePullRequests(workspace, options.islandOf?.(workspace) ?? null),
+      };
+      return {
+        id: dynamicEntryId("workspace", workspace.id),
+        category: "workspaces" as const,
+        label,
+        group: workspaceIsReadOnly(workspace)
+          ? "Archived workspaces"
+          : "Workspaces",
+        detail: [meta.number, meta.branch, meta.projectName, meta.placement, meta.state]
+          .filter(Boolean)
+          .join(" · "),
+        keywords: [...workspaceSearchWords(workspace), workspace.repoSlug, meta.number ?? ""],
+        icon: isCloudWorkspace(workspace.path) ? ("cloud" as const) : ("workspace" as const),
+        timestamp: at,
+        target: { type: "workspace" as const, workspace },
+        workspace: meta,
+        ...(workspace.archivedAt != null && options.canRestore?.(workspace) !== false
+          ? { secondary: "unarchive" as const }
+          : {}),
+      };
+    });
+}
+
+/** One row per app that can open the workspace's Mac folder, as the Open in
+ * menu lists them. */
+export function openInPaletteEntries(
+  apps: readonly DetectedOpenApp[],
+): PaletteEntry[] {
+  return apps.map((app) => ({
+    id: `open-in:${encodeURIComponent(app.id)}`,
+    category: "actions",
+    group: "Workspace actions",
+    label: `Open in ${app.name}`,
+    icon: "open",
+    keywords: ["editor", "external", app.id],
+    target: { type: "open-in", app },
+  }));
 }
 
 export function chatPaletteEntries(

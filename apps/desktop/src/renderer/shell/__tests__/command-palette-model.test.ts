@@ -280,11 +280,13 @@ describe("supported command availability", () => {
         cloudStatus: status,
       });
       expect(capabilities.workspace).toBe(false);
+      // Archive is a lifecycle request, not a worker action: it stays offered
+      // while the machine is unavailable, as in the right-click menu.
       expect(
-        actionPaletteEntries(capabilities).some(
+        actionPaletteEntries(capabilities).filter(
           (entry) => entry.group === "Workspace actions",
-        ),
-      ).toBe(false);
+        ).map((entry) => entry.id),
+      ).toEqual(["action:archive-workspace"]);
     },
   );
 
