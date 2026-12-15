@@ -51,6 +51,7 @@ import { parseRemote } from "../../pr/github-url";
 import { resolveReviewProvider } from "../../pr/review-provider";
 import { Input, Tooltip } from "@/renderer/shared/ui/primitives";
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
+import { RefreshBar } from "@/renderer/shared/ui/loading/refresh-bar";
 import { EmptyState as SharedEmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import { cn } from "@/renderer/shared/ui/cn";
 import { triggerGitRefresh, useGitRefreshKey } from "../../use-git-refresh-key";
@@ -66,13 +67,14 @@ import { filterChangeSections } from "./changes-search";
 import {
   ChangesList,
   EmptyState,
+  LineCounts,
   NotAGitRepo,
   useChangesModel,
   useSourceTarget,
   useTrunkGitState,
   type RowActions,
 } from "./changes-tab";
-import { type ChangedFile } from "./changes-parse";
+import { sumLineCounts, type ChangedFile } from "./changes-parse";
 import { DiscardDialog } from "./discard-file";
 import { FileViewer } from "./file-viewer";
 import { ChangesDiffViewer } from "./changes-diff-viewer";
@@ -342,6 +344,11 @@ export function ChangesSurface({
   const matchingCount = visibleSections.reduce(
     (total, section) => total + section.files.length,
     0,
+  );
+  // Follows the comparison and the search, like the count beside it.
+  const listedLines = useMemo(
+    () => sumLineCounts(visibleSections.flatMap((section) => section.files)),
+    [visibleSections],
   );
   const sidebarVisible = useChangesSidebarVisible();
   // The same committed share-of-container preference as the File tab's
@@ -882,13 +889,20 @@ export function ChangesSurface({
       <WorkbenchTabToolbar>
         <div
           data-testid="changes-toolbar"
-          className="border-border1 flex h-9 shrink-0 items-center border-b px-2"
+          className="border-border1 relative flex h-9 shrink-0 items-center border-b px-2"
         >
           {/* The history menu must survive file selection and empty results so
           a first endpoint cannot dismiss the menu before the second click. */}
           {toolbar}
           <div ref={setHeaderContainer} className="h-full min-w-0 flex-1" />
           {sidebarToggle}
+          {/* The last snapshot stays usable while it reloads; a cold load
+              shows skeletons instead. */}
+          <RefreshBar
+            active={active && model.refreshing && model.hasContent}
+            label="Refreshing changes"
+            className="absolute inset-x-0 -bottom-px"
+          />
         </div>
       </WorkbenchTabToolbar>
       <div ref={containerRef} className="flex min-h-0 flex-1">
@@ -1076,13 +1090,19 @@ export function ChangesSurface({
                     className="h-6 pl-7 text-xs"
                   />
                 </div>
-                <div className="text-fg2 text-xs" aria-live="polite">
+                <div className="text-fg2 flex min-w-0 items-baseline gap-2 text-xs" aria-live="polite">
                   {model.loading && fileCount === 0 ? (
                     "Files Changed"
                   ) : (
                     <>
-                      {searchQuery ? `${matchingCount} of ` : ""}
-                      {fileCount} {fileCount === 1 ? "File" : "Files"} Changed
+                      <span className="min-w-0 truncate">
+                        {searchQuery ? `${matchingCount} of ` : ""}
+                        {fileCount} {fileCount === 1 ? "File" : "Files"} Changed
+                      </span>
+                      <LineCounts
+                        additions={listedLines.additions}
+                        deletions={listedLines.deletions}
+                      />
                     </>
                   )}
                 </div>
@@ -1098,6 +1118,7 @@ export function ChangesSurface({
                 turnFilterActive={!!model.turnFilter}
                 rowActions={rowActions}
                 scrollKey={listScrollKey}
+                foldKey={workspaceId}
               />
             </div>
           </>

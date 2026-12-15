@@ -31,6 +31,7 @@ import {
 } from "@/renderer/shared/ui/primitives";
 import { type Scope } from "./changes-scope";
 import { useWorkbenchStatusManaged } from "../tab-status";
+import { relTime } from "./review-model";
 
 const PAGE_SIZE = 50;
 const LATEST_TURN_LABEL = "Latest agent turn";
@@ -123,15 +124,38 @@ function scopeLabel(scope: Scope, turns: TurnInfo[]): string {
   }
 }
 
-type HistoryRow = {
+export type HistoryRow = {
   id: string;
   label: string;
   detail?: string;
   additions?: number;
   deletions?: number;
+  /** Epoch ms; shown as a muted age ("3h ago"). */
+  at?: number;
 };
 
-function HistoryItems({
+/** "Dec 15, 2026, 6:37 PM" — a commit row's full date for its tooltip. */
+export function commitDateLabel(ms: number): string {
+  return new Date(ms).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
+/** Commit rows: the first line, its age, and the hash, full date and message
+ *  in the tooltip. Local and cloud both send `authorDate` in epoch ms. */
+export function commitHistoryRows(commits: readonly Commit[]): HistoryRow[] {
+  return commits.map((c) => ({
+    id: c.sha,
+    label: c.message.split("\n", 1)[0] || c.abbreviatedSha,
+    detail: c.authorDate
+      ? `${c.abbreviatedSha} · ${commitDateLabel(c.authorDate)}\n${c.message.trim()}`
+      : `${c.abbreviatedSha} · ${c.message.trim()}`,
+    at: c.authorDate,
+  }));
+}
+
+export function HistoryItems({
   rows,
   allLabel,
   allSelected,
@@ -213,6 +237,11 @@ function HistoryItems({
                 −{row.deletions}
               </span>
             )}
+            {!!row.at && (
+              <span className="text-fg3 shrink-0 tabular-nums">
+                {relTime(row.at)}
+              </span>
+            )}
           </DropdownMenuCheckboxItem>
         );
       })}
@@ -279,15 +308,7 @@ export function ChangesScopeMenu({
   onRetry?: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const commitRows = useMemo(
-    () =>
-      commits.map((c) => ({
-        id: c.sha,
-        label: c.message.split("\n", 1)[0] || c.abbreviatedSha,
-        detail: `${c.abbreviatedSha} · ${c.message.trim()}`,
-      })),
-    [commits],
-  );
+  const commitRows = useMemo(() => commitHistoryRows(commits), [commits]);
   const turnRows = useMemo(
     () =>
       turns.map((turn, index) => ({
