@@ -7,7 +7,7 @@ import { Button, IconButton, Tooltip } from "@/renderer/shared/ui/primitives";
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import { cn } from "@/renderer/shared/ui/cn";
 import type { CheckLogState } from "./review-check-annotations";
-import { copyWithToast } from "./review-overview";
+import { copyWithToast } from "../../pr/copy-with-toast";
 
 /** Lines shown before Show all. */
 export const CHECK_LOG_PREVIEW_LINES = 300;
