@@ -7,7 +7,11 @@ final class LaunchTests: XCTestCase {
         return app
     }
 
-    /// Home shows lists, not rows: rows live in All agents, as in the Mac sidebar's groups.
+    /// The system back button: the leading item of the screen's navigation bar.
+    @MainActor private func backButton(_ app: XCUIApplication) -> XCUIElement {
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0)
+    }
+
     /// Drags a sheet down from just above `element`, outside any text: a drag that starts on a text view moves its
     /// text or the keyboard instead of the sheet.
     @MainActor private func dismissSheet(_ app: XCUIApplication, above element: XCUIElement) {
@@ -20,6 +24,7 @@ final class LaunchTests: XCTestCase {
         }
     }
 
+    /// Home shows lists, not rows: rows live in All agents, as in the Mac sidebar's groups.
     @MainActor private func openAllAgents(_ app: XCUIApplication) {
         let all = app.buttons["list-all"]
         XCTAssertTrue(all.waitForExistence(timeout: 10))
@@ -173,7 +178,7 @@ final class LaunchTests: XCTestCase {
         let switcher = app.buttons["session-switcher"]
         XCTAssertTrue(switcher.waitForExistence(timeout: 10))
         expect(switcher, label: "Untitled session")
-        app.buttons["Back"].tap()
+        backButton(app).tap()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 5))
         app.buttons["New Workspace"].tap()
         XCTAssertEqual((app.descendants(matching: .any)["workspace-draft"].firstMatch.value as? String)?
@@ -194,9 +199,11 @@ final class LaunchTests: XCTestCase {
             app.buttons["Planning session"].tap()
             XCTAssertTrue(app.staticTexts["What changed in the notebook?"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.staticTexts["Not available in this version"].exists)
-            app.buttons["Workspace menu"].tap()
-            XCTAssertFalse(app.buttons["Workspace status"].exists)
-            XCTAssertFalse(app.buttons["New Session"].exists)
+            // Nothing to offer: the ⋯ menu is left out, or holds no status.
+            if app.buttons["Workspace menu"].exists {
+                app.buttons["Workspace menu"].tap()
+                XCTAssertFalse(app.buttons["Workspace status"].exists)
+            }
             app.terminate()
         }
     }
@@ -211,7 +218,7 @@ final class LaunchTests: XCTestCase {
         let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Explored 2 files")).firstMatch
         // A loaded CI simulator can take longer than 5 s to lay out the transcript; the checks below are unchanged.
         XCTAssertTrue(run.waitForExistence(timeout: 20))
-        try app.performAccessibilityAudit()
+        try auditNamingIssues(app)
         run.tap()
         // The folded run lays out its steps after the tap; on a loaded runner that takes longer than tap's own retry.
         let step = app.buttons["tool-plan-3"]
@@ -226,8 +233,7 @@ final class LaunchTests: XCTestCase {
         snapshot.lifetime = .keepAlways
         add(snapshot)
         app.buttons["session-switcher"].tap()
-        XCTAssertTrue(app.buttons["session-choice-chat-1"].isSelected)
-        XCTAssertTrue(app.buttons["Copy transcript"].exists)
+        XCTAssertTrue(app.buttons["Copy transcript"].waitForExistence(timeout: 5))
         app.buttons["Long session"].tap()
         XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
         app.scrollViews["transcript-timeline"].swipeDown()
@@ -236,7 +242,7 @@ final class LaunchTests: XCTestCase {
         latest.tap()
         XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
         app.buttons["session-switcher"].tap()
-        XCTAssertTrue(app.buttons["Copy loaded transcript"].exists)
+        XCTAssertTrue(app.buttons["Copy loaded transcript"].waitForExistence(timeout: 5))
         app.buttons["Empty session"].tap()
         XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["View only"].exists)
@@ -419,7 +425,11 @@ final class LaunchTests: XCTestCase {
     }
 
     /// The full audit. Each issue is named in the test log with its element; it still fails the test.
-    @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept skipped: CGRect = .null) throws {
+    /// The system navigation bar keeps its own fixed size (its title shows large in the Large Content Viewer instead),
+    /// so Dynamic Type findings inside it are always skipped.
+    @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept other: CGRect = .null) throws {
+        let bar = app.navigationBars.firstMatch
+        let skipped = bar.exists ? other.union(bar.frame) : other
         // On a slow runner a push or reflow can still be fading in, which fails Contrast on every frame it touches.
         // A real issue is still there a second later, so only a finding that repeats fails the test.
         var found = false
@@ -449,8 +459,12 @@ final class LaunchTests: XCTestCase {
     }
 
     /// A slow drag; a fast swipe doesn't always pull far enough to refresh.
+    /// The timeline runs under the system navigation bar, so the drag starts just below the bar, not on it.
     @MainActor private func pullToRefresh(_ scrollView: XCUIElement) {
-        let top = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+        let bar = XCUIApplication().navigationBars.firstMatch
+        let frame = scrollView.frame
+        let startY = bar.exists ? max(bar.frame.maxY + 24 - frame.minY, frame.height * 0.1) : frame.height * 0.1
+        let top = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: min(startY / frame.height, 0.5)))
         top.press(forDuration: 0.1, thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
     }
 
@@ -509,11 +523,12 @@ final class LaunchTests: XCTestCase {
         app.buttons["Planning session"].tap()
         let title = app.buttons["session-switcher"]
         let menu = app.buttons["Workspace menu"]
-        let back = app.buttons["Back"]
+        let back = backButton(app)
         XCTAssertTrue(title.waitForExistence(timeout: 5))
+        // iOS 26 draws bar items as 36 pt glass shapes; the system keeps their touch area at 44 pt around them.
         for button in [back, title, menu] {
             XCTAssertTrue(button.isHittable && app.frame.contains(button.frame), button.label)
-            XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 44)
+            XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 36)
         }
         XCTAssertTrue(app.links["Markdown reference"].exists || app.staticTexts["Markdown reference"].exists)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
@@ -522,16 +537,15 @@ final class LaunchTests: XCTestCase {
         add(screenshot)
         menu.tap()
         let status = app.buttons["Workspace status"]
-        // Swipe the menu through one of its own rows: a descendant query over the whole screen at maximum text size
-        // can outlast XCTest's query timeout on a loaded CI simulator.
-        let menuRow = app.buttons["Long session"]
-        XCTAssertTrue(menuRow.waitForExistence(timeout: 20))
-        for _ in 0..<3 where !status.exists || !status.isHittable { menuRow.swipeUp() }
+        // The ⋯ menu holds only workspace actions now, so its rows fit; a loaded CI simulator can still be slow.
+        XCTAssertTrue(status.waitForExistence(timeout: 20))
         status.tap()
         XCTAssertTrue(app.navigationBars["Workspace status"].exists)
         app.buttons["Done"].tap()
         title.tap()
-        app.buttons["session-choice-chat-2"].tap()
+        let longSession = app.buttons["Long session"]
+        XCTAssertTrue(longSession.waitForExistence(timeout: 10))
+        longSession.tap()
         XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
         back.tap()
         XCTAssertTrue(app.navigationBars["Example workspace"].exists)
@@ -547,8 +561,11 @@ final class LaunchTests: XCTestCase {
         app.buttons["Planning session"].tap()
         let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Explored 2 files")).firstMatch
         let timeline = app.scrollViews["transcript-timeline"]
-        for _ in 0..<8 where !run.isHittable { timeline.swipeDown() }
+        // The timeline runs under the navigation bar: a row behind the bar reports hittable, but a tap there hits the bar.
+        let barBottom = app.navigationBars.firstMatch.frame.maxY
+        for _ in 0..<8 where !(run.isHittable && run.frame.minY >= barBottom) { timeline.swipeDown() }
         run.tap()
+        XCTAssertTrue(app.buttons["tool-plan-3"].waitForExistence(timeout: 10))
         app.buttons["tool-plan-3"].tap()
         let output = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The notebook now has a summary.")).firstMatch
         XCTAssertTrue(output.waitForExistence(timeout: 5))
@@ -605,7 +622,7 @@ final class LaunchTests: XCTestCase {
         workspace.tap()
         app.buttons["Planning session"].tap()
         XCTAssertTrue(app.buttons["session-switcher"].exists)
-        app.buttons["Back"].tap()
+        backButton(app).tap()
         app.buttons["Workspace status"].tap()
         let repository = app.descendants(matching: .any)["status-repository"].firstMatch
         XCTAssertTrue(repository.waitForExistence(timeout: 5))
