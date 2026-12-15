@@ -35,7 +35,7 @@ import {
 } from "..";
 // Not on the barrel: the process-local login cache is an internal hint for
 // branch prefixing, not part of the git layer's public surface.
-import { canDeletePublishedBranch, listRepositoryBranches, cachedGithubLogin } from "../github";
+import { canDeletePublishedBranch, listRepositoryBranches, listUserRepositories, cachedGithubLogin } from "../github";
 
 const execFileAsync = promisify(execFile);
 
@@ -1009,6 +1009,26 @@ describe("github", () => {
       });
       expect(after.title).toBe("after");
       expect(after.body).toBe("new");
+    });
+  });
+
+  describe("the account's repositories", () => {
+    beforeEach(() => { store.setToken("test-read-credential"); });
+    it("asks GitHub for the most recently pushed first and leaves out archived and disabled ones", async () => {
+      const calls: unknown[] = [];
+      (mock.octokit.repos as Record<string, unknown>).listForAuthenticatedUser = async (args: unknown) => {
+        calls.push(args);
+        return { data: [
+          { owner: { login: "acme" }, name: "atlas", private: true, archived: false, disabled: false, pushed_at: "2026-12-15T10:00:00Z" },
+          { owner: { login: "acme" }, name: "old", private: false, archived: true, disabled: false, pushed_at: "2020-01-01T00:00:00Z" },
+          { owner: { login: "ada" }, name: "dotfiles", private: false, archived: false, disabled: false, pushed_at: null },
+        ] };
+      };
+      expect(await listUserRepositories()).toEqual([
+        { owner: "acme", name: "atlas", private: true, pushedAt: "2026-12-15T10:00:00Z" },
+        { owner: "ada", name: "dotfiles", private: false, pushedAt: null },
+      ]);
+      expect(calls).toEqual([{ sort: "pushed", direction: "desc", per_page: 100, page: 1 }]);
     });
   });
 

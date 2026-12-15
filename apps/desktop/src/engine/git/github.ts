@@ -2277,6 +2277,17 @@ export async function listRepositoryBranches(opts: { owner: string; repo: string
   }));
 }
 
+export interface GithubRepositoryRow { owner: string; name: string; private: boolean; pushedAt: string | null }
+
+/** The signed-in account's own repositories, most recently pushed first: one
+ *  bounded page for the clone dialog's list. Archived and disabled ones are left out. */
+export async function listUserRepositories(): Promise<GithubRepositoryRow[]> {
+  const rows = await withAuthRetry(oct => oct.repos.listForAuthenticatedUser({ sort: "pushed", direction: "desc", per_page: 100, page: 1 }));
+  return rows.data.slice(0, 100).filter(row => !row.archived && !row.disabled).map(row => ({
+    owner: row.owner.login, name: row.name, private: row.private, pushedAt: row.pushed_at ?? null,
+  }));
+}
+
 export interface ListPrsOptions {
   /** Owner/repo from the originUrl. Different IPC shape from PR write
    *  ops because the listing isn't tied to a single workspace. */
