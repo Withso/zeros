@@ -2818,18 +2818,17 @@ function BrowserChrome({
     (e: React.FormEvent<HTMLFormElement>) => {
       e.preventDefault();
       // ↵ in the empty field opens the start page's highlighted server.
-      if (!address.trim() && startPageNav?.current?.openHighlighted()) {
-        inputRef.current?.blur();
-        return;
+      const openedServer = !address.trim() && startPageNav?.current?.openHighlighted() === true;
+      if (!openedServer) {
+        const url = resolveBrowserAddressInput(address);
+        if (!url) {
+          feedback.error("Enter a web address or search");
+          return;
+        }
+        setAddress(url);
+        if (url === displayUrl && state.currentUrl !== displayUrl) reload();
+        else onNavigate(url);
       }
-      const url = resolveBrowserAddressInput(address);
-      if (!url) {
-        feedback.error("Enter a web address or search");
-        return;
-      }
-      setAddress(url);
-      if (url === displayUrl && state.currentUrl !== displayUrl) reload();
-      else onNavigate(url);
       inputRef.current?.blur();
     },
     [address, displayUrl, feedback, onNavigate, reload, startPageNav, state.currentUrl],
