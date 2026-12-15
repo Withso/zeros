@@ -62,6 +62,8 @@ export interface DesignSystemComponentEntry {
   name: string;
   /** Where the component lives in the application, when the system says. */
   source: string | null;
+  /** A short kind beside the name: "Actions", "Status". */
+  kind: string | null;
 }
 
 export interface DesignSystemTokens {
@@ -199,18 +201,31 @@ function readTypography(value: unknown): DesignSystemTypography | null {
 
 function readComponents(meta: Record<string, unknown> | null, value: unknown): DesignSystemComponentEntry[] {
   const components: DesignSystemComponentEntry[] = [];
-  const add = (name: string | null, source: string | null) => {
+  const add = (name: string | null, source: string | null, kind: string | null) => {
     if (!name || components.length >= MAX_COMPONENTS) return;
     // A component is a folder name: one path segment, no traversal.
     if (name === "." || name === ".." || /[\\/]/.test(name)) return;
-    if (components.some((component) => component.name === name)) return;
-    components.push({ name, source });
+    const known = components.find((component) => component.name === name);
+    if (known) {
+      // The list and meta.components may each say part of it.
+      const index = components.indexOf(known);
+      components[index] = { name, source: known.source ?? source, kind: known.kind ?? kind };
+      return;
+    }
+    components.push({ name, source, kind });
   };
   if (Array.isArray(value)) {
-    for (const entry of value) add(isRecord(entry) ? text(entry.name) : text(entry), isRecord(entry) ? text(entry.source) : null);
+    for (const entry of value) {
+      if (isRecord(entry)) add(text(entry.name), text(entry.source), text(entry.kind));
+      else add(text(entry), null, null);
+    }
   }
   if (meta && isRecord(meta.components)) {
-    for (const [name, source] of Object.entries(meta.components)) add(text(name), text(source));
+    // A component maps to its source path, or to { source, kind }.
+    for (const [name, entry] of Object.entries(meta.components)) {
+      if (isRecord(entry)) add(text(name), text(entry.source), text(entry.kind));
+      else add(text(name), text(entry), null);
+    }
   }
   return components;
 }

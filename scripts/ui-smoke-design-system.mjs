@@ -179,7 +179,20 @@ export async function runDesignSystemSmoke({ page, check }) {
   await shot(page, "radius");
 
   await view.locator('[data-design-system-section="components"]').click();
-  await view.locator('[data-design-system-component="Button"]').click();
+  const button = view.locator('[data-design-system-component="Button"]');
+  await expect(button.locator("[data-design-system-card-preview]")).toBeVisible();
+  await shot(page, "components");
+  check(
+    "Components lists a card per component with its count, kind, source, preview and README opening",
+    (await view.locator("[data-design-system-count]").innerText()) === "2" &&
+      (await button.locator("[data-design-system-component-kind]").innerText()) === "Actions" &&
+      (await button.innerText()).includes("src/ui/button.tsx") &&
+      (await button.innerText()).includes("The one button for every text action.") &&
+      !(await button.innerText()).includes("Standard 28"),
+  );
+  check("a component with no README or preview says so",
+    (await view.locator('[data-design-system-component="Badge"]').innerText()).includes("No README or preview yet."));
+  await button.locator("[data-design-system-component-open]").click();
   const preview = view.locator("[data-design-system-preview]");
   await expect(preview).toBeVisible();
   await shot(page, "component");
@@ -191,6 +204,7 @@ export async function runDesignSystemSmoke({ page, check }) {
     .locator("button")
     .evaluate((node) => getComputedStyle(node).paddingLeft);
   check("a preview gets the folder's shared preview.css", padding === "8px", padding);
+  check("the full card shows the whole README", (await view.locator("[data-design-system-component-detail]").innerText()).includes("Standard 28"));
   await view.press("Escape");
   check("Escape leaves a component before it leaves the view", await view.locator('[data-design-system-component="Button"]').isVisible());
 

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { parseDesignSystemTokens } from "../design-system-files";
 import { designSystemAddBrief } from "../design-agent-brief";
-import { designSystemOverviewSwatches, designSystemReadAgo, designSystemViewSections } from "../design-system-view";
+import { designSystemOverviewSwatches, designSystemReadAgo, designSystemReadmeExcerpt, designSystemViewSections } from "../design-system-view";
 
 const system = parseDesignSystemTokens(JSON.stringify({
   name: "Acme",
@@ -80,5 +80,12 @@ describe("designSystemAddBrief", () => {
     expect(brief.label).toBe("Add Shadows to the design system");
     expect(brief.text).toContain('add "Shadows" to the design system "design/design-system"');
     expect(brief.text).toContain("ask me what should go in before you edit");
+  });
+});
+
+describe("designSystemReadmeExcerpt", () => {
+  it("keeps the opening of a README, without its title or later sections", () => {
+    expect(designSystemReadmeExcerpt("# Button\r\n\r\nThe one button.\r\n\r\n- Primary\r\n\r\n## Sizes\r\n\r\n28px")).toBe("The one button.\n\n- Primary");
+    expect(designSystemReadmeExcerpt("No title here.")).toBe("No title here.");
   });
 });

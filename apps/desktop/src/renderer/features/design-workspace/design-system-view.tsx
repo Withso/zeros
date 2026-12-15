@@ -10,12 +10,12 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft, Bold, BookOpen, CircleAlert, Box, Component, FileText, Folder, Hash, Layers, Layers2, Palette, Plus,
-  RectangleHorizontal, RefreshCw, Ruler, Search, Sparkles, SquareRoundCorner, Timer, Type, X, type LucideIcon,
+  ArrowLeft, ArrowUpRight, Bold, BookOpen, CircleAlert, Box, FileText, Folder, Hash, Layers, Layers2, Palette, Plus,
+  RectangleHorizontal, RefreshCw, Ruler, Search, Sparkles, SquareRoundCorner, StickyNote, Timer, Type, X, type LucideIcon,
 } from "lucide-react";
 
 import { renderMarkdown } from "../agent/markdown";
-import { Button, IconButton, Input, ListRow, Tile, Tooltip } from "../../shared/ui/primitives";
+import { Button, IconButton, Input, ListRow, Tooltip } from "../../shared/ui/primitives";
 import { EmptyState, EmptyStateError } from "../../shared/ui/layout/empty-state";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { cn } from "../../shared/ui/cn";
@@ -240,7 +240,7 @@ export function DesignSystemView({
       </EmptyState>
     ) : (
       <>
-        {shown.id === "overview" || (shown.id === "components" && componentName) || tokens.sections.some((section) => section.id === shown.id) ? null : (
+        {shown.id === "overview" || shown.id === "components" || tokens.sections.some((section) => section.id === shown.id) ? null : (
           <h2 className="text-fg1 m-0 px-6 pt-5 text-sm font-medium" data-design-system-title="">{shown.label}</h2>
         )}
         <DesignSystemSectionBody
@@ -256,6 +256,7 @@ export function DesignSystemView({
           onOpenFile={onOpenFile}
           editable={active && Boolean(folder)}
           onEdit={edits.apply}
+          onAddComponent={() => ask(designSystemAddBrief({ directory, section: "Components" }))}
         />
       </>
     );
@@ -448,6 +449,7 @@ function DesignSystemSectionBody({
   onOpenFile,
   editable,
   onEdit,
+  onAddComponent,
 }: {
   sectionId: string;
   tokens: DesignSystemTokens;
@@ -461,6 +463,7 @@ function DesignSystemSectionBody({
   onOpenFile?: (path: string) => void;
   editable: boolean;
   onEdit: DesignSystemApplyEdit;
+  onAddComponent: () => void;
 }) {
   if (sectionId === "overview")
     return <DesignSystemOverview tokens={tokens} readme={readme} base={designSystemPaths(directory).root} onOpenFile={onOpenFile} />;
@@ -477,19 +480,25 @@ function DesignSystemSectionBody({
         onOpenFile={onOpenFile}
       />
     ) : (
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-3 p-6">
+      <section aria-label="Components" className="flex max-w-5xl flex-col gap-3 p-4" data-design-system-components="">
+        <header className="flex h-10 items-center gap-2 px-1">
+          <h2 className="text-fg1 m-0 text-base font-medium" data-design-system-title="">Components</h2>
+          <span className="text-fg3 text-xs tabular-nums" data-design-system-count="">{tokens.components.length}</span>
+          <span className="flex-1" />
+          <Button variant="secondary" disabled={!editable} onClick={onAddComponent}><Plus aria-hidden />Add</Button>
+        </header>
         {tokens.components.map((component) => (
-          <Tile
+          <DesignSystemComponentCard
             key={component.name}
-            data-design-system-component={component.name}
-            className="flex min-w-0 flex-col items-start gap-1 p-3"
-            onClick={() => onComponent(component.name)}
-          >
-            <span className="text-fg1 flex items-center gap-1.5 text-xs font-medium"><Component className="text-fg3 size-3.5" aria-hidden />{component.name}</span>
-            {component.source ? <span className="text-fg3 w-full truncate font-mono text-3xxs leading-4">{component.source}</span> : null}
-          </Tile>
+            entry={component}
+            folder={folder}
+            directory={directory}
+            revision={revision}
+            onOpen={() => onComponent(component.name)}
+            onOpenFile={onOpenFile}
+          />
         ))}
-      </div>
+      </section>
     );
   }
   if (sectionId === "files") return <DesignSystemFiles files={files} directory={directory} onOpenFile={onOpenFile} />;
@@ -630,6 +639,97 @@ function DesignSystemTypographyView({ typography }: { typography: DesignSystemTy
         );
       })}
     </div>
+  );
+}
+
+/** A README's opening: what comes before its second heading, without the
+ * title that repeats the component's name. */
+export function designSystemReadmeExcerpt(readme: string): string {
+  const lines = readme.replace(/\r\n/g, "\n").split("\n");
+  if (/^#\s/.test(lines[0] ?? "")) lines.shift();
+  const next = lines.findIndex((line) => /^#{1,3}\s/.test(line));
+  return (next >= 0 ? lines.slice(0, next) : lines).join("\n").trim().slice(0, 1200);
+}
+
+/** One component in the list: name, kind and source, its preview, and the
+ * opening of its README. The name opens the full card. */
+function DesignSystemComponentCard({
+  entry,
+  folder,
+  directory,
+  revision,
+  onOpen,
+  onOpenFile,
+}: {
+  entry: DesignSystemComponentEntry;
+  folder: string | null;
+  directory: string;
+  revision: unknown;
+  onOpen: () => void;
+  onOpenFile?: (path: string) => void;
+}) {
+  const files = useDesignSystemComponent(folder, directory, entry.name, revision);
+  const excerpt = useMemo(() => (files?.readme ? renderMarkdown(designSystemReadmeExcerpt(files.readme), { images: false }) : ""), [files?.readme]);
+  const readmePath = designSystemPaths(directory).componentReadme(entry.name);
+  return (
+    <article
+      aria-label={entry.name}
+      data-design-system-component={entry.name}
+      className="border-border1 bg-bg1 overflow-hidden rounded-lg border"
+    >
+      <header className="border-border1 flex h-10 items-center gap-2 border-b pr-1.5 pl-2">
+        <Button variant="ghost" className="text-fg1 shrink-0" onClick={onOpen} data-design-system-component-open="">{entry.name}</Button>
+        {entry.kind ? <span className="text-fg3 shrink-0 text-xs" data-design-system-component-kind="">{entry.kind}</span> : null}
+        {entry.source ? <span className="text-fg3 min-w-0 truncate font-mono text-3xxs">{entry.source}</span> : null}
+        <span className="flex-1" />
+        {onOpenFile ? (
+          <>
+            <Tooltip label="Open README" side="top">
+              <IconButton label={`Open the README of ${entry.name}`} size="compact" className={files?.readme ? "text-yellow-text" : undefined} onClick={() => onOpenFile(readmePath)}>
+                <StickyNote aria-hidden />
+              </IconButton>
+            </Tooltip>
+            {entry.source ? (
+              <Tooltip label="Open source" side="top">
+                <IconButton label={`Open the source of ${entry.name}`} size="compact" onClick={() => onOpenFile(entry.source!)}>
+                  <ArrowUpRight aria-hidden />
+                </IconButton>
+              </Tooltip>
+            ) : null}
+          </>
+        ) : null}
+      </header>
+      {!files ? (
+        <div aria-busy="true" aria-label={`Loading ${entry.name}`} className="flex flex-col gap-2 p-4">
+          <SkeletonLine className="w-64" />
+          <SkeletonLine className="w-40" />
+        </div>
+      ) : (
+        <>
+          {files.preview ? (
+            <iframe
+              title={`${entry.name} preview`}
+              data-design-system-card-preview=""
+              sandbox=""
+              referrerPolicy="no-referrer"
+              loading="lazy"
+              className="border-border1 bg-bg1 pointer-events-none block w-full border-b"
+              style={{ height: designSystemPreviewHeight(files.preview) }}
+              srcDoc={designSystemPreviewDocument(files.preview, files.css)}
+            />
+          ) : null}
+          {excerpt ? (
+            <div className="px-4 py-3">
+              <DesignSystemMarkdown html={excerpt} base={`${designSystemPaths(directory).root}/components/${entry.name}`} onOpenFile={onOpenFile} />
+            </div>
+          ) : files.error ? (
+            <div className="px-4 py-3"><EmptyStateError>{files.error}</EmptyStateError></div>
+          ) : !files.preview ? (
+            <p className="text-fg3 m-0 px-4 py-3 text-xs">No README or preview yet.</p>
+          ) : null}
+        </>
+      )}
+    </article>
   );
 }
 
