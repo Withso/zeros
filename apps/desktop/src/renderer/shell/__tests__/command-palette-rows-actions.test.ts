@@ -141,7 +141,7 @@ describe("workspace rows", () => {
 
   it("finds a workspace by its pull request number, with or without #", () => {
     const rows = [
-      workspace("w-1", { prNumber: 12345, prState: "open", prUrl: "https://x/12345" }),
+      workspace("w-1", { prNumber: 12345, prState: "ready", prUrl: "https://x/12345" }),
       workspace("w-2", {
         repositories: [
           { repository: "a/b", folder: "b", target: "/repo/w-2/b", branch: "feature/second", baseBranch: "main", prNumber: 77, prState: "merged", prUrl: null },
@@ -160,7 +160,7 @@ describe("workspace rows", () => {
       title: "Fix login",
       branch: "fix-login",
       prNumber: 42,
-      prState: "open",
+      prState: "ready",
       prUrl: "https://x/42",
     });
     const [localRow] = workspacePaletteEntries([renamed], [project], "active");

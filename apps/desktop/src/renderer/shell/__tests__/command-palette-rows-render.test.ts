@@ -142,7 +142,7 @@ describe("workspace rows", () => {
   it("draw the PR mark and the age", async () => {
     await palette(
       workspacePaletteEntries(
-        [workspace("alpha", { prNumber: 12345, prState: "open", prUrl: "https://x/12345" })],
+        [workspace("alpha", { prNumber: 12345, prState: "ready", prUrl: "https://x/12345" })],
         [],
         "active",
       ),
