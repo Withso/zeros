@@ -130,7 +130,7 @@ describe("removing a Zeros server", () => {
     await removeServer("linear");
     expect(fixture.removed).toEqual([[KEY, LINEAR]]);
     expect(rowButton("linear")).toBeUndefined();
-    expect(fixture.toast).toHaveBeenCalledExactlyOnceWith("Removed linear",
+    expect(fixture.toast).toHaveBeenCalledExactlyOnceWith("linear removed from all your computers and cloud chats",
       expect.objectContaining({ duration: 6000, action: expect.objectContaining({ label: "Undo" }) }));
     expect(fixture.toast.success).not.toHaveBeenCalled();
     const [, options] = fixture.toast.mock.calls[0] as [string, { action: { onClick: () => void } }];
@@ -158,6 +158,6 @@ describe("removing a Zeros server", () => {
     await removeServer("linear");
     expect(fixture.removed).toEqual([[KEY, LINEAR]]);
     expect(fixture.toast).not.toHaveBeenCalled();
-    expect(fixture.toast.success).toHaveBeenCalledWith("MCP server removed");
+    expect(fixture.toast.success).toHaveBeenCalledWith("linear removed from all your computers and cloud chats");
   });
 });

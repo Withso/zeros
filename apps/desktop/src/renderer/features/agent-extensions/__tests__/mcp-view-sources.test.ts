@@ -82,7 +82,7 @@ describe("row builders", () => {
       .map((row) => [row.key, row.source, row.canEdit])).toEqual([["managed:it", "Managed", false]]);
     expect(foundRows([{ source: "cursor", label: "Cursor", path: "/x", exists: true, servers: [
       { name: "docs", transport: "http", url: "https://docs" }, { name: "linear", transport: "http", url: "https://linear" },
-    ] }], own).map((row) => [row.key, row.source, row.needsAttention])).toEqual([["found:cursor:linear", "Found in Cursor", false]]);
+    ] }], own).map((row) => [row.key, row.source, row.needsAttention])).toEqual([["found:cursor:linear", "From Cursor", false]]);
   });
 });
 

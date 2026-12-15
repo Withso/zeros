@@ -162,8 +162,10 @@ describe("cloud MCP failure recovery in the redesign", () => {
     await render();
     const empty = host.querySelector("[data-customize-empty]")!;
     expect(empty.textContent).toBe(share ? "Acme hasn’t shared any servers yet.Share a server" : "Acme hasn’t shared any servers yet.");
-    // The header's Add reads Share a server in the organization view, for an admin only.
-    expect([...host.querySelectorAll("button")].filter((button) => button.textContent === "Share a server")).toHaveLength(share ? 2 : 0);
+    // Only the empty card offers Share a server, for an admin only.
+    expect([...host.querySelectorAll("button")].filter((button) => button.textContent === "Share a server")).toHaveLength(share ? 1 : 0);
+    // An empty organization shows only its empty card (Cust-MCP-Scope #5).
+    expect(host.textContent).not.toContain("You manage these");
     if (!share) return;
     await act(async () => [...empty.querySelectorAll("button")].find((button) => button.textContent === "Share a server")!.click());
     // Share opens its own form (Cust-MCP-Edit-flows #2); unticking "Members
@@ -383,6 +385,54 @@ describe("member choices and repository views in the redesign", () => {
     await flush();
     expect(fixture.choices).toEqual([["use", KEY, SERVER, false]]);
     expect(host.querySelector("[role='dialog'] button[aria-label^='Used in']")).toBeNull();
+  });
+
+  it.each([["member", false], ["admin", true]])("ends the organization list with Add a shared server for an admin (%s, Cust-MCP-Scope #3)", async (role, shown) => {
+    fixture.role = role;
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await render();
+    const add = host.querySelector<HTMLButtonElement>("[data-customize-add-row]");
+    expect(add?.textContent ?? null).toBe(shown ? "Add a shared server" : null);
+    if (!add) return;
+    await act(async () => add.click());
+    expect(host.querySelector('[role="dialog"] h2')!.textContent).toBe("Share a server with Acme");
+  });
+
+  it("keeps a shared server an admin removed open, as removed, until the member closes it (Cust-MCP-Roles #3)", async () => {
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await act(async () => rowButton("notion").click());
+    await flush();
+    fixture.rows = fixture.rows.filter((row) => (row as { id: string }).id !== SERVER);
+    await act(async () => cloudMcpCache.invalidate(KEY));
+    await flush();
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("An admin removed notion. Agents stop using it in new chats.");
+    expect(dialog.querySelector("[data-mcp-status]")!.textContent).toBe("Removed");
+    expect(dialog.querySelector('[role="switch"]')).toBeNull();
+    expect(host.querySelector("[data-customize-removed-row]")!.textContent).toContain("Removed by an admin");
+    await act(async () => dialog.querySelector<HTMLButtonElement>("button[aria-label='Close']")!.click());
+    await flush();
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.querySelector("[data-customize-removed-row]")).toBeNull();
+  });
+
+  it("offline, lists every shared server under Servers with greyed switches (Cust-MCP-Page-states #2)", async () => {
+    // notion needs a sign-in: online it sits in Needs attention.
+    fixture.rows = fixture.rows.map((row) => (row as { id: string }).id === SERVER
+      ? { ...(row as object), config: { name: "notion", transport: "http", url: "https://notion.example/mcp", auth: "oauth" }, oauth: { status: "needs-auth" } } : row);
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await flush();
+    expect(host.querySelector("[aria-label='Needs attention']")).not.toBeNull();
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    await act(async () => window.dispatchEvent(new Event("offline")));
+    await flush();
+    expect(host.querySelector("[aria-label='Needs attention']")).toBeNull();
+    const switches = [...host.querySelectorAll<HTMLButtonElement>("[aria-label='Servers'] [role='switch']")];
+    expect(switches.map((node) => [node.getAttribute("aria-label"), node.disabled])).toEqual([["Use notion", true], ["Use sentry", true]]);
+    expect(host.querySelector("[data-customize-add-row]")).toBeNull();
   });
 
   it("an admin changes where a shared server is used, through the chosen GitHub placement", async () => {

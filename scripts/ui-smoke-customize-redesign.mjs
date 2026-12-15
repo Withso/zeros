@@ -294,6 +294,20 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(row(page, "filesystem")).toBeFocused();
     check("Another row swaps the drawer; Escape closes it and returns focus", true);
 
+    // Arrows move between rows; Enter opens one with the keyboard ring on its
+    // first control (Cust-Keyboard #2).
+    await page.keyboard.press("ArrowUp");
+    await expect(docs).toBeFocused();
+    await page.keyboard.press("Enter");
+    const byKeyboard = page.getByRole("dialog", { name: "docs", exact: true });
+    await expect(byKeyboard.getByRole("switch", { name: "Use docs" })).toBeFocused();
+    await expect.poll(() => byKeyboard.getByRole("switch", { name: "Use docs" }).evaluate((node) =>
+      node.matches(":focus-visible") && getComputedStyle(node).outlineStyle !== "none")).toBe(true);
+    await shot(page, "drawer-keyboard");
+    await page.keyboard.press("Escape");
+    await expect(docs).toBeFocused();
+    check("Arrows and Enter open the drawer with the keyboard ring on its first control", true);
+
     // ── The view picker, its dots and Repositories ──
     await page.getByRole("button", { name: /^Install MCPs for/ }).click();
     const menu = page.getByRole("menu");
@@ -312,6 +326,8 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(page.getByRole("option", { name: /acme\/app/ })).toBeVisible();
     await expect(page.getByRole("option", { name: /Repo A/ })).toHaveCount(0);
     await expect(page.getByText("From the GitHub accounts connected to Acme and the repositories on this computer.")).toBeVisible();
+    // The keys the search owns (Cust-Keyboard #1).
+    await expect(page.locator("[data-customize-picker-keys]")).toHaveText(/to move.*to pick.*back/);
     await search.fill("site");
     await expect(page.getByRole("option")).toHaveText(["acme/site"]);
     await search.fill("app");
@@ -428,7 +444,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await page.getByRole("menuitem", { name: "Remove shared", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(row(page, "shared")).toHaveCount(0);
-    await expect(page.locator("[data-sonner-toast]").filter({ hasText: "MCP server removed" })).toBeVisible();
+    await expect(page.locator("[data-sonner-toast]").filter({ hasText: "shared removed from" })).toBeVisible();
     check("Remove takes the server out at once", true);
 
     // ── Offline: saved settings, editing locked ──

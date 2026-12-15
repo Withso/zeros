@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { importOfferText, rowStatusText } from "../customize/customize-redesign";
+import { importOfferText, removedToastText, rowStatusText } from "../customize/customize-redesign";
 import { attentionText, statusPill } from "../customize/mcp-drawer-model";
 import type { McpConnectionView } from "../mcp-connection-view";
 import type { RawServer } from "../mcp-server-model";
@@ -37,9 +37,19 @@ describe("row and drawer copy (Cust-MCP-Signin #3, Set-Prop-customize-mcp)", () 
   });
 
   it("offers what other tools have on first run", () => {
-    const found = (name: string, tool: string) => ({ server: { name }, source: `Found in ${tool}` });
+    const found = (name: string, tool: string) => ({ server: { name }, source: `From ${tool}` });
     expect(importOfferText([found("figma", "Cursor"), found("sentry", "Claude Code"), found("postgres", "Cursor"), found("context7", "Claude Code")]))
       .toEqual({ title: "4 servers found in Cursor and Claude Code", names: "figma, sentry, postgres, context7" });
     expect(importOfferText([found("a", "Cursor")]).title).toBe("1 server found in Cursor");
+  });
+
+  it("says where a removed server was removed from (Cust-MCP-Accounts #4)", () => {
+    const server: RawServer = { name: "linear", transport: "http", url: "https://mcp.linear.app/mcp" };
+    expect(removedToastText({ server, storage: "cloud", owner: "user" }, "Acme")).toBe("Linear removed from all your computers and cloud chats");
+    expect(removedToastText({ server, storage: "cloud", owner: "organization" }, "Acme")).toBe("Linear removed for everyone in Acme");
+    expect(removedToastText({ server, storage: "cloud", owner: "user", repository: "acme/app" }, "Acme")).toBe("Linear removed from acme/app");
+    expect(removedToastText({ server, storage: "local" }, "Acme")).toBe("Linear removed from this computer");
+    expect(removedToastText({ server, storage: "local", repoRoot: "/src/app" }, "Acme")).toBe("Linear removed from this checkout");
+    expect(removedToastText({ server: { name: "my-tool", command: "npx" }, storage: "local" }, null)).toBe("my-tool removed from this computer");
   });
 });
