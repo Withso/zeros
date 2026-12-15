@@ -299,6 +299,13 @@ RuntimeClient.prototype.request = async function <
       type: "AGENT_INITIALIZED",
       initialize: { protocolVersion: 1, agentCapabilities: {} },
     };
+  } else if (request.op === "gh.prMerge" && params.has("mergeRefused")) {
+    response = {
+      type: "WORKSPACE_ERROR",
+      op: request.op,
+      code: "PR_CHANGED",
+      message: "The pull request changed on GitHub.",
+    };
   } else {
     let result: unknown = null;
     switch (request.op) {
@@ -328,6 +335,7 @@ RuntimeClient.prototype.request = async function <
           baseBranch: "main",
           headSha: "head",
           allowedMergeMethods: ["rebase", "merge"],
+          url: "https://github.com/example/fixture/pull/9",
         } : {
           number: 9,
           state: "open",

@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { announceMergedArchive } from "./merged-archive";
+import { mergeFailureToast } from "./merge-failure-toast";
 import { mergeButtonTooltip } from "../../platform/pr-merge-method";
 import { useWaitForAllChecks } from "../../features/settings/wait-for-all-checks";
 import {
@@ -704,7 +705,8 @@ export function PrStatusIsland({
                 : action.behavior === "ready"
                   ? "Couldn't mark ready for review"
                   : "Couldn't continue on a new branch";
-        actionErrorToast(title, err);
+        if (action.behavior === "merge") mergeFailureToast(title, err, data?.pr?.url ?? workspace.prUrl);
+        else actionErrorToast(title, err);
       } finally {
         finishAction(owner);
       }

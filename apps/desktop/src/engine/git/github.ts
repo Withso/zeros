@@ -916,6 +916,14 @@ function wrapApiError(err: unknown, fallbackMessage: string): GitError {
     let message = fallbackMessage;
     let remediation: string | undefined;
     let context: Record<string, unknown> | undefined;
+    if (status === 409 && /head branch was modified/.test(lower)) {
+      return new GitError({
+        code: "PR_CHANGED",
+        message: "The pull request changed on GitHub.",
+        remediation:
+          "Someone pushed to this pull request after your last pull, so Zeros stopped instead of merging commits you haven't seen.",
+      });
+    }
     if (/no commits between/.test(lower)) {
       message = "This branch has no commits beyond its base.";
       remediation =
@@ -2827,6 +2835,8 @@ export interface MergePrOptions {
   workspaceId: string;
   prNumber: number;
   method: "squash" | "merge" | "rebase";
+  /** The head the person reviewed; GitHub refuses the merge if the PR has moved since. */
+  expectedHeadSha?: string;
   commitTitle?: string;
   commitMessage?: string;
 }
@@ -2845,6 +2855,7 @@ export async function mergePr(
       repo,
       pull_number: opts.prNumber,
       merge_method: opts.method,
+      ...(opts.expectedHeadSha !== undefined ? { sha: opts.expectedHeadSha } : {}),
       ...(opts.commitTitle !== undefined
         ? { commit_title: opts.commitTitle }
         : {}),

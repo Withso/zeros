@@ -1807,6 +1807,7 @@ export async function bridgeGhPrMerge(
     workspaceId: string;
     prNumber: number;
     method: "squash" | "merge" | "rebase";
+    expectedHeadSha?: string;
     commitTitle?: string;
     commitMessage?: string;
   },
@@ -1818,6 +1819,7 @@ export async function bridgeGhPrMerge(
       workspaceId: args.workspaceId,
       prNumber: args.prNumber,
       method: args.method,
+      ...(args.expectedHeadSha ? { expectedHeadSha: args.expectedHeadSha } : {}),
       commitTitle: args.commitTitle,
       commitMessage: args.commitMessage,
     },

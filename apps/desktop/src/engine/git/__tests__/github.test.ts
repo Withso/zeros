@@ -217,10 +217,16 @@ function makeOctokitMock() {
         repo: string;
         pull_number: number;
         merge_method: string;
+        sha?: string;
       }) {
         calls.push({ method: "pulls.merge", args });
         const pr = prs.get(args.pull_number);
         if (!pr) throw Object.assign(new Error("Not Found"), { status: 404 });
+        if (args.sha !== undefined && args.sha !== pr.head.sha)
+          throw Object.assign(new Error("Head branch was modified. Review and try the merge again."), {
+            status: 409,
+            response: { data: { message: "Head branch was modified. Review and try the merge again." } },
+          });
         pr.state = "closed";
         pr.merged_at = new Date().toISOString();
         pr.merge_commit_sha = "0".repeat(40);
@@ -1452,6 +1458,26 @@ describe("github", () => {
       const refreshed = getWorkspace(workspaceId);
       expect(refreshed.status).toBe("done");
       expect(refreshed.prState).toBe("merged");
+    });
+
+    it("sends the reviewed head so GitHub merges only those commits", async () => {
+      const pr = await createPr({ workspaceId, title: "fenced", body: "" });
+      await mergePr({ workspaceId, prNumber: pr.number, method: "squash", expectedHeadSha: pr.headSha });
+      expect(mock.calls).toContainEqual({
+        method: "pulls.merge",
+        args: expect.objectContaining({ pull_number: pr.number, sha: pr.headSha }),
+      });
+    });
+
+    it("explains a refusal when the PR moved past the reviewed head", async () => {
+      const pr = await createPr({ workspaceId, title: "moved", body: "" });
+      await expect(
+        mergePr({ workspaceId, prNumber: pr.number, method: "squash", expectedHeadSha: "b".repeat(40) }),
+      ).rejects.toMatchObject({
+        code: "PR_CHANGED",
+        message: "The pull request changed on GitHub.",
+      });
+      expect(getWorkspace(workspaceId).prState).not.toBe("merged");
     });
   });
 

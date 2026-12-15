@@ -72,6 +72,7 @@ export interface ChangeRequestUpdateInput extends ChangeRequestTarget {
 
 export interface ChangeRequestMergeInput extends ChangeRequestTarget {
   method: "squash" | "merge" | "rebase";
+  expectedHeadSha?: string;
   commitTitle?: string;
   commitMessage?: string;
 }

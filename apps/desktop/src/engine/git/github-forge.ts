@@ -346,6 +346,9 @@ export class GithubForgeAdapter implements ForgeAdapter {
         workspaceId: input.workspaceId,
         prNumber: input.number,
         method: input.method,
+        ...(input.expectedHeadSha !== undefined
+          ? { expectedHeadSha: input.expectedHeadSha }
+          : {}),
         ...(input.commitTitle !== undefined
           ? { commitTitle: input.commitTitle }
           : {}),
