@@ -9780,6 +9780,7 @@ export class ZerosEngine {
         : {}),
       cols: msg.cols,
       rows: msg.rows,
+      ...(msg.scrollbackBytes === undefined ? {} : { scrollbackBytes: msg.scrollbackBytes }),
       scrubEnv: !fullHumanEnvironment,
       ...(env ? { env } : {}),
     });

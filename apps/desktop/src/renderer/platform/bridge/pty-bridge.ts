@@ -61,6 +61,7 @@ export async function bridgePtyCreate(
     loginProvider?: "claude" | "codex";
     restore?: boolean;
     resumeFrom?: PtyOutputPosition;
+    scrollbackBytes?: number;
   },
   timeoutMs = 10_000,
 ): Promise<PtySessionInfo | null> {
@@ -77,6 +78,7 @@ export async function bridgePtyCreate(
         ...(args.ephemeral ? { ephemeral: true } : {}),
         ...(args.loginProvider ? { loginProvider: args.loginProvider } : {}),
         ...(args.restore ? { restore: true } : {}),
+        ...(args.scrollbackBytes === undefined ? {} : { scrollbackBytes: args.scrollbackBytes }),
       } as Partial<BridgeMessage> & { type: string },
       timeoutMs,
     )) as PtyCreatedLike;

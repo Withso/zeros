@@ -97,6 +97,8 @@ export async function ptyCreate(args: {
   restore?: boolean;
   /** A kept view reattaching on the direct socket: the worker answers with only the output since, when it still has it. */
   resumeFrom?: PtyOutputPosition;
+  /** Scrollback size per terminal; the engine or worker mirror keeps as much. */
+  scrollbackBytes?: number;
 }): Promise<PtySessionInfo | null> {
   // Pass cwd unchanged; the engine resolves either a workspace ID or a path.
   const bridge = await getBridgeReady();

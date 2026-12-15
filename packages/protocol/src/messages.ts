@@ -1233,6 +1233,10 @@ export interface PtyCreateMessage extends BaseMessage {
    *  `resumed` with only that output; otherwise it answers with the usual snapshot. Older workers ignore both. */
   outputStream?: string;
   outputOffset?: number;
+  /** The client's scrollback size per terminal (see terminal-scrollback). The
+   *  mirror keeps that much history and sizes its reattach replay from it; the
+   *  latest create for an id sets it. Absent or unknown values use the default. */
+  scrollbackBytes?: number;
 }
 export interface PtyCreatedMessage extends BaseMessage {
   type: "PTY_CREATED";
