@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { parseDesignSystemTokens } from "../design-system-files";
 import { designSystemAddBrief } from "../design-agent-brief";
-import { designSystemOverviewSwatches, designSystemReadAgo, designSystemReadmeExcerpt, designSystemViewSections } from "../design-system-view";
+import { designSystemCheckoutPath, designSystemOverviewSwatches, designSystemReadAgo, designSystemReadmeExcerpt, designSystemViewSections } from "../design-system-view";
 
 const system = parseDesignSystemTokens(JSON.stringify({
   name: "Acme",
@@ -87,5 +87,20 @@ describe("designSystemReadmeExcerpt", () => {
   it("keeps the opening of a README, without its title or later sections", () => {
     expect(designSystemReadmeExcerpt("# Button\r\n\r\nThe one button.\r\n\r\n- Primary\r\n\r\n## Sizes\r\n\r\n28px")).toBe("The one button.\n\n- Primary");
     expect(designSystemReadmeExcerpt("No title here.")).toBe("No title here.");
+    // A title straight into a section: the first section's text.
+    expect(designSystemReadmeExcerpt("\n# Button\n## Variants\nPrimary and ghost.\n## Sizes\n28")).toBe("Primary and ghost.");
+    expect(designSystemReadmeExcerpt("\uFEFF---\ntitle: Button\n---\n# Button\n\nOne button.")).toBe("One button.");
+    expect(designSystemReadmeExcerpt("Button\n======\n\nOne button.\n\nSizes\n-----\n28")).toBe("One button.");
+    expect(designSystemReadmeExcerpt("# Button\n\nRun:\n\n```sh\n# install\npnpm i\n```\n\n## Next")).toBe("Run:\n\n```sh\n# install\npnpm i\n```");
+    expect(designSystemReadmeExcerpt("# Button")).toBe("");
+  });
+});
+
+describe("designSystemCheckoutPath", () => {
+  it("keeps paths inside the checkout and refuses the rest", () => {
+    expect(designSystemCheckoutPath("./src/ui/button.tsx")).toBe("src/ui/button.tsx");
+    expect(designSystemCheckoutPath("../other/button.tsx")).toBeNull();
+    expect(designSystemCheckoutPath("/etc/hosts")).toBeNull();
+    expect(designSystemCheckoutPath("C:\\x.tsx")).toBeNull();
   });
 });

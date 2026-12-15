@@ -190,8 +190,11 @@ export async function runDesignSystemSmoke({ page, check }) {
       (await button.innerText()).includes("The one button for every text action.") &&
       !(await button.innerText()).includes("Standard 28"),
   );
-  check("a component with no README or preview says so",
-    (await view.locator('[data-design-system-component="Badge"]').innerText()).includes("No README or preview yet."));
+  await expect(view.locator('[data-design-system-component="Badge"]')).toContainText("No README or preview yet.");
+  check("a component with no README or preview says so, and has no README to open",
+    await view.getByRole("button", { name: "Open the README of Badge" }).isDisabled());
+  check("a card's preview is a picture, out of the tab order",
+    (await button.locator("[data-design-system-card-preview]").getAttribute("inert")) === "");
   await button.locator("[data-design-system-component-open]").click();
   const preview = view.locator("[data-design-system-preview]");
   await expect(preview).toBeVisible();

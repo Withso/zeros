@@ -125,29 +125,69 @@ export interface DesignSystemComponentFiles {
 const readError = (result: ReadFileResult | null) =>
   result && result.kind !== "text" && !isMissing(result) ? result.error ?? "This file could not be read." : null;
 
-/** One component's README and preview, read while its card is open. */
+/** Confirmed component reads by checkout, directory and name, so a card
+ * that mounts again shows its last read at once while it revalidates. */
+const componentReads = new Map<string, DesignSystemComponentFiles>();
+const COMPONENT_CACHE_LIMIT = 80;
+/** Reads in flight, shared by every card that asks for the same file at the
+ * same revision (preview.css is one read for the whole list). */
+const sharedReads = new Map<string, Promise<ReadFileResult | null>>();
+const revisionIds = new WeakMap<object, number>();
+let nextRevisionId = 0;
+
+function revisionKey(revision: unknown): string {
+  if (typeof revision !== "object" || revision === null) return String(revision);
+  let id = revisionIds.get(revision);
+  if (id === undefined) revisionIds.set(revision, (id = ++nextRevisionId));
+  return `#${id}`;
+}
+
+function sharedRead(folder: string, path: string, revision: string): Promise<ReadFileResult | null> {
+  const key = `${folder}\u0000${path}\u0000${revision}`;
+  let read = sharedReads.get(key);
+  if (!read) {
+    read = readWorkspaceFile(folder, path).catch(() => null);
+    sharedReads.set(key, read);
+    // Keep it only while it runs: a later revision reads again.
+    void read.finally(() => sharedReads.delete(key));
+  }
+  return read;
+}
+
+/** One component's README and preview. Reads start only while `enabled`
+ * (the card is on screen and the view active); a confirmed read is kept. */
 export function useDesignSystemComponent(
   folder: string | null,
   directory: string | null,
   name: string | null,
   revision: unknown,
+  enabled = true,
 ): DesignSystemComponentFiles | null {
   const key = folder && directory && name ? `${folder}\u0000${directory}\u0000${name}` : null;
-  const [state, setState] = useState<{ key: string; files: DesignSystemComponentFiles } | null>(null);
+  const [state, setState] = useState<{ key: string; files: DesignSystemComponentFiles } | null>(() => {
+    const cached = key ? componentReads.get(key) : undefined;
+    return key && cached ? { key, files: cached } : null;
+  });
   useEffect(() => {
-    if (!key || !folder || !directory || !name) return;
+    if (!enabled || !key || !folder || !directory || !name) return;
     let current = true;
     const paths = designSystemPaths(directory);
+    const rev = revisionKey(revision);
     void Promise.all([
-      readWorkspaceFile(folder, paths.componentReadme(name)).catch(() => null),
-      readWorkspaceFile(folder, paths.componentPreview(name)).catch(() => null),
-      readWorkspaceFile(folder, paths.previewCss).catch(() => null),
+      sharedRead(folder, paths.componentReadme(name), rev),
+      sharedRead(folder, paths.componentPreview(name), rev),
+      sharedRead(folder, paths.previewCss, rev),
     ]).then(([readme, preview, css]) => {
-      if (current) setState({ key, files: { readme: textOf(readme), preview: textOf(preview), css: textOf(css), error: readError(readme) ?? readError(preview) } });
+      const files = { readme: textOf(readme), preview: textOf(preview), css: textOf(css), error: readError(readme) ?? readError(preview) };
+      componentReads.delete(key);
+      componentReads.set(key, files);
+      if (componentReads.size > COMPONENT_CACHE_LIMIT) componentReads.delete(componentReads.keys().next().value!);
+      if (current) setState({ key, files });
     });
     return () => { current = false; };
-  }, [key, folder, directory, name, revision]);
-  return state && state.key === key ? state.files : null;
+  }, [enabled, key, folder, directory, name, revision]);
+  if (state && state.key === key) return state.files;
+  return key ? componentReads.get(key) ?? null : null;
 }
 
 export interface DesignSystemDeleted {

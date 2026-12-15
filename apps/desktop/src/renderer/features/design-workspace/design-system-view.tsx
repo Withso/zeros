@@ -494,6 +494,7 @@ function DesignSystemSectionBody({
             folder={folder}
             directory={directory}
             revision={revision}
+            active={editable}
             onOpen={() => onComponent(component.name)}
             onOpenFile={onOpenFile}
           />
@@ -645,10 +646,50 @@ function DesignSystemTypographyView({ typography }: { typography: DesignSystemTy
 /** A README's opening: what comes before its second heading, without the
  * title that repeats the component's name. */
 export function designSystemReadmeExcerpt(readme: string): string {
-  const lines = readme.replace(/\r\n/g, "\n").split("\n");
-  if (/^#\s/.test(lines[0] ?? "")) lines.shift();
-  const next = lines.findIndex((line) => /^#{1,3}\s/.test(line));
-  return (next >= 0 ? lines.slice(0, next) : lines).join("\n").trim().slice(0, 1200);
+  let text = readme.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  // Front matter is metadata, not prose.
+  text = text.replace(/^---\n[\s\S]*?\n---\n/, "");
+  const lines = text.split("\n");
+  // Headings: ATX (#..###) or setext (a line under === or ---), never inside a fence.
+  const sections: string[][] = [[]];
+  let fenced = false;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (/^\s{0,3}(```|~~~)/.test(line)) fenced = !fenced;
+    const atx = !fenced && /^\s{0,3}#{1,3}\s/.test(line);
+    const setext = !fenced && line.trim() !== "" && /^\s{0,3}(=+|-+)\s*$/.test(lines[index + 1] ?? "");
+    if (atx || setext) {
+      sections.push([]);
+      if (setext) index++;
+      continue;
+    }
+    sections.at(-1)!.push(line);
+  }
+  // The text before the first heading, else the first section that has any.
+  const body = sections.map((section) => section.join("\n").trim()).find(Boolean) ?? "";
+  return body.slice(0, 1200);
+}
+
+/** A source path inside the checkout, or null for one that leaves it. */
+export function designSystemCheckoutPath(path: string): string | null {
+  const clean = path.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!clean || clean.startsWith("/") || /^[A-Za-z]:/.test(clean) || clean.split("/").includes("..")) return null;
+  return clean;
+}
+
+/** True once the element has come near the screen; it stays true. */
+function useSeen(ref: React.RefObject<Element>): boolean {
+  const [seen, setSeen] = useState(() => typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    const element = ref.current;
+    if (seen || !element) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setSeen(true);
+    }, { rootMargin: "400px 0px" });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref, seen]);
+  return seen;
 }
 
 /** One component in the list: name, kind and source, its preview, and the
@@ -658,6 +699,7 @@ function DesignSystemComponentCard({
   folder,
   directory,
   revision,
+  active,
   onOpen,
   onOpenFile,
 }: {
@@ -665,33 +707,41 @@ function DesignSystemComponentCard({
   folder: string | null;
   directory: string;
   revision: unknown;
+  active: boolean;
   onOpen: () => void;
   onOpenFile?: (path: string) => void;
 }) {
-  const files = useDesignSystemComponent(folder, directory, entry.name, revision);
+  const cardRef = useRef<HTMLElement>(null);
+  const seen = useSeen(cardRef);
+  // A card reads its files once it nears the screen, and only while the view is active.
+  const files = useDesignSystemComponent(folder, directory, entry.name, revision, active && seen);
+  const source = entry.source && designSystemCheckoutPath(entry.source);
   const excerpt = useMemo(() => (files?.readme ? renderMarkdown(designSystemReadmeExcerpt(files.readme), { images: false }) : ""), [files?.readme]);
   const readmePath = designSystemPaths(directory).componentReadme(entry.name);
   return (
     <article
+      ref={cardRef}
       aria-label={entry.name}
       data-design-system-component={entry.name}
       className="border-border1 bg-bg1 overflow-hidden rounded-lg border"
     >
       <header className="border-border1 flex h-10 items-center gap-2 border-b pr-1.5 pl-2">
-        <Button variant="ghost" className="text-fg1 shrink-0" onClick={onOpen} data-design-system-component-open="">{entry.name}</Button>
-        {entry.kind ? <span className="text-fg3 shrink-0 text-xs" data-design-system-component-kind="">{entry.kind}</span> : null}
+        <Button variant="ghost" className="text-fg1 max-w-60 min-w-0 shrink-0" onClick={onOpen} data-design-system-component-open="">
+          <span className="truncate">{entry.name}</span>
+        </Button>
+        {entry.kind ? <span className="text-fg3 max-w-32 shrink-0 truncate text-xs" data-design-system-component-kind="">{entry.kind}</span> : null}
         {entry.source ? <span className="text-fg3 min-w-0 truncate font-mono text-3xxs">{entry.source}</span> : null}
         <span className="flex-1" />
         {onOpenFile ? (
           <>
             <Tooltip label="Open README" side="top">
-              <IconButton label={`Open the README of ${entry.name}`} size="compact" className={files?.readme ? "text-yellow-text" : undefined} onClick={() => onOpenFile(readmePath)}>
+              <IconButton label={`Open the README of ${entry.name}`} size="compact" disabled={!files?.readme} className={files?.readme ? "text-yellow-text" : undefined} onClick={() => onOpenFile(readmePath)}>
                 <StickyNote aria-hidden />
               </IconButton>
             </Tooltip>
-            {entry.source ? (
+            {source ? (
               <Tooltip label="Open source" side="top">
-                <IconButton label={`Open the source of ${entry.name}`} size="compact" onClick={() => onOpenFile(entry.source!)}>
+                <IconButton label={`Open the source of ${entry.name}`} size="compact" onClick={() => onOpenFile(source)}>
                   <ArrowUpRight aria-hidden />
                 </IconButton>
               </Tooltip>
@@ -712,7 +762,9 @@ function DesignSystemComponentCard({
               data-design-system-card-preview=""
               sandbox=""
               referrerPolicy="no-referrer"
-              loading="lazy"
+              // A picture, not controls: keyboard and screen readers skip it.
+              {...{ inert: "" }}
+              aria-hidden="true"
               className="border-border1 bg-bg1 pointer-events-none block w-full border-b"
               style={{ height: designSystemPreviewHeight(files.preview) }}
               srcDoc={designSystemPreviewDocument(files.preview, files.css)}
@@ -724,7 +776,7 @@ function DesignSystemComponentCard({
             </div>
           ) : files.error ? (
             <div className="px-4 py-3"><EmptyStateError>{files.error}</EmptyStateError></div>
-          ) : !files.preview ? (
+          ) : !files.preview && !files.readme ? (
             <p className="text-fg3 m-0 px-4 py-3 text-xs">No README or preview yet.</p>
           ) : null}
         </>
@@ -769,6 +821,8 @@ function DesignSystemComponentDetail({
               data-design-system-preview=""
               sandbox=""
               referrerPolicy="no-referrer"
+              {...{ inert: "" }}
+              aria-hidden="true"
               // A static picture: a click inside could follow a link out of the policy.
               className="border-border1 bg-bg1 pointer-events-none w-full rounded-lg border"
               style={{ height: designSystemPreviewHeight(files.preview) }}

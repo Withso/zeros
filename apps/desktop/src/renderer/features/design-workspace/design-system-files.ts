@@ -202,17 +202,17 @@ function readTypography(value: unknown): DesignSystemTypography | null {
 function readComponents(meta: Record<string, unknown> | null, value: unknown): DesignSystemComponentEntry[] {
   const components: DesignSystemComponentEntry[] = [];
   const add = (name: string | null, source: string | null, kind: string | null) => {
-    if (!name || components.length >= MAX_COMPONENTS) return;
+    if (!name) return;
     // A component is a folder name: one path segment, no traversal.
     if (name === "." || name === ".." || /[\\/]/.test(name)) return;
-    const known = components.find((component) => component.name === name);
-    if (known) {
-      // The list and meta.components may each say part of it.
-      const index = components.indexOf(known);
+    const index = components.findIndex((component) => component.name === name);
+    if (index >= 0) {
+      // The list and meta.components may each say part of it; the list wins.
+      const known = components[index];
       components[index] = { name, source: known.source ?? source, kind: known.kind ?? kind };
       return;
     }
-    components.push({ name, source, kind });
+    if (components.length < MAX_COMPONENTS) components.push({ name, source, kind });
   };
   if (Array.isArray(value)) {
     for (const entry of value) {
