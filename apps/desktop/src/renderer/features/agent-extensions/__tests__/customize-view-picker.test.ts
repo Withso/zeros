@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CustomizeViewPicker } from "../customize/customize-view-picker";
+import { CustomizeViewPicker, repositoryGroups } from "../customize/customize-view-picker";
 import type { CustomizeViewId } from "../customize/customize-view-model";
 import type { Project } from "../../../state/projects-store";
 
@@ -36,7 +36,7 @@ afterEach(async () => {
 const project = { id: "p1", name: "app", repoRoot: "/repos/app", repoSlug: "app" } as unknown as Project;
 const render = (view: CustomizeViewId, attention: CustomizeViewId[]) => act(async () => root.render(createElement(CustomizeViewPicker, {
   view, label: view === "local" ? "This computer" : view, organizationName: "Acme", localRepos: [project],
-  githubRepos: [{ value: "acme/app", label: "acme/app" }], attention: new Set(attention), onChange: () => {}, onWarmRepositories: () => {},
+  githubRepos: [{ value: "acme/app", label: "acme/app" }], attention: new Set(attention), onChange: () => {}, onWarmRepositories: () => {}, onOpenGithubSettings: () => {},
 })));
 const trigger = () => host.querySelector<HTMLButtonElement>("button[aria-label^='Install MCPs for']")!;
 const openMenu = () => act(async () => {
@@ -80,9 +80,11 @@ describe("the Install MCPs for menu", () => {
       sub.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     });
     const items = [...document.querySelectorAll<HTMLElement>('[data-slot="command-item"]')];
-    expect(items.map((item) => item.textContent)).toEqual(["appNeeds attention", "acme/app"]);
-    expect(items[1]!.getAttribute("data-current")).toBe("true");
-    expect(items[0]!.hasAttribute("data-current")).toBe(false);
+    // GitHub accounts first, then the checkouts that aren't one of them.
+    expect(items.map((item) => item.textContent)).toEqual(["acme/app", "appNeeds attentionNot on GitHub"]);
+    expect(items[0]!.getAttribute("data-current")).toBe("true");
+    expect(items[1]!.hasAttribute("data-current")).toBe(false);
+    expect([...document.querySelectorAll("[cmdk-group-heading]")].map((node) => node.textContent)).toEqual(["acme · GitHub", "Only on this computer"]);
     expect(document.querySelectorAll('[data-slot="command-item"] svg')).toHaveLength(0);
     expect(document.querySelector('[aria-label="Current"]')).toBeNull();
   });
@@ -91,7 +93,7 @@ describe("the Install MCPs for menu", () => {
     const onChange = vi.fn();
     await act(async () => root.render(createElement(CustomizeViewPicker, {
       view: "local", label: "This computer", organizationName: "Acme", localRepos: [project],
-      githubRepos: [{ value: "acme/app", label: "acme/app" }], attention: new Set<CustomizeViewId>(), onChange, onWarmRepositories: () => {},
+      githubRepos: [{ value: "acme/app", label: "acme/app" }], attention: new Set<CustomizeViewId>(), onChange, onWarmRepositories: () => {}, onOpenGithubSettings: () => {},
     })));
     await openMenu();
     const sub = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent?.startsWith("Repositories"))!;
@@ -107,6 +109,40 @@ describe("the Install MCPs for menu", () => {
     });
     await key("ArrowDown");
     await key("Enter");
-    expect(onChange).toHaveBeenCalledWith("gh:acme/app");
+    expect(onChange).toHaveBeenCalledWith("repo:p1");
+  });
+
+  it("shows Connect GitHub instead of the footer when the organization has no GitHub", async () => {
+    const onOpenGithubSettings = vi.fn();
+    await act(async () => root.render(createElement(CustomizeViewPicker, {
+      view: "local", label: "This computer", organizationName: "Acme", localRepos: [project],
+      githubRepos: [], attention: new Set<CustomizeViewId>(), onChange: () => {}, onWarmRepositories: () => {}, onOpenGithubSettings,
+    })));
+    await openMenu();
+    const sub = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent?.startsWith("Repositories"))!;
+    await act(async () => {
+      sub.focus();
+      sub.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    const panel = document.querySelector<HTMLElement>("[data-customize-no-github]")!;
+    expect(panel.textContent).toContain("Connect GitHub to see the repositories Acme can use in cloud chats.");
+    const button = [...panel.querySelectorAll("button")].find((node) => node.textContent === "Connect GitHub")!;
+    await act(async () => button.click());
+    expect(onOpenGithubSettings).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("repositoryGroups", () => {
+  it("groups GitHub repositories by account and joins a matching checkout to its row", () => {
+    const here = { id: "p1", originUrl: "git@github.com:Acme/App.git" };
+    const other = { id: "p2", originUrl: "https://gitlab.com/x/y.git" };
+    const { groups, localOnly } = repositoryGroups([
+      { value: "acme/app", label: "acme/app" }, { value: "beta/site", label: "beta/site" }, { value: "acme/api", label: "acme/api" },
+    ], [here, other]);
+    expect(groups.map((group) => [group.owner, group.repos.map((entry) => [entry.repo.value, entry.checkout?.id ?? null])])).toEqual([
+      ["acme", [["acme/app", "p1"], ["acme/api", null]]],
+      ["beta", [["beta/site", null]]],
+    ]);
+    expect(localOnly).toEqual([other]);
   });
 });

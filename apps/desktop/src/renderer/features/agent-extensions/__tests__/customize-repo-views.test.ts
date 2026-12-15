@@ -165,7 +165,7 @@ describe("D83: the Used in switch on a repository's rows", () => {
     expect(rowsOf("From your views")).toEqual([
       ["notionAcme · Not used in this repository", false], ["linearMyself · Needs connection", true], ["postgresThis computer · Starts with each chat", null], ["sentryAcme · Not used in this repository", false],
     ]);
-    expect(fixture.toast).toHaveBeenCalledExactlyOnceWith("notion off in acme/app",
+    expect(fixture.toast).toHaveBeenCalledExactlyOnceWith("notion is off in acme/app.",
       expect.objectContaining({ duration: 6000, action: expect.objectContaining({ label: "Undo" }) }));
     const [, options] = fixture.toast.mock.calls[0] as [string, { action: { onClick: () => void } }];
     await act(async () => options.action.onClick());
@@ -192,7 +192,7 @@ describe("D83: the Used in switch on a repository's rows", () => {
     await render();
     await act(async () => switchFor("sentry").click());
     await flush();
-    expect(fixture.toast.mock.calls[0]![0]).toBe("sentry on in acme/app");
+    expect(fixture.toast.mock.calls[0]![0]).toBe("sentry is on in acme/app.");
     expect(rowsOf("From your views").map(([text]) => text)).toEqual([
       "notionAcme · Needs connection", "linearMyself · Needs connection", "postgresThis computer · Starts with each chat", "sentryAcme · Needs connection",
     ]);
@@ -228,6 +228,22 @@ describe("D83: the Used in switch on a repository's rows", () => {
   });
 });
 
+describe("a repository you lost access to (Cust-MCP-Repo-view #5)", () => {
+  it("says so and keeps its servers", async () => {
+    fixture.repositories = async () => [{ value: "acme/web", label: "acme/web" }];
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    expect(host.textContent).toContain("You no longer have access to acme/app on GitHub. Its servers are kept but don’t run in cloud chats until access comes back.");
+    expect(group("Only in this repository")).not.toBeNull();
+  });
+
+  it("says nothing while the repository is still listed", async () => {
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    expect(host.textContent).not.toContain("no longer have access");
+  });
+});
+
 describe("D84: a checkout on this Mac lists what its GitHub repository gets", () => {
   const checkout = (originUrl: string | null) => ({ id: "p1", name: "app", repoRoot: "/Users/me/app", repoSlug: "acme-app", originUrl, addedAt: 0 });
   const names = (title: string) => rowsOf(title).map(([text]) => text);
@@ -236,10 +252,10 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     fixture.projects = [checkout("git@github.com:Acme/App.git")];
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
-    expect([...group("Only in this repository").querySelectorAll("button[aria-haspopup='dialog']")].map((row) => label(row))).toEqual(["postgresThis computer · Starts with each chat"]);
-    expect(rowsOf("Also here")).toEqual([
+    // The repository's own servers, here and in the organization, come first.
+    expect([...group("Only in this repository").querySelectorAll("button[aria-haspopup='dialog']")].map((row) => label(row))).toEqual(["postgresThis computer · Starts with each chat", "repo-docsMyself · Needs connection"]);
+    expect(rowsOf("From your views")).toEqual([
       ["postgresThis computer · Starts with each chat", null],
-      ["repo-docsMyself · Needs connection", null],
       ["notionAcme · Needs connection", true],
       ["linearMyself · Needs connection", true],
       ["sentryAcme · Not used in this repository", false],
@@ -248,7 +264,7 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     await act(async () => switchFor("notion").click());
     await flush();
     expect(fixture.choices).toEqual([["used-in", KEY, NOTION, "acme/app", false]]);
-    expect(fixture.toast.mock.calls[0]![0]).toBe("notion off in acme/app");
+    expect(fixture.toast.mock.calls[0]![0]).toBe("notion is off in acme/app.");
   });
 
   it("matches through a repository server when the catalog can't load", async () => {
@@ -256,7 +272,7 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     fixture.projects = [checkout("https://github.com/acme/app.git")];
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
-    expect(names("Also here").map((text) => String(text).split(" · ")[0])).toEqual(["postgresThis computer", "repo-docsMyself", "notionAcme", "linearMyself", "sentryAcme"]);
+    expect(names("From your views").map((text) => String(text).split(" · ")[0])).toEqual(["postgresThis computer", "notionAcme", "linearMyself", "sentryAcme"]);
   });
 
   it.each([
@@ -268,7 +284,7 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     fixture.projects = [checkout(originUrl)];
     setSetting(`customize:view:${ORG}`, "repo:p1");
     await render();
-    expect(rowsOf("Also here")).toEqual([["postgresStarts with each chat", null]]);
+    expect(rowsOf("From your views")).toEqual([["postgresStarts with each chat", null]]);
   });
 
   it("keeps This computer only for the Local owner", async () => {
@@ -276,7 +292,7 @@ describe("D84: a checkout on this Mac lists what its GitHub repository gets", ()
     fixture.projects = [checkout("git@github.com:acme/app.git")];
     setSetting("customize:view:local", "repo:p1");
     await render();
-    expect(rowsOf("Also here")).toEqual([["postgresStarts with each chat", null]]);
+    expect(rowsOf("From your views")).toEqual([["postgresStarts with each chat", null]]);
   });
 });
 
