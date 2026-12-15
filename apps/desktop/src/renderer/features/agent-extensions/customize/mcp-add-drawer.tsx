@@ -12,7 +12,8 @@ import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/primitives/select";
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
-import { SettingsLinkRow, SettingsList, SettingsRow } from "../../settings/settings-ui";
+import { SettingsField, SettingsLinkRow, SettingsList, SettingsRow } from "../../settings/settings-ui";
+import { Checkbox } from "../../../shared/ui/primitives/checkbox";
 import { parseMcpConfiguration } from "../mcp-configuration-import";
 import { mcpDraftError } from "../mcp-form-save";
 import { secureDraftFromServer, serverFromDraft, type Draft, type RawServer } from "../mcp-server-model";
@@ -35,7 +36,7 @@ function RowIcon({ children }: { children: ReactNode }) {
   return <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-3.5">{children}</span>;
 }
 
-export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange }: {
+export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange }: {
   /** The view the server is added to. */
   targetLabel: string;
   /** Who gets it there, after "Adds to <view>:". */
@@ -49,8 +50,10 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   /** Opens on Import from other tools (the first-run offer). */
   initialStep?: "import";
   findDuplicate: (server: RawServer) => McpAddressEntry | null;
-  /** Resolves true once the server is saved. */
-  onAdd: (draft: Draft) => Promise<boolean>;
+  /** Myself: "Install for: This computer only" (Cust-MCP-Add-flows #2). */
+  thisComputerOption?: boolean;
+  /** Resolves true once the server is saved; `thisComputer` when it goes to This computer instead. */
+  onAdd: (draft: Draft, where: { thisComputer: boolean }) => Promise<boolean>;
   onCancel: () => void;
 }) {
   const id = useId();
@@ -61,6 +64,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   const [error, setError] = useState<string | null>(null);
   const [duplicate, setDuplicate] = useState<McpAddressEntry | null>(null);
   const [saving, setSaving] = useState(false);
+  const [thisComputer, setThisComputer] = useState(false);
   // A pasted address waits on the first step: a known product first, then
   // "Add as a custom server" (Cust-MCP-Add-flows #1).
   const [found, setFound] = useState<{ server: RawServer; entry: McpCatalogEntry | null } | null>(null);
@@ -105,11 +109,13 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
     setSaving(true);
     // Saved: the drawer stays busy until it turns into the new server's.
     let saved = false;
-    try { saved = await onAdd(draft); }
+    try { saved = await onAdd(draft, { thisComputer: !!thisComputerOption && thisComputer }); }
     finally { if (!saved) setSaving(false); }
   };
 
-  const note = `Adds to ${targetLabel}${targetHint ? `: ${targetHint}` : "."}`;
+  const note = thisComputerOption && thisComputer && step === "custom"
+    ? "Adds to This computer: only on this computer, in every organization."
+    : `Adds to ${targetLabel}${targetHint ? `: ${targetHint}` : "."}`;
 
   if (step === "import") return <McpImportStep onBack={() => setStep("pick")} onDone={onCancel} />;
 
@@ -195,6 +201,12 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
         ) : null}
         <section aria-label="Custom server" className="flex flex-col gap-4">
           <McpConnectionForm value={connection} onChange={(next) => { setConnection(next); setDuplicate(null); }} disabled={saving} />
+          {thisComputerOption ? (
+            <SettingsField label="Install for" className="py-0">
+              <Checkbox checked={thisComputer} disabled={saving} onChange={() => setThisComputer((value) => !value)}
+                label="This computer only" hint="Off: Myself, runs here and in your cloud chats" />
+            </SettingsField>
+          ) : null}
         </section>
         <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4">{note}</p>
       </SideDrawerBody>

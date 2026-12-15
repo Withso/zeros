@@ -633,19 +633,22 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       return { view: target, viewLabel: row.repository ?? viewLabel(target, { organization: organizationName }), server: row.server };
     }),
   ], [local.rows, repoProject, repoLocal.rows, view, cloudRows, organizationName]);
-  const addServer = (draft: Draft) => run(async () => {
-    await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(addTargetRows), persist: async (server, secrets) => {
-      if (cloudView) {
+  const addServer = (draft: Draft, where: { thisComputer: boolean } = { thisComputer: false }) => run(async () => {
+    // Myself's "This computer only" writes where the This computer view does.
+    const toCloud = cloudView && !where.thisComputer;
+    const targetView: CustomizeViewId = where.thisComputer ? "local" : view;
+    await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(where.thisComputer ? local.rows : addTargetRows), persist: async (server, secrets) => {
+      if (toCloud) {
         if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to add a server here.");
         await writeCloudServer(githubRepo ? cloud.repositoryKey : cloud.key, { row: null, owner: addTargetOwner, repository: githubRepo, config: server, secrets });
         cloud.refresh();
         return;
       }
-      const source = view === "local" ? local : repoLocal;
+      const source = targetView === "local" ? local : repoLocal;
       if (!source.bridge) throw new Error("Connect to the local engine to add this server.");
       if (draft.transport === "stdio" && draft.cwd.trim()) await bridgeMcpValidateWorkingDirectory(source.bridge, draft.cwd.trim(), repoProject?.repoRoot);
       await writeLocalServer(source.bridge, source.execution, {
-        repoRoot: view === "local" ? undefined : repoProject?.repoRoot, previous: null, server: { ...server, credential_id: crypto.randomUUID() }, secrets,
+        repoRoot: targetView === "local" ? undefined : repoProject?.repoRoot, previous: null, server: { ...server, credential_id: crypto.randomUUID() }, secrets,
       });
       source.refreshGateway();
     } });
@@ -654,8 +657,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     // (Cust-MCP-Add-flows #3); a sign-in server starts its sign-in there.
     if (mounted.current) setPendingAdd({
       name: asString(draft.name).trim(),
-      storage: cloudView ? "cloud" : view === "local" ? "local" : "repo-local",
-      owner: cloudView ? addTargetOwner : null,
+      storage: toCloud ? "cloud" : targetView === "local" ? "local" : "repo-local",
+      owner: toCloud ? addTargetOwner : null,
       signIn: draft.transport !== "stdio" && draft.auth === "oauth",
       at: Date.now(),
     });
@@ -1169,6 +1172,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               onOwnerChange: setAddOwner,
             } : {})}
             canImport={view === "local"}
+            thisComputerOption={view === "user"}
             {...(opened?.kind === "add" && opened.step ? { initialStep: opened.step } : {})}
             findDuplicate={(server) => findDuplicateAddress(server, addressEntries, view)}
             onAdd={addServer}

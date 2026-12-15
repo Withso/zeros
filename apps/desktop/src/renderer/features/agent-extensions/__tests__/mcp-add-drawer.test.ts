@@ -20,14 +20,14 @@ vi.mock("../customize/mcp-import-step", async () => {
 
 let host: HTMLDivElement;
 let root: Root;
-const onAdd = vi.fn(async (_draft: Draft) => true);
+const onAdd = vi.fn(async (_draft: Draft, _where: { thisComputer: boolean }) => true);
 const onCancel = vi.fn();
 
-const render = (canImport = false, initialStep?: "import") => act(async () => root.render(
+const render = (canImport = false, initialStep?: "import", thisComputerOption = false) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpAddDrawerContent, {
       targetLabel: "Myself", targetHint: "runs on this computer and in your cloud chats.", takenNames: new Set<string>(),
-      canImport, ...(initialStep ? { initialStep } : {}), findDuplicate: () => null, onAdd, onCancel,
+      canImport, ...(initialStep ? { initialStep } : {}), thisComputerOption, findDuplicate: () => null, onAdd, onCancel,
     })),
 ));
 const button = (name: string) => [...host.querySelectorAll("button")].find((node) => node.textContent?.trim().startsWith(name));
@@ -96,7 +96,7 @@ describe("the Add drawer", () => {
     expect(host.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!.value).toBe("https://docs.example/mcp");
     // Sign in is the default, so the button says what happens next.
     await act(async () => button("Add and sign in")!.click());
-    expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ transport: "http", url: "https://docs.example/mcp" }));
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ transport: "http", url: "https://docs.example/mcp" }), { thisComputer: false });
     await act(async () => host.querySelector<HTMLButtonElement>("button[aria-label='Back']")!.click());
     expect(title()).toBe("Add MCP server");
   });
@@ -111,7 +111,7 @@ describe("the Add drawer", () => {
     await act(async () => [...found.querySelectorAll("button")].find((node) => node.textContent === "Add")!.click());
     expect(title()).toBe("Custom server");
     await act(async () => button("Add and sign in")!.click());
-    expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "linear", auth: "oauth", url: "https://mcp.linear.app/mcp" }));
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "linear", auth: "oauth", url: "https://mcp.linear.app/mcp" }), { thisComputer: false });
   });
 
   it("says when pasted text holds nothing to add, and stays on the first step", async () => {
@@ -120,6 +120,19 @@ describe("the Add drawer", () => {
     await act(async () => paste()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect(title()).toBe("Add MCP server");
     expect(host.querySelector('[role="alert"]')).not.toBeNull();
+  });
+
+  it("adds to This computer from Myself when This computer only is ticked", async () => {
+    await render(false, undefined, true);
+    await type(paste()!, "https://docs.example/mcp");
+    await act(async () => paste()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await act(async () => [...host.querySelectorAll("button")].find((node) => node.textContent?.startsWith("Add as a custom server"))!.click());
+    expect(host.textContent).toContain("Install for");
+    const box = [...host.querySelectorAll("label")].find((node) => node.textContent?.includes("This computer only"))!;
+    await act(async () => box.click());
+    expect(host.textContent).toContain("Adds to This computer: only on this computer, in every organization.");
+    await act(async () => button("Add and sign in")!.click());
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ url: "https://docs.example/mcp" }), { thisComputer: true });
   });
 
   it("opens an empty form from Custom server", async () => {
