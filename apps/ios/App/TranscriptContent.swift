@@ -308,12 +308,15 @@ nonisolated struct TranscriptPage: Sendable {
                 let face = tool.face
                 if face.activity == .edited, !face.failed, face.targetIsFile, let file = face.target {
                     let deleted = tool.kind == "delete"
-                    if let index = changes.firstIndex(where: { $0.file == file }) {
+                    // Files are told apart by their full path; the name is only what the row shows.
+                    let path = face.path ?? file
+                    if let index = changes.firstIndex(where: { $0.path == path }) {
                         changes[index].added += face.added ?? 0
                         changes[index].removed += face.removed ?? 0
                         changes[index].deleted = deleted
                     } else {
-                        changes.append(TurnChange(file: file, added: face.added ?? 0, removed: face.removed ?? 0, deleted: deleted))
+                        changes.append(TurnChange(path: path, file: file, added: face.added ?? 0, removed: face.removed ?? 0,
+                                                  deleted: deleted))
                     }
                 }
             case .assistant: answer = entry
@@ -350,6 +353,9 @@ nonisolated struct TurnFooter: Equatable, Sendable {
 
 /// One file a turn changed, with its lines added and removed over every edit.
 nonisolated struct TurnChange: Equatable, Sendable {
+    /// The full path, which tells two files with one name apart.
+    let path: String
+    /// The file's name, as the row shows it.
     let file: String
     var added: Int
     var removed: Int

@@ -681,6 +681,8 @@ struct StoreTests {
             ("e1", "tool", #"{"title":"Edit","toolCallId":"a","toolKind":"edit","status":"completed","rawInput":{"file_path":"/r/A.swift","old_string":"a","new_string":"b\nc"}}"#, 1000),
             ("e2", "tool", #"{"title":"Edit","toolCallId":"b","toolKind":"edit","status":"completed","rawInput":{"file_path":"/r/A.swift","old_string":"x","new_string":"y"}}"#, 2000),
             ("e3", "tool", #"{"title":"Edit","toolCallId":"c","toolKind":"edit","status":"failed","rawInput":{"file_path":"/r/B.swift","old_string":"x","new_string":"y"}}"#, 3000),
+            ("e4", "tool", #"{"title":"Edit","toolCallId":"d","toolKind":"edit","status":"completed","rawInput":{"file_path":"/r/a/index.ts","old_string":"x","new_string":"y"}}"#, 3100),
+            ("e5", "tool", #"{"title":"Delete","toolCallId":"e","toolKind":"delete","status":"completed","rawInput":{"file_path":"/r/b/index.ts"}}"#, 3200),
             ("done", "text", #"{"role":"agent","text":"Done."}"#, 4000),
         ]
         var editRows: [Int: CloudIndexedMessage] = [:]
@@ -691,9 +693,13 @@ struct StoreTests {
         }
         let edited = TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: TranscriptSnapshot(
             revision: 1, messageCount: editRows.count, rows: editRows, historyState: nil))) { _, _ in [] }
-        // Two edits to one file add up; a failed edit changed nothing.
-        #expect(edited.footers["done"]?.changes.map(\.file) == ["A.swift"])
-        #expect((edited.footers["done"]?.changes.first?.added ?? 0) > 0)
+        // Two edits to one file add up; a failed edit changed nothing; two files with one name stay apart.
+        let changes = edited.footers["done"]?.changes ?? []
+        #expect(changes.map(\.file) == ["A.swift", "index.ts", "index.ts"])
+        #expect((changes.first?.added ?? 0) > 0)
+        #expect(changes.map(\.path) == ["/r/A.swift", "/r/a/index.ts", "/r/b/index.ts"])
+        #expect(changes.map(\.deleted) == [false, false, true])
+        #expect(changes[1].added == 1 && changes[1].removed == 1)
     }
 
     @Test func aChatEndingInAQuestionListensForTheLiveAsk() throws {

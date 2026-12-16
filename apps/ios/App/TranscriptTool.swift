@@ -19,6 +19,8 @@ nonisolated struct ToolFace: Equatable, Sendable {
     let target: String?
     /// The target is a file name, drawn as a tag.
     let targetIsFile: Bool
+    /// The file's full path when the target is a file name: two files can share a name.
+    let path: String?
     /// The target is code (a command, pattern or path), drawn in mono.
     let targetIsCode: Bool
     let trailing: String?
@@ -27,12 +29,14 @@ nonisolated struct ToolFace: Equatable, Sendable {
     let failed: Bool
     let activity: Activity
 
-    init(icon: Icon, label: String, target: String? = nil, targetIsFile: Bool = false, targetIsCode: Bool = false,
-         trailing: String? = nil, added: Int? = nil, removed: Int? = nil, failed: Bool = false, activity: Activity = .other) {
+    init(icon: Icon, label: String, target: String? = nil, targetIsFile: Bool = false, path: String? = nil,
+         targetIsCode: Bool = false, trailing: String? = nil, added: Int? = nil, removed: Int? = nil,
+         failed: Bool = false, activity: Activity = .other) {
         self.icon = failed ? .failed : icon
         self.label = label
         self.target = target.flatMap { $0.isEmpty ? nil : $0 }
         self.targetIsFile = targetIsFile
+        self.path = path
         self.targetIsCode = targetIsCode
         self.trailing = trailing
         self.added = added
@@ -63,11 +67,12 @@ nonisolated struct ToolFace: Equatable, Sendable {
             let path = pick("file_path", "path", "filePath", "target_file")
             let diff = Self.diffCounts(f, input: input)
             self.init(icon: .edit, label: String(localized: "Edit"), target: path.map(Self.basename) ?? described,
-                      targetIsFile: path != nil, added: diff?.added, removed: diff?.removed, failed: failed, activity: .edited)
+                      targetIsFile: path != nil, path: path, added: diff?.added, removed: diff?.removed, failed: failed,
+                      activity: .edited)
         case "delete":
             let path = pick("file_path", "path")
             self.init(icon: .edit, label: String(localized: "Delete"), target: path.map(Self.basename) ?? described,
-                      targetIsFile: path != nil, failed: failed, activity: .edited)
+                      targetIsFile: path != nil, path: path, failed: failed, activity: .edited)
         case "move":
             self.init(icon: .edit, label: String(localized: "Move"), target: described, failed: failed, activity: .edited)
         case "execute":
