@@ -92,6 +92,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "antigravity_settings",
   "cloud_provider_auth",
   "cloud_provider_import_mac_key",
+  "cloud_environment_local",
   "auth_cancel_signin",
   "auth_clear_session",
   "auth_get_access_token",

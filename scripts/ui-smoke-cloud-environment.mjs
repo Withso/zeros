@@ -157,6 +157,34 @@ export async function runCloudEnvironmentSmoke({ page, check }) {
     await expect(page.getByRole("button", { name: "Replace APP_BROWSER", exact: true })).toBeVisible();
     check("Held cloud environment file reads cancel on owner change; A → B → A restores only exact-key metadata", true);
 
+    const bulkValue = page.getByLabel("New value", { exact: true });
+    await bulkValue.fill("APP_ONE=synthetic-one\nexport APP_TWO='synthetic two'\n# comment\nAPP_THREE=synthetic-three");
+    await expect(page.getByRole("button", { name: "Save variable", exact: true })).toBeDisabled();
+    const beforeBulk = writes.length;
+    await page.getByRole("button", { name: "Add 3 variables", exact: true }).click();
+    await expect.poll(() => writes.length).toBe(beforeBulk + 1);
+    expect(writes.at(-1)?.names).toEqual(["APP_ONE", "APP_TWO", "APP_THREE"]);
+    await expect(page.getByText("3 variables added", { exact: true })).toBeVisible();
+    await expect(bulkValue).toHaveValue("");
+    await expect(page.getByRole("button", { name: "Replace APP_TWO", exact: true })).toBeVisible();
+    check("Pasted NAME=value lines save as separate variables in one write", true);
+
+    await page.getByRole("button", { name: "Copy from this Mac", exact: true }).click();
+    const copyDialog = page.getByRole("dialog", { name: "Copy from this Mac" });
+    await expect(copyDialog).toBeVisible();
+    await expect(copyDialog.getByRole("checkbox")).toHaveCount(4);
+    await expect(copyDialog.getByRole("checkbox", { name: /^APP_API_KEY/ })).toBeChecked();
+    await expect(copyDialog.getByRole("checkbox", { name: /^STRIPE_KEY/ })).toBeChecked();
+    await expect(copyDialog.getByRole("checkbox", { name: "DATABASE_URL Points to localhost" })).not.toBeChecked();
+    await expect(copyDialog.getByRole("checkbox", { name: "OPENAI_API_KEY Reserved in the cloud" })).toBeDisabled();
+    const beforeCopy = writes.length;
+    await copyDialog.getByRole("button", { name: "Save 2 variables", exact: true }).click();
+    await expect(copyDialog).toHaveCount(0);
+    expect(writes.length).toBe(beforeCopy + 1);
+    expect(writes.at(-1)?.names).toEqual(["APP_API_KEY", "STRIPE_KEY"]);
+    await expect(page.getByRole("button", { name: "Replace STRIPE_KEY", exact: true })).toBeVisible();
+    check("Copy from this Mac lists Local names with notes and saves the ticked ones in one write", true);
+
     await page.getByRole("button", { name: "Clear cloud defaults", exact: true }).click();
     await page.getByRole("button", { name: "Clear defaults", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
