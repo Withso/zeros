@@ -12,7 +12,7 @@ import type { Draft } from "../mcp-server-model";
 
 let host: HTMLDivElement;
 let root: Root;
-let actions: { [K in keyof McpServerDrawerActions]-?: ReturnType<typeof vi.fn> };
+let actions: { [K in Exclude<keyof McpServerDrawerActions, "onOpenLogs">]-?: ReturnType<typeof vi.fn> };
 
 const render = (row: McpRow, extra: {
   tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];

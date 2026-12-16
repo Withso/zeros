@@ -24,13 +24,13 @@ describe("MCP server logs on this computer", () => {
     expect(entry).toMatchObject({ name: "Play wright" });
     // Only the last 3 lines; the secret and a bearer token never stay.
     expect(entry!.log!.lines).toEqual(["npm ERR! auth •••• rejected", "Authorization: Bearer ••••", "ready"]);
-    const file = await readFile(entry!.log!.path, "utf8");
+    const file = await readFile(entry!.log!.path!, "utf8");
     expect(file).toContain("npm ERR! code ENOTFOUND\n");
     expect(file).not.toContain("fixture-token-1234");
     expect(file).not.toContain("abc.def");
-    expect((await stat(entry!.log!.path)).mode & 0o777).toBe(0o600);
+    expect((await stat(entry!.log!.path!)).mode & 0o777).toBe(0o600);
     expect((await stat(path.join(dir, "mcp"))).mode & 0o777).toBe(0o700);
-    expect(path.dirname(entry!.log!.path)).toBe(path.join(dir, "mcp"));
+    expect(path.dirname(entry!.log!.path!)).toBe(path.join(dir, "mcp"));
   });
 
   it("records the latest start failure with the lines before it, and forgets it once the server starts", async () => {
@@ -54,7 +54,7 @@ describe("MCP server logs on this computer", () => {
     const err = new PassThrough();
     logs.capture("chatty", [err], []);
     for (let i = 0; i < 6; i++) { err.write(`line ${i} ${"x".repeat(20)}\n`); await flush(); }
-    const file = logs.list()[0]!.log!.path;
+    const file = logs.list()[0]!.log!.path!;
     expect((await stat(file)).size).toBeLessThanOrEqual(64);
     expect((await stat(`${file}.1`)).size).toBeLessThanOrEqual(64);
     expect(await readFile(file, "utf8")).toContain("line 5");
