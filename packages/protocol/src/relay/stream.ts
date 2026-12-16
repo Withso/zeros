@@ -16,6 +16,8 @@ export type { Lane } from "./records";
 const THRESHOLD = { bulk: 65_536, control: 16_384 };
 const EMPTY = new Uint8Array();
 const NO_FRAME = { seq: 0, count: 0, index: 0, total: 0, bytes: EMPTY };
+const ORDER = ["control", "credit", "bulk"] as const;
+type Priority = (typeof ORDER)[number];
 const MAX_FRAME = MAX_BRIDGE_FRAME_BYTES + 4;
 
 export class ReassemblyBudget {
@@ -95,6 +97,31 @@ export class RelayStream {
     c.outgoing = { frame: Uint8Array.from(frame), index: 0 };
   }
 
+  /** Only inspect plaintext queues here. Losing a scheduling decision must never
+   * spend a nonce, advance a fragment, or give the peer credit. */
+  priority(closing = false): Priority | null {
+    if (this.closed) return null;
+    if (
+      closing
+        ? this.channels.control.send >= wireSize("control", 0)
+        : this.canSend("control")
+    )
+      return "control";
+    if (
+      this.channels.control.pending >= THRESHOLD.control ||
+      this.channels.bulk.pending >= THRESHOLD.bulk
+    )
+      return "credit";
+    return !closing && this.canSend("bulk") ? "bulk" : null;
+  }
+
+  private canSend(lane: Lane) {
+    const c = this.channels[lane];
+    if (!c.outgoing) return false;
+    const remaining = c.outgoing.frame.length - c.outgoing.index * BODY[lane];
+    return wireSize(lane, Math.min(BODY[lane], remaining)) <= c.send;
+  }
+
   private sendData(lane: Lane): Uint8Array | null {
     const c = this.channels[lane];
     if (!c.outgoing) return null;
@@ -129,11 +156,14 @@ export class RelayStream {
   }
 
   /** Call only when writable. A returned record must be sent next or the stream discarded. */
-  next(): Uint8Array | null {
+  next(closing = false): Uint8Array | null {
     check(!this.closed);
     try {
-      const control = this.sendData("control");
-      if (control) return control;
+      const priority = this.priority(closing);
+      if (!priority) return null;
+      if (priority === "control")
+        return closing ? this.finish() : this.sendData("control");
+      if (priority === "bulk") return this.sendData("bulk");
       for (const lane of ["control", "bulk"] as const) {
         const c = this.channels[lane];
         if (c.pending < THRESHOLD[lane]) continue;
@@ -146,7 +176,7 @@ export class RelayStream {
         this.granted(c);
         return packet;
       }
-      return this.sendData("bulk");
+      throw new Error("Missing relay credit");
     } catch (error) {
       this.abort();
       throw error;
@@ -245,5 +275,49 @@ export class RelayStream {
     this.partial = undefined;
     this.queueIn.length = 0;
     this.channels.control.outgoing = this.channels.bulk.outgoing = undefined;
+  }
+}
+
+/** One host socket shared by independent encrypted streams. There is no
+ * ciphertext queue here. The caller writes each result immediately, or drops
+ * the connection if the write fails. Remove streams on carrier teardown. */
+export class RelayWriter {
+  private readonly streams = new Set<RelayStream>();
+  private readonly closing = new Set<RelayStream>();
+  private readonly last = new Map<Priority, RelayStream>();
+
+  add(stream: RelayStream) {
+    this.streams.add(stream);
+  }
+
+  close(stream: RelayStream) {
+    check(this.streams.has(stream));
+    this.closing.add(stream);
+  }
+
+  remove(stream: RelayStream) {
+    this.streams.delete(stream);
+    this.closing.delete(stream);
+    for (const [priority, last] of this.last)
+      if (last === stream) this.last.delete(priority);
+  }
+
+  next(bufferedAmount: number): Uint8Array | null {
+    check(Number.isSafeInteger(bufferedAmount) && bufferedAmount >= 0);
+    if (bufferedAmount >= wireSize("bulk", BODY.bulk)) return null;
+    const streams = [...this.streams];
+    for (const priority of ORDER) {
+      const previous = this.last.get(priority);
+      const start = previous ? streams.indexOf(previous) + 1 : 0;
+      for (let i = 0; i < streams.length; i++) {
+        const stream = streams[(start + i) % streams.length];
+        const closing = this.closing.has(stream);
+        if (stream.priority(closing) !== priority) continue;
+        this.last.set(priority, stream);
+        if (closing && priority === "control") this.remove(stream);
+        return stream.next(closing);
+      }
+    }
+    return null;
   }
 }

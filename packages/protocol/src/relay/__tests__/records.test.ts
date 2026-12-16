@@ -12,7 +12,12 @@ import {
   beginRelay,
   transport,
 } from "../../crypto/noise/relay-noise";
-import { RelayStream, ReassemblyBudget, type Lane } from "../stream";
+import {
+  RelayStream,
+  RelayWriter,
+  ReassemblyBudget,
+  type Lane,
+} from "../stream";
 import {
   handshakeRecord,
   readHandshake,
@@ -21,7 +26,12 @@ import {
 } from "../records";
 
 const id: StreamId = { streamId: 42n, generation: 1 };
-function pair(memory = new ReassemblyBudget(), admitted = true) {
+function pair(
+  memory = new ReassemblyBudget(),
+  admitted = true,
+  streamId = id.streamId,
+) {
+  const address = { ...id, streamId };
   const key = generateEphemeralKeyPair();
   const context = {
     environment: "dev",
@@ -29,18 +39,18 @@ function pair(memory = new ReassemblyBudget(), admitted = true) {
     relayKeyGeneration: 1,
   } as const;
   const start = beginRelay(context, key.publicKey);
-  const first = readHandshake(id, handshakeRecord(id, start.message));
+  const first = readHandshake(address, handshakeRecord(address, start.message));
   const host = acceptRelay(context, key.secretKey, first);
   const client = start.finish(
-    readHandshake(id, handshakeRecord(id, host.message)),
+    readHandshake(address, handshakeRecord(address, host.message)),
   );
   const controller = new RelayStream(
-    id,
+    address,
     client,
     "controller",
     new ReassemblyBudget(),
   );
-  const server = new RelayStream(id, host.session, "host", memory);
+  const server = new RelayStream(address, host.session, "host", memory);
   if (admitted) {
     controller.admit();
     server.admit();
@@ -108,8 +118,12 @@ function decode(data: Uint8Array | null) {
 it.each(["other snapshot", "other read", "same read"])(
   "delivers cancel and a maximum answer during a stalled %s",
   (scenario) => {
-    const a = pair();
-    const b = scenario === "same read" ? a : pair();
+    const memory = new ReassemblyBudget();
+    const a = pair(memory);
+    const b = scenario === "same read" ? a : pair(memory, true, 43n);
+    const writer = new RelayWriter();
+    writer.add(a.server);
+    writer.add(b.server);
     const text = "🙂e\u0301אב".padEnd(4096, "\u0001");
     const result = request({
       type: "result",
@@ -118,7 +132,7 @@ it.each(["other snapshot", "other read", "same read"])(
     });
     a.server.queue("bulk", result);
     let inFlight = 0;
-    for (let packet = a.server.next(); packet; packet = a.server.next()) {
+    for (let packet = writer.next(0); packet; packet = writer.next(0)) {
       inFlight += packet.length;
       a.controller.receive(packet);
     }
@@ -140,9 +154,10 @@ it.each(["other snapshot", "other read", "same read"])(
       else if (received.type === "answer")
         turns.set(received.request.turnId, received.request.text);
       const reply = request({ ok: true, turnId: received.request.turnId });
-      expect(
-        decode(transfer(b.server, b.controller, "control", reply)).turnId,
-      ).toBe(action.request.turnId);
+      b.server.queue("control", reply);
+      expect(decode(b.controller.receive(writer.next(0)!)).turnId).toBe(
+        action.request.turnId,
+      );
     }
     expect(performance.now() - before).toBeLessThan(2000);
     expect([...turns.values()]).toEqual(["cancelled", text]);
@@ -310,4 +325,56 @@ it("keeps interrupted status when a close discards buffered or partial data", ()
     controller.receive(server.finish()!);
     expect(controller.endOfInput()).toBe("interrupted");
   }
+});
+
+it("schedules the shared host pipe before sealing, fairly within each priority", () => {
+  const a = pair();
+  const b = pair(undefined, true, 43n);
+  const writer = new RelayWriter();
+  writer.add(a.server);
+  writer.add(b.server);
+  const body = frame(300_000);
+  for (const peer of [a, b]) peer.server.queue("bulk", body);
+  expect(writer.next(65_559)).toBeNull();
+  // A full socket must not advance either stream's cipher or spend its window.
+  const urgent = frame(30);
+  b.server.queue("control", urgent);
+  expect(b.controller.receive(writer.next(65_558)!)).toEqual(urgent);
+  for (const peer of [a, b, a, b]) {
+    const next = writer.next(0)!;
+    expect(next.length).toBe(65_559);
+    expect(peer.controller.receive(next)).toBeNull();
+  }
+  transfer(b.controller, b.server, "bulk", frame(100_000));
+  expect(b.server.takeBulk()).toBeNull();
+  a.server.queue("control", urgent);
+  expect(a.controller.receive(writer.next(0)!)).toEqual(urgent);
+  const credit = writer.next(0)!;
+  expect(credit[1]).toBe(2);
+  expect(b.controller.receive(credit)).toBeNull();
+  writer.close(b.server);
+  b.controller.receive(writer.next(0)!);
+  expect(b.controller.endOfInput()).toBe("interrupted");
+  expect(writer.next(0)?.length).toBe(65_559);
+  expect(writer.next(0)).toBeNull();
+});
+
+it("waits for control credit before closing and keeps the other stream writable", () => {
+  const a = pair();
+  const b = pair(undefined, true, 43n);
+  const writer = new RelayWriter();
+  writer.add(a.server);
+  writer.add(b.server);
+  for (const size of [32768, 16384, 8192, 4096, 2048, 1024, 512]) {
+    a.server.queue("control", frame(size - 42));
+    a.controller.receive(writer.next(0)!);
+  }
+  writer.close(a.server);
+  b.server.queue("bulk", frame(64));
+  b.controller.receive(writer.next(0)!);
+  expect(b.controller.takeBulk()).toEqual(frame(64));
+  expect(writer.next(0)).toBeNull();
+  a.server.receive(a.controller.next()!);
+  a.controller.receive(writer.next(0)!);
+  expect(a.controller.endOfInput()).toBe("closed");
 });
