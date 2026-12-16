@@ -1,9 +1,10 @@
 // Explicit dev-only composition. The ordinary host and the SSH CLI never
 // create this listener. No ambient credentials or network clients here.
+import type { RemotePrincipal } from "@zeros/protocol/remote-host";
 import type Database from "better-sqlite3";
 import { MAX_REMOTE_INTRODUCTION_BYTES } from "@zeros/protocol/remote-pairing";
 import { handshakeRecord, readHandshake } from "@zeros/protocol/relay/records";
-import { signReply } from "@zeros/protocol/relay/replies";
+import { offerRelay, signReply, verifyRelayRequest } from "@zeros/protocol/relay/replies";
 import type { RelayKeys } from "@zeros/protocol/relay/rotation";
 import type { HostControllers } from "../host/controllers";
 import { HostRelayAdmission } from "../host/relay-admission";
@@ -83,6 +84,23 @@ export class RelayIngress implements ControllerListener {
     await this.track(this.sockets.publish(cert));
     await this.track(this.authority.flush());
     return cert;
+  }
+
+  async offer(
+    principal: RemotePrincipal, transcript: string, { nonce, signature }: { nonce: string; signature: string }, current: () => boolean,
+  ) {
+    const { controllers } = this.options;
+    const { controllerId, grantEpoch } = principal;
+    const key = controllers.deviceKey(controllerId);
+    const grant = controllers.grant(controllerId);
+    const request = { controllerId, grantEpoch, nonce };
+    const live = () => this.running && this.connected && current();
+    if (!key || !grant || grant.epoch !== grantEpoch || !live() ||
+        !verifyRelayRequest(key, transcript, request, signature)) invalid();
+    const certificate = await this.publish();
+    const passes = await this.authority.issueFor(grant, live);
+    if (!live() || !this.host) invalid();
+    return offerRelay(this.host.signer, transcript, { ...request, certificate, ...passes });
   }
 
   async stop() {
