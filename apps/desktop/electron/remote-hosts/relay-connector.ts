@@ -4,7 +4,7 @@
 import { WebSocket } from "ws";
 import type { Socket } from "node:net";
 import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
-import { PassBook, type Pass } from "@zeros/protocol/relay/passes";
+import { PassPublisher, type Pass } from "@zeros/protocol/relay/passes";
 import { encoded, randomToken } from "@zeros/protocol/relay/credentials";
 import {
   engineCommand, keyOf, localFrames, MAX_PACKET, MAX_QUEUED, openPrivateLink, packetRoute, records,
@@ -63,7 +63,7 @@ export class RelayConnector {
   private readonly replies = new Map<string, { command: string; waiting: Reply[] }>();
   private control?: Socket;
   private session?: string;
-  private book?: PassBook;
+  private publisher?: PassPublisher;
   private heartbeat?: NodeJS.Timeout;
   private missed = 0;
   private stopped = false;
@@ -152,10 +152,10 @@ export class RelayConnector {
       return;
     }
     const notice = roomNotice.parse(JSON.parse(text));
-    if (!this.book) {
+    if (!this.publisher) {
       if (notice.kind !== "ready") throw unavailable();
       const { roomKey, roomId, runtimeDir, token } = this.options;
-      this.book = new PassBook(roomKey, roomId, notice.epoch);
+      this.publisher = new PassPublisher(roomKey, roomId, notice.epoch, notice.challenge);
       const control = openPrivateLink(runtimeDir, "relay-control.sock", s =>
         sendLocal(s, { kind: "connect", token, roomId, epoch: notice.epoch }));
       this.control = control;
@@ -179,10 +179,10 @@ export class RelayConnector {
         if (body.kind === "issue") {
           const now = Date.now();
           if (body.until !== undefined && body.until <= now) return sendLocal(control, { kind: "refused", id });
-          const pass = this.book!.issue(body.scope, now, body.until);
-          this.request("published:" + pass.passId, { id, pass }, { kind: "publish", pass });
+          const publication = this.publisher!.issue(body.scope, now, body.until);
+          const { pass } = publication;
+          this.request("published:" + pass.passId, { id, pass }, publication);
         } else if (body.kind === "revoke") {
-          this.book!.revoke(body.passId);
           this.request("revoked:" + body.passId, { id }, body);
         } else if (body.kind === "certificate") {
           this.request("stored:" + body.certificate.generation, { id }, body);

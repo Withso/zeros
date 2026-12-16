@@ -519,6 +519,19 @@ const HOST_MIGRATIONS: readonly Readonly<HostMigration>[] = Object.freeze([
         END;
     `,
   },
+  {
+    version: 10,
+    name: "relay credential generations",
+    sql: `
+      -- Legacy passes share generation zero. They remain usable until the
+      -- controller proves receipt of a newer pair on a subsequent login.
+      ALTER TABLE host_relay_routes ADD COLUMN issue_set INTEGER NOT NULL DEFAULT 0
+        CHECK (issue_set >= 0 AND (scope <> 'pairing' OR issue_set = 0));
+      CREATE TRIGGER host_relay_issue_set_fixed BEFORE UPDATE OF issue_set ON host_relay_routes
+        WHEN NEW.issue_set IS NOT OLD.issue_set
+        BEGIN SELECT RAISE(ABORT, 'A relay pass cannot change generations'); END;
+    `,
+  },
 ]);
 
 /** The host's migrations, in order. A shipped migration never changes: a

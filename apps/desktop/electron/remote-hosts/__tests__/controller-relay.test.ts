@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { rmSync } from "node:fs";
 import { expect, it, onTestFinished } from "vitest";
 import { FULL, HOST, repoDestination } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
@@ -6,8 +8,8 @@ import { DevControllerRelay } from "../controller-relay";
 import { pairWithHarness, profileText, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
 import { relayFixture } from "./relay-fixture";
 
-async function setup(script: CarrierScript = {}) {
-  const { h, port, connector, authority } = await relayFixture();
+async function setup(script: CarrierScript = {}, rotateSoon = false) {
+  const { h, port, connector, authority, restartConnector, publish } = await relayFixture(rotateSoon);
   const open = socketCarrier(() => h.socketPath, undefined, script);
   const c = await testController(open);
   const { profile, keys, store, notices, sealing } = c;
@@ -24,7 +26,7 @@ async function setup(script: CarrierScript = {}) {
     if (!result.ok) throw new Error("connect failed: " + result.reading.state + "/" + result.reading.cause);
     return result.session;
   };
-  return { ...c, h, open, host, select, connect, connector, authority };
+  return { ...c, h, open, host, select, connect, connector, authority, restartConnector, publish };
 }
 
 it("adds Relay explicitly over SSH, recovers a lost create result and returns to SSH with one pairing", async () => {
@@ -236,3 +238,62 @@ it("keeps the controller and host in agreement when permission is denied over Re
   expect(await session.operate("AGENT_CANCEL", dest, { chatId, turnId })).toMatchObject({ ok: true });
   await expect.poll(() => events.map(event => event.kind)).toEqual(["permission", "done"]);
 });
+
+it("uses re-entry once if the room retires a displaced session pass", async () => {
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const record = c.store.get(HOST)!;
+  const credentials = await c.store.relayCredentials(record, c.sealing, () => true);
+  if (!("session" in credentials)) throw new Error("missing credentials");
+  const { open, request } = await import("../../../../../apps/relay/test/client");
+  let guest = await open("/stream", credentials.session);
+  await guest.json();
+  for (let i = 0; i < 3; i++) {
+    const next = await open("/stream", credentials.session);
+    expect(await guest.json()).toMatchObject({ code: "replaced" });
+    await next.json();
+    guest = next;
+  }
+  expect((await request("/stream", credentials.session)).status).toBe(403);
+  expect(await guest.json()).toMatchObject({ code: "pass-revoked" });
+  const opened = c.open.opened;
+  expect((await c.connect()).principal.controllerId).toBe(record.controllerId);
+  expect(c.open.opened).toBe(opened);
+  expect(c.store.get(HOST)!.carriers.relay!.session.passId).not.toBe(credentials.session.passId);
+});
+
+it.each([5, 120])("replays a turn after connector loss and a %i-second host clock advance across key rotation", async seconds => {
+  const c = await setup({}, true);
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const events: string[] = [];
+  const options: ConnectOptions = { onEvent: event => events.push(event.kind) };
+  const session = await c.connect(options);
+  const created = await session.operate("workspace.create", repoDestination("web"));
+  const { workspaceId } = created.result as { workspaceId: string };
+  const dest = { kind: "workspace" as const, hostId: HOST, workspaceId };
+  const chatId = randomUUID();
+  expect((await session.operate("chats.upsert", dest, { chat: { chatId } })).ok).toBe(true);
+  const turn = await session.operate("AGENT_PROMPT", dest, { chatId, prompt: "continue offline" });
+  const { turnId } = turn.result as { turnId: string };
+  c.h.clock.now += 500;
+  expect((await c.publish()).generation).toBe(2);
+  c.h.port.text(turnId, "still here");
+  await expect.poll(() => events).toEqual(["text"]);
+  c.connector.stop();
+  await session.ended;
+  expect(c.h.port.turns.get(turnId)?.running).toBe(true);
+  // The explicit long run holds the connector down in wall time too.
+  if (process.env.ZEROS_TEST_RELAY_OUTAGES === "1") await delay(seconds * 1000);
+  c.h.clock.now += seconds * 1000;
+  c.h.port.text(turnId, "offline");
+  c.h.port.finish(turnId);
+  await c.restartConnector();
+  const resumed = await c.connect(options);
+  expect(resumed.mode).toBe("replayed");
+  expect(events).toEqual(["text", "text", "done"]);
+  expect(c.h.port.turns.size).toBe(1);
+  expect(c.store.get(HOST)?.carriers.relay?.certificate.generation).toBe(2);
+  expect(resumed.principal).toEqual(session.principal);
+}, process.env.ZEROS_TEST_RELAY_OUTAGES === "1" ? 150_000 : 15_000);

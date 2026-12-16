@@ -41,6 +41,7 @@ type Base = { slot: string; policy: number; epoch: number };
 type Host = Base & {
   role: "host";
   nonce: string;
+  published: number;
   since: number;
   progress: Progress;
   rates: ReturnType<typeof buckets>;
@@ -289,6 +290,7 @@ export class Room extends DurableObject<Bindings> {
           ...base,
           role: "host",
           nonce,
+          published: 0,
           since: Date.now(),
           progress,
           rates,
@@ -344,7 +346,7 @@ export class Room extends DurableObject<Bindings> {
             now,
           ];
           if (p.replacements.length > 3) {
-            this.kv.put("pass:" + pass.passId, { ...p, revoked: true });
+            this.kv.delete("pass:" + pass.passId);
             this.closeStream(duplicate, "pass-revoked");
             return empty(403);
           }
@@ -373,7 +375,7 @@ export class Room extends DurableObject<Bindings> {
       ws.serializeAttachment(attachment);
       this.kv.put("binding", { ...r, lastUse: now });
       if (attachment.role === "host")
-        send(ws, { kind: "ready", epoch: r.epoch });
+        send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce });
       else {
         const { stream, generation, passId, scope } = attachment;
         send(this.host()!, {
@@ -399,7 +401,7 @@ export class Room extends DurableObject<Bindings> {
     if (host && state.hostNonce === (meta(host) as Host).nonce)
       send(host, { kind: "ended", stream, generation, code });
   }
-  private command(ws: WebSocket, r: Binding, data: string) {
+  private async command(ws: WebSocket, r: Binding, data: string, host: Host) {
     if (data.length > 1024) throw new Error("invalid");
     const input = JSON.parse(data);
     const now = this.now();
@@ -455,31 +457,30 @@ export class Room extends DurableObject<Bindings> {
       a.until = p.verifiedUntil ?? Math.min(p.exp, now + day);
       client.serializeAttachment(a);
       send(ws, input);
-    } else if (input.kind === "publish" && exact(input, ["kind", "pass"])) {
+    } else if (input.kind === "publish" && exact(input, ["kind", "sequence", "salt", "pass"])) {
       const pass = input.pass;
       if (!validPass(pass, r.roomId, r.roomKey, now) || pass.epoch !== r.epoch)
         throw new Error("invalid");
+      // A signed pass alone cannot be published again after deletion. Bind
+      // its id to this host socket and a strictly increasing publication.
+      if (!Number.isSafeInteger(host.published) || host.published < 0 ||
+          !Number.isSafeInteger(input.sequence) || Number(input.sequence) <= host.published ||
+          typeof input.salt !== "string" || !validId(input.salt, 16)) throw new Error("stale publication");
+      const message = ["zeros.relay.v1/publish", host.nonce, input.sequence, input.salt].join("\0");
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message));
+      if (pass.passId !== encode(new Uint8Array(digest, 0, 16)) || this.pass(pass.passId))
+        throw new Error("invalid publication");
       let count = 0;
       for (const [id, p] of this.allPasses()) {
-        if (p.exp <= now) this.kv.delete(id);
+        if (p.exp <= now || p.revoked) this.kv.delete(id);
         else count++;
       }
-      const prior = this.pass(pass.passId);
-      if (
-        prior &&
-        (prior.revoked || prior.exp !== pass.exp || prior.scope !== pass.scope)
-      )
-        throw new Error("immutable");
-      if (!prior) {
-        if (count >= 256) throw new Error("limit");
-        this.kv.put("pass:" + pass.passId, {
-          exp: pass.exp,
-          scope: pass.scope,
-          opens: 0,
-          attempts: [],
-          revoked: false,
-        });
-      }
+      if (count >= 256) throw new Error("limit");
+      host.published = Number(input.sequence);
+      ws.serializeAttachment(host);
+      this.kv.put("pass:" + pass.passId, {
+        exp: pass.exp, scope: pass.scope, opens: 0, attempts: [], revoked: false,
+      });
       send(ws, { kind: "published", passId: pass.passId });
     } else if (
       input.kind === "revoke" &&
@@ -487,8 +488,7 @@ export class Room extends DurableObject<Bindings> {
       typeof input.passId === "string" &&
       validId(input.passId, 16)
     ) {
-      const p = this.pass(input.passId);
-      if (p) this.kv.put("pass:" + input.passId, { ...p, revoked: true });
+      this.kv.delete("pass:" + input.passId);
       for (const client of this.clients())
         if ((meta(client) as Client).passId === input.passId)
           end(client, "pass-revoked");
@@ -636,7 +636,7 @@ export class Room extends DurableObject<Bindings> {
         )
           return this.closeAll("quota");
         ws.serializeAttachment(a);
-        this.command(ws, r, data);
+        await this.command(ws, r, data, a);
         await this.schedule();
       } catch {
         this.closeAll("paused");
