@@ -167,7 +167,8 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
                 placeholder="e.g. context7" className={fieldCls} autoComplete="off" spellCheck={false} />
             </SettingsField>
           ) : null}
-          <SettingsField label="Sign-in" className="items-start">
+          <SettingsField label="Sign-in" className="items-start"
+            hint={existing ? "Changing the URL or sign-in asks every account to sign in again." : undefined}>
             <SegmentedControl aria-label="Authentication" value={draft.auth} options={authOptions} disabled={disabled}
               onValueChange={(next) => set("auth", next as Draft["auth"])} />
           </SettingsField>

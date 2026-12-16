@@ -497,7 +497,7 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await page.goto(new URL(`${base}?gateway=down`, parent.url()).href);
     await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
     await chooseView(page, "This computer");
-    await expect(page.getByRole("alert").filter({ hasText: "Zeros couldn’t start the tool gateway on this computer." })).toBeVisible();
+    await expect(page.getByRole("alert").filter({ hasText: "Zeros couldn’t start the tool gateway on this computer" })).toBeVisible();
     await expect(row(page, "gateway-error")).toContainText("Paused on this computer");
     await expect(page.getByRole("region", { name: "Needs attention" })).toHaveCount(0);
     await shot(page, "gateway-down");

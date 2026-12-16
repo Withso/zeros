@@ -162,6 +162,9 @@ describe("the Add drawer", () => {
   it("labels a command's variables, adds them from a card row and says Add server (Cust-MCP-States #3)", async () => {
     await render(false, undefined, true);
     await act(async () => button("Custom server")!.click());
+    // A new server has no one signed in yet: no edit note (Cust-MCP-Edit-flows #1).
+    expect(host.textContent).toContain("Sign-in");
+    expect(host.textContent).not.toContain("asks every account to sign in again");
     await act(async () => [...host.querySelectorAll<HTMLButtonElement>("[role='radio'], button")].find((node) => node.textContent === "Command")!.click());
     expect(host.textContent).toContain("Environment variables");
     expect(host.querySelector("input[aria-label='Variable name 1']")).toBeNull();
