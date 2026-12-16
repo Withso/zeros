@@ -93,6 +93,10 @@ const HelloFrameSchema = z.object({
 
 /** Every frame a controller may send once admitted. There is deliberately no administration frame. */
 const ControllerFrameSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("relay-pass"), id: requestId,
+    nonce: z.string().regex(/^[A-Za-z0-9_-]{22}$/), signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
+  }),
   z.object({ type: z.literal("operate"), id: requestId, request: z.unknown(), params: z.unknown().optional() }).strict(),
   /** Read-only: what the host recorded for an operation already sent. Never claims or starts it. */
   z.object({ type: z.literal("status"), id: requestId, request: z.unknown(), params: z.unknown().optional() }).strict(),
@@ -270,6 +274,7 @@ export interface ControllerSessionHost {
 
 export interface ControllerListener {
   listen(host: ControllerSessionHost): Promise<void>;
+  offer(principal: RemotePrincipal, transcript: string, proof: { nonce: string; signature: string }, current: () => boolean): Promise<unknown>;
   stop(): Promise<void>;
 }
 
@@ -291,6 +296,8 @@ type Session = {
   expiryTimer: ReturnType<typeof setTimeout> | null;
   /** Device sessions only: a signed access-ended bound to this connection's handshake. */
   accessEnded?: SignedEnd;
+  /** Consumed once. Only an authenticated direct connection can add another carrier. */
+  directTranscript?: string;
 };
 
 export type RemoteResumeResult =
@@ -654,6 +661,7 @@ export class RemoteHostTransport {
     const session: Session = {
       socket, principal, version: admitted.version, structuredRefusals: speaksStructuredRefusals("device", admitted.version),
       live: false, inFlight: 0, ended: false, expiryTimer: null, accessEnded: admitted.accessEnded,
+      directTranscript: admitted.transcript,
     };
     this.register(session);
     this.send(session, admitted.welcome({ principal, grant: grantSummary(grant) }));
@@ -779,6 +787,16 @@ export class RemoteHostTransport {
   /** Every request reaches the host adapter, which authorizes it again; the session's principal is the authenticated one. */
   private route(session: Session, request: Exclude<ControllerFrame, { type: "resume" | "snapshot" }>): Promise<HostResult> {
     switch (request.type) {
+      case "relay-pass": {
+        const { admission } = this.deps;
+        const transcript = session.directTranscript;
+        if (!transcript || admission?.kind !== "device" || !admission.relay)
+          return Promise.resolve({ ok: false, reason: "not-available" });
+        session.directTranscript = undefined;
+        const current = () => this.admitting && !session.ended && !session.socket.destroyed && this.standing(session);
+        return admission.relay.offer(session.principal, transcript, request, current)
+          .then(result => current() ? { ok: true, result } as const : { ok: false, reason: "not-available" } as const);
+      }
       case "pending":
         return this.deps.adapter.pendingRequests(session.principal);
       case "operate":
