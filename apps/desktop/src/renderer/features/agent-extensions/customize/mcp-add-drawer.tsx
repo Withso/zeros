@@ -45,7 +45,7 @@ function RowIcon({ children }: { children: ReactNode }) {
   return <span aria-hidden="true" className="bg-selected-bg text-fg2 flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-3.5">{children}</span>;
 }
 
-export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, thisComputerNote, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange, repository, shareWith }: {
+export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canImport, initialStep, thisComputerOption, thisComputerNote, secretsStayHere = false, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange, repository, shareWith }: {
   /** The view the server is added to. */
   targetLabel: string;
   /** Who gets it there, after "Adds to <view>:". */
@@ -68,6 +68,9 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
   thisComputerOption?: boolean;
   /** The note when This computer only is ticked, if not the This computer view's. */
   thisComputerNote?: string;
+  /** It adds to this computer (This computer, a checkout), so its keys stay
+   * in this computer's vault (Cust-MCP-States #3). */
+  secretsStayHere?: boolean;
   /** Resolves true once the server is saved; `thisComputer` when it goes to
    * This computer instead; `required` when a shared server is on for every
    * member (members can't turn it off). */
@@ -234,6 +237,7 @@ export function McpAddDrawerContent({ targetLabel, targetHint, takenNames, canIm
           {/* Install for, or the Share form's own fields, come before
               Advanced; the step has no footnote (Cust-MCP-Add-flows #2). */}
           <McpConnectionForm value={connection} onChange={(next) => { setConnection(next); setDuplicate(null); }} disabled={saving}
+            secretsHere={!sharing && (secretsStayHere || (!!thisComputerOption && thisComputer))}
             {...(sharing ? { authOptions: SHARE_AUTH } : {})}>
             {sharing ? (
               <>

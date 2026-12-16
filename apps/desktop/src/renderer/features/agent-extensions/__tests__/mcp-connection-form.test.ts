@@ -35,4 +35,33 @@ describe("the connection form", () => {
     expect(host.textContent).not.toContain("Type");
     expect(host.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!.value).toBe("https://docs.example/mcp");
   });
+
+  const command = (line: string, env: Record<string, string> = {}) =>
+    connectionDraftFrom(secureDraftFromServer({ name: "postgres", transport: "stdio", command: line.split(" ")[0], args: line.split(" ").slice(1), env }));
+  const nameField = () => host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!;
+
+  it("shows the logo in Name and says where it comes from (Cust-MCP-Add-flows #2, States #3, Edit-flows #1)", async () => {
+    const acme = connectionDraftFrom({ ...secureDraftFromServer({ name: "acme-tools", transport: "http", url: "https://mcp.acme.dev/mcp" }), transport: "http" });
+    await act(async () => root.render(createElement(McpConnectionForm, { value: acme, onChange: () => {} })));
+    expect(nameField().closest("[data-slot='input-group']")!.querySelector("[data-mcp-letter-tile], img")).not.toBeNull();
+    expect(host.textContent).toContain("Logo from mcp.acme.dev.");
+    await act(async () => root.render(createElement(McpConnectionForm, { value: connectionDraftFrom({ ...secureDraftFromServer({ name: "linear", transport: "http", url: "https://mcp.linear.app/mcp" }), transport: "http" }), onChange: () => {}, legacyTransport: "http" })));
+    expect(host.textContent).toContain("Logo from linear.app.");
+    await act(async () => root.render(createElement(McpConnectionForm, { value: command("uvx mcp-postgres --readonly"), onChange: () => {} })));
+    expect(host.textContent).toContain("Logo found from the package.");
+    // Nothing to find a logo from: no line.
+    await act(async () => root.render(createElement(McpConnectionForm, { value: command("./bin/db"), onChange: () => {} })));
+    expect(host.textContent).not.toContain("Logo");
+    await act(async () => root.render(createElement(McpConnectionForm, { value: connectionDraftFrom({ ...secureDraftFromServer({ name: "dev", transport: "http", url: "http://localhost:3000/mcp" }), transport: "http" }), onChange: () => {} })));
+    expect(host.textContent).not.toContain("Logo");
+  });
+
+  it("says values stay in this computer's Keychain only where they do (Cust-MCP-States #3)", async () => {
+    await act(async () => root.render(createElement(McpConnectionForm, { value: command("uvx mcp-postgres", { DATABASE_URL: "postgres://x" }), onChange: () => {}, secretsHere: true })));
+    expect(host.textContent).toContain("Values stay in this computer’s Keychain.");
+    expect(host.textContent).not.toContain("Stored securely.");
+    await act(async () => root.render(createElement(McpConnectionForm, { value: command("uvx mcp-postgres", { DATABASE_URL: "postgres://x" }), onChange: () => {} })));
+    expect(host.textContent).toContain("Stored securely.");
+    expect(host.textContent).not.toContain("Keychain");
+  });
 });

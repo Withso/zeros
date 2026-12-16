@@ -7,6 +7,7 @@ import { useId, type ReactNode } from "react";
 import { ChevronRight, Trash2 } from "lucide-react";
 
 import { cn, Input } from "../../../shared/ui";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../../../shared/ui/primitives/input-group";
 import { Button } from "../../../shared/ui/primitives/button";
 import { IconButton } from "../../../shared/ui/primitives/icon-button";
 import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
@@ -14,7 +15,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../../shared/ui/primitives/elements";
 import { SettingsAddRow, SettingsField, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { KeyValueFields } from "../mcp-server-editor";
-import { nextKvId, type Draft, type KV, type OAuthClientMode, type Transport } from "../mcp-server-model";
+import { nextKvId, type Draft, type KV, type OAuthClientMode, type RawServer, type Transport } from "../mcp-server-model";
+import { McpLogo } from "./mcp-logo";
+import { mcpLogoSourceText } from "./mcp-logo-catalog";
 
 export interface ArgRow { id: number; value: string }
 
@@ -93,6 +96,27 @@ const KIND_OPTIONS = [
   { value: "command", label: "Command" },
 ] as const;
 
+/** What identifies a draft's product for its logo: its name and address. */
+function logoServer(draft: Draft, args: readonly ArgRow[]): RawServer {
+  return draft.transport === "stdio"
+    ? { name: draft.name, transport: "stdio", command: draft.command, args: args.map((row) => row.value) }
+    : { name: draft.name, transport: draft.transport, url: draft.url.trim() };
+}
+
+/** Name, with the server's logo inside the field and where the logo comes
+ * from under it (Cust-MCP-Add-flows #2, States #3, Edit-flows #1). */
+function NameField({ id, value, server, autoFocus, onChange }: { id: string; value: string; server: RawServer; autoFocus: boolean; onChange: (name: string) => void }) {
+  return (
+    <SettingsField label="Name" htmlFor={id} hint={mcpLogoSourceText(server) ?? undefined}>
+      <InputGroup>
+        <InputGroupAddon><McpLogo server={server} size="header" /></InputGroupAddon>
+        <InputGroupInput id={id} autoFocus={autoFocus} value={value} onChange={(event) => onChange(event.target.value)}
+          placeholder="e.g. context7" className="text-fg1 font-sans text-xs" autoComplete="off" spellCheck={false} />
+      </InputGroup>
+    </SettingsField>
+  );
+}
+
 /** A command's variables as one card: a row per variable, then "+ Add
  * variable" as the last row (Cust-MCP-States #3). */
 function VariableRows({ rows, onChange, disabled }: { rows: KV[]; onChange: (rows: KV[]) => void; disabled: boolean }) {
@@ -117,7 +141,7 @@ function VariableRows({ rows, onChange, disabled }: { rows: KV[]; onChange: (row
   );
 }
 
-export function McpConnectionForm({ value, onChange, legacyTransport, savedClientSecret = false, disabled = false, showName = true, nameAutoFocus = false, authOptions = AUTH_OPTIONS, children }: {
+export function McpConnectionForm({ value, onChange, legacyTransport, savedClientSecret = false, disabled = false, showName = true, nameAutoFocus = false, authOptions = AUTH_OPTIONS, secretsHere = false, children }: {
   value: ConnectionDraft;
   onChange: (next: ConnectionDraft) => void;
   /** An existing server's saved transport: its type stays as saved, with no
@@ -131,6 +155,9 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
   nameAutoFocus?: boolean;
   /** The Sign-in choices and their words (the Share form names them for members). */
   authOptions?: readonly AuthOption[];
+  /** Its keys and values stay in this computer's vault (This computer), not
+   * in Zeros (Myself, organizations) (Cust-MCP-States #3). */
+  secretsHere?: boolean;
   /** Fields of the drawer's own, placed after the connection and before the
    * Advanced disclosures (Cust-MCP-Add-flows #2, States #3). */
   children?: ReactNode;
@@ -141,6 +168,8 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
   const remote = draft.transport !== "stdio";
   const existing = legacyTransport !== undefined;
   const fieldCls = "text-fg1 font-sans text-xs";
+  const server = logoServer(draft, args);
+  const stored = secretsHere ? "Values stay in this computer’s Keychain." : "Stored securely.";
   return (
     <fieldset disabled={disabled} className="m-0 flex min-w-0 flex-col border-0 p-0">
       {/* Label above each control, as the frames stack them (Cust-MCP-Add-flows #2). */}
@@ -161,18 +190,13 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
             <Input id={`${id}-url`} value={draft.url} onChange={(event) => set("url", event.target.value)}
               placeholder="https://mcp.example.com/mcp" className={cn(fieldCls, "font-mono")} spellCheck={false} autoComplete="off" />
           </SettingsField>
-          {showName ? (
-            <SettingsField label="Name" htmlFor={`${id}-name`}>
-              <Input id={`${id}-name`} autoFocus={nameAutoFocus} value={draft.name} onChange={(event) => set("name", event.target.value)}
-                placeholder="e.g. context7" className={fieldCls} autoComplete="off" spellCheck={false} />
-            </SettingsField>
-          ) : null}
+          {showName ? <NameField id={`${id}-name`} value={draft.name} server={server} autoFocus={nameAutoFocus} onChange={(name) => set("name", name)} /> : null}
           <SettingsField label="Sign-in" className="items-start">
             <SegmentedControl aria-label="Authentication" value={draft.auth} options={authOptions} disabled={disabled}
               onValueChange={(next) => set("auth", next as Draft["auth"])} />
           </SettingsField>
           {draft.auth === "header" || (draft.auth === "oauth" && draft.headers.length > 0) ? (
-            <SettingsField label="Headers" hint="Stored securely. Use ${NAME} for a variable.">
+            <SettingsField label="Headers" hint={`${stored} Use \${NAME} for a variable.`}>
               <KeyValueFields kind="header" rows={draft.headers} onChange={(rows) => set("headers", rows)} />
             </SettingsField>
           ) : null}
@@ -188,12 +212,7 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
               }}
               placeholder="npx -y @acme/mcp" className={cn(fieldCls, "font-mono")} spellCheck={false} autoComplete="off" />
           </SettingsField>
-          {showName ? (
-            <SettingsField label="Name" htmlFor={`${id}-name`}>
-              <Input id={`${id}-name`} autoFocus={nameAutoFocus} value={draft.name} onChange={(event) => set("name", event.target.value)}
-                placeholder="e.g. context7" className={fieldCls} autoComplete="off" spellCheck={false} />
-            </SettingsField>
-          ) : null}
+          {showName ? <NameField id={`${id}-name`} value={draft.name} server={server} autoFocus={nameAutoFocus} onChange={(name) => set("name", name)} /> : null}
         </>
       )}
       {variablesApply(draft) ? remote ? (
@@ -201,7 +220,7 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
           <KeyValueFields kind="variable" rows={draft.env} onChange={(rows) => set("env", rows)} />
         </SettingsField>
       ) : (
-        <SettingsField label="Environment variables" hint="Stored securely.">
+        <SettingsField label="Environment variables" hint={stored}>
           <VariableRows rows={draft.env} onChange={(rows) => set("env", rows)} disabled={disabled} />
         </SettingsField>
       ) : null}

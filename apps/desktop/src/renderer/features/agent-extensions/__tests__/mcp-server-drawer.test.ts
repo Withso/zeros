@@ -268,6 +268,24 @@ describe("the server drawer", () => {
     expect(actions.onCancelSignIn).toHaveBeenCalled();
   });
 
+  it("edits with the logo in Name and where the keys are kept (Cust-MCP-Edit-flows #1, States #3)", async () => {
+    await render(localRow({ name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres"], env: { DATABASE_URL: "${zeros.secret}" } }));
+    await menu("Edit");
+    expect(host.querySelector<HTMLInputElement>("input[placeholder='e.g. context7']")!.closest("[data-slot='input-group']")).not.toBeNull();
+    expect(host.textContent).toContain("Logo found from the package.");
+    expect(host.textContent).toContain("Values stay in this computer’s Keychain.");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render(cloudRows([{
+      id: "11111111-1111-4111-8111-111111111111", kind: "mcp", owner: "user", repository: null, revision: 1,
+      config: { name: "postgres", transport: "stdio", command: "uvx", args: ["mcp-postgres"], env: { DATABASE_URL: "${zeros.secret}" } },
+      secrets: { env: ["DATABASE_URL"], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
+    }], { editable: true })[0]!);
+    await menu("Edit");
+    expect(host.textContent).toContain("Stored securely.");
+    expect(host.textContent).not.toContain("Keychain");
+  });
+
   it("keeps a saved OAuth client secret unless it is removed", async () => {
     await render(localRow({ name: "crm", transport: "http", url: "https://crm.example/mcp", auth: "oauth", oauth_client_mode: "custom", oauth_client_id: "client" }));
     await menu("Edit");
