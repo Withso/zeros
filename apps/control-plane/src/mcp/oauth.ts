@@ -26,20 +26,25 @@ interface Grant {
   account_id: string | null; envelope_binding: 1 | 2;
   /** The table the grant was read from (0324). */
   source: McpGrantSource;
+  /** The account the grant was read for: account_id, or the Default that a
+   * grant without an account belonged to in the same read. */
+  target: string | null;
 }
-/** One account's grant from either table. `$5` null is the Default account,
- * which also owns a grant an older replica saved without an account. An
- * account with a grant in both tables got the released one from an older
- * replica after its own, so the released one is newer and wins (saveGrant
- * then folds the two together). */
-const GRANT_QUERY = `WITH target AS (SELECT coalesce($5::uuid,(SELECT a.id FROM organization_mcp_accounts a
-    WHERE a.extension_id=$1 AND a.owner_user_id=$2 AND a.is_default)) AS id)
+/** One account's grant from either table. `$5` null is the Default account.
+ * A grant an older replica saved without an account is the Default's, decided
+ * in this same read, so a Default that moves never hands one account's turn
+ * another account's grant (D86). An account with a grant in both tables got
+ * the released one from an older replica after its own, so the released one
+ * is newer and wins (saveGrant then folds the two together). */
+const GRANT_QUERY = `WITH fallback AS (SELECT a.id FROM organization_mcp_accounts a
+    WHERE a.extension_id=$1 AND a.owner_user_id=$2 AND a.is_default),
+  target AS (SELECT coalesce($5::uuid,(SELECT id FROM fallback)) AS id)
   SELECT * FROM (
-    SELECT 'legacy' AS source,g.extension_id,g.owner_user_id,g.org_id,g.binding,g.revision,g.envelope,g.refresh_claim,g.refresh_started_at,g.account_id,g.envelope_binding
+    SELECT 'legacy' AS source,g.extension_id,g.owner_user_id,g.org_id,g.binding,g.revision,g.envelope,g.refresh_claim,g.refresh_started_at,g.account_id,g.envelope_binding,t.id AS target
       FROM organization_mcp_oauth g,target t WHERE g.extension_id=$1 AND g.owner_user_id=$2 AND g.org_id=$3 AND g.binding=$4
-      AND (g.account_id=t.id OR (g.account_id IS NULL AND $5::uuid IS NULL))
+      AND (g.account_id=t.id OR (g.account_id IS NULL AND t.id IS NOT DISTINCT FROM (SELECT id FROM fallback)))
     UNION ALL
-    SELECT 'account',n.extension_id,n.owner_user_id,n.org_id,n.binding,n.revision,n.envelope,n.refresh_claim,n.refresh_started_at,n.account_id,2::smallint
+    SELECT 'account',n.extension_id,n.owner_user_id,n.org_id,n.binding,n.revision,n.envelope,n.refresh_claim,n.refresh_started_at,n.account_id,2::smallint,t.id
       FROM organization_mcp_account_grants n,target t WHERE n.extension_id=$1 AND n.owner_user_id=$2 AND n.org_id=$3 AND n.binding=$4 AND n.account_id=t.id
   ) grants ORDER BY account_id IS NULL,source='account' LIMIT 1`;
 export interface McpAuthorization { headers: Record<string, string>; expiresAt?: number }
@@ -364,9 +369,10 @@ export class McpOAuth {
   /** `account`: the caller's account a repository chose for this server; none
    * is the Default account. */
   async authorization(org: string, user: string, id: string, force = false, account: string | null = null): Promise<McpAuthorization> {
-    // A repository that names the Default account signs in with the same
-    // grant as one that uses it implicitly, so both join one refresh.
-    if (account !== null && await this.isDefaultAccount(user, id, account)) account = null;
+    // No account is the Default, read once here: the request keeps that
+    // account even if another becomes the Default meanwhile (D86), and joins
+    // the refresh of a request that names it. Only that account's grant is returned.
+    account ??= await this.defaultAccount(user, id);
     const key = `${uuid(org)}:${uuid(user)}:${uuid(id)}:${account ?? "default"}`;
     const active = this.refreshes.get(key);
     if (active) {
@@ -380,9 +386,9 @@ export class McpOAuth {
     this.refreshes.set(key, { force, promise: flight });
     return flight;
   }
-  private async isDefaultAccount(user: string, id: string, account: string): Promise<boolean> {
-    return withSystemTx(this.store.pool, async tx => !!(await tx.query(`SELECT 1 FROM organization_mcp_accounts
-      WHERE id=$1 AND extension_id=$2 AND owner_user_id=$3 AND is_default`, [uuid(account), uuid(id), uuid(user)])).rowCount);
+  private async defaultAccount(user: string, id: string): Promise<string | null> {
+    return withSystemTx(this.store.pool, async tx => (await tx.query<{ id: string }>(`SELECT id FROM organization_mcp_accounts
+      WHERE extension_id=$1 AND owner_user_id=$2 AND is_default`, [uuid(id), uuid(user)])).rows[0]?.id ?? null);
   }
   /** `delivery.bothRun` must match the resolve that delivered the server.
    * `delivery.account`: the account a running turn started with (D86), null
@@ -399,9 +405,13 @@ export class McpOAuth {
       if (!resolution.servers.some(server => server.id === id)) throw mcpNotFound();
       return delivery.account !== undefined ? delivery.account : resolution.accounts.get(id) ?? null;
     };
-    const account = await selected();
+    // The account itself, never "the Default": the grant returned is that
+    // account's, and a repository that follows the Default must still follow
+    // it afterwards. None: the member has no account yet, so the only grant is
+    // one an older replica saved, which is the Default's whatever it becomes.
+    const account = await selected() ?? await this.defaultAccount(user, id);
     const result = await this.authorization(org, user, id, force, account);
-    if (await selected() !== account) throw mcpConflict();
+    if (account !== null && (await selected() ?? await this.defaultAccount(user, id)) !== account) throw mcpConflict();
     return result;
   }
   private async authorize(org: string, user: string, id: string, force: boolean, account: string | null): Promise<McpAuthorization> {
@@ -436,7 +446,7 @@ export class McpOAuth {
       if (!claimed.rowCount) throw authBusy();
       return { grant, material, refresh: true };
     });
-    let material = state.material, liveAccount = state.grant.account_id;
+    let material = state.material, liveAccount = state.grant.account_id, envelope = state.grant.envelope;
     const table = mcpGrantTable(state.grant.source);
     if (state.refresh) {
       try {
@@ -451,7 +461,7 @@ export class McpOAuth {
           const revision = state.grant.revision + 1, expires = material.expiresAt === undefined ? null : new Date(material.expiresAt);
           if (state.grant.source === "account") {
             // An account's own grant stays sealed to its account.
-            const envelope = sealMcpMaterial(material, mcpAccountBinding(org, user, state.grant.account_id!, revision), this.store.keys);
+            envelope = sealMcpMaterial(material, mcpAccountBinding(org, user, state.grant.account_id!, revision), this.store.keys);
             const updated = await tx.query(`UPDATE organization_mcp_account_grants SET revision=$5,envelope=$6,refresh_claim=NULL,refresh_started_at=NULL,
               access_expires_at=$8,refreshable=$9 WHERE extension_id=$1 AND owner_user_id=$2 AND revision=$3 AND refresh_claim=$4 AND binding=$7 AND account_id=$10`,
             [id, user, state.grant.revision, claim, revision, envelope, row.oauth_binding, expires, !!material.tokens?.refresh_token, state.grant.account_id]);
@@ -459,14 +469,15 @@ export class McpOAuth {
             return;
           }
           // A grant an older replica saved without an account joins the
-          // Default account. Renewal keeps the extension seal (binding 1) so
-          // older replicas still open it during a rolling deploy.
-          const account = state.grant.account_id ?? await defaultMcpAccount(tx, id, org, user);
+          // account it was read for: the Default at that read. Renewal keeps
+          // the extension seal (binding 1) so older replicas still open it
+          // during a rolling deploy.
+          const account = state.grant.account_id ?? state.grant.target ?? await defaultMcpAccount(tx, id, org, user);
           liveAccount = account;
-          const envelope = sealMcpMaterial(material, { organizationId: org, ownerUserId: user, id, revision, purpose: "oauth" }, this.store.keys);
+          envelope = sealMcpMaterial(material, { organizationId: org, ownerUserId: user, id, revision, purpose: "oauth" }, this.store.keys);
           const updated = await tx.query(`UPDATE organization_mcp_oauth SET revision=$5,envelope=$6,refresh_claim=NULL,refresh_started_at=NULL,
             access_expires_at=$8,refreshable=$9,account_id=$10,envelope_binding=1
-            WHERE extension_id=$1 AND owner_user_id=$2 AND revision=$3 AND refresh_claim=$4 AND binding=$7 AND account_id=$10`,
+            WHERE extension_id=$1 AND owner_user_id=$2 AND revision=$3 AND refresh_claim=$4 AND binding=$7 AND coalesce(account_id,$10)=$10`,
           [id, user, state.grant.revision, claim, revision, envelope, row.oauth_binding, expires, !!material.tokens?.refresh_token, account]);
           if (!updated.rowCount) throw mcpConflict();
         });
@@ -474,7 +485,7 @@ export class McpOAuth {
         await withSystemTx(this.store.pool, async tx => {
           await this.store.mutation(tx, org, user);
           const removed = await tx.query(`DELETE FROM ${table} WHERE extension_id=$1 AND owner_user_id=$2 AND refresh_claim=$3
-            AND account_id IS NOT DISTINCT FROM $4::uuid`, [id, user, claim, state.grant.account_id]);
+            AND (account_id IS NOT DISTINCT FROM $4::uuid OR account_id=$5::uuid)`, [id, user, claim, state.grant.account_id, state.grant.target]);
           // The Default's sign-in ran out rather than never happening (Cust-MCP-Signin #3).
           const ranOut = removed.rowCount && (state.grant.account_id === null ||
             (await tx.query("SELECT 1 FROM organization_mcp_accounts WHERE id=$1 AND is_default", [state.grant.account_id])).rowCount);
@@ -483,14 +494,18 @@ export class McpOAuth {
         throw authRequired();
       }
     }
-    // Revalidate after provider I/O and before releasing any token to a caller.
+    // Revalidate after provider I/O and before releasing any token to a
+    // caller: the very grant read or renewed above, by its sealed envelope, so
+    // a sign-out and a new sign-in at the same revision never passes for it.
+    // A grant without an account may since have joined the account it was read for.
     await withSystemTx(this.store.pool, async tx => {
       await this.store.member(tx, org, user);
       const current = await this.store.read(tx, org, user, id);
       if (current.revision !== row.revision || current.oauth_binding !== row.oauth_binding) throw mcpConflict();
       const live = await tx.query(`SELECT 1 FROM ${table} WHERE extension_id=$1 AND owner_user_id=$2
-        AND revision=$3 AND binding=$4 AND refresh_claim IS NULL AND account_id IS NOT DISTINCT FROM $5::uuid`,
-      [id, user, state.grant.revision + (state.refresh ? 1 : 0), row.oauth_binding, liveAccount]);
+        AND revision=$3 AND binding=$4 AND refresh_claim IS NULL AND envelope=$7::jsonb
+        AND (account_id IS NOT DISTINCT FROM $5::uuid OR account_id=$6::uuid)`,
+      [id, user, state.grant.revision + (state.refresh ? 1 : 0), row.oauth_binding, liveAccount, state.grant.target, JSON.stringify(envelope)]);
       if (!live.rowCount) throw authRequired();
     });
     const token = material.tokens;

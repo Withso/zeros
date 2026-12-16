@@ -268,6 +268,113 @@ d("organization MCP accounts", () => {
     expect(await authorize("org/b", id)).toBe("Bearer first");
   });
 
+  /** Remove and Undo as a replica released before 0324 runs them: it knows
+   * organization_mcp_oauth and accounts, never organization_mcp_account_grants. */
+  async function olderRemove(id: string) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(`INSERT INTO organization_mcp_removed(id,org_id,owner_user_id,server,exclusions,required,removed_by)
+        SELECT e.id,e.org_id,e.owner_user_id,to_jsonb(e),'[]'::jsonb,false,$2::uuid FROM organization_extensions e WHERE e.id=$1`, [id, admin]);
+      await client.query(`INSERT INTO organization_mcp_removed_members(server_id,org_id,user_id,accounts,oauth,account_repositories,member_off)
+        SELECT $1,$2,u.user_id,
+          coalesce((SELECT jsonb_agg(to_jsonb(a)) FROM organization_mcp_accounts a WHERE a.extension_id=$1 AND a.owner_user_id=u.user_id),'[]'::jsonb),
+          coalesce((SELECT jsonb_agg(to_jsonb(g)) FROM organization_mcp_oauth g WHERE g.extension_id=$1 AND g.owner_user_id=u.user_id),'[]'::jsonb),
+          coalesce((SELECT jsonb_agg(to_jsonb(m)) FROM organization_mcp_account_repositories m WHERE m.extension_id=$1 AND m.owner_user_id=u.user_id),'[]'::jsonb),
+          coalesce((SELECT jsonb_agg(to_jsonb(o)) FROM organization_mcp_member_off o WHERE o.extension_id=$1 AND o.user_id=u.user_id),'[]'::jsonb)
+        FROM (SELECT owner_user_id AS user_id FROM organization_mcp_accounts WHERE extension_id=$1
+          UNION SELECT owner_user_id FROM organization_mcp_oauth WHERE extension_id=$1
+          UNION SELECT owner_user_id FROM organization_mcp_account_repositories WHERE extension_id=$1
+          UNION SELECT user_id FROM organization_mcp_member_off WHERE extension_id=$1) u`, [id, org]);
+      await client.query("DELETE FROM organization_extensions WHERE id=$1", [id]);
+      await client.query("COMMIT");
+    } finally { client.release(); }
+  }
+  async function olderRestore(id: string) {
+    const client = await pool.connect();
+    const restore = async (table: string, rows: string) => {
+      const columns = (await client.query<{ name: string }>(`SELECT attname AS name FROM pg_attribute
+        WHERE attrelid=$1::regclass AND attnum>0 AND NOT attisdropped ORDER BY attnum`, [table])).rows.map(row => `"${row.name}"`).join(",");
+      await client.query(`INSERT INTO ${table}(${columns}) SELECT ${columns} FROM jsonb_populate_recordset(NULL::${table}, (${rows}))`, [id]);
+    };
+    try {
+      await client.query("BEGIN");
+      await restore("organization_extensions", "SELECT jsonb_agg(server) FROM organization_mcp_removed WHERE id=$1");
+      for (const [column, table] of [["accounts", "organization_mcp_accounts"], ["oauth", "organization_mcp_oauth"],
+        ["account_repositories", "organization_mcp_account_repositories"]] as const)
+        await restore(table, `SELECT coalesce(jsonb_agg(value),'[]') FROM organization_mcp_removed_members m,jsonb_array_elements(m.${column}) WHERE m.server_id=$1`);
+      await client.query("DELETE FROM organization_mcp_removed WHERE id=$1", [id]);
+      await client.query("COMMIT");
+    } finally { client.release(); }
+  }
+
+  it("keeps every account's grant when an older replica removes the server and this one restores it", async () => {
+    const { id, second } = await twoSignedIn();
+    await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+    await olderRemove(id);
+    expect(await own(second)).toBeUndefined();
+    await store.restore(org, admin, id);
+    expect(await authorize("org/a", id)).toBe("Bearer second");
+    expect(await authorize("org/b", id)).toBe("Bearer first");
+  });
+
+  it("keeps every account's grant when this replica removes the server and an older one restores it", async () => {
+    const { id, second } = await twoSignedIn();
+    await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+    await store.remove(org, admin, id, 1);
+    await olderRestore(id);
+    expect(await own(second)).toMatchObject({ refresh_claim: null });
+    expect(await authorize("org/a", id)).toBe("Bearer second");
+    expect(await authorize("org/b", id)).toBe("Bearer first");
+    // The snapshot is gone, so purging or removing again brings nothing back.
+    await store.signOutAccount(org, admin, id, second);
+    expect(await own(second)).toBeUndefined();
+  });
+
+  it("brings no grant back into a server added again under a removed one's id", async () => {
+    const { id, second } = await twoSignedIn();
+    await store.remove(org, admin, id, 1);
+    await store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: null, config: service });
+    await store.remove(org, admin, id, 1);
+    expect(await own(second)).toBeUndefined();
+    expect((await pool.query("SELECT count(*)::int AS count FROM organization_mcp_account_grants")).rows[0].count).toBe(0);
+  });
+
+  it("refuses a token read before its account signed out and signed in again", async () => {
+    const { id, first, second } = await twoSignedIn();
+    const read = store.read.bind(store);
+    for (const [account, token] of [[second, "second"], [first, "first"]] as const) {
+      let reads = 0;
+      // The second read is the check before the token is released: by then the
+      // account signed out and in again, and its new grant is at revision 1 too.
+      store.read = async (...args) => {
+        if (++reads === 2) {
+          await store.signOutAccount(org, admin, id, account);
+          onToken = tokens(`${token}-again`);
+          await signIn(admin, id, account);
+        }
+        return read(...args);
+      };
+      await expect(oauth.authorization(org, admin, id, false, account)).rejects.toMatchObject({ code: "mcp_auth_required" });
+      store.read = read;
+      expect((await oauth.authorization(org, admin, id, false, account)).headers.Authorization).toBe(`Bearer ${token}-again`);
+    }
+  });
+
+  it("keeps a running turn's account when the Default moves while it signs in (D86)", async () => {
+    const { id, first, second } = await twoSignedIn();
+    const get = store.get.bind(store);
+    let moved = false;
+    store.get = async (...args) => {
+      if (!moved) { moved = true; await store.updateAccount(org, admin, id, second, { isDefault: true }); }
+      return get(...args);
+    };
+    expect(await authorize("org/b", id, { account: first })).toBe("Bearer first");
+    store.get = get;
+    expect(await authorize("org/b", id)).toBe("Bearer second");
+    expect(await authorize("org/b", id, { account: first })).toBe("Bearer first");
+  });
+
   it("drops every account's grant when the server's sign-in identity changes", async () => {
     const { id, second } = await twoSignedIn();
     await store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: 1, config: { ...service, url: "https://other.example.test/mcp" } });
