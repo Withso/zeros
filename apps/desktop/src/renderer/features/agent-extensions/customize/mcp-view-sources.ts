@@ -54,8 +54,10 @@ import {
   setCloudMcpUse,
   setCloudMcpUsedIn,
   type CloudMcpExtension,
+  type CloudMcpLastCheck,
 } from "../mcp-cloud-api";
-import { cloudSecretFields, mcpRowIds } from "./mcp-drawer-model";
+import type { McpProbeResult } from "../mcp-server-editor";
+import { cloudSecretFields, mcpRowIds, mcpSourceText } from "./mcp-drawer-model";
 import { githubRepositoryOfRemote, rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
 
 export interface McpRow extends McpAvailability {
@@ -118,6 +120,8 @@ export function localRows(input: {
   repoRoot?: string;
   repositoryName?: string;
   canEdit: boolean;
+  /** When each server was added, by lowercase name (zeros.db; settings files have none). */
+  addedAt?: Readonly<Record<string, string>>;
 }): McpRow[] {
   const statuses = new Map<string, GatewayBackendStatusWire>((input.gateway?.servers ?? []).map((row) => [row.name, row]));
   const ids = mcpRowIds(input.servers, input.view);
@@ -132,7 +136,7 @@ export function localRows(input: {
       storage: input.storage,
       ...(input.repoRoot ? { repoRoot: input.repoRoot } : {}),
       ...(input.repositoryName ? { repositoryName: input.repositoryName } : {}),
-      source: "Added by you",
+      source: mcpSourceText("added", undefined, input.addedAt?.[asString(server.name).toLowerCase()]),
       canEdit: input.canEdit,
       status: down && isEnabledServer(server) ? GATEWAY_PAUSED : mcpConnectionView(server, undefined, status?.state),
       detail: (down ? input.gateway?.error : status?.detail) ?? undefined,
@@ -203,12 +207,41 @@ export function cloudRows(extensions: readonly CloudMcpExtension[] | undefined, 
       storage: "cloud",
       owner: extension.owner,
       repository: extension.repository,
-      source: extension.owner === "organization" ? "Shared by organization" : "Added by you",
+      source: mcpSourceText(extension.owner === "organization" ? "shared" : "added", extension.createdBy, extension.createdAt),
       canEdit: input.editable && extension.canEdit,
       ...(extension.owner === "organization" && extension.use === false ? { memberOff: true } : {}),
-      status: mcpConnectionView(extension.config, undefined, extension.config.auth === "oauth" ? extension.oauth?.status : undefined),
+      ...cloudStatus(extension),
     });
   });
+}
+
+/** A cloud row's status: a sign-in server's account, else the last check of
+ * this revision (anyone's for a shared server, as its keys are everyone's). */
+function cloudStatus(extension: CloudMcpExtension): Pick<McpRow, "status" | "toolCount"> {
+  const check = extension.lastCheck ?? undefined;
+  const toolCount = check?.status === "connected" ? check.toolCount : undefined;
+  if (extension.config.auth === "oauth") {
+    const status = mcpConnectionView(extension.config, undefined, extension.oauth?.status);
+    return { status, ...(extension.oauth?.status === "connected" && toolCount !== undefined ? { toolCount } : {}) };
+  }
+  return {
+    status: mcpConnectionView(extension.config, check && checkResult(check)),
+    ...(toolCount !== undefined ? { toolCount } : {}),
+  };
+}
+
+const checkResult = (check: CloudMcpLastCheck): McpProbeResult => ({
+  status: check.status,
+  stages: check.failedStage ? [{ stage: check.failedStage, status: "failed" }] : [],
+  ...(check.toolCount !== undefined ? { toolCount: check.toolCount } : {}),
+});
+
+/** Whether a check the drawer just made differs from the list's, so the
+ * list reads the one the control plane recorded. */
+export function cloudCheckChanged(listed: CloudMcpLastCheck | null | undefined, result: McpProbeResult): boolean {
+  if (!listed || listed.status !== result.status) return true;
+  if (result.status === "connected") return listed.toolCount !== result.toolCount;
+  return listed.failedStage !== result.stages.find((stage) => stage.status === "failed")?.stage;
 }
 
 /** Where a row in a repository view comes from. */
@@ -391,7 +424,8 @@ export function useLocalMcpSource(input: {
   }, [active, refreshGateway]);
   const rows = useMemo(() => localRows({
     servers, gateway: gatewayRead.data, view, storage: repoRoot ? "repo-local" : "local", repoRoot, repositoryName, canEdit,
-  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit]);
+    ...(layer?.mcpServersAddedAt ? { addedAt: layer.mcpServersAddedAt } : {}),
+  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit, layer?.mcpServersAddedAt]);
   return {
     bridge, execution, statusKey, servers, rows,
     loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true,

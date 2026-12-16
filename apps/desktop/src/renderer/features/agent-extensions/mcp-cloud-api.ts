@@ -20,6 +20,8 @@ const choicesSchema = z.object({
   usedIn: z.object({ excluded: z.array(z.string()).max(10000) }),
   accountRepositories: z.array(z.object({ repository: z.string(), accountId: uuid })).max(10000),
 });
+/** A person as the control plane names them: you, or a display name (null when they have none). */
+const authorSchema = z.object({ you: z.boolean(), name: z.string().max(512).nullable() });
 const extensionSchema = z.object({
   id: uuid, kind: z.literal("mcp"), owner: z.enum(["organization", "user"]), repository: z.string().nullable(),
   revision: z.number().int().positive(), config: z.record(z.string(), z.unknown()),
@@ -29,7 +31,16 @@ const extensionSchema = z.object({
   accounts: z.array(z.object({ id: uuid, label: z.string().nullable(), identity: z.string().nullable(), isDefault: z.boolean(),
     status: z.enum(["connected", "needs-auth"]) })).max(64).optional(),
   ...choicesSchema.partial().shape,
+  // The drawer's Source line; control planes before migration 0322 send neither.
+  createdAt: z.string().optional(), createdBy: authorSchema.nullable().optional(),
+  // The list's status for a server without sign-in (migration 0323). A check
+  // this client can't read is no check, not a broken list.
+  lastCheck: z.object({
+    status: z.enum(["connected", "needs-auth", "failed"]), toolCount: z.number().int().min(0).optional(),
+    failedStage: z.enum(["validation", "transport", "initialize", "tools"]).optional(), checkedAt: z.string(),
+  }).nullable().optional().catch(null),
 });
+export type CloudMcpLastCheck = NonNullable<z.infer<typeof extensionSchema>["lastCheck"]>;
 export type CloudMcpExtension = z.infer<typeof extensionSchema>;
 export type CloudMcpChoices = z.infer<typeof choicesSchema>;
 export const cloudMcpCache = new KeyedAsyncCache<CloudMcpExtension[]>(24);
@@ -86,6 +97,15 @@ export async function restoreCloudMcp(key: string, id: string): Promise<CloudMcp
   if (result.extension.id !== id) throw new Error("MCP response changed identity.");
   for (const listKey of [cloudMcpKey(organizationId, "local"), cloudMcpKey(organizationId, "cloud")]) cloudMcpCache.invalidate(listKey);
   return result.extension;
+}
+/** Who removed a server the caller could see, and when, while it can still be
+ * restored. A control plane before migration 0322 answers 404. */
+export async function readCloudMcpRemoval(key: string, id: string): Promise<{ removedAt: string; removedBy: z.infer<typeof authorSchema> | null }> {
+  const organizationId = assertMcpOwnerKey(key);
+  const result = await cloudAccountRequest(`${base(organizationId)}/${uuid.parse(id)}/mcp/removal`,
+    z.object({ removedAt: z.string(), removedBy: authorSchema.nullable() }));
+  assertMcpOwnerKey(key);
+  return result;
 }
 /** A member's and an owner's choices about one server (control plane
  * `PUT …/:id/mcp/use|required|used-in|account-repositories`). `key` carries the GitHub

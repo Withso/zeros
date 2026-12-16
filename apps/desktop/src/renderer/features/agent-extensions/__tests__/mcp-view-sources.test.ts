@@ -38,7 +38,7 @@ vi.mock("../mcp-cloud-api", async () => {
 });
 
 const {
-  canSwitchLocalUsedIn, canSwitchUsedIn, cloudRows, foundRows, inheritedRows, localRows, localUsedInRepositories, localViewRoots, localWriteParams,
+  canSwitchLocalUsedIn, canSwitchUsedIn, cloudCheckChanged, cloudRows, foundRows, inheritedRows, localRows, localUsedInRepositories, localViewRoots, localWriteParams,
   markLocalUsedHere, repositoryViewRows, rowOrigin, setMemberUse, setRepositoryAccount, setServerUsedIn, useCloudMcpSource, useLocalUsedIn,
 } = await import("../customize/mcp-view-sources");
 
@@ -82,6 +82,55 @@ describe("row builders", () => {
     // Paused, not failed: the page names the one problem (Cust-MCP-Page-states #3).
     expect(down[0]).toMatchObject({ detail: "Gateway can't start", needsAttention: false, status: { label: "Paused on this computer" } });
     expect(down[1]!.needsAttention).toBe(false);
+  });
+
+  it("name who added each server and when, from the control plane and zeros.db", () => {
+    const added = new Date(2026, 11, 2, 9).toISOString(), shared = new Date(2026, 11, 3, 9).toISOString();
+    const rows = cloudRows([
+      extension("a", "user", "mine", { createdAt: added, createdBy: { you: true, name: "Ada" } }),
+      extension("b", "organization", "shared", { createdAt: shared, createdBy: { you: false, name: "Ravi" } }),
+      extension("c", "organization", "legacy"),
+    ], { editable: true });
+    expect(rows.map((row) => row.source)).toEqual(["Added by you · 2 Dec", "Shared by Ravi (admin) · 3 Dec", "Shared by organization"]);
+    const local = localRows({ servers: [{ name: "Docs", transport: "http", url: "https://docs.example/mcp" }, { name: "fs", command: "npx" }],
+      gateway: undefined, view: "local", storage: "local", canEdit: true, addedAt: { docs: added } });
+    expect(local.map((row) => row.source)).toEqual(["Added by you · 2 Dec", "Added by you"]);
+  });
+
+  it("show the last check of a server without sign-in, and keep sign-in servers on their account", () => {
+    const checkedAt = "2026-12-01T09:00:00.000Z";
+    const keyed = { config: { name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "header", header_name: "Authorization" } };
+    const open = { config: { name: "open", transport: "http", url: "https://open.example/mcp" } };
+    const rows = cloudRows([
+      extension("a", "organization", "docs", { ...keyed, lastCheck: { status: "connected", toolCount: 12, checkedAt } }),
+      extension("b", "user", "open", { ...open, lastCheck: { status: "failed", failedStage: "transport", checkedAt } }),
+      extension("c", "user", "docs", { ...keyed, lastCheck: { status: "needs-auth", checkedAt } }),
+      extension("d", "user", "open", open),
+      extension("e", "user", "linear", { oauth: { status: "connected" }, lastCheck: { status: "connected", toolCount: 3, checkedAt } }),
+      extension("f", "user", "notion", { oauth: { status: "needs-auth" }, lastCheck: { status: "connected", toolCount: 3, checkedAt } }),
+    ], { editable: true });
+    expect(rows.map((row) => [row.status.label, row.toolCount, row.needsAttention])).toEqual([
+      ["Connected", 12, false],
+      ["Connection failed", undefined, true],
+      ["Check API key", undefined, true],
+      ["Needs connection", undefined, false],
+      ["Connected", 3, false],
+      ["Sign-in required", undefined, true],
+    ]);
+    expect(rows[1]!.status.hint).toBe("Couldn’t reach the server. Check the URL.");
+    expect(rows[0]!.status.hint).toBe("12 tools available.");
+  });
+
+  it("tell when a fresh check differs from the listed one", () => {
+    const checkedAt = "2026-12-01T09:00:00.000Z";
+    expect(cloudCheckChanged(undefined, { status: "connected", stages: [], toolCount: 2 })).toBe(true);
+    expect(cloudCheckChanged(null, { status: "failed", stages: [] })).toBe(true);
+    expect(cloudCheckChanged({ status: "connected", toolCount: 2, checkedAt }, { status: "connected", stages: [], toolCount: 2 })).toBe(false);
+    expect(cloudCheckChanged({ status: "connected", toolCount: 2, checkedAt }, { status: "connected", stages: [], toolCount: 3 })).toBe(true);
+    expect(cloudCheckChanged({ status: "failed", failedStage: "transport", checkedAt },
+      { status: "failed", stages: [{ stage: "transport", status: "failed" }] })).toBe(false);
+    expect(cloudCheckChanged({ status: "failed", failedStage: "transport", checkedAt },
+      { status: "failed", stages: [{ stage: "tools", status: "failed" }] })).toBe(true);
   });
 
   it("list managed and other tools' servers read-only, without the ones already added", () => {

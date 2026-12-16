@@ -11,6 +11,7 @@ import {
   mcpConfigurationText,
   mcpRowIds,
   mcpServerMetadata,
+  mcpSourceText,
   moveConfirmText,
   moveNameError,
   movedSecretNames,
@@ -23,6 +24,30 @@ import {
   usedInSummary,
   type ThisComputerOnlyContext,
 } from "../customize/mcp-drawer-model";
+
+describe("the MCP drawer's Source line", () => {
+  const now = new Date(2026, 11, 16, 15, 0).getTime();
+  const at = (month: number, day: number, hour = 9, year = 2026) => new Date(year, month, day, hour).toISOString();
+  it("names who added a server and when (Cust-MCP-Drawer, Roles #1)", () => {
+    expect(mcpSourceText("added", { you: true, name: "Ada" }, at(11, 2), now)).toBe("Added by you · 2 Dec");
+    expect(mcpSourceText("shared", { you: false, name: "Ravi" }, at(11, 3), now)).toBe("Shared by Ravi (admin) · 3 Dec");
+    expect(mcpSourceText("shared", { you: true, name: "Ravi" }, at(11, 3), now)).toBe("Shared by you · 3 Dec");
+    // An admin without a display name, or one whose account is gone.
+    expect(mcpSourceText("shared", { you: false, name: null }, at(11, 3), now)).toBe("Shared by an admin · 3 Dec");
+    expect(mcpSourceText("added", { you: true, name: null }, at(11, 16, 14), now)).toBe("Added by you · today");
+    expect(mcpSourceText("added", { you: true, name: null }, at(10, 20, 9, 2025), now)).toBe("Added by you · 20 Nov 2025");
+  });
+  it("says who removed a server, just now (Roles #3)", () => {
+    expect(mcpSourceText("removed", { you: false, name: "Ravi" }, new Date(now - 20_000).toISOString(), now)).toBe("Removed by Ravi (admin) · just now");
+    expect(mcpSourceText("removed", { you: false, name: "Ravi" }, new Date(now - 5 * 60_000).toISOString(), now)).toBe("Removed by Ravi (admin) · 5 min ago");
+    expect(mcpSourceText("removed", null, undefined, now)).toBe("Removed by an admin");
+  });
+  it("falls back to today's words without an author or a date", () => {
+    expect(mcpSourceText("added", undefined, undefined, now)).toBe("Added by you");
+    expect(mcpSourceText("shared", null, at(11, 3), now)).toBe("Shared by organization · 3 Dec");
+    expect(mcpSourceText("shared", undefined, "not a date", now)).toBe("Shared by organization");
+  });
+});
 
 describe("the MCP drawer's metadata", () => {
   it("ends with source, transport, address, availability and identifier", () => {
