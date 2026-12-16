@@ -1,0 +1,191 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { bundle, name, startStage } from "./staging-worker";
+import {
+  checkBudget,
+  provision,
+  rehearsal,
+  stagingTarget,
+} from "./staging-run";
+import { exercise } from "./staging-traffic";
+import { duration, rooms } from "../src/staging-proof";
+
+type Access = { account: string; token: string };
+const api = "https://api.cloudflare.com/client/v4";
+const cli = fileURLToPath(
+  new URL(
+    "../../web/node_modules/wrangler/wrangler-dist/cli.js",
+    import.meta.url,
+  ),
+);
+export function credentials(env: NodeJS.ProcessEnv): Access {
+  const account = env.RELAY_STAGING_ACCOUNT_ID,
+    token = env.RELAY_STAGING_API_TOKEN;
+  if (!account || !/^[0-9a-f]{32}$/.test(account) || !token)
+    throw Error("missing staging access");
+  return { account, token };
+}
+
+// Excess duration rounds up in million GB-second units. Even one unit
+// exceeds this pilot's entire budget. Require a recent operator reading of
+// unused included duration, net of other workloads and reporting lag.
+export function checkDurationHeadroom(env: NodeJS.ProcessEnv, now = Date.now()) {
+  const measured = Date.parse(env.RELAY_STAGING_MEASURED_AT ?? "");
+  const remaining = Number(env.RELAY_STAGING_REMAINING_GBS);
+  const fleet = rooms + Math.ceil(rooms / 3) + 1;
+  // Allow another 15 minutes for outstanding I/O after the run deadline.
+  const required = fleet * 0.128 * (duration / 1000 + 900);
+  if (
+    !Number.isFinite(measured) ||
+    measured > now ||
+    now - measured > 300_000 ||
+    !Number.isSafeInteger(remaining) ||
+    remaining < Math.ceil(required)
+  )
+    throw Error("insufficient or unverified duration headroom");
+}
+type Settings = {
+  bindings?: Array<{ name: string; type: string; text?: string }>;
+  tail_consumers?: unknown[];
+};
+export function checkTarget(settings: Settings) {
+  const allowed = new Set([
+    "ENVIRONMENT",
+    "ENABLED",
+    "RUN_UNTIL",
+    "RUN_KEY",
+    "TICKET_PUBLIC_KEY",
+    "DIRECTORY",
+    "ROOMS",
+    "OWNERS",
+    "ROOM_LIMIT",
+    "PASS_LIMIT",
+  ]);
+  const bindings = settings.bindings;
+  if (
+    !Array.isArray(bindings) ||
+    settings.tail_consumers?.length ||
+    bindings.some((b) => !allowed.has(b.name) || b.type === "secret_text")
+  )
+    throw Error("unexpected bindings");
+  if (
+    bindings.length &&
+    (!bindings.some((b) => b.name === "ENVIRONMENT" && b.text === "staging") ||
+      !bindings.some((b) => b.name === "ENABLED" && b.text === "0"))
+  )
+    throw Error("worker occupied");
+}
+
+async function preflight(access: Access) {
+  async function get<T>(path: string): Promise<T> {
+    const response = await fetch(
+      api + "/accounts/" + access.account + "/workers/" + path,
+      {
+        headers: { authorization: "Bearer " + access.token },
+        redirect: "error",
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    if (!response.ok) throw Error("preflight failed");
+    const body = (await response.json()) as { success: boolean; result: T };
+    if (body.success !== true || !body.result) throw Error("preflight failed");
+    return body.result;
+  }
+  const { subdomain } = await get<{ subdomain: string }>("subdomain");
+  const worker = await get<{ subdomain?: { enabled?: boolean } }>(
+    "workers/" + name,
+  );
+  if (worker.subdomain?.enabled !== true)
+    throw Error("missing isolated endpoint");
+  checkTarget(await get<Settings>("scripts/" + name + "/settings"));
+  return stagingTarget("https://" + name + "." + subdomain + ".workers.dev");
+}
+
+// No local credentials, Wrangler login state, inherited deploy target or
+// external telemetry in the generated project. Never forward raw CLI output.
+async function deploy(dir: string, access?: Access) {
+  const args = [cli, "deploy", "--no-bundle"];
+  if (!access) args.push("--dry-run");
+  const env: NodeJS.ProcessEnv = {
+    HOME: dir,
+    PATH: process.env.PATH,
+    CI: "1",
+    WRANGLER_SEND_METRICS: "false",
+    WRANGLER_LOG_PATH: join(dir, "private.log"),
+  };
+  if (access) {
+    env.CLOUDFLARE_API_TOKEN = access.token;
+    env.CLOUDFLARE_ACCOUNT_ID = access.account;
+  }
+  try {
+    await promisify(execFile)(process.execPath, args, {
+      cwd: dir,
+      env,
+      timeout: 90_000,
+      killSignal: "SIGKILL",
+    });
+  } catch {
+    throw Error("deployment failed");
+  }
+}
+
+// Disable even after an ambiguous publish failure or a failed cleanup.
+export async function withDeployment<T>(
+  publish: (mode: boolean | "drain") => Promise<void>,
+  execute: (drain: () => Promise<void>) => Promise<T>,
+) {
+  try {
+    await publish(true);
+    return await execute(() => publish("drain"));
+  } finally {
+    await publish(false);
+  }
+}
+
+export async function runStage(
+  mode: "--dry-run" | "--live" | "--preflight" | "--local",
+  env: NodeJS.ProcessEnv,
+) {
+  checkBudget(2000, 10000, 32 * 1024 * 1024);
+  if (mode === "--local") {
+    const keys = provision();
+    const local = await startStage(keys);
+    try {
+      return await exercise(rehearsal(local.origin, keys));
+    } finally {
+      await local.close();
+    }
+  }
+  const access = mode === "--dry-run" ? undefined : credentials(env);
+  if (mode === "--live") checkDurationHeadroom(env);
+  const origin = access ? await preflight(access) : undefined;
+  if (mode === "--preflight") return { ready: true };
+  const keys = provision();
+  const worker = await bundle(keys);
+  try {
+    worker.enable(true);
+    await deploy(worker.dir);
+    if (!access || !origin) return { dryRun: true };
+    checkDurationHeadroom(env);
+    const started = new Date().toISOString();
+    return await withDeployment(
+      async (mode) => {
+        worker.enable(mode);
+        await deploy(worker.dir, access);
+      },
+      async (drain) => {
+        const run = rehearsal(origin, keys);
+        await run.ready("1");
+        const report = await exercise(run, 100, async () => {
+          await drain();
+          await run.ready("drain");
+        });
+        return { started, ...report };
+      },
+    );
+  } finally {
+    worker.dispose();
+  }
+}

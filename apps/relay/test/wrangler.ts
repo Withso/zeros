@@ -57,33 +57,9 @@ export async function localWrangler(roomId: string, roomKey: string) {
         { name: "PASS_LIMIT", namespace_id: "2", simple: { limit: 10, period: 60 } },
       ],
     }));
-    const cli = fileURLToPath(new URL("../../web/node_modules/wrangler/wrangler-dist/cli.js", import.meta.url));
-    const child = fork(cli, [
-      "dev", "--local", "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0", "--no-bundle",
-      "--persist-to", join(dir, "state"), "--no-show-interactive-dev-session",
-    ], {
-      cwd: dir, detached: true, silent: true, execArgv: [],
-      env: { HOME: dir, PATH: process.env.PATH, WRANGLER_SEND_METRICS: "false", WRANGLER_REGISTRY_PATH: join(dir, "registry"), CI: "1" },
-    });
-    child.stdout?.resume();
-    child.stderr?.resume();
-    const exited = once(child, "exit");
-    stop = async () => {
-      if (!child.pid || child.exitCode !== null || child.signalCode) return;
-      const kill = (signal: NodeJS.Signals) => {
-        try { process.kill(-child.pid!, signal); } catch { /* group already exited */ }
-      };
-      kill("SIGTERM");
-      const limit = setTimeout(() => kill("SIGKILL"), 3500);
-      try { await exited; } finally { clearTimeout(limit); }
-    };
-    const [message] = await Promise.race([
-      once(child, "message", { signal: AbortSignal.timeout(20_000) }),
-      exited.then(() => { throw new Error("local wrangler did not start"); }),
-    ]);
-    const { event, ip, port } = JSON.parse(String(message));
-    if (event !== "DEV_SERVER_READY" || ip !== "127.0.0.1" || !Number.isInteger(port) || port <= 0 || port > 65535)
-      throw new Error("unexpected development endpoint");
+    const local = await launchLocalWorker(dir);
+    const { port } = local;
+    stop = local.stop;
     const ticket = await issueHostTicket({
       environment: "dev", currentHost: () => ({ owner, session: "fixture" }),
       async reserve(...args) {
@@ -100,6 +76,42 @@ export async function localWrangler(roomId: string, roomKey: string) {
     return { close, port: port as number, ticket: ticket.ticket, slot: ticket.slot };
   } catch (error) {
     await close();
+    throw error;
+  }
+}
+
+export async function launchLocalWorker(dir: string) {
+  const cli = fileURLToPath(new URL("../../web/node_modules/wrangler/wrangler-dist/cli.js", import.meta.url));
+  const child = fork(cli, [
+    "dev", "--local", "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0", "--no-bundle",
+    "--persist-to", join(dir, "state"), "--no-show-interactive-dev-session",
+  ], {
+    cwd: dir, detached: true, silent: true, execArgv: [],
+    env: { HOME: dir, PATH: process.env.PATH, WRANGLER_SEND_METRICS: "false", WRANGLER_REGISTRY_PATH: join(dir, "registry"), CI: "1" },
+  });
+  child.stdout?.resume();
+  child.stderr?.resume();
+  const exited = once(child, "exit");
+  const stop = async () => {
+    if (!child.pid || child.exitCode !== null || child.signalCode) return;
+    const kill = (signal: NodeJS.Signals) => {
+      try { process.kill(-child.pid!, signal); } catch { /* group already exited */ }
+    };
+    kill("SIGTERM");
+    const limit = setTimeout(() => kill("SIGKILL"), 3500);
+    try { await exited; } finally { clearTimeout(limit); }
+  };
+  try {
+    const [message] = await Promise.race([
+      once(child, "message", { signal: AbortSignal.timeout(20_000) }),
+      exited.then(() => { throw new Error("local wrangler did not start"); }),
+    ]);
+    const { event, ip, port } = JSON.parse(String(message));
+    if (event !== "DEV_SERVER_READY" || ip !== "127.0.0.1" || !Number.isInteger(port) || port <= 0 || port > 65535)
+      throw new Error("unexpected development endpoint");
+    return {port: port as number, stop};
+  } catch (error) {
+    await stop();
     throw error;
   }
 }

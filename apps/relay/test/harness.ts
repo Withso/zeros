@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { build } from "esbuild";
-import { Miniflare } from "miniflare";
+import type { Miniflare } from "miniflare";
+import { localRuntime } from "./workerd";
 import { afterAll, beforeAll, expect } from "vitest";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -50,6 +51,11 @@ export async function start(enabled = "1") {
         }
         return super.webSocketMessage(ws,data);
       }
+      async expireRun(){
+        const r=this.ctx.storage.kv.get("binding");
+        this.ctx.storage.kv.put("binding",{...r,deadline:Date.now()-1});
+        await this.ctx.storage.setAlarm(Date.now()+1);
+      }
       async age(ms){
         const r=this.ctx.storage.kv.get("binding");
         this.ctx.storage.kv.put("binding",{...r,lastUse:Date.now()-ms});
@@ -87,65 +93,10 @@ export async function start(enabled = "1") {
     platform: "browser",
     external: ["cloudflare:workers"],
   });
-  mf = new Miniflare({
-    resourcePersistencePath: root,
-    host: "127.0.0.1",
-    unsafeInspectDurableObjects: true,
-    logRequests: false,
-    telemetry: { enabled: false },
-    enableDevRegistry: false,
-    workers: [
-      {
-        config: {
-          name: "relay",
-          compatibilityDate: "2026-10-23",
-          manifest: {
-            mainModule: "worker.mjs",
-            modules: {
-              "worker.mjs": { type: "esm", contents: outputFiles[0].text },
-            },
-          },
-          env: {
-            ENABLED: { type: "text", value: enabled },
-            ENVIRONMENT: { type: "text", value: "dev" },
-            TICKET_PUBLIC_KEY: {
-              type: "text",
-              value: Buffer.from(issuer.publicKey).toString("base64url"),
-            },
-            DIRECTORY: {
-              type: "durable-object",
-              worker: "relay",
-              exportName: "Directory",
-            },
-            ROOM_LIMIT: {
-              type: "rate-limit",
-              namespace: "1",
-              simple: { limit: 30, period: 60 },
-            },
-            PASS_LIMIT: {
-              type: "rate-limit",
-              namespace: "2",
-              simple: { limit: 10, period: 60 },
-            },
-            OWNERS: {
-              type: "durable-object",
-              worker: "relay",
-              exportName: "OwnerRooms",
-            },
-            ROOMS: {
-              type: "durable-object",
-              worker: "relay",
-              exportName: "Room",
-            },
-          },
-          exports: {
-            Directory: { type: "durable-object", storage: "sqlite" },
-            OwnerRooms: { type: "durable-object", storage: "sqlite" },
-            Room: { type: "durable-object", storage: "sqlite" },
-          },
-        },
-      },
-    ],
+  mf = localRuntime(root, outputFiles[0].text, {
+    ENABLED: enabled,
+    ENVIRONMENT: "dev",
+    TICKET_PUBLIC_KEY: Buffer.from(issuer.publicKey).toString("base64url"),
   });
   await mf.ready;
 }

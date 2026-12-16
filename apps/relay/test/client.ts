@@ -90,6 +90,7 @@ export async function inspect(roomId: string) {
   const ns = await mf.getDurableObjectNamespace("ROOMS");
   return ns.get(ns.idFromName(roomId)) as unknown as {
     impair(kind: string): Promise<void>;
+    expireRun(): Promise<void>;
     age(ms: number): Promise<void>;
     inspect(): Promise<{
       binding?: unknown;
