@@ -2861,11 +2861,20 @@ export async function bridgeSettingsWriteRaw(
 /** A notice about this Mac's own settings files (engine/settings/notices.ts). Never carries a value. */
 export interface SettingsNoticeWire {
   id: string;
-  kind: "change-not-applied" | "mcp-keys-moved";
+  kind: "change-not-applied" | "mcp-keys-moved" | "mcp-servers-moved" | "mcp-worktree-choices" | "mcp-server-removed";
+  /** The settings file; for mcp-worktree-choices and mcp-server-removed, the repository's main checkout. */
   file: string;
   fileLabel: string;
   setting?: string;
   more?: number;
+  /** mcp-servers-moved: how many servers moved to This computer. */
+  count?: number;
+  /** mcp-worktree-choices: servers whose worktree-only choice now applies to the repository. */
+  servers?: string[];
+  /** mcp-server-removed: the removed server, its name, and the free name Undo restores it under. */
+  serverId?: string;
+  server?: string;
+  restoreAs?: string;
 }
 
 /** Local engine only: notices no window has shown yet. */

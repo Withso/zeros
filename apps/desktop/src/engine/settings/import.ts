@@ -4,6 +4,7 @@ import path from "node:path";
 import { openZerosDb } from "../db/database";
 import { moveMcpRepository } from "../db/mcp-servers";
 import { readSettingsFile, repoLocalSettingsPath, userSettingsPath } from "./files";
+import { recordMcpServerRemoved } from "./notices";
 import {
   assertRegularSettingsPath,
   isPersonalSettingsFileTracked,
@@ -120,10 +121,16 @@ function applyPrepared(tx: SettingsTransaction, prepared: PreparedImport): Setti
     if (adopted) {
       // Same transaction: the folder's This computer MCP servers move with its settings, or neither does.
       const { removed } = moveMcpRepository(adopted.fromId, adopted.toId);
-      if (removed.length > 0)
+      if (removed.length > 0) {
         console.log(
           `[Zeros] removed ${removed.length} moved MCP server(s) whose name the folder already used (kept as removed; mcp.restoreServer brings one back under another name): ${removed.map((row) => row.name).join(", ")}`,
         );
+        // D63: told once, with Undo, only after the move commits.
+        const folder = ref.repoRoot;
+        tx.afterCommit(() => {
+          for (const row of removed) recordMcpServerRemoved(folder, row);
+        });
+      }
       return { status: "adopted", from: adopted.from };
     }
   }

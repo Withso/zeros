@@ -57,6 +57,7 @@ import {
   repoLocalSettingsPath,
   repoSettingsPath,
   seedUserSettingsFromLegacyRoot,
+  userSettingsPath,
 } from "./settings/files";
 import { startSettingsWatcher, type SettingsWatcher } from "./settings/watch";
 import {
@@ -65,7 +66,7 @@ import {
   type SettingsLayerRef,
 } from "./settings/store";
 import { importLocalSettingsAtBoot, publishSettingsSnapshot } from "./settings/local-layers";
-import { onSettingsNoticesChanged, recordMcpKeysMoved } from "./settings/notices";
+import { onSettingsNoticesChanged, recordMcpImportNotices } from "./settings/notices";
 import { onWorktreeContentChange, startGitWatcher, type GitWatcher } from "./git/watch";
 import { createLocalWatchHost, type WatchHostClient } from "./git/watch-host-client";
 import { invalidateWorkspaceChangeProbes } from "./git/workspace-change-probe";
@@ -2485,12 +2486,8 @@ export class ZerosEngine {
       // Told once: the import commits once, and only that run reports these. Names only, never folders or values.
       for (const notice of report.repositoryNotices)
         console.log(`[Zeros] MCP servers a worktree set for itself now apply to its whole repository: ${notice.servers.join(", ")}`);
-      // D68: the keys stay typed in the person's file, which Zeros never edits; tell them once that they may delete them.
-      const movedFrom = report.movedKeyFiles[0];
-      if (movedFrom) {
-        try { recordMcpKeysMoved(movedFrom); }
-        catch (error) { console.warn("[Zeros] could not record the MCP keys notice:", error instanceof Error ? error.message : String(error)); }
-      }
+      // D11, D68, D60: one notice each, shown once in a window (servers moved, keys moved, worktree choices).
+      recordMcpImportNotices(report, userSettingsPath());
       if (report.vaultRecopyFailed) console.warn("[Zeros] MCP import: a sign-in refreshed during the import could not be saved to its account; sign in again if asked.");
     } catch (error) {
       console.warn("[Zeros] MCP import failed; settings files stay in use:", error instanceof Error ? error.message : String(error));
