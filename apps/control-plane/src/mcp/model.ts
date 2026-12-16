@@ -62,7 +62,9 @@ export const McpWriteSchema = z.object({
 }).strict();
 export type McpWrite = z.infer<typeof McpWriteSchema>;
 export const McpDraftSchema = z.object({ config: McpConfigSchema, secrets: McpSecretsPatchSchema.optional(),
-  extensionId: McpUuidSchema.optional(), expectedRevision: z.number().int().positive().safe().optional(), oauthAttemptId: McpUuidSchema.optional() }).strict();
+  extensionId: McpUuidSchema.optional(), expectedRevision: z.number().int().positive().safe().optional(), oauthAttemptId: McpUuidSchema.optional(),
+  /** Sign-in only: the caller's account on the saved server to sign in; absent is the Default. */
+  accountId: McpUuidSchema.optional() }).strict();
 export type McpDraft = z.infer<typeof McpDraftSchema>;
 const invalid = () => new HttpError(422, "invalid_mcp_config", "MCP configuration or a required secret is missing");
 

@@ -65,6 +65,13 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
   });
   app.post(`${base}/:id/mcp/accounts`, async c =>
     c.json({ account: await store.addAccount(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null)) }, 201));
+  // Each answers with the caller's accounts on the server, Default first.
+  app.patch(`${base}/:id/mcp/accounts/:accountId`, async c => c.json({ accounts: await store.updateAccount(c.req.param("organization"),
+    c.get("user").id, c.req.param("id"), c.req.param("accountId"), await c.req.json().catch(() => null)) }));
+  app.delete(`${base}/:id/mcp/accounts/:accountId`, async c => c.json({ accounts: await store.removeAccount(c.req.param("organization"),
+    c.get("user").id, c.req.param("id"), c.req.param("accountId")) }));
+  app.delete(`${base}/:id/mcp/accounts/:accountId/sign-in`, async c => c.json({ accounts: await store.signOutAccount(c.req.param("organization"),
+    c.get("user").id, c.req.param("id"), c.req.param("accountId")) }));
   app.put(`${base}/:id/mcp/use`, async c =>
     c.json(await store.setUse(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null))));
   app.put(`${base}/:id/mcp/required`, async c =>

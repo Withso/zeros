@@ -1,0 +1,243 @@
+// Several accounts per MCP server (task 17/18, the 0311 contract step): each
+// account's sign-in is its own grant, a member adds, renames, makes Default,
+// signs out and removes accounts, and none of it rewrites a server or the
+// grant released replicas read, so no running cloud turn ends.
+import { randomBytes, randomUUID } from "node:crypto";
+import pg from "pg";
+import { Hono } from "hono";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { resetMigratedTestDatabase } from "../test-database.js";
+import { withUserTx } from "../db.js";
+import { HttpError } from "../authz.js";
+import { McpStore } from "./store.js";
+import { McpOAuth } from "./oauth.js";
+import { createMcpRoutes } from "./routes.js";
+import { openMcpMaterial, sealMcpMaterial } from "./envelope.js";
+import { mcpAccountIdentity } from "./accounts.js";
+
+const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+const service = { name: "service", transport: "http" as const, url: "https://mcp.example.test/mcp", auth: "oauth" as const };
+const idToken = (claims: object) => `e30.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`;
+
+describe("mcpAccountIdentity", () => {
+  it("reads an address, user name or name from an id_token for display only", () => {
+    expect(mcpAccountIdentity({ id_token: idToken({ email: "ada@acme.example", name: "Ada" }) })).toBe("ada@acme.example");
+    expect(mcpAccountIdentity({ id_token: idToken({ preferred_username: "ada" }) })).toBe("ada");
+    expect(mcpAccountIdentity({ id_token: idToken({ name: " Ada\u0007 Lovelace " }) })).toBe("Ada Lovelace");
+    expect(mcpAccountIdentity({ id_token: idToken({ sub: "1" }) })).toBeNull();
+    expect(mcpAccountIdentity({ id_token: "not-a-jwt" })).toBeNull();
+    expect(mcpAccountIdentity({})).toBeNull();
+    expect(mcpAccountIdentity(undefined)).toBeNull();
+  });
+});
+
+d("organization MCP accounts", () => {
+  let pool: pg.Pool, store: McpStore, oauth: McpOAuth, org: string, admin: string, member: string;
+  const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
+  let onToken: (body: URLSearchParams) => Response;
+  const fetcher: FetchLike = async (input, init) => {
+    const request = new Request(input, init), url = new URL(request.url);
+    if (url.hostname === "mcp.example.test" && url.pathname === "/mcp") return new Response(null, { status: 401 });
+    if (url.hostname === "mcp.example.test" && url.pathname.includes("oauth-protected-resource"))
+      return Response.json({ resource: service.url, authorization_servers: ["https://auth.example.test"] });
+    if (url.hostname === "auth.example.test" && url.pathname.includes(".well-known/")) return Response.json({
+      issuer: "https://auth.example.test", authorization_endpoint: "https://auth.example.test/authorize",
+      token_endpoint: "https://auth.example.test/token", response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"],
+      code_challenge_methods_supported: ["S256"], client_id_metadata_document_supported: true, token_endpoint_auth_methods_supported: ["none"],
+    });
+    if (url.href === "https://auth.example.test/token") return onToken(new URLSearchParams(await request.text()));
+    throw new Error("Unexpected fixture OAuth endpoint");
+  };
+  const tokens = (access: string, extra: object = {}) => () =>
+    Response.json({ access_token: access, refresh_token: `${access}-refresh`, token_type: "Bearer", expires_in: 3600, ...extra });
+  const shared = async (name = service.name) => {
+    const id = randomUUID();
+    await store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: null, config: { ...service, name } });
+    return id;
+  };
+  async function signIn(user: string, id: string, accountId?: string) {
+    const attempt = await oauth.start(org, user, { config: service, extensionId: id, expectedRevision: 1, ...(accountId ? { accountId } : {}) });
+    await oauth.callback(new URL(attempt.authorizationUrl).searchParams.get("state")!, "fixture-code");
+  }
+  const accounts = async (user: string, id: string) => (await store.list(org, user)).find(row => row.id === id)!;
+  const legacy = async (id: string, user = admin) =>
+    (await pool.query("SELECT * FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2", [id, user])).rows[0];
+  const own = async (account: string) => (await pool.query("SELECT * FROM organization_mcp_account_grants WHERE account_id=$1", [account])).rows[0];
+  /** Row versions: any UPDATE or DELETE of a server or a released grant changes them. */
+  const untouched = async () => (await pool.query(`SELECT 'e' AS t,id::text AS id,xmin::text AS v FROM organization_extensions
+    UNION ALL SELECT 'g',extension_id::text||owner_user_id::text,xmin::text FROM organization_mcp_oauth ORDER BY 1,2`)).rows;
+  const authorize = (repository: string, id: string, delivery: { account?: string | null } = {}) =>
+    oauth.authorizationForRepository(org, admin, repository, id, false, undefined, delivery).then(result => result.headers.Authorization);
+  /** The admin signed in to the Default ("first") and to a second account ("second"). */
+  async function twoSignedIn() {
+    const id = await shared();
+    onToken = tokens("first", { id_token: idToken({ email: "ada@acme.example" }) });
+    await signIn(admin, id);
+    const first = (await legacy(id)).account_id as string;
+    const second = (await store.addAccount(org, admin, id, { label: "Personal" })).id;
+    onToken = tokens("second", { id_token: idToken({ email: "ada@example.test" }) });
+    await signIn(admin, id, second);
+    return { id, first, second };
+  }
+  function routes(user: string) {
+    const app = new Hono();
+    app.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status as 400) : c.json({ error: "internal" }, 500));
+    app.use("*", async (c, next) => { c.set("user", { id: user } as never); await next(); });
+    app.route("/", createMcpRoutes(store, oauth));
+    return (method: string, path: string, body?: unknown) => app.request(`/v1/organizations/${org}/extensions${path}`,
+      { method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  }
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 4 }); });
+  afterAll(async () => pool.end());
+  beforeEach(async () => {
+    await resetMigratedTestDatabase(pool);
+    [org, admin, member] = [randomUUID(), randomUUID(), randomUUID()];
+    for (const id of [admin, member]) await pool.query("INSERT INTO users(id,email,display_name) VALUES($1,$2,'Fixture')", [id, `${id}@example.test`]);
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal) VALUES($1,$2,'Fixture',$3,false)", [org, `org-${org}`, admin]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'member')", [org, admin, member]);
+    store = new McpStore(pool, keys, async () => [{ repository: "org/a", repositoryId: "41" }, { repository: "org/b", repositoryId: "42" }]);
+    oauth = new McpOAuth(store, "https://api.example.test", fetcher);
+    onToken = tokens("first");
+  });
+
+  it("adds a second account and signs it in to its own grant, sealed to the account, without touching the Default's", async () => {
+    const id = await shared();
+    onToken = tokens("first", { id_token: idToken({ email: "ada@acme.example" }) });
+    await signIn(admin, id);
+    const first = await legacy(id), before = await untouched();
+    const second = await store.addAccount(org, admin, id, { label: "Personal" });
+    expect(second).toEqual({ id: expect.any(String), label: "Personal", identity: null, isDefault: false, status: "needs-auth" });
+    onToken = tokens("second", { id_token: idToken({ email: "ada@example.test" }) });
+    await signIn(admin, id, second.id);
+    // The released grant and the server are as they were: no turn ends, no computer reloads.
+    expect(await untouched()).toEqual(before);
+    const grant = await own(second.id);
+    expect(grant).toMatchObject({ extension_id: id, owner_user_id: admin, revision: 1, sign_in_revision: 1 });
+    const sealed = { organizationId: org, ownerUserId: admin, id: second.id, revision: 1, purpose: "oauth-account" as const };
+    expect(openMcpMaterial(grant.envelope, sealed, keys)).toMatchObject({ tokens: { access_token: "second" } });
+    expect(() => openMcpMaterial(grant.envelope, { ...sealed, id, purpose: "oauth" }, keys)).toThrow();
+    expect((await accounts(admin, id)).accounts).toEqual([
+      { id: first.account_id, label: null, identity: "ada@acme.example", isDefault: true, status: "connected" },
+      { id: second.id, label: "Personal", identity: "ada@example.test", isDefault: false, status: "connected" },
+    ]);
+    // Each member sees only their own accounts.
+    expect((await accounts(member, id)).accounts).toEqual([]);
+    expect(await withUserTx(pool, admin, tx => tx.query("SELECT * FROM organization_mcp_account_grants"))).toMatchObject({ rowCount: 0 });
+  });
+
+  it("signs in with the account a repository uses, the Default elsewhere, and keeps a running turn's account (D86)", async () => {
+    const { id, first, second } = await twoSignedIn();
+    expect(await authorize("org/a", id)).toBe("Bearer first");
+    await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+    expect(await authorize("org/a", id)).toBe("Bearer second");
+    expect(await authorize("org/b", id)).toBe("Bearer first");
+    // A turn records the Default it resolved, so a new Default waits for the next turn.
+    expect((await store.resolution(org, admin, "org/b")).accounts.get(id)).toBe(first);
+    const before = await untouched();
+    expect(await store.updateAccount(org, admin, id, second, { isDefault: true })).toMatchObject([{ id: second, isDefault: true }, { id: first, isDefault: false }]);
+    expect(await untouched()).toEqual(before);
+    expect(await authorize("org/b", id)).toBe("Bearer second");
+    expect(await authorize("org/b", id, { account: first })).toBe("Bearer first");
+    expect((await accounts(admin, id)).oauth).toEqual({ status: "connected" });
+  });
+
+  it("renews an account's own grant in place, sealed to the account, leaving the released grant alone", async () => {
+    const { id, second } = await twoSignedIn();
+    await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+    const expired = { tokens: { access_token: "stale", refresh_token: "second-refresh", token_type: "Bearer" }, expiresAt: Date.now() - 1000 };
+    await pool.query("UPDATE organization_mcp_account_grants SET envelope=$2 WHERE account_id=$1",
+      [second, sealMcpMaterial(expired, { organizationId: org, ownerUserId: admin, id: second, revision: 1, purpose: "oauth-account" }, keys)]);
+    const before = await untouched();
+    onToken = body => {
+      expect(body.get("refresh_token")).toBe("second-refresh");
+      return Response.json({ access_token: "second-renewed", token_type: "Bearer", expires_in: 3600 });
+    };
+    expect(await authorize("org/a", id)).toBe("Bearer second-renewed");
+    expect(await untouched()).toEqual(before);
+    const grant = await own(second);
+    expect(grant).toMatchObject({ revision: 2, refresh_claim: null, sign_in_revision: 1 });
+    expect(openMcpMaterial(grant.envelope, { organizationId: org, ownerUserId: admin, id: second, revision: 2, purpose: "oauth-account" }, keys))
+      .toMatchObject({ tokens: { access_token: "second-renewed" } });
+    expect(await authorize("org/b", id)).toBe("Bearer first");
+  });
+
+  it("renames, removes and refuses removing the only account, moving the Default and the repositories that used it", async () => {
+    const { id, first, second } = await twoSignedIn();
+    expect(await store.updateAccount(org, admin, id, second, { label: "Home" })).toMatchObject([{ id: first, label: null }, { id: second, label: "Home" }]);
+    expect(await store.updateAccount(org, admin, id, second, { label: null })).toMatchObject([{ id: first }, { id: second, label: null }]);
+    await expect(store.updateAccount(org, admin, id, second, {})).rejects.toMatchObject({ status: 422 });
+    await expect(store.updateAccount(org, admin, id, second, { isDefault: false })).rejects.toMatchObject({ status: 422 });
+    await expect(store.updateAccount(org, member, id, second, { label: "Mine" })).rejects.toMatchObject({ status: 404, code: "mcp_account_not_found" });
+    await expect(store.removeAccount(org, member, id, second)).rejects.toMatchObject({ status: 404, code: "mcp_account_not_found" });
+    await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+    const before = await untouched();
+    expect(await store.removeAccount(org, admin, id, second)).toMatchObject([{ id: first, isDefault: true }]);
+    expect(await untouched()).toEqual(before);
+    expect(await own(second)).toBeUndefined();
+    expect((await accounts(admin, id)).accountRepositories).toEqual([]);
+    expect(await authorize("org/a", id)).toBe("Bearer first");
+    await expect(store.removeAccount(org, admin, id, first)).rejects.toMatchObject({ status: 409, code: "mcp_account_only" });
+    // Removing the Default makes the next account the Default.
+    const third = (await store.addAccount(org, admin, id, {})).id;
+    expect(await store.removeAccount(org, admin, id, first)).toEqual([{ id: third, label: null, identity: null, isDefault: true, status: "needs-auth" }]);
+    expect(await legacy(id)).toBeUndefined();
+  });
+
+  it("signs the only account out and keeps it to sign in again", async () => {
+    const id = await shared();
+    await signIn(admin, id);
+    const only = (await legacy(id)).account_id as string;
+    expect(await store.signOutAccount(org, admin, id, only)).toEqual([{ id: only, label: null, identity: null, isDefault: true, status: "needs-auth" }]);
+    expect(await legacy(id)).toBeUndefined();
+    await expect(authorize("org/a", id)).rejects.toMatchObject({ code: "mcp_auth_required" });
+    onToken = tokens("again");
+    await signIn(admin, id, only);
+    expect(await authorize("org/a", id)).toBe("Bearer again");
+    expect((await legacy(id)).account_id).toBe(only);
+  });
+
+  it("refuses an account that is not the caller's on that server when signing in, and limits accounts per server", async () => {
+    const id = await shared(), other = await shared("other");
+    const theirs = (await store.addAccount(org, member, id, {})).id;
+    await expect(oauth.start(org, admin, { config: service, extensionId: id, expectedRevision: 1, accountId: theirs })).rejects.toMatchObject({ code: "mcp_account_not_found" });
+    await expect(oauth.start(org, admin, { config: service, accountId: theirs })).rejects.toMatchObject({ code: "mcp_account_not_found" });
+    const mine = (await store.addAccount(org, admin, other, {})).id;
+    await expect(oauth.start(org, admin, { config: service, extensionId: id, expectedRevision: 1, accountId: mine })).rejects.toMatchObject({ code: "mcp_account_not_found" });
+    for (let index = 1; index < 16; index++) await store.addAccount(org, member, id, {});
+    await expect(store.addAccount(org, member, id, {})).rejects.toMatchObject({ status: 409, code: "mcp_account_limit" });
+  });
+
+  it("brings every account's grant back with a removed server", async () => {
+    const { id, second } = await twoSignedIn();
+    await store.setAccountRepository(org, admin, id, { repository: "org/a", accountId: second });
+    await store.remove(org, admin, id, 1);
+    expect(await own(second)).toBeUndefined();
+    await store.restore(org, admin, id);
+    expect(await authorize("org/a", id)).toBe("Bearer second");
+    expect(await authorize("org/b", id)).toBe("Bearer first");
+  });
+
+  it("drops every account's grant when the server's sign-in identity changes", async () => {
+    const { id, second } = await twoSignedIn();
+    await store.put(org, admin, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: 1, config: { ...service, url: "https://other.example.test/mcp" } });
+    expect(await own(second)).toBeUndefined();
+    expect((await accounts(admin, id)).accounts.map(account => account.status)).toEqual(["needs-auth", "needs-auth"]);
+  });
+
+  it("serves the account routes", async () => {
+    const { id, first, second } = await twoSignedIn(), call = routes(admin);
+    let response = await call("PATCH", `/${id}/mcp/accounts/${second}`, { label: "Home", isDefault: true });
+    expect(response.status).toBe(200);
+    expect((await response.json()).accounts).toMatchObject([{ id: second, label: "Home", isDefault: true }, { id: first }]);
+    response = await call("DELETE", `/${id}/mcp/accounts/${first}/sign-in`);
+    expect((await response.json()).accounts).toMatchObject([{ id: second, status: "connected" }, { id: first, status: "needs-auth" }]);
+    response = await call("DELETE", `/${id}/mcp/accounts/${first}`);
+    expect((await response.json()).accounts).toMatchObject([{ id: second }]);
+    response = await call("DELETE", `/${id}/mcp/accounts/${second}`);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: { code: "mcp_account_only" } });
+    expect((await call("DELETE", `/${id}/mcp/accounts/not-a-uuid`)).status).toBe(404);
+    expect((await routes(member)("PATCH", `/${id}/mcp/accounts/${second}`, { label: "x" })).status).toBe(404);
+  });
+});
