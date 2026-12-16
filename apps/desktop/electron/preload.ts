@@ -36,6 +36,8 @@ const ALLOWED_COMMANDS = new Set<string>([
   "agent_attachment_write",
   "agent_commands_list",
   "appearance_set_mode",
+  "app_zoom_get",
+  "app_zoom_set",
   "agent_context_files",
   "app_info",
   "edit_history",
