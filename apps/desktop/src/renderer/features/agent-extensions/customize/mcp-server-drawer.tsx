@@ -77,8 +77,8 @@ const TOOL_OPTIONS = [
   { value: "allow", label: "Allow" },
 ] as const;
 
-export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere">): string {
-  if (row.notUsedHere) return "Not used in this repository";
+export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">>): string {
+  if (row.notUsedHere) return "Off in this repository";
   if (row.memberOff && isEnabled(row.server)) return "Off for you";
   if (row.tone === "warning" || row.tone === "error") return attentionText(row);
   const label = isEnabled(row.server) && transportOf(row.server) === "stdio" ? "Starts with each chat" : row.status.label;
@@ -466,7 +466,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   {/* Everyone, admins included, has their own Use; an admin's
                       Share with members sits under it (Q5 A, D82 A). */}
                   <SettingsRow {...(fixedOn ? {} : { htmlFor: `use-${row.key}` })} label={`Use ${name}`}
-                    hint={required && !row.canEdit ? `Required by ${organizationName ?? "your organization"} admins`
+                    hint={required && !row.canEdit ? "Required by admins"
                       : !enabled && !row.canEdit ? "An admin turned it off for everyone."
                         : row.memberOff ? "Off for you" : row.canEdit ? "For your own chats" : "Agents get its tools in new chats"}>
                     {fixedOn ? (

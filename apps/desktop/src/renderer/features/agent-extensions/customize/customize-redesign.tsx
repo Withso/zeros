@@ -152,8 +152,11 @@ export function removedToastText(row: Pick<McpRow, "server" | "storage" | "owner
 
 /** A row's one-line status: what it has when connected ("2 accounts · 24
  * tools"), else its state. */
-export function rowStatusText(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "cloud">): string {
-  if (row.notUsedHere || (row.memberOff && isEnabled(row.server))) return statusLine(row);
+export function rowStatusText(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere" | "cloud">
+  & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">>): string {
+  // Only repository views mark it, after the row's origin: "Myself · off in this repository" (Cust-MCP-Repo-view #2).
+  if (row.notUsedHere) return "off in this repository";
+  if (row.memberOff && isEnabled(row.server)) return statusLine(row);
   if (!isEnabled(row.server)) return "Off";
   if (row.tone === "warning" || row.tone === "error") return attentionText(row);
   // A command server starts with each chat; its last tool count, if known.
@@ -258,6 +261,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const [opened, setOpened] = useState<Opened | null>(null);
   // The open server while it moves: its drawer stays on it until it lands (D80).
   const [moving, setMoving] = useState<{ owner: string; key: string; row: McpRow } | null>(null);
+  // Servers moved to Myself from This computer while this page is open: their
+  // sign-ins here weren't uploaded, so they ask once for cloud chats (Cust-MCP-RunsIn #4).
+  const [movedToCloud, setMovedToCloud] = useState<ReadonlySet<string>>(() => new Set());
   const cloud = useCloudMcpSource({ organizationId: signedIn ? cloudOrganization?.id ?? null : null, githubPlacement, active: mcpActive, editable: online });
   const offline = !online || (!!cloud.error && !!cloud.data);
   const [warmRepos, setWarmRepos] = useState(false);
@@ -323,14 +329,16 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const localUsedIn = useLocalUsedIn({ bridge: local.bridge, execution: local.execution, repoRoots, active: mcpActive && local.inLocalStore });
   // Skills follow a local repository view, as today's repository scope did;
   // every other view lists the skills of this computer's user library.
-  const skills = useCustomizeSkills({ repoRoot: repoProject?.repoRoot, repositoryName: repoProject?.name, active: surfaceActive && category === "skills" });
+  const skills = useCustomizeSkills({ repoRoot: repoProject?.repoRoot, repositoryName: repoProject?.name, organizationName, active: surfaceActive && category === "skills" });
   const extras = useLocalExtraRows({ bridge: local.bridge, execution: local.execution, servers: local.servers, active: mcpActive && view === "local", repoRoots });
   const localOwner = local.bridge ? `local:${local.execution}` : null;
   const ownerOf = useCallback((row: McpRow) => row.storage === "cloud" ? cloud.key : localOwner, [cloud.key, localOwner]);
 
   // ── Rows per view ──
   const githubRepo = githubRepoOfView(view);
-  const cloudRows = useMemo(() => signedIn ? cloud.rows : [], [signedIn, cloud.rows]);
+  const cloudRows = useMemo(() => !signedIn ? []
+    : movedToCloud.size ? cloud.rows.map((row) => movedToCloud.has(row.key) ? { ...row, movedToCloud: true } : row) : cloud.rows,
+  [signedIn, cloud.rows, movedToCloud]);
   // A checkout on this Mac lists what its organization repository gets too
   // (D84), once the organization knows the repository its origin names: in
   // its catalog, or as a repository server's repository. Without an
@@ -390,9 +398,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const restRows = locked ? lists.own : lists.own.filter((row) => !row.needsAttention);
   // This computer's gateway couldn't start: its sign-in servers are paused.
   const gatewayDown = view === "local" && !!local.gatewayError && local.rows.some((row) => row.status === GATEWAY_PAUSED);
-  // Offline keeps Add in place, locked like every other edit (D9, D41).
+  // Offline keeps Add in place, locked like every other edit (D9, D41), and
+  // so does the first read (Cust-MCP-Page-states #1); a read that failed hides it.
   const canAdd = cloudView
-    ? !cloudBlocked && (view !== "org" || canAdmin) && !!cloud.data
+    ? !cloudBlocked && (view !== "org" || canAdmin) && (!!cloud.data || !cloud.error)
     : view === "local" || !!repoProject;
 
   // ── Drawer, tied to its owner ──
@@ -567,6 +576,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           ? await moveCloudServerToLocal(bridge, local.execution, { key: cloudKey, row, secrets })
           : await moveLocalServerToCloud(bridge, local.execution, { previous: row.server, organizationId: cloudOrganization.id, key: cloudKey });
         local.refreshGateway();
+        if (!toThisComputer && mounted.current) setMovedToCloud((keys) => new Set(keys).add(key));
         toast.success(toThisComputer ? `${name} moved to This computer` : `${name} moved to Myself`);
         // This computer's list is primed by the write; Myself lists the server once Zeros is read again.
         let arrived = true;
@@ -710,6 +720,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     const toCloud = (cloudView || checkoutAdd) && !where.thisComputer;
     const targetView: CustomizeViewId = where.thisComputer && view === "user" ? "local" : view;
     const localRows = targetView === "local" ? local.rows : repoLocal.rows;
+    // Add shows while the first read runs (Cust-MCP-Page-states #1); saving waits for the names it must not repeat.
+    if (toCloud && !cloud.data) throw new Error("Your servers are still loading. Try again in a moment.");
     await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(toCloud ? addTargetRows : localRows), persist: async (server, secrets) => {
       if (toCloud) {
         if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to add a server here.");
@@ -973,9 +985,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     const waiting = signIn.signingIn === row.key;
     // Offline, a Zeros server runs on what was saved (Cust-MCP-Page-states #2).
     const saved = row.storage === "cloud" && !!cloudLocked;
-    const dot = waiting ? STATUS_DOT.warning : saved ? "bg-fg3" : STATUS_DOT[row.tone];
+    // A server paused with the gateway keeps its place in Servers, with an amber dot (Cust-MCP-Page-states #3).
+    const dot = waiting || row.status === GATEWAY_PAUSED ? STATUS_DOT.warning : saved ? "bg-fg3" : STATUS_DOT[row.tone];
     // A repository's server, listed in Myself or the organization (Cust-MCP-Repos #2).
     const usedInRepo = !viewRepository && row.repository ? ` · used in ${row.repository.split("/").pop()}` : "";
+    // With no origin before it, "off in this repository" starts the line (a checkout's view).
+    const statusText = rowStatusText(row);
+    const status = origin ? statusText : statusText.charAt(0).toUpperCase() + statusText.slice(1);
     return (
       <div key={row.key} className="flex items-center gap-4">
         <ListRow
@@ -999,7 +1015,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               {dot && row.storage !== "found" ? <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dot)} /> : null}
               <span className="truncate">
                 {waiting ? "Waiting for the browser…" : row.storage === "found" ? row.source
-                  : saved ? "Offline · using saved settings" : `${origin}${rowStatusText(row)}${usedInRepo}`}
+                  : saved ? "Offline · using saved settings" : `${origin}${status}${usedInRepo}`}
               </span>
             </span>
           </span>
@@ -1132,11 +1148,12 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                     </MessageRow>
                   ) : null}
                   {gatewayDown ? (
-                    <MessageRow tone="warning" role="alert" flush
+                    // Cust-MCP-Page-states #3: an error, worded as the frame has it.
+                    <MessageRow tone="error" role="alert" flush
                       actions={<Button variant="secondary" size="compact" onClick={() => {
                         if (local.bridge) void signIn.reconnect({ bridge: local.bridge, statusKey: local.statusKey });
                       }}><RefreshCw aria-hidden="true" />Retry</Button>}>
-                      Zeros couldn’t start the tool gateway on this computer.
+                      Zeros couldn’t start the tool gateway on this computer
                     </MessageRow>
                   ) : null}
                   {viewRepository && repositories.data && githubRepos && !githubRepos.has(viewRepository.toLowerCase())

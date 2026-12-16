@@ -90,6 +90,8 @@ describe("the server drawer", () => {
     await menu("Edit");
     const url = section("Connection")!.querySelector<HTMLInputElement>("input[placeholder='https://mcp.example.com/mcp']")!;
     expect(url.value).toBe("https://docs.example/mcp");
+    // Editing says what a new URL or sign-in costs (Cust-MCP-Edit-flows #1).
+    expect(section("Connection")!.textContent).toContain("Changing the URL or sign-in asks every account to sign in again.");
     expect(button("Save")!.disabled).toBe(true);
     await type(url, "https://docs.example/v2");
     await act(async () => button("Cancel")!.click());
@@ -427,7 +429,7 @@ describe("the server drawer", () => {
       // A fixed On with a lock, not a switch that never moves (Cust-MCP-Roles #2).
       expect(switches()).toHaveLength(0);
       expect(section("Use")!.querySelector("[data-mcp-required]")!.textContent).toBe("On");
-      expect(section("Use")!.textContent).toContain("Required by Acme admins");
+      expect(section("Use")!.textContent).toContain("Required by admins");
       await render(shared({ required: false }), { repositories });
       expect(switches()[0]!.disabled).toBe(false);
       expect(section("Use")!.textContent).not.toContain("Required by");
