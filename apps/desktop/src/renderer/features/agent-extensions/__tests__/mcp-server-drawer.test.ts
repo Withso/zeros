@@ -9,16 +9,18 @@ import type { CloudMcpExtension } from "../mcp-cloud-api";
 import { cloudRows, localRows, type McpRow } from "../customize/mcp-view-sources";
 import type { ThisComputerOnly } from "../customize/mcp-drawer-model";
 import type { Draft } from "../mcp-server-model";
+import type { McpAccountsActions } from "../customize/mcp-accounts-section";
 
 let host: HTMLDivElement;
 let root: Root;
-let actions: { [K in keyof McpServerDrawerActions]-?: ReturnType<typeof vi.fn> };
+let actions: { [K in Exclude<keyof McpServerDrawerActions, "accounts">]-?: ReturnType<typeof vi.fn> };
+let accountActions: { [K in keyof McpAccountsActions]-?: ReturnType<typeof vi.fn> };
 
 const render = (row: McpRow, extra: {
   tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[];
   repository?: string | null; repositories?: McpDrawerRepositories;
   signingIn?: boolean; noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
-  toolsUpdatedAt?: number; removed?: boolean;
+  toolsUpdatedAt?: number; removed?: boolean; accounts?: boolean;
 } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
@@ -27,7 +29,10 @@ const render = (row: McpRow, extra: {
       tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
       repository: extra.repository ?? null, repositories: extra.repositories,
       toolsUpdatedAt: extra.toolsUpdatedAt, removed: extra.removed,
-      actions: Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))) as unknown as McpServerDrawerActions,
+      actions: {
+        ...Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))),
+        ...(extra.accounts ? { accounts: accountActions } : {}),
+      } as unknown as McpServerDrawerActions,
     })),
 ));
 const button = (name: string) => [...host.querySelectorAll("button")].find((node) => node.textContent?.trim() === name);
@@ -72,6 +77,7 @@ beforeEach(() => {
     onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onRefreshTools: vi.fn(), onSignOut: vi.fn(), onAddToMine: vi.fn(),
     onMove: vi.fn(async () => true), onUse: vi.fn(), onRequired: vi.fn(), onUsedIn: vi.fn(), onRepositoryAccount: vi.fn(),
   };
+  accountActions = { onSignIn: vi.fn(), onAdd: vi.fn(), onMakeDefault: vi.fn(), onRename: vi.fn(), onRemove: vi.fn(), onSignOut: vi.fn(), onRepository: vi.fn() };
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -524,6 +530,109 @@ describe("the server drawer", () => {
       expect(boxes().every((box) => box.disabled)).toBe(true);
       await render(mine({ repository: "acme/app" }), { repositories });
       expect(section("Repositories")).toBeUndefined();
+    });
+
+    describe("several accounts (Cust-MCP-Accounts, Cust-MCP-States #2, Cust-MCP-Repos #1)", () => {
+      const acme = { id: "22222222-2222-4222-8222-222222222222", label: "Acme", identity: "ada@acme.example", isDefault: true, status: "connected" as const };
+      const personal = { id: "33333333-3333-4333-8333-333333333333", label: "Personal", identity: "ada@example.test", isDefault: false, status: "connected" as const };
+      const two = () => shared({ accounts: [personal, acme], accountRepositories: [{ repository: "acme/app", accountId: personal.id }] });
+      const accountRow = (id: string) => host.querySelector<HTMLElement>(`[data-mcp-account="${id}"]`)!;
+      const accountMenu = async (id: string, item?: string) => {
+        const trigger = accountRow(id).querySelector<HTMLButtonElement>("button[aria-label^='More for']")!;
+        await act(async () => { trigger.focus(); trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+        const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+        if (item) await act(async () => items.find((node) => node.textContent === item)!.click());
+        else await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+        return items.map((node) => node.textContent);
+      };
+
+      it("lists a member's own accounts, Default first, with the address, the repositories each is used in and a Default pill", async () => {
+        await render(two(), { repositories, accounts: true });
+        const list = section("Your accounts")!;
+        expect(list.querySelector("h3")!.textContent).toBe("Your accounts2");
+        expect([...list.querySelectorAll("[data-mcp-account]")].map((node) => node.getAttribute("data-mcp-account"))).toEqual([acme.id, personal.id]);
+        expect(accountRow(acme.id).textContent).toContain("Acme");
+        expect(accountRow(acme.id).textContent).toContain("ada@acme.example");
+        expect(accountRow(acme.id).querySelector("[data-mcp-account-default]")!.textContent).toBe("Default");
+        expect(accountRow(personal.id).textContent).toContain("ada@example.test · used in app");
+        expect(accountRow(personal.id).querySelector("[data-mcp-account-default]")).toBeNull();
+        // The single sign-in row gives way to the list.
+        expect(list.textContent).not.toContain("Signed in");
+        await act(async () => button("Add account")!.click());
+        expect(accountActions.onAdd).toHaveBeenCalledOnce();
+      });
+
+      it("offers Sign in again, Make default, Use for repositories…, Rename and Remove, and the Default no Make default", async () => {
+        await render(two(), { repositories, accounts: true });
+        expect(await accountMenu(personal.id)).toEqual(["Sign in again", "Make default", "Use for repositories…", "Rename", "Remove"]);
+        expect(await accountMenu(acme.id)).toEqual(["Sign in again", "Rename", "Remove"]);
+        await accountMenu(personal.id, "Make default");
+        expect(accountActions.onMakeDefault).toHaveBeenCalledExactlyOnceWith(personal.id);
+        await accountMenu(personal.id, "Sign in again");
+        expect(accountActions.onSignIn).toHaveBeenCalledExactlyOnceWith(personal.id);
+        await accountMenu(personal.id, "Remove");
+        expect(accountActions.onRemove).toHaveBeenCalledExactlyOnceWith(personal.id);
+        expect(host.querySelector("[data-mcp-only-account]")).toBeNull();
+      });
+
+      it("picks the repositories an account is used in, naming the account that holds one now", async () => {
+        await render(two(), { repositories, accounts: true });
+        await accountMenu(personal.id, "Use for repositories…");
+        const group = host.querySelector<HTMLElement>("[data-mcp-account-repositories]")!;
+        const boxes = [...group.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+        expect(boxes.map((box) => box.checked)).toEqual([true, false]);
+        expect(group.textContent).toContain("Ticking one moves it from another account.");
+        await act(async () => boxes[1]!.click());
+        expect(accountActions.onRepository).toHaveBeenCalledExactlyOnceWith(personal.id, "acme/old", true);
+        await act(async () => boxes[0]!.click());
+        expect(accountActions.onRepository).toHaveBeenLastCalledWith(personal.id, "acme/app", false);
+        await act(async () => button("Done")!.click());
+        expect(host.querySelector("[data-mcp-account-repositories]")).toBeNull();
+      });
+
+      it("renames an account, and an empty name clears it", async () => {
+        await render(two(), { repositories, accounts: true });
+        await accountMenu(personal.id, "Rename");
+        const input = accountRow(personal.id).querySelector<HTMLInputElement>("input")!;
+        await type(input, "Home");
+        await act(async () => button("Save")!.click());
+        expect(accountActions.onRename).toHaveBeenCalledExactlyOnceWith(personal.id, "Home");
+        await accountMenu(personal.id, "Rename");
+        await type(accountRow(personal.id).querySelector<HTMLInputElement>("input")!, "  ");
+        await act(async () => button("Save")!.click());
+        expect(accountActions.onRename).toHaveBeenLastCalledWith(personal.id, null);
+      });
+
+      it("confirms removing the only account inline and signs it out instead (Cust-MCP-Accounts #2)", async () => {
+        await render(shared({ accounts: [{ ...acme, status: "needs-auth" }] }), { repositories, accounts: true });
+        expect(accountRow(acme.id).textContent).toContain("ada@acme.example · Not signed in");
+        expect(await accountMenu(acme.id)).toEqual(["Sign in", "Rename", "Remove"]);
+        await accountMenu(acme.id, "Remove");
+        expect(accountActions.onRemove).not.toHaveBeenCalled();
+        const confirm = host.querySelector<HTMLElement>("[data-mcp-only-account]")!;
+        expect(confirm.textContent).toContain("This is notion’s only account. Agents lose its tools until you sign in again.");
+        await act(async () => button("Cancel")!.click());
+        expect(host.querySelector("[data-mcp-only-account]")).toBeNull();
+        await accountMenu(acme.id, "Remove");
+        await act(async () => button("Sign out")!.click());
+        expect(accountActions.onSignOut).toHaveBeenCalledExactlyOnceWith(acme.id);
+      });
+
+      it("keeps the single sign-in row until the person has an account, and for a page without account actions", async () => {
+        await render(shared({ accounts: [] }), { repositories, accounts: true });
+        expect(section("Your account")!.textContent).toContain("Signed in");
+        expect(host.querySelector("[data-mcp-account]")).toBeNull();
+        await render(two(), { repositories });
+        expect(section("Your account")).toBeDefined();
+        expect(host.querySelector("[data-mcp-account]")).toBeNull();
+      });
+
+      it("gives an admin their own accounts under Each member signs in (Cust-MCP-Roles #1)", async () => {
+        await render(shared({ canEdit: true, accounts: [acme] }), { repositories, accounts: true });
+        const list = section("Accounts")!;
+        expect(list.textContent).toContain("Each member signs in");
+        expect(list.querySelector(`[data-mcp-account="${acme.id}"]`)).not.toBeNull();
+      });
     });
 
     it("shows the account a repository signs in with in a repository view", async () => {

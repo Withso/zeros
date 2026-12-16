@@ -46,6 +46,7 @@ import {
   type ThisComputerOnly,
 } from "./mcp-drawer-model";
 import { McpLogo } from "./mcp-logo";
+import { McpAccountsList, type McpAccountsActions } from "./mcp-accounts-section";
 import { McpNoBrowserSignIn } from "./mcp-no-browser-sign-in";
 import { mcpDisplayName } from "./mcp-logo-catalog";
 import { copyToClipboardWithFallback } from "../../../shared/lib/clipboard";
@@ -140,6 +141,9 @@ export interface McpServerDrawerActions {
   onUsedIn?: (repository: string, used: boolean) => void;
   /** A repository view: the account this repository signs in with. */
   onRepositoryAccount?: (accountId: string) => void;
+  /** A Myself or organization server's own accounts (Cust-MCP-Accounts):
+   * the list with its ··· menu and Add account, in place of one sign-in row. */
+  accounts?: McpAccountsActions;
 }
 
 /** The organization's repositories for Used in; `data` is undefined until read. */
@@ -217,6 +221,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const repoChoices = useMemo(() => usedIn && repositories?.data ? usedInChoices(repositories.data, usedIn) : [], [usedIn, repositories?.data]);
   const matchingRepos = repoQuery.trim() ? repoChoices.filter((choice) => choice.label.toLowerCase().includes(repoQuery.trim().toLowerCase())) : repoChoices;
   const account = oauth && repository && row.storage === "cloud" ? repositoryAccountChoice(row.cloud, repository) : null;
+  // The person's own accounts on a Zeros server, once they have one.
+  const ownAccounts = oauth && row.storage === "cloud" && actions.accounts && row.cloud?.accounts?.length ? row.cloud.accounts : null;
   // The move waits for an inline confirm; null when none is open.
   const [confirmMove, setConfirmMove] = useState<boolean | null>(null);
   const [moving, setMoving] = useState(false);
@@ -530,7 +536,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
           // An organization server: each member signs in with their own
           // account. Admins read that (Cust-MCP-Roles #1) and sign in only
           // while they aren't; members manage theirs (Cust-MCP-Roles #2).
-          <Section title={!shared ? "Account" : member ? "Your account" : "Accounts"}
+          <Section title={ownAccounts ? (member ? "Your accounts" : "Accounts") : !shared ? "Account" : member ? "Your account" : "Accounts"}
+            meta={ownAccounts ? String(ownAccounts.length) : undefined}
             hint={member ? "Each member signs in with their own account." : undefined}>
             <SettingsList>
               {shared && !member ? (
@@ -538,7 +545,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   <Badge variant="neutral" className="font-normal" data-mcp-each-member="">Required</Badge>
                 </SettingsRow>
               ) : null}
-              {shared && !member && !signingIn && row.status.label === "Connected" ? null : noBrowser && signingIn ? (
+              {ownAccounts && !signingIn ? null : shared && !member && !signingIn && row.status.label === "Connected" ? null : noBrowser && signingIn ? (
                 <div className="py-3">
                   <McpNoBrowserSignIn name={name} url={noBrowser.url} busy={noBrowser.busy} onCancel={actions.onCancelSignIn} onComplete={noBrowser.onComplete} />
                 </div>
@@ -550,6 +557,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   {accountAction}
                 </SettingsRow>
               )}
+              {ownAccounts && actions.accounts ? (
+                <McpAccountsList name={name} accounts={ownAccounts} chosen={row.cloud?.accountRepositories ?? []}
+                  {...(repositories ? { repositories } : {})} disabled={!!locked || busy || signInWaiting || !enabled} signingIn={signingIn}
+                  actions={actions.accounts} />
+              ) : null}
               {account && repository ? (
                 <SettingsRow htmlFor={`account-${row.key}`} label={`In ${repository}`}>
                   <Select value={account.selected} disabled={!!locked || busy || signingIn || !actions.onRepositoryAccount}

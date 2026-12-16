@@ -40,7 +40,8 @@ import { prefetchExtensions } from "../extensions-cache";
 import { HeadlessAuthModal } from "../customize-mcp";
 import { saveMcpDraft, type McpSecretChanges } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
-import { cloudMcpCache, probeCloudMcp, readCloudMcp, setCloudMcpRequired } from "../mcp-cloud-api";
+import { addCloudMcpAccount, cloudMcpCache, probeCloudMcp, readCloudMcp, removeCloudMcpAccount, setCloudMcpRequired, signOutCloudMcpAccount, updateCloudMcpAccount } from "../mcp-cloud-api";
+import type { McpAccountsActions } from "./mcp-accounts-section";
 import { GithubConnectionRequiredError } from "../github-connection-error";
 import { mcpConnectionView } from "../mcp-connection-view";
 import type { McpProbeResult } from "../mcp-server-editor";
@@ -603,6 +604,35 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     if (!cloud.repositoryKey || !viewRepository) throw new Error("Sign in to change this server.");
     await setRepositoryAccount(cloud.repositoryKey, row, viewRepository, accountId);
   }, "Couldn’t change the account for this repository.");
+  // A Zeros server's own accounts (Cust-MCP-Accounts): add and sign in,
+  // sign in again, Make default, rename, remove or sign the only one out,
+  // and the repositories each one is used for. Each person has their own.
+  const accountActions = (row: McpRow): McpAccountsActions | undefined => {
+    const ownerKey = cloud.key, extension = row.cloud;
+    if (row.storage !== "cloud" || !ownerKey || !extension) return undefined;
+    const signInAccount = (accountId: string) => {
+      const target = signInTarget(row);
+      if (target?.kind === "cloud") void signIn.signIn({ ...target, extension, accountId });
+    };
+    const repositoryKey = cloud.repositoryKey;
+    return {
+      onSignIn: signInAccount,
+      onAdd: () => void run(async () => { signInAccount((await addCloudMcpAccount(ownerKey, extension.id)).id); }, "Couldn’t add an account."),
+      onMakeDefault: (accountId) => void run(async () => { await updateCloudMcpAccount(ownerKey, extension.id, accountId, { isDefault: true }); },
+        "Couldn’t change the default account."),
+      onRename: (accountId, label) => void run(async () => { await updateCloudMcpAccount(ownerKey, extension.id, accountId, { label }); }, "Couldn’t rename this account."),
+      onRemove: (accountId) => void run(async () => { await removeCloudMcpAccount(ownerKey, extension.id, accountId); }, "Couldn’t remove this account."),
+      onSignOut: (accountId) => void run(async () => { await signOutCloudMcpAccount(ownerKey, extension.id, accountId); }, "Couldn’t sign out of this account."),
+      // Ticking moves the repository here; clearing returns it to the Default.
+      ...(repositoryKey && !row.repository ? {
+        onRepository: (accountId: string, repository: string, use: boolean) => void run(async () => {
+          const fallback = extension.accounts?.find((account) => account.isDefault)?.id;
+          if (!use && !fallback) return;
+          await setRepositoryAccount(repositoryKey, row, repository, use ? accountId : fallback!);
+        }, "Couldn’t change the account for this repository."),
+      } : {}),
+    };
+  };
   // The switch on a repository list row (D83): Used in for this repository,
   // with Undo. The row keeps its place; the switch moves at once.
   const [switching, setSwitching] = useState<{ key: string; used: boolean } | null>(null);
@@ -1234,6 +1264,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               // Used in: shared servers and your own (D45, D85).
               ...(openRow.storage === "cloud" && !openRow.repository ? { onUsedIn: (repository: string, used: boolean) => changeUsedIn(openRow, repository, used) } : {}),
               ...(openRow.storage === "cloud" && viewRepository ? { onRepositoryAccount: (accountId: string) => changeRepositoryAccount(openRow, accountId) } : {}),
+              ...(accountActions(openRow) ? { accounts: accountActions(openRow)! } : {}),
             }}
           />
         ) : addOpen ? (

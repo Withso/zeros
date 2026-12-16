@@ -26,7 +26,9 @@ import type { RawServer } from "../mcp-server-model";
 
 export type McpSignInTarget =
   | { kind: "local"; key: string; name: string; server: RawServer; bridge: RuntimeClient; execution: string; repoRoot?: string; statusKey: string | null }
-  | { kind: "cloud"; key: string; name: string; ownerKey: string; extension: CloudMcpExtension };
+  | { kind: "cloud"; key: string; name: string; ownerKey: string; extension: CloudMcpExtension;
+    /** One of the person's accounts on this server; none signs in the Default. */
+    accountId?: string };
 
 interface Flight {
   target: McpSignInTarget;
@@ -105,7 +107,7 @@ export function useMcpSignIn(active: boolean) {
         }
         return;
       }
-      const started = await startCloudMcpAuth(target.ownerKey, target.extension, current.abort.signal);
+      const started = await startCloudMcpAuth(target.ownerKey, target.extension, current.abort.signal, target.accountId);
       current.attemptId = started.attemptId;
       if (!live()) { void cancelCloudMcpAuth(target.ownerKey, started.attemptId).catch(() => {}); return; }
       await shellOpenUrl(started.authorizationUrl);
