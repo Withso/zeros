@@ -94,6 +94,7 @@ export function designSystemFileShownIn(relative: string): { label: string; sect
   if (relative === "README.md") return { label: "Overview", section: "overview" };
   if (relative === "tokens.json") return { label: "Colors", section: "color" };
   if (relative === "preview.css" || relative.startsWith("components/")) return { label: "Components", section: "components" };
+  if (relative.startsWith("assets/")) return { label: "Assets", section: "assets" };
   return null;
 }
 

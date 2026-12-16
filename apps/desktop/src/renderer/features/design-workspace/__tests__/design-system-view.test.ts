@@ -25,11 +25,12 @@ describe("designSystemViewSections", () => {
     const sections = designSystemViewSections(system, 3);
     expect(sections.map((section) => section.id)).toEqual([
       "overview", "color", "typography", "spacing", "radius", "shadow", "fontWeight", "controlSize", "zIndex", "duration",
-      "elevation", "components", "files",
+      "elevation", "components", "assets", "files",
     ]);
     expect(sections.filter((section) => section.empty).map((section) => section.id)).toEqual([
-      "typography", "shadow", "fontWeight", "controlSize", "zIndex", "duration", "components",
+      "typography", "shadow", "fontWeight", "controlSize", "zIndex", "duration", "components", "assets",
     ]);
+    expect(designSystemViewSections(system, 3, 2).find((section) => section.id === "assets")).toEqual({ id: "assets", label: "Assets", count: null, empty: false });
     expect(sections.at(-1)).toEqual({ id: "files", label: "Files", count: 3, empty: false });
     expect(sections.find((section) => section.id === "shadow")?.label).toBe("Shadows");
   });
@@ -48,7 +49,7 @@ describe("designSystemViewSections", () => {
     expect(sections.find((section) => section.label === "Corner radius")?.empty).toBe(true);
     // Families alone are typography.
     expect(sections.find((section) => section.id === "typography")?.empty).toBe(false);
-    expect(sections.map((section) => section.id).slice(-2)).toEqual(["components", "files"]);
+    expect(sections.map((section) => section.id).slice(-3)).toEqual(["components", "assets", "files"]);
   });
 
   it("reads the description under the name", () => {

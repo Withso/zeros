@@ -2195,3 +2195,14 @@
 [data-design-inspector] .zd-size-trigger {
   top: 2px;
 }
+
+/* Design system Assets (frame DS-08): a quiet checkerboard under each asset,
+ * so a transparent logo still reads. */
+.zd-design-asset-art {
+  background-color: var(--bg1-raised);
+  background-image:
+    linear-gradient(45deg, var(--bg1-hover) 25%, transparent 25%, transparent 75%, var(--bg1-hover) 75%),
+    linear-gradient(45deg, var(--bg1-hover) 25%, transparent 25%, transparent 75%, var(--bg1-hover) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 8px 8px;
+}

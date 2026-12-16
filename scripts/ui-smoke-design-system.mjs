@@ -23,8 +23,8 @@ export async function runDesignSystemSmoke({ page, check }) {
   );
   check(
     "with no system yet the list stays, every section empty, and the foot says Not set up",
-    (await view.locator("[data-design-system-section]").count()) === 12 &&
-      (await view.locator("[data-design-system-section-empty]").count()) === 10 &&
+    (await view.locator("[data-design-system-section]").count()) === 13 &&
+      (await view.locator("[data-design-system-section-empty]").count()) === 11 &&
       (await view.locator("[data-design-system-foot]").innerText()) === "Not set up",
     `${await view.locator("[data-design-system-section]").count()} ${await view.locator("[data-design-system-foot]").innerText()}`,
   );
@@ -98,7 +98,7 @@ export async function runDesignSystemSmoke({ page, check }) {
     "Start blank writes tokens.json named after the directory, and every section offers Add",
     JSON.parse(blank).name === "North One" &&
       (await view.locator("[data-design-system-overview] h2").first().innerText()) === "North One" &&
-      (await view.locator("[data-design-system-section-empty]").count()) === 10,
+      (await view.locator("[data-design-system-section-empty]").count()) === 11,
     blank,
   );
   await view.press("Escape");
@@ -114,7 +114,7 @@ export async function runDesignSystemSmoke({ page, check }) {
   check(
     "the first read shows a table card in the shape of its rows, the list names every section, and the foot says Reading…",
     (await view.locator("[data-design-system-loading] [data-slot=skeleton]").count()) >= 20 &&
-      (await view.locator("[data-design-system-section]").count()) === 12 &&
+      (await view.locator("[data-design-system-section]").count()) === 13 &&
       (await view.locator("[data-design-system-section-empty]").count()) === 0 &&
       (await foot.innerText()) === "Reading…" &&
       (await foot.getByRole("button", { name: "Update from this repo" }).isDisabled()),
@@ -133,7 +133,7 @@ export async function runDesignSystemSmoke({ page, check }) {
     (await failure.getByText("EACCES: permission denied").isVisible()) &&
       (await failure.locator("code").innerText()) === tokensPath &&
       (await failure.getByRole("button", { name: "Try again" }).isVisible()) &&
-      (await view.locator("[data-design-system-section]").count()) === 12 &&
+      (await view.locator("[data-design-system-section]").count()) === 13 &&
       (await foot.innerText()) === "Not read",
     await failure.innerText(),
   );
@@ -249,7 +249,7 @@ export async function runDesignSystemSmoke({ page, check }) {
     "the list shows every section in order; ones with nothing yet show 0",
     JSON.stringify(sections) === JSON.stringify([
       "overview", "color", "typography", "spacing", "radius", "shadow:0", "fontWeight:0", "controlSize:0", "zIndex:0", "duration:0",
-      "components", "files",
+      "components", "assets", "files",
     ]),
     JSON.stringify(sections),
   );
@@ -420,7 +420,7 @@ export async function runDesignSystemSmoke({ page, check }) {
   await view.locator('[data-design-system-section="files"]').click();
   const filesView = view.locator("[data-design-system-files]");
   await expect(filesView).toBeVisible();
-  await expect(view.locator('[data-design-system-section="files"]')).toHaveText(/Files\s*6$/);
+  await expect(view.locator('[data-design-system-section="files"]')).toHaveText(/Files\s*8$/);
   check("Files counts the folder's files as the repo lists them", true);
   const groupNames = await filesView.locator('[role="group"]').evaluateAll((groups) => groups.map((group) => group.getAttribute("aria-label")));
   check("Files groups folders, documents, data and styles", JSON.stringify(groupNames) === JSON.stringify(["Folders", "Documents", "Data", "Styles"]), JSON.stringify(groupNames));
@@ -437,10 +437,68 @@ export async function runDesignSystemSmoke({ page, check }) {
   await filePreview.locator("[data-design-system-go-to]").click();
   check("Go to opens the section that shows the file", (await view.locator('[data-design-system-section][aria-pressed="true"]').getAttribute("data-design-system-section")) === "components");
 
+  // Assets (DS-08, A): every file in assets/ as a tile; a picked tile opens large.
+  await view.locator('[data-design-system-section="assets"]').click();
+  const assetsView = view.locator("[data-design-system-assets]");
+  await expect(assetsView.locator("[data-design-system-asset]")).toHaveCount(3);
+  await expect(assetsView.locator('[data-design-system-asset$="logo.svg"] [data-design-system-asset-meta]')).toHaveText(/^SVG · \d+ B · 64 × 64$/);
+  await expect(assetsView.locator('[data-design-system-asset$="app-icon.png"] [data-design-system-asset-meta]')).toHaveText(/^PNG · \d+ B · 64 × 64$/);
+  await expect(assetsView.locator('[data-design-system-asset$="Inter-Variable.woff2"] [data-design-system-asset-meta]')).toHaveText("Font · 312 KB");
+  check(
+    "Assets shows each file as a tile with its kind, size and pixel size, in name order, and counts them",
+    JSON.stringify(await assetsView.locator("[data-design-system-asset]").evaluateAll((tiles) => tiles.map((tile) => tile.getAttribute("aria-label")))) ===
+      JSON.stringify(["app-icon.png", "Inter-Variable.woff2", "logo.svg"]) &&
+      (await assetsView.locator('[data-design-system-asset$="Inter-Variable.woff2"]').innerText()).includes("Aa") &&
+      (await assetsView.locator('[data-design-system-asset$="logo.svg"] img').getAttribute("src")).startsWith("data:image/svg+xml") &&
+      (await assetsView.locator("[data-design-system-count]").innerText()) === "3",
+  );
+  await assetsView.locator('[data-design-system-asset$="logo.svg"]').click();
+  const assetPane = view.locator("[data-design-system-asset-preview]");
+  await expect(assetPane).toBeVisible();
+  await shot(page, "assets");
+  check(
+    "a picked tile opens a pane with the asset large, its path, Open in Files and Copy path; picking it again closes it",
+    (await assetsView.locator('[data-design-system-asset$="logo.svg"]').getAttribute("aria-pressed")) === "true" &&
+      (await assetPane.innerText()).includes("design-system/assets/logo.svg") &&
+      (await assetPane.getByRole("button", { name: "Open in Files" }).isVisible()) &&
+      (await assetPane.getByRole("button", { name: "Copy path" }).isVisible()),
+  );
+  await assetsView.locator('[data-design-system-asset$="logo.svg"]').click();
+  await expect(assetPane).toHaveCount(0);
+  await assetsView.locator('[data-design-system-asset$="app-icon.png"]').click();
+  await expect(assetPane).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(assetPane).toHaveCount(0);
+  await assetsView.locator('[data-design-system-asset$="app-icon.png"]').click();
+  await view.locator('[data-design-system-section="assets"]').click();
+  await page.keyboard.press("Escape");
+  await expect(assetPane).toHaveCount(0);
+  check("Escape closes the picked asset first, from a tile or the section list, and keeps the design system open", (await view.count()) === 1);
+
   await page.getByRole("button", { name: "Toggle properties panel" }).click();
   await expect(view).toHaveCount(0);
   check(
     "Properties closes the view and opens the panel",
     (await page.locator("[data-design-workspace-surface]").getAttribute("data-design-panel")) === "open",
   );
+
+  // A system with no assets yet: the row is quiet and the section says how to add them.
+  await page.goto(`${harness}?designSystem&noAssets`, { waitUntil: "networkidle" });
+  await trigger.click();
+  await expect(view).toHaveAttribute("data-design-system-status", "ready");
+  const assetsRow = view.locator('[data-design-system-section="assets"]');
+  // The row is marked once the folder listing lands, after the token read.
+  await expect(assetsRow).toHaveAttribute("data-design-system-section-empty", "");
+  check("with nothing in assets/ the Assets row is marked empty", true);
+  await assetsRow.click();
+  const noAssets = view.locator("[data-design-system-assets]");
+  await expect(noAssets.getByText("No assets yet")).toBeVisible();
+  check(
+    "an empty Assets section keeps its header and Add, says what shows there, and offers to ask the agent",
+    (await noAssets.locator("[data-design-system-count]").innerText()) === "0" &&
+      (await noAssets.getByRole("button", { name: "Add", exact: true }).isVisible()) &&
+      (await noAssets.getByText("No assets yet").isVisible()) &&
+      (await noAssets.getByRole("button", { name: "Ask agent to add the logo and icons" }).isVisible()),
+  );
+  await shot(page, "assets-empty");
 }
