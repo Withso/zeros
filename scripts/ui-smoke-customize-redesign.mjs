@@ -69,7 +69,7 @@ async function runSkillsTabSmoke(page, check, url) {
   await expect(row(page, "review-changes")).toBeVisible();
   check("Remove takes the skill out and Undo puts it back", true);
 
-  // New skill: the drawer in create mode, the Use switch first; the name is fixed once created.
+  // New skill: the drawer in create mode, the Use switch first; the name stays editable (rename) once created.
   await page.getByRole("button", { name: "New skill", exact: true }).click();
   const create = page.getByRole("dialog", { name: "New skill", exact: true });
   await settled(create);
@@ -83,7 +83,7 @@ async function runSkillsTabSmoke(page, check, url) {
   await create.getByRole("button", { name: "Create skill", exact: true }).click();
   const created = page.getByRole("dialog", { name: "triage-issues", exact: true });
   await expect(created).toBeVisible();
-  await expect(created.getByLabel("Name", { exact: true })).not.toBeEditable();
+  await expect(created.getByLabel("Name", { exact: true })).toBeEditable();
   await expect(page.locator("#last-write")).toContainText('"expectedRevision":null');
   await page.keyboard.press("Escape");
   await expect(row(page, "triage-issues")).toBeFocused();

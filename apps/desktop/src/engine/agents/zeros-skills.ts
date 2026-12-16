@@ -372,6 +372,104 @@ export function removeZerosSkill(
   }
 }
 
+/** Renames a skill of one library (Cust-Skills-Drawer #1): its folder moves
+ * in one step, supporting files with it, then SKILL.md's `name` follows. The
+ * skill's state (off, Used in) moves with it. A taken name, a file that
+ * changed since it was read, or a link anywhere on the way changes nothing. */
+export function renameZerosSkill(
+  name: string,
+  newName: string,
+  repoRoot: string | undefined,
+  expectedRevision: string,
+): ExtensionEntry {
+  const file = writableSkillPath(name, repoRoot);
+  const target = writableSkillPath(newName, repoRoot);
+  const root = zerosSkillsRoot(repoRoot);
+  const current = inspectSkillFile(file);
+  if (!current.ok || current.skill.revision !== expectedRevision)
+    throw new Error("This skill changed. Refresh it before renaming it.");
+  if (newName === name) return { id: name, ...current.skill, sourcePath: file, status: "available" };
+  const taken = (candidate: string) => {
+    try {
+      lstatSync(candidate);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return false;
+    }
+  };
+  if (taken(path.dirname(target)) || taken(path.join(root, `${newName}.md`)))
+    throw new Error(`A skill named ${newName} already exists.`);
+  const from = path.dirname(file);
+  const to = path.dirname(target);
+  renameSync(from, to);
+  try {
+    const raw = readBoundedUtf8FileSync(target, MAX_SKILL_BYTES);
+    const match = /^(\uFEFF?---\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|$))/.exec(raw);
+    const named = `name: ${JSON.stringify(newName)}`;
+    const next = !match
+      ? raw
+      : /^name:.*$/m.test(match[2]!)
+        ? raw.slice(0, match[1]!.length) + match[2]!.replace(/^name:.*$/m, named) + raw.slice(match[1]!.length + match[2]!.length)
+        : raw.slice(0, match[1]!.length) + `${named}\n` + raw.slice(match[1]!.length);
+    if (next !== raw) {
+      const temporary = `${target}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(temporary, next, { mode: 0o600 });
+        renameSync(temporary, target);
+      } finally {
+        rmSync(temporary, { force: true });
+      }
+    }
+  } catch (error) {
+    // Put the folder back so the skill keeps its old name.
+    try {
+      renameSync(to, from);
+    } catch {
+      /* the original error is the one to report */
+    }
+    throw error;
+  }
+  moveSkillState(root, name, newName);
+  const listed = listZerosSkills(repoRoot).find((skill) => skill.id === newName);
+  return listed ?? { id: newName, ...readSkillFile(target)!, sourcePath: target, status: "available" };
+}
+
+/** Moves a skill's entries in `.state.json` (the off list and, when present,
+ * Used in) to its new name; other entries stay as they are. */
+function moveSkillState(root: string, from: string, to: string): void {
+  let doc: Record<string, unknown>;
+  try {
+    const value: unknown = JSON.parse(readBoundedUtf8FileSync(path.join(root, STATE_FILE), 256 * 1024));
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    doc = value as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  let changed = false;
+  if (Array.isArray(doc.off) && doc.off.includes(from)) {
+    doc.off = [...new Set(doc.off.map((entry) => (entry === from ? to : entry)))].sort();
+    changed = true;
+  }
+  const usedIn = doc.usedIn;
+  if (usedIn && typeof usedIn === "object" && !Array.isArray(usedIn) && Object.hasOwn(usedIn, from)) {
+    const { [from]: moved, ...rest } = usedIn as Record<string, unknown>;
+    doc.usedIn = { ...rest, [to]: moved };
+    changed = true;
+  }
+  if (!changed) return;
+  const file = path.join(root, STATE_FILE);
+  if (lstatSync(file).isSymbolicLink())
+    throw new Error("Zeros skill settings cannot be saved through a symbolic link.");
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(doc)}\n`, { mode: 0o600 });
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
 export function zerosSkillInstructions(repoRoot?: string): string {
   const skills = effectiveZerosSkills(repoRoot).slice(0, 64);
   if (!skills.length) return "";
