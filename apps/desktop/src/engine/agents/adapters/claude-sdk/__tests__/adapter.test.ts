@@ -8126,6 +8126,39 @@ describe("Claude native MCP identity", () => {
     } finally { await adapter.dispose(); }
   });
 
+  // D52: Zeros asks for gateway tools set to Ask (gateway/tool-approvals.ts),
+  // so Claude's own card would ask a second time.
+  it.each([
+    { approve: true, source: "dynamic", mode: "default", allowed: true },
+    { approve: true, source: "dynamic", mode: "plan", allowed: false },
+    { approve: true, source: "project", mode: "default", allowed: false },
+    { approve: false, source: "dynamic", mode: "default", allowed: false },
+  ])("runs Zeros gateway tools without Claude's own card only when Zeros registered it to ask itself: %j", async ({ approve, source, mode, allowed }) => {
+    const perms: PermCapture[] = [];
+    const live = makePushableQuery();
+    const ctx = makeCtx([], perms);
+    ctx.mcpServers = [{ name: "zeros-gateway", transport: "http", url: "http://127.0.0.1:9/mcp", ...(approve ? { defaultToolsApproval: "approve" as const } : {}) }];
+    const adapter = new ClaudeSdkAdapter(ctx, { queryFn: live.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("File it")] }).catch(() => null);
+      await tick();
+      if (mode === "plan") await adapter.setMode({ sessionId: session.sessionId, modeId: mode });
+      const callback = live.captured[0].canUseTool as (name: string, input: object, options: object) => Promise<unknown>;
+      const decision = callback("mcp__zeros-gateway__Linear__create_issue", { title: "Bug" }, { signal: new AbortController().signal, toolUseID: "gw",
+        mcpServer: { name: "zeros-gateway", source } });
+      if (allowed) {
+        await expect(decision).resolves.toEqual({ behavior: "allow", updatedInput: { title: "Bug" } });
+        expect(perms).toHaveLength(0);
+      } else {
+        await vi.waitFor(() => expect(perms).toHaveLength(1));
+        adapter.respondToPermission({ permissionId: perms[0].id, response: { outcome: { outcome: "selected", optionId: "reject_once" } } });
+        await decision;
+      }
+      live.push(resultOk("gw")); await turn;
+    } finally { await adapter.dispose(); }
+  });
+
   it.each([
     { matchedAskRule: { toolName: "mcp__zeros_local__run" } },
     { defaultToNo: true },

@@ -1,12 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { buildMcpServerOverrides } from "../app-server";
 import { codexMcpServers } from "../mcp-overrides";
+import { gatewayRegistration } from "../../../gateway/capability";
 import {
   mcpDisabledThreadConfig,
   readNativeMcpSurface,
   scopeNativeMcpSurface,
 } from "../native-mcp";
 import type { McpServerRegistration } from "../../../types";
+
+describe("the Zeros gateway in Codex (D52)", () => {
+  it("lets Zeros alone ask for gateway tools and waits as long as Zeros does for an answer", () => {
+    const env: Record<string, string> = {};
+    const args = buildMcpServerOverrides([gatewayRegistration({ url: "http://127.0.0.1:4100/mcp", authorization: `Bearer ${"a".repeat(43)}` }, env)]);
+    expect(args).toContain('mcp_servers.zeros-gateway.default_tools_approval_mode="approve"');
+    // Past Zeros' 30 minute approval wait plus the call itself, under Codex's one hour cap.
+    expect(args).toContain("mcp_servers.zeros-gateway.tool_timeout_sec=1920");
+    expect(args.join(" ")).not.toContain("a".repeat(43));
+  });
+});
 
 describe("codexMcpServers", () => {
   it("names each server the way Claude and Cursor do and reports what Codex cannot take", () => {

@@ -221,6 +221,8 @@ describe("AgentGateway per-session MCP resolution", () => {
         transport: "http",
         url: "http://127.0.0.1:39217/mcp",
         headersFromEnv: { Authorization: "ZEROS_MCP_GATEWAY_CAPABILITY" },
+        defaultToolsApproval: "approve",
+        toolTimeoutSec: 1920,
       },
       { name: "ctx7", transport: "stdio", command: "npx" },
     ]);
@@ -244,7 +246,7 @@ describe("AgentGateway per-session MCP resolution", () => {
       expect.objectContaining({ name: "project", url: "https://project/mcp" }),
     ]);
     expect(servers).toEqual([
-      { name: "zeros-gateway", transport: "http", url: "http://127.0.0.1:39218/mcp", headersFromEnv: { Authorization: "ZEROS_MCP_GATEWAY_CAPABILITY" } },
+      { name: "zeros-gateway", transport: "http", url: "http://127.0.0.1:39218/mcp", headersFromEnv: { Authorization: "ZEROS_MCP_GATEWAY_CAPABILITY" }, defaultToolsApproval: "approve", toolTimeoutSec: 1920 },
       { name: "ctx7", transport: "stdio", command: "npx" },
     ]);
   });
