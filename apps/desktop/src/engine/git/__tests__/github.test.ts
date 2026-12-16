@@ -26,6 +26,7 @@ import {
   readGhCliCredential,
   resetBehindByCacheForTesting,
   setOctokitFactoryForTesting,
+  setPrAutoMerge,
   setPushForTesting,
   setRunFileForTesting,
   setStateRootForTesting,
@@ -1104,6 +1105,69 @@ describe("github", () => {
       } finally {
         mock.octokit.graphql = original;
       }
+    });
+
+    it("reads the auto-merge GitHub has armed and whether it may be turned on or off", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      Object.assign(mock.getPr(pr.number)!, { draft: false, mergeable_state: "blocked" });
+      const original = mock.octokit.graphql;
+      try {
+        mock.octokit.graphql = async (query: string, vars: unknown) => query.includes("autoMergeRequest")
+          ? { repository: { pullRequest: { reviewDecision: null, mergeQueueEntry: null,
+            autoMergeRequest: { mergeMethod: "SQUASH", enabledAt: "2026-01-03T00:00:00Z" },
+            viewerCanEnableAutoMerge: false, viewerCanDisableAutoMerge: true } } }
+          : original(query, vars);
+        await expect(getPr({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+          autoMerge: { method: "squash", enabledAt: Date.parse("2026-01-03T00:00:00Z") },
+          canEnableAutoMerge: false,
+          canDisableAutoMerge: true,
+        });
+      } finally {
+        mock.octokit.graphql = original;
+      }
+    });
+
+    describe("setPrAutoMerge", () => {
+      it("turns auto-merge on with the method for the head the person saw, and off", async () => {
+        const pr = await createPr({ workspaceId, title: "t", body: "b" });
+        const original = mock.octokit.graphql;
+        const sent: Array<{ query: string; vars: Record<string, unknown> }> = [];
+        try {
+          mock.octokit.graphql = async (query: string, vars: unknown) => {
+            sent.push({ query, vars: vars as Record<string, unknown> });
+            return query.includes("enablePullRequestAutoMerge")
+              ? { enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: { mergeMethod: "MERGE", enabledAt: null } } } }
+              : { disablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: null } } };
+          };
+          await expect(setPrAutoMerge({ workspaceId, prNumber: pr.number, enable: true, method: "merge", expectedHeadSha: pr.headSha }))
+            .resolves.toEqual({ autoMerge: { method: "merge", enabledAt: null } });
+          expect(sent[0]?.vars).toEqual({ id: mock.getPr(pr.number)!.node_id, method: "MERGE", head: pr.headSha });
+          await expect(setPrAutoMerge({ workspaceId, prNumber: pr.number, enable: false })).resolves.toEqual({ autoMerge: null });
+          expect(sent[1]?.query).toContain("disablePullRequestAutoMerge");
+        } finally {
+          mock.octokit.graphql = original;
+        }
+      });
+
+      it("says plainly why GitHub refused", async () => {
+        const pr = await createPr({ workspaceId, title: "t", body: "b" });
+        const original = mock.octokit.graphql;
+        try {
+          mock.octokit.graphql = async () => {
+            throw Object.assign(new Error("Request failed"), { errors: [{ message: "Pull request Auto merge is not allowed for this repository" }] });
+          };
+          await expect(setPrAutoMerge({ workspaceId, prNumber: pr.number, enable: true, method: "squash" }))
+            .rejects.toMatchObject({ code: "GITHUB_API_ERROR", message: "Auto-merge is turned off for this repository." });
+        } finally {
+          mock.octokit.graphql = original;
+        }
+      });
+
+      it("refuses a PR that moved past the head the person saw", async () => {
+        const pr = await createPr({ workspaceId, title: "t", body: "b" });
+        await expect(setPrAutoMerge({ workspaceId, prNumber: pr.number, enable: true, method: "squash", expectedHeadSha: "b".repeat(40) }))
+          .rejects.toMatchObject({ code: "PR_CHANGED" });
+      });
     });
 
     it("reports the base repository's allowed merge method and the connected user's permission", async () => {

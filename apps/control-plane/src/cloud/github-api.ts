@@ -252,6 +252,7 @@ function projection(p: Pull) {
 export type CloudGithubPullRequest = ReturnType<typeof projection>;
 
 // Keep in sync with apps/desktop/src/engine/git/pr-merge-state.ts.
+const autoMergeRequestSchema = z.object({ mergeMethod: z.string().max(32).nullable().optional(), enabledAt: z.string().max(64).nullable().optional() });
 const mergeStateSchema = z.object({
   data: z.object({
     node: z
@@ -259,16 +260,32 @@ const mergeStateSchema = z.object({
         id: z.string().max(256),
         reviewDecision: z.string().max(64).nullable().optional(),
         mergeQueueEntry: z.object({ position: z.number().int().nullable().optional() }).nullable().optional(),
+        autoMergeRequest: autoMergeRequestSchema.nullable().optional(),
+        viewerCanEnableAutoMerge: z.boolean().optional(),
+        viewerCanDisableAutoMerge: z.boolean().optional(),
       })
       .nullable(),
   }),
 });
 /** What deleting a merged PR's head branch did; mirrors PrBranchDeletion in the desktop engine's types. */
 type BranchDeletion = { status: "deleted" | "skipped" | "failed"; branch: string; reason?: string };
+type AutoMerge = { method: "squash" | "merge" | "rebase" | null; enabledAt: number | null };
 type MergeState = {
   reviewDecision?: "approved" | "changes_requested" | "review_required" | null;
   mergeQueue?: { position: number | null } | null;
+  autoMerge?: AutoMerge | null;
+  canEnableAutoMerge?: boolean;
+  canDisableAutoMerge?: boolean;
 };
+function projectAutoMerge(request: z.infer<typeof autoMergeRequestSchema> | null | undefined): AutoMerge | null {
+  if (!request) return null;
+  const method = request.mergeMethod?.toLowerCase();
+  const enabledAt = request.enabledAt ? Date.parse(request.enabledAt) : NaN;
+  return {
+    method: method === "squash" || method === "merge" || method === "rebase" ? method : null,
+    enabledAt: Number.isFinite(enabledAt) ? enabledAt : null,
+  };
+}
 function projectMergeState(node: NonNullable<z.infer<typeof mergeStateSchema>["data"]["node"]>): MergeState {
   const decision = node.reviewDecision?.toLowerCase() ?? null;
   const position = node.mergeQueueEntry?.position;
@@ -278,7 +295,24 @@ function projectMergeState(node: NonNullable<z.infer<typeof mergeStateSchema>["d
     mergeQueue: node.mergeQueueEntry
       ? { position: position != null && Number.isSafeInteger(position) && position > 0 ? position : null }
       : null,
+    ...(node.autoMergeRequest !== undefined ? { autoMerge: projectAutoMerge(node.autoMergeRequest) } : {}),
+    ...(node.viewerCanEnableAutoMerge !== undefined ? { canEnableAutoMerge: node.viewerCanEnableAutoMerge } : {}),
+    ...(node.viewerCanDisableAutoMerge !== undefined ? { canDisableAutoMerge: node.viewerCanDisableAutoMerge } : {}),
   };
+}
+
+/** GitHub's refusal to arm auto-merge, in plain words. Keep in sync with autoMergeRefusal in
+ *  apps/desktop/src/engine/git/github.ts. */
+function autoMergeRefusal(message: string | undefined): string {
+  const lower = (message ?? "").toLowerCase();
+  if (/auto.?merge.*(not allowed|disabled|not enabled)|allow auto.?merge/.test(lower))
+    return "Auto-merge is turned off for this repository.";
+  if (/clean status|is in (a )?clean/.test(lower)) return "This pull request can be merged now.";
+  if (/permission|not authorized|forbidden|resource not accessible/.test(lower))
+    return "Your GitHub connection can't turn on auto-merge here.";
+  if (/head (sha|oid|ref).*(changed|expected|not match)|expected head/.test(lower))
+    return "The pull request changed. Refresh and try again.";
+  return "GitHub couldn't turn on auto-merge for this pull request.";
 }
 
 /** Stateless GitHub operations. The caller owns the connection generation,
@@ -368,7 +402,8 @@ export class CloudGithubApi {
   /** The review decision and merge queue entry, which REST does not report. A field GitHub refuses (a token without
    *  merge queue access) reads as null; a failed read leaves both unknown rather than failing the PR read. */
   private async mergeState(nodeId: string): Promise<MergeState> {
-    const query = `query ($id: ID!) { node(id: $id) { ... on PullRequest { id reviewDecision mergeQueueEntry { position } } } }`;
+    const query = `query ($id: ID!) { node(id: $id) { ... on PullRequest { id reviewDecision mergeQueueEntry { position }
+      autoMergeRequest { mergeMethod enabledAt } viewerCanEnableAutoMerge viewerCanDisableAutoMerge } } }`;
     try {
       const result = await this.http.json("/graphql", mergeStateSchema, {
         method: "POST",
@@ -640,6 +675,44 @@ export class CloudGithubApi {
       if (!(error instanceof HttpError) || (error.status !== 422 && error.status !== 404)) throw error;
     }
     return { status: "deleted", branch };
+  }
+
+  /** Turns GitHub auto-merge on (with a method) or off for exactly the reviewed head. GitHub's refusal (auto-merge off
+   *  for the repository, no permission, a PR that can merge now) is reported in plain words. */
+  async autoMerge(
+    target: CloudGithubPrTarget,
+    number: number,
+    input: { enable: boolean; method?: "squash" | "merge" | "rebase" | undefined; headSha?: string | undefined },
+  ) {
+    const { repo, pull } = await this.readPull(target, number);
+    this.writeAccess(repo);
+    if ((input.headSha && input.headSha !== pull.head.sha) || pull.state !== "open") throw prChanged();
+    if (input.enable && !input.method) throw new HttpError(422, "invalid_input", "Choose a merge method for auto-merge.");
+    const field = input.enable ? "enablePullRequestAutoMerge" : "disablePullRequestAutoMerge";
+    const query = input.enable
+      ? `mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID) { ${field}(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head }) { pullRequest { id autoMergeRequest { mergeMethod enabledAt } } } }`
+      : `mutation($id: ID!) { ${field}(input: { pullRequestId: $id }) { pullRequest { id autoMergeRequest { mergeMethod enabledAt } } } }`;
+    const result = await this.http.request("/graphql", {
+      method: "POST",
+      mutation: true,
+      body: {
+        query,
+        variables: { id: pull.node_id, ...(input.enable ? { method: input.method!.toUpperCase(), head: pull.head.sha } : {}) },
+      },
+    });
+    const parsed = z.object({
+      data: z.record(z.string(), z.object({
+        pullRequest: z.object({ id: z.literal(pull.node_id), autoMergeRequest: autoMergeRequestSchema.nullable() }),
+      }).nullable()),
+    }).safeParse(result);
+    const confirmed = parsed.success ? parsed.data.data[field] : null;
+    if (!confirmed) {
+      const errors = (result as { errors?: Array<{ message?: unknown }> } | null)?.errors;
+      const message = typeof errors?.[0]?.message === "string" ? errors[0].message : undefined;
+      throw new HttpError(409, "github_auto_merge_refused",
+        input.enable ? autoMergeRefusal(message) : "GitHub couldn't turn off auto-merge for this pull request.");
+    }
+    return { autoMerge: projectAutoMerge(confirmed.pullRequest.autoMergeRequest) };
   }
 
   private async sameRevision(

@@ -901,7 +901,7 @@ describe("cloud v2 Keep (retention S3)", () => {
     github.documents.mockImplementation(async (workspaces: unknown[]) =>
       workspaces.map(workspace => ({ ...(workspace as object), github: { repositoryId: "42", branch: "topic", baseBranch: "main" } })));
     const set = await app.request(`/v1/cloud-v2/workspaces/${id}/keep`, { method: "PUT" });
-    expect((await set.json()).workspace.capabilities).toMatchObject({ githubPullRequests: 1, githubDeleteBranch: 1 });
+    expect((await set.json()).workspace.capabilities).toMatchObject({ githubPullRequests: 1, githubDeleteBranch: 1, githubAutoMerge: 1 });
   });
 
   it("refuses anyone the store refuses, and an invalid id", async () => {

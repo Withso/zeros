@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cloudGithubPrAcceptsDeleteBranch, cloudGithubPrDocumentRevision, publishCloudGithubPrCapabilities } from "../cloud-github-pr-capability";
+import { cloudGithubPrAcceptsAutoMerge, cloudGithubPrAcceptsDeleteBranch, cloudGithubPrDocumentRevision, publishCloudGithubPrCapabilities } from "../cloud-github-pr-capability";
 import { CloudV2WorkspaceSchema, cloudV2Document } from "../cloud-v2";
 import type { CloudWorkspaceDocument } from "../cloud-workspace-contract";
 
@@ -32,13 +32,15 @@ describe("a control plane's merge options", () => {
       createdAt: "2026-10-22T00:00:00Z", updatedAt: "2026-10-22T00:00:00Z", version: 2,
       github: { repositoryId: "42", branch: "feature", baseBranch: "main", headSha: "a".repeat(40), prNumber: null, prState: null, prUrl: null },
       capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["codex"],
-        githubPullRequests: 1, githubDeleteBranch: 1 },
+        githubPullRequests: 1, githubDeleteBranch: 1, githubAutoMerge: 1 },
     };
     const target = { organizationId, workspaceId: a };
     publishCloudGithubPrCapabilities([cloudV2Document(CloudV2WorkspaceSchema.parse(reply))]);
     expect(cloudGithubPrAcceptsDeleteBranch(target)).toBe(true);
-    const { githubDeleteBranch: _older, ...capabilities } = reply.capabilities;
+    expect(cloudGithubPrAcceptsAutoMerge(target)).toBe(true);
+    const { githubDeleteBranch: _older, githubAutoMerge: _olderToo, ...capabilities } = reply.capabilities;
     publishCloudGithubPrCapabilities([cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, capabilities }))]);
     expect(cloudGithubPrAcceptsDeleteBranch(target)).toBe(false);
+    expect(cloudGithubPrAcceptsAutoMerge(target)).toBe(false);
   });
 });

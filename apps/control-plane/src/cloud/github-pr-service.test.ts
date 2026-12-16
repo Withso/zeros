@@ -292,6 +292,17 @@ describe("cloud PR service authority", () => {
     await expect(f.service.execute("workspace", "creator", { ...merge, params: { ...merge.params, deleteBranch: true } }))
       .resolves.toMatchObject({ authority, result: { sha: "c".repeat(40), branchDeletion: { branch: "topic" } } });
   });
+  it("accepts turning auto-merge on as a fenced write", async () => {
+    const f = fixture();
+    const original = f.fetch.getMockImplementation()!;
+    f.fetch.mockImplementation(async (url, input) => new URL(String(url)).pathname === "/graphql"
+      ? Response.json({ data: { enablePullRequestAutoMerge: { pullRequest: { id: pull.node_id, autoMergeRequest: { mergeMethod: "SQUASH" } } } } })
+      : original(url, input));
+    await expect(f.service.execute("workspace", "creator", {
+      op: "gh.prAutoMerge", expected: authority, params: { prNumber: 7, headSha: head, baseSha: base, enable: true, method: "squash" },
+    })).resolves.toMatchObject({ authority, result: { autoMerge: { method: "squash" } } });
+    expect(f.deps.mutate).toHaveBeenCalled();
+  });
   it("reads a failed check run's annotations for the workspace branch's PR without a lifecycle mutation", async () => {
     const f = fixture();
     f.fetch.mockImplementation(async (url: string | URL | Request) => {

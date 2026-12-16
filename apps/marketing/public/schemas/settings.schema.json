@@ -310,6 +310,9 @@
         "delete_branch_after_merge": {
           "type": "boolean"
         },
+        "auto_merge_when_ready": {
+          "type": "boolean"
+        },
         "internal": {
           "type": "object",
           "propertyNames": {

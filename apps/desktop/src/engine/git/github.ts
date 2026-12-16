@@ -2144,7 +2144,10 @@ function readRepositorySettings(owner: string, repo: string): Promise<Repository
 
 const PR_MERGE_STATE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) { reviewDecision mergeQueueEntry { position } }
+    pullRequest(number: $number) {
+      reviewDecision mergeQueueEntry { position }
+      autoMergeRequest { mergeMethod enabledAt } viewerCanEnableAutoMerge viewerCanDisableAutoMerge
+    }
   }
 }`;
 
@@ -2153,18 +2156,21 @@ type PrMergeStateReply = {
     pullRequest?: {
       reviewDecision?: string | null;
       mergeQueueEntry?: { position?: number | null } | null;
+      autoMergeRequest?: { mergeMethod?: string | null; enabledAt?: string | null } | null;
+      viewerCanEnableAutoMerge?: boolean;
+      viewerCanDisableAutoMerge?: boolean;
     } | null;
   } | null;
 };
 
-/** GitHub's review decision and merge queue entry, which REST does not report.
+/** GitHub's review decision, merge queue entry and auto-merge state, which REST does not report.
  *  A field GitHub refuses (a token without merge queue access) reads as null;
- *  a failed read leaves both unknown. */
+ *  a failed read leaves them unknown. */
 function readPrMergeState(
   owner: string,
   repo: string,
   number: number,
-): Promise<Pick<PR, "reviewDecision" | "mergeQueue">> {
+): Promise<ReturnType<typeof projectPrMergeState>> {
   return withAuthRetry(
     (oct) =>
       oct
@@ -2928,6 +2934,76 @@ async function deleteMergedHeadBranch(owner: string, repo: string, prNumber: num
     }),
   );
   return { status: "deleted", branch };
+}
+
+export interface PrAutoMergeOptions {
+  workspaceId: string;
+  prNumber: number;
+  enable: boolean;
+  /** Required to turn it on: the method GitHub merges with once the PR can merge. */
+  method?: "squash" | "merge" | "rebase";
+  /** The head the person saw; GitHub refuses to arm auto-merge for a PR that has moved since. */
+  expectedHeadSha?: string;
+}
+
+const ENABLE_AUTO_MERGE = `mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID) {
+  enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head }) {
+    pullRequest { autoMergeRequest { mergeMethod enabledAt } }
+  }
+}`;
+const DISABLE_AUTO_MERGE = `mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: { pullRequestId: $id }) { pullRequest { autoMergeRequest { mergeMethod enabledAt } } }
+}`;
+
+/** GitHub's refusal to arm auto-merge, in plain words. Keep in sync with autoMergeRefusal in
+ *  apps/control-plane/src/cloud/github-api.ts. */
+export function autoMergeRefusal(message: string | undefined): string {
+  const lower = (message ?? "").toLowerCase();
+  if (/auto.?merge.*(not allowed|disabled|not enabled)|allow auto.?merge/.test(lower))
+    return "Auto-merge is turned off for this repository.";
+  if (/clean status|is in (a )?clean/.test(lower)) return "This pull request can be merged now.";
+  if (/permission|not authorized|forbidden|resource not accessible/.test(lower))
+    return "Your GitHub connection can't turn on auto-merge here.";
+  if (/head (sha|oid|ref).*(changed|expected|not match)|expected head/.test(lower))
+    return "The pull request changed. Refresh and try again.";
+  return "GitHub couldn't turn on auto-merge for this pull request.";
+}
+
+/** Turns GitHub auto-merge on (with a merge method) or off for an open PR, and returns the request now armed. */
+export async function setPrAutoMerge(
+  opts: PrAutoMergeOptions,
+  repository?: { owner: string; repo: string },
+): Promise<{ autoMerge: PR["autoMerge"] }> {
+  const { owner, repo } = await githubRepositoryFor(opts.workspaceId, repository);
+  const { data: pull } = await withAuthRetry((oct) => oct.pulls.get({ owner, repo, pull_number: opts.prNumber }));
+  if (opts.expectedHeadSha && pull.head.sha !== opts.expectedHeadSha) {
+    throw new GitError({ code: "PR_CHANGED", message: "The pull request changed on GitHub." });
+  }
+  if (opts.enable && !opts.method) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Choose a merge method for auto-merge." });
+  }
+  type Reply = Record<string, { pullRequest?: { autoMergeRequest?: unknown } | null } | null | undefined>;
+  let reply: Reply | undefined;
+  try {
+    reply = await withAuthRetry((oct) =>
+      oct.graphql<Reply>(opts.enable ? ENABLE_AUTO_MERGE : DISABLE_AUTO_MERGE, {
+        id: pull.node_id,
+        ...(opts.enable ? { method: opts.method!.toUpperCase(), head: pull.head.sha } : {}),
+      }),
+    );
+  } catch (error) {
+    if (isGitError(error) && error.code !== "GITHUB_API_ERROR") throw error;
+    const cause = isGitError(error) ? (error as { cause?: unknown }).cause : error;
+    const message = (cause as { errors?: Array<{ message?: string }> } | null)?.errors?.[0]?.message ??
+      (cause instanceof Error ? cause.message : undefined);
+    throw new GitError({
+      code: "GITHUB_API_ERROR",
+      message: opts.enable ? autoMergeRefusal(message) : "GitHub couldn't turn off auto-merge for this pull request.",
+      context: { reason: "auto-merge-refused" },
+    });
+  }
+  const pullRequest = reply?.[opts.enable ? "enablePullRequestAutoMerge" : "disablePullRequestAutoMerge"]?.pullRequest;
+  return { autoMerge: projectPrMergeState({ autoMergeRequest: pullRequest?.autoMergeRequest ?? null }).autoMerge ?? null };
 }
 
 /** Archive's own remote cleanup has nothing left to delete once the merged branch is gone. */
