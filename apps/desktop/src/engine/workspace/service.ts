@@ -3,7 +3,7 @@ import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } 
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
-import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, deleteMcpServer, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
+import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, deleteMcpServer, listStoredMcpUsedIn, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, mcpSetUsedInInputSchema, mcpUsedInInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, setStoredMcpUsedIn, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 import { handleCodeReviewRoute } from "../code-review/routes";
@@ -577,6 +577,7 @@ const WRITE_OPS = new Set<string>([
   "mcp.saveServer",
   "mcp.deleteServer",
   "mcp.restoreServer",
+  "mcp.setUsedIn",
   "codeReview.create",
   "codeReview.reply",
   "codeReview.setResolved",
@@ -3989,6 +3990,17 @@ export class WorkspaceService {
       case "mcp.chatNotices.ack": {
         if (remote || !hostLocalResources) throw new Error("MCP chat notices are available on this device only.");
         return ackMcpChatNoticesOp(params);
+      }
+      // LOCAL-ONLY: where each This computer server for every repository is off (D45, D85; local MCP store only).
+      case "mcp.usedIn": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        return listStoredMcpUsedIn(mcpUsedInInputSchema.parse(params));
+      }
+      // LOCAL-ONLY: turn a This computer server off (or on again) for single repositories.
+      case "mcp.setUsedIn": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return setStoredMcpUsedIn(mcpSetUsedInInputSchema.parse(params), this.mcpLocalStore);
       }
       // LOCAL-ONLY, and not a remote write: secret values leave the vault only for the private host pipe.
       case "mcp.moveToCloud": {

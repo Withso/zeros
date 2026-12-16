@@ -71,6 +71,10 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     const countReads = () => page.evaluate(() => window.appSidebarRequests.filter(request =>
       request.op === "git.changeLineCounts" && request.params?.workspaceId === "ws-atlanta").length);
     const initialReads = await countReads();
+    // Home has no sidebar column and launches no Git reads of its own; the
+    // workspaces peek mounts the sidebar rows, whose read is the one held.
+    await page.locator("[data-rail-workspaces]").hover();
+    await expect(page.locator('[data-sidebar-peek] [data-workspace-id="ws-atlanta"]')).toBeVisible();
     await page.evaluate(() => {
       window.appSidebarDeferChangeLines();
       window.appSidebarSetChangeLines("ws-atlanta", { additions: 13, deletions: 4 });
@@ -94,6 +98,8 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     await expect(row("ws-atlanta").getByLabel("80 additions, 20 deletions", { exact: true })).toBeVisible();
     await page.evaluate(() => window.appSidebarSetChangeLines("ws-atlanta", { additions: 12, deletions: 3 }));
     await expect(row("ws-atlanta").getByLabel("12 additions, 3 deletions", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-sidebar-peek]")).toHaveCount(0);
     check("New All Changes totals reach Home and a held older sidebar read cannot replace them", true);
 
     await search().fill("  KEYboard  0colors #42 ");

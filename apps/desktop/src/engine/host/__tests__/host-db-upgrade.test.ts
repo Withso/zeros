@@ -6,6 +6,8 @@ import type Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { openSqlite } from "../../db/sqlite";
 import { hostDeviceSigner, readHostDeviceKey, readHostDeviceKeyIntent, type HostKeyStore } from "../device-key-store";
+import { HostControllers } from "../controllers";
+import { RelayRoutes } from "../relay-routes";
 import { generateDeviceKey } from "../device-keys";
 import { hostMigrations, latestHostSchemaVersion, openHostStateDb } from "../host-db";
 
@@ -67,6 +69,34 @@ describe("host.db upgrades from every schema version", () => {
     expect((db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(latest);
     expect(db.prepare("SELECT version FROM schema_migrations ORDER BY version").all()).toEqual(hostMigrations().map(m => ({ version: m.version })));
     expect(schema(db)).toEqual(fresh);
+  });
+
+  it("keeps schema 9 routes usable until a new pass is presented and never changes their generation", () => {
+    const target = file();
+    hostDbAt(target, 9);
+    const old = openSqlite(target);
+    const { controllerId } = new HostControllers(old, { hostId: randomUUID(), profileId: randomUUID() })
+      .register({ repositories: { web: ["read"] }, displayName: "Mac", deviceKey: generateDeviceKey().signer.publicKey });
+    const insert = old.prepare(`INSERT INTO host_relay_routes (room_id, pass_id, scope, expires_at, controller_id)
+      VALUES ('room', ?, ?, 500, ?)`);
+    for (const scope of ["session", "reentry"]) insert.run(scope, scope, controllerId);
+    old.close();
+    const db = openHostStateDb(target, { bootId: randomUUID() });
+    handles.push(db);
+    const routes = new RelayRoutes(db, "room", new Uint8Array(32), {
+      async issue() { throw new Error("unexpected issue"); },
+      async revoke() { throw new Error("unexpected revoke"); },
+    }, () => 10);
+    routes.acknowledged(controllerId, "session", []);
+    expect(routes.find("reentry")?.issue_set).toBe(0);
+    expect(() => db.prepare("UPDATE host_relay_routes SET issue_set = 1").run()).toThrow(/generations/);
+    db.prepare(`INSERT INTO host_relay_routes (room_id, pass_id, scope, expires_at, controller_id, issue_set)
+      VALUES ('room', 'next', 'session', 500, ?, 1)`).run(controllerId);
+    expect(routes.find("session")).toBeDefined();
+    routes.acknowledged(controllerId, "next", []);
+    expect(routes.find("session")).toBeUndefined();
+    expect(routes.find("reentry")).toBeUndefined();
+    expect(routes.find("next")?.issue_set).toBe(1);
   });
 
   it("keeps a repository approved at schema 6 without a persistent identity, and fixed until it records one", () => {
