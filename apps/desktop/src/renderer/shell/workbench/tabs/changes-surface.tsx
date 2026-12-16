@@ -78,6 +78,7 @@ import {
   type RowActions,
 } from "./changes-tab";
 import { sumLineCounts, type ChangedFile } from "./changes-parse";
+import { SeamLine } from "../../seam-line";
 import { DiscardDialog } from "./discard-file";
 import { FileViewer } from "./file-viewer";
 import { ChangesDiffViewer } from "./changes-diff-viewer";
@@ -1083,11 +1084,13 @@ export function ChangesSurface({
                 role="separator"
                 aria-orientation="vertical"
                 aria-label="Resize changes sidebar"
-                className="absolute -inset-x-[3px] inset-y-0 z-20 cursor-ew-resize select-none"
+                className="group/seam absolute -inset-x-[3px] inset-y-0 z-20 cursor-ew-resize select-none"
                 onPointerDown={onResizePointerDown}
                 onMouseDown={(e) => e.preventDefault()}
                 {...hintHandlers}
-              />
+              >
+                <SeamLine orientation="vertical" className="inset-y-0 left-[3px]" />
+              </div>
               {hint}
             </div>
 

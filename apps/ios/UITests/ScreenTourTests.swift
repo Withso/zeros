@@ -47,6 +47,17 @@ final class ScreenTourTests: XCTestCase {
             "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
     }
 
+    @MainActor func testWorkingList() {
+        let app = launch(["-fixture-lists"])
+        let list = app.buttons["list-working"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        list.tap()
+        XCTAssertTrue(app.staticTexts["Recently finished"].waitForExistence(timeout: 10))
+        shoot(app, "home-11-working")
+        app.buttons["chip-example/notes"].tap()
+        shoot(app, "home-12-working-one-repository")
+    }
+
     @MainActor func testHomeAndSettings() {
         let app = launch()
         XCTAssertTrue(app.buttons["list-all"].waitForExistence(timeout: 10))
@@ -95,7 +106,9 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(run.waitForExistence(timeout: 20))
         shoot(app, "chat-01-answer")
         let timeline = app.scrollViews["transcript-timeline"]
-        for _ in 0..<4 where !run.isHittable { timeline.swipeDown() }
+        // A row under the bar still reports hittable, so scroll until it sits below the bar.
+        let bar = app.navigationBars.firstMatch
+        for _ in 0..<6 where !(run.isHittable && run.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
         shoot(app, "chat-02-top")
         run.tap()
         shoot(app, "chat-03-steps-opened")
