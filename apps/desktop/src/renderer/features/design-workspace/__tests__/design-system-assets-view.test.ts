@@ -41,7 +41,8 @@ describe("designSystemSvgSize", () => {
   it("stays linear on a root that never closes", () => {
     const started = performance.now();
     expect(designSystemSvgSize("<svg ".repeat(16_000))).toBeNull();
-    expect(performance.now() - started).toBeLessThan(50);
+    expect(designSystemSvgSize(`<svg ${'data-x="a" '.repeat(1000)}width="48" height="16" ${' x="b"'.repeat(20_000)}>`)).toBe("48 × 16");
+    expect(performance.now() - started).toBeLessThan(100);
   });
 });
 

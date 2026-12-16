@@ -49,7 +49,7 @@ export function designSystemSvgSize(source: string): string | null {
   const start = source.search(/<svg[\s>/]/i);
   const end = start < 0 ? -1 : source.indexOf(">", start);
   if (end < 0) return null;
-  const root = source.slice(start, Math.min(end + 1, start + 4096));
+  const root = source.slice(start, end + 1);
   const attribute = (name: string) => new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`, "i").exec(root)?.[1];
   const length = (value: string | undefined) => (value && /^\s*\d+(\.\d+)?(px)?\s*$/.test(value) ? Math.round(Number.parseFloat(value)) : null);
   const width = length(attribute("width"));
