@@ -1135,7 +1135,8 @@ export class ZerosEngine {
       this.executionBoundary,
     );
     this.launchedMcp = new LaunchedMcpServers(repoTaskBoundaryFactory, this.mcpServerLogs);
-    this.mcpServerRoutes = new McpServerRoutes({ launchProcess: boundaryProcessLauncher(repoTaskBoundaryFactory) });
+    // Command servers' output and start failures reach Customize like launched ones'.
+    this.mcpServerRoutes = new McpServerRoutes({ launchProcess: boundaryProcessLauncher(repoTaskBoundaryFactory), logs: this.mcpServerLogs });
     configureSettingsOwnerLookup(getLocalWorkspaceOwnerForPath);
     // Workspace overrides are keyed by workspace id, so archive, restore and moves keep them.
     configureWorkspaceSettingsKeyLookup((checkout) => {

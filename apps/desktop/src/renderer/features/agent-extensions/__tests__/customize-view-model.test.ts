@@ -18,6 +18,11 @@ import {
   viewLabel,
   viewsNeedingAttention,
   type CustomizeViewContext,
+  skillsRepoRoot,
+  decodeMovedToMyself,
+  MOVED_TO_MYSELF_MAX,
+  rememberMovedToMyself,
+  settledMovedToMyself,
 } from "../customize/customize-view-model";
 
 const context = (over: Partial<CustomizeViewContext> = {}): CustomizeViewContext => ({
@@ -178,5 +183,48 @@ describe("D84: a checkout on this Mac as its GitHub repository", () => {
     expect(checkoutRepository("git@github.com:someone/fork.git", ["acme/app"])).toBeNull();
     expect(checkoutRepository(null, ["acme/app"])).toBeNull();
     expect(checkoutRepository("https://github.com/acme/app", [])).toBeNull();
+  });
+});
+
+describe("the checkout whose skills a view lists (U7)", () => {
+  const projects = [
+    { id: "p1", repoRoot: "/code/zeros", originUrl: "git@github.com:Withso/Zeros.git" },
+    { id: "p2", repoRoot: "/code/zeros-2", originUrl: "https://github.com/withso/zeros" },
+    { id: "p3", repoRoot: "/code/notes", originUrl: null },
+  ];
+  it("is the checkout of a checkout view", () => {
+    expect(skillsRepoRoot("repo:p3", projects)).toBe("/code/notes");
+    expect(skillsRepoRoot("repo:gone", projects)).toBeUndefined();
+  });
+  it("is the first checkout on this Mac of a GitHub repository view, by its origin", () => {
+    expect(skillsRepoRoot("gh:withso/zeros", projects)).toBe("/code/zeros");
+    expect(skillsRepoRoot("gh:acme/web", projects)).toBeUndefined();
+  });
+  it("is none for This computer, Myself and the organization", () => {
+    expect(skillsRepoRoot("local", projects)).toBeUndefined();
+    expect(skillsRepoRoot("user", projects)).toBeUndefined();
+    expect(skillsRepoRoot("org", projects)).toBeUndefined();
+  });
+});
+
+describe("Myself servers moved from This computer (Cust-MCP-RunsIn #4)", () => {
+  const A = "cloud:11111111-1111-4111-8111-111111111111", B = "cloud:22222222-2222-4222-8222-222222222222";
+  it("keeps only row keys of Zeros servers, once each", () => {
+    expect(decodeMovedToMyself([A, A, "local:x", 3, B])).toEqual([A, B]);
+    expect(decodeMovedToMyself("nope")).toEqual([]);
+  });
+  it("remembers the newest last, bounded", () => {
+    expect(rememberMovedToMyself([A, B], A)).toEqual([B, A]);
+    const many = Array.from({ length: MOVED_TO_MYSELF_MAX }, (_, i) => `cloud:${String(i).padStart(8, "0")}-1111-4111-8111-111111111111`);
+    expect(rememberMovedToMyself(many, A)).toHaveLength(MOVED_TO_MYSELF_MAX);
+    expect(rememberMovedToMyself(many, A).at(-1)).toBe(A);
+  });
+  it("settles a server once it signs in or stops signing in; another owner's stay", () => {
+    const oauth = { name: "s", auth: "oauth" };
+    expect(settledMovedToMyself([A, B], [
+      { key: A, server: oauth, cloud: { oauth: { status: "connected" } } },
+    ])).toEqual([A]);
+    expect(settledMovedToMyself([A], [{ key: A, server: oauth, cloud: { oauth: { status: "needs-auth" } } }])).toEqual([]);
+    expect(settledMovedToMyself([A], [{ key: A, server: { name: "s" } }])).toEqual([A]);
   });
 });

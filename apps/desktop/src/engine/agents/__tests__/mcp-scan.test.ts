@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -101,6 +102,35 @@ describe("scanNativeMcpConfigs", () => {
       expect(out.some((s) => s.source === `project:${repo}`)).toBe(false);
     } finally {
       rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("lists a repository's tracked .zeros/settings.toml servers, never an untracked one (D1)", () => {
+    const tracked = mkdtempSync(path.join(tmpdir(), "zeros-mcp-tracked-"));
+    const untracked = mkdtempSync(path.join(tmpdir(), "zeros-mcp-untracked-"));
+    const settings = [
+      "[[mcp.servers]]", 'name = "zeros-docs"', 'transport = "http"', 'url = "https://docs.example/mcp"', 'auth = "oauth"', 'oauth_client_id = "docs-client"',
+      "", "[[mcp.servers]]", 'name = "lint"', 'transport = "stdio"', 'command = "npx"', 'args = ["-y", "lint-mcp"]',
+      "", "[[mcp.servers]]", 'name = "broken"', 'transport = "carrier-pigeon"',
+    ].join("\n");
+    try {
+      for (const repo of [tracked, untracked]) {
+        execFileSync("git", ["init", "-q"], { cwd: repo });
+        mkdirSync(path.join(repo, ".zeros"), { recursive: true });
+        writeFileSync(path.join(repo, ".zeros", "settings.toml"), settings);
+      }
+      execFileSync("git", ["add", ".zeros/settings.toml"], { cwd: tracked });
+      const out = scanNativeMcpConfigs(home, [tracked, untracked]);
+      const found = out.find((s) => s.source === `zeros-repo:${tracked}`)!;
+      expect(found.label).toBe(`.zeros/settings.toml · ${path.basename(tracked)}`);
+      expect(found.servers).toEqual([
+        { name: "zeros-docs", transport: "http", url: "https://docs.example/mcp", oauth: { clientId: "docs-client" } },
+        { name: "lint", transport: "stdio", command: "npx", args: ["-y", "lint-mcp"] },
+      ]);
+      expect(out.some((s) => s.source === `zeros-repo:${untracked}`)).toBe(false);
+    } finally {
+      rmSync(tracked, { recursive: true, force: true });
+      rmSync(untracked, { recursive: true, force: true });
     }
   });
 

@@ -45,7 +45,7 @@ if (redesignFixture)
     { id: "review-changes", name: "review-changes", description: "Review changed code for correctness", body: "Inspect the diff and check behavior.",
       revision: "r1", sourcePath: "/Users/fixture/.zeros/skills/review-changes/SKILL.md", status: "available" },
     { id: "release-notes", name: "release-notes", description: "", body: "---\nname: release-notes\ndescription: Draft release notes\n\nSummarize merged pull requests.",
-      revision: "rb", sourcePath: "/Users/fixture/.zeros/skills/release-notes/SKILL.md", status: "available", warning: "Front matter isn’t closed." },
+      revision: "rb", sourcePath: "/Users/fixture/.zeros/skills/release-notes/SKILL.md", status: "available", warning: "Line 1: Front matter isn’t closed." },
     { id: "changelog", name: "changelog", description: "", sourcePath: "/Users/fixture/.zeros/skills/changelog/SKILL.md", status: "invalid", statusDetail: "SKILL.md can’t be read." },
   ]);
 // Repo A's own .zeros/skills: one that overrides yours there, one of its own.
