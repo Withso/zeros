@@ -112,6 +112,13 @@ export const removeZerosSkillSchema = z.object({
   name: zerosSkillSchema.shape.name,
   expectedRevision: z.string(),
 });
+/** Renames a skill of one library; refused when the new name is taken. */
+export const renameZerosSkillSchema = z.object({
+  repoRoot: z.string().min(1).optional(),
+  name: zerosSkillSchema.shape.name,
+  newName: zerosSkillSchema.shape.name,
+  expectedRevision: z.string(),
+});
 /** Customize's Use switch: agents receive a skill of this library only while it is on. */
 export const setZerosSkillEnabledSchema = z.object({
   repoRoot: z.string().min(1).optional(),

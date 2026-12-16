@@ -13,6 +13,8 @@ const fixture = vi.hoisted(() => ({
   },
   libraries: new Map<string, ExtensionEntry[]>(),
   calls: [] as { op: string; params: Record<string, unknown> }[],
+  toasts: [] as { kind: string; text: string; action?: { label: string; onClick: () => void } }[],
+  saveConflict: false,
   opened: [] as string[][],
 }));
 vi.mock("../../../platform/app", async (original) => ({
@@ -23,6 +25,17 @@ vi.mock("../../../platform/app", async (original) => ({
 vi.mock("../../../shell/workbench/file-download", () => ({
   openWorkspaceFile: vi.fn(async (folder: string, file: string) => { fixture.opened.push([folder, file]); }),
 }));
+vi.mock("../../../shared/ui/primitives/elements", async (original) => {
+  const actual = await original<typeof import("../../../shared/ui/primitives/elements")>();
+  const toast = Object.assign(
+    vi.fn((text: string, options?: { action?: { label: string; onClick: () => void } }) => { fixture.toasts.push({ kind: "info", text, ...(options?.action ? { action: options.action } : {}) }); }),
+    {
+      success: vi.fn((text: string) => { fixture.toasts.push({ kind: "success", text }); }),
+      error: vi.fn((text: string) => { fixture.toasts.push({ kind: "error", text }); }),
+    },
+  );
+  return { ...actual, toast };
+});
 vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => fixture.bridge, useBridgeStatus: () => "connected" }));
 vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
   ...await original<typeof import("../../../platform/bridge/workspace-bridge")>(),
@@ -33,6 +46,19 @@ vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
       if (params.provider === "zeros") return { entries: fixture.libraries.get(layer) ?? [], warnings: [] };
       if (params.provider === "claude") return { entries: [{ id: "/c/pdf/SKILL.md", name: "pdf", description: "Read PDFs", body: "Use pdftotext.", sourcePath: "/c/pdf/SKILL.md", status: "configured" }], warnings: [] };
       throw new Error("Not available");
+    }
+    if (op === "skills.saveZeros" && fixture.saveConflict) {
+      // Another editor wrote the file: the engine refuses, and the list now has the new revision.
+      fixture.libraries.set(layer, (fixture.libraries.get(layer) ?? []).map((skill) => skill.id === params.name ? { ...skill, body: "Edited elsewhere.", revision: "disk" } : skill));
+      throw new Error("This skill changed or already exists. Refresh it before saving.");
+    }
+    if (op === "skills.renameZeros") {
+      const library = fixture.libraries.get(layer) ?? [];
+      if (library.some((skill) => skill.id === params.newName)) throw new Error(`A skill named ${String(params.newName)} already exists.`);
+      const renamed = library.find((skill) => skill.id === params.name)!;
+      const next = { ...renamed, id: String(params.newName), name: String(params.newName), revision: `renamed-${String(params.newName)}`, sourcePath: `/${layer}/${String(params.newName)}/SKILL.md` };
+      fixture.libraries.set(layer, [...library.filter((skill) => skill.id !== params.name), next]);
+      return next;
     }
     if (op === "skills.saveZeros") {
       const saved: ExtensionEntry = { id: String(params.name), name: String(params.name), description: String(params.description), body: String(params.body),
@@ -84,6 +110,8 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   extensionResource(fixture.bridge as never).cache.invalidateAll();
   fixture.calls = [];
+  fixture.toasts = [];
+  fixture.saveConflict = false;
   fixture.opened = [];
   fixture.libraries = new Map([
     ["user", [
@@ -248,6 +276,59 @@ describe("the Skills tab", () => {
     await click(card);
     expect(fixture.calls.filter((call) => call.op === "skills.setZerosEnabled").at(-1)?.params).toEqual({ name: "review", enabled: true });
     expect(toggle().getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("renames your skill in your library from a repository's view", async () => {
+    await render("/repo/a");
+    await click(button(/^review/));
+    const name = [...host.querySelectorAll<HTMLInputElement>("[role=dialog] input")][0]!;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "code-review"); name.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { name.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+    await flush();
+    expect(fixture.calls.filter((call) => call.op === "skills.renameZeros").at(-1)?.params).toEqual({ name: "review", newName: "code-review", expectedRevision: "r1" });
+  });
+
+  it("renames a skill from its drawer, keeps it open under the new name, and Undo renames it back (Cust-Skills-Drawer #1)", async () => {
+    await render();
+    await click(button(/^review/));
+    const name = () => [...host.querySelectorAll<HTMLInputElement>("[role=dialog] input")][0]!;
+    const type = async (input: HTMLInputElement, value: string) => {
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    };
+    const leave = async (input: HTMLElement) => { await act(async () => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); }); await flush(); };
+    // A clash says so under the field and changes nothing.
+    fixture.libraries.set("user", [...fixture.libraries.get("user")!, { id: "notes", name: "notes", description: "Notes", body: "Write.", revision: "rn", sourcePath: "/u/notes/SKILL.md", status: "available" }]);
+    await type(name(), "notes");
+    await leave(name());
+    expect(host.querySelector("[role=dialog]")?.textContent).toContain("A skill named notes already exists.");
+    expect(fixture.toasts.filter((item) => item.kind === "error")).toEqual([]);
+    await type(name(), "code-review");
+    await leave(name());
+    expect(fixture.calls.filter((call) => call.op === "skills.renameZeros").at(-1)?.params).toEqual({ name: "review", newName: "code-review", expectedRevision: "r1" });
+    expect(host.querySelector("[role=dialog] h2")?.textContent).toBe("code-review");
+    expect(region("Your skills")?.textContent).toContain("code-review");
+    const renamed = fixture.toasts.find((item) => item.text === "Renamed to code-review")!;
+    expect(renamed.action?.label).toBe("Undo");
+    await act(async () => { renamed.action!.onClick(); });
+    await flush();
+    expect(fixture.calls.filter((call) => call.op === "skills.renameZeros").at(-1)?.params).toEqual({ name: "code-review", newName: "review", expectedRevision: "renamed-code-review" });
+    expect(region("Your skills")?.textContent).not.toContain("code-review");
+    expect(host.querySelector("[role=dialog] h2")?.textContent).toBe("review");
+  });
+
+  it("shows a save that lost to a change on disk in the drawer, with Reload and no error toast (Cust-Skills-States #3)", async () => {
+    await render();
+    await click(button(/^review/));
+    const body = host.querySelector<HTMLTextAreaElement>("[role=dialog] textarea")!;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(body, "My edit"); body.dispatchEvent(new Event("input", { bubbles: true })); });
+    fixture.saveConflict = true;
+    await act(async () => { body.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+    await flush();
+    expect(fixture.toasts).toEqual([]);
+    expect(host.querySelector("[role=dialog] [role=status]")?.textContent).toContain("This file changed on disk. Your edit is kept.");
+    expect(host.querySelector<HTMLTextAreaElement>("[role=dialog] textarea")?.value).toBe("My edit");
+    await click(button("Reload"));
+    expect(host.querySelector<HTMLTextAreaElement>("[role=dialog] textarea")?.value).toBe("Edited elsewhere.");
   });
 
   it("closes the drawer when the layer changes", async () => {

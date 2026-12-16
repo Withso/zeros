@@ -255,6 +255,17 @@ RuntimeClient.prototype.request = async function <
     result = { ok: true };
     document.getElementById("last-write")!.textContent = JSON.stringify(params);
   }
+  if (request.op === "skills.renameZeros") {
+    const library = libraries.get(scope) ?? [];
+    if (library.some((skill) => skill.id === params.newName)) throw new Error(`A skill named ${String(params.newName)} already exists.`);
+    const current = library.find((skill) => skill.id === params.name);
+    if (!current || current.revision !== params.expectedRevision) throw new Error("This skill changed. Refresh it before renaming it.");
+    const entry: ExtensionEntry = { ...current, id: String(params.newName), name: String(params.newName), revision: `renamed-${++skillRevision}`,
+      sourcePath: current.sourcePath.replace(`/${String(params.name)}/SKILL.md`, `/${String(params.newName)}/SKILL.md`) };
+    libraries.set(scope, [...library.filter((skill) => skill.id !== params.name), entry]);
+    result = entry;
+    document.getElementById("last-write")!.textContent = JSON.stringify(params);
+  }
   if (request.op === "skills.removeZeros") {
     libraries.set(
       scope,

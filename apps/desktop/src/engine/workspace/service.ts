@@ -103,6 +103,7 @@ import {
   saveZerosSkillSchema,
   removeZerosSkillSchema,
   setZerosSkillEnabledSchema,
+  renameZerosSkillSchema,
   setZerosSkillUsedInSchema,
   type ExtensionInventory,
   type ExtensionQuery,
@@ -126,6 +127,7 @@ import {
   saveZerosSkill,
   removeZerosSkill,
   setZerosSkillEnabled,
+  renameZerosSkill,
   setBuiltinZerosSkillEnabled,
   setZerosSkillUsedIn,
 } from "../agents/zeros-skills";
@@ -3455,6 +3457,7 @@ export class WorkspaceService {
       case "skills.saveZeros":
       case "skills.removeZeros":
       case "skills.setZerosEnabled":
+      case "skills.renameZeros":
       case "skills.setZerosUsedIn": {
         if (remote)
           throw new Error(
@@ -3491,6 +3494,10 @@ export class WorkspaceService {
           for (const folder of input.repoRoots ?? []) this.assertSettingsRepoRoot(folder, false);
           setZerosSkillUsedIn(input.name, input.repoRoots);
           return { ok: true };
+        }
+        if (op === "skills.renameZeros") {
+          const input = renameZerosSkillSchema.parse({ ...params, repoRoot });
+          return renameZerosSkill(input.name, input.newName, repoRoot, input.expectedRevision);
         }
         const query = extensionQuerySchema.parse({ ...params, repoRoot });
         return collectExtensionInventory(

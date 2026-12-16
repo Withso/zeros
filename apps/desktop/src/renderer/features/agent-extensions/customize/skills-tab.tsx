@@ -136,8 +136,12 @@ export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, o
   if (openRow) lastRow.current = openRow;
   const gone = opened?.kind === "skill" && !openRow && lastRow.current?.key === opened.key && lastRow.current.group === "mine"
     ? lastRow.current : null;
+  // A skill being renamed is opened under its new name before the list has it.
+  const renamingTo = useRef<string | null>(null);
+  const openedNow = useRef(opened);
+  openedNow.current = opened;
   useEffect(() => {
-    if (opened?.kind === "skill" && !openRow && !gone && settled) setOpened(null);
+    if (opened?.kind === "skill" && !openRow && !gone && settled && renamingTo.current !== opened.key) setOpened(null);
   }, [opened, openRow, gone, settled]);
 
   const rowButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -181,10 +185,61 @@ export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, o
   const save = (input: ZerosSkillInput, expectedRevision: string | null) => run(async () => {
     const startedFor = owner;
     if (!bridge || !isLocal) throw new Error("Connect to the local engine to save skills.");
-    const saved = await workspaceOp(bridge, "skills.saveZeros", { ...input, expectedRevision }) as ExtensionEntry;
+    let saved: ExtensionEntry;
+    try {
+      saved = await workspaceOp(bridge, "skills.saveZeros", { ...input, expectedRevision }) as ExtensionEntry;
+    } catch (error) {
+      // The file changed on disk before the list knew: re-read it, and the
+      // drawer says so with Reload, keeping the edit (Cust-Skills-States #3).
+      if (expectedRevision === null || !(error instanceof Error) || !/changed/.test(error.message)) throw error;
+      await reread(startedFor).catch(() => undefined);
+      return null;
+    }
     await reread(startedFor).catch(() => undefined);
     return saved;
   }, "Couldn’t save this skill.");
+  /** Renames your skill and keeps its drawer open under the new name; Undo
+   * renames it back (Cust-Skills-Drawer #1). */
+  const renameSkill = async (from: string, to: string, revision: string | undefined, offerUndo: boolean): Promise<{ error: string } | null> => {
+    if (mutating.current) return null;
+    if (!bridge || !isLocal) return { error: "Connect to the local engine to rename skills." };
+    if (!revision) return { error: "Reload this skill before renaming it." };
+    const startedFor = owner;
+    mutating.current = true;
+    setBusy(true);
+    let renamed: ExtensionEntry;
+    try {
+      // Only your own skills rename; they live in your library in every view.
+      renamed = await workspaceOp(bridge, "skills.renameZeros", { name: from, newName: to, expectedRevision: revision }) as ExtensionEntry;
+      if (mounted.current && ownerNow.current === startedFor && openedNow.current?.kind === "skill" && openedNow.current.key === mineKey(from)) {
+        renamingTo.current = mineKey(renamed.id);
+        lastOpened.current = mineKey(renamed.id);
+        setOpened({ kind: "skill", owner: startedFor, key: mineKey(renamed.id) });
+      }
+      await reread(startedFor).catch(() => undefined);
+    } catch (error) {
+      return { error: error instanceof Error && error.message ? error.message : "Couldn’t rename this skill." };
+    } finally {
+      renamingTo.current = null;
+      mutating.current = false;
+      if (mounted.current) setBusy(false);
+    }
+    if (offerUndo)
+      toast(`Renamed to ${renamed.id}`, {
+        duration: UNDO_TOAST_MS,
+        action: {
+          label: "Undo",
+          onClick: () => {
+            if (ownerNow.current !== startedFor) { toast.error("The connection changed. Rename it again from its drawer."); return; }
+            void renameSkill(renamed.id, from, renamed.revision, false).then((failed) => {
+              if (failed) toast.error(failed.error);
+              else toast.success(`Renamed back to ${from}`);
+            });
+          },
+        },
+      });
+    return null;
+  };
   const remove = (entry: ExtensionEntry) => run(async () => {
     const startedFor = owner;
     if (!bridge || !isLocal || !entry.revision) throw new Error("Reload this skill before removing it.");
@@ -406,6 +461,9 @@ export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, o
     onRemove: remove,
     onCancel: close,
     ...(showFile ? { onShowFile: showFile } : {}),
+    ...(openFile ? { onOpenFile: openFile } : {}),
+    ...(row && row.group === "mine" && !row.invalid
+      ? { onRename: (entry: ExtensionEntry, newName: string) => renameSkill(entry.id, newName, entry.revision, true) } : {}),
     ...(row && !row.invalid ? { use: { on: isOn(row), onChange: (on: boolean) => setEnabled(row, on) } } : {}),
     usedIn: { repositories, ...(row ? { onChange: (next: string[] | null) => { void setUsedIn(row.entry.id, next); } } : {}) },
   });

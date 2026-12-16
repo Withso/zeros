@@ -1,8 +1,9 @@
 // The skill drawers (Cust-Skills-Drawer, Cust-Skills-More). A Zeros skill:
 // the book and name with ⋯ (Reload from disk, Show in Finder, Remove), When to
 // use it and Instructions saved as you leave a field against the revision they
-// were edited from, and where it is stored. A change on disk keeps your edit
-// and says so. New skill: Name too, fixed once created, then Create skill. A
+// were edited from, and where it is stored. Your skill's Name renames it as
+// you leave the field. A change on disk keeps your edit and offers Reload
+// (Cust-Skills-States #3). New skill: Name too, then Create skill. A
 // SKILL.md with a problem opens on a card (Cust-Skills-More #3): an Error pill
 // and why for one agents skip, or the front matter to fix, with Open file and
 // Edit here, whose whole text saves well-formed. Used in picks every
@@ -12,7 +13,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Book, ChevronDown, CircleAlert, Ellipsis, ExternalLink, Lock, RefreshCw, TriangleAlert } from "lucide-react";
-import type { ExtensionEntry, ZerosSkillInput } from "@zeros/protocol/agent-extensions";
+import { zerosSkillSchema, type ExtensionEntry, type ZerosSkillInput } from "@zeros/protocol/agent-extensions";
 
 import { cn } from "../../../shared/ui/cn";
 import { Input, Textarea } from "../../../shared/ui";
@@ -180,6 +181,11 @@ export interface SkillDrawerActions {
   onCancel: () => void;
   /** Shows the SKILL.md in Finder (native app only). */
   onShowFile?: (entry: ExtensionEntry) => void;
+  /** Opens the SKILL.md in its default app (native app only). */
+  onOpenFile?: (entry: ExtensionEntry) => void;
+  /** Renames your skill; resolves why it couldn't (a taken name), or null
+   * when it was renamed or nothing happened. */
+  onRename?: (entry: ExtensionEntry, newName: string) => Promise<{ error: string } | null>;
   /** The Use switch: agents load the skill in new chats only while it's on. */
   use?: { on: boolean; onChange: (on: boolean) => void };
   /** Used in: this computer's repositories, and a change to an existing skill's. */
@@ -205,6 +211,7 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const [notice, setNotice] = useState<"changed" | "current" | null>(null);
   // New skill's Use switch (Cust-Skills-Drawer #2): on unless switched off.
   const [useOn, setUseOn] = useState(true);
@@ -219,6 +226,7 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
     : description !== (base?.description ?? "") || body !== (base?.body ?? "");
   const adopt = (entry: ExtensionEntry) => {
     setBase(entry);
+    setName(entry.id);
     setDescription(entry.description);
     setBody(entry.body ?? "");
     setFieldError(null);
@@ -241,13 +249,13 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
   const showFields = repairable && (!issue || editing);
   const title = creating ? "New skill" : row.entry.name;
 
-  const save = async (over?: ExtensionEntry) => {
+  const save = async (over?: ExtensionEntry): Promise<ExtensionEntry | null> => {
     const draft = { name: creating ? name.trim() : base?.id ?? name, description, body };
     const problem = skillDraftError(draft);
     if (problem) {
       if (problem.field) { setFieldError({ field: problem.field, message: problem.message }); setError(null); }
       else setError(problem.message);
-      return;
+      return null;
     }
     setFieldError(null);
     setError(null);
@@ -258,13 +266,34 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
         : await actions.onSave(draft, (over ?? base)?.revision ?? null);
       // The saved file is the form's new base, so its revision is not a move.
       if (result && !creating) { adopt(result); setNotice(null); setSaved(true); }
+      return result;
     } finally {
       setSaving(false);
     }
   };
+  // Renamed as you leave Name (Cust-Skills-Drawer #1): edits elsewhere save
+  // first; a taken name says so under the field and changes nothing.
+  const renameOnLeave = async () => {
+    if (creating || !actions.onRename || !base || renaming || saving || busy) return;
+    const next = name.trim();
+    if (next === base.id) { if (name !== next) setName(next); return; }
+    const valid = zerosSkillSchema.shape.name.safeParse(next);
+    if (!valid.success) { setFieldError({ field: "name", message: valid.error.issues[0]?.message ?? "Check the name." }); return; }
+    if (conflict) return;
+    const from = dirty ? await save() : base;
+    if (!from) return;
+    setFieldError(null);
+    setRenaming(true);
+    try {
+      const failed = await actions.onRename(from, next);
+      if (failed) { setName(next); setFieldError({ field: "name", message: failed.error }); }
+    } finally {
+      setRenaming(false);
+    }
+  };
   // Saved as you leave a field (Q4): nothing to press, and a change on disk
   // holds the save until the person picks a version.
-  const saveOnLeave = () => { if (!creating && dirty && !conflict && !saving && !busy) void save(); };
+  const saveOnLeave = () => { if (!creating && dirty && !conflict && !saving && !busy && !renaming) void save(); };
   const reload = async () => {
     const current = await actions.onReload();
     if (current === undefined) return;
@@ -277,9 +306,15 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
   const fields = showFields ? (
     <>
       {creating ? (
-        <Field label="Name" hint="Fixed once created." error={errorFor("name")}>
+        <Field label="Name" error={errorFor("name")}>
           <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="review-tests"
             maxLength={64} spellCheck={false} disabled={saving} className="font-mono" />
+        </Field>
+      ) : actions.onRename && !issue ? (
+        <Field label="Name" error={errorFor("name")}>
+          <Input value={name} onChange={(event) => { setName(event.target.value); if (fieldError?.field === "name") setFieldError(null); }}
+            onBlur={() => void renameOnLeave()} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+            maxLength={64} spellCheck={false} disabled={renaming} className="font-mono" />
         </Field>
       ) : (
         <Field label="Name">
@@ -326,7 +361,7 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
   // The engine's own "SKILL.md can’t be read." isn't said twice.
   const problemDetail = !issue ? "" : !invalid ? issue
     : issue.replace(/[.\s]+$/, "") === problemTitle ? "Agents skip this skill until it’s fixed." : `${issue} Agents skip this skill until it’s fixed.`;
-  const showFile = actions.onShowFile && live ? actions.onShowFile : undefined;
+  const openFile = actions.onOpenFile && live ? actions.onOpenFile : undefined;
 
   return (
     <>
@@ -344,22 +379,22 @@ export function SkillDrawerContent({ row, gone = false, busy, actions }: {
                 code={invalid ? null : frontMatter(live?.body)} reload={reloadButton} />
             ) : null}
             {notice === "changed" ? (
+              // Cust-Skills-States #3: your edit stays until Reload takes the file's.
               <MessageRow tone={conflict ? "warning" : "neutral"} role="status" flush
                 actions={conflict && live ? (
-                  <>
-                    <Button variant="ghost" size="compact" onClick={() => { adopt(live); setNotice("changed"); }}>Use disk version</Button>
-                    <Button variant="ghost" size="compact" disabled={busy || saving} onClick={() => void save(live)}>Save mine</Button>
-                  </>
+                  <Button variant="ghost" size="compact" disabled={saving} onClick={() => { adopt(live); setNotice(null); }}>
+                    <RefreshCw aria-hidden="true" />Reload
+                  </Button>
                 ) : undefined}>
-                {!live ? "Removed on disk" : conflict ? "Changed on disk. Your edit is kept." : "Changed on disk"}
+                {!live ? "Removed on disk" : conflict ? "This file changed on disk. Your edit is kept." : "Changed on disk"}
               </MessageRow>
             ) : notice === "current" ? (
               <p className="text-fg3 m-0 text-3xxs leading-4" role="status">Up to date</p>
             ) : null}
-            {issue && (showFile || (repairable && !editing)) ? (
+            {issue && (openFile || (repairable && !editing)) ? (
               <div className="flex items-center gap-2">
-                {showFile && live ? (
-                  <Button variant="secondary" size="compact" onClick={() => showFile(live)}><ExternalLink aria-hidden="true" />Open file</Button>
+                {openFile && live ? (
+                  <Button variant="secondary" size="compact" onClick={() => openFile(live)}><ExternalLink aria-hidden="true" />Open file</Button>
                 ) : null}
                 {repairable && !editing ? <Button variant="secondary" size="compact" onClick={() => setEditing(true)}>Edit here</Button> : null}
               </div>
