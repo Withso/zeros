@@ -40,8 +40,8 @@ d("signing out of a Zeros MCP server", () => {
     await store.put(org, user, id, { kind: "mcp", owner, repository: null, expectedRevision: null, config: service });
     return id;
   };
-  async function signedIn(user: string, id: string) {
-    const attempt = await oauth.start(org, user, { config: service, extensionId: id, expectedRevision: 1 });
+  async function signedIn(user: string, id: string, accountId?: string) {
+    const attempt = await oauth.start(org, user, { config: service, extensionId: id, expectedRevision: 1, ...(accountId ? { accountId } : {}) });
     await oauth.callback(new URL(attempt.authorizationUrl).searchParams.get("state")!, "fixture-code");
   }
   const status = async (user: string, id: string) => {
@@ -83,6 +83,16 @@ d("signing out of a Zeros MCP server", () => {
     await expect(oauth.authorization(org, member, id)).rejects.toMatchObject({ status: 409 });
     // Signing out again changes nothing.
     expect((await signOut(member, id)).status).toBe(200);
+  });
+
+  it("signs out of every one of the caller's accounts for the server", async () => {
+    const id = await save(admin, "organization");
+    await signedIn(member, id);
+    const second = await store.addAccount(org, member, id, { label: "Personal" });
+    await signedIn(member, id, second.id);
+    expect(await status(member, id)).toEqual(["connected", ["connected", "connected"]]);
+    expect((await signOut(member, id)).status).toBe(200);
+    expect(await status(member, id)).toEqual(["needs-auth", ["needs-auth", "needs-auth"]]);
   });
 
   it("fences a sign-in still finishing, so it can't bring the sign-in back", async () => {
