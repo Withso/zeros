@@ -79,5 +79,7 @@ describe("designSystemAssetSettle", () => {
     expect(designSystemAssetSettle(good, failed)).toBe(good);
     expect(designSystemAssetSettle(null, failed)).toBe(failed);
     expect(designSystemAssetSettle(failed, good)).toBe(good);
+    expect(designSystemAssetSettle(good, { src: null, bytes: null, error: "" })).toBe(good);
+    expect(designSystemAssetRead("a/x.png", { kind: "error", path: "a/x.png", bytes: 0, error: "" }).error).toBe("Couldn’t read this file.");
   });
 });

@@ -75,7 +75,7 @@ function svgText(dataUrl: string): string | null {
 export function designSystemAssetRead(path: string, result: ReadFileResult | ReadImageThumbnailResult | null): AssetRead {
   const svg = /\.svg$/i.test(path);
   if (!result) return { src: null, bytes: null, error: "Couldn’t read this file." };
-  if (result.kind === "error") return { src: null, bytes: null, error: result.error ?? "Couldn’t read this file." };
+  if (result.kind === "error") return { src: null, bytes: null, error: result.error || "Couldn’t read this file." };
   const bytes = result.bytes ?? null;
   if (result.kind === "image" && result.dataUrl) {
     const thumbnail = result as ReadImageThumbnailResult;
@@ -94,7 +94,7 @@ export function designSystemAssetRead(path: string, result: ReadFileResult | Rea
 
 /** A failed re-read keeps the read it last confirmed; only a first read shows the error. */
 export function designSystemAssetSettle(last: AssetRead | null, next: AssetRead): AssetRead {
-  return next.error && last && !last.error ? last : next;
+  return next.error !== null && last !== null && last.error === null ? last : next;
 }
 
 /** Reads one asset once it is wanted: a tile takes the bounded thumbnail (the
@@ -118,7 +118,7 @@ function useDesignSystemAsset(folder: string | null, path: string, revision: unk
       },
       (error: unknown) => {
         if (!current) return;
-        const next = { src: null, bytes: null, error: error instanceof Error ? error.message : String(error) };
+        const next = { src: null, bytes: null, error: (error instanceof Error ? error.message : String(error)) || "Couldn’t read this file." };
         setRead((last) => designSystemAssetSettle(last, next));
       },
     );
