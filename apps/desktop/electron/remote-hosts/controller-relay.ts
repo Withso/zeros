@@ -137,19 +137,33 @@ export class DevControllerRelay implements ControllerRelay {
     if (enabled !== true || !route || route.environment !== "dev" || !current()) return failed();
     try {
       let record = host;
+      let displaced = false;
+      let refreshed = false;
       // At most one refresh. Re-entry obtains credentials but is never an
       // application channel and cannot carry a snapshot or a mutation.
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < 3; attempt++) {
         const secrets = await store.relayCredentials(record, sealing, current);
         check("session" in secrets && current());
-        const pass = Date.now() < secrets.session.exp ? secrets.session : secrets.reentry;
+        const pass = !displaced && Date.now() < secrets.session.exp ? secrets.session : secrets.reentry;
         if (pass.exp <= Date.now()) return failed({ kind: "relay-notice", code: "pass-expired" });
-        check(!attempt || pass.scope === "session");
+        check(!refreshed || pass.scope === "session");
         const { roomId, certificate } = record.carriers.relay!;
         const opts = { enabled, port, roomId, certificate, pin: host, pass, mayAct: current, signal };
-        opts.certificate = await latestRelayCertificate(opts);
         const reader = new SessionReader(host);
-        const link = await openDevRelay(opts, reader.receive);
+        let link: RelayConnection;
+        try {
+          opts.certificate = await latestRelayCertificate(opts);
+          link = await openDevRelay(opts, reader.receive);
+        } catch (error) {
+          // The room can disable a displaced pass, never the device grant.
+          // Only a verified host response can replace the current pair.
+          if (attempt === 0 && pass.scope === "session" && error instanceof RelayOpenError &&
+              error.evidence.kind === "relay-notice" && error.evidence.code === "pass-revoked") {
+            displaced = true;
+            continue;
+          }
+          throw error;
+        }
         let keep = false;
         try {
           const identity = { mode: "admit" as const, controllerId: host.controllerId };
@@ -172,7 +186,11 @@ export class DevControllerRelay implements ControllerRelay {
           await store.saveRelay(updated, { session, reentry }, sealing, Date.now(), canSave);
           check(canSave());
           record = updated;
-          if (pass.scope === "reentry") continue;
+          if (pass.scope === "reentry") {
+            displaced = false;
+            refreshed = true;
+            continue;
+          }
           const { hostId, profileId, controllerId } = host;
           const principal = { hostId, profileId, controllerId, grantEpoch: grant.grantEpoch };
           const { bootId } = transcriptIdentity(transcript, host);

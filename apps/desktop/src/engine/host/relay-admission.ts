@@ -51,6 +51,7 @@ export class HostRelayAdmission {
   private readonly routes: RelayRoutes;
   private readonly now: () => number;
   private readonly room;
+  private readonly active = new Map<RelaySession, string>();
   private readonly seen = new WeakSet<RelaySession>();
   private attempt?: Attempt;
 
@@ -198,6 +199,10 @@ export class HostRelayAdmission {
           valid(grant);
           this.routes.retire(grant.controllerId, true);
         }
+        if (scope !== "pairing") {
+          this.active.set(channel, passId);
+          this.routes.acknowledged(grant.controllerId, passId, this.active.values());
+        }
         const passes = await this.issueFor(grant, () => route()?.controller_id === grant.controllerId);
         valid(grant);
         const body = { controllerId: grant.controllerId, grant: details, ...passes };
@@ -259,6 +264,7 @@ export class HostRelayAdmission {
       authenticate,
       close: () => {
         closed = true;
+        this.active.delete(channel);
         if (offered && this.attempt === offered) {
           this.attempt = undefined;
           offered.finish("disconnected");

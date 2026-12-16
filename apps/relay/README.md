@@ -58,6 +58,18 @@ The room passes encrypted records through unchanged. Room-generated notices are
 separate from signed device messages. A client must reconnect after an interruption
 and use the host's existing replay, snapshot and receipt mechanisms.
 
+Each room holds up to 256 published passes. The room challenges a new host
+connection with a fresh nonce. The connector derives each signed pass ID from
+that nonce, an increasing publication number and fresh randomness. The room
+retains the last number across hibernation so it can delete revoked passes
+immediately and still reject a replay of an old publication.
+
+After device authentication the host retires older pairs of session and
+re-entry passes. It keeps the presented pair, pairs in active use and the
+latest outstanding reply so a lost welcome can be recovered. If the room
+rejects a displaced session pass, the controller can try re-entry once. Only
+the host can confirm access and issue a new pair. SSH selection stays explicit.
+
 Hibernation restores flow control and usage from socket attachments. Forwarding
 reserves up to 1,000 messages or 1 MiB per block. Normal disconnect reconciles
 what was actually spent. If progress is lost, the outstanding reservation counts
@@ -68,3 +80,13 @@ overcount across clean reconnects. The daily caps are one million messages and
 An idle room expires after 30 days or at its last valid re-entry pass expiry,
 whichever is later. Owner deletion closes every connection immediately.
 Never put tickets, proofs or account identifiers in URLs or logs.
+
+## Local recovery checks
+
+Run these at the repository root. Both use disposable loopback fixtures.
+
+- `ZEROS_TEST_LOCAL_WRANGLER=1 pnpm test:git relay-wrangler.test` runs the
+  controller journey through a local Worker, including a host restart.
+- `ZEROS_TEST_RELAY_OUTAGES=1 pnpm test:git controller-relay.test -t 'connector loss and'`
+  holds the connector down for five seconds and two minutes in real time.
+  The regular suite advances the host clock instead.

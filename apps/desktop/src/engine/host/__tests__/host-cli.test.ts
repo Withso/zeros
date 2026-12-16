@@ -532,7 +532,7 @@ describe("host controllers across the schema 5 rebuild", () => {
     await second.end();
     const after = openSqlite(hostStateDbFile(hostProfileLayout(profile)));
     try {
-      expect((after.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(9);
+      expect((after.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(10);
       expect(after.prepare("SELECT grant_epoch, revoked_at IS NOT NULL AS revoked FROM host_controllers WHERE controller_id = ?").get(revokedId))
         .toEqual({ grant_epoch: 3, revoked: 1 });
       // Fixture admission never needed a device key, so none was created.
