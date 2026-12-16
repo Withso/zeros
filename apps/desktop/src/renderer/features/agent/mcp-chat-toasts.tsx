@@ -154,6 +154,7 @@ export function McpChatToasts({ chatId, active, cloud, folder, messages, session
       void (async () => {
         await restoreCloudServer(cloudMcpKey(organizationId), target.serverKey);
         forgetRemovedCloudMcp(target.serverKey);
+        cloudMcpCache.invalidate(cloudMcpKey(organizationId));
         toast.success(`${target.serverName} added back`, { description: "New turns can use it." });
       })().catch((error: unknown) => toast.error(failureMessage(error, `Couldn’t add ${target.serverName} back.`)));
       return;
