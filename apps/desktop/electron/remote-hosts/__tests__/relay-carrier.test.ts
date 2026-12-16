@@ -15,7 +15,7 @@ import {
   Client, FULL, HOST, PROFILE, answerRequest, operation, repoDestination, startHarness, tempDir, workspaceDestination,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { mf, ticket } from "../../../../../apps/relay/test/harness";
-import { signed } from "../../../../../apps/relay/test/client";
+import { inspect, signed } from "../../../../../apps/relay/test/client";
 import { registerDevRoom, RelayConnector } from "../relay-connector";
 import { latestRelayCertificate, openDevRelay, relaySend } from "../relay-carrier";
 
@@ -200,4 +200,21 @@ it("cuts off an existing relay session synchronously on removal without touching
   expect(h.controllers.grant(grant.controllerId)).toEqual(grant);
   await connection.link.ended;
   await ssh.close();
+});
+
+it("keeps stale and offline room evidence separate from a signed end of access", async () => {
+  const { authority, cert, open, opts, h, device } = await fixture();
+  const grant = h.controllers.register({ deviceKey: device.publicKey, displayName: "Mac", repositories: { web: FULL } });
+  const active = await open((await authority.issueFor(grant, () => true)).session);
+  const input = opts((await authority.issueFor(grant, () => true)).session);
+  const room = await inspect(cert.roomId);
+  await room.impair("stale");
+  await expect(openDevRelay(input, () => undefined)).rejects.toMatchObject({
+    evidence: { kind: "relay-notice", code: "host-stale" },
+  });
+  expect(await active.link.ended).toEqual({ kind: "relay-notice", code: "host-stale" });
+  await expect(openDevRelay(input, () => undefined)).rejects.toMatchObject({
+    evidence: { kind: "relay-notice", code: "host-offline" },
+  });
+  expect(h.controllers.grant(grant.controllerId)).toEqual(grant);
 });

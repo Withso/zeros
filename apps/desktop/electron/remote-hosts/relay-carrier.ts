@@ -14,11 +14,16 @@ import { encodeRemoteFrame } from "../../src/engine/transport/remote-frames";
 const stream = route.extend({ kind: z.literal("stream") });
 const notice = z.strictObject({
   kind: z.literal("relay-notice"),
-  code: z.enum(["quota", "pass-expired", "pass-revoked", "paused", "replaced", "host-offline"]),
+  code: z.enum(["quota", "pass-expired", "pass-revoked", "paused", "replaced", "host-offline", "host-stale", "ended"]),
 });
 export type RelayEvidence =
   | z.infer<typeof notice>
   | { kind: "relay-disconnected" | "relay-unavailable" | "relay-protocol-error" };
+
+/** Room notices describe connectivity only. They never change grants. */
+export class RelayOpenError extends Error {
+  constructor(readonly evidence: RelayEvidence) { super("relay-unavailable"); }
+}
 
 export interface DevRelayOptions {
   enabled: boolean;
@@ -114,9 +119,18 @@ export async function openDevRelay(
       wire?.destroy();
       ws.terminate();
       finish(evidence);
-      reject(new Error("relay-unavailable"));
+      reject(new RelayOpenError(evidence));
     }
     ws.on("error", close);
+    ws.once("unexpected-response", (_request, response) => {
+      const code = response.headers["x-relay-notice"];
+      if (response.statusCode === 503 && (code === "host-offline" || code === "host-stale")) {
+        stop({ kind: "relay-notice", code });
+      } else {
+        stop({ kind: "relay-unavailable" });
+      }
+      response.destroy();
+    });
     ws.once("close", close);
     signal.addEventListener("abort", close, { once: true });
     if (signal.aborted) close();
