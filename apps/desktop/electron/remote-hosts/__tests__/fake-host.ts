@@ -12,11 +12,12 @@ export function fakePairedHost(hostId: string, repositories: Record<string, stri
     hostKey: Buffer.alloc(32, 1).toString("base64url"),
     controllerId: "00000000-0000-4000-8000-00000000f002",
     controllerKey: Buffer.alloc(32, 2).toString("base64url"),
-    ssh: {
+    carrier: "ssh", label: "studio.local", pairingAlias: "zeros-00000000-0000-4000-8000-00000000f003",
+    carriers: { ssh: {
       user: "owner", host: "studio.local", port: 22,
-      hostKeyAlias: "zeros-00000000-0000-4000-8000-00000000f003", identityFile: "/Users/owner/.ssh/zeros_controller_ed25519.pub",
-    },
-    sshPin: testHostKey(),
+      identityFile: "/Users/owner/.ssh/zeros_controller_ed25519.pub",
+      sshPin: testHostKey(),
+    } },
     grant: { grantEpoch: 1, repositories } as PairedHost["grant"],
     pairedAt: 0,
     lastSeen: null,

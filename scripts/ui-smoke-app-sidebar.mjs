@@ -472,38 +472,26 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
     return rows.slice(1).map((rect, index) => rect.top - rows[index].bottom);
   });
   expect(new Set(gaps)).toEqual(new Set([2]));
-  const destinations = await page.evaluate(() => {
-    const buttons = [...document.querySelectorAll("[data-app-sidebar] button")];
-    const rows = ["Home", "Customize", "Create"].map((text) =>
-      buttons
-        .find((button) => button.textContent?.trim() === text)
-        .getBoundingClientRect(),
-    );
-    const switcher = getComputedStyle(
-      document.querySelector('[aria-label="Switch organization"]'),
+  // The icon rail (Shell-Icon-Rail): 48px wide, 32px items 4px apart,
+  // centred under the first traffic light at x 24.
+  const rail = await page.evaluate(() => {
+    const nav = document.querySelector("[data-app-rail]").getBoundingClientRect();
+    const items = ["Home", "Customize", "Create workspace", "Workspaces", "Search"].map((name) =>
+      document.querySelector(`[data-app-rail] [aria-label="${name}"]`).getBoundingClientRect(),
     );
     return {
-      gaps: rows.slice(1).map((rect, index) => rect.top - rows[index].bottom),
-      hugs:
-        document
-          .querySelector('[aria-label="Switch organization"]')
-          .getBoundingClientRect().width <
-        document.querySelector("[data-app-sidebar]").getBoundingClientRect()
-          .width -
-          16,
-      padding: [
-        switcher.paddingTop,
-        switcher.paddingRight,
-        switcher.paddingBottom,
-        switcher.paddingLeft,
-      ],
+      width: nav.width,
+      sizes: items.map((rect) => `${rect.width}x${rect.height}`),
+      centres: items.map((rect) => rect.left + rect.width / 2 - nav.left),
+      gaps: items.slice(1).map((rect, index) => rect.top - items[index].bottom),
     };
   });
-  expect(destinations.gaps).toEqual([2, 2]);
-  expect(destinations.padding).toEqual(["0px", "8px", "0px", "8px"]);
-  expect(destinations.hugs).toBe(true);
+  expect(rail.width).toBe(48);
+  expect(new Set(rail.sizes)).toEqual(new Set(["32x32"]));
+  expect(new Set(rail.centres)).toEqual(new Set([24]));
+  expect(rail.gaps).toEqual([4, 4, 4, 4]);
   check(
-    "Repository headers are 28px, workspace rows 48px, 2px apart; the organization switcher hugs its name",
+    "Repository headers are 28px, workspace rows 48px, 2px apart; rail items are 32px, 4px apart, centred in the 48px rail",
     true,
   );
 
@@ -567,15 +555,36 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
   await closeSidebarMenu(page);
   check("In Compact, hover's Archive sits past the PR control, which keeps its own clicks", true);
 
-  // Collapse: the panel-left toggle slides the sidebar away and stays put in
-  // the 38px title bar; the island panel then takes the 6px window inset.
+  // Home has no sidebar (Shell-Icon-Rail, 16 Dec): the island starts at the
+  // rail's edge, and the dimmed toggle and ⌘B do nothing there.
   const sidebar = page.locator("[data-app-sidebar]");
   const hide = page.getByRole("button", { name: "Hide sidebar", exact: true });
   const show = page.getByRole("button", { name: "Show sidebar", exact: true });
   const titleBar = page.locator("[data-title-bar]");
   const island = page.locator("[data-island-panel]");
+  const railWorkspaces = page.locator("[data-app-rail]").getByRole("button", { name: "Workspaces", exact: true });
   await page.getByRole("button", { name: "Home", exact: true }).click();
   expect((await titleBar.boundingBox()).height).toBe(38);
+  await expect(sidebar).toBeHidden();
+  await expect.poll(async () => (await island.boundingBox()).x).toBe(48);
+  await expect(show).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.press("Meta+b");
+  await expect(sidebar).toBeHidden();
+  const homeIsland = await island.boundingBox();
+  const dashboardTitle = await page
+    .locator('[data-harness-page="dashboard"]')
+    .getByRole("heading", { name: "Dashboard", exact: true })
+    .boundingBox();
+  expect(dashboardTitle.y).toBeGreaterThanOrEqual(homeIsland.y);
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/home.png` });
+  check("Home has no sidebar: the island starts at the rail and the toggle is dimmed", true);
+
+  // Collapse: on a page with the sidebar, the panel-left toggle, ⌘B and the
+  // rail's Workspaces slide it away and back; the toggle stays put in the
+  // 38px title bar and the island then starts at the rail's edge.
+  await createEntry.click();
+  await expect.poll(async () => (await state()).page).toBe("create");
+  await expect(sidebar).toBeVisible();
   const openBox = await hide.boundingBox();
   const openIsland = await island.boundingBox();
   expect(openIsland.y).toBe(38);
@@ -584,16 +593,11 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
   await expect(sidebar).toBeHidden();
   await expect(show).toBeVisible();
   expect(await show.boundingBox()).toEqual(openBox);
-  await expect.poll(async () => (await island.boundingBox()).x).toBe(6);
+  await expect.poll(async () => (await island.boundingBox()).x).toBe(48);
   const islandBox = await island.boundingBox();
   const viewport = page.viewportSize();
   expect(islandBox.x + islandBox.width).toBe(viewport.width - 6);
   expect(islandBox.y + islandBox.height).toBe(viewport.height - 6);
-  const dashboardTitle = await page
-    .locator('[data-harness-page="dashboard"]')
-    .getByRole("heading", { name: "Dashboard", exact: true })
-    .boundingBox();
-  expect(dashboardTitle.y).toBeGreaterThanOrEqual(islandBox.y);
   if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/collapsed.png` });
   await page.reload({ waitUntil: "networkidle" });
   await expect(show).toBeVisible();
@@ -605,10 +609,35 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
   await expect(sidebar).toBeHidden();
   await page.keyboard.press("Meta+b");
   await expect(sidebar).toBeVisible();
+  await railWorkspaces.click();
+  await expect(sidebar).toBeHidden();
+  await railWorkspaces.click();
+  await expect(sidebar).toBeVisible();
   check(
-    "The panel-left toggle and ⌘B slide the sidebar away and back in place, persisted across reload",
+    "The panel-left toggle, ⌘B and the rail's Workspaces slide the sidebar away and back in place, persisted across reload",
     true,
   );
+
+  // On Settings the column holds the Settings nav, so Workspaces returns to
+  // the last workspace page instead of toggling (Shell-Icon-Rail decision 2).
+  await page.goto(`${harness}?settings`, { waitUntil: "networkidle" });
+  await createEntry.click();
+  await expect.poll(async () => (await state()).page).toBe("create");
+  await page.locator("[data-app-rail]").getByRole("button", { name: "Settings", exact: true }).click();
+  await expect.poll(async () => (await state()).page).toBe("settings");
+  await expect(sidebar).toBeHidden();
+  // Its nav collapses and returns like the workspaces sidebar.
+  const settingsNav = page.locator("[data-settings-nav]");
+  await expect(settingsNav).toBeVisible();
+  await page.keyboard.press("Meta+b");
+  await expect(settingsNav).toBeHidden();
+  await expect.poll(async () => (await island.boundingBox()).x).toBe(48);
+  await page.keyboard.press("Meta+b");
+  await expect(settingsNav).toBeVisible();
+  await railWorkspaces.click();
+  await expect.poll(async () => (await state()).page).toBe("create");
+  await expect(sidebar).toBeVisible();
+  check("Settings' nav collapses with ⌘B like the workspaces sidebar, and the rail's Workspaces returns to the last workspace page", true);
 
   await page.evaluate(() => sessionStorage.clear());
   await page.goto(`${harness}?conversation`, { waitUntil: "networkidle" });
@@ -617,7 +646,7 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
     .click();
   if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/workspace.png` });
   await page.getByRole("button", { name: "Hide sidebar", exact: true }).click();
-  await expect.poll(async () => (await island.boundingBox()).x).toBe(6);
+  await expect.poll(async () => (await island.boundingBox()).x).toBe(48);
   const firstTab = await page.locator("[data-pane-root]").first().boundingBox();
   const workspaceHeader = page.getByLabel("Workspace header", { exact: true });
   await expect(workspaceHeader).toHaveCount(1);
@@ -627,7 +656,7 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
     workspaceHeader.locator("[data-workspace-identity]").boundingBox(),
   ]);
   expect(headerBox.y).toBeGreaterThanOrEqual(38);
-  expect(identityBox.x).toBeLessThan(40);
+  expect(identityBox.x).toBeLessThan(48 + 40);
   expect(firstTab.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
   const composer = page.locator(".zeros-agent-surface .composer-pm").first();
   const measure = await page.evaluate(() => {

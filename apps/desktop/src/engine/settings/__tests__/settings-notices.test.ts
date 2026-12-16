@@ -17,9 +17,12 @@ import {
   listSettingsNotices,
   markSettingsNoticeShown,
   onSettingsNoticesChanged,
+  recordMcpImportNotices,
   recordMcpKeysMoved,
+  recordMcpServerRemoved,
   settingsChangeNames,
 } from "../notices";
+import { insertMcpServer, restoreMcpServer, softDeleteMcpServer } from "../../db/mcp-servers";
 import { resetSettingsStoreForTesting } from "../store";
 
 let dir: string;
@@ -187,6 +190,82 @@ describe("D68: keys the MCP import moved to secure storage", () => {
     const count = openZerosDb().prepare("SELECT COUNT(*) AS n FROM settings WHERE key GLOB 'settings_notice:*'").get() as { n: number };
     expect(count.n).toBe(20);
     expect(listSettingsNotices().map((n) => n.file)).toEqual(["/unshown"]);
+  });
+});
+
+describe("D11, D68, D60: what the one-time MCP import tells the person", () => {
+  const userFile = () => path.join(dir, "user", "settings.toml");
+  const report = (over: Partial<Parameters<typeof recordMcpImportNotices>[0]> = {}) => ({
+    servers: 3,
+    movedKeyFiles: [] as string[],
+    repositoryNotices: [] as Array<{ repoId: string; root: string; servers: string[] }>,
+    ...over,
+  });
+
+  it("D11: one notice with how many servers moved to This computer, shown once", () => {
+    recordMcpImportNotices(report(), userFile());
+    const notices = listSettingsNotices();
+    expect(notices).toEqual([expect.objectContaining({ kind: "mcp-servers-moved", file: userFile(), count: 3 })]);
+    markSettingsNoticeShown(notices[0]!.id);
+    expect(listSettingsNotices()).toEqual([]);
+  });
+
+  it("D11: tells nothing when no server moved", () => {
+    recordMcpImportNotices(report({ servers: 0 }), userFile());
+    expect(listSettingsNotices()).toEqual([]);
+  });
+
+  it("D68 and D60: keys moved, then one notice per repository naming the servers whose worktree choice now applies to it", () => {
+    recordMcpImportNotices(
+      report({
+        servers: 2,
+        movedKeyFiles: [userFile()],
+        repositoryNotices: [
+          { repoId: "r1", root: "/code/api", servers: ["Linear", "Sentry"] },
+          { repoId: "r2", root: "/code/web", servers: [] },
+        ],
+      }),
+      userFile(),
+    );
+    const notices = listSettingsNotices();
+    expect(notices.map((n) => n.kind).sort()).toEqual(["mcp-keys-moved", "mcp-servers-moved", "mcp-worktree-choices"]);
+    expect(notices.find((n) => n.kind === "mcp-worktree-choices")).toEqual(
+      expect.objectContaining({ file: "/code/api", servers: ["Linear", "Sentry"] }),
+    );
+    for (const notice of notices) markSettingsNoticeShown(notice.id);
+    expect(listSettingsNotices()).toEqual([]);
+  });
+});
+
+describe("D63: a moved folder's server removed because the folder already had one by that name", () => {
+  const server = (name: string, repoId: string) =>
+    insertMcpServer({ name, transport: "http", url: "https://mcp.example.test/mcp", source: "added", repoId });
+
+  it("offers Undo under a free name while the server is still removed, and is shown once", () => {
+    server("Linear", "repo-1");
+    server("Linear-2", "repo-1");
+    const moved = server("Linear", "repo-2");
+    // The move removes the clash and re-keys it to the folder's id.
+    softDeleteMcpServer(moved.id);
+    openZerosDb().prepare("UPDATE mcp_servers SET repo_id = 'repo-1' WHERE id = ?").run(moved.id);
+    recordMcpServerRemoved("/code/api", { id: moved.id, name: "Linear" });
+    const [notice] = listSettingsNotices();
+    expect(notice).toEqual(
+      expect.objectContaining({ kind: "mcp-server-removed", file: "/code/api", serverId: moved.id, server: "Linear", restoreAs: "Linear-3" }),
+    );
+    expect(restoreMcpServer(moved.id, { name: notice!.restoreAs! }).name).toBe("Linear-3");
+    markSettingsNoticeShown(notice!.id);
+    expect(listSettingsNotices()).toEqual([]);
+  });
+
+  it("drops the notice once the server is no longer removed", () => {
+    const moved = server("Linear", "repo-1");
+    softDeleteMcpServer(moved.id);
+    recordMcpServerRemoved("/code/api", { id: moved.id, name: "Linear" });
+    restoreMcpServer(moved.id);
+    expect(listSettingsNotices()).toEqual([]);
+    const count = openZerosDb().prepare("SELECT COUNT(*) AS n FROM settings WHERE key GLOB 'settings_notice:*'").get() as { n: number };
+    expect(count.n).toBe(0);
   });
 });
 

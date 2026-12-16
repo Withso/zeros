@@ -68,13 +68,13 @@ const { extensionResource } = await import("../extensions-cache");
 let host: HTMLDivElement;
 let root: Root;
 const REPOSITORIES = [{ repoRoot: "/repo/a", name: "Repo A" }, { repoRoot: "/repo/b", name: "Repo B" }];
-function Page({ repoRoot }: { repoRoot?: string }) {
-  const skills = useCustomizeSkills({ repoRoot, repositories: REPOSITORIES, active: true });
+function Page({ repoRoot, organizationName }: { repoRoot?: string; organizationName?: string | null }) {
+  const skills = useCustomizeSkills({ repoRoot, repositories: REPOSITORIES, organizationName, active: true });
   return createElement(Fragment, null, skills.list,
     createElement(SideDrawer, { open: skills.drawer !== null, mode: "side", onClose: skills.close }, skills.drawer));
 }
 const flush = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
-const render = async (repoRoot?: string) => { await act(async () => root.render(createElement(Page, { repoRoot }))); await flush(); };
+const render = async (repoRoot?: string, organizationName?: string | null) => { await act(async () => root.render(createElement(Page, { repoRoot, organizationName }))); await flush(); };
 const button = (name: string | RegExp) => [...host.querySelectorAll("button")].find((node) =>
   typeof name === "string" ? node.textContent?.trim() === name : name.test(node.textContent ?? ""));
 const click = async (node: HTMLElement | undefined) => { await act(async () => { node!.click(); }); await flush(); };
@@ -121,6 +121,18 @@ describe("the Skills tab", () => {
     expect(host.querySelector("[role=dialog] [data-skill-problem] pre")?.textContent).toBe("---\nname: broken");
     await click(button("Edit here"));
     expect(host.querySelector<HTMLTextAreaElement>("[role=dialog] textarea")?.value).toBe("---\nname: broken");
+  });
+
+  it("says cloud chats and the organization's skills come later (Set-Prop-customize-skills #1)", async () => {
+    const description = () => host.querySelector("[aria-label='Skills'] h2 + p")?.textContent;
+    await render(undefined, "Acme");
+    expect(description()).toBe("Agents use these in new chats here. Cloud chats and Acme skills come later.");
+    // Local, with no organization: only cloud chats come later.
+    await render(undefined, null);
+    expect(description()).toBe("Agents use these in new chats here. Cloud chats come later.");
+    // A repository view still lists your library, its own skills after them.
+    await render("/repo/a", "Acme");
+    expect(description()).toBe("Agents use these in new chats here. Cloud chats and Acme skills come later.");
   });
 
   it("copies another tool's skill to mine, then opens it", async () => {

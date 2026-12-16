@@ -72,11 +72,13 @@ export interface CustomizeSkills {
 
 const NO_REPOSITORIES: readonly SkillRepository[] = [];
 
-export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, active }: {
+export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, organizationName = null, active }: {
   /** The page's local repository view, if any: its skills are listed read-only. */
   repoRoot?: string;
   /** This computer's repositories, for Used in. */
   repositories?: readonly SkillRepository[];
+  /** The organization whose skills come later, if any (Set-Prop-customize-skills #1). */
+  organizationName?: string | null;
   /** The Skills tab shows on a visible page. */
   active: boolean;
 }): CustomizeSkills {
@@ -353,7 +355,9 @@ export function useCustomizeSkills({ repoRoot, repositories = NO_REPOSITORIES, a
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-0.5">
           <h2 className="text-fg1 m-0 text-base leading-6 font-medium">Skills on this computer</h2>
-          <p className="text-fg3 m-0 truncate text-xs leading-4.5">Agents use these in new chats here. Cloud chats come later.</p>
+          <p className="text-fg3 m-0 truncate text-xs leading-4.5">
+            {`Agents use these in new chats here. Cloud chats${organizationName ? ` and ${organizationName} skills` : ""} come later.`}
+          </p>
         </div>
         {/* An empty library offers New skill in its card instead (Cust-Skills-States #1). */}
         {empty ? null : newSkill(false)}

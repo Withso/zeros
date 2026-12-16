@@ -17,8 +17,12 @@ export function encode(data: Uint8Array): string {
     .replace(/={1,2}$/, "");
 }
 
-function decode(text: string, bytes: number) {
-  if (text.length !== Math.ceil((bytes * 4) / 3) || !/^[\w-]+$/.test(text))
+export function decode(text: string, bytes: number) {
+  if (
+    typeof text !== "string" ||
+    text.length !== Math.ceil((bytes * 4) / 3) ||
+    !/^[\w-]+$/.test(text)
+  )
     throw new Error("invalid-encoding");
   const raw = Uint8Array.from(
     atob(text.replaceAll("-", "+").replaceAll("_", "/")),
@@ -64,13 +68,17 @@ export const ticketMessage = (body: string) =>
 export const registrationMessage = (ticket: string) =>
   new TextEncoder().encode("zeros.relay.v1/host-register\0" + ticket);
 
-function verify(key: string, signature: string, message: Uint8Array) {
-  return (
-    validKey(key) &&
-    ed25519.verify(decode(signature, 64), message, decode(key, 32), {
-      zip215: false,
-    })
-  );
+export function verify(key: string, signature: string, message: Uint8Array) {
+  try {
+    return (
+      validKey(key) &&
+      ed25519.verify(decode(signature, 64), message, decode(key, 32), {
+        zip215: false,
+      })
+    );
+  } catch {
+    return false;
+  }
 }
 
 // The ticket issuer has a private binding to the owner ledger. A public

@@ -42,8 +42,10 @@ import {
   toolText,
   toolsUpdatedText,
   usedInChoices,
+  usedInChoicesSummary,
   usedInSummary,
   type ThisComputerOnly,
+  type UsedInChoice,
 } from "./mcp-drawer-model";
 import { McpLogo } from "./mcp-logo";
 import { McpNoBrowserSignIn } from "./mcp-no-browser-sign-in";
@@ -75,8 +77,8 @@ const TOOL_OPTIONS = [
   { value: "allow", label: "Allow" },
 ] as const;
 
-export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere">): string {
-  if (row.notUsedHere) return "Not used in this repository";
+export function statusLine(row: Pick<McpRow, "status" | "tone" | "toolCount" | "server" | "memberOff" | "notUsedHere"> & Partial<Pick<McpRow, "storage" | "owner" | "movedToCloud">>): string {
+  if (row.notUsedHere) return "Off in this repository";
   if (row.memberOff && isEnabled(row.server)) return "Off for you";
   if (row.tone === "warning" || row.tone === "error") return attentionText(row);
   const label = isEnabled(row.server) && transportOf(row.server) === "stdio" ? "Starts with each chat" : row.status.label;
@@ -148,7 +150,7 @@ export interface McpDrawerRepositories {
   error: string | null;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, noBrowser = null, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, toolsUpdatedAt, removed = false, placement = null, repository = null, repositories, localUsedIn = null, noBrowser = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -171,6 +173,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** The repository view the drawer opened from, if any. */
   repository?: string | null;
   repositories?: McpDrawerRepositories;
+  /** A This computer server for every repository: Used in over the repositories on this Mac (D45, D85). Null
+   * where it doesn't apply, or while This computer servers still come from settings files. */
+  localUsedIn?: readonly UsedInChoice[] | null;
   /** Signing this server in without a browser: the link, and whether the code is being checked. */
   noBrowser?: { url: string; busy: boolean; onComplete: (code: string) => void } | null;
   actions: McpServerDrawerActions;
@@ -210,11 +215,18 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const member = shared && !row.canEdit;
   // Admins choose Used in; members read it, so they know where it is not
   // used (D72 A).
-  const usedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
+  const cloudUsedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
+  // This computer: the repositories on this Mac, read from the Local engine (D45, D85).
+  const thisComputerUsedIn = row.storage === "local" ? localUsedIn : null;
+  const usedIn = cloudUsedIn !== null || thisComputerUsedIn !== null;
   const usedInEditable = editable && !!actions.onUsedIn;
   const [repoQuery, setRepoQuery] = useState("");
   const [repoLimit, setRepoLimit] = useState(TOOL_PAGE);
-  const repoChoices = useMemo(() => usedIn && repositories?.data ? usedInChoices(repositories.data, usedIn) : [], [usedIn, repositories?.data]);
+  const repoChoices = useMemo(() => thisComputerUsedIn ?? (cloudUsedIn && repositories?.data ? usedInChoices(repositories.data, cloudUsedIn) : []),
+    [thisComputerUsedIn, cloudUsedIn, repositories?.data]);
+  const repoData = thisComputerUsedIn ?? repositories?.data;
+  const repoError = thisComputerUsedIn ? null : repositories?.error ?? null;
+  const usedInText = thisComputerUsedIn ? usedInChoicesSummary(thisComputerUsedIn) : usedInSummary(cloudUsedIn ?? []);
   const matchingRepos = repoQuery.trim() ? repoChoices.filter((choice) => choice.label.toLowerCase().includes(repoQuery.trim().toLowerCase())) : repoChoices;
   const account = oauth && repository && row.storage === "cloud" ? repositoryAccountChoice(row.cloud, repository) : null;
   // The move waits for an inline confirm; null when none is open.
@@ -239,15 +251,15 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
     <SettingsRow label="Used in" hint={usedInEditable ? shared ? "Shared for these repositories" : "Turn it off for single repositories" : "Set by whoever manages it"}>
       <Popover>
         <PopoverTrigger asChild>
-          <Button variant="secondary" size="compact" aria-label={`Used in: ${usedInSummary(usedIn)}`} className="max-w-56">
-            <span className="min-w-0 truncate">{usedInSummary(usedIn)}</span>
+          <Button variant="secondary" size="compact" aria-label={`Used in: ${usedInText}`} className="max-w-56">
+            <span className="min-w-0 truncate">{usedInText}</span>
             <ChevronDown aria-hidden="true" />
           </Button>
         </PopoverTrigger>
         <PopoverContent align="end" size="md" className="flex max-h-96 flex-col gap-2" data-mcp-used-in="">
           <p className="text-fg3 m-0 px-0.5 text-3xxs leading-4" data-mcp-used-in-title="">{`Use ${name} in`}</p>
-          {repositories?.error && !repositories.data ? <MessageRow tone="error" role="alert" flush>{repositories.error}</MessageRow>
-            : !repositories?.data ? (
+          {repoError && !repoData ? <MessageRow tone="error" role="alert" flush>{repoError}</MessageRow>
+            : !repoData ? (
               <div aria-busy="true" className="flex flex-col">
                 {["46%", "34%"].map((width) => (
                   <div key={width} aria-hidden className="flex h-8 items-center"><SkeletonLine style={{ width }} /></div>
@@ -346,7 +358,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         <SideDrawerBody>
           <section aria-label="Connection" className="flex flex-col gap-4">
             <McpConnectionForm value={connection} onChange={setConnection} legacyTransport={transportOf(row.server)} savedClientSecret
-              disabled={saving || busy} />
+              disabled={saving || busy} secretsHere={row.storage !== "cloud"} />
             {formError ? <MessageRow tone="error" role="alert" flush>{formError}</MessageRow> : null}
           </section>
         </SideDrawerBody>
@@ -454,7 +466,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                   {/* Everyone, admins included, has their own Use; an admin's
                       Share with members sits under it (Q5 A, D82 A). */}
                   <SettingsRow {...(fixedOn ? {} : { htmlFor: `use-${row.key}` })} label={`Use ${name}`}
-                    hint={required && !row.canEdit ? `Required by ${organizationName ?? "your organization"} admins`
+                    hint={required && !row.canEdit ? "Required by admins"
                       : !enabled && !row.canEdit ? "An admin turned it off for everyone."
                         : row.memberOff ? "Off for you" : row.canEdit ? "For your own chats" : "Agents get its tools in new chats"}>
                     {fixedOn ? (

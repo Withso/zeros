@@ -1381,6 +1381,12 @@ const LIST_AGENTS_FRESHNESS_MS = 5_000;
 // listAgents freshness window so the hot path never re-pays it; the Providers
 // panel's Refresh clears this cache (refreshRegistry) to force a re-fetch.
 const ACCOUNT_INFO_TTL_MS = 10 * 60_000;
+/** The chat's tools row for an organization-owned Local chat that started
+ * without its organization's and Myself servers (D41, D91). */
+const ORGANIZATION_MCP_UNAVAILABLE: UnavailableMcpServer = {
+  name: "Organization and Myself servers",
+  detail: "Zeros couldn't load your organization's and Myself servers, so this chat started with This computer's only. Check you're online and signed in, then start a new chat.",
+};
 
 /** Stamp the resolved worktree path into the spawn env as `ZEROS_WORKTREE_PATH`
  *  — the same idiomatic signal Zeros already sets for terminals and git hooks
@@ -4281,7 +4287,31 @@ export class AgentGateway {
       // them, turned off or not, keeps its name and an organization or Myself
       // server of that name is left out. Its sign-in servers share the
       // workspace's one gateway; the engine refreshes them there.
-      const delivered = await this.organizationMcpResolver(workspaceId!, env ?? {}, signal, organizationLocalServers(local));
+      let delivered: McpServerRegistration[];
+      try {
+        delivered = await this.organizationMcpResolver(workspaceId!, env ?? {}, signal, organizationLocalServers(local));
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        // Offline, signed out or a control-plane failure (D41, D91): the chat
+        // still starts with This computer's servers, through the checkout's
+        // own gateway as in a Local workspace this Mac owns, and lists the
+        // organization's and Myself servers as unavailable. The host's request
+        // timeout bounds the wait. No earlier resolve is reused: a failure
+        // can't tell offline from access removed, and their sign-in servers
+        // need Zeros for every call.
+        console.warn(
+          `[agents] ${agentId} MCP: organization servers unavailable for ${workspaceId}; starting with This computer's:`,
+          error instanceof Error ? error.message : String(error),
+        );
+        unavailable.push(ORGANIZATION_MCP_UNAVAILABLE);
+        const endpoint = local.gatewayBackends.length > 0 && this.scopedMcpGateway
+          ? await this.scopedMcpGateway(mainRepoRoot ?? cwd, local.gatewayBackends)
+          : null;
+        if (endpoint && !env) throw new Error("MCP gateway credential environment is unavailable.");
+        const injected = endpoint ? [gatewayRegistration(endpoint, env!)] : [];
+        const own = this.withSavedMcpValues(this.withoutReservedMcpNames(agentId, local.servers, injected), env, unavailable);
+        return launch(await this.validateSessionMcp([...injected, ...own], cwd, unavailable));
+      }
       const gateway = delivered.filter((server) => server.name === MCP_GATEWAY_SERVER_NAME);
       const organization = delivered.filter((server) => server.name !== MCP_GATEWAY_SERVER_NAME);
       const own = this.withSavedMcpValues(this.withoutReservedMcpNames(agentId, local.servers, gateway), env, unavailable);

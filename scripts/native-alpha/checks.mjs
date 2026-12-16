@@ -76,7 +76,7 @@ const workspaces = async (context) => {
 
 async function openSettings(page) {
   const rail = page.locator("[aria-label='Settings sections']");
-  if (!(await rail.filter({ visible: true }).count())) await visible(page.getByRole("button", { name: "Open settings", exact: true })).click();
+  if (!(await rail.filter({ visible: true }).count())) await visible(page.locator("[data-app-rail]").getByRole("button", { name: "Settings", exact: true })).click();
   await visible(rail).waitFor();
   return visible(rail);
 }

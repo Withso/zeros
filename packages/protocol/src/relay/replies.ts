@@ -7,6 +7,8 @@ import {
   type RemotePinnedHost,
 } from "../remote-pairing";
 import {
+  certificate,
+  verifyCertificate,
   domain,
   encoded,
   signedBytes,
@@ -162,4 +164,89 @@ export function verifyDecision(
   )
     throw new Error("invalid-decision");
   return type;
+}
+
+// SSH handoff to an already enabled room. Neither direction is valid
+// on another direct connection, even one admitted under the same grant.
+const handoff = z.strictObject({
+  controllerId: uuid,
+  grantEpoch: z.int().positive(),
+  nonce: encoded(16),
+});
+type Handoff = z.infer<typeof handoff>;
+const offer = handoff.extend({
+  certificate,
+  session: passSchema,
+  reentry: passSchema,
+});
+
+export function requestRelay(
+  signer: RemoteDeviceSigner,
+  transcript: string,
+  input: Handoff,
+) {
+  const body = handoff.parse(input);
+  return {
+    nonce: body.nonce,
+    signature: signer.sign(signedBytes("ssh-request", body, transcript)),
+  };
+}
+
+export function verifyRelayRequest(
+  key: string,
+  transcript: string,
+  request: Handoff,
+  signature: string,
+) {
+  return validSignature(
+    key,
+    signedBytes("ssh-request", handoff.parse(request), transcript),
+    signature,
+  );
+}
+
+export function offerRelay(
+  signer: RemoteDeviceSigner,
+  transcript: string,
+  input: z.infer<typeof offer>,
+) {
+  const body = offer.parse(input);
+  return {
+    body,
+    signature: signer.sign(signedBytes("ssh-offer", body, transcript)),
+  };
+}
+
+const signedOffer = z.strictObject({ body: offer, signature: encoded(64) });
+export function verifyRelayOffer(
+  host: RemotePinnedHost,
+  transcript: string,
+  expected: Handoff,
+  input: unknown,
+  now: number,
+  grantExpiresAt = Infinity,
+) {
+  const { body, signature } = signedOffer.parse(input);
+  const { session, reentry, certificate: cert } = body;
+  if (
+    body.controllerId !== expected.controllerId ||
+    body.grantEpoch !== expected.grantEpoch ||
+    body.nonce !== expected.nonce ||
+    !validSignature(
+      host.hostKey,
+      signedBytes("ssh-offer", body, transcript),
+      signature,
+    ) ||
+    session.scope !== "session" ||
+    reentry.scope !== "reentry" ||
+    session.passId === reentry.passId ||
+    session.roomId !== cert.roomId ||
+    reentry.roomId !== cert.roomId ||
+    session.epoch !== reentry.epoch ||
+    !(now < session.exp && session.exp <= grantExpiresAt) ||
+    !(now < reentry.exp && reentry.exp <= grantExpiresAt)
+  )
+    throw new Error("invalid-relay-offer");
+  verifyCertificate(host, cert, cert, now);
+  return body;
 }

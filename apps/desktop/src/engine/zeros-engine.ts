@@ -12,6 +12,7 @@ import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-
 import { commitMcpCredentials, mcpSaveInputSchema, withMcpSettingsLock } from "./settings/mcp-configuration";
 import { importMcpServersFromToml } from "./settings/mcp-import";
 import { mcpLocalStoreEnabled } from "./settings/mcp-local-store";
+import { purgeExpiredMcpServers } from "./settings/mcp-local-saves";
 import { probeMcpServer } from "./agents/gateway/probe";
 import { claudeOrganizationStartupCode } from "@zeros/protocol/claude-startup-notice";
 import { conversationModePort } from "./design/conversation-mode";
@@ -56,6 +57,7 @@ import {
   repoLocalSettingsPath,
   repoSettingsPath,
   seedUserSettingsFromLegacyRoot,
+  userSettingsPath,
 } from "./settings/files";
 import { startSettingsWatcher, type SettingsWatcher } from "./settings/watch";
 import {
@@ -64,7 +66,7 @@ import {
   type SettingsLayerRef,
 } from "./settings/store";
 import { importLocalSettingsAtBoot, publishSettingsSnapshot } from "./settings/local-layers";
-import { onSettingsNoticesChanged, recordMcpKeysMoved } from "./settings/notices";
+import { onSettingsNoticesChanged, recordMcpImportNotices } from "./settings/notices";
 import { onWorktreeContentChange, startGitWatcher, type GitWatcher } from "./git/watch";
 import { createLocalWatchHost, type WatchHostClient } from "./git/watch-host-client";
 import { invalidateWorkspaceChangeProbes } from "./git/workspace-change-probe";
@@ -2484,15 +2486,28 @@ export class ZerosEngine {
       // Told once: the import commits once, and only that run reports these. Names only, never folders or values.
       for (const notice of report.repositoryNotices)
         console.log(`[Zeros] MCP servers a worktree set for itself now apply to its whole repository: ${notice.servers.join(", ")}`);
-      // D68: the keys stay typed in the person's file, which Zeros never edits; tell them once that they may delete them.
-      const movedFrom = report.movedKeyFiles[0];
-      if (movedFrom) {
-        try { recordMcpKeysMoved(movedFrom); }
-        catch (error) { console.warn("[Zeros] could not record the MCP keys notice:", error instanceof Error ? error.message : String(error)); }
-      }
+      // D11, D68, D60: one notice each, shown once in a window (servers moved, keys moved, worktree choices).
+      recordMcpImportNotices(report, userSettingsPath());
       if (report.vaultRecopyFailed) console.warn("[Zeros] MCP import: a sign-in refreshed during the import could not be saved to its account; sign in again if asked.");
     } catch (error) {
       console.warn("[Zeros] MCP import failed; settings files stay in use:", error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** D50: delete This computer servers removed more than MCP_RESTORE_WINDOW_MS
+   *  ago, with their saved keys and sign-ins, once the host's vault has arrived
+   *  (deleting earlier would persist over it). A failure is retried next start. */
+  private async purgeRemovedMcpServers(): Promise<void> {
+    try {
+      await this.mcpVaultSeeded;
+      const purged = await purgeExpiredMcpServers({
+        vault: () => this.ensureMcpVault(),
+        persist: (snapshot) => this.vaultConfirmation.persist(snapshot),
+        holdVaultPersist: () => this.holdMcpVaultPersist(),
+      });
+      if (purged.length) console.log(`[Zeros] Deleted ${purged.length} removed MCP server(s) past the 30-day restore window, with their saved keys.`);
+    } catch (error) {
+      console.warn("[Zeros] Could not delete removed MCP servers past the restore window; will retry next start:", error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -2951,7 +2966,7 @@ export class ZerosEngine {
     this.mcpGatewayRetired = false;
     this.gatewayReloadChain = this.gatewayReloadChain.then(() => this.startGateway());
     // Off the reload chain: the import may wait for the host's vault seed.
-    void this.importMcpServersOnce();
+    void this.importMcpServersOnce().then(() => this.purgeRemovedMcpServers());
 
     // 4. Start the retired selector-index watcher only with that subsystem.
     if (LEGACY_DESIGN_SELECTOR_INDEX_ENABLED) {

@@ -8,8 +8,11 @@ import {
   insertMcpServer,
   listMcpAccounts,
   listMcpServers,
+  mcpServerIdsExcludedInRepo,
   McpStoreError,
+  purgeRemovedMcpServer,
   restoreMcpServer,
+  setMcpServerUsedInRepo,
   softDeleteMcpServer,
   updateMcpServer,
   type McpAccountRecord,
@@ -44,7 +47,7 @@ import { personalRepoRoot } from "./personal-repo";
 import { mcpServerSchema, type McpSettingsServer, type RawSettingsDoc } from "./schema";
 import { mcpMacOnlyCommand, type McpMacOnlyCommand } from "../../../shared/mcp-mac-only-command";
 
-/** Undo keeps a removed server restorable for this long; its vault entry is kept as well. */
+/** Undo keeps a removed server restorable for this long, with its vault entry; after it, purgeExpiredMcpServers deletes both. */
 export const MCP_RESTORE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_SERVERS_PER_SCOPE = 128;
 
@@ -404,6 +407,93 @@ export async function restoreStoredMcpServer(
   });
   store.afterWrite?.({ credentials });
   return result;
+}
+
+// ── Used in (D45, D85) ──────────────────────────────────────────────────────
+
+const usedInRoots = z.array(z.string().min(1).max(4096)).max(512);
+
+export const mcpUsedInInputSchema = z.object({ repoRoots: usedInRoots }).strict();
+
+export const mcpSetUsedInInputSchema = z
+  .object({ name: z.string().trim().min(1).max(256), repoRoots: usedInRoots.min(1).max(64), used: z.boolean() })
+  .strict();
+
+export interface McpUsedInResult {
+  /** False while This computer servers still come from settings files: Used in needs the local store. */
+  available: boolean;
+  /** Per folder asked for: the servers for every repository that are off there, by name. */
+  repositories: Array<{ repoRoot: string; off: string[] }>;
+}
+
+const USED_IN_UNAVAILABLE = "Turning a server off for one repository needs the new settings storage on this computer.";
+
+/** Where each server for every repository is off, by the folders Customize lists. A folder reads by its
+ *  repository's id, as the registry does, so a worktree reads its main checkout's choices. */
+export function listStoredMcpUsedIn(input: z.infer<typeof mcpUsedInInputSchema>): McpUsedInResult {
+  if (!mcpLocalStoreActive()) return { available: false, repositories: [] };
+  const names = new Map(scopeRows(null).map((row) => [row.id, row.name]));
+  return {
+    available: true,
+    repositories: input.repoRoots.map((repoRoot) => ({
+      repoRoot,
+      off: mcpServerIdsExcludedInRepo(storedRepoId(repoRoot)).flatMap((id) => {
+        const name = names.get(id);
+        return name === undefined ? [] : [name];
+      }),
+    })),
+  };
+}
+
+/** Turn a This computer server for every repository on or off for these repositories only. The server is named
+ *  as Customize shows it (names are unique for every repository, without case). Chats in those repositories get
+ *  the change once the registry reloads. */
+export async function setStoredMcpUsedIn(input: z.infer<typeof mcpSetUsedInInputSchema>, store: McpLocalStoreDeps): Promise<{ ok: true }> {
+  await store.vault().exclusive(MCP_SETTINGS_LOCK, async () => {
+    if (!mcpLocalStoreActive()) throw new Error(USED_IN_UNAVAILABLE);
+    const wanted = input.name.trim().toLowerCase();
+    const row = scopeRows(null).find((candidate) => candidate.name.trim().toLowerCase() === wanted);
+    if (!row) throw new Error("This MCP server is no longer on this computer.");
+    const repoIds = [...new Set(input.repoRoots.map(storedRepoId))];
+    openZerosDb().transaction(() => {
+      for (const repoId of repoIds) setMcpServerUsedInRepo(row.id, repoId, input.used);
+    })();
+  });
+  store.afterWrite?.({ credentials: false });
+  return { ok: true };
+}
+
+/** D50: once the restore window has passed, a removed This computer server is deleted for good, and so are its
+ *  accounts' saved keys and sign-ins in the vault. Runs under the settings lock, so no save or restore interleaves,
+ *  and must run only after the host's vault has been restored. The vault without those entries is stored durably
+ *  before the rows go: a refused write changes nothing and the next run tries again. Returns the ids deleted. */
+export async function purgeExpiredMcpServers(store: McpLocalStoreDeps, now: () => number = Date.now): Promise<string[]> {
+  const vault = store.vault();
+  return vault.exclusive(MCP_SETTINGS_LOCK, async () => {
+    const expired = listMcpServers({ includeDeleted: true }).filter(
+      (row): row is McpServerRecord & { deletedAt: string } => row.deletedAt !== null && now() - deletedAtMs(row.deletedAt) > MCP_RESTORE_WINDOW_MS,
+    );
+    if (!expired.length) return [];
+    const keys = [...new Set(expired.flatMap((row) => listMcpAccounts(row.id).map((account) => mcpAccountKey(account.id))))].sort();
+    // Each key fences OAuth refresh of its entry while it is deleted.
+    const locked = keys.reduceRight<() => Promise<string[]>>((inner, key) => () => vault.exclusive(key, inner), async () => {
+      const saved = keys.filter((key) => vault.readEntry(key) !== undefined);
+      if (saved.length) {
+        const release = store.holdVaultPersist?.();
+        try {
+          const snapshot = vault.snapshot();
+          for (const key of saved) delete snapshot[key];
+          await store.persist?.(snapshot);
+          for (const key of saved) vault.replaceEntry(key, undefined);
+        } finally {
+          release?.();
+        }
+      }
+      const db = openZerosDb();
+      return db.transaction(() => expired.filter((row) => purgeRemovedMcpServer(row.id, row.deletedAt)).map((row) => row.id))();
+    });
+    return locked();
+  });
 }
 
 const MOVE_TOOLS_UNSUPPORTED = "This server’s tool permissions can’t move to Zeros yet.";
