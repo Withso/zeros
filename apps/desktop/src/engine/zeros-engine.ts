@@ -5764,6 +5764,27 @@ export class ZerosEngine {
           );
           return;
         }
+        case "AGENT_BACKGROUND_TASK_OUTPUT": {
+          if (this.remoteMayNotActOnSession(msg.sessionId, client, false)) {
+            this.refuseSessionAccess(msg.id, msg.agentId, client);
+            return;
+          }
+          const result = await this.agents.readBackgroundTaskOutput(
+            msg.agentId,
+            msg.sessionId,
+            msg.taskId,
+          );
+          client.send(
+            createMessage({
+              type: "WORKSPACE_RESPONSE",
+              source: "engine",
+              requestId: msg.id,
+              op: "AGENT_BACKGROUND_TASK_OUTPUT",
+              result,
+            }),
+          );
+          return;
+        }
         case "AGENT_STEER": {
           if (this.remoteMayNotActOnSession(msg.sessionId, client, true)) {
             this.refuseSessionAccess(msg.id, msg.agentId, client);

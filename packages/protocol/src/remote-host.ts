@@ -362,7 +362,7 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     AGENT_PROMPT: 'run-agent', AGENT_CANCEL: 'run-agent', AGENT_STEER: 'run-agent',
     AGENT_NEW_SESSION: 'run-agent', AGENT_LOAD_SESSION: 'run-agent', AGENT_CLOSE_SESSION: 'run-agent',
     AGENT_SET_MODE: 'run-agent', AGENT_SET_MODEL: 'run-agent', AGENT_COMPACT: 'run-agent',
-    AGENT_STOP_BACKGROUND_TASK: 'run-agent',
+    AGENT_STOP_BACKGROUND_TASK: 'run-agent', AGENT_BACKGROUND_TASK_OUTPUT: 'run-agent',
     'chats.upsert': 'run-agent', 'chats.createChild': 'run-agent',
 
     PTY_CREATE: 'terminal', PTY_WRITE: 'terminal', PTY_RESIZE: 'terminal', PTY_KILL: 'terminal', PTY_LIST: 'terminal',

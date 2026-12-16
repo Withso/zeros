@@ -1219,6 +1219,10 @@ function makeScriptedQuery(
       q.stopTask = async (taskId: string) => {
         control.stoppedTasks.push(taskId);
       };
+      (q as unknown as { getTaskOutput: (taskId: string) => Promise<unknown> }).getTaskOutput = async (taskId: string) => {
+        if (taskId === "gone") throw new Error("ENOENT: /private/tmp/claude/tasks/gone.output");
+        return { output: `${taskId} line\n`, total_bytes: 20_000, truncated: true };
+      };
     }
     q.setPermissionMode = async (m: string) => {
       if (opts?.rejectModes?.test(m)) {
@@ -5061,6 +5065,24 @@ describe("ClaudeSdkAdapter", () => {
     });
     expect(control.stoppedTasks).toEqual(["shell-1"]);
     expect(control.interrupts).toBe(1);
+    await adapter.dispose();
+  });
+
+  it("reads a background task's output tail without sharing native error text", async () => {
+    const { queryFn } = makeScriptedQuery(
+      [[initMsg("sdk-1"), resultOk("sdk-1")]],
+      { keepAliveAfterResult: true },
+    );
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("start work")] as never });
+
+    await expect(adapter.readBackgroundTaskOutput({ sessionId: session.sessionId, taskId: "shell-1" }))
+      .resolves.toEqual({ taskId: "shell-1", output: "shell-1 line\n", totalBytes: 20_000, truncated: true });
+    const failure = await adapter.readBackgroundTaskOutput({ sessionId: session.sessionId, taskId: "gone" })
+      .then(() => null, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentFailureError);
+    expect((failure as Error).message).toBe("Claude could not read that background task's output.");
     await adapter.dispose();
   });
 

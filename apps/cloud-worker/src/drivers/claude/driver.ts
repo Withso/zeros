@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeAvailableSubagents, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
-import type { SteerOutcome } from "@zeros/protocol/messages";
+import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/messages";
 import type { SessionToolInventoryEntry, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { CLAUDE_MID_RUN_CONTEXT_REFRESH_MS, mapClaudeContextUsage } from "@zeros/protocol/context-usage";
@@ -327,6 +327,20 @@ export class ClaudeDriver implements Driver {
     try { await process.query.stopTask(taskId); }
     // Native error text can carry private paths or commands.
     catch { throw new WorkspaceError("VALIDATION_FAILED", "Claude could not stop that background task."); }
+  }
+
+  async readBackgroundTaskOutput(taskId: string): Promise<BackgroundTaskOutput> {
+    const process = this.process;
+    if (!process || this.disposed) throw new WorkspaceError("VALIDATION_FAILED", "This task's output is no longer available.");
+    // A runtime Query method the SDK's declarations do not list yet.
+    const getTaskOutput = (process.query as unknown as { getTaskOutput?: (taskId: string) => Promise<{ output?: unknown; total_bytes?: unknown; truncated?: unknown }> }).getTaskOutput;
+    if (typeof getTaskOutput !== "function") throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This Claude version cannot show background task output.");
+    let reply: { output?: unknown; total_bytes?: unknown; truncated?: unknown };
+    try { reply = await getTaskOutput.call(process.query, taskId); }
+    // Native error text can carry private paths or commands.
+    catch { throw new WorkspaceError("VALIDATION_FAILED", "Claude could not read that background task's output."); }
+    return { taskId, output: typeof reply?.output === "string" ? reply.output : "",
+      totalBytes: typeof reply?.total_bytes === "number" && reply.total_bytes >= 0 ? reply.total_bytes : 0, truncated: reply?.truncated === true };
   }
 
   interrupt(): Promise<void> {

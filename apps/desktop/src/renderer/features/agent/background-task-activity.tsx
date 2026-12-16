@@ -2,12 +2,13 @@
 // the composer like the queued messages card. A task leaves the list when the
 // provider's snapshot drops it, including after its own Stop.
 import { memo, useState } from "react";
-import { Square } from "lucide-react";
+import { Square, SquareTerminal } from "lucide-react";
 import { cn } from "@/renderer/shared/ui/cn";
 import { formatElapsed, ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { IconButton, Tooltip, TooltipProvider } from "@/renderer/shared/ui/primitives";
 import type { BackgroundTask } from "../../platform/bridge/agent-events";
 import { useVisibleClock } from "../../state/use-visible-clock";
+import { hasCommandOutput } from "./background-commands";
 import { DOCK_CARD_CLS } from "./composer-shell";
 
 type StopState = { state: "stopping" } | { state: "failed"; message: string };
@@ -18,6 +19,7 @@ export const BackgroundTasksCard = memo(function BackgroundTasksCard({
   cloud = false,
   active = true,
   onStop,
+  onOpen,
 }: {
   tasks: BackgroundTask[];
   /** Claude's parent is idle until these tasks report back. */
@@ -25,6 +27,8 @@ export const BackgroundTasksCard = memo(function BackgroundTasksCard({
   cloud?: boolean;
   active?: boolean;
   onStop: (taskId: string) => Promise<void>;
+  /** Opens a command's read-only output. */
+  onOpen?: (taskId: string) => void;
 }) {
   const [stops, setStops] = useState<ReadonlyMap<string, StopState>>(new Map());
   if (tasks.length === 0) return null;
@@ -62,6 +66,7 @@ export const BackgroundTasksCard = memo(function BackgroundTasksCard({
               unavailable={cloud && task.taskType === "scheduled_wakeup" ? "Stop the chat to cancel a wake-up" : undefined}
               active={active}
               onStop={stop}
+              onOpen={onOpen && hasCommandOutput(task) ? onOpen : undefined}
             />
           ))}
         </ul>
@@ -76,12 +81,14 @@ const BackgroundTaskRow = memo(function BackgroundTaskRow({
   unavailable,
   active,
   onStop,
+  onOpen,
 }: {
   task: BackgroundTask;
   stop: StopState | undefined;
   unavailable: string | undefined;
   active: boolean;
   onStop: (taskId: string) => void;
+  onOpen?: (taskId: string) => void;
 }) {
   const stopping = stop?.state === "stopping";
   return (
@@ -95,6 +102,13 @@ const BackgroundTaskRow = memo(function BackgroundTaskRow({
         </span>
       </Tooltip>
       {active && <TaskTime task={task} />}
+      {onOpen && (
+        <Tooltip label="View output">
+          <IconButton type="button" size="compact" label={`View ${task.name} output`} onClick={() => onOpen(task.taskId)}>
+            <SquareTerminal aria-hidden="true" />
+          </IconButton>
+        </Tooltip>
+      )}
       {stopping ? (
         <span className="flex size-6 shrink-0 items-center justify-center">
           <ZerosSpinner size={14} label={`Stopping ${task.name}`} />

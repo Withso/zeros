@@ -94,6 +94,7 @@ export type AgentFailureStage =
   | "prompt"
   | "cancel"
   | "stopBackgroundTask"
+  | "readBackgroundTaskOutput"
   | "setMode";
 
 export interface AgentFailure {
@@ -384,6 +385,8 @@ export interface AgentBrowserCapabilityPort {
 
 export interface AgentBackgroundWorkCapabilityPort {
   stopTask?(opts: { sessionId: string; taskId: string }): Promise<void>;
+  /** Read-only tail of one background task's output. */
+  readTaskOutput?(opts: { sessionId: string; taskId: string }): Promise<import("@zeros/protocol/messages").BackgroundTaskOutput>;
   /** Work owned by the current native process and whether this send reuses it. */
   promptAdmission?(opts: { sessionId: string; browserEnabled: boolean }): "reuse" | "restart" | undefined;
 }
@@ -703,6 +706,12 @@ export interface AgentAdapter {
     sessionId: string;
     taskId: string;
   }): Promise<void>;
+
+  /** Read the end of one background task's output without a turn. Optional. */
+  readBackgroundTaskOutput?(opts: {
+    sessionId: string;
+    taskId: string;
+  }): Promise<import("@zeros/protocol/messages").BackgroundTaskOutput>;
 
   /** Offer input to a running turn without cancelling it. A native receipt
    * establishes delivered/queued/interrupted; local enqueue alone is not an
