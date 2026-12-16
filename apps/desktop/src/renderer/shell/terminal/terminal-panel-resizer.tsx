@@ -27,6 +27,7 @@ import {
   selectTerminalPanelLayout,
   useTerminalPanelLayoutStore,
 } from "./terminal-panel-layout";
+import { SeamLine } from "../seam-line";
 
 // Re-exported for the existing call sites/tests that reach for the seam
 // geometry through the resizer; the constants themselves now live in the
@@ -348,12 +349,14 @@ export function TerminalPanelResizer({
         role="separator"
         aria-orientation="horizontal"
         aria-label="Resize terminal panel"
-        className="absolute inset-x-0 -inset-y-[7px] z-20 cursor-ns-resize select-none"
+        className="group/seam absolute inset-x-0 -inset-y-[7px] z-20 cursor-ns-resize select-none"
         onPointerDown={onResizePointerDown}
         onMouseDown={(event) => event.preventDefault()}
         onDoubleClick={onDoubleClick}
         {...hintHandlers}
-      />
+      >
+        <SeamLine orientation="horizontal" className="inset-x-0 top-[7px]" />
+      </div>
       {hint}
     </div>
   );

@@ -91,6 +91,7 @@ export type HostAdmission =
     ok: true;
     controllerId: string;
     controllerKey: string;
+    transcript: string;
     /** The device-key version the signed challenge negotiated. */
     version: number;
     welcome: (body: { principal: RemotePrincipal; grant: RemoteGrantSummary }) => RemoteDeviceWelcome;
@@ -151,6 +152,7 @@ export class HostHandshake {
     const { transcript } = checked;
     return {
       ok: true,
+      transcript,
       controllerId: checked.controllerId,
       controllerKey: checked.controllerKey,
       version: state.challenge.version,

@@ -1,0 +1,238 @@
+import { rmSync } from "node:fs";
+import { expect, it, onTestFinished } from "vitest";
+import { FULL, HOST, repoDestination } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
+import { RemoteHostController, type ConnectOptions } from "../controller";
+import { DevControllerRelay } from "../controller-relay";
+import { pairWithHarness, profileText, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
+import { relayFixture } from "./relay-fixture";
+
+async function setup(script: CarrierScript = {}) {
+  const { h, port, connector, authority } = await relayFixture();
+  const open = socketCarrier(() => h.socketPath, undefined, script);
+  const c = await testController(open);
+  const { profile, keys, store, notices, sealing } = c;
+  const relay = new DevControllerRelay({ enabled: true, port, store, sealing, keys });
+  const controller = c.controller = new RemoteHostController({ profile, store, keys, notices, open, relay, timeoutMs: 3000 });
+  onTestFinished(() => {
+    controller.shutdown();
+    rmSync(c.dir, { recursive: true, force: true });
+  });
+  const host = await pairWithHarness(h, c, { web: FULL });
+  const select = (carrier: "ssh" | "relay") => controller.selectCarrier(host.hostId, host.pairingAlias, carrier);
+  const connect = async (options?: ConnectOptions) => {
+    const result = await controller.connect(HOST, options);
+    if (!result.ok) throw new Error("connect failed: " + result.reading.state + "/" + result.reading.cause);
+    return result.session;
+  };
+  return { ...c, h, open, host, select, connect, connector, authority };
+}
+
+it("adds Relay explicitly over SSH, recovers a lost create result and returns to SSH with one pairing", async () => {
+  let hold = false;
+  const c = await setup({ inbound: () => hold ? "hold" : "pass" });
+  const { host, controller, store, h, select, connect } = c;
+  const direct = await connect();
+  expect(select("relay")).toBe(false);
+  expect(await direct.enableRelay()).toBe(true);
+  const record = store.get(HOST)!;
+  expect(record.carrier).toBe("ssh");
+  expect(record.pairingAlias).toBe(host.pairingAlias);
+  expect(record.carriers.ssh).toEqual(host.carriers.ssh);
+  const seals = await store.relayCredentials(record, c.sealing, () => true);
+  if (!("session" in seals)) throw new Error("missing credentials");
+  const text = profileText(c.dir);
+  expect(text.includes(seals.session.signature) || text.includes(seals.reentry.signature)).toBe(false);
+  hold = true;
+  const create = direct.operate("workspace.create", repoDestination("web"), {});
+  await expect.poll(() => h.port.workspaces.size).toBe(1);
+  expect(select("relay")).toBe(true);
+  const uncertain = await create;
+  expect(uncertain).toMatchObject({ ok: false, reason: "uncertain" });
+  expect(direct.closed).toBe(true);
+  const opened = c.open.opened;
+  const overRelay = await connect();
+  expect(c.open.opened).toBe(opened);
+  expect(overRelay.mode).toBe("replayed");
+  expect(overRelay.principal).toEqual(direct.principal);
+  expect(overRelay.grant).toEqual(direct.grant);
+  expect(await overRelay.enableRelay()).toBe(false);
+  expect(await overRelay.statusOf(uncertain.operationId!)).toMatchObject({ ok: true, result: { state: "succeeded" } });
+  expect(controller.uncertainSends(HOST)).toEqual([]);
+  expect(h.port.workspaces.size).toBe(1);
+  expect(store.get(HOST)!.carriers.relay!.session.passId).not.toBe(seals.session.passId);
+  hold = false;
+  expect(select("ssh")).toBe(true);
+  expect(overRelay.closed).toBe(true);
+  const again = await connect();
+  expect(again.principal).toEqual(direct.principal);
+  expect(again.mode).toBe("replayed");
+  expect(c.open.opened).toBe(opened + 1);
+  expect((await again.read("workspace.list")).ok).toBe(true);
+  expect(store.get(HOST)!.pairingAlias).toBe(host.pairingAlias);
+});
+
+it("treats a signed access end as authoritative over Relay", async () => {
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const session = await c.connect();
+  c.h.controllers.revoke(c.host.controllerId);
+  expect(await session.ended).toMatchObject({ state: "access-revoked" });
+});
+
+it("never opens SSH when Relay goes offline, and lets the same owner select SSH", async () => {
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const session = await c.connect();
+  const opened = c.open.opened;
+  c.connector.stop();
+  await c.connector.ended;
+  expect(await session.ended).toMatchObject({ state: "unreachable" });
+  expect(await c.controller.connect(HOST)).toMatchObject({ ok: false, reading: { state: "unreachable" } });
+  expect(c.open.opened).toBe(opened);
+  expect(c.select("ssh")).toBe(true);
+  expect((await c.connect()).principal).toEqual(session.principal);
+});
+
+it("rejects a damaged SSH request without issuing passes", async () => {
+  const c = await setup({ outbound(frame) {
+    if (frame.type === "relay-pass") return { ...frame, signature: "A".repeat(86) };
+  } });
+  const direct = await c.connect();
+  expect(await direct.enableRelay()).toBe(false);
+  expect(c.store.get(HOST)?.carriers.relay).toBeUndefined();
+  expect(c.h.db.prepare("SELECT count(*) AS n FROM host_relay_routes").get()).toEqual({ n: 0 });
+  expect((await direct.read("workspace.list")).ok).toBe(true);
+});
+
+it("rejects an offer replayed across SSH sessions even when the controller is unchanged", async () => {
+  let saved: Record<string, unknown> | undefined;
+  let offerCount = 0;
+  const c = await setup({ inbound(frame) {
+    if (frame.type !== "result") return "pass";
+    const result = frame.result as { result?: { signature?: string } };
+    if (!result.result?.signature) return "pass";
+    offerCount++;
+    if (!saved) {
+      saved = structuredClone(frame);
+      return [{ ...frame, result: { ok: true, result: { ...result.result, signature: "A".repeat(86) } } }];
+    }
+    return [{ ...saved, id: frame.id }];
+  } });
+  const first = await c.connect();
+  expect(await first.enableRelay()).toBe(false);
+  first.close();
+  await first.ended;
+  expect(await (await c.connect()).enableRelay()).toBe(false);
+  expect(offerCount).toBe(2);
+  expect(c.store.get(HOST)?.carriers.relay).toBeUndefined();
+});
+
+it("does not install a route after Forget while the SSH offer is being sealed", async () => {
+  const c = await setup();
+  const session = await c.connect();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const seal = c.sealing.seal.bind(c.sealing);
+  let waiting = false;
+  c.sealing.seal = async text => {
+    waiting = true;
+    await held;
+    return seal(text);
+  };
+  const enabling = session.enableRelay();
+  await expect.poll(() => waiting).toBe(true);
+  c.controller.forget(HOST);
+  release();
+  expect(await enabling).toBe(false);
+  expect(c.store.get(HOST)).toBeUndefined();
+});
+
+it("closes the carrier on a route switch while the Relay welcome is being sealed", async () => {
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const before = c.store.get(HOST)!.carriers.relay!.reentry.passId;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const seal = c.sealing.seal.bind(c.sealing);
+  let waiting = false;
+  c.sealing.seal = async text => {
+    waiting = true;
+    await held;
+    return seal(text);
+  };
+  const dialing = c.controller.connect(HOST);
+  await expect.poll(() => waiting).toBe(true);
+  expect(c.select("ssh")).toBe(true);
+  await expect.poll(() => c.h.transport.connected(c.host.controllerId)).toBe(0);
+  release();
+  expect((await dialing).ok).toBe(false);
+  expect(c.store.get(HOST)!.carriers.relay!.reentry.passId).toBe(before);
+  const direct = await c.connect();
+  expect(direct.host.carrier).toBe("ssh");
+});
+
+it("uses an expired session's re-entry pass only for refresh and then admits on a fresh session", async () => {
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  const entry = c.store.get(HOST)!;
+  const credentials = await c.store.relayCredentials(entry, c.sealing, () => true);
+  if (!("session" in credentials)) throw new Error("missing credentials");
+  // Age the local reference and its sealed copy. The expired bytes must
+  // never be presented to the room, which would reject the old signature.
+  const expired = Date.now() - 1;
+  entry.carriers.relay!.session.exp = expired;
+  credentials.session.exp = expired;
+  await c.store.saveRelay(entry, credentials, c.sealing, Date.now(), () => true);
+  expect(c.select("relay")).toBe(true);
+  const prior = c.keys.signatures;
+  const session = await c.connect();
+  expect(c.keys.signatures - prior).toBe(4);
+  expect(c.h.transport.connected(c.host.controllerId)).toBe(1);
+  expect((await session.read("workspace.list")).ok).toBe(true);
+  expect(c.store.get(HOST)!.carriers.relay!.session.exp).toBeGreaterThan(Date.now());
+});
+
+it("stops before signing a request if the owner changes during key loading", async () => {
+  const c = await setup();
+  let allowed = true;
+  const session = await c.connect({ mayDispatch: () => allowed });
+  const load = c.keys.load.bind(c.keys);
+  c.keys.load = async alias => {
+    const key = await load(alias);
+    allowed = false;
+    return key;
+  };
+  const before = c.keys.signatures;
+  expect(await session.enableRelay()).toBe(false);
+  expect(c.keys.signatures).toBe(before);
+  expect(c.store.get(HOST)!.carriers.relay).toBeUndefined();
+});
+
+it("keeps the controller and host in agreement when permission is denied over Relay", async () => {
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const events: import("../controller").RemoteHostEventView[] = [];
+  const session = await c.connect({ onEvent: event => events.push(event) });
+  const created = await session.operate("workspace.create", repoDestination("web"));
+  const { workspaceId } = created.result as { workspaceId: string };
+  const dest = { kind: "workspace" as const, hostId: HOST, workspaceId };
+  const chatId = "88fc28d0-d7ea-4e2c-b4e7-6e52592bead5";
+  expect((await session.operate("chats.upsert", dest, { chat: { chatId } })).ok).toBe(true);
+  const turn = await session.operate("AGENT_PROMPT", dest, { chatId, prompt: "fixture" });
+  const { turnId } = turn.result as { turnId: string };
+  c.h.port.permission(turnId);
+  await expect.poll(() => events.map(event => event.kind)).toEqual(["permission"]);
+  const prompt = events[0];
+  if (prompt.kind !== "permission") throw new Error("missing permission");
+  expect(await session.answer({
+    destination: { hostId: HOST, workspaceId }, kind: prompt.kind, turnId,
+    requestId: prompt.requestId, resolverEpoch: prompt.resolverEpoch,
+  }, { decision: "deny" })).toMatchObject({ ok: true });
+  expect(c.h.port.answers).toMatchObject([{ response: { decision: "deny" } }]);
+  expect(await session.operate("AGENT_CANCEL", dest, { chatId, turnId })).toMatchObject({ ok: true });
+  await expect.poll(() => events.map(event => event.kind)).toEqual(["permission", "done"]);
+});

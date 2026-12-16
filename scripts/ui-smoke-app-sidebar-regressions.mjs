@@ -223,7 +223,7 @@ export async function checkSidebarCachedInternalEligibility({ page, check, harne
 }
 
 export async function checkSidebarHistory({ page, check, harnessBase }) {
-  await resetHarness(page, harnessBase);
+  await resetHarness(page, harnessBase, "?settings");
   const back = page.getByRole("button", { name: "Go back", exact: true });
   const forward = page.getByRole("button", { name: "Go forward", exact: true });
   const shown = async () => {
@@ -264,9 +264,30 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
     .getByRole("button", { name: "Create workspace", exact: true })
     .click();
   await expect.poll(shown).toBe("create:project-zeros");
-  // Settings replaces the sidebar and is never an entry; its Back opens Home.
+  // Settings is never a sidebar entry. Its own Back and Forward step through
+  // the Settings pages opened this visit (Shell decision 8); Back on the first
+  // page leaves Settings for the page it came from.
   await page.evaluate(() => window.appSidebarNavigate("settings"));
-  await expect(back).toHaveCount(0);
+  const sections = page.getByRole("tablist", { name: "Settings sections" });
+  const selectedSection = () =>
+    sections.locator('[role="tab"][aria-selected="true"]').innerText();
+  await expect(sections).toBeVisible();
+  await expectAvailable(back, true);
+  await expectAvailable(forward, false);
+  const firstSection = (await selectedSection()).trim();
+  const otherSection = firstSection === "Appearance" ? "General" : "Appearance";
+  await sections.getByRole("tab", { name: otherSection, exact: true }).click();
+  await expect.poll(async () => (await selectedSection()).trim()).toBe(otherSection);
+  await back.click();
+  await expect.poll(async () => (await selectedSection()).trim()).toBe(firstSection);
+  await expectAvailable(forward, true);
+  await forward.click();
+  await expect.poll(async () => (await selectedSection()).trim()).toBe(otherSection);
+  await expectAvailable(forward, false);
+  await back.click();
+  await back.click();
+  await expect.poll(shown).toBe("create:project-zeros");
+  await expect(sections).toHaveCount(0);
   await page.evaluate(() => window.appSidebarNavigate("dashboard"));
 
   for (const destination of [
@@ -306,7 +327,7 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
     ),
   ).toEqual([]);
   check(
-    "Go back and Go forward retrace Home, Customize, workspaces, repository pages and Create, never Settings",
+    "Go back and Go forward retrace Home, Customize, workspaces, repository pages and Create; on Settings they step through its pages",
     true,
   );
 }
@@ -789,8 +810,65 @@ export async function checkSidebarSmallestWindow({ page, check, harnessBase }) {
   check("At the smallest window the sidebar narrows to 220 and the island keeps the chat and side column; wider windows restore 256", true);
 }
 
+export async function checkCommandBWhileTyping({ page, check, harnessBase }) {
+  await resetHarness(page, harnessBase, "?shortcuts");
+  await page.locator('[data-workspace-id="ws-atlanta"]').click();
+  const sidebar = page.locator("[data-app-sidebar]");
+  const composer = page.locator('[data-pane-focused="true"] .composer-pm:visible');
+  await composer.click();
+  await page.keyboard.type("Rename the helper");
+  // Shell decision 7 (Arun, 16 Dec): ⌘B toggles the sidebar from a text
+  // field too, and the field keeps its focus and text.
+  await page.keyboard.press("Meta+b");
+  await expect(sidebar).toBeHidden();
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveText("Rename the helper");
+  await page.keyboard.press("Meta+b");
+  await expect(sidebar).toBeVisible();
+  await expect(composer).toBeFocused();
+  check("⌘B toggles the sidebar while typing in the composer, keeping its focus and draft", true);
+}
+
+export async function checkSeamLineFade({ page, check, harnessBase }) {
+  await resetHarness(page, harnessBase, "?shortcuts");
+  await page.locator('[data-workspace-id="ws-atlanta"]').click();
+  const seam = page.getByRole("separator", { name: "Resize sidebar", exact: true });
+  const line = seam.locator("[data-seam-line]");
+  const look = () => line.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = "var(--border4)";
+    document.body.append(probe);
+    const border4 = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { opacity: style.opacity, mask: style.maskImage || style.webkitMaskImage, fill: style.backgroundColor, border4 };
+  });
+  await expect.poll(async () => (await look()).opacity).toBe("0");
+  const box = await seam.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect.poll(async () => (await look()).opacity).toBe("1");
+  const hovered = await look();
+  // Shell-Seam-Fade (Arun, 16 Dec): --border4, fading over a quarter of the seam at each end.
+  expect(hovered.fill).toBe(hovered.border4);
+  expect(hovered.mask).toContain("linear-gradient");
+  expect(hovered.mask).toContain("25%");
+  expect(hovered.mask).toContain("75%");
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/seam-hover.png` });
+  // Dragging keeps the same line after the pointer leaves the 7px strip.
+  await page.mouse.down();
+  await page.mouse.move(box.x + 40, box.y + box.height / 2, { steps: 4 });
+  expect((await look()).opacity).toBe("1");
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/seam-drag.png` });
+  await page.mouse.up();
+  await page.mouse.move(box.x + 400, box.y + 200);
+  await expect.poll(async () => (await look()).opacity).toBe("0");
+  check("Seam lines show --border4 on hover and drag and fade out over a quarter of the seam at each end", true);
+}
+
 export const appSidebarRegressionChecks = [
   checkSidebarSmallestWindow,
+  checkCommandBWhileTyping,
+  checkSeamLineFade,
   checkSidebarNarrowHeader,
   checkSidebarDelayedInternalEligibility,
   checkSidebarCachedInternalEligibility,
