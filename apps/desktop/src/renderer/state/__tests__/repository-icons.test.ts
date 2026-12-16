@@ -1,5 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const requests = vi.hoisted(() => ({
+  calls: [] as { path: string; init?: { method?: string; body?: unknown } }[],
+  icons: [] as { repository: string; icon: unknown }[],
+  fail: false,
+}));
+vi.mock("../../platform/cloud-workspaces", () => ({
+  cloudAccountRequest: async (path: string, schema: { parse(value: unknown): unknown }, init?: { method?: string; body?: unknown }) => {
+    requests.calls.push({ path, init });
+    if (requests.fail) throw new Error("Not found");
+    return schema.parse(init?.method === "PUT" ? {} : { icons: requests.icons, canEdit: true });
+  },
+}));
+
 import {
   AUTOMATIC_REPOSITORY_ICON_PATHS,
   detectAutomaticRepositoryIcon,
@@ -8,6 +21,12 @@ import {
   resolveRepositoryIcon,
   setRepositoryIconChoice,
 } from "../../features/repositories/repository-icons";
+import {
+  cloudRepositoryOfSlug,
+  loadSharedRepositoryIcons,
+  resetSharedRepositoryIconsForTests,
+  saveSharedRepositoryIcon,
+} from "../../features/repositories/shared-repository-icons";
 
 class MemStorage {
   private values = new Map<string, string>();
@@ -310,5 +329,67 @@ describe("repository icons", () => {
       choice(cloud, projects);
       expect(reads).toHaveBeenCalled();
     });
+  });
+});
+
+describe("an organization's shared repository icons", () => {
+  const organizationId = "11111111-1111-4111-8111-111111111111";
+  const cloud = {
+    repoRoot: `cloud://${organizationId}/22222222-2222-4222-8222-222222222222`,
+    repoSlug: `cloud-${organizationId}:github.com:withso/zeros-dev-fixture`,
+    originUrl: "https://github.com/withso/zeros-dev-fixture.git",
+  };
+  const clone = { repoRoot: "/repos/fixture", repoSlug: "withso-zeros-dev-fixture", originUrl: "git@github.com:withso/zeros-dev-fixture.git" };
+  beforeEach(() => {
+    (globalThis as { localStorage?: Storage }).localStorage = new MemStorage() as unknown as Storage;
+    resetSharedRepositoryIconsForTests();
+    requests.calls = [];
+    requests.icons = [{ repository: "Withso/Zeros-Dev-Fixture", icon: { kind: "lucide", value: "rocket" } }];
+    requests.fail = false;
+  });
+  afterEach(() => {
+    delete (globalThis as { localStorage?: Storage }).localStorage;
+  });
+
+  it("names a cloud repository group's organization and repository, never a project group's", () => {
+    expect(cloudRepositoryOfSlug(cloud.repoSlug)).toEqual({ organizationId, repository: "withso/zeros-dev-fixture" });
+    expect(cloudRepositoryOfSlug(`cloud-${organizationId}:project:web`)).toBeNull();
+    expect(cloudRepositoryOfSlug("withso-zeros")).toBeNull();
+  });
+
+  it("shows the organization's icon unless the person chose their own, a clone's, or automatic", async () => {
+    expect(resolveRepositoryIcon(cloud, [cloud])).toEqual({ choice: null, inherited: false });
+    await loadSharedRepositoryIcons(organizationId);
+    expect(resolveRepositoryIcon(cloud, [cloud])).toEqual({ choice: { kind: "lucide", value: "rocket" }, inherited: false, shared: true });
+    // Local repositories never read it.
+    expect(resolveRepositoryIcon(clone, [clone, cloud]).choice).toBeNull();
+    setRepositoryIconChoice(clone.repoRoot, { kind: "emoji", value: "🐢" });
+    expect(resolveRepositoryIcon(cloud, [clone, cloud])).toEqual({ choice: { kind: "emoji", value: "🐢" }, inherited: true });
+    setRepositoryIconChoice(cloud.repoRoot, { kind: "lucide", value: "cloud" });
+    expect(resolveRepositoryIcon(cloud, [clone, cloud])).toEqual({ choice: { kind: "lucide", value: "cloud" }, inherited: false });
+    chooseAutomaticRepositoryIcon(cloud);
+    expect(resolveRepositoryIcon(cloud, [cloud])).toEqual({ choice: null, inherited: false });
+  });
+
+  it("reads once per organization, and updates the list after saving", async () => {
+    await Promise.all([loadSharedRepositoryIcons(organizationId), loadSharedRepositoryIcons(organizationId)]);
+    await loadSharedRepositoryIcons(organizationId);
+    expect(requests.calls).toHaveLength(1);
+    await saveSharedRepositoryIcon(organizationId, "withso/zeros-dev-fixture", { kind: "emoji", value: "🚀" });
+    expect(requests.calls[1]).toMatchObject({
+      path: `/v1/cloud-v2/organizations/${organizationId}/repository-icons?repository=withso%2Fzeros-dev-fixture`,
+      init: { method: "PUT", body: { icon: { kind: "emoji", value: "🚀" } } },
+    });
+    expect(resolveRepositoryIcon(cloud, [cloud]).choice).toEqual({ kind: "emoji", value: "🚀" });
+    await saveSharedRepositoryIcon(organizationId, "withso/zeros-dev-fixture", null);
+    expect(resolveRepositoryIcon(cloud, [cloud]).choice).toBeNull();
+  });
+
+  it("does not ask an older control plane again on every row", async () => {
+    requests.fail = true;
+    await loadSharedRepositoryIcons(organizationId);
+    await loadSharedRepositoryIcons(organizationId);
+    expect(requests.calls).toHaveLength(1);
+    expect(resolveRepositoryIcon(cloud, [cloud]).choice).toBeNull();
   });
 });

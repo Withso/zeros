@@ -7,6 +7,7 @@ import { HttpError } from "../authz.js";
 import { rateLimit } from "../ratelimit.js";
 import { RepositoryBehaviorSchema, withoutReviewEffort, withoutRunActions, type RepositoryBehavior } from "./contract.js";
 import { requireCloudRepositoryMember, type CloudEnvironmentAdmission } from "./environment-store.js";
+import { repositoryIconRoutes } from "./repository-icons.js";
 
 /** Text the desktop appends to its Create PR, review, fix-errors and resolve-conflicts briefs. */
 export const RepositoryPromptsSchema = z.object({
@@ -96,5 +97,6 @@ export function repositoryBehaviorRoutes(pool: pg.Pool, authorize: CloudEnvironm
     });
     return c.json({ repositoryId: proof.repositoryId, settings: shown(settings), ...withPrompts(prompts) });
   });
+  app.route("/", repositoryIconRoutes(pool, authorize));
   return app;
 }
