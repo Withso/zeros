@@ -83,7 +83,7 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
     return ws;
   };
 
-  function fixture({ control, repository }: { control?: McpHostControl; repository?: () => Promise<string> } = {}) {
+  function fixture({ control, repository, bothRun }: { control?: McpHostControl; repository?: () => Promise<string>; bothRun?: boolean } = {}) {
     const gateway = new AgentGateway({
       projectRoot: root,
       executionBoundary: { ...testExecutionBoundary(), backend: "none" },
@@ -99,7 +99,7 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
     const host = {
       generation: 0,
       isCurrent: () => true,
-      resolve: vi.fn(async () => ({ accountId: "account", servers: DELIVERED })),
+      resolve: vi.fn(async () => ({ accountId: "account", servers: DELIVERED, ...(bothRun ? { bothRun: true as const } : {}) })),
       authorize: vi.fn(async () => ({ accountId: "account", headers: { Authorization: "org" } })),
     };
     const organizationGateways = new Map<string, GatewayBackend[]>();
@@ -116,7 +116,7 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
       },
       removeGateway: async (key) => { organizationGateways.delete(key); },
     });
-    gateway.setOrganizationMcpResolver((id, env, signal, local) => organization.resolve(id, env, signal, local));
+    gateway.setOrganizationMcpResolver((id, env, signal, local, delivery) => organization.resolve(id, env, signal, local, delivery));
     const projectGateways = new Map<string, GatewayBackend[]>();
     gateway.setScopedMcpGateway(async (projectRoot, backends) => {
       projectGateways.set(projectRoot, [...backends]);
@@ -269,6 +269,77 @@ enabled = false
     expect(projectGateways.get(repoRoot)).toBe(project);
     expect(organizationGateways.has(`organization:${device.id}`)).toBe(false);
     await organization.reset();
+  });
+
+  describe("both run (D2, D49): the control plane says both run applied", () => {
+    const origin = (backend: GatewayBackend) => backend.authorization ? "organization" : "this computer";
+
+    it("runs This computer's server beside Myself and the organization's of the same name, named · This computer", async () => {
+      const { organizationGateways, resolve, organization } = fixture({ bothRun: true });
+      const owned = workspace("ws_both", ORG_A);
+      expect(shape(await resolve(owned))).toEqual([
+        ["zeros-gateway", "http://127.0.0.1:4100/mcp"],
+        ["notes", "notes-mcp"],
+        ["shared-this-computer", "local-shared"],
+        ["shared", "org-shared"],
+        ["deploy", "deploy-mcp"],
+      ]);
+      expect(organizationGateways.get(`organization:${owned.id}`)!.map((backend) => [backend.name, backend.url, origin(backend)])).toEqual([
+        ["linear-this-computer", "https://linear.example.test/mcp", "this computer"],
+        ["linear", "https://linear.example.test/org", "organization"],
+        ["docs", "https://docs.example.test/mcp", "organization"],
+      ]);
+      await organization.reset();
+    });
+
+    it("runs both even at the same address, which a turned-off This computer name still keeps off", async () => {
+      const { organizationGateways, resolve, organization } = fixture({ bothRun: true });
+      writeSettings(`${USER_SETTINGS.replace('command = "local-shared"', 'command = "org-shared"')}
+[[mcp.servers]]
+name = "docs"
+transport = "http"
+url = "https://my-docs.example.test/mcp"
+auth = "header"
+enabled = false
+`);
+      const owned = workspace("ws_both_same", ORG_A);
+      expect(shape(await resolve(owned)).map(([name, target]) => `${name} ${target}`)).toEqual([
+        "zeros-gateway http://127.0.0.1:4100/mcp", "notes notes-mcp", "shared-this-computer org-shared", "shared org-shared", "deploy deploy-mcp"]);
+      expect(organizationGateways.get(`organization:${owned.id}`)!.map((backend) => backend.name)).toEqual(["linear-this-computer", "linear"]);
+      await organization.reset();
+    });
+
+    it("keeps names free of every delivered name and renames again when This computer changes", async () => {
+      const { organizationGateways, resolve, organization, refresh } = fixture({ bothRun: true });
+      writeSettings(`${USER_SETTINGS}
+[[mcp.servers]]
+name = "Deploy"
+transport = "stdio"
+command = "my-deploy"
+`);
+      const owned = workspace("ws_both_refresh", ORG_A);
+      expect(shape(await resolve(owned)).map(([name]) => name)).toEqual(
+        ["zeros-gateway", "notes", "shared-this-computer", "Deploy-this-computer", "shared", "deploy"]);
+      const catalog = () => organizationGateways.get(`organization:${owned.id}`)!.map((backend) => backend.name);
+      // Removed on This computer: the organization's runs alone under its own name.
+      writeSettings(USER_SETTINGS.replace(/\[\[mcp\.servers\]\]\nname = "linear"[\s\S]*$/, ""));
+      await refresh();
+      expect(catalog()).toEqual(["linear", "docs"]);
+      // Added back: both again, This computer's renamed.
+      writeSettings(USER_SETTINGS);
+      await refresh();
+      expect(catalog()).toEqual(["linear-this-computer", "linear", "docs"]);
+      await organization.reset();
+    });
+
+    it("leaves everything as before when the control plane does not say both run applied (flag off)", async () => {
+      const { organizationGateways, resolve, organization } = fixture();
+      writeSettings(USER_SETTINGS.replace('command = "local-shared"', 'command = "org-shared"'));
+      const owned = workspace("ws_flag_off", ORG_A);
+      expect(shape(await resolve(owned)).map(([name]) => name)).toEqual(["zeros-gateway", "notes", "shared", "deploy"]);
+      expect(organizationGateways.get(`organization:${owned.id}`)!.map((backend) => backend.name)).toEqual(["linear", "docs"]);
+      await organization.reset();
+    });
   });
 
   describe("when Zeros can't resolve the organization's servers (D91, D41)", () => {
