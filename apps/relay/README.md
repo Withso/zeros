@@ -118,6 +118,16 @@ URLs or shared bindings. Use a short-lived token scoped to that Worker. Provide
 environment. Check analytics access separately before the live test. Never put
 keys in command arguments or retain raw headers, addresses or logs.
 
+Check [duration pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)
+before a live run. Excess duration rounds up to million GB-second units,
+so one additional unit ($12.50) would exceed the $10 pilot budget. Record
+the account's unused included GB-seconds in `RELAY_STAGING_REMAINING_GBS`
+after deducting expected concurrent use and reporting lag. Set
+`RELAY_STAGING_MEASURED_AT` to the reading's UTC ISO timestamp. The driver
+requires a reading within five minutes and at least 31,104 GB-seconds
+(135 objects awake for 15 minutes plus 15 minutes for outstanding I/O).
+Stop if usage or the other billable dimensions cannot be verified.
+
 The only clients are in the test process. It signs requests with a fresh key
 and reserves 100 deterministic room slots across 34 synthetic owners through
 the private issuer. The Worker gets only public keys. The origin is fixed to

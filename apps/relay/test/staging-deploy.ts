@@ -10,6 +10,7 @@ import {
   stagingTarget,
 } from "./staging-run";
 import { exercise } from "./staging-traffic";
+import { duration, rooms } from "../src/staging-proof";
 
 type Access = { account: string; token: string };
 const api = "https://api.cloudflare.com/client/v4";
@@ -25,6 +26,25 @@ export function credentials(env: NodeJS.ProcessEnv): Access {
   if (!account || !/^[0-9a-f]{32}$/.test(account) || !token)
     throw Error("missing staging access");
   return { account, token };
+}
+
+// Excess duration rounds up in million GB-second units. Even one unit
+// exceeds this pilot's entire budget. Require a recent operator reading of
+// unused included duration, net of other workloads and reporting lag.
+export function checkDurationHeadroom(env: NodeJS.ProcessEnv, now = Date.now()) {
+  const measured = Date.parse(env.RELAY_STAGING_MEASURED_AT ?? "");
+  const remaining = Number(env.RELAY_STAGING_REMAINING_GBS);
+  const fleet = rooms + Math.ceil(rooms / 3) + 1;
+  // Allow another 15 minutes for outstanding I/O after the run deadline.
+  const required = fleet * 0.128 * (duration / 1000 + 900);
+  if (
+    !Number.isFinite(measured) ||
+    measured > now ||
+    now - measured > 300_000 ||
+    !Number.isSafeInteger(remaining) ||
+    remaining < Math.ceil(required)
+  )
+    throw Error("insufficient or unverified duration headroom");
 }
 type Settings = {
   bindings?: Array<{ name: string; type: string; text?: string }>;
@@ -139,6 +159,7 @@ export async function runStage(
     }
   }
   const access = mode === "--dry-run" ? undefined : credentials(env);
+  if (mode === "--live") checkDurationHeadroom(env);
   const origin = access ? await preflight(access) : undefined;
   if (mode === "--preflight") return { ready: true };
   const keys = provision();
@@ -147,6 +168,7 @@ export async function runStage(
     worker.enable(true);
     await deploy(worker.dir);
     if (!access || !origin) return { dryRun: true };
+    checkDurationHeadroom(env);
     const started = new Date().toISOString();
     return await withDeployment(
       async (mode) => {

@@ -117,6 +117,25 @@ it("reserves cleanup capacity and stops before the approved run budget", async (
   expect(() => checkBudget(2000, 10000, 1000, 5)).toThrow();
 });
 
+it("requires fresh duration headroom for the whole fleet before any live deployment", async () => {
+  const { checkDurationHeadroom, runStage } = await import("./staging-deploy");
+  const now = Date.now();
+  const env = {
+    RELAY_STAGING_ACCOUNT_ID: "0".repeat(32),
+    RELAY_STAGING_API_TOKEN: "placeholder",
+    RELAY_STAGING_REMAINING_GBS: "32000",
+    RELAY_STAGING_MEASURED_AT: new Date(now).toISOString(),
+  };
+  expect(() => checkDurationHeadroom(env, now)).not.toThrow();
+  expect(() => checkDurationHeadroom(env, now + 301000)).toThrow();
+  expect(() => checkDurationHeadroom(env, now - 1000)).toThrow();
+  for (const remaining of [undefined, "0", "15552", "Infinity", "NaN"]) {
+    await expect(
+      runStage("--live", { ...env, RELAY_STAGING_REMAINING_GBS: remaining }),
+    ).rejects.toThrow("duration headroom");
+  }
+});
+
 it("leaves only cleanup and counters available during immediate drain", async () => {
   const keys = provision();
   const stage = await startStage(keys, "drain");
