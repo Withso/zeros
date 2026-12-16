@@ -223,7 +223,7 @@ export async function checkSidebarCachedInternalEligibility({ page, check, harne
 }
 
 export async function checkSidebarHistory({ page, check, harnessBase }) {
-  await resetHarness(page, harnessBase);
+  await resetHarness(page, harnessBase, "?settings");
   const back = page.getByRole("button", { name: "Go back", exact: true });
   const forward = page.getByRole("button", { name: "Go forward", exact: true });
   const shown = async () => {
@@ -264,9 +264,30 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
     .getByRole("button", { name: "Create workspace", exact: true })
     .click();
   await expect.poll(shown).toBe("create:project-zeros");
-  // Settings replaces the sidebar and is never an entry; its Back opens Home.
+  // Settings is never a sidebar entry. Its own Back and Forward step through
+  // the Settings pages opened this visit (Shell decision 8); Back on the first
+  // page leaves Settings for the page it came from.
   await page.evaluate(() => window.appSidebarNavigate("settings"));
-  await expect(back).toHaveCount(0);
+  const sections = page.getByRole("tablist", { name: "Settings sections" });
+  const selectedSection = () =>
+    sections.locator('[role="tab"][aria-selected="true"]').innerText();
+  await expect(sections).toBeVisible();
+  await expectAvailable(back, true);
+  await expectAvailable(forward, false);
+  const firstSection = (await selectedSection()).trim();
+  const otherSection = firstSection === "Appearance" ? "General" : "Appearance";
+  await sections.getByRole("tab", { name: otherSection, exact: true }).click();
+  await expect.poll(async () => (await selectedSection()).trim()).toBe(otherSection);
+  await back.click();
+  await expect.poll(async () => (await selectedSection()).trim()).toBe(firstSection);
+  await expectAvailable(forward, true);
+  await forward.click();
+  await expect.poll(async () => (await selectedSection()).trim()).toBe(otherSection);
+  await expectAvailable(forward, false);
+  await back.click();
+  await back.click();
+  await expect.poll(shown).toBe("create:project-zeros");
+  await expect(sections).toHaveCount(0);
   await page.evaluate(() => window.appSidebarNavigate("dashboard"));
 
   for (const destination of [
@@ -306,7 +327,7 @@ export async function checkSidebarHistory({ page, check, harnessBase }) {
     ),
   ).toEqual([]);
   check(
-    "Go back and Go forward retrace Home, Customize, workspaces, repository pages and Create, never Settings",
+    "Go back and Go forward retrace Home, Customize, workspaces, repository pages and Create; on Settings they step through its pages",
     true,
   );
 }
