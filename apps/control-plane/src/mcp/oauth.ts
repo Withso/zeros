@@ -28,7 +28,10 @@ interface Grant {
   source: McpGrantSource;
 }
 /** One account's grant from either table. `$5` null is the Default account,
- * which also owns a grant an older replica saved without an account. */
+ * which also owns a grant an older replica saved without an account. An
+ * account with a grant in both tables got the released one from an older
+ * replica after its own, so the released one is newer and wins (saveGrant
+ * then folds the two together). */
 const GRANT_QUERY = `WITH target AS (SELECT coalesce($5::uuid,(SELECT a.id FROM organization_mcp_accounts a
     WHERE a.extension_id=$1 AND a.owner_user_id=$2 AND a.is_default)) AS id)
   SELECT * FROM (
@@ -38,7 +41,7 @@ const GRANT_QUERY = `WITH target AS (SELECT coalesce($5::uuid,(SELECT a.id FROM 
     UNION ALL
     SELECT 'account',n.extension_id,n.owner_user_id,n.org_id,n.binding,n.revision,n.envelope,n.refresh_claim,n.refresh_started_at,n.account_id,2::smallint
       FROM organization_mcp_account_grants n,target t WHERE n.extension_id=$1 AND n.owner_user_id=$2 AND n.org_id=$3 AND n.binding=$4 AND n.account_id=t.id
-  ) grants ORDER BY account_id IS NULL LIMIT 1`;
+  ) grants ORDER BY account_id IS NULL,source='account' LIMIT 1`;
 export interface McpAuthorization { headers: Record<string, string>; expiresAt?: number }
 const stateHash = (state: string) => createHash("sha256").update(state).digest();
 const authRequired = () => new HttpError(409, "mcp_auth_required", "Sign in to this MCP server");
@@ -226,7 +229,10 @@ export class McpOAuth {
     const old = (await tx.query<Grant>("SELECT * FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 FOR UPDATE", [row.id, userId])).rows[0];
     const own = (await tx.query<Grant>("SELECT * FROM organization_mcp_account_grants WHERE extension_id=$1 AND account_id=$2 FOR UPDATE", [row.id, account])).rows[0];
     const expires = material.expiresAt === undefined ? null : new Date(material.expiresAt);
-    if (!own && (old ? old.account_id === account : account === fallback)) {
+    // An account in the released table stays there; its own grant, which an
+    // older replica's sign-in made stale, goes.
+    if (old ? old.account_id === account : !own && account === fallback) {
+      if (own) await tx.query("DELETE FROM organization_mcp_account_grants WHERE extension_id=$1 AND account_id=$2", [row.id, account]);
       const revision = (old?.revision ?? 0) + 1;
       const envelope = sealMcpMaterial(material, { organizationId: row.org_id, ownerUserId: userId, id: row.id, revision, purpose: "oauth" }, this.store.keys);
       await tx.query(`INSERT INTO organization_mcp_oauth(extension_id,owner_user_id,org_id,binding,revision,envelope,access_expires_at,refreshable,account_id,envelope_binding)
@@ -244,8 +250,8 @@ export class McpOAuth {
         sign_in_revision=organization_mcp_account_grants.sign_in_revision+1,refresh_claim=NULL,refresh_started_at=NULL`,
       [row.id, account, userId, row.org_id, row.oauth_binding, revision, envelope, expires, !!material.tokens.refresh_token]);
     }
-    const identity = mcpAccountIdentity(material.tokens);
-    if (identity) await tx.query("UPDATE organization_mcp_accounts SET identity=$2 WHERE id=$1", [account, identity]);
+    // A sign-in without a usable identity clears the one an earlier sign-in showed.
+    await tx.query("UPDATE organization_mcp_accounts SET identity=$2 WHERE id=$1", [account, mcpAccountIdentity(material.tokens)]);
   }
   private async attach(tx: Tx, org: string, user: string, id: string, row: McpRow): Promise<void> {
     const attempt = (await tx.query<Attempt>(`SELECT * FROM organization_mcp_oauth_attempts

@@ -1,7 +1,8 @@
 // Several accounts per MCP server (task 17/18, the 0311 contract step): each
 // account's sign-in is its own grant, a member adds, renames, makes Default,
-// signs out and removes accounts, and none of it rewrites a server or the
-// grant released replicas read, so no running cloud turn ends.
+// signs out and removes accounts, and none of it rewrites a server. Signing
+// out the account that holds the grant released replicas read deletes that
+// grant, and that can end the member's running cloud turns.
 import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
 import { Hono } from "hono";
@@ -35,7 +36,7 @@ describe("mcpAccountIdentity", () => {
 d("organization MCP accounts", () => {
   let pool: pg.Pool, store: McpStore, oauth: McpOAuth, org: string, admin: string, member: string;
   const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
-  let onToken: (body: URLSearchParams) => Response;
+  let onToken: (body: URLSearchParams) => Response | Promise<Response>;
   const fetcher: FetchLike = async (input, init) => {
     const request = new Request(input, init), url = new URL(request.url);
     if (url.hostname === "mcp.example.test" && url.pathname === "/mcp") return new Response(null, { status: 401 });
@@ -195,6 +196,55 @@ d("organization MCP accounts", () => {
     await signIn(admin, id, only);
     expect(await authorize("org/a", id)).toBe("Bearer again");
     expect((await legacy(id)).account_id).toBe(only);
+  });
+
+  it("fences an account's sign-in still finishing when that account signs out, the Default's too", async () => {
+    const { id, first, second } = await twoSignedIn();
+    const attemptStatus = async (attempt: string) =>
+      (await pool.query("SELECT status FROM organization_mcp_oauth_attempts WHERE id=$1", [attempt])).rows[0]?.status;
+    for (const [account, accountId] of [[second, second], [first, undefined]] as const) {
+      let release = () => {};
+      const gate = new Promise<void>((done) => { release = done; });
+      onToken = async () => { await gate; return tokens("late")(); };
+      const attempt = await oauth.start(org, admin, { config: service, extensionId: id, expectedRevision: 1, ...(accountId ? { accountId } : {}) });
+      const finishing = oauth.callback(new URL(attempt.authorizationUrl).searchParams.get("state")!, "fixture-code");
+      await expect.poll(() => attemptStatus(attempt.attemptId)).toBe("exchanging");
+      await store.signOutAccount(org, admin, id, account);
+      release();
+      await expect(finishing).rejects.toThrow();
+      expect((await accounts(admin, id)).accounts.find(value => value.id === account)?.status).toBe("needs-auth");
+    }
+    // A sign-in started after the sign-out still works.
+    onToken = tokens("again");
+    await signIn(admin, id, second);
+    expect((await accounts(admin, id)).accounts.find(value => value.id === second)?.status).toBe("connected");
+  });
+
+  it("keeps one grant per account when an older replica signs the Default in beside its own grant", async () => {
+    const { id, first, second } = await twoSignedIn();
+    const binding = (await legacy(id)).binding as number;
+    await store.updateAccount(org, admin, id, second, { isDefault: true });
+    await store.signOutAccount(org, admin, id, first);
+    // An older replica saves a sign-in without an account: the Default's, now the second account, in the released table.
+    const material = { tokens: { access_token: "older", token_type: "Bearer" }, expiresAt: Date.now() + 3_600_000 };
+    await pool.query(`INSERT INTO organization_mcp_oauth(extension_id,owner_user_id,org_id,binding,revision,envelope,access_expires_at,refreshable,account_id,envelope_binding)
+      VALUES($1,$2,$3,$4,1,$5,$6,false,$7,1)`, [id, admin, org, binding,
+      sealMcpMaterial(material, { organizationId: org, ownerUserId: admin, id, revision: 1, purpose: "oauth" }, keys), new Date(material.expiresAt), second]);
+    // The newest sign-in wins, whichever table holds it.
+    expect(await authorize("org/a", id)).toBe("Bearer older");
+    expect(await authorize("org/a", id, { account: second })).toBe("Bearer older");
+    onToken = tokens("newest");
+    await signIn(admin, id, second);
+    expect(await authorize("org/a", id)).toBe("Bearer newest");
+    expect((await legacy(id)).account_id).toBe(second);
+    expect(await own(second)).toBeUndefined();
+  });
+
+  it("clears an account's shown identity when a new sign-in has none", async () => {
+    const { id, second } = await twoSignedIn();
+    onToken = tokens("second-again");
+    await signIn(admin, id, second);
+    expect((await accounts(admin, id)).accounts.find(value => value.id === second)?.identity).toBeNull();
   });
 
   it("refuses an account that is not the caller's on that server when signing in, and limits accounts per server", async () => {

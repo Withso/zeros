@@ -458,12 +458,16 @@ export class McpStore {
     });
   }
   /** Signs one of the caller's accounts out: its grant is deleted and the
-   * account stays, needing sign-in. */
+   * account stays, needing sign-in. Its sign-ins still finishing (the
+   * Default's include those started without an account) are deleted too, so
+   * none can bring the grant back. */
   async signOutAccount(organizationId: string, userId: string, id: string, accountId: string): Promise<McpAccount[]> {
     return withSystemTx(this.pool, async tx => {
       const row = await this.accountServer(tx, organizationId, userId, id), account = await this.ownAccount(tx, row, userId, accountId);
       userId = uuid(userId);
-      await defaultMcpAccount(tx, row.id, row.org_id, userId);
+      const fallback = await defaultMcpAccount(tx, row.id, row.org_id, userId);
+      await tx.query(`DELETE FROM organization_mcp_oauth_attempts WHERE extension_id=$1 AND owner_user_id=$2
+        AND (account_id=$3 OR (account_id IS NULL AND $3=$4::uuid))`, [row.id, userId, account, fallback]);
       await tx.query("DELETE FROM organization_mcp_account_grants WHERE extension_id=$1 AND account_id=$2", [row.id, account]);
       await tx.query("DELETE FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND account_id=$3", [row.id, userId, account]);
       return (await mcpAccounts(tx, userId, [row.id])).get(row.id)!;
