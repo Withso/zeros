@@ -6113,6 +6113,16 @@ describe("WorkspaceService", () => {
     ]);
   });
 
+  it("reads This computer's MCP start failures and logs on this Mac only", async () => {
+    const entries = [{ name: "playwright", failure: { at: "2026-12-16T10:00:00.000Z", detail: "The command exited with code 1.", lines: ["npm ERR! code ENOTFOUND"] } }];
+    await expect(svc.handle("mcp.serverLogs", {}, { hostLocalResources: true })).resolves.toEqual({ servers: [] });
+    svc.setMcpServerLogs(() => entries);
+    await expect(svc.handle("mcp.serverLogs", {}, { hostLocalResources: true })).resolves.toEqual({ servers: entries });
+    // A paired or cloud client never reads them: a server's output can name local paths.
+    await expect(svc.handle("mcp.serverLogs", {}, { remote: true, hostLocalResources: true })).rejects.toThrow();
+    await expect(svc.handle("mcp.serverLogs", {}, { hostLocalResources: false })).rejects.toThrow();
+  });
+
   it("validates MCP directories on the engine and defers user-wide relative folders", async () => {
     await expect(svc.handle("mcp.validateWorkingDirectory", { directory: dir })).resolves.toEqual({ ok: true });
     await expect(svc.handle("mcp.validateWorkingDirectory", { directory: "tools" })).resolves.toEqual({ deferred: true });

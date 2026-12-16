@@ -4189,6 +4189,10 @@ export class AgentGateway {
   setOrganizationMcpResolver(resolve: NonNullable<AgentGateway["organizationMcpResolver"]>): void { this.organizationMcpResolver = resolve; }
   private mcpLauncher?: (servers: McpServerRegistration[], cwd: string, env: Record<string, string>, workspaceId?: string, signal?: AbortSignal) => Promise<{ servers: McpServerRegistration[]; unavailable: UnavailableMcpServer[] }>;
   setMcpLauncher(launch: NonNullable<AgentGateway["mcpLauncher"]>): void { this.mcpLauncher = launch; }
+  /** Told, as each chat starts, which MCP servers it started with and which
+   *  it could not start (Customize's "Couldn't start", Cust-MCP-States #4). */
+  private mcpStartReporter?: (report: { started: readonly string[]; unavailable: readonly UnavailableMcpServer[] }) => void;
+  setMcpStartReporter(report: NonNullable<AgentGateway["mcpStartReporter"]>): void { this.mcpStartReporter = report; }
   private mcpSecretResolver?: (servers: McpServerRegistration[], env: Record<string, string>) => void;
   setMcpSecretResolver(resolve: NonNullable<AgentGateway["mcpSecretResolver"]>): void { this.mcpSecretResolver = resolve; }
   registerGatewayCatalog(url: string, revision: () => string): void { this.gatewayCatalogs.set(url, revision); }
@@ -4396,7 +4400,9 @@ export class AgentGateway {
     }) : servers;
   }
 
-  private recordUnavailableMcp(agentId: string, executionId: string, unavailable: readonly UnavailableMcpServer[]): void {
+  private recordUnavailableMcp(agentId: string, executionId: string, unavailable: readonly UnavailableMcpServer[], started: readonly McpServerRegistration[]): void {
+    try { this.mcpStartReporter?.({ started: started.map((server) => server.name), unavailable }); }
+    catch (error) { console.warn(`[agents] ${agentId} MCP: start report failed:`, error instanceof Error ? error.message : String(error)); }
     if (unavailable.length === 0) return;
     for (const server of unavailable)
       console.warn(`[agents] ${agentId} MCP: started ${executionId} without "${server.name}": ${server.detail}`);
@@ -5617,7 +5623,7 @@ export class AgentGateway {
     // Optional benchmark mode only: pre-admit the next spare of this shape.
     this.replenishWarmSessionBoundary(preparedBoundary, protectionAttestation);
     this.executionToAgent.set(session.executionId, agentId);
-    this.recordUnavailableMcp(agentId, session.executionId, unavailableMcp);
+    this.recordUnavailableMcp(agentId, session.executionId, unavailableMcp, mcpServers);
     this.executionAuthFingerprint.set(session.executionId, authFingerprint);
     this.executionConnectionSources.set(session.executionId, {
       cwd,
@@ -5947,7 +5953,7 @@ export class AgentGateway {
     // either path.
     this.replenishWarmSessionBoundary(preparedBoundary, protectionAttestation);
     this.executionToAgent.set(executionId, agentId);
-    this.recordUnavailableMcp(agentId, executionId, unavailableMcp);
+    this.recordUnavailableMcp(agentId, executionId, unavailableMcp, mcpServers);
     this.executionAuthFingerprint.set(executionId, authFingerprint);
     this.executionConnectionSources.set(executionId, {
       cwd,

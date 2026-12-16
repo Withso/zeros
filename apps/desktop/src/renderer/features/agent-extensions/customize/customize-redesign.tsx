@@ -26,6 +26,7 @@ import { useElementWidth } from "../../../shared/ui/use-element-width";
 import { useScrollMemoryRef } from "../../../shell/scroll-memory";
 import { getSetting, removeSetting, setSetting } from "../../../platform/settings";
 import { isFeatureEnabled } from "../../../config/release-channel";
+import { revealInFinder } from "../../../platform/app";
 import { bridgeMcpValidateWorkingDirectory, workspaceOp } from "../../../platform/bridge/workspace-bridge";
 import { runtimeExecutionKey } from "../../../platform/bridge/ws-client";
 import { useProjects } from "../../../state/use-projects";
@@ -1219,6 +1220,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 onSignOut: () => { const target = signInTarget(openRow); if (target?.kind === "local") void signIn.signOut(target); },
               } : { onRetry: () => { if (cloudToolsKey) mcpConnectionCache.forget(cloudToolsKey); cloud.refresh(); } }),
               onCancelSignIn: signIn.cancel,
+              // Only a This computer server the engine ran keeps a log on this Mac.
+              ...(openRow.logPath ? { onOpenLogs: () => { void revealInFinder(openRow.logPath!).catch(() => toast.error("Couldn’t show the logs.")); } } : {}),
               ...(localCheckable ? { onCheck: () => void checkLocal(openRow) } : {}),
               ...(localCheckable ? { onRefreshTools: () => void checkLocal(openRow) }
                 : checkRow && cloudToolsKey ? { onRefreshTools: () => mcpConnectionCache.forget(cloudToolsKey) }

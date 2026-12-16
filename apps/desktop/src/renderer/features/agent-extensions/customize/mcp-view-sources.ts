@@ -25,13 +25,15 @@ import {
   type GatewayBackendStatusWire,
   type McpGatewayStatusWire,
   type McpServerIconWire,
+  type McpServerLogWire,
+  bridgeMcpServerLogs,
   type SettingsReadWire,
 } from "../../../platform/bridge/workspace-bridge";
 import { runtimeExecutionKey, type RuntimeClient } from "../../../platform/bridge/ws-client";
 import { KeyedAsyncCache } from "../../../shared/lib/keyed-async-cache";
 import { useCachedRead } from "../../../state/use-cached-read";
 import { useRecoveringRead } from "../../../state/use-recovering-read";
-import { mcpGatewayStatusCache } from "../../../state/read-caches";
+import { mcpGatewayStatusCache, mcpServerLogsCache, mcpServerLogsKey } from "../../../state/read-caches";
 import { primeSettingsLayer, useSettingsLayer } from "../../settings/use-settings";
 import { getMcpSecret } from "../../agent/mcp-secrets";
 import { layerLabel, rawFromComposed, useMcpComposedRead, useMcpGatewayStatusRead } from "../customize-mcp";
@@ -79,6 +81,10 @@ export interface McpRow extends McpAvailability {
   memberOff?: boolean;
   /** Repository views: its Used in leaves this repository out (D45). */
   notUsedHere?: boolean;
+  /** A This computer command server that couldn't start for a chat (Cust-MCP-States #4). */
+  startFailure?: NonNullable<McpServerLogWire["failure"]>;
+  /** Its output log on this Mac, for Open logs (Cust-MCP-Accounts #3). */
+  logPath?: string;
   /** Rows from other tools' configs (D1): the discovered definition. */
   found?: DiscoveredMcpSourceWire["servers"][number];
 }
@@ -110,13 +116,20 @@ export function localRows(input: {
   repoRoot?: string;
   repositoryName?: string;
   canEdit: boolean;
+  /** The engine's start failures and logs, by server name (`mcp.serverLogs`). */
+  logs?: readonly McpServerLogWire[];
 }): McpRow[] {
   const statuses = new Map<string, GatewayBackendStatusWire>((input.gateway?.servers ?? []).map((row) => [row.name, row]));
+  const logs = new Map((input.logs ?? []).map((entry) => [entry.name, entry]));
   const ids = mcpRowIds(input.servers, input.view);
   return input.servers.map((server, index) => {
     const managed = server.auth === "oauth" || server.auth === "header";
     const status = managed && statuses.get(asString(server.name))?.url === server.url ? statuses.get(asString(server.name)) : undefined;
     const down = managed && !!input.gateway?.error;
+    const logged = logs.get(asString(server.name));
+    // A command the engine couldn't start (Cust-MCP-States #4); sign-in and
+    // API-key servers report through the gateway instead.
+    const failure = transportOf(server) === "stdio" ? logged?.failure : undefined;
     return finishRow({
       key: ids[index]!,
       server,
@@ -126,8 +139,10 @@ export function localRows(input: {
       ...(input.repositoryName ? { repositoryName: input.repositoryName } : {}),
       source: "Added by you",
       canEdit: input.canEdit,
-      status: down && isEnabledServer(server) ? GATEWAY_PAUSED : mcpConnectionView(server, undefined, status?.state),
-      detail: (down ? input.gateway?.error : status?.detail) ?? undefined,
+      status: down && isEnabledServer(server) ? GATEWAY_PAUSED : mcpConnectionView(server, undefined, failure ? "error" : status?.state),
+      detail: (down ? input.gateway?.error : failure ? failure.detail : status?.detail) ?? undefined,
+      ...(failure ? { startFailure: failure } : {}),
+      ...(logged?.log?.path ? { logPath: logged.log.path } : {}),
       ...(status?.state === "connected" ? { toolCount: status.tools?.length ?? status.toolCount, ...(status.tools ? { tools: status.tools } : {}) } : {}),
       ...(status?.icons?.length ? { icons: status.icons } : {}),
     });
@@ -281,9 +296,26 @@ export function useLocalMcpSource(input: {
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   }, [active, refreshGateway]);
+  // Start failures and logs come from this Mac's engine; another client is refused and shows none.
+  const logsKey = bridge ? mcpServerLogsKey(bridge, execution) : null;
+  const logsRead = useCachedRead(mcpServerLogsCache, logsKey, async (key) => {
+    const matches = () => bridge && key === mcpServerLogsKey(bridge, runtimeExecutionKey(bridge.executionIdentity));
+    if (!bridge || !matches()) throw new Error("MCP connection changed.");
+    const entries = await bridgeMcpServerLogs(bridge);
+    if (!matches()) throw new Error("MCP connection changed.");
+    return entries;
+  }, { enabled: active, maxAgeMs: 30_000 });
+  const refreshLogs = logsRead.refresh;
+  useEffect(() => {
+    if (!active) return;
+    const refresh = () => { if (document.visibilityState !== "hidden") refreshLogs(); };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [active, refreshLogs]);
   const rows = useMemo(() => localRows({
     servers, gateway: gatewayRead.data, view, storage: repoRoot ? "repo-local" : "local", repoRoot, repositoryName, canEdit,
-  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit]);
+    ...(logsRead.data ? { logs: logsRead.data } : {}),
+  }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit, logsRead.data]);
   return {
     bridge, execution, statusKey, servers, rows,
     loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true,

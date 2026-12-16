@@ -1,3 +1,4 @@
+import type { McpServerLogEntry } from "../agents/gateway/server-logs";
 import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
@@ -1513,6 +1514,8 @@ export class WorkspaceService {
   setMcpLocalStore(store: McpLocalStoreDeps): void { this.mcpLocalStore = store; }
   private mcpProbe?: (input: unknown, secrets: Record<string, unknown>, repoRoot?: string, requestId?: string, cancel?: boolean) => Promise<unknown>;
   setMcpProbe(probe: NonNullable<WorkspaceService["mcpProbe"]>): void { this.mcpProbe = probe; }
+  private mcpServerLogs?: () => McpServerLogEntry[];
+  setMcpServerLogs(read: NonNullable<WorkspaceService["mcpServerLogs"]>): void { this.mcpServerLogs = read; }
   private nativeExtensionReader:
     | ((query: ExtensionQuery) => Promise<ExtensionInventory | null>)
     | null = null;
@@ -3992,6 +3995,12 @@ export class WorkspaceService {
         const root = optStr(params, "repoRoot");
         if (root) this.assertSettingsRepoRoot(root, false);
         return this.mcpProbe(params.server, (params.secrets ?? {}) as Record<string, unknown>, root ? personalRepoRoot(root) : undefined, reqStr(params, "requestId"), op === "mcp.cancelProbe");
+      }
+      // LOCAL-ONLY: start failures and the masked output of This computer's
+      // servers. Output can name local paths, so no paired or cloud client reads it.
+      case "mcp.serverLogs": {
+        if (remote || !hostLocalResources) throw new Error("MCP logs are available only on this Mac.");
+        return { servers: this.mcpServerLogs?.() ?? [] };
       }
       case "mcp.gateway.status": {
         const gw = await this.gatewayForScope(params, remote);
